@@ -144,24 +144,28 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn git_root(cwd: &Path) -> Option<PathBuf> {
-    if let Ok(output) = std::process::Command::new("git")
+    match std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
         .output()
-        && output.status.success()
-        && let Ok(path) = String::from_utf8(output.stdout)
     {
-        return Some(PathBuf::from(path.trim()));
+        Ok(output) if output.status.success() => String::from_utf8(output.stdout)
+            .ok()
+            .map(|path| PathBuf::from(path.trim())),
+        // git 可执行且明确判定不在仓库内时直接返回 None，避免把残留的空 `.git/` 目录误判为仓库根。
+        Ok(_) => None,
+        // 环境缺少 git 可执行文件时，退回本地 `.git` 标记探测。
+        Err(_) => enclosing_repository(cwd),
     }
-    enclosing_repository(cwd)
 }
 
-/// git 不可用或报错时，向上查找 `.git` 标记；找不到仓库就返回 `None`。
-/// 不能退到文件系统根，否则 `/` 下的 AGENTS.md 会被当成项目指令。
+/// git 不可用时，向上查找有效 `.git` 标记（worktree/submodule 文件，或含 `HEAD` 的目录）；
+/// 找不到仓库就返回 `None`，不能退到文件系统根，否则 `/` 下的 AGENTS.md 会被当成项目指令。
 fn enclosing_repository(cwd: &Path) -> Option<PathBuf> {
     let mut current = Some(cwd);
     while let Some(directory) = current {
-        if directory.join(".git").exists() {
+        let dot_git = directory.join(".git");
+        if dot_git.is_file() || dot_git.join("HEAD").is_file() {
             return Some(directory.to_owned());
         }
         current = directory.parent();
@@ -442,12 +446,20 @@ mod tests {
 
     use super::*;
 
+    /// 构造 git rev-parse 与本地回落均认可的最小仓库骨架，避免每个单测拉起 `git init`。
+    fn make_git_repo(root: &Path) {
+        let dot_git = root.join(".git");
+        fs::create_dir_all(dot_git.join("objects")).expect("git objects");
+        fs::create_dir_all(dot_git.join("refs")).expect("git refs");
+        fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").expect("git HEAD");
+    }
+
     #[test]
     fn loads_ancestor_chain_imports_once_and_ignores_code_examples() {
         let root = tempfile::tempdir().expect("临时项目");
         let home = tempfile::tempdir().expect("临时 home");
         fs::create_dir_all(root.path().join("sub")).expect("子目录");
-        fs::create_dir_all(root.path().join(".git")).expect("仓库标记");
+        make_git_repo(root.path());
         fs::write(
             root.path().join("AGENTS.md"),
             "root rules\n@shared.md\n```md\n@ignored.md\n```\n`@missing.md`\n@absent.md\n",
@@ -489,7 +501,7 @@ mod tests {
         let root = tempfile::tempdir().expect("临时项目");
         let home = tempfile::tempdir().expect("临时 home");
         fs::create_dir_all(root.path().join("sub")).expect("子目录");
-        fs::create_dir_all(root.path().join(".git")).expect("仓库标记");
+        make_git_repo(root.path());
         fs::write(
             root.path().join("AGENTS.md"),
             "always run cargo fmt\n\nnever commit secrets\n",
@@ -523,7 +535,7 @@ mod tests {
         let root = tempfile::tempdir().expect("临时项目");
         let home = tempfile::tempdir().expect("临时 home");
         fs::create_dir_all(root.path().join("sub")).expect("子目录");
-        fs::create_dir_all(root.path().join(".git")).expect("仓库标记");
+        make_git_repo(root.path());
         fs::create_dir_all(home.path()).expect("home");
         fs::write(root.path().join("AGENTS.md"), "project specific first\n").expect("根规则");
         fs::write(
@@ -558,7 +570,7 @@ mod tests {
         let root = parent.path().join("project");
         let home = parent.path().join("home");
         fs::create_dir_all(root.join("sub")).expect("项目目录");
-        fs::create_dir_all(root.join(".git")).expect("仓库标记");
+        make_git_repo(&root);
         fs::create_dir_all(&home).expect("home");
         let secret = parent.path().join("secret.md");
         fs::write(&secret, "outside secret\n").expect("工作区外文件");
@@ -589,7 +601,7 @@ mod tests {
 
         let root = tempfile::tempdir().expect("临时项目");
         let home = tempfile::tempdir().expect("临时 home");
-        fs::create_dir_all(root.path().join(".git")).expect("仓库标记");
+        make_git_repo(root.path());
         fs::create_dir_all(root.path().join("sub")).expect("子目录");
         let fifo = root.path().join("pipe.md");
         let raw = std::ffi::CString::new(fifo.to_str().expect("路径是 UTF-8")).expect("CString");
@@ -626,12 +638,19 @@ mod tests {
             None,
             "非 Git 目录不得把 / 当作仓库根"
         );
+        // 残留的空 `.git/` 目录不是有效仓库，git 与无 git 回落均不得误判。
+        let empty_marker = directory.path().join("empty");
+        fs::create_dir_all(empty_marker.join(".git")).expect("空 .git 目录");
+        assert_eq!(git_root(&empty_marker), None);
+        assert_eq!(enclosing_repository(&empty_marker), None);
+
         let repository = directory.path().join("repo");
-        fs::create_dir_all(repository.join(".git")).expect("伪仓库目录");
+        make_git_repo(&repository);
+        assert_eq!(git_root(&repository), Some(repository.clone()));
         assert_eq!(
-            git_root(&repository),
+            enclosing_repository(&repository),
             Some(repository.clone()),
-            "没有可用 git 命令时按 .git 标记向上查找"
+            "没有可用 git 命令时按有效 .git 标记向上查找"
         );
     }
 
@@ -639,7 +658,7 @@ mod tests {
     fn report_surfaces_warning_when_budget_truncates_or_file_exceeds_limit() {
         let root = tempfile::tempdir().expect("临时项目");
         let home = tempfile::tempdir().expect("临时 home");
-        fs::create_dir_all(root.path().join(".git")).expect("仓库标记");
+        make_git_repo(root.path());
         fs::write(root.path().join("AGENTS.md"), "rule line ".repeat(200)).expect("项目规则");
         fs::write(home.path().join("AGENTS.md"), "big\n".repeat(400_000)).expect("超大全局规则");
         let report = load_context_files_report(

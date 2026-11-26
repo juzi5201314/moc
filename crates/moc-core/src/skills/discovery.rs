@@ -335,8 +335,10 @@ mod tests {
             "---\nname: root-level\ndescription: 仓库根的 skill\n---\n正文",
         )
         .unwrap();
-        // git 不可用时退化为 .git 探测。
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        // 构造最小合法 git 仓库骨架供 git_root 识别。
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
 
         let index = discover_index(
             &nested,
