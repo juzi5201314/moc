@@ -898,28 +898,31 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         (system, non_system)
     };
 
+    let widget_piece = moc_core::system_prompt::WEB_WIDGET_PIECE;
+
     // 请求 0：纯 TUI
     let (sys0, rest0) = parse_messages(&requests[0]);
+    assert!(!sys0.contains(widget_piece));
     assert!(!sys0.contains("tool://widget"));
     assert!(!rest0.contains("tool://widget"));
 
     // 请求 1：WebUI（widgets 开启）— 简短声明在 system，详细契约不常驻，且不在 runtime reminder。
     let (sys1, rest1) = parse_messages(&requests[1]);
-    assert!(sys1.contains("WebUI renders fenced `widget`"));
+    assert!(sys1.contains(widget_piece));
     assert!(sys1.contains("tool://widget"));
     assert!(!sys1.contains("moc-theme-change"));
-    assert!(!rest1.contains("WebUI renders fenced"));
+    assert!(!rest1.contains(widget_piece));
     assert!(!rest1.contains("tool://widget"));
 
     // 请求 2：WebUI（widgets 关闭）— system 与非 system 都不含 widget 提示词。
     let (sys2, rest2) = parse_messages(&requests[2]);
-    assert!(!sys2.contains("WebUI renders fenced"));
+    assert!(!sys2.contains(widget_piece));
     assert!(!sys2.contains("tool://widget"));
-    assert!(!rest2.contains("WebUI renders fenced"));
+    assert!(!rest2.contains(widget_piece));
 
     // 请求 3：切到 TUI 续聊 — system 不含 widget 提示词。
     let (sys3, rest3) = parse_messages(&requests[3]);
-    assert!(!sys3.contains("WebUI renders fenced"));
+    assert!(!sys3.contains(widget_piece));
     assert!(!sys3.contains("tool://widget"));
     assert!(!rest3.contains("Interactive web widgets are unavailable"));
 
