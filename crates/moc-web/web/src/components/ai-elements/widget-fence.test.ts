@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildStandaloneHtml, buildWidgetDocument, readWidgetTokens } from "./widget-document";
-import { sanitizeFilename, splitWidgetParts } from "./widget-fence";
+import { isWidgetArtifactUri, sanitizeFilename, splitWidgetParts } from "./widget-fence";
 
 describe("widget-fence 与文档组装", () => {
   it("拆分顶层 widget 围栏并保留普通代码块与流式状态", () => {
@@ -37,6 +37,10 @@ describe("widget-fence 与文档组装", () => {
       index: 0,
       title: '统计"面板"',
       height: 420,
+      src: undefined,
+      srcError: undefined,
+      chrome: "flush",
+      tailwind: true,
       code: "<div>```inline```</div>\n<script>console.log('ok')</script>",
       complete: true,
     });
@@ -49,6 +53,10 @@ describe("widget-fence 与文档组装", () => {
       index: 1,
       title: "流式计算器",
       height: undefined,
+      src: undefined,
+      srcError: undefined,
+      chrome: "flush",
+      tailwind: true,
       code: "<title>流式计算器</title>\n<div>partial",
       complete: false,
     });
@@ -136,5 +144,60 @@ describe("widget-fence 与文档组装", () => {
       lang: "en",
     });
     expect(missingHtml).toContain('<html data-theme="dark" class="dark">');
+    expect(missingHtml).toContain("font-size: 14px;");
+    expect(missingHtml).toContain("background: transparent;");
+    expect(missingHtml).toContain('id="moc-widget-tailwind"');
+    expect(missingHtml).toContain("@custom-variant dark");
+    expect(missingHtml).toContain("--chart-1:");
+    expect(missingHtml).toContain("--border-subtle:");
+    expect(missingHtml).toContain('Object.defineProperty(window, "moc"');
+    expect(missingHtml).toContain('type: "painted"');
+
+    // tailwind=false 与显式 card 外壳
+    const cardNoTw = buildWidgetDocument("<div>plain</div>", {
+      id: "w-3",
+      dark: false,
+      tokens: readWidgetTokens(false),
+      lang: "en",
+      chrome: "card",
+      tailwind: false,
+    });
+    expect(cardNoTw).not.toContain('id="moc-widget-tailwind"');
+    expect(cardNoTw).toContain("background: var(--card);");
+    expect(cardNoTw).toContain("padding: 16px;");
+  });
+
+  it("解析 src、chrome、tailwind 属性并拦截非法 artifact URI", () => {
+    const md = [
+      '```widget src="artifact://widgets/logo-lab.html" chrome=card tailwind=false',
+      "```",
+      "",
+      '```widget src="artifact://jobs/secret.log"',
+      "```",
+    ].join("\n");
+
+    const parts = splitWidgetParts(md);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toMatchObject({
+      kind: "widget",
+      src: "artifact://widgets/logo-lab.html",
+      srcError: undefined,
+      title: "logo-lab.html",
+      chrome: "card",
+      tailwind: false,
+      complete: true,
+    });
+    expect(parts[1]).toMatchObject({
+      kind: "widget",
+      src: undefined,
+      complete: true,
+    });
+    expect((parts[1] as { srcError?: string }).srcError).toContain("Unsupported widget src");
+
+    expect(isWidgetArtifactUri("artifact://widgets/ok_1-a.html")).toBe(true);
+    expect(isWidgetArtifactUri("artifact://widgets/.hidden.html")).toBe(false);
+    expect(isWidgetArtifactUri("artifact://widgets/a..b.html")).toBe(false);
+    expect(isWidgetArtifactUri("artifact://widgets/sub/x.html")).toBe(false);
+    expect(isWidgetArtifactUri("file:///etc/passwd")).toBe(false);
   });
 });

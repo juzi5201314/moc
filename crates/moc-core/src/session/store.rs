@@ -95,6 +95,11 @@ impl SessionPaths {
         self.sidecar.join("artifacts")
     }
 
+    /// 会话私有交互组件目录：`<sidecar>/widgets/<name>.html`，仅允许 `artifact://widgets/*.html` 读写。
+    pub fn widgets(&self) -> PathBuf {
+        self.sidecar.join("widgets")
+    }
+
     /// WebUI 上传的文件：`<sidecar>/uploads/<sha256>/<文件名>`，按内容寻址去重。
     pub fn uploads(&self) -> PathBuf {
         self.sidecar.join("uploads")

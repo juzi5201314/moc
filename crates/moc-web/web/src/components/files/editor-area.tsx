@@ -4,6 +4,7 @@
 
 import Ansi from "ansi-to-react";
 import {
+  AlertTriangleIcon,
   ArrowLeftIcon,
   ChevronRightIcon,
   CodeIcon,
@@ -12,12 +13,17 @@ import {
   ExternalLinkIcon,
   EyeIcon,
   FileIcon,
+  RotateCcwIcon,
   SaveIcon,
   WrapTextIcon,
   XIcon,
 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { WidgetFrame } from "@/components/ai-elements/widget-card";
+import { buildStandaloneHtml, readWidgetTokens } from "@/components/ai-elements/widget-document";
+import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/widget-fence";
 import { IconButton } from "@/components/common/icon-button";
 import { PlanReview } from "@/components/plan/plan-review";
 import {
@@ -31,11 +37,13 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
+import { useIsDark } from "@/lib/use-dark";
 import { cn, formatBytes } from "@/lib/utils";
 import { rawFileUrl } from "@/lib/web-api";
 import type { PlanAction, PlanInfo, SessionEngine } from "@/protocol/types";
 import { approvePlan } from "@/store/actions";
+import { useComposer } from "@/store/composer";
 import {
   activateTab,
   closeTab,
@@ -51,6 +59,7 @@ import {
   useFiles,
 } from "@/store/files";
 import { useTranscript } from "@/store/transcript";
+import { requestComposerFocus } from "@/store/ui";
 
 // CodeMirror 整包懒加载，不进主包。
 const CodeEditor = lazy(() =>
@@ -174,13 +183,26 @@ function FileView({
   workspaceRoot: FileRoot | null;
 }) {
   const t = useT();
+  const dark = useIsDark();
+  const locale = useI18n((state) => state.locale);
   const key = targetKey(tab.target);
   const dirty = tab.draft !== undefined && tab.draft !== tab.content;
   const [wrap, setWrap] = useState(false);
   const [markdownPreview, setMarkdownPreview] = useState(true);
+  const [widgetPreview, setWidgetPreview] = useState(true);
+  const [widgetReloadNonce, setWidgetReloadNonce] = useState(0);
+  const [widgetError, setWidgetError] = useState<string | null>(null);
   const isMarkdown = tabTitle(tab).toLowerCase().endsWith(".md");
   const isResource = tab.target.kind === "resource";
+  // 仅对会话私有产物 `artifact://widgets/*.html` 开启沙盒实时预览，工作区普通 HTML 保持源码视图。
+  const isWidgetHtml = tab.target.kind === "resource" && isWidgetArtifactUri(tab.target.uri);
   const plans = useTranscript((state) => state.bySession[sessionId]?.plans);
+  const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件、内容更新或手动重置时清掉旧报错
+  useEffect(() => {
+    setWidgetError(null);
+  }, [key, tab.content, widgetReloadNonce]);
 
   const breadcrumb =
     tab.target.kind === "fs"
@@ -198,6 +220,37 @@ function FileView({
   const download = () => {
     if (tab.target.kind === "fs") window.open(rawFileUrl(tab.target.path, true), "_blank");
   };
+  const exportWidgetHtml = () => {
+    if (!tab.content) return;
+    const html = buildStandaloneHtml(tab.content, {
+      title: tabTitle(tab),
+      dark,
+      tokens: readWidgetTokens(dark),
+      lang: locale === "zh" ? "zh-CN" : "en",
+      chrome: "flush",
+      tailwind: true,
+    });
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = sanitizeFilename(tabTitle(tab));
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+  const fillPromptFromWidget = !readOnly
+    ? (text: string): boolean => {
+        const composer = useComposer.getState();
+        const existing = composer.drafts[sessionId]?.text ?? "";
+        const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
+        composer.setText(sessionId, next);
+        requestComposerFocus();
+        toast.success(t("widget.prompt_filled"));
+        return true;
+      }
+    : undefined;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -243,9 +296,40 @@ function FileView({
             {markdownPreview ? <CodeIcon /> : <EyeIcon />}
           </IconButton>
         )}
-        <IconButton label={t("fe.wrap")} size="xs" active={wrap} onClick={() => setWrap((v) => !v)}>
-          <WrapTextIcon />
-        </IconButton>
+        {isWidgetHtml && (
+          <>
+            {widgetPreview && (
+              <IconButton
+                label={t("widget.reset")}
+                size="xs"
+                onClick={() => setWidgetReloadNonce((n) => n + 1)}
+              >
+                <RotateCcwIcon />
+              </IconButton>
+            )}
+            <IconButton label={t("widget.export")} size="xs" onClick={exportWidgetHtml}>
+              <DownloadIcon />
+            </IconButton>
+            <IconButton
+              label={widgetPreview ? t("fe.view_source") : t("fe.view_widget")}
+              size="xs"
+              active={!widgetPreview}
+              onClick={() => setWidgetPreview((value) => !value)}
+            >
+              {widgetPreview ? <CodeIcon /> : <EyeIcon />}
+            </IconButton>
+          </>
+        )}
+        {!(isWidgetHtml && widgetPreview) && (
+          <IconButton
+            label={t("fe.wrap")}
+            size="xs"
+            active={wrap}
+            onClick={() => setWrap((v) => !v)}
+          >
+            <WrapTextIcon />
+          </IconButton>
+        )}
       </div>
 
       {tab.diskConflict && (
@@ -271,6 +355,31 @@ function FileView({
       <div className="min-h-0 min-w-0 flex-1 overflow-auto">
         {plan ? (
           <PlanPane sessionId={sessionId} plan={plan} />
+        ) : isWidgetHtml && widgetPreview && !tab.loading && !tab.error && !tab.truncated ? (
+          <div className="flex h-full min-h-0 flex-col">
+            <div className="flex min-h-0 flex-1 flex-col p-3">
+              <WidgetFrame
+                code={tab.content ?? ""}
+                title={tabTitle(tab)}
+                reloadNonce={widgetReloadNonce}
+                chrome="flush"
+                tailwind
+                initialHeight={360}
+                fillHeight
+                onFillPrompt={fillPromptFromWidget}
+                onError={setWidgetError}
+              />
+            </div>
+            {widgetError && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-center gap-1.5 border-t border-destructive/20 bg-destructive/6 px-3 py-2 text-xs text-destructive"
+              >
+                <AlertTriangleIcon className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate font-mono">{widgetError}</span>
+              </div>
+            )}
+          </div>
         ) : (
           <ContentView
             sessionId={sessionId}

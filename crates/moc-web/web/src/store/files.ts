@@ -502,7 +502,36 @@ export async function reloadFromDisk(sessionId: string, key: string): Promise<vo
 /** 自动刷新信号到来：干净文件 mtime 变了静默重载；脏文件打冲突标记。 */
 export function noteExternalChange(sessionId: string): void {
   for (const tab of session(useFiles.getState(), sessionId).tabs) {
-    if (tab.target.kind === "resource") continue;
+    if (tab.target.kind === "resource") {
+      // 可写会话交互组件（artifact://widgets/*.html）支持在右侧预览中跟随 write/edit 热刷新。
+      if (!tab.target.uri.startsWith("artifact://widgets/")) continue;
+      const uri = tab.target.uri;
+      const key = targetKey(tab.target);
+      void rpc
+        .call<ResourceReadResult>("resource/read", { session_id: sessionId, uri })
+        .then((result) => {
+          const current = session(useFiles.getState(), sessionId);
+          const now = current.tabs.find((item) => targetKey(item.target) === key);
+          if (!now) return;
+          if (
+            now.modifiedMs === result.modified_ms &&
+            now.content === (result.content ?? undefined)
+          ) {
+            return;
+          }
+          patchFileTab(sessionId, key, {
+            loading: false,
+            error: undefined,
+            encoding: result.encoding,
+            size: result.size,
+            modifiedMs: result.modified_ms,
+            truncated: result.truncated,
+            content: result.content ?? undefined,
+          });
+        })
+        .catch(() => {});
+      continue;
+    }
     const probedMs = tab.modifiedMs;
     void rpc
       .call<FsReadFileResult>("fs/read_file", { path: tab.target.path, max_bytes: 1 })
@@ -836,7 +865,11 @@ rpc.on("session/update", ({ session_id: sessionId, update }: SessionUpdateParams
     update.type === "job_finished" ||
     update.type === "prompt_finished" ||
     update.type === "plan_submitted" ||
-    update.type === "plan_updated"
+    update.type === "plan_updated" ||
+    (update.type === "tool_finished" &&
+      update.status === "completed" &&
+      (update.name === "write" || update.name === "edit") &&
+      (update.diff?.files ?? []).some((file) => file.path.startsWith("artifact://widgets/")))
   ) {
     noteRefresh(sessionId);
   }

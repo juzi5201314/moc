@@ -131,7 +131,7 @@
 ### 对话转写
 
 - 用户消息：右对齐灰色气泡 `bg-bubble`，无边框。
-- 助手正文直接落在主舞台上，不套卡片。
+- 助手正文直接落在主舞台上，不套卡片。内嵌交互组件（```` ```widget ```` 或 `src="artifact://widgets/<name>.html"`）默认以无框透明直融（`chrome="flush"`）落进正文列，字号对齐 `14px`、本地预加载 Tailwind v4 与全量语义令牌，操作按钮收进右上角悬停浮层胶囊；仅在显式 `chrome="card"` 或切源码时展示带边框卡片顶栏。
 - 过程（思考、工具调用）默认折叠成一行「Worked X +N −M」，不附活动摘要（+N −M 为该段全部工具含子调用的改动行数，复用 `DiffStat`，与「Worked」同字体同字号共用基线、降到 75% 不透明度，无改动不显示），展开后左侧一条 `border-border-subtle` 发丝线收纳，发丝线对准 chevron 中心，子行文字与「Worked」左缘对齐。中间正文把过程切成多段「Worked」：进行中的轮次收起已被正文收尾的段，当前段保持展开；轮次完成后整体再收进一行外层「Worked」（时长与内层同一口径，算到最终回复开始），只露出最后一段正文，展开外层后各段仍折叠、中间正文可见（没有中间正文时直接列出活动行）。计划卡、告警、交付结果与任务通知始终显示在折叠之外。展开后滚动时过程标题钉在顶端，内层标题叠在外层之下，子活动标题再叠其下；点击钉住的标题收起时，把标题滚回视口顶端。顶层活动行悬停时在正文列左外侧固定槽显示发生时刻（tertiary `text-2xs`，各级缩进对齐到同一槽），主舞台不足 56rem 时不显示。回到底部按钮 `z-30`，压在钉住标题之上。悬停只变文字色，不出现底色块。
 - 活动行只有文字：整行同一档 tertiary 灰（动作与对象同色，悬停整行提到 muted），比「Process」标题低一级；常态不放图标，不用等宽字体，也不开 `tabular-nums`（Inter 的 tnum 会把路径与命令里的连字符撑宽）。工具标题与 TUI 对齐：内置工具用首字母大写的规范工具名（`Bash` / `Read` / `Edit` / `Write` / `Grep` / `Find` / `Execute` / `Todo` / `WebFetch` / `IRC` / `Sidekick` 等，手动命令为 `! Bash` / `!! Bash · excluded from context`），MCP 与插件工具原样保留原始名称；思考行流式时显示 `Thinking` 与实时计时，完成后显示 `Thought for X · N tokens`（旧会话无耗时时显示 `Thought`）。文件类对象（`Read` / `Edit` / `Write`）只显示文件名与行范围，完整路径放悬停提示。失败时动词染成 destructive，告警图标跟在对象后面；`[E_PREFER_BUILTIN]` 重定向标题用警告色 `text-warn` 且不标失败图标；行首不插图标，保证整列动词左缘对齐。
 
@@ -142,7 +142,7 @@
 - 标签条末尾 `+` 打开「New tab」（`launcher` 分页）：居中搜索框（同 composer 柔影）+「Panels / Tools」两组 32px 行，行内图标 muted、说明 tertiary；回车打开首个命中项。
 - 文件工具栏左侧是根目录下拉（工作区显示目录名 / `Session`），不用分段控件；工具栏下与树右侧各一条 `border-border-subtle`。
 - 树行高 26px、`text-ui` 正文色、每级缩进 12px，行左右各缩 6px 并带 `rounded-md`：悬停 `surface-hover`、选中 `bg-accent`；目录只留 chevron，不放文件夹图标，文件复用 `file-icon.tsx` 按扩展名映射低饱和类型图标；agent 改过的文件行尾一个 brand 小圆点。
-- 会话空间命名空间（`plans` / `jobs` / `archive` / `history` / `skills`）显示英文标签，行尾用 tertiary 等宽字回显原始 URI；整体只读。
+- 会话空间命名空间（`plans` / `jobs` / `archive` / `widgets` / `history` / `skills`）显示英文标签，行尾用 tertiary 等宽字回显原始 URI；`artifact://widgets/*.html` 在编辑区默认以沙盒实时预览呈现（支持一键切源码、重置与导出），其余只读文本保持源码查看。
 - 文件头部的路径是 sans 面包屑：细箭头分隔，前段 muted、末段正文色。
 - 编辑区标签条复用「选中 `bg-accent`、未选中悬停浅底」的语言：预览标签斜体、未保存一个 brand 圆点、× 只在悬停浮现。
 - CodeMirror 主题从令牌派生（系统等宽字体、tertiary 行号、gutter 无描边、当前行极淡底色、选区 `--selection`、光标 brand）；Markdown 默认渲染 `.moc-prose` 预览，可切源码。

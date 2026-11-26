@@ -51,6 +51,13 @@ pub struct ResolvedResource {
     pub backing: ResourceBacking,
 }
 
+/// 可写内部资源的解析结果（当前仅开放 `artifact://widgets/<name>.html`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedWriteResource {
+    pub uri: String,
+    pub path: PathBuf,
+}
+
 /// 输入框与资源读取共用的候选项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceCandidate {
@@ -104,6 +111,7 @@ impl ArtifactStore {
         for (kind, root) in [
             ("jobs", self.paths.jobs()),
             ("artifacts", self.paths.artifacts()),
+            ("widgets", self.paths.widgets()),
         ] {
             let Ok(root) = fs::canonicalize(&root) else {
                 continue;
@@ -129,6 +137,7 @@ impl ArtifactStore {
             let listing = [
                 ("artifact://jobs", self.paths.jobs()),
                 ("artifact://artifacts", self.paths.artifacts()),
+                ("artifact://widgets", self.paths.widgets()),
             ]
             .into_iter()
             .map(|(uri, directory)| format!("{uri}  {} files", file_count(&directory)))
@@ -141,6 +150,7 @@ impl ArtifactStore {
                     entries: vec![
                         ("artifact://jobs/".to_owned(), self.paths.jobs()),
                         ("artifact://artifacts/".to_owned(), self.paths.artifacts()),
+                        ("artifact://widgets/".to_owned(), self.paths.widgets()),
                     ],
                 },
             });
@@ -150,6 +160,7 @@ impl ArtifactStore {
         let (kind, root) = match uri.authority() {
             "jobs" => ("jobs", self.paths.jobs()),
             "artifacts" => ("artifacts", self.paths.artifacts()),
+            "widgets" => ("widgets", self.paths.widgets()),
             _ => return Err(ResourceError::new("E_ARTIFACT_URI", artifact_shape())),
         };
         let prefix = format!("artifact://{kind}/");
@@ -178,6 +189,76 @@ impl ArtifactStore {
         }
     }
 
+    /// 校验并解析可写的 `artifact://widgets/<name>.html` 目标路径。
+    ///
+    /// `create_dir` 为 true 时会在需要时创建 `<sidecar>/widgets/`（供 `write`）；
+    /// 为 false 时要求目标文件已存在（供 `edit`）。任何情况下都禁止符号链接逃逸。
+    pub fn resolve_widget_write(
+        &self,
+        input: &str,
+        create_dir: bool,
+    ) -> Result<ResolvedWriteResource, ResourceError> {
+        let uri = InternalUri::parse(input)
+            .map_err(|error| ResourceError::new("E_ARTIFACT_URI", error.message))?;
+        if uri.authority() != "widgets" {
+            return Err(ResourceError::new(
+                "E_URI_READ_ONLY",
+                "only artifact://widgets/<name>.html is writable; other session resource URIs are read-only",
+            ));
+        }
+        let [name] = uri.segments() else {
+            return Err(ResourceError::new(
+                "E_ARTIFACT_URI",
+                "widget URI must be artifact://widgets/<name>.html (single safe filename ending in .html)",
+            ));
+        };
+        if !is_valid_widget_filename(name) {
+            return Err(ResourceError::new(
+                "E_ARTIFACT_PATH",
+                "widget filename must be 1-128 ASCII chars [A-Za-z0-9._-], not start with '.', and end with .html",
+            ));
+        }
+        let root_dir = self.paths.widgets();
+        if create_dir {
+            fs::create_dir_all(&root_dir)
+                .map_err(|error| ResourceError::new("E_ARTIFACT_PATH", error.to_string()))?;
+        }
+        if !create_dir {
+            let path = checked_child(&root_dir, name, "E_ARTIFACT_PATH", "E_ARTIFACT_NOT_FOUND")?;
+            return Ok(ResolvedWriteResource {
+                uri: format!("artifact://widgets/{name}"),
+                path,
+            });
+        }
+        let root = fs::canonicalize(&root_dir)
+            .map_err(|error| ResourceError::new("E_ARTIFACT_PATH", error.to_string()))?;
+        let candidate = root.join(name);
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(ResourceError::new(
+                        "E_ARTIFACT_PATH",
+                        "widget target must be a regular file inside the session widgets directory",
+                    ));
+                }
+                let canonical = fs::canonicalize(&candidate)
+                    .map_err(|error| ResourceError::new("E_ARTIFACT_PATH", error.to_string()))?;
+                if !canonical.starts_with(&root) || canonical == root {
+                    return Err(ResourceError::new(
+                        "E_ARTIFACT_PATH",
+                        "widget path escapes the session widgets directory",
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ResourceError::new("E_ARTIFACT_PATH", error.to_string())),
+        }
+        Ok(ResolvedWriteResource {
+            uri: format!("artifact://widgets/{name}"),
+            path: candidate,
+        })
+    }
+
     pub async fn archive_text(&self, text: &str) -> Result<String, ResourceError> {
         let directory = self.paths.artifacts();
         tokio::fs::create_dir_all(&directory)
@@ -196,6 +277,7 @@ impl ArtifactStore {
         for (kind, root) in [
             ("jobs", self.paths.jobs()),
             ("artifacts", self.paths.artifacts()),
+            ("widgets", self.paths.widgets()),
         ] {
             let Ok(entries) = fs::read_dir(root) else {
                 continue;
@@ -212,17 +294,21 @@ impl ArtifactStore {
                     .and_then(|metadata| metadata.modified())
                     .unwrap_or(std::time::UNIX_EPOCH);
                 let uri = format!("artifact://{kind}/{}", entry.file_name().to_string_lossy());
-                files.push((modified, uri));
+                files.push((modified, uri, kind));
             }
         }
         files.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
         files
             .into_iter()
             .take(20)
-            .map(|(_, uri)| ResourceCandidate {
+            .map(|(_, uri, kind)| ResourceCandidate {
                 label: uri.clone(),
                 uri,
-                description: "read-only artifact for the current session".into(),
+                description: if kind == "widgets" {
+                    "interactive widget HTML for the current session".into()
+                } else {
+                    "read-only artifact for the current session".into()
+                },
                 kind: "file".into(),
                 append_space: true,
                 matches: Vec::new(),
@@ -272,6 +358,25 @@ impl ResourceRouter {
             Some(_) => Err(ResourceError::new(
                 "E_URI_READ_ONLY",
                 "session resource URIs are read-only; plans are saved with the plan tool",
+            )),
+        }
+    }
+
+    /// 解析 `write` / `edit` 的目标：非内部 URI 返回 `Ok(None)`（交给工作区路径）；
+    /// 仅放行 `artifact://widgets/<name>.html`，其余内部 URI 返回 `E_URI_READ_ONLY`。
+    pub fn resolve_write(
+        paths: &SessionPaths,
+        input: &str,
+        create_dir: bool,
+    ) -> Result<Option<ResolvedWriteResource>, ResourceError> {
+        match resource_scheme(input) {
+            None => Ok(None),
+            Some(ResourceScheme::Artifact) => ArtifactStore::new(paths.clone())
+                .resolve_widget_write(input, create_dir)
+                .map(Some),
+            Some(_) => Err(ResourceError::new(
+                "E_URI_READ_ONLY",
+                "session resource URIs are read-only; only artifact://widgets/<name>.html is writable and plans use the plan tool",
             )),
         }
     }
@@ -461,9 +566,24 @@ pub use listing::list;
 use listing::render_listing;
 use listing::to_ms;
 
+/// widget 文件名校验：单段安全 ASCII 文件名，禁止隐藏文件与双点穿越，强制 `.html` 后缀。
+pub(crate) fn is_valid_widget_filename(name: &str) -> bool {
+    if name.len() <= ".html".len() || name.len() > 128 || !name.ends_with(".html") {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !name.contains("..")
+}
+
 /// artifact URI 的合法形状；错误信息直接带上它，模型据此一次改对。
 fn artifact_shape() -> String {
-    "artifact URI must be artifact://jobs/<file> or artifact://artifacts/<file>; copy artifact URIs from notices or `job` op=list".to_owned()
+    "artifact URI must be artifact://jobs/<file>, artifact://artifacts/<file>, or artifact://widgets/<name>.html; copy artifact URIs from notices or `job` op=list".to_owned()
 }
 
 /// 目录里的文件条目（非隐藏普通文件）：mtime 降序、同名按 URI 升序。

@@ -429,6 +429,10 @@ export const MessageResponse = memo(
               code={part.code}
               title={part.title}
               height={part.height}
+              src={part.src}
+              srcError={part.srcError}
+              chrome={part.chrome}
+              tailwind={part.tailwind}
               complete={part.complete}
               sessionId={sessionId}
             />

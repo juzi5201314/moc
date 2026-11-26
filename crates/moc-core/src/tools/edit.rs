@@ -97,12 +97,23 @@ impl Tool for EditTool {
 /// 和实际执行对不上的 diff。
 pub(crate) fn preview_arguments(ctx: &ToolCtx, args: &Value) -> Option<moc_protocol::ToolDiff> {
     let request = parse_requests(args.clone()).ok()?;
-    reject_resource_path(&request.path).ok()?;
-    let source_path = resolve_tool_path(&ctx.cwd, &request.path).ok()?;
+    let (source_path, display_uri) =
+        match ResourceRouter::resolve_write(&ctx.paths, &request.path, false).ok()? {
+            Some(resource) => {
+                if request.move_lines.is_some() {
+                    return None;
+                }
+                (resource.path, Some(resource.uri))
+            }
+            None => (resolve_tool_path(&ctx.cwd, &request.path).ok()?, None),
+        };
     let target_path = request
         .move_lines
         .as_ref()
-        .map(|movement| resolve_tool_path(&ctx.cwd, &movement.target_path))
+        .map(|movement| {
+            reject_resource_path(&movement.target_path)?;
+            resolve_tool_path(&ctx.cwd, &movement.target_path)
+        })
         .transpose()
         .ok()?;
     let served = ctx.anchors.served(&source_path).unwrap_or_default();
@@ -111,7 +122,7 @@ pub(crate) fn preview_arguments(ctx: &ToolCtx, args: &Value) -> Option<moc_proto
         .and_then(|path| ctx.anchors.served(path));
     let mut resolved = request;
     resolved.path = source_path.to_string_lossy().into_owned();
-    crate::hashline::apply::preview_edit(
+    let mut diff = crate::hashline::apply::preview_edit(
         &ctx.cwd,
         &resolved,
         &served,
@@ -119,7 +130,11 @@ pub(crate) fn preview_arguments(ctx: &ToolCtx, args: &Value) -> Option<moc_proto
         ctx.config.tools.edit.max_edits,
         ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024),
     )
-    .ok()
+    .ok()?;
+    if let Some(uri) = display_uri {
+        rewrite_diff_path(&mut diff, &source_path, &uri);
+    }
+    Some(diff)
 }
 
 /// `edits` 数组元素的 schema；`edit` 与 `plan` 共用同一组写法。
@@ -186,19 +201,45 @@ fn edit_schema() -> Value {
     })
 }
 
+fn rewrite_diff_path(diff: &mut moc_protocol::ToolDiff, physical: &std::path::Path, uri: &str) {
+    let raw = physical.to_string_lossy();
+    for file in &mut diff.files {
+        if file.path == raw {
+            file.path = uri.to_owned();
+        }
+    }
+}
+
 async fn apply_one(
     ctx: &ToolCtx,
     mut request: EditRequest,
 ) -> Result<Result<EditOutput, ToolOutcome>, ToolError> {
-    reject_resource_path(&request.path)?;
-    let source_path = resolve_tool_path(&ctx.cwd, &request.path)?;
-    // 绕过授权入口的调用也要检查，判断方式与授权阶段相同。
-    crate::tools::ensure_path_access(
-        ctx,
-        &source_path.to_string_lossy(),
-        crate::sandbox::Access::Write,
-    )?;
-    request.path = source_path.to_string_lossy().into_owned();
+    let (source_path, display_uri) =
+        match ResourceRouter::resolve_write(&ctx.paths, &request.path, false)
+            .map_err(|error| ToolError::new(error.code, error.message))?
+        {
+            Some(resource) => {
+                if request.move_lines.is_some() {
+                    return Err(ToolError::new(
+                        "E_URI_UNSUPPORTED",
+                        "move is not supported for session resource URIs",
+                    ));
+                }
+                (resource.path, Some(resource.uri))
+            }
+            None => {
+                let path = resolve_tool_path(&ctx.cwd, &request.path)?;
+                // 绕过授权入口的调用也要检查，判断方式与授权阶段相同。
+                crate::tools::ensure_path_access(
+                    ctx,
+                    &path.to_string_lossy(),
+                    crate::sandbox::Access::Write,
+                )?;
+                (path, None)
+            }
+        };
+    let physical_display = source_path.to_string_lossy().into_owned();
+    request.path = physical_display.clone();
     let target_path = request
         .move_lines
         .as_ref()
@@ -228,14 +269,30 @@ async fn apply_one(
     )
     .await
     {
-        Ok(output) => Ok(Ok(output)),
-        Err(EditError::Tool(content)) => Ok(Err(error_outcome(
-            ctx,
-            &request,
-            &source_path,
-            target_path.as_deref(),
-            content,
-        ))),
+        Ok(mut output) => {
+            if let Some(uri) = &display_uri {
+                output.content = output.content.replace(&physical_display, uri);
+                if let Some(diff) = output.diff.as_mut() {
+                    rewrite_diff_path(diff, &source_path, uri);
+                }
+            }
+            Ok(Ok(output))
+        }
+        Err(EditError::Tool(content)) => {
+            let mut outcome = error_outcome(
+                ctx,
+                &request,
+                &source_path,
+                target_path.as_deref(),
+                content,
+            );
+            if let Some(uri) = &display_uri
+                && let super::ToolOutput::Verbatim(text) = &mut outcome.content
+            {
+                *text = text.replace(&physical_display, uri);
+            }
+            Ok(Err(outcome))
+        }
         Err(error) => Err(ToolError::new("E_ACCESS", error.to_string())),
     }
 }

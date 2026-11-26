@@ -62,29 +62,41 @@ impl Tool for WriteTool {
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
             let args = parse_args(args)?;
-            // 绕过授权入口的调用也要检查：解析路径前先按词法结果判断一次。
-            crate::tools::ensure_path_access(ctx, &args.path, crate::sandbox::Access::Write)?;
-            ResourceRouter::write(&args.path)
-                .map_err(|error| ToolError::new(error.code, error.message))?;
-            let supplied = Path::new(&args.path);
-            let absolute = if supplied.is_absolute() {
-                supplied.to_owned()
-            } else {
-                ctx.cwd.join(supplied)
-            };
-            let parent = absolute
-                .parent()
-                .ok_or_else(|| ToolError::new("E_ACCESS", "invalid file path"))?;
             let max_file_bytes = ctx.config.tools.output.max_file_bytes;
-            ensure_parent_for_write(parent, &args.content, max_file_bytes).await?;
-            let path = resolve_tool_path(&ctx.cwd, &args.path)?;
-            // create_dir_all 可能会创建末尾缺失的目录：按当前解析结果再判断一次边界，
-            // 没获授权的越界写入在这里拦下，不会写到磁盘上。
-            crate::tools::ensure_path_access(
-                ctx,
-                &path.to_string_lossy(),
-                crate::sandbox::Access::Write,
-            )?;
+            let (path, display) =
+                match ResourceRouter::resolve_write(&ctx.paths, &args.path, true)
+                    .map_err(|error| ToolError::new(error.code, error.message))?
+                {
+                    Some(resource) => (resource.path, resource.uri),
+                    None => {
+                        // 绕过授权入口的调用也要检查：解析路径前先按词法结果判断一次。
+                        crate::tools::ensure_path_access(
+                            ctx,
+                            &args.path,
+                            crate::sandbox::Access::Write,
+                        )?;
+                        let supplied = Path::new(&args.path);
+                        let absolute = if supplied.is_absolute() {
+                            supplied.to_owned()
+                        } else {
+                            ctx.cwd.join(supplied)
+                        };
+                        let parent = absolute
+                            .parent()
+                            .ok_or_else(|| ToolError::new("E_ACCESS", "invalid file path"))?;
+                        ensure_parent_for_write(parent, &args.content, max_file_bytes).await?;
+                        let path = resolve_tool_path(&ctx.cwd, &args.path)?;
+                        // create_dir_all 可能会创建末尾缺失的目录：按当前解析结果再判断一次边界，
+                        // 没获授权的越界写入在这里拦下，不会写到磁盘上。
+                        crate::tools::ensure_path_access(
+                            ctx,
+                            &path.to_string_lossy(),
+                            crate::sandbox::Access::Write,
+                        )?;
+                        let display = path.display().to_string();
+                        (path, display)
+                    }
+                };
             reject_served_hash_echo(
                 &path,
                 &args.content,
@@ -100,7 +112,12 @@ impl Tool for WriteTool {
             let ending = old.as_deref().map(line_ending).unwrap_or(b"\n");
             let content = normalize_line_endings(&args.content, ending);
             check_content_size(&content, max_file_bytes)?;
-            let diff = write_diff(&path, old.as_deref(), &content, WRITE_DIFF_MAX_BYTES);
+            let diff = write_diff(
+                Path::new(&display),
+                old.as_deref(),
+                &content,
+                WRITE_DIFF_MAX_BYTES,
+            );
             let temporary = stage(&path, content.as_bytes()).await?;
             if let Err(error) = tokio::fs::rename(&temporary, &path).await {
                 let _ = tokio::fs::remove_file(&temporary).await;
@@ -134,8 +151,7 @@ impl Tool for WriteTool {
             let lines = content.lines().count();
             Ok(ToolOutcome {
                 content: format!(
-                    "Wrote {} ({lines} lines, {} bytes){notes}",
-                    path.display(),
+                    "Wrote {display} ({lines} lines, {} bytes){notes}",
                     content.len()
                 )
                 .into(),

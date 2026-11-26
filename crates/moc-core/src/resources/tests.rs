@@ -72,13 +72,14 @@ fn artifact_namespaces_list_files_and_expose_scan_entries() {
     };
     assert_eq!(
         listing,
-        "artifact://jobs  1 files\nartifact://artifacts  1 files"
+        "artifact://jobs  1 files\nartifact://artifacts  1 files\nartifact://widgets  0 files"
     );
     assert_eq!(
         entries,
         &vec![
             ("artifact://jobs/".to_owned(), paths.jobs()),
             ("artifact://artifacts/".to_owned(), paths.artifacts()),
+            ("artifact://widgets/".to_owned(), paths.widgets()),
         ]
     );
 
@@ -360,6 +361,7 @@ fn list_exposes_namespaces_as_structured_entries() {
             ("local://", true),
             ("artifact://jobs", true),
             ("artifact://artifacts", true),
+            ("artifact://widgets", true),
             ("history://", true),
             ("skill://", true),
             ("tool://", true),
@@ -382,6 +384,67 @@ fn list_exposes_namespaces_as_structured_entries() {
         list(&context, "local://plan_1.md").unwrap_err().code,
         "E_LOCAL_URI",
         "文件 URI 不是命名空间"
+    );
+}
+
+#[test]
+fn widget_artifact_write_enforces_safe_filename_and_preserves_read_only_uris() {
+    let root = tempfile::tempdir().expect("临时目录");
+    let paths = test_paths(root.path());
+
+    // 正常写入：自动创建 <sidecar>/widgets 并返回规范物理路径与 URI。
+    let resolved = ResourceRouter::resolve_write(&paths, "artifact://widgets/logo-lab.html", true)
+        .expect("合法 widget URI")
+        .expect("属于内部资源");
+    assert_eq!(resolved.uri, "artifact://widgets/logo-lab.html");
+    assert!(resolved.path.starts_with(paths.widgets().canonicalize().unwrap()));
+    fs::write(&resolved.path, "<div>v1</div>\n").unwrap();
+
+    // 已存在文件可供 edit 定位，且与 resolve_uri 落到同一规范路径。
+    let existing = ResourceRouter::resolve_write(&paths, "artifact://widgets/logo-lab.html", false)
+        .expect("已存在 widget")
+        .expect("内部资源");
+    assert_eq!(existing.path, resolved.path);
+    assert_eq!(
+        ArtifactStore::new(paths.clone())
+            .resolve_uri("artifact://widgets/logo-lab.html")
+            .unwrap()
+            .backing,
+        ResourceBacking::File(resolved.path.clone())
+    );
+
+    // 非法文件名、非 .html、子目录与路径穿越一律拒绝。
+    for bad in [
+        "artifact://widgets/.hidden.html",
+        "artifact://widgets/demo.js",
+        "artifact://widgets/a..b.html",
+        "artifact://widgets/sub/demo.html",
+        "artifact://widgets/space name.html",
+        "artifact://widgets/.html",
+    ] {
+        assert!(
+            ResourceRouter::resolve_write(&paths, bad, true).is_err(),
+            "应拒绝非法 widget URI: {bad}"
+        );
+    }
+
+    // 其余内部 URI 继续严格保持只读。
+    for readonly in [
+        "artifact://jobs/job_1.log",
+        "artifact://artifacts/out.txt",
+        "local://plan_1.md",
+        "skill://demo/SKILL.md",
+        "history://transcript",
+    ] {
+        let err = ResourceRouter::resolve_write(&paths, readonly, true).unwrap_err();
+        assert_eq!(err.code, "E_URI_READ_ONLY", "{readonly} 必须保持只读");
+    }
+
+    // 普通工作区路径返回 Ok(None)。
+    assert!(
+        ResourceRouter::resolve_write(&paths, "src/index.html", true)
+            .unwrap()
+            .is_none()
     );
 }
 

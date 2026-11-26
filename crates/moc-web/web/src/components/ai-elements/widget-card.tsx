@@ -1,13 +1,17 @@
-// 嵌入式交互 Web 组件卡片：流式生成视图、iframe 预览、代码高亮、导出独立 HTML、
-// 深浅主题热同步、全屏弹窗以及运行时报错捕获与一键填回修复。
+// 嵌入式交互 Web 组件卡片：默认无框透明直融（Flush）+ 悬停轻量浮层工具胶囊，
+// 支持内联 ```widget 围栏与可写会话产物 `artifact://widgets/*.html` 双模渲染、
+// 零 FOUC 首帧显影、深浅主题热同步、`window.moc` 安全桥接与右侧面板/全屏展开。
 
 import {
   AlertTriangleIcon,
   CheckIcon,
+  CodeIcon,
   CopyIcon,
   DownloadIcon,
+  EyeIcon,
   Loader2Icon,
   Maximize2Icon,
+  PanelRightOpenIcon,
   RotateCcwIcon,
   SparklesIcon,
   XIcon,
@@ -15,6 +19,7 @@ import {
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CodeBlock } from "@/components/ai-elements/code-block";
+import { Shimmer } from "@/components/ai-elements/shimmer";
 import { IconButton } from "@/components/common/icon-button";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -23,28 +28,38 @@ import { useI18n, useT } from "@/lib/i18n";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { useComposer } from "@/store/composer";
+import { openFile } from "@/store/files";
+import { useLayout } from "@/store/layout";
 import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
+import {
+  loadWidgetArtifact,
+  useWidgetArtifacts,
+  widgetArtifactKey,
+} from "@/store/widget-artifacts";
 import { buildStandaloneHtml, buildWidgetDocument, readWidgetTokens } from "./widget-document";
-import { sanitizeFilename } from "./widget-fence";
+import { sanitizeFilename, type WidgetChrome } from "./widget-fence";
 
-/** 轻度折中隔离策略：放行脚本、CDN、外网请求、表单、下载与弹窗；不授予 allow-same-origin，阻断读取 moc-token 与宿主 DOM。 */
+/** 轻度折中隔离策略：放行脚本、表单、下载与弹窗；不授予 allow-same-origin，阻断读取 moc-token 与宿主 DOM。 */
 const WIDGET_SANDBOX =
   "allow-scripts allow-forms allow-downloads allow-popups allow-modals allow-pointer-lock";
 
-const MIN_HEIGHT = 140;
-const DEFAULT_HEIGHT = 360;
+const MIN_HEIGHT = 120;
+const INITIAL_MEASURE_HEIGHT = 160;
 const DEFAULT_MAX_HEIGHT = 640;
 const HEIGHT_CACHE_LIMIT = 64;
+const PAINT_FALLBACK_MS = 450;
+const MAX_BRIDGE_COPY_BYTES = 512 * 1024;
+const MAX_BRIDGE_PROMPT_BYTES = 16 * 1024;
 
 /** 有界高度缓存：虚拟列表卸载重挂时沿用上次测得高度，避免跳动。 */
 const heightCache = new Map<string, number>();
 
-function cacheKey(code: string, title?: string): string {
+function cacheKey(code: string, title?: string, chrome: WidgetChrome = "flush"): string {
   // 取长度与首尾片段拼键，避免长源码整串常驻内存作键。
   const head = code.slice(0, 64);
   const tail = code.slice(-64);
-  return `${title ?? ""}:${code.length}:${head}:${tail}`;
+  return `${chrome}:${title ?? ""}:${code.length}:${head}:${tail}`;
 }
 
 function readCachedHeight(key: string): number | undefined {
@@ -64,39 +79,37 @@ function clampHeight(value: number, maxHeight: number): number {
   return Math.max(MIN_HEIGHT, Math.min(maxHeight, Math.ceil(value)));
 }
 
-type WidgetCardProps = {
-  code: string;
-  title?: string;
-  height?: number;
-  complete: boolean;
-  sessionId?: string;
-};
-
-type WidgetMode = "preview" | "code";
-
-type WidgetFrameProps = {
+export type WidgetFrameProps = {
   code: string;
   title: string;
   reloadNonce: number;
+  chrome?: WidgetChrome;
+  tailwind?: boolean;
   maxHeight?: number;
   initialHeight: number;
   fillHeight?: boolean;
   suspended?: boolean;
   onMeasuredHeight?: (height: number) => void;
+  onFillPrompt?: (text: string) => boolean;
   onError: (message: string) => void;
 };
 
-function WidgetFrame({
+/** 独立可复用的沙盒 iframe 运行时：行内 WidgetCard 与右侧 EditorArea 共用同一套隔离、主题热同步与桥接协议。 */
+export function WidgetFrame({
   code,
   title,
   reloadNonce,
+  chrome = "flush",
+  tailwind = true,
   maxHeight = DEFAULT_MAX_HEIGHT,
   initialHeight,
   fillHeight = false,
   suspended = false,
   onMeasuredHeight,
+  onFillPrompt,
   onError,
 }: WidgetFrameProps) {
+  const t = useT();
   const dark = useIsDark();
   const locale = useI18n((state) => state.locale);
   const lang = locale === "zh" ? "zh-CN" : "en";
@@ -108,28 +121,61 @@ function WidgetFrame({
     codeRevRef.current += 1;
   }
   const instanceId = useMemo(
-    () => `w-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}-${reloadNonce}-${codeRevRef.current}`,
-    [rawId, reloadNonce, code],
+    () => `w-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}-${reloadNonce}-${chrome}-${codeRevRef.current}`,
+    [rawId, reloadNonce, chrome, code],
   );
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const renderedRef = useRef(false);
   const [frameHeight, setFrameHeight] = useState(initialHeight);
+  const [painted, setPainted] = useState(false);
 
   useEffect(() => {
     setFrameHeight(initialHeight);
   }, [initialHeight]);
 
-  // 保持最新回调与配置供 ready 握手读取，避免主题切换触发 iframe 重载。
-  const latestRef = useRef({ code, dark, lang, maxHeight, suspended, onMeasuredHeight, onError });
-  latestRef.current = { code, dark, lang, maxHeight, suspended, onMeasuredHeight, onError };
+  // 保持最新回调与配置供 ready/bridge 握手读取，避免主题切换触发 iframe 重载。
+  const latestRef = useRef({
+    code,
+    dark,
+    lang,
+    chrome,
+    tailwind,
+    maxHeight,
+    suspended,
+    onMeasuredHeight,
+    onFillPrompt,
+    onError,
+    copiedText: t("widget.copied"),
+  });
+  latestRef.current = {
+    code,
+    dark,
+    lang,
+    chrome,
+    tailwind,
+    maxHeight,
+    suspended,
+    onMeasuredHeight,
+    onFillPrompt,
+    onError,
+    copiedText: t("widget.copied"),
+  };
 
-  // 重置或源码变更时重新建立握手渲染。
+  // 重置或源码变更时重新建立握手，并加兜底计时防止坏脚本永久隐藏。
   // biome-ignore lint/correctness/useExhaustiveDependencies: instanceId/code 变化即新建或重载 iframe
   useEffect(() => {
     renderedRef.current = false;
+    setPainted(false);
+    const timer = window.setTimeout(() => setPainted(true), PAINT_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
   }, [instanceId, code]);
 
   useEffect(() => {
+    const replyAck = (targetWindow: Window, reqId: unknown, ok: boolean) => {
+      if (typeof reqId !== "number") return;
+      targetWindow.postMessage({ channel: "moc-widget", id: instanceId, type: "ack", reqId, ok }, "*");
+    };
+
     const handleMessage = (event: MessageEvent) => {
       const targetWindow = iframeRef.current?.contentWindow;
       if (!targetWindow || event.source !== targetWindow) return;
@@ -151,9 +197,26 @@ function WidgetFrame({
           dark: current.dark,
           tokens: readWidgetTokens(current.dark),
           lang: current.lang,
+          chrome: current.chrome,
+          tailwind: current.tailwind,
         });
         // opaque origin iframe 必须使用 "*"，安全靠 source === contentWindow 与随机 instanceId 保证。
         targetWindow.postMessage({ channel: "moc-widget", id: instanceId, type: "render", html }, "*");
+        return;
+      }
+
+      if (data.type === "painted") {
+        if (
+          !latestRef.current.suspended &&
+          typeof data.height === "number" &&
+          Number.isFinite(data.height) &&
+          data.height > 0
+        ) {
+          const next = clampHeight(data.height, latestRef.current.maxHeight);
+          setFrameHeight(next);
+          latestRef.current.onMeasuredHeight?.(next);
+        }
+        setPainted(true);
         return;
       }
 
@@ -162,6 +225,35 @@ function WidgetFrame({
         const next = clampHeight(data.height, latestRef.current.maxHeight);
         setFrameHeight(next);
         latestRef.current.onMeasuredHeight?.(next);
+        return;
+      }
+
+      if (data.type === "copy") {
+        const text = typeof data.text === "string" ? data.text : "";
+        if (!text || text.length > MAX_BRIDGE_COPY_BYTES || !navigator.clipboard?.writeText) {
+          replyAck(targetWindow, data.reqId, false);
+          return;
+        }
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            toast.success(latestRef.current.copiedText);
+            replyAck(targetWindow, data.reqId, true);
+          })
+          .catch(() => {
+            replyAck(targetWindow, data.reqId, false);
+          });
+        return;
+      }
+
+      if (data.type === "fill-prompt") {
+        const text = typeof data.text === "string" ? data.text.trim() : "";
+        if (!text || text.length > MAX_BRIDGE_PROMPT_BYTES || !latestRef.current.onFillPrompt) {
+          replyAck(targetWindow, data.reqId, false);
+          return;
+        }
+        const ok = latestRef.current.onFillPrompt(text);
+        replyAck(targetWindow, data.reqId, ok);
         return;
       }
 
@@ -204,11 +296,30 @@ function WidgetFrame({
       title={title}
       src={`/widget-host#${instanceId}`}
       sandbox={WIDGET_SANDBOX}
-      className={cn("block w-full border-0 bg-card", fillHeight && "h-full flex-1")}
+      className={cn(
+        "block w-full border-0 transition-opacity duration-150",
+        chrome === "flush" ? "bg-transparent" : "bg-card",
+        fillHeight && "h-full flex-1",
+        painted ? "opacity-100" : "opacity-0",
+      )}
       style={fillHeight ? undefined : { height: frameHeight }}
     />
   );
 }
+
+type WidgetCardProps = {
+  code: string;
+  title?: string;
+  height?: number;
+  src?: string;
+  srcError?: string;
+  chrome?: WidgetChrome;
+  tailwind?: boolean;
+  complete: boolean;
+  sessionId?: string;
+};
+
+type WidgetMode = "preview" | "code";
 
 function StreamingSource({ code }: { code: string }) {
   const preRef = useRef<HTMLPreElement>(null);
@@ -232,6 +343,10 @@ export const WidgetCard = memo(function WidgetCard({
   code,
   title,
   height,
+  src,
+  srcError,
+  chrome = "flush",
+  tailwind = true,
   complete,
   sessionId,
 }: WidgetCardProps) {
@@ -242,11 +357,30 @@ export const WidgetCard = memo(function WidgetCard({
     sessionId ? Boolean(state.bySession[sessionId]?.readOnly) : false,
   );
 
+  // Artifact 模式：从会话空间 `artifact://widgets/<name>.html` 异步加载并跟随 write/edit 热更新。
+  const artifactKey = src && sessionId ? widgetArtifactKey(sessionId, src) : null;
+  const artifact = useWidgetArtifacts((state) =>
+    artifactKey ? state.entries[artifactKey] : undefined,
+  );
+
+  useEffect(() => {
+    if (!src || !sessionId || !complete) return;
+    void loadWidgetArtifact(sessionId, src);
+  }, [src, sessionId, complete]);
+
+  const effectiveCode = src ? (artifact?.content ?? "") : code;
+  const artifactLoading = Boolean(src && complete && (!artifact || artifact.loading) && !artifact?.content);
+  const artifactError = srcError ?? (src ? artifact?.error : undefined);
+  const readyToRender = complete && !artifactError && (!src || typeof artifact?.content === "string");
+
   const resolvedTitle = title?.trim() || t("widget.default_title");
-  const key = useMemo(() => cacheKey(code, resolvedTitle), [code, resolvedTitle]);
+  const key = useMemo(
+    () => cacheKey(effectiveCode || src || "", resolvedTitle, chrome),
+    [effectiveCode, src, resolvedTitle, chrome],
+  );
   const maxInlineHeight = Math.max(height ?? DEFAULT_MAX_HEIGHT, DEFAULT_MAX_HEIGHT);
   const initialHeight = useMemo(
-    () => readCachedHeight(key) ?? height ?? DEFAULT_HEIGHT,
+    () => readCachedHeight(key) ?? height ?? INITIAL_MEASURE_HEIGHT,
     [key, height],
   );
   const [inlineHeight, setInlineHeight] = useState(initialHeight);
@@ -275,10 +409,14 @@ export const WidgetCard = memo(function WidgetCard({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 源码变化或重置时重置错误列表
   useEffect(() => {
     setErrors([]);
-  }, [code, reloadNonce]);
+  }, [effectiveCode, reloadNonce]);
 
-  const lineCount = useMemo(() => (code ? code.split("\n").length : 0), [code]);
+  const lineCount = useMemo(
+    () => (effectiveCode ? effectiveCode.split("\n").length : 0),
+    [effectiveCode],
+  );
   const effectiveMode: WidgetMode = complete ? mode : "code";
+  const isFlush = chrome === "flush";
 
   const pushError = (message: string) => {
     setErrors((prev) => {
@@ -288,18 +426,22 @@ export const WidgetCard = memo(function WidgetCard({
   };
 
   const handleCopyCode = () => {
-    void navigator.clipboard.writeText(code);
+    if (!effectiveCode) return;
+    void navigator.clipboard.writeText(effectiveCode);
     setCopied(true);
     toast.success(t("widget.copied"));
     window.setTimeout(() => setCopied(false), 1200);
   };
 
   const handleExportHtml = () => {
-    const html = buildStandaloneHtml(code, {
+    if (!effectiveCode) return;
+    const html = buildStandaloneHtml(effectiveCode, {
       title: resolvedTitle,
       dark,
       tokens: readWidgetTokens(dark),
       lang: locale === "zh" ? "zh-CN" : "en",
+      chrome,
+      tailwind,
     });
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -314,8 +456,32 @@ export const WidgetCard = memo(function WidgetCard({
 
   const handleReset = () => {
     setErrors([]);
+    if (src && sessionId) {
+      void loadWidgetArtifact(sessionId, src, { silent: true });
+    }
     setReloadNonce((n) => n + 1);
   };
+
+  const handleOpenInPanel = () => {
+    if (!src || !sessionId) return;
+    setFullscreen(false);
+    useLayout.getState().openInspector("files");
+    openFile(sessionId, { kind: "resource", uri: src }, { pin: true });
+  };
+
+  const handleFillPrompt =
+    sessionId && !readOnly
+      ? (text: string): boolean => {
+          const composer = useComposer.getState();
+          const existing = composer.drafts[sessionId]?.text ?? "";
+          const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
+          composer.setText(sessionId, next);
+          setFullscreen(false);
+          requestComposerFocus();
+          toast.success(t("widget.prompt_filled"));
+          return true;
+        }
+      : undefined;
 
   const handleCopyError = () => {
     void navigator.clipboard.writeText(errors.join("\n"));
@@ -325,8 +491,9 @@ export const WidgetCard = memo(function WidgetCard({
 
   const handleFixWithAgent = () => {
     if (!sessionId || readOnly || errors.length === 0) return;
+    const label = src ? `${resolvedTitle} (${src})` : resolvedTitle;
     const prompt = t("widget.fix_prompt", {
-      title: resolvedTitle,
+      title: label,
       error: errors.join("\n"),
     });
     const composer = useComposer.getState();
@@ -342,7 +509,7 @@ export const WidgetCard = memo(function WidgetCard({
       <div className="flex min-w-0 items-center gap-2">
         {!complete && <Loader2Icon className="size-3.5 shrink-0 animate-spin text-text-tertiary" />}
         <span className="truncate text-ui font-medium text-foreground">{resolvedTitle}</span>
-        {!complete && (
+        {!complete && !src && (
           <span className="shrink-0 text-xs tabular-nums text-text-tertiary">
             {t("widget.generating_lines", { n: lineCount })}
           </span>
@@ -352,7 +519,7 @@ export const WidgetCard = memo(function WidgetCard({
         <div className="flex items-center gap-0.5">
           {(["preview", "code"] as const).map((tab) => {
             const selected = effectiveMode === tab;
-            const disabled = !complete && tab === "preview";
+            const disabled = !readyToRender && tab === "preview";
             return (
               <button
                 key={tab}
@@ -375,17 +542,24 @@ export const WidgetCard = memo(function WidgetCard({
             );
           })}
         </div>
-        {complete && (
+        {readyToRender && (
           <IconButton label={t("widget.reset")} size="xs" onClick={handleReset}>
             <RotateCcwIcon />
           </IconButton>
         )}
-        <IconButton label={t("widget.copy")} size="xs" onClick={handleCopyCode}>
-          {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
-        </IconButton>
-        {complete && (
+        {effectiveCode && (
+          <IconButton label={t("widget.copy")} size="xs" onClick={handleCopyCode}>
+            {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
+          </IconButton>
+        )}
+        {readyToRender && (
           <IconButton label={t("widget.export")} size="xs" onClick={handleExportHtml}>
             <DownloadIcon />
+          </IconButton>
+        )}
+        {src && sessionId && !inDialog && (
+          <IconButton label={t("widget.open_panel")} size="xs" onClick={handleOpenInPanel}>
+            <PanelRightOpenIcon />
           </IconButton>
         )}
         {inDialog ? (
@@ -393,7 +567,7 @@ export const WidgetCard = memo(function WidgetCard({
             <XIcon />
           </IconButton>
         ) : (
-          complete && (
+          readyToRender && (
             <IconButton label={t("widget.fullscreen")} size="xs" onClick={() => setFullscreen(true)}>
               <Maximize2Icon />
             </IconButton>
@@ -403,13 +577,56 @@ export const WidgetCard = memo(function WidgetCard({
     </div>
   );
 
-  const renderErrorBar = () => {
+  /** Flush 无框模式的右上角悬浮胶囊：平时隐去不抢内容视觉，悬停/聚焦/触屏时安静显现。 */
+  const renderFloatingActions = () => (
+    <div
+      className={cn(
+        "absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded-lg bg-popover/95 p-0.5 shadow-[var(--elevation-popover)] backdrop-blur-md transition-opacity duration-150",
+        "opacity-0 group-hover/widget:opacity-100 group-focus-within/widget:opacity-100 pointer-coarse:opacity-100",
+      )}
+    >
+      <IconButton
+        label={effectiveMode === "preview" ? t("widget.code") : t("widget.preview")}
+        size="xs"
+        onClick={() => {
+          userPickedTabRef.current = true;
+          setMode((prev) => (prev === "preview" ? "code" : "preview"));
+        }}
+      >
+        {effectiveMode === "preview" ? <CodeIcon /> : <EyeIcon />}
+      </IconButton>
+      <IconButton label={t("widget.reset")} size="xs" onClick={handleReset}>
+        <RotateCcwIcon />
+      </IconButton>
+      <IconButton label={t("widget.copy")} size="xs" onClick={handleCopyCode}>
+        {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
+      </IconButton>
+      <IconButton label={t("widget.export")} size="xs" onClick={handleExportHtml}>
+        <DownloadIcon />
+      </IconButton>
+      {src && sessionId && (
+        <IconButton label={t("widget.open_panel")} size="xs" onClick={handleOpenInPanel}>
+          <PanelRightOpenIcon />
+        </IconButton>
+      )}
+      <IconButton label={t("widget.fullscreen")} size="xs" onClick={() => setFullscreen(true)}>
+        <Maximize2Icon />
+      </IconButton>
+    </div>
+  );
+
+  const renderErrorBar = (detached: boolean) => {
     if (errors.length === 0 || effectiveMode !== "preview") return null;
     const latest = errors[errors.length - 1];
     return (
       <div
         role="alert"
-        className="flex shrink-0 items-center justify-between gap-2 border-t border-destructive/20 bg-destructive/6 px-3 py-2 text-xs text-destructive"
+        className={cn(
+          "flex shrink-0 items-center justify-between gap-2 bg-destructive/6 px-3 py-2 text-xs text-destructive",
+          detached
+            ? "mt-2 rounded-lg border border-destructive/20"
+            : "border-t border-destructive/20",
+        )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <AlertTriangleIcon className="size-3.5 shrink-0" />
@@ -450,7 +667,7 @@ export const WidgetCard = memo(function WidgetCard({
   const renderCode = (fillHeight: boolean) => (
     <div className={cn("overflow-auto bg-code", fillHeight ? "min-h-0 flex-1" : "max-h-[560px]")}>
       <CodeBlock
-        code={code}
+        code={effectiveCode}
         language="html"
         showLineNumbers
         className="rounded-none border-0 bg-transparent [&_code]:text-xs [&_pre]:!bg-transparent [&_pre]:text-xs"
@@ -458,40 +675,97 @@ export const WidgetCard = memo(function WidgetCard({
     </div>
   );
 
+  // Artifact 加载异常或非法 src 时给出安静的错误条。
+  if (artifactError && !effectiveCode) {
+    return (
+      <div
+        role="alert"
+        className="my-2 flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/6 px-3 py-2 text-xs text-destructive"
+      >
+        <AlertTriangleIcon className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">
+          {t("widget.load_failed", { error: artifactError })}
+        </span>
+      </div>
+    );
+  }
+
+  // Artifact 首次加载中：轻盈单行占位，不渲染 220px 滚动源码框。
+  if (artifactLoading || (!complete && Boolean(src))) {
+    return (
+      <div className="my-2 flex items-center gap-2 py-2 text-xs text-muted-foreground">
+        <Loader2Icon className="size-3.5 shrink-0 animate-spin text-text-tertiary" />
+        <Shimmer duration={1.8}>{resolvedTitle}</Shimmer>
+      </div>
+    );
+  }
+
+  // Flush 透明预览态（闭合完成且处于预览模式）无外层框体，直接融入正文流。
+  const showFlushInline = isFlush && readyToRender && effectiveMode === "preview";
+
   return (
     <TooltipProvider>
-      <div className="my-3 overflow-hidden rounded-xl border border-border bg-card">
-        {renderToolbar(false)}
-        {!complete ? (
-          <StreamingSource code={code} />
-        ) : fullscreen ? (
-          effectiveMode === "preview" ? (
-            <div style={{ height: inlineHeight }} className="bg-card" />
+      {showFlushInline ? (
+        <div className="group/widget relative my-2 bg-transparent">
+          {!fullscreen && renderFloatingActions()}
+          {fullscreen ? (
+            <div style={{ height: inlineHeight }} className="bg-transparent" />
           ) : (
-            renderCode(false)
-          )
-        ) : (
-          <>
-            <div className={cn(effectiveMode !== "preview" && "hidden")}>
-              <WidgetFrame
-                code={code}
-                title={resolvedTitle}
-                reloadNonce={reloadNonce}
-                maxHeight={maxInlineHeight}
-                initialHeight={inlineHeight}
-                suspended={effectiveMode !== "preview"}
-                onMeasuredHeight={(measured) => {
-                  writeCachedHeight(key, measured);
-                  setInlineHeight(measured);
-                }}
-                onError={pushError}
-              />
-            </div>
-            {effectiveMode === "code" && renderCode(false)}
-          </>
-        )}
-        {renderErrorBar()}
-      </div>
+            <WidgetFrame
+              code={effectiveCode}
+              title={resolvedTitle}
+              reloadNonce={reloadNonce}
+              chrome="flush"
+              tailwind={tailwind}
+              maxHeight={maxInlineHeight}
+              initialHeight={inlineHeight}
+              onMeasuredHeight={(measured) => {
+                writeCachedHeight(key, measured);
+                setInlineHeight(measured);
+              }}
+              onFillPrompt={handleFillPrompt}
+              onError={pushError}
+            />
+          )}
+          {renderErrorBar(true)}
+        </div>
+      ) : (
+        <div className="my-3 overflow-hidden rounded-xl border border-border bg-card">
+          {renderToolbar(false)}
+          {!complete ? (
+            <StreamingSource code={effectiveCode} />
+          ) : fullscreen ? (
+            effectiveMode === "preview" ? (
+              <div style={{ height: inlineHeight }} className="bg-card" />
+            ) : (
+              renderCode(false)
+            )
+          ) : (
+            <>
+              <div className={cn(effectiveMode !== "preview" && "hidden")}>
+                <WidgetFrame
+                  code={effectiveCode}
+                  title={resolvedTitle}
+                  reloadNonce={reloadNonce}
+                  chrome={chrome}
+                  tailwind={tailwind}
+                  maxHeight={maxInlineHeight}
+                  initialHeight={inlineHeight}
+                  suspended={effectiveMode !== "preview"}
+                  onMeasuredHeight={(measured) => {
+                    writeCachedHeight(key, measured);
+                    setInlineHeight(measured);
+                  }}
+                  onFillPrompt={handleFillPrompt}
+                  onError={pushError}
+                />
+              </div>
+              {effectiveMode === "code" && renderCode(false)}
+            </>
+          )}
+          {renderErrorBar(false)}
+        </div>
+      )}
 
       <Dialog open={fullscreen} onOpenChange={setFullscreen}>
         <DialogContent
@@ -500,21 +774,30 @@ export const WidgetCard = memo(function WidgetCard({
         >
           <DialogTitle className="sr-only">{resolvedTitle}</DialogTitle>
           {renderToolbar(true)}
-          <div className="flex min-h-0 flex-1 flex-col">
-            <div className={cn("flex min-h-0 flex-1 flex-col", effectiveMode !== "preview" && "hidden")}>
+          <div className="flex min-h-0 flex-1 flex-col bg-background">
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 flex-col",
+                isFlush && "p-4",
+                effectiveMode !== "preview" && "hidden",
+              )}
+            >
               <WidgetFrame
-                code={code}
+                code={effectiveCode}
                 title={resolvedTitle}
                 reloadNonce={reloadNonce}
+                chrome={chrome}
+                tailwind={tailwind}
                 initialHeight={initialHeight}
                 fillHeight
                 suspended={effectiveMode !== "preview"}
+                onFillPrompt={handleFillPrompt}
                 onError={pushError}
               />
             </div>
             {effectiveMode === "code" && renderCode(true)}
           </div>
-          {renderErrorBar()}
+          {renderErrorBar(false)}
         </DialogContent>
       </Dialog>
     </TooltipProvider>

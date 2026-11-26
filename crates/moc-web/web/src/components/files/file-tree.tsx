@@ -60,6 +60,7 @@ const NS_LABEL: Record<string, MsgKey> = {
   "local://": "ft.ns_plan",
   "artifact://jobs": "ft.ns_jobs",
   "artifact://artifacts": "ft.ns_artifacts",
+  "artifact://widgets": "ft.ns_widgets",
   "history://": "ft.ns_history",
   "skill://": "ft.ns_skill",
 };
