@@ -1,6 +1,7 @@
 // 新会话欢迎页：品牌标题 + 内嵌输入框 + 工作目录选择。
 
 import { CheckIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon } from "lucide-react";
+import { MocLogo, MocWordmark } from "@/components/common/moc-logo";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -108,6 +109,11 @@ export function WelcomeView({ sessionId }: { sessionId: string }) {
       </header>
       <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 pt-4 pb-16 sm:px-6">
         <div className="my-auto flex w-full max-w-[688px] flex-col">
+          <h1 className="mb-4 flex items-center gap-2.5 px-1 text-foreground select-none">
+            <MocLogo className="size-7" />
+            <MocWordmark className="h-7" />
+            <span className="sr-only">moc</span>
+          </h1>
           <ComposerBar sessionId={sessionId} inline />
           <div className="mt-1 flex flex-wrap items-center justify-between gap-2 px-1">
             <WorkspaceSwitch sessionId={sessionId} />

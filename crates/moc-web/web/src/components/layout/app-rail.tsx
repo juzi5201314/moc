@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Kbd } from "@/components/common/icon-button";
+import { MocLogo } from "@/components/common/moc-logo";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { type AppRoute, navigate, useRoute } from "@/lib/route";
@@ -84,6 +85,19 @@ export function AppRail({ hasSidebar }: { hasSidebar: boolean }) {
       className="flex w-[52px] shrink-0 flex-col items-center justify-between py-1.5 md:py-0"
     >
       <div className="flex flex-col items-center gap-1">
+        <div className="flex h-12 items-center justify-center">
+          <button
+            type="button"
+            aria-label="moc"
+            onClick={() => {
+              if (narrow) useLayout.getState().setSidebarOverlay(false);
+              navigate("agent");
+            }}
+            className="flex size-9 items-center justify-center rounded-[10px] text-foreground transition-colors outline-none hover:bg-black/[0.045] focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.06]"
+          >
+            <MocLogo className="size-5" />
+          </button>
+        </div>
         {TABS.map((tab) => (
           <RailButton
             key={tab.route}
