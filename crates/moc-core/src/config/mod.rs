@@ -15,7 +15,7 @@ use crate::CoreConfig;
 use crate::error::CoreError;
 use model::{
     FusionDefaults, ModelRoles, ResolvedModel, all_image_models, all_models, resolve_catalog,
-    resolve_image_one, resolve_selector, validate_models,
+    resolve_image_one, resolve_selector, resolve_title_model, validate_models,
 };
 use schema::{
     ConfigDocument, SandboxConfig, validate_compaction, validate_plugins, validate_skills,
@@ -31,7 +31,7 @@ mod schema;
 pub mod selection;
 pub mod web;
 
-pub use model::{ModelCapabilities, ROLE_INHERIT, ThinkingLevel};
+pub use model::{ModelCapabilities, ROLE_INHERIT, ROLE_LOCAL, ThinkingLevel};
 pub use schema::{
     BashConfig, CompactionConfig, CompactionMethod, CompactionThreshold, ContextFilesConfig,
     EditConfig, FeaturesConfig, FindConfig, GitConfig, GrepConfig, HOST_PLUGIN_KEYS, JobConfig,
@@ -45,6 +45,7 @@ pub use schema::{
 pub struct SessionSettings {
     pub dir: PathBuf,
     pub compress: bool,
+    pub title_language: String,
     pub retention: RetentionConfig,
 }
 
@@ -170,6 +171,19 @@ impl ResolvedConfig {
         resolve_selector(&self.providers, &self.fusion, selector)
     }
 
+    /// 解析会话标题生成模型；`local` 返回 `None`，未显式指定思考等级时关闭思考。
+    pub fn resolve_title_model(
+        &self,
+        session_selector: &str,
+    ) -> Result<Option<ResolvedModel>, CoreError> {
+        resolve_title_model(
+            &self.providers,
+            &self.fusion,
+            &self.roles.title,
+            session_selector,
+        )
+    }
+
     /// 每次从共享文件读取，保证不同前端进程能看到最新选择。
     pub fn last_model(&self) -> Result<Option<ResolvedModel>, CoreError> {
         Ok(selection::load(&self.home)?.and_then(|selector| self.resolve_model(&selector).ok()))
@@ -241,6 +255,12 @@ impl ResolvedConfig {
         if !matches!(document.language.as_str(), "" | "auto" | "zh" | "en") {
             return Err(CoreError::Config(t!("core.config.invalid_language").into()));
         }
+        let title_language = document.session.title_language.trim().to_owned();
+        if title_language.chars().any(char::is_control) {
+            return Err(CoreError::Config(
+                t!("core.config.invalid_title_language").into(),
+            ));
+        }
         validate_compaction(&document.compaction)?;
         schema::validate_tools(&document.tools)?;
         validate_skills(&document.skills)?;
@@ -276,6 +296,11 @@ impl ResolvedConfig {
             session: SessionSettings {
                 dir: session_dir,
                 compress: document.session.compress,
+                title_language: if title_language.is_empty() {
+                    "auto".into()
+                } else {
+                    title_language
+                },
                 retention: document.session.retention,
             },
             mcp: document.mcp,

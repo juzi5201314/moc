@@ -110,6 +110,8 @@ pub use sessions::short_session_id;
 pub struct LevelState {
     pub manual: Option<String>,
     pub remembered: std::collections::HashMap<String, String>,
+    /// 为真时未显式选择思考等级默认落到 `off`（如标题生成角色），不自动附带最高等级。
+    pub prefer_off: bool,
 }
 
 impl LevelState {
@@ -124,14 +126,26 @@ impl LevelState {
         self.manual = after.and_then(|entry| self.remembered.get(&entry.selector).cloned());
     }
 
-    /// 当前生效的等级：手动值仍在候选内就用它，否则用候选里最高的等级。
+    /// 当前生效的等级：手动值仍在候选内就用它；否则 `prefer_off` 取 `off`，其余取最高等级。
     pub fn resolve(&self, levels: &[String]) -> Option<String> {
         if let Some(manual) = self.manual.as_ref()
             && levels.contains(manual)
         {
             return Some(manual.clone());
         }
+        if self.prefer_off {
+            return levels.iter().find(|level| level.as_str() == "off").cloned();
+        }
         default_level(levels)
+    }
+
+    /// 选中 `entry` 时最终写回的 selector；`prefer_off` 且落到 `off` 时写裸 ID（省略 `:off`）。
+    pub fn resolved_selector(&self, entry: &ModelEntry) -> String {
+        let level = self.resolve(&entry.levels);
+        if self.prefer_off && level.as_deref() == Some("off") {
+            return entry.selector.clone();
+        }
+        entry.selector_with(level.as_deref())
     }
 }
 
@@ -970,8 +984,7 @@ impl Modal {
         let Modal::Model { level, .. } = self else {
             return None;
         };
-        let level = level.resolve(&entry.levels);
-        Some((entry, entry.selector_with(level.as_deref())))
+        Some((entry, level.resolved_selector(entry)))
     }
 
     /// 把错误交给当前模态；模态没有显示位置（帮助、上下文占用等）时返回 `false`，

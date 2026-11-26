@@ -52,6 +52,8 @@ opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
 role_inherit = { zh = "沿用父 session 当前 model", en = "Inherit the parent session's model" }
 role_none = { zh = "禁用 Explorer subagent", en = "Disable the Explorer subagent" }
+role_title_inherit = { zh = "沿用当前 session 主 model（默认关闭思考）", en = "Inherit the session's main model (thinking off by default)" }
+role_title_local = { zh = "无 model 参与（本地规则生成）", en = "Local rules (no model call)" }
 opt_full = { zh = "full", en = "full" }
 opt_steering = { zh = "steer", en = "steer" }
 opt_interrupt = { zh = "interrupt", en = "interrupt" }
@@ -190,6 +192,8 @@ price_output = { zh = "Output", en = "Output" }
 price_cache_read = { zh = "Cache read", en = "Cache read" }
 price_cache_write = { zh = "Cache write", en = "Cache write" }
 custom_level = { zh = "Custom", en = "Custom" }
+title_lang_auto = { zh = "Auto（跟随首条消息语言）", en = "Auto (match first message)" }
+title_lang_custom = { zh = "Custom…", en = "Custom…" }
 unset = { zh = "Unset", en = "Unset" }
 none = { zh = "None", en = "None" }
 default_list = { zh = "Default (%{items})", en = "Default (%{items})" }
@@ -708,6 +712,8 @@ maint_confirm = { zh = "确认执行维护？预计清理 %{count} 个临时文�
 azure_version = { zh = "api-version 不能为空且不能包含空白，例如 2024-10-21。", en = "api-version cannot be empty or contain whitespace, e.g. 2024-10-21." }
 azure_title = { zh = "Azure API Version", en = "Azure API Version" }
 azure_hint = { zh = "输入 api-version，例如 2024-10-21", en = "Enter api-version, e.g. 2024-10-21" }
+title_lang_custom_hint = { zh = "输入语言名称或代码，例如 繁體中文、粤语、Русский", en = "Enter a language name or code, e.g. Traditional Chinese, Russian" }
+title_lang_custom_invalid = { zh = "语言不能为空，且不能包含控制字符或换行。", en = "Language must be a non-empty single line without control characters." }
 add_mcp_title = { zh = "Add MCP Server", en = "Add MCP Server" }
 add_mcp_hint = { zh = "输入 MCP server ID，例如 filesystem", en = "Enter an MCP server ID, e.g. filesystem" }
 add_hint_wrong_tab = { zh = "请切换到 Providers 或 MCP 页后再添加条目。", en = "Switch to the Providers or MCP tab to add entries." }

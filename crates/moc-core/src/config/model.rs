@@ -60,8 +60,10 @@ impl Default for ModelCatalog {
     }
 }
 
-/// 探索子代理选择器：沿用父会话当前模型。
+/// 模型角色选择器：沿用当前/父会话模型。
 pub const ROLE_INHERIT: &str = "inherit";
+/// 会话标题角色选择器：不调用模型，使用本地规则生成。
+pub const ROLE_LOCAL: &str = "local";
 
 /// Fusion 选择器别名：展开为 `[models.fusion]` 里配置的 lead/sidekick 组合。
 pub const FUSION_ALIAS: &str = "fusion";
@@ -112,12 +114,14 @@ pub struct FusionModels {
 #[serde(default, deny_unknown_fields)]
 pub struct ModelRoles {
     pub explore: String,
+    pub title: String,
 }
 
 impl Default for ModelRoles {
     fn default() -> Self {
         Self {
-            explore: "inherit".into(),
+            explore: ROLE_INHERIT.into(),
+            title: ROLE_INHERIT.into(),
         }
     }
 }
@@ -1056,7 +1060,36 @@ pub(super) fn validate_models(
             )
         })?;
     }
+    if !matches!(catalog.roles.title.as_str(), ROLE_INHERIT | ROLE_LOCAL) {
+        resolve_selector(providers, &catalog.fusion, &catalog.roles.title).map_err(|error| {
+            CoreError::Config(
+                t!("core.err.title_model_unparsable", detail = error.detail()).into_owned(),
+            )
+        })?;
+    }
     Ok(())
+}
+
+/// 解析会话标题生成模型：`local` 返回 `None`；`inherit` 沿用主会话模型（Fusion 取 lead）
+/// 并强制关闭思考；显式模型未带 `:level` 时同样关闭思考，显式带 `:level` 时尊重该等级。
+pub(super) fn resolve_title_model(
+    providers: &BTreeMap<String, ResolvedProvider>,
+    fusion: &FusionDefaults,
+    role: &str,
+    session_selector: &str,
+) -> Result<Option<ResolvedModel>, CoreError> {
+    if role == ROLE_LOCAL {
+        return Ok(None);
+    }
+    if role == ROLE_INHERIT {
+        let base = resolve_selector(providers, fusion, session_selector)?;
+        return resolve_one(providers, &base.id, Some(ThinkingLevel::Off)).map(Some);
+    }
+    if is_fusion_selector(role) {
+        let base = resolve_selector(providers, fusion, role)?;
+        return resolve_one(providers, &base.id, Some(ThinkingLevel::Off)).map(Some);
+    }
+    resolve_one(providers, role, Some(ThinkingLevel::Off)).map(Some)
 }
 
 #[cfg(test)]

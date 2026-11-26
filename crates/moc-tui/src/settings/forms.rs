@@ -171,6 +171,12 @@ fn edit_key(
             }
             return false;
         }
+        Outcome::Custom => {
+            if let EditTarget::Field(path) = edit.target {
+                panel.begin_custom_value(path, &edit.title);
+            }
+            return false;
+        }
         Outcome::Submit { kind, text } => apply_edit(panel, app, connection, &edit, &kind, &text),
         Outcome::Value(value) => apply_value(panel, app, connection, &edit, value),
     };
@@ -545,6 +551,18 @@ fn apply_edit(
             panel.commit(&t!("tui.snap.azure_endpoint"), app, connection, |panel| {
                 panel.set_value(path, value);
                 Ok(Store::Core)
+            })?;
+        }
+        EditTarget::CustomValue(path) => {
+            let value = text.trim();
+            anyhow::ensure!(
+                !value.is_empty() && !value.chars().any(char::is_control),
+                "{}",
+                t!("tui.form.title_lang_custom_invalid")
+            );
+            panel.commit(label, app, connection, |panel| {
+                panel.set_value(path, json!(value));
+                Ok(Store::of(path))
             })?;
         }
         EditTarget::Model(provider) => {

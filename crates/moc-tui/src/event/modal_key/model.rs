@@ -332,8 +332,7 @@ pub(super) fn handle(
                                 );
                             }
                         } else {
-                            let selector =
-                                entry.selector_with(level.resolve(&entry.levels).as_deref());
+                            let selector = level.resolved_selector(entry);
                             match target {
                                 crate::modal::ModelTarget::Config { path, label } => {
                                     actions.config_pick =

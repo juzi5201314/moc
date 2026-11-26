@@ -52,6 +52,64 @@ impl SessionTable {
         Ok(())
     }
 
+    /// 仅当当前标题仍等于 `expected` 且新标题不同于旧标题时原子改名；
+    /// 用于后台异步标题生成，防止覆盖用户在生成期间手动 `/rename` 的标题。
+    pub async fn rename_if_matches(
+        &self,
+        session_id: &str,
+        expected: &str,
+        new_title: &str,
+    ) -> Result<Option<moc_protocol::methods::SessionInfo>, CoreError> {
+        let title = super::sanitize_title(new_title);
+        if title.is_empty() || title == expected {
+            return Ok(None);
+        }
+        let record = self.get(session_id).await?;
+        let use_lease = self.locking;
+        if use_lease {
+            self.ensure_write_lease(session_id, &record, "moc-core")
+                .await?;
+        }
+        let expected = expected.to_owned();
+        let sid = session_id.to_owned();
+        tokio::spawn(async move {
+            let _append = record.append_lock.lock().await;
+            let _lease = if use_lease {
+                Some(record.lease.lock().clone().ok_or_else(|| {
+                    CoreError::Session(t!("core.err.lease_released").into_owned())
+                })?)
+            } else {
+                None
+            };
+            if !record.active.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            let entry = {
+                let state = record.state.lock().await;
+                if state.session.title != expected {
+                    return Ok(None);
+                }
+                Entry::from_payload(
+                    EntryPayload::TitleChange { title },
+                    state.last_entry_id.clone(),
+                    now_ms(),
+                )
+            };
+            let file_slot = record.file.lock().await;
+            if let Some(file) = file_slot.as_ref() {
+                file.append(&entry, None).await?;
+            }
+            let mut state = record.state.lock().await;
+            state.apply_entry(entry);
+            let mut info = state.session_info();
+            drop(state);
+            info.lock = super::lock::read(record.paths.lock_file(&sid));
+            Ok(Some(info))
+        })
+        .await
+        .map_err(|error| CoreError::Session(t!("core.err.session_write_interrupted", error = error).into_owned()))?
+    }
+
     /// 追加新 entry；持有状态锁时不跨文件 I/O 的 await。
     ///
     /// transcript 文件还不存在时（新会话尚未写盘），非消息条目只应用到内存：

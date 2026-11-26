@@ -298,6 +298,9 @@ rpc.on("session/update", (params: SessionUpdateParams) => {
       if (view) applyUpdate(view, update);
     }),
   );
+  if (update.type === "title_changed") {
+    useSessions.getState().patchTitle(sessionId, update.title);
+  }
   if (update.type === "prompt_started") {
     useSessionMeta.getState().markRead(sessionId);
   } else if (update.type === "prompt_finished" && shouldMarkUnread(sessionId)) {

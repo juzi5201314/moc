@@ -251,6 +251,8 @@ pub enum EditTarget {
     Field(Vec<String>),
     /// 选中 Azure 端点后填写 `api_version`；路径指向 `providers.<p>.endpoint`。
     Azure(Vec<String>),
+    /// 单选列表里选「自定义…」后填写自由文本（如 `session.title_language`）。
+    CustomValue(Vec<String>),
     Model(String),
     /// 克隆供应商为新 ID。
     CloneProvider(String),
@@ -359,19 +361,30 @@ impl SettingsPanel {}
 /// 走共用模型选择器的字段（`models.roles.*`）的名字；其余路径返回 `None`。
 fn model_role(path: &[String]) -> Option<&str> {
     match path {
-        [root, roles, role] if root == "models" && roles == "roles" && role == "explore" => {
+        [root, roles, role]
+            if root == "models"
+                && roles == "roles"
+                && matches!(role.as_str(), "explore" | "title") =>
+        {
             Some(role)
         }
         _ => None,
     }
 }
 
-/// Explorer 可继承父模型或彻底禁用；Fusion 选择不受影响。
+/// 角色伪值选项：排在真实模型前面；Fusion 选择不受影响。
 fn role_specials(role: &str) -> Vec<(&'static str, String)> {
     match role {
         "explore" => vec![
             ("inherit", t!("tui.settings.role_inherit").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),
+        ],
+        "title" => vec![
+            (
+                "inherit",
+                t!("tui.settings.role_title_inherit").into_owned(),
+            ),
+            ("local", t!("tui.settings.role_title_local").into_owned()),
         ],
         _ => vec![],
     }

@@ -25,7 +25,7 @@ vi.mock("@/store/lifecycle", () => ({
   setSessionFastMode: vi.fn(() => Promise.resolve()),
 }));
 
-import { ModelPicker } from "./model-select-popover";
+import { ModelPicker, RoleModelPicker } from "./model-select-popover";
 
 const initialUi = useUi.getState();
 const initialLocale = useI18n.getState().locale;
@@ -87,4 +87,33 @@ it("搜索无结果后可恢复模型列表", async () => {
   await waitFor(() => expect(view.queryByRole("option", { name: "first" })).toBeNull());
   fireEvent.change(search, { target: { value: "" } });
   await waitFor(() => expect(view.getByRole("option", { name: "first" })).toBeTruthy());
+});
+
+it("RoleModelPicker 支持角色特殊项、隐藏 Fusion 且 preferOff 选中最近模型不带思考等级", () => {
+  state.models = [
+    { id: "provider/first", display_name: "First", thinking_levels: ["low", "high"] },
+  ];
+  state.recent = ["provider/first:high", "fusion:provider/first:high+provider/first:low"];
+  const onChange = vi.fn();
+  const view = render(
+    <RoleModelPicker
+      value="inherit"
+      displayLabel="沿用主模型"
+      specials={[
+        { value: "inherit", label: "沿用主模型" },
+        { value: "local", label: "本地规则" },
+      ]}
+      preferOff
+      ariaLabel="Session Title"
+      onChange={onChange}
+    />,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Session Title" }));
+  expect(view.queryByRole("option", { name: /Fusion/ })).toBeNull();
+  const options = view.getAllByRole("option");
+  expect(options[0].textContent).toContain("沿用主模型");
+  expect(options[1].textContent).toContain("本地规则");
+  // 最近使用条目去掉了会话的 :high 后缀，点选后写回裸模型 ID（默认关闭思考）。
+  fireEvent.click(options[2]);
+  expect(onChange).toHaveBeenCalledWith("provider/first");
 });

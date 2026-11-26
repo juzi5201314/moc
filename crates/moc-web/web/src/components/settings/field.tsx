@@ -31,6 +31,134 @@ import {
 import { useSettings, writeField } from "./settings-store";
 
 const INHERIT = "__inherit__";
+const CUSTOM_LANG = "__custom__";
+
+const TITLE_LANG_PRESETS: readonly { value: string; label?: string }[] = [
+  { value: "auto" },
+  { value: "zh", label: "中文 (zh)" },
+  { value: "en", label: "English (en)" },
+  { value: "ja", label: "日本語 (ja)" },
+  { value: "ko", label: "한국어 (ko)" },
+  { value: "fr", label: "Français (fr)" },
+  { value: "de", label: "Deutsch (de)" },
+  { value: "es", label: "Español (es)" },
+];
+
+const TITLE_LANG_PRESET_SET = new Set(TITLE_LANG_PRESETS.map((item) => item.value));
+
+/** 标题生成语言编辑器：内置常见语言下拉 + 选择 Custom 时展开自由输入框。 */
+function TitleLanguageEditor({
+  field,
+  explicit,
+  fallback,
+  onError,
+}: {
+  field: ConfigField;
+  explicit: unknown;
+  fallback: unknown;
+  onError: (error: string | null) => void;
+}) {
+  const t = useT();
+  const explicitText = typeof explicit === "string" ? explicit.trim() : "";
+  const fallbackText = typeof fallback === "string" && fallback.trim() ? fallback.trim() : "auto";
+  const isCustomExplicit = explicitText !== "" && !TITLE_LANG_PRESET_SET.has(explicitText);
+  const [customMode, setCustomMode] = useState(isCustomExplicit);
+  const [draft, setDraft] = useState(isCustomExplicit ? explicitText : "");
+
+  useEffect(() => {
+    setCustomMode(isCustomExplicit);
+    setDraft(isCustomExplicit ? explicitText : "");
+  }, [explicitText, isCustomExplicit]);
+
+  const presetLabel = (value: string) => {
+    if (value === "auto") return t("ss.title_lang_auto");
+    return TITLE_LANG_PRESETS.find((item) => item.value === value)?.label ?? value;
+  };
+
+  const selectValue = customMode ? CUSTOM_LANG : explicitText ? explicitText : INHERIT;
+
+  const commitCustom = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      if (isCustomExplicit) {
+        setDraft(explicitText);
+      } else {
+        setCustomMode(false);
+      }
+      onError(null);
+      return;
+    }
+    if (
+      [...trimmed].some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 32 || code === 127;
+      })
+    ) {
+      onError(t("ss.title_lang_custom_err"));
+      return;
+    }
+    onError(null);
+    if (trimmed !== explicitText) void writeField(field.path, trimmed);
+  };
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Select
+        value={selectValue}
+        onValueChange={(value) => {
+          onError(null);
+          if (value === CUSTOM_LANG) {
+            setCustomMode(true);
+            setDraft(isCustomExplicit ? explicitText : "");
+            return;
+          }
+          setCustomMode(false);
+          void writeField(field.path, value === INHERIT ? undefined : value);
+        }}
+      >
+        <SelectTrigger
+          size="sm"
+          className="h-8 w-full rounded-lg text-ui shadow-none"
+          aria-label={field.label}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={INHERIT}>
+            {t("sf.default_of", { value: presetLabel(fallbackText) })}
+          </SelectItem>
+          {TITLE_LANG_PRESETS.map((item) => (
+            <SelectItem key={item.value} value={item.value}>
+              {presetLabel(item.value)}
+            </SelectItem>
+          ))}
+          <SelectItem value={CUSTOM_LANG}>{t("ss.title_lang_custom")}</SelectItem>
+        </SelectContent>
+      </Select>
+      {customMode && (
+        <Input
+          type="text"
+          value={draft}
+          placeholder={t("ss.title_lang_custom_ph")}
+          aria-label={t("ss.title_lang_custom")}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commitCustom}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+            if (event.key === "Escape") {
+              setDraft(isCustomExplicit ? explicitText : "");
+              if (!isCustomExplicit) setCustomMode(false);
+              onError(null);
+            }
+          }}
+          className="h-8 rounded-lg text-ui shadow-none"
+        />
+      )}
+    </div>
+  );
+}
 
 /** 字段在当前范围的显式值与回落值（继承 → 默认）。 */
 export function fieldValues(doc: SettingsDocument, path: string[]) {
@@ -258,11 +386,22 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
   const isTokenCount = isModelField && (leaf === "context_window" || leaf === "max_output_tokens");
   const isPricing = isModelField && leaf === "pricing";
   const isThinkingLevels = isModelField && leaf === "thinking_levels";
+  const isTitleLanguage =
+    field.path.length === 2 && field.path[0] === "session" && leaf === "title_language";
 
   let editor: ReactNode;
   let wide = kind.type === "multiline" || kind.type === "object" || kind.type === "json";
 
-  if (isPricing) {
+  if (isTitleLanguage) {
+    editor = (
+      <TitleLanguageEditor
+        field={field}
+        explicit={explicit}
+        fallback={fallback}
+        onError={setError}
+      />
+    );
+  } else if (isPricing) {
     wide = true;
     editor = (
       <PricingEditor path={field.path} explicit={explicit} fallback={fallback} onError={setError} />

@@ -58,7 +58,7 @@ async fn closing_modal_resumes_queue_after_turn_finishes() {
         .await;
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("config.toml"), format!(
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
+        "language='zh'\n[models.roles]\ndefault='test/model'\ntitle='local'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
         upstream.uri(),
     )).unwrap();
     let core = Core::new(CoreConfig {

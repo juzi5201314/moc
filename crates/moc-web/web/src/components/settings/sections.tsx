@@ -3,21 +3,13 @@
 import { Loader2Icon, MonitorIcon, MoonIcon, RefreshCwIcon, SunIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { RoleModelPicker, type SpecialModelOption } from "@/components/chat/model-select-popover";
 import { Kbd } from "@/components/common/icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
-import { groupByProvider, modelName, parseSelector } from "@/lib/models";
+import { modelName, parseSelector } from "@/lib/models";
 import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 import { type DetailLevel, LEVEL_LABEL } from "@/lib/tool-view";
 import { cn } from "@/lib/utils";
@@ -38,8 +30,6 @@ import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { FieldRow, fieldValues, SettingRow } from "./field";
 import { useSettings, writeField } from "./settings-store";
-
-const INHERIT = "__inherit__";
 
 const DETAIL_OPTIONS = (["hidden", "brief", "full"] as const).map((value) => ({
   value,
@@ -296,7 +286,7 @@ export function ShortcutsSection() {
 
 // ---------- 模型角色 ----------
 
-/** 模型 selector 编辑器：模型下拉 + 思考强度下拉，写成 `provider/model[:level]`。 */
+/** 模型 selector 编辑器：复用聊天栏可搜索模型弹窗，支持角色特殊选项与思考强度选择。 */
 function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDocument }) {
   const t = useT();
   const models = useConnection(selectModels);
@@ -304,18 +294,51 @@ function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDoc
   const selector = typeof explicit === "string" ? explicit : "";
   const parsed = parseSelector(selector, models);
   const fallbackText = typeof fallback === "string" && fallback ? fallback : "";
-  const levels = parsed.model?.thinking_levels ?? [];
-  const inherited = selector === "inherit";
   const explorer = field.path[1] === "roles" && field.path[2] === "explore";
-  const unknown = selector && !parsed.model && !inherited && !(explorer && selector === "none");
+  const titleRole = field.path[1] === "roles" && field.path[2] === "title";
 
   let fallbackLabel = t("common.default");
-  if (fallbackText === "inherit") fallbackLabel = t("ss.inherit_parent");
+  if (explorer && fallbackText === "inherit") fallbackLabel = t("ss.inherit_parent");
   else if (explorer && fallbackText === "none") fallbackLabel = t("ss.inherit_none_explorer");
+  else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.inherit_title_main");
+  else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.inherit_title_local");
   else if (fallbackText) fallbackLabel = t("ss.default_model", { model: modelName(fallbackText) });
 
-  const write = (id: string, level?: string) =>
-    void writeField(field.path, id ? (level ? `${id}:${level}` : id) : undefined);
+  const specials: SpecialModelOption[] = [
+    { value: "", label: fallbackLabel, keywords: ["default"] },
+  ];
+  if (explorer) {
+    specials.push(
+      { value: "inherit", label: t("ss.use_parent"), keywords: ["inherit", "parent"] },
+      { value: "none", label: t("ss.disable_explorer"), keywords: ["none", "disable"] },
+    );
+  } else if (titleRole) {
+    specials.push(
+      { value: "inherit", label: t("ss.title_inherit"), keywords: ["inherit", "main"] },
+      { value: "local", label: t("ss.title_local"), keywords: ["local", "heuristic"] },
+    );
+  }
+
+  let displayLabel: string;
+  let displayLevel: string | undefined;
+  if (!selector) {
+    displayLabel = fallbackLabel;
+  } else if (explorer && selector === "inherit") {
+    displayLabel = t("ss.use_parent");
+  } else if (explorer && selector === "none") {
+    displayLabel = t("ss.disable_explorer");
+  } else if (titleRole && selector === "inherit") {
+    displayLabel = t("ss.title_inherit");
+  } else if (titleRole && selector === "local") {
+    displayLabel = t("ss.title_local");
+  } else if (parsed.model) {
+    displayLabel = modelName(parsed.id);
+    displayLevel = parsed.level && parsed.level !== "off" ? parsed.level : undefined;
+  } else {
+    displayLabel = t("ss.not_found", { id: parsed.id });
+  }
+
+  const write = (next: string) => void writeField(field.path, next ? next : undefined);
 
   return (
     <SettingRow
@@ -325,60 +348,15 @@ function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDoc
       overridden={explicit !== undefined}
       onReset={() => write("")}
     >
-      <div className="flex gap-1.5">
-        <Select
-          value={selector ? parsed.id : INHERIT}
-          onValueChange={(value) => write(value === INHERIT ? "" : value)}
-        >
-          <SelectTrigger size="sm" className="h-8 min-w-0 flex-1 rounded-lg text-ui shadow-none">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={INHERIT}>{fallbackLabel}</SelectItem>
-            {explorer && (
-              <>
-                <SelectItem value="inherit">{t("ss.use_parent")}</SelectItem>
-                <SelectItem value="none">{t("ss.disable_explorer")}</SelectItem>
-              </>
-            )}
-            {unknown && (
-              <SelectItem value={parsed.id}>{t("ss.not_found", { id: parsed.id })}</SelectItem>
-            )}
-            {groupByProvider(models).map(([provider, list]) => (
-              <SelectGroup key={provider}>
-                <SelectLabel className="text-2xs">{provider}</SelectLabel>
-                {list.map((model) => (
-                  <SelectItem key={model.id} value={model.id}>
-                    {modelName(model.id)}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            ))}
-          </SelectContent>
-        </Select>
-        {levels.length > 0 && (
-          <Select
-            value={parsed.level ?? INHERIT}
-            onValueChange={(value) => write(parsed.id, value === INHERIT ? undefined : value)}
-          >
-            <SelectTrigger
-              size="sm"
-              className="h-8 w-[84px] shrink-0 rounded-lg text-ui shadow-none"
-              aria-label={t("mp.level")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={INHERIT}>{t("common.default")}</SelectItem>
-              {levels.map((level) => (
-                <SelectItem key={level} value={level}>
-                  {level}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-      </div>
+      <RoleModelPicker
+        value={selector}
+        displayLabel={displayLabel}
+        displayLevel={displayLevel}
+        specials={specials}
+        preferOff={titleRole}
+        ariaLabel={field.label}
+        onChange={write}
+      />
     </SettingRow>
   );
 }

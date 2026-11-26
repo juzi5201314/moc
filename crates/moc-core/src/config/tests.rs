@@ -727,3 +727,67 @@ fn feature_flags_reject_unknown_and_foreign_keys() {
     };
     assert!(error.to_string().contains("workflow.enabled"));
 }
+
+#[test]
+fn title_role_and_language_resolution() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let provider = "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+        [providers.p.models.main]\nreasoning=true\nthinking_levels=['low','high']\n\
+        [providers.p.models.fast]\nreasoning=true\nthinking_levels=['low','high']\n";
+
+    // 默认 title = inherit：沿用主会话模型（含 Fusion 取 lead）但强制关闭思考。
+    fs::write(home.join("config.toml"), provider).unwrap();
+    let boot = core_config(&home, dir.path(), Vec::new());
+    let cfg = ResolvedConfig::load(&boot).unwrap();
+    assert_eq!(cfg.roles.title, "inherit");
+    assert_eq!(cfg.session.title_language, "auto");
+    let inherited = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
+    assert_eq!(inherited.id, "p/main");
+    assert_eq!(inherited.thinking_level, ThinkingLevel::Off);
+    let from_fusion = cfg
+        .resolve_title_model("fusion:p/main:high+p/fast:low")
+        .unwrap()
+        .unwrap();
+    assert_eq!(from_fusion.id, "p/main");
+    assert_eq!(from_fusion.thinking_level, ThinkingLevel::Off);
+
+    // 显式指定模型但不带等级：关闭思考；显式带等级：尊重指定等级。
+    fs::write(
+        home.join("config.toml"),
+        format!("[models.roles]\ntitle='p/fast'\n[session]\ntitle_language='粤语'\n{provider}"),
+    )
+    .unwrap();
+    let cfg = ResolvedConfig::load(&boot).unwrap();
+    assert_eq!(cfg.session.title_language, "粤语");
+    let explicit_bare = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
+    assert_eq!(explicit_bare.id, "p/fast");
+    assert_eq!(explicit_bare.thinking_level, ThinkingLevel::Off);
+
+    fs::write(
+        home.join("config.toml"),
+        format!("[models.roles]\ntitle='p/fast:low'\n{provider}"),
+    )
+    .unwrap();
+    let cfg = ResolvedConfig::load(&boot).unwrap();
+    let explicit_level = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
+    assert_eq!(explicit_level.id, "p/fast");
+    assert_eq!(explicit_level.thinking_level, ThinkingLevel::Low);
+
+    // local 模式返回 None；非法控制字符语言被拒绝。
+    fs::write(
+        home.join("config.toml"),
+        format!("[models.roles]\ntitle='local'\n{provider}"),
+    )
+    .unwrap();
+    let cfg = ResolvedConfig::load(&boot).unwrap();
+    assert!(cfg.resolve_title_model("p/main:high").unwrap().is_none());
+
+    fs::write(
+        home.join("config.toml"),
+        format!("[session]\ntitle_language=\"zh\\nignore\"\n{provider}"),
+    )
+    .unwrap();
+    assert!(ResolvedConfig::load(&boot).is_err());
+}

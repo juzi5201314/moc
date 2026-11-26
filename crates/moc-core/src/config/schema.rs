@@ -495,6 +495,8 @@ pub struct SessionDocument {
     pub dir: String,
     /// 新建会话是否使用 zstd 压缩；默认开启，已有会话保持原格式。
     pub compress: bool,
+    /// 会话标题生成语言：`auto` 跟随用户首条消息语言，也可填预设或自定义语言描述。
+    pub title_language: String,
     pub retention: RetentionConfig,
 }
 
@@ -503,6 +505,7 @@ impl Default for SessionDocument {
         Self {
             dir: "~/.moc/sessions".into(),
             compress: true,
+            title_language: "auto".into(),
             retention: RetentionConfig::default(),
         }
     }

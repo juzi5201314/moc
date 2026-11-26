@@ -47,6 +47,16 @@ import { openSettings, useUi } from "@/store/ui";
 const FUSION_VALUE = "fusion";
 /** 「最近使用」项的 cmdk value 前缀：同一模型可同时出现在最近使用与供应商分组，value 不能相同。 */
 const RECENT_PREFIX = "recent:";
+/** 角色特殊项（inherit / local / none / 默认回落）的 cmdk value 前缀，避免与空串或模型 ID 撞名。 */
+const SPECIAL_PREFIX = "special:";
+
+/** 模型选择器顶部的角色特殊项（如继承、本地生成、禁用或恢复默认）。 */
+export type SpecialModelOption = {
+  /** 写回配置的伪值；空串表示删除当前作用域覆写、回到默认/继承值。 */
+  value: string;
+  label: string;
+  keywords?: string[];
+};
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -171,19 +181,26 @@ function PriceGrid({ pricing }: { pricing: ModelPricing }) {
 function ModelCard({
   model,
   level,
+  preferOff,
   fast,
   onLevel,
   onFast,
 }: {
   model: ModelInfo;
   level: string | undefined;
+  /** 为真时在思考强度列表中补入 `off`（用于标题模型等默认关闭思考的角色）。 */
+  preferOff?: boolean;
   fast: boolean;
   onLevel: (level: string) => void;
-  /** 会话级开关；非会话目标（新会话模型）不传，行整体隐藏。 */
+  /** 会话级开关；非会话目标（新会话模型、设置角色）不传，行整体隐藏。 */
   onFast?: (next: boolean) => void;
 }) {
   const t = useT();
-  const levels = model.thinking_levels ?? [];
+  const baseLevels = model.thinking_levels ?? [];
+  const levels =
+    preferOff && reasoningLevels(model).length > 0 && !baseLevels.includes("off")
+      ? ["off", ...baseLevels]
+      : baseLevels;
   const meta = [
     providerOf(model.id),
     model.context_window ? t("mp.ctx", { n: compactTokens(model.context_window) }) : "",
@@ -345,11 +362,23 @@ function FusionCard({
 function PickerPanel({
   selector,
   sessionId,
+  specials,
+  allowFusion = true,
+  showManage = true,
+  preferOff = false,
   onPick,
   onClose,
 }: {
   selector: string;
   sessionId?: string;
+  /** 角色专属伪值项，排在列表最前。 */
+  specials?: SpecialModelOption[];
+  /** 是否允许选择 Fusion 组合（设置页角色与槽位关闭）。 */
+  allowFusion?: boolean;
+  /** 是否在底部显示「Manage providers」跳转入口。 */
+  showManage?: boolean;
+  /** 未显式带 `:level` 的模型默认落到 `off`（标题生成角色）。 */
+  preferOff?: boolean;
   onPick: (next: string) => void;
   onClose: () => void;
 }) {
@@ -360,9 +389,12 @@ function PickerPanel({
   const info = useTranscript((state) => (sessionId ? state.bySession[sessionId]?.info : undefined));
   const fast = Boolean(info?.fast_mode);
 
-  const fusion = parseFusion(selector);
+  const fusion = allowFusion ? parseFusion(selector) : null;
   const parsed = parseSelector(selector, models);
-  const [active, setActive] = useState(fusion ? FUSION_VALUE : parsed.id);
+  const isSpecialSelected = Boolean(specials?.some((option) => option.value === selector));
+  const [active, setActive] = useState(
+    isSpecialSelected ? `${SPECIAL_PREFIX}${selector}` : fusion ? FUSION_VALUE : parsed.id,
+  );
   const [search, setSearch] = useState("");
   // 只有高亮项挂这个 ref；换高亮时换成新的锚对象，Popper 据此重新定位。
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -389,9 +421,30 @@ function PickerPanel({
     () => fusion ?? fusionDefaults ?? { lead: selector, sidekick: "" },
   );
 
-  /** 该模型被选中时实际生效的思考等级：当前模型取会话等级，其余沿用能保留的等级。 */
+  // 非 Fusion 场景过滤掉最近使用里的 Fusion；preferOff 角色去掉会话最近记录的思考等级并去重，避免误带高思考等级。
+  const visibleRecents = useMemo(() => {
+    const filtered = allowFusion ? recents : recents.filter((item) => !parseFusion(item));
+    if (!preferOff) return filtered;
+    const seen = new Set<string>();
+    const bare: string[] = [];
+    for (const item of filtered) {
+      const id = parseSelector(item, models).id;
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        bare.push(id);
+      }
+    }
+    return bare;
+  }, [allowFusion, models, preferOff, recents]);
+
+  /** 该模型被选中时实际生效的思考等级：`preferOff` 未显式指定时落到 `off`，其余沿用能保留的等级。 */
   const levelFor = (model: ModelInfo): string | undefined => {
-    if (!fusion && model.id === parsed.id) return parsed.level;
+    const hasReasoning = reasoningLevels(model).length > 0;
+    if (!fusion && model.id === parsed.id) {
+      if (parsed.level) return parsed.level;
+      return preferOff && hasReasoning ? "off" : undefined;
+    }
+    if (preferOff) return hasReasoning ? "off" : undefined;
     return parsed.level && model.thinking_levels?.includes(parsed.level) ? parsed.level : undefined;
   };
 
@@ -402,11 +455,15 @@ function PickerPanel({
 
   const pickModel = (model: ModelInfo) => {
     const level = levelFor(model);
+    if (preferOff && (!level || level === "off")) {
+      pick(model.id);
+      return;
+    }
     pick(level ? `${model.id}:${level}` : model.id);
   };
 
   const pickLevel = (model: ModelInfo, level: string) => {
-    const next = `${model.id}:${level}`;
+    const next = preferOff && level === "off" ? model.id : `${model.id}:${level}`;
     if (next !== selector) onPick(next);
   };
 
@@ -424,18 +481,22 @@ function PickerPanel({
   /** 高亮到最近使用的 Fusion 组合时，详情卡的草稿换成该组合。 */
   const highlight = (value: string) => {
     setActive(value);
-    const pair = value.startsWith(RECENT_PREFIX)
-      ? parseFusion(value.slice(RECENT_PREFIX.length))
-      : null;
+    const pair =
+      allowFusion && value.startsWith(RECENT_PREFIX)
+        ? parseFusion(value.slice(RECENT_PREFIX.length))
+        : null;
     if (pair) setDraft(pair);
   };
 
+  const specialActive = active.startsWith(SPECIAL_PREFIX);
   const recent = active.startsWith(RECENT_PREFIX) ? active.slice(RECENT_PREFIX.length) : null;
-  const fusionActive = active === FUSION_VALUE || Boolean(recent && parseFusion(recent));
+  const fusionActive =
+    allowFusion && (active === FUSION_VALUE || Boolean(recent && parseFusion(recent)));
   const recentParsed = recent && !fusionActive ? parseSelector(recent, models) : null;
-  const activeModel = fusionActive
-    ? undefined
-    : models.find((model) => model.id === (recentParsed?.id ?? active));
+  const activeModel =
+    specialActive || fusionActive
+      ? undefined
+      : models.find((model) => model.id === (recentParsed?.id ?? active));
 
   return (
     <Popover open={Boolean(anchorRef && (fusionActive || activeModel))} onOpenChange={onClose}>
@@ -459,16 +520,40 @@ function PickerPanel({
           placeholder={t("mp.search")}
           className="h-10 text-ui"
         />
-        <CommandList className="max-h-80 min-h-0 p-1">
+        <CommandList className="max-h-80 min-h-0 p-1" onWheel={(event) => event.stopPropagation()}>
           <CommandEmpty className="py-8 text-center text-xs text-text-tertiary">
-            {models.length === 0 ? t("mp.empty") : t("mp.no_match")}
+            {models.length === 0 && !specials?.length ? t("mp.empty") : t("mp.no_match")}
           </CommandEmpty>
+          {specials && specials.length > 0 && (
+            <CommandGroup heading={t("mp.group_options")} className="p-0 pb-1">
+              {specials.map((option) => {
+                const value = `${SPECIAL_PREFIX}${option.value}`;
+                const selected = selector === option.value;
+                return (
+                  <CommandItem
+                    key={value}
+                    value={value}
+                    keywords={[option.label, ...(option.keywords ?? [])]}
+                    onSelect={() => pick(option.value)}
+                    className="gap-3 rounded-lg px-2 py-1.5"
+                  >
+                    <span className="min-w-0 flex-1 truncate text-ui text-foreground">
+                      {option.label}
+                    </span>
+                    <CheckIcon
+                      className={cn("size-3.5 text-muted-foreground", !selected && "invisible")}
+                    />
+                  </CommandItem>
+                );
+              })}
+            </CommandGroup>
+          )}
           {/* 搜索时不列最近使用：同一模型会在两组各命中一次。 */}
-          {!search && recents.length > 0 && (
+          {!search && visibleRecents.length > 0 && (
             <CommandGroup heading={t("mp.group_recent")} className="p-0 pb-1">
-              {recents.map((item) => {
+              {visibleRecents.map((item) => {
                 const value = `${RECENT_PREFIX}${item}`;
-                const pair = parseFusion(item);
+                const pair = allowFusion ? parseFusion(item) : null;
                 const entry = parseSelector(item, models);
                 return (
                   <CommandItem
@@ -502,30 +587,34 @@ function PickerPanel({
               })}
             </CommandGroup>
           )}
-          <CommandGroup heading={t("mp.group_combo")} className="p-0 pb-1">
-            <CommandItem
-              ref={anchorFor(FUSION_VALUE)}
-              value={FUSION_VALUE}
-              keywords={["lead", "sidekick", t("mp.fusion_kw")]}
-              onSelect={applyFusion}
-              className="gap-3 rounded-lg px-2 py-1.5"
-            >
-              <span className="min-w-0 flex-1 truncate text-ui text-foreground">
-                Fusion
-                {fusion && (
-                  <span className="text-text-tertiary">
-                    {" "}
-                    {shortName(fusion.lead, models)} + {shortName(fusion.sidekick, models)}
-                  </span>
-                )}
-              </span>
-              <CheckIcon className={cn("size-3.5 text-muted-foreground", !fusion && "invisible")} />
-            </CommandItem>
-          </CommandGroup>
+          {allowFusion && (
+            <CommandGroup heading={t("mp.group_combo")} className="p-0 pb-1">
+              <CommandItem
+                ref={anchorFor(FUSION_VALUE)}
+                value={FUSION_VALUE}
+                keywords={["lead", "sidekick", t("mp.fusion_kw")]}
+                onSelect={applyFusion}
+                className="gap-3 rounded-lg px-2 py-1.5"
+              >
+                <span className="min-w-0 flex-1 truncate text-ui text-foreground">
+                  Fusion
+                  {fusion && (
+                    <span className="text-text-tertiary">
+                      {" "}
+                      {shortName(fusion.lead, models)} + {shortName(fusion.sidekick, models)}
+                    </span>
+                  )}
+                </span>
+                <CheckIcon
+                  className={cn("size-3.5 text-muted-foreground", !fusion && "invisible")}
+                />
+              </CommandItem>
+            </CommandGroup>
+          )}
           {groupByProvider(models).map(([provider, list]) => (
             <CommandGroup key={provider} heading={provider} className="p-0 pb-1">
               {list.map((model) => {
-                const selected = !fusion && model.id === parsed.id;
+                const selected = !fusion && !isSpecialSelected && model.id === parsed.id;
                 return (
                   <CommandItem
                     key={model.id}
@@ -550,17 +639,19 @@ function PickerPanel({
           ))}
         </CommandList>
       </Command>
-      <button
-        type="button"
-        onClick={() => {
-          onClose();
-          openSettings("providers");
-        }}
-        className="flex h-9 w-full items-center gap-2 border-t border-border-subtle px-3 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-      >
-        <Settings2Icon className="size-3.5" />
-        {t("mp.manage")}
-      </button>
+      {showManage && (
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            openSettings("providers");
+          }}
+          className="flex h-9 w-full items-center gap-2 border-t border-border-subtle px-3 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          <Settings2Icon className="size-3.5" />
+          {t("mp.manage")}
+        </button>
+      )}
 
       {/* 列表区的点击不算「外部」：关闭交给外层弹层；Esc 先到这一层，直接关掉整个选择器。 */}
       <PopoverContent
@@ -578,7 +669,10 @@ function PickerPanel({
         {activeModel ? (
           <ModelCard
             model={activeModel}
-            level={recentParsed ? recentParsed.level : levelFor(activeModel)}
+            level={
+              recentParsed ? (recentParsed.level ?? levelFor(activeModel)) : levelFor(activeModel)
+            }
+            preferOff={preferOff}
             fast={fast}
             onLevel={(level) => pickLevel(activeModel, level)}
             onFast={sessionId ? toggleFast : undefined}
@@ -695,6 +789,68 @@ export function ExecutionModelPicker({
         className="flex max-h-(--radix-popover-content-available-height) w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0"
       >
         <PickerPanel selector={value} onPick={onChange} onClose={() => setOpen(false)} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * 设置页模型角色与 Fusion 槽位的可搜索弹窗选择器：复用聊天栏 `PickerPanel`，
+ * 支持角色专属特殊项与可选默认关闭思考。
+ */
+export function RoleModelPicker({
+  value,
+  displayLabel,
+  displayLevel,
+  specials,
+  preferOff,
+  ariaLabel,
+  onChange,
+}: {
+  /** 当前显式 selector；空串表示未显式覆盖（沿用默认/继承值）。 */
+  value: string;
+  displayLabel: string;
+  displayLevel?: string;
+  specials?: SpecialModelOption[];
+  preferOff?: boolean;
+  ariaLabel?: string;
+  onChange: (next: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-label={ariaLabel}
+          className="h-8 w-full justify-between gap-2 rounded-lg px-2.5 font-normal text-ui shadow-none"
+        >
+          <span className="min-w-0 truncate text-left">
+            {displayLabel}
+            {displayLevel && <span className="text-text-tertiary"> · {displayLevel}</span>}
+          </span>
+          <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        side="bottom"
+        sideOffset={6}
+        collisionPadding={12}
+        className="flex max-h-(--radix-popover-content-available-height) w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0"
+      >
+        <PickerPanel
+          selector={value}
+          specials={specials}
+          allowFusion={false}
+          showManage={false}
+          preferOff={preferOff}
+          onPick={onChange}
+          onClose={() => setOpen(false)}
+        />
       </PopoverContent>
     </Popover>
   );

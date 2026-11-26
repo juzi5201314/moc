@@ -18,6 +18,7 @@ recent = 5
 
 [models.roles]
 explore = "inherit"
+title = "inherit"
 
 # Fusion 组合：lead 负责规划与对话，sidekick 负责执行；两侧都为空表示未配置，
 # 此时选择器 `fusion` 会报错。格式同为 供应商/模型[:等级]。
@@ -206,6 +207,8 @@ max_scan_entries = 100000
 [session]
 dir = "~/.moc/sessions"
 compress = true
+# 会话标题生成语言：auto 跟随首条消息语言，可设预设代码（zh/en/ja/ko/fr/de/es）或任意自定义语言描述
+title_language = "auto"
 
 [session.retention]
 enabled = true

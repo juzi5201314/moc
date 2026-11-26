@@ -54,7 +54,7 @@ deny_write_paths = []
 
 ```
 
-`[models.roles]` 仅保留 `explore`，默认 `inherit` 表示沿用父会话当前模型。用户主动选择的完整模型 selector（含思考等级、Fusion 组合）由 core 保存到 `~/.moc/model-selection.toml`，Web、TUI 和交互式 CLI 共用。新会话使用最近选择，恢复会话使用其自身模型；子代理、后台任务与 `--print --model` 不更新这份记忆。首次使用或记住的模型已不可用时，需要主动选择，非交互调用传入 `--model`。
+`[models.roles]` 保留 `explore` 与 `title`，默认均为 `inherit`：`explore` 沿用父会话当前模型（`none` 禁用），`title` 沿用当前会话主模型并默认关闭思考（`local` 改为无模型参与的本地规则，显式指定 `:level` 时尊重该等级）；`[session].title_language` 控制标题生成语言（默认 `auto` 跟随首条消息，可填预设或自定义语言）。用户主动选择的完整模型 selector（含思考等级、Fusion 组合）由 core 保存到 `~/.moc/model-selection.toml`，Web、TUI 和交互式 CLI 共用。新会话使用最近选择，恢复会话使用其自身模型；子代理、后台任务与 `--print --model` 不更新这份记忆。首次使用或记住的模型已不可用时，需要主动选择，非交互调用传入 `--model`。
 
 计划模式的进入、退出和批准执行均不改变模型。计划期间手动切换的模型会继续保留。旧全局 `models.roles.default` 只在尚无模型记忆时迁移一次；旧 `default`、`plan` 配置读取时移除，保存设置时清除，项目配置不再覆盖日常模型选择。
 

@@ -160,19 +160,23 @@ impl SettingsPanel {
         let pick = &picks[next];
         let label = format!("{}: {}", field.label, pick.label);
         let path = field.path.clone();
-        let value = match &pick.action {
-            PickAction::Set(value) => Some(Some(value.clone())),
-            PickAction::Remove => Some(None),
-            PickAction::Azure => None,
-        };
-        match value {
-            Some(value) => {
+        let field_label = field.label.clone();
+        match &pick.action {
+            PickAction::Set(value) => {
+                let value = Some(value.clone());
                 let _ = self.commit(&label, app, connection, |panel| {
                     panel.put(&path, value);
                     Ok(Store::of(&path))
                 });
             }
-            None => self.begin_azure(path),
+            PickAction::Remove => {
+                let _ = self.commit(&label, app, connection, |panel| {
+                    panel.put(&path, None);
+                    Ok(Store::of(&path))
+                });
+            }
+            PickAction::Azure => self.begin_azure(path),
+            PickAction::Custom => self.begin_custom_value(path, &field_label),
         }
         true
     }
@@ -214,6 +218,27 @@ impl SettingsPanel {
             EditTarget::Azure(path),
             &t!("tui.form.azure_title"),
             &t!("tui.form.azure_hint"),
+            &current,
+        );
+    }
+
+    /// 单选列表选「自定义…」后填写自由文本；当前已是自定义值时带出原值。
+    pub(super) fn begin_custom_value(&mut self, path: Vec<String>, label: &str) {
+        let current = self
+            .value(&path)
+            .and_then(Value::as_str)
+            .filter(|value| {
+                !matches!(
+                    *value,
+                    "auto" | "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es"
+                )
+            })
+            .unwrap_or_default()
+            .to_owned();
+        self.begin_named(
+            EditTarget::CustomValue(path),
+            label,
+            &t!("tui.form.title_lang_custom_hint"),
             &current,
         );
     }

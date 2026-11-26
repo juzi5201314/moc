@@ -140,11 +140,13 @@ fn rank(key: &str) -> usize {
         "max_scan_entries" => 1,
         "compress" => 0,
         "dir" => 1,
-        "retention" => 2,
+        "title_language" => 2,
+        "retention" => 3,
         "artifacts_days" => 1,
         "logs_days" => 2,
         // 子代理与角色
         "explore" => 0,
+        "title" => 1,
         "max_depth" => 1,
         // 上下文指令
         "user" => 1,

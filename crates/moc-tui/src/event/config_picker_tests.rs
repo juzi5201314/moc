@@ -26,7 +26,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
-        format!("language='zh'\n[providers.p]\napi='openai_chat'\nbase_url='{}/v1'\n[providers.p.models.m]\n[plugins]\nenabled=false\n", upstream.uri()),
+        format!("language='zh'\n[models.roles]\ntitle='local'\n[providers.p]\napi='openai_chat'\nbase_url='{}/v1'\n[providers.p.models.m]\n[plugins]\nenabled=false\n", upstream.uri()),
     )
     .unwrap();
     let core = Core::new(moc_core::CoreConfig {

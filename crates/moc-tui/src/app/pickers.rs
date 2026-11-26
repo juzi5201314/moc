@@ -59,7 +59,23 @@ impl App {
             target,
             crate::modal::ModelTarget::Session | crate::modal::ModelTarget::PlanExecution
         );
+        // 标题生成角色默认关闭思考，避免未显式挑选等级时被附带最高思考等级。
+        let prefer_off = matches!(
+            &target,
+            crate::modal::ModelTarget::Config { path, .. }
+                if path.len() == 3
+                    && path[0] == "models"
+                    && path[1] == "roles"
+                    && path[2] == "title"
+        );
         let mut entries = Self::picker_entries(&self.models, specials, fusion_entry);
+        if prefer_off {
+            for entry in &mut entries {
+                if !entry.levels.is_empty() && !entry.levels.iter().any(|l| l == "off") {
+                    entry.levels.insert(0, "off".to_owned());
+                }
+            }
+        }
         let models_start = specials.len() + usize::from(fusion_entry);
         entries[models_start..].sort_by(|a, b| {
             let rank = |entry: &crate::modal::ModelEntry| {
@@ -87,8 +103,11 @@ impl App {
             .iter()
             .position(|entry| entry.selector == current_id)
             .unwrap_or(0);
-        let mut level = crate::modal::LevelState::default();
-        // 当前值已经写明等级、且该条目仍支持它时沿用；否则用高亮模型的最高等级。
+        let mut level = crate::modal::LevelState {
+            prefer_off,
+            ..Default::default()
+        };
+        // 当前值已经写明等级、且该条目仍支持它时沿用；否则用默认策略（标题角色为 off，其余为最高等级）。
         if crate::modal::parse_fusion(&current).is_none()
             && let Some((_, level_text)) = current.rsplit_once(':')
             && let Some(entry) = entries.get(selected)

@@ -269,6 +269,59 @@ impl CoreInner {
         self.mcp_status_sinks.lock().insert(connection_id, sink);
     }
 
+    /// 向发起连接与其它在线连接广播一条会话更新（如异步生成的标题），死连接惰性清理。
+    pub(crate) async fn broadcast_session_update(
+        &self,
+        primary_conn: u64,
+        primary_sink: &moc_protocol::UpdateSink,
+        session_id: String,
+        update: moc_protocol::methods::SessionUpdate,
+    ) {
+        let _ = primary_sink.emit(session_id.clone(), update.clone()).await;
+        self.broadcast_session_update_others(primary_conn, session_id, update)
+            .await;
+    }
+
+    /// 仅向除 `exclude_conn` 外的其它在线连接扇出会话更新。
+    pub(crate) async fn broadcast_session_update_others(
+        &self,
+        exclude_conn: u64,
+        session_id: String,
+        update: moc_protocol::methods::SessionUpdate,
+    ) {
+        let others: Vec<(u64, moc_protocol::UpdateSink)> = self
+            .mcp_status_sinks
+            .lock()
+            .iter()
+            .filter(|(id, _)| **id != exclude_conn)
+            .map(|(id, sink)| (*id, sink.clone()))
+            .collect();
+        if others.is_empty() {
+            return;
+        }
+        let dead: Vec<u64> = futures_util::future::join_all(others.into_iter().map(|(id, sink)| {
+            let session_id = session_id.clone();
+            let update = update.clone();
+            async move {
+                matches!(
+                    sink.emit(session_id, update).await,
+                    Err(moc_protocol::ProtocolError::ConnectionClosed)
+                )
+                .then_some(id)
+            }
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+        if !dead.is_empty() {
+            let mut table = self.mcp_status_sinks.lock();
+            for id in dead {
+                table.remove(&id);
+            }
+        }
+    }
+
     /// 在后台拉起该项目的 MCP 连接而不等待，让首次握手与用户输入重叠，首条提示不必干等。
     /// 不经项目配置缓存读取配置，且无 server 时不落入管理器缓存：避免在首个会话之前锁死项目配置；
     /// 已配置的 server 会进入管理器缓存供后续提示复用，配置变更经设置保存重载。

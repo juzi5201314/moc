@@ -325,7 +325,7 @@ fn pricing_record_requires_input_and_output() {
     assert_eq!(value, Some(json!({"input": 2.5, "output": 10.0})));
 }
 
-/// 设置只保留探索角色的快捷模型选择器，Fusion 不在设置页提供入口。
+/// 设置保留探索与标题角色的快捷模型选择器，Fusion 不在设置页提供入口。
 #[test]
 fn model_role_fields_carry_their_own_specials() {
     let path = |segments: [&str; 3]| segments.map(str::to_owned).to_vec();
@@ -335,11 +335,54 @@ fn model_role_fields_carry_their_own_specials() {
         model_role(&path(["models", "roles", "explore"])),
         Some("explore")
     );
+    assert_eq!(model_role(&path(["models", "roles", "title"])), Some("title"));
     assert_eq!(model_role(&path(["models", "fusion", "lead"])), None);
     assert_eq!(model_role(&path(["providers", "test", "models"])), None);
     assert!(role_specials("default").is_empty());
     assert!(role_specials("plan").is_empty());
+    let title_specials: Vec<&str> = role_specials("title").into_iter().map(|(k, _)| k).collect();
+    assert_eq!(title_specials, ["inherit", "local"]);
     assert!(!TABS.contains(&"高级"));
+
+    // session.title_language 走预设 + Custom 单选控件，自定义值归入 Custom 选项。
+    let lang_field = ConfigField {
+        path: vec!["session".into(), "title_language".into()],
+        tab: "Session".into(),
+        label: "Title Language".into(),
+        description: String::new(),
+        kind: FieldKind::Text,
+        advanced: false,
+    };
+    let Control::Select(picks) = controls::control(&lang_field) else {
+        panic!("title_language 应为带自定义的 Select 控件");
+    };
+    assert!(matches!(
+        picks.last().map(|pick| &pick.action),
+        Some(controls::PickAction::Custom)
+    ));
+    let custom_idx = controls::current_pick(&picks, &json!("粤语"));
+    assert_eq!(custom_idx, Some(picks.len() - 1));
+
+    // 标题角色的 LevelState 默认关闭思考并写裸 ID，显式挑等级后附带后缀。
+    let entry = crate::modal::ModelEntry {
+        selector: "p/fast".into(),
+        label: "p/fast".into(),
+        display_name: String::new(),
+        levels: vec!["off".into(), "low".into(), "high".into()],
+        context_window: None,
+        max_output_tokens: None,
+        inputs: Vec::new(),
+        pricing: None,
+        fast_mode: false,
+    };
+    let mut level = crate::modal::LevelState {
+        prefer_off: true,
+        ..Default::default()
+    };
+    assert_eq!(level.resolve(&entry.levels).as_deref(), Some("off"));
+    assert_eq!(level.resolved_selector(&entry), "p/fast");
+    level.manual = Some("low".into());
+    assert_eq!(level.resolved_selector(&entry), "p/fast:low");
 }
 
 #[test]

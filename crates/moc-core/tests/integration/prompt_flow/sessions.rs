@@ -461,3 +461,269 @@ async fn truncated_context_files_emit_guard_notice_once_per_load() {
     );
     h.close().await;
 }
+
+/// 两阶段会话标题生成：首条含图片（含纯图片与先图后换行正文）、指定语言注入模型提示词、
+/// 非多模态标题模型遇纯图回退 `[image]`、以及用户手动 `/rename` 竞态保护。
+#[tokio::test]
+async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
+    use serde_json::{Value, json};
+    let upstream = MockServer::builder().start().await;
+    let title_requests = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
+    let captured = Arc::clone(&title_requests);
+    let title_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let delay_ref = Arc::clone(&title_delay_ms);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let is_title = body["messages"]
+                .as_array()
+                .and_then(|msgs| msgs.first())
+                .and_then(|m| m["content"].as_str())
+                .is_some_and(|s| s.contains("Generate a concise, descriptive title"));
+            if is_title {
+                captured.lock().push(body.clone());
+                let reply = if body["model"] == "titler-vision" {
+                    "\"截图布局错位排查\"."
+                } else {
+                    "Fix Image Title"
+                };
+                let delay = delay_ref.load(std::sync::atomic::Ordering::Acquire);
+                let mut template = ResponseTemplate::new(200)
+                    .set_body_raw(text_stream(reply), "text/event-stream");
+                if delay > 0 {
+                    template = template.set_delay(std::time::Duration::from_millis(delay));
+                }
+                return template;
+            }
+            ResponseTemplate::new(200)
+                .set_body_raw(text_stream("主回复完成"), "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    // 场景 1：指定多模态标题模型 + 自定义语言 + 纯图片首条消息（即时 `[image]`，随后异步升级）。
+    let extra = "\
+[session]\n\
+title_language='Japanese'\n\
+[providers.test.models.vision-main]\n\
+context_window=100000\n\
+max_output_tokens=4096\n\
+input=['text','image']\n\
+[providers.test.models.titler-vision]\n\
+context_window=100000\n\
+max_output_tokens=4096\n\
+reasoning=true\n\
+thinking_levels=['low','high']\n\
+input=['text','image']\n\
+[providers.test.models.titler-text]\n\
+context_window=100000\n\
+max_output_tokens=4096\n\
+input=['text']\n";
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "test/vision-main:off",
+        "test/vision-main:off",
+        extra,
+    )
+    .await;
+    // 通过配置保存接口设置 models.roles.title，同时验证热更新生效。
+    let set_title_role = |h: &Harness, role: &str| {
+        let client = h.client.clone();
+        let cwd = h.root.path().join("work").display().to_string();
+        let role = role.to_owned();
+        async move {
+            let ConfigReply::Settings(document) = client
+                .call::<ConfigManage>(ConfigAction::Read {
+                    scope: ConfigScope::Global,
+                    cwd: cwd.clone(),
+                })
+                .await
+                .expect("读取配置")
+            else {
+                panic!("预期配置文档");
+            };
+            let mut edited = document.document.clone();
+            edited["models"]["roles"]["title"] = json!(role);
+            client
+                .call::<ConfigManage>(ConfigAction::Save {
+                    scope: ConfigScope::Global,
+                    cwd,
+                    document: edited,
+                    revision: document.revision,
+                })
+                .await
+                .expect("保存 title 角色配置");
+        }
+    };
+    set_title_role(&h, "test/titler-vision").await;
+    let id = h.session(SessionEngine::Standard).await;
+    h.client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Image {
+                source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
+                detail: None,
+            }],
+            mode: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect("纯图首轮提示成功");
+
+    // 等待后台标题升级完成。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let loaded = h.load(&id).await;
+        if loaded.session.title == "截图布局错位排查" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "期望异步标题升级为 AI 标题，实际仍为：{:?}",
+            loaded.session.title
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // 断言：先收到 `[image]` 占位，再收到模型标题，且标题请求注入了语言并关闭思考。
+    let title_events: Vec<String> = h
+        .updates
+        .lock()
+        .iter()
+        .filter_map(|u| match u {
+            SessionUpdate::TitleChanged { title } => Some(title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(title_events, vec!["[image]", "截图布局错位排查"]);
+    let reqs = title_requests.lock().clone();
+    assert_eq!(reqs.len(), 1);
+    assert!(
+        reqs[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Write the title in Japanese."),
+        "标题提示词应注入语言配置：{:?}",
+        reqs[0]["messages"][0]
+    );
+    assert_eq!(
+        reqs[0].get("reasoning_effort").and_then(Value::as_str),
+        Some("none"),
+        "未显式指定思考等级时标题请求应关闭思考：{:?}",
+        reqs[0]
+    );
+    h.close().await;
+
+    // 场景 2：纯文本标题模型遇到纯图片首条消息 → 不调用标题模型，直接保留 `[image]`（不再回退 New session）。
+    title_requests.lock().clear();
+    let h2 = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "test/vision-main:off",
+        "test/vision-main:off",
+        extra,
+    )
+    .await;
+    set_title_role(&h2, "test/titler-text").await;
+    let id2 = h2.session(SessionEngine::Standard).await;
+    h2.client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id2.clone(),
+            input: vec![InputPart::Image {
+                source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
+                detail: None,
+            }],
+            mode: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect("纯图提示成功");
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert_eq!(h2.load(&id2).await.session.title, "[image]");
+    assert!(
+        title_requests.lock().is_empty(),
+        "纯文本标题模型遇纯图不应发起标题请求"
+    );
+
+    // 场景 3：先图后换行再写字 → 不再因 lines().next() 空行回退 New session，且只把正文喂给文本标题模型。
+    let id3 = h2.session(SessionEngine::Standard).await;
+    h2.client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id3.clone(),
+            input: vec![
+                InputPart::Image {
+                    source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
+                    detail: None,
+                },
+                InputPart::Text {
+                    text: "\n帮我修复标题截断问题".into(),
+                },
+            ],
+            mode: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect("图文提示成功");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if h2.load(&id3).await.session.title == "Fix Image Title" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "期望图文消息异步生成标题，实际：{:?}",
+            h2.load(&id3).await.session.title
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let reqs = title_requests.lock().clone();
+    assert_eq!(reqs.len(), 1);
+    assert!(
+        reqs[0]["messages"][1]["content"].is_string(),
+        "图文消息有正文时只传文字，不传 base64/URL 图片：{:?}",
+        reqs[0]["messages"][1]
+    );
+
+    // 场景 4：后台标题慢返回期间用户手动 /rename，异步返回不得覆盖用户标题。
+    title_delay_ms.store(250, std::sync::atomic::Ordering::Release);
+    let id4 = h2.session(SessionEngine::Standard).await;
+    h2.prompt(&id4, "帮我排查性能问题").await;
+    h2.client
+        .call::<moc_protocol::SessionRename>(moc_protocol::SessionRenameParams {
+            session_id: id4.clone(),
+            title: "用户手动标题".into(),
+        })
+        .await
+        .expect("手动重命名");
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    assert_eq!(h2.load(&id4).await.session.title, "用户手动标题");
+
+    // 场景 5：title = inherit 时沿用当前会话主模型并强制关闭思考。
+    title_delay_ms.store(0, std::sync::atomic::Ordering::Release);
+    title_requests.lock().clear();
+    set_title_role(&h2, "inherit").await;
+    let id5 = h2.session(SessionEngine::Standard).await;
+    h2.prompt(&id5, "重构工作区配置加载流程").await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if h2.load(&id5).await.session.title == "Fix Image Title" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "inherit 应触发主模型生成标题，实际：{:?}",
+            h2.load(&id5).await.session.title
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(title_requests.lock()[0]["model"], "vision-main");
+    h2.close().await;
+}

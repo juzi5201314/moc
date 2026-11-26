@@ -36,6 +36,8 @@ pub enum PickAction {
     Remove,
     /// Azure 端点：选中后再填 `api_version`。
     Azure,
+    /// 自定义自由文本：选中后弹出单行输入框（必须放在所有预设 `Set` 之后）。
+    Custom,
 }
 
 impl Pick {
@@ -52,6 +54,8 @@ impl Pick {
             PickAction::Set(candidate) => candidate == value,
             PickAction::Remove => value.is_null(),
             PickAction::Azure => value.get("Azure").is_some(),
+            // `current_pick` 按顺序查找，所有预设 `Set` 未命中时才落到末位的 `Custom`。
+            PickAction::Custom => value.as_str().is_some_and(|text| !text.trim().is_empty()),
         }
     }
 }
@@ -222,6 +226,20 @@ pub fn control(field: &ConfigField) -> Control {
             ordered: true,
             empty: Empty::Array,
         }),
+        "title_language" if path == ["session", "title_language"] => Control::Select(vec![
+            Pick::set(json!("auto"), t!("tui.ctrl.title_lang_auto").into_owned()),
+            Pick::set(json!("zh"), "中文 (zh)"),
+            Pick::set(json!("en"), "English (en)"),
+            Pick::set(json!("ja"), "日本語 (ja)"),
+            Pick::set(json!("ko"), "한국어 (ko)"),
+            Pick::set(json!("fr"), "Français (fr)"),
+            Pick::set(json!("de"), "Deutsch (de)"),
+            Pick::set(json!("es"), "Español (es)"),
+            Pick {
+                label: t!("tui.ctrl.title_lang_custom").into_owned(),
+                action: PickAction::Custom,
+            },
+        ]),
         "endpoint" if path.len() == 3 && path[0] == "providers" => Control::Select(vec![
             Pick::set(json!("Default"), t!("tui.ctrl.default").into_owned()),
             Pick {
@@ -343,6 +361,10 @@ pub fn summary(control: &Control, value: &Value) -> Option<String> {
                         pick.label,
                         version.as_str().unwrap_or_default()
                     ),
+                    (PickAction::Custom, _) => match value.as_str() {
+                        Some(text) if !text.is_empty() => format!("‹ {} · {text} ›", pick.label),
+                        _ => format!("‹ {} ›", pick.label),
+                    },
                     _ => format!("‹ {} ›", pick.label),
                 }
             }

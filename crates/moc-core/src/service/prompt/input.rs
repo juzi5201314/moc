@@ -51,9 +51,11 @@ pub(super) async fn prepare(
         .with_fast_mode(state_snapshot.session.fast_mode);
     // `/retry` 剪掉的失败回合如果整批工具都没跑，就直接重放这批调用，省掉一次模型请求。
     let mut replay_calls: Option<Vec<moc_llm::ToolCall>> = None;
+    let mut input_image_names = Vec::new();
     let user_message = match run {
         PromptRun::Normal => {
             let runtime = inner.runtime(&params.session_id).await;
+            input_image_names = super::title::collect_image_names(&params.input);
             let message = project_input(
                 std::mem::take(&mut params.input),
                 model.capabilities.image,
@@ -140,6 +142,7 @@ pub(super) async fn prepare(
             .count()
     });
     // 重试与后台唤醒没有新消息：不触发 `messageReceived`，也不做 `/skill:` 改写。
+    let mut title_input = None;
     let user_message = match user_message {
         Some(message) => {
             let rewrite = crate::service::plugin_events::message_received(
@@ -160,6 +163,17 @@ pub(super) async fn prepare(
                 }
                 None => message,
             };
+            // 在 `/skill:` 展开之前提取标题原料，避免展开后的 `<system-reminder>` 污染标题。
+            if super::title::is_default_title(&state_snapshot.session.title)
+                && goal_meta.is_none()
+                && agent_meta.is_none()
+                && !state_snapshot.session.is_subagent()
+            {
+                title_input = Some(super::title::TitleInput::from_message(
+                    &message,
+                    input_image_names,
+                ));
+            }
             // 代理与 goal 续跑消息原样写入会话：skill 调用对用户输入的改写不适用。
             let message = if agent_meta.is_none() && goal_meta.is_none() {
                 apply_skill_invocation(
@@ -228,52 +242,16 @@ pub(super) async fn prepare(
                 }
             },
         }
-        if matches!(
-            state_snapshot.session.title.as_str(),
-            "New session" | "新会话"
-        ) && goal_meta.is_none()
-        {
-            // 标题只取用户正文：`@` 注入、按路径引用的文件与图片标签都不是用户写的字。
-            let text = user_message
-                .content
-                .iter()
-                .filter_map(|part| match part {
-                    moc_llm::ContentPart::Text(text)
-                        if !crate::resources::attach::is_attachment(text) =>
-                    {
-                        Some(text.as_str())
-                    }
-                    _ => None,
-                })
-                .collect::<String>();
-            let title = text
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .filter(|character| !character.is_control())
-                .take(60)
-                .collect::<String>();
-            if !title.trim().is_empty() {
-                let info = inner
-                    .sessions
-                    .rename(
-                        &params.session_id,
-                        moc_protocol::methods::SessionRenameParams {
-                            session_id: params.session_id.clone(),
-                            title: title.trim().to_owned(),
-                        },
-                    )
-                    .await
-                    .map_err(to_rpc)?;
-                update
-                    .emit(
-                        params.session_id.clone(),
-                        SessionUpdate::TitleChanged { title: info.title },
-                    )
-                    .await
-                    .map_err(protocol_to_rpc)?;
-            }
+        if let Some(title_input) = title_input {
+            super::title::apply_and_spawn(
+                inner,
+                ctx,
+                &params.session_id,
+                &state_snapshot.model,
+                &project_config,
+                title_input,
+            )
+            .await?;
         }
     }
     Ok(Prepared {

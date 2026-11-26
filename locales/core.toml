@@ -5,6 +5,7 @@ _version = 2
 
 [core.config]
 invalid_language = { zh = "language 仅支持 auto、zh、en", en = "language only supports auto, zh, and en" }
+invalid_title_language = { zh = "session.title_language 不能包含控制字符或换行", en = "session.title_language must not contain control characters or newlines" }
 fallback_desc = { zh = "自定义配置项。", en = "Custom option." }
 desc_fmt = { zh = "`%{name}`：%{desc}", en = "`%{name}`: %{desc}" }
 
@@ -100,6 +101,10 @@ desc = { zh = "新 session 默认使用的 model（格式：provider/model[:leve
 [core.config.fields.models_roles_explore]
 label = { zh = "Explore", en = "Explore" }
 desc = { zh = "Explore 角色使用的 model；inherit 沿用主 model，none 禁用。", en = "Model for the Explore role; inherit reuses the main model, none disables it." }
+
+[core.config.fields.models_roles_title]
+label = { zh = "Session Title", en = "Session Title" }
+desc = { zh = "自动生成 session 标题的 model；inherit 沿用主 model（默认关闭思考），local 使用本地规则。", en = "Model for automatic session titles; inherit reuses the main model (thinking off by default), local uses local rules." }
 
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
@@ -396,6 +401,10 @@ desc = { zh = "连续多少次工具调用未更新清单后触发首次提醒�
 [core.config.fields.tools_todo_reminders_max]
 label = { zh = "Max Reminders", en = "Max Reminders" }
 desc = { zh = "同一轮任务内最多触发提醒的次数。", en = "Maximum reminders fired within a single task turn." }
+
+[core.config.fields.session_title_language]
+label = { zh = "Title Language", en = "Title Language" }
+desc = { zh = "自动生成 session 标题使用的语言；auto 跟随首条消息语言，可选预设或输入自定义语言。", en = "Language for generated session titles; auto matches the first user message, or pick a preset or custom language." }
 
 [core.config.fields.session_retention_enabled]
 label = { zh = "Auto-Clean Stale Data", en = "Auto-Clean Stale Data" }
@@ -1298,6 +1307,7 @@ cmd_not_utf8 = { zh = "%{label} 命令输出不是有效 UTF-8：%{error}", en =
 parse_empty = { zh = "%{label} 解析结果为空", en = "%{label} resolved to an empty value" }
 label_unparsable = { zh = "%{label} 无法解析：%{detail}", en = "%{label} cannot be resolved: %{detail}" }
 explore_agent_unparsable = { zh = "Explore subagent model 无法解析：%{detail}", en = "Explore subagent model cannot be resolved: %{detail}" }
+title_model_unparsable = { zh = "Session title model 无法解析：%{detail}", en = "Session title model cannot be resolved: %{detail}" }
 selection_invalid = { zh = "model 选择记录无效：%{error}", en = "Model selection record is invalid: %{error}" }
 no_model_list = { zh = "上游服务未返回 model 列表", en = "The upstream service returned no model list" }
 model_entry_no_id = { zh = "model 列表中存在缺少 ID 的条目", en = "An entry in the model list is missing its ID" }

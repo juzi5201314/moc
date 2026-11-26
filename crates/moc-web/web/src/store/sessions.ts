@@ -42,6 +42,7 @@ export type SessionsState = {
 
   refresh: () => Promise<void>;
   upsert: (info: SessionInfo) => void;
+  patchTitle: (id: string, title: string) => void;
   remove: (id: string) => void;
   setDraftSession: (draft: DraftSession | null) => void;
 };
@@ -74,6 +75,17 @@ export const useSessions = create<SessionsState>()((set, get) => ({
       set({ list: list.map((session) => (session.id === info.id ? info : session)) });
     } else {
       set({ extra: { ...extra, [info.id]: info } });
+    }
+  },
+
+  patchTitle: (id, title) => {
+    const { list, extra } = get();
+    if (list.some((session) => session.id === id)) {
+      set({
+        list: list.map((session) => (session.id === id ? { ...session, title } : session)),
+      });
+    } else if (extra[id]) {
+      set({ extra: { ...extra, [id]: { ...extra[id], title } } });
     }
   },
 

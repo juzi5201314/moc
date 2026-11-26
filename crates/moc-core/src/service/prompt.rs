@@ -14,6 +14,7 @@ mod preview;
 mod reminders;
 pub(crate) mod request;
 mod stream;
+mod title;
 pub(crate) mod tools;
 
 mod retry;
