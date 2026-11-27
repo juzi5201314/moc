@@ -632,3 +632,115 @@ it("widgets 偏好关闭后主对话不再渲染交互组件卡片", async () =>
   });
   thread.unmount();
 });
+
+it("进行中活跃段默认展开并展示实时动态标题，可点标题折叠与展开，收尾后保留 Worked 标题", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const view = createView(info);
+  view.blocks = [{ kind: "user", id: "q", text: "检查代码", images: [], atMs: 1000 }];
+  applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 1000 }, 1000);
+  applyUpdate(
+    view,
+    {
+      type: "assistant_delta",
+      prompt_id: "p",
+      delta: { type: "reasoning", delta: "**Preparing prefix tests**\nChecking layout" },
+    },
+    1500,
+  );
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+
+  // 初始默认展开，顶部动态标题显示思考小标题。
+  const header = thread.getByRole("button", { name: /Preparing prefix tests/ });
+  expect(header.getAttribute("aria-expanded")).toBe("true");
+  expect(thread.getByText("Thinking")).toBeTruthy();
+
+  // 执行工具后顶部标题实时切到工具描述/目标，且保持展开。
+  await act(async () => {
+    useTranscript.getState().mutate(info.id, (current) => {
+      applyUpdate(
+        current,
+        {
+          type: "tool_started",
+          prompt_id: "p",
+          tool_call_id: "c1",
+          name: "bash",
+          arguments: JSON.stringify({
+            description: "Run cargo check",
+            command: "cargo check --workspace",
+          }),
+        },
+        3000,
+      );
+    });
+  });
+  await waitFor(() => {
+    expect(thread.getByRole("button", { name: /^Run cargo check/ })).toBeTruthy();
+  });
+  expect(thread.getByRole("button", { name: /Bash Run cargo check/ })).toBeTruthy();
+
+  // 点击动态标题可收起当前活动列表，再点击重新展开。
+  fireEvent.click(thread.getByRole("button", { name: /^Run cargo check/ }));
+  expect(
+    thread.getByRole("button", { name: /^Run cargo check/ }).getAttribute("aria-expanded"),
+  ).toBe("false");
+  await waitFor(() => {
+    expect(thread.queryByRole("button", { name: /Bash Run cargo check/ })).toBeNull();
+  });
+
+  fireEvent.click(thread.getByRole("button", { name: /^Run cargo check/ }));
+  await waitFor(() => {
+    expect(thread.getByRole("button", { name: /Bash Run cargo check/ })).toBeTruthy();
+  });
+
+  // 轮次结束后无缝切回既有的 Worked 标题。
+  await act(async () => {
+    useTranscript.getState().mutate(info.id, (current) => {
+      applyUpdate(
+        current,
+        {
+          type: "tool_finished",
+          prompt_id: "p",
+          tool_call_id: "c1",
+          name: "bash",
+          arguments: JSON.stringify({
+            description: "Run cargo check",
+            command: "cargo check --workspace",
+          }),
+          status: "completed",
+          result: { tool_call_id: "c1", content: "ok", is_error: false, images: [] },
+          duration_ms: 500,
+        },
+        3500,
+      );
+      applyUpdate(
+        current,
+        {
+          type: "prompt_finished",
+          prompt_id: "p",
+          message: { role: "Assistant", content: [{ Text: "检查完成" }] },
+          finish_reason: "Stop",
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+        6000,
+      );
+    });
+  });
+  await waitFor(() => {
+    expect(thread.getByRole("button", { name: /Worked 5s/ })).toBeTruthy();
+    expect(thread.getByText("检查完成")).toBeTruthy();
+  });
+  thread.unmount();
+});

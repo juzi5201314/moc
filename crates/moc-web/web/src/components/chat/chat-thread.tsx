@@ -1,5 +1,5 @@
 // 对话流：用户气泡 + 助手轮次（按时间排列的思考/工具/正文片段）+ 末尾的授权与提问卡片。
-// 正文把过程切成一个个「工作了」段：进行中的轮次收起已结束的段、当前段保持展开；
+// 正文把过程切成一个个「工作了」段：进行中的轮次收起已结束的段、当前段默认展开并可点动态标题折叠；
 // 完成的轮次再整体收进外层「工作了」，只露出最后一段正文。
 
 import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
@@ -30,7 +30,6 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { MessageResponse } from "@/components/ai-elements/message";
-import { Shimmer } from "@/components/ai-elements/shimmer";
 import {
   ActivityGroup,
   AgentResultCard,
@@ -40,6 +39,7 @@ import {
   turnDiffTotal,
 } from "@/components/chat/activity";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import { FOLD_HEIGHT_LIMIT, FoldPanel, LiveFocusLabel } from "@/components/chat/live-focus-label";
 import { RefText } from "@/components/chat/ref-text";
 import { AskCard, PermissionCard } from "@/components/chat/requests";
 import { IconButton } from "@/components/common/icon-button";
@@ -48,13 +48,13 @@ import { Button } from "@/components/ui/button";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
 import { type MsgKey, t, useT } from "@/lib/i18n";
+import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
 import { type Block, finishLabel } from "@/lib/transcript-model";
 import {
   formatDuration,
   pinnedSegment,
   type Segment,
-  summarizeActivity,
   type Turn,
   type WorkRun,
   workDurationMs,
@@ -558,16 +558,6 @@ function UserMessage({
   );
 }
 
-function liveLabel(turn: Turn): string {
-  const lastBlock = turn.activity.at(-1);
-  if (!lastBlock) return t("verb.thinking_ing");
-  if (lastBlock.kind === "reasoning" && lastBlock.durationMs === undefined)
-    return t("verb.thinking_ing");
-  const tail = turn.segments.at(-1);
-  if (tail?.kind === "text") return t("th.replying");
-  return summarizeActivity(turn.activity, false);
-}
-
 /**
  * 「工作了」折叠：标题是时长与改动数，展开后列出其中的活动。外层展开时内层再嵌一级，
  * 钉住位置与行时间槽的缩进都让出外层的一级。
@@ -619,47 +609,107 @@ function WorkFold({
           )}
         </button>
       </div>
-      {open && (
-        <div
-          className={cn(
-            "mt-1 ml-[7px] flex flex-col gap-2 border-l border-border-subtle pl-3",
-            nested
-              ? "[--moc-row-indent:2.5rem] [--moc-sticky-top:3.5rem]"
-              : "[--moc-row-indent:1.25rem] [--moc-sticky-top:1.75rem]",
-          )}
-        >
-          {children}
-        </div>
-      )}
+      <FoldPanel
+        open={open}
+        longList={blocks.length > FOLD_HEIGHT_LIMIT}
+        className={cn(
+          "mt-1 ml-[7px] flex flex-col gap-2 border-l border-border-subtle pl-3",
+          nested
+            ? "[--moc-row-indent:2.5rem] [--moc-sticky-top:3.5rem]"
+            : "[--moc-row-indent:1.25rem] [--moc-sticky-top:1.75rem]",
+        )}
+      >
+        {children}
+      </FoldPanel>
     </div>
   );
 }
 
-/** 进行中轮次的状态行；每秒的计时刷新限制在这一行，不带动整轮重渲染。 */
-function LiveStatus({
+/** 进行中当前工作段：默认展开，点击顶部的动态文案标题可折叠/展开；每秒计时隔离在内部。 */
+function LiveWorkFold({
   sessionId,
-  turn,
+  run,
+  startedAt,
+  children,
+}: {
+  sessionId: string;
+  run: WorkRun;
+  startedAt?: number;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(true);
+  const header = useRef<HTMLDivElement>(null);
+  const now = useNow(true);
+  const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
+  const focus = useMemo(
+    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp }),
+    [run.blocks, mcp],
+  );
+  const changes = useMemo(() => turnDiffTotal(run.blocks), [run.blocks]);
+  const origin = run.startMs ?? startedAt;
+  const elapsedMs = origin !== undefined ? Math.max(0, now - origin) : undefined;
+
+  return (
+    <div>
+      <div ref={header} className="sticky top-0 z-20 bg-background">
+        <button
+          type="button"
+          title={focus.text}
+          onClick={() =>
+            toggleKeepingHeader(header.current, open, () => setOpen((value) => !value))
+          }
+          aria-expanded={open}
+          className="group/proc flex h-7 max-w-full items-center gap-1.5 rounded-md text-ui text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ChevronRightIcon
+            className={cn(
+              "size-3.5 shrink-0 motion-safe:transition-transform",
+              open && "rotate-90",
+            )}
+          />
+          <LiveFocusLabel focus={focus} />
+          {elapsedMs !== undefined && (
+            <span className="shrink-0 text-xs tabular-nums text-text-tertiary">
+              {formatDuration(elapsedMs)}
+            </span>
+          )}
+          {(changes.added > 0 || changes.removed > 0) && (
+            <DiffStat {...changes} className="shrink-0 font-sans text-ui opacity-75" />
+          )}
+        </button>
+      </div>
+      <FoldPanel
+        open={open}
+        longList={run.blocks.length > FOLD_HEIGHT_LIMIT}
+        className="mt-1 ml-[7px] flex flex-col gap-2 border-l border-border-subtle pl-3 [--moc-row-indent:1.25rem] [--moc-sticky-top:1.75rem]"
+      >
+        {children}
+      </FoldPanel>
+    </div>
+  );
+}
+
+/** 尚无活跃工作块或正在流式输出正文时的轻量进行中状态行；计时刷新隔离在内部。 */
+function LiveStatusLine({
+  sessionId,
+  replying,
   startedAt,
 }: {
   sessionId: string;
-  turn: Turn;
+  replying: boolean;
   startedAt?: number;
 }) {
-  const t = useT();
   const now = useNow(true);
   const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
+  const focus = useMemo(
+    () => resolveLiveFocus([], { mcpConnecting: mcp, replying }),
+    [mcp, replying],
+  );
   return (
-    <div className="flex h-7 items-center gap-2 text-sm">
-      <span className="moc-dots flex gap-[3px]">
-        <span className="size-1.5 rounded-full bg-text-tertiary" />
-        <span className="size-1.5 rounded-full bg-text-tertiary" />
-        <span className="size-1.5 rounded-full bg-text-tertiary" />
-      </span>
-      <Shimmer as="span" duration={1.8} className="font-medium">
-        {mcp?.length ? t("th.mcp_connecting", { servers: mcp.join(", ") }) : liveLabel(turn)}
-      </Shimmer>
+    <div className="flex h-7 max-w-full items-center gap-1.5 text-ui text-muted-foreground">
+      <LiveFocusLabel focus={focus} />
       {startedAt !== undefined && (
-        <span className="text-xs tabular-nums text-text-tertiary">
+        <span className="shrink-0 text-xs tabular-nums text-text-tertiary">
           {formatDuration(Math.max(0, now - startedAt))}
         </span>
       )}
@@ -789,14 +839,28 @@ function AssistantTurn({
   );
   const innerFlat = inner.length === 1 && inner[0].kind === "work";
 
+  const lastPart = parts.at(-1);
+  const hasLiveWorkFold = live && lastPart?.kind === "work" && lastPart.blocks.length > 0;
+
   return (
     <div className="group/assistant flex flex-col gap-4">
       {live ? (
-        // 已被正文收尾的段收起，常显片段紧随其标题；当前段还在进行，保持展开。
+        // 已被正文收尾的段收起，常显片段紧随其标题；当前段套动态标题折叠组默认展开。
         parts.flatMap((part, index) => {
           if (part.kind === "text") return [renderSegment(part)];
-          if (index === parts.length - 1 || part.blocks.length === 0) {
-            return part.segments.map(renderSegment);
+          if (part.blocks.length === 0) return part.segments.map(renderSegment);
+          if (index === parts.length - 1) {
+            return [
+              <LiveWorkFold
+                key={part.id}
+                sessionId={context.sessionId}
+                run={part}
+                startedAt={liveStartedAt}
+              >
+                {activityOf(part)}
+              </LiveWorkFold>,
+              ...part.segments.filter(pinnedSegment).map(renderSegment),
+            ];
           }
           return [foldRun(part, false), ...part.segments.filter(pinnedSegment).map(renderSegment)];
         })
@@ -821,7 +885,13 @@ function AssistantTurn({
         </>
       )}
 
-      {live && <LiveStatus sessionId={context.sessionId} turn={turn} startedAt={liveStartedAt} />}
+      {live && !hasLiveWorkFold && (
+        <LiveStatusLine
+          sessionId={context.sessionId}
+          replying={lastPart?.kind === "text"}
+          startedAt={liveStartedAt}
+        />
+      )}
 
       {!live && (hasCopyText || turn.footer || canRetry) && (
         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">

@@ -342,6 +342,8 @@ export type WorkRun = {
   segments: Segment[];
   /** 段内全部活动块，供标题合计改动。 */
   blocks: Block[];
+  /** 段开始的时刻；进行中计时与收尾后的 durationMs 共用同一口径。 */
+  startMs?: number;
   durationMs?: number;
 };
 
@@ -368,7 +370,7 @@ export function workParts(turn: Turn): TurnPart[] {
       continue;
     }
     if (!run) {
-      run = { kind: "work", id: segment.id, segments: [], blocks: [] };
+      run = { kind: "work", id: segment.id, segments: [], blocks: [], startMs: from };
       parts.push(run);
     }
     run.segments.push(segment);

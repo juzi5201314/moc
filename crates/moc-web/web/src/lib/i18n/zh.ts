@@ -128,6 +128,7 @@ export const zh = {
   "th.expand": "Expand",
   "th.collapse": "Collapse",
   "th.process": "Process",
+  "th.working": "Working",
   "th.duration": "Worked {n}",
   "th.rewind_edit": "Rewind & edit",
   "th.rewound": "Rewound",
