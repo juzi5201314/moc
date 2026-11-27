@@ -153,6 +153,9 @@ fn edit_key(
     };
     let result = match edit.editor.key(mods, code) {
         Outcome::Stay => {
+            if matches!(edit.target, EditTarget::RenameModel(..)) {
+                panel.error = None;
+            }
             panel.edit = Some(edit);
             return false;
         }
@@ -635,6 +638,54 @@ fn apply_edit(
                 Ok(Store::Core)
             })?;
             panel.open_model(provider_id, id);
+        }
+        EditTarget::RenameModel(provider_id, old_model) => {
+            let id = text.trim();
+            if id == old_model {
+                return Ok(());
+            }
+            anyhow::ensure!(!id.is_empty(), "{}", t!("tui.err.model_id_empty"));
+            anyhow::ensure!(
+                !id.chars().any(char::is_control),
+                "{}",
+                t!("tui.ctrl.one_per_line")
+            );
+            if let Some(reason) = panel.rename_model_block_reason(provider_id, old_model) {
+                anyhow::bail!("{reason}");
+            }
+            let dst = vec![
+                "providers".into(),
+                provider_id.clone(),
+                "models".into(),
+                id.to_owned(),
+            ];
+            anyhow::ensure!(
+                panel.value(&dst).is_none(),
+                "{}",
+                t!("tui.err.model_exists", id = format!("{provider_id}/{id}"))
+            );
+            let was_editing = panel.providers.editing_model.as_deref() == Some(old_model.as_str());
+            let mut updated_refs = 0usize;
+            let snap = t!("tui.snap.rename_model", from = old_model.as_str(), to = id).into_owned();
+            panel.commit(&snap, app, connection, |panel| {
+                updated_refs = panel.rename_model(provider_id, old_model, id)?;
+                Ok(Store::Core)
+            })?;
+            if !was_editing {
+                panel.select_path(&dst);
+            }
+            let notice = if updated_refs > 0 {
+                t!(
+                    "tui.providers.renamed_with_refs",
+                    id = id,
+                    count = updated_refs
+                )
+                .into_owned()
+            } else {
+                t!("tui.providers.renamed", id = id).into_owned()
+            };
+            panel.outcome = Some(notice.clone());
+            panel.message = Some(notice);
         }
         EditTarget::ModelFilter => {
             panel.providers.model_filter = text.trim().into();

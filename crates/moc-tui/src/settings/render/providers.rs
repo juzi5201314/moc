@@ -17,6 +17,7 @@ use crate::render::modal::window_offset;
 use crate::render::overlay;
 use crate::render::wrap::{clip_line, str_width, truncate, wrap_text};
 use crate::theme::Theme;
+use crossterm::event::{KeyCode, KeyModifiers};
 use moc_core::config::presets::PROVIDER_PRESETS;
 use moc_i18n::t;
 use ratatui::Frame;
@@ -178,6 +179,7 @@ pub(super) fn draw_providers(
             "models".into(),
             model_id.clone(),
         ];
+        let inherited = panel.inherited_from_global(&model_path);
         let disabled = panel.value(&[
             "providers".into(),
             id.clone(),
@@ -185,23 +187,20 @@ pub(super) fn draw_providers(
             model_id.clone(),
             "enabled".into(),
         ]) == Some(&Value::Bool(false));
-        let mut header = format!("← {id} / {model_id}");
-        if panel.inherited_from_global(&model_path) {
-            header.push_str("  [Global]");
-        }
-        if disabled {
-            header.push_str("  [Disabled]");
-        }
-        label(
+        let can_rename = panel.can_rename_model(&id, &model_id);
+        draw_model_header(
             frame,
             Rect {
                 height: 1,
                 ..detail
             },
-            &header,
-            Style::new()
-                .fg(theme.accent_model)
-                .add_modifier(Modifier::BOLD),
+            &id,
+            &model_id,
+            can_rename,
+            inherited,
+            disabled,
+            theme,
+            hits,
         );
         let configured = panel.configured_param_count();
         let subtabs_end = if detail.height >= 4 {
@@ -242,6 +241,9 @@ pub(super) fn draw_providers(
                 ("x", t!("tui.hint.toggle_enabled").into_owned()),
                 ("c", t!("tui.hint.clone").into_owned()),
             ];
+            if can_rename {
+                items.push(("f2", t!("tui.hint.rename").into_owned()));
+            }
             if panel.field().is_some() {
                 items.push(("r", t!("tui.hint.reset").into_owned()));
             }
@@ -393,8 +395,11 @@ pub(super) fn draw_providers(
                 ("a", t!("tui.hint.add_manual").into_owned()),
                 ("x", t!("tui.hint.toggle_enabled").into_owned()),
                 ("c", t!("tui.hint.clone").into_owned()),
-                ("s", t!("tui.hint.scope").into_owned()),
             ];
+            if panel.current_model_id().is_some() {
+                list.push(("f2", t!("tui.hint.rename").into_owned()));
+            }
+            list.push(("s", t!("tui.hint.scope").into_owned()));
             if panel.field().is_some() {
                 list.push(("r", t!("tui.hint.reset").into_owned()));
             }
@@ -404,6 +409,111 @@ pub(super) fn draw_providers(
         footer.hint = labels::hint_layout(&items, usize::from(body.width));
     }
     footer
+}
+
+/// 模型钻取页顶栏：左侧面包屑（点击 `← provider` 返回列表），右侧状态徽标与可点击重命名胶囊。
+#[allow(clippy::too_many_arguments)]
+fn draw_model_header(
+    frame: &mut Frame,
+    area: Rect,
+    provider: &str,
+    model_id: &str,
+    can_rename: bool,
+    inherited: bool,
+    disabled: bool,
+    theme: &Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let area = area.intersection(frame.area());
+    if area.is_empty() {
+        return;
+    }
+    let avail = usize::from(area.width);
+    // 右侧胶囊：先放状态徽标，最右放可点击的 Rename 胶囊；窄屏优先保住面包屑与 Rename。
+    let mut badges: Vec<(String, Style, Option<Hit>)> = Vec::new();
+    if inherited {
+        badges.push((
+            " Global ".into(),
+            Style::new().fg(theme.text_secondary).bg(theme.bg_highlight),
+            None,
+        ));
+    }
+    if disabled {
+        badges.push((
+            " Disabled ".into(),
+            Style::new().fg(theme.accent_warning).bg(theme.bg_highlight),
+            None,
+        ));
+    }
+    if can_rename {
+        badges.push((
+            t!("tui.providers.rename_chip").into_owned(),
+            Style::new()
+                .fg(theme.accent_tool)
+                .bg(theme.bg_highlight)
+                .add_modifier(Modifier::BOLD),
+            Some(Hit::ProviderAction(ProviderAction::RenameModel)),
+        ));
+    }
+    let min_left = 14usize;
+    let badge_gap = 1usize;
+    let total_badges_width = |items: &[(String, Style, Option<Hit>)]| -> usize {
+        if items.is_empty() {
+            0
+        } else {
+            items.iter().map(|(text, _, _)| str_width(text)).sum::<usize>()
+                + badge_gap * (items.len() - 1)
+        }
+    };
+    while !badges.is_empty() && total_badges_width(&badges) + 2 + min_left > avail {
+        badges.remove(0);
+    }
+    let right_used = total_badges_width(&badges);
+    let left_w = if right_used > 0 {
+        avail.saturating_sub(right_used + 2)
+    } else {
+        avail
+    };
+    let back_prefix = format!("← {provider}");
+    let breadcrumb = clip_line(
+        Line::from(vec![
+            Span::styled("← ", Style::new().fg(theme.gray)),
+            Span::styled(provider.to_owned(), Style::new().fg(theme.text_secondary)),
+            Span::styled(" / ", Style::new().fg(theme.gray_dim)),
+            Span::styled(
+                model_id.to_owned(),
+                Style::new()
+                    .fg(theme.accent_model)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        left_w,
+    );
+    frame
+        .buffer_mut()
+        .set_line(area.x, area.y, &breadcrumb, cells(left_w));
+    let back_w = str_width(&back_prefix).min(left_w);
+    if back_w > 0 {
+        hits.push((
+            Rect::new(area.x, area.y, cells(back_w), 1),
+            Hit::Hint(KeyCode::Esc, KeyModifiers::NONE),
+        ));
+    }
+    if !badges.is_empty() {
+        let mut x = area.right().saturating_sub(cells(right_used));
+        for (text, style, hit) in badges {
+            let w = cells(str_width(&text)).min(area.right().saturating_sub(x));
+            if w == 0 {
+                break;
+            }
+            let chip = Rect::new(x, area.y, w, 1);
+            label(frame, chip, &text, style);
+            if let Some(hit) = hit {
+                hits.push((chip, hit));
+            }
+            x = x.saturating_add(w + cells(badge_gap));
+        }
+    }
 }
 
 pub(super) fn draw_provider_draft(

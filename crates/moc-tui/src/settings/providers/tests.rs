@@ -583,3 +583,194 @@ fn discovery_popup_cursor_aligns_with_locale_search_prefix_width() {
     assert_eq!(en_pos.x.saturating_sub(zh_pos.x) as usize, en_w.saturating_sub(zh_w));
     moc_i18n::set_locale("zh");
 }
+
+/// 现有模型 ID 支持从列表（F2）与模型详情页（Model ID 行 / F2）重命名，
+/// 同步更新本作用域的角色与 Fusion 引用、保留配置并支持 Ctrl+Z 一键撤回，
+/// 同时校验重名、未改动及 Project 作用域继承边界。
+#[tokio::test]
+async fn rename_model_id_updates_references_and_enforces_scope_guards() {
+    moc_i18n::set_locale("zh");
+    // 先验证 selector 重写精准匹配且不误伤同前缀模型。
+    assert_eq!(
+        rewrite_selector("p/gpt-5", "p", "gpt-5", "gpt-5.2").as_deref(),
+        Some("p/gpt-5.2")
+    );
+    assert_eq!(
+        rewrite_selector("p/gpt-5:high", "p", "gpt-5", "gpt-5.2").as_deref(),
+        Some("p/gpt-5.2:high")
+    );
+    assert_eq!(
+        rewrite_selector("p/gpt-5-mini:high", "p", "gpt-5", "gpt-5.2"),
+        None
+    );
+    assert_eq!(
+        rewrite_selector("fusion:p/gpt-5:high+p/gpt-5-mini:low", "p", "gpt-5", "gpt-5.2")
+            .as_deref(),
+        Some("fusion:p/gpt-5.2:high+p/gpt-5-mini:low")
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        concat!(
+            "[models.roles]\n",
+            "explore = \"p/old-model:low\"\n",
+            "title = \"p/old-model\"\n",
+            "[models.fusion]\n",
+            "lead = \"p/old-model:high\"\n",
+            "sidekick = \"p/keep-model\"\n",
+            "[providers.p]\n",
+            "api = \"openai_responses\"\n",
+            "base_url = \"https://example.invalid/v1\"\n",
+            "[providers.p.models.\"old-model\"]\n",
+            "context_window = 128000\n",
+            "reasoning = true\n",
+            "[providers.p.models.\"keep-model\"]\n",
+            "context_window = 64000\n",
+        ),
+    )
+    .unwrap();
+    let boot = CoreConfig {
+        home: root.path().to_owned(),
+        cwd: root.path().to_owned(),
+        user_home: Some(root.path().join("userhome")),
+        overlays: Vec::new(),
+        session_dir: Some(root.path().join("sessions")),
+        client: Default::default(),
+        ptc_worker: None,
+    };
+    let core = Core::new(boot.clone()).unwrap();
+    let (events, mut receiver) = unbounded_channel();
+    let connection = crate::protocol::connect_embedded(core.clone(), events.clone())
+        .await
+        .unwrap();
+    let mut app = App::new(crate::theme::Theme::global(), events);
+    let mut settings = panel(json!({}));
+    settings.cwd = root.path().to_string_lossy().into_owned();
+    settings.data =
+        Some(moc_core::config::editor::inspect(&boot, ConfigScope::Global, root.path()).unwrap());
+    settings.rebuild();
+    settings
+        .providers
+        .pinned_params
+        .insert("providers/p/models/old-model/compat/extra_body/reasoning/summary".into());
+    settings.open_model("p", "old-model");
+    assert!(
+        matches!(
+            settings.rows.first().map(|r| &r.kind),
+            Some(RowKind::Action(ProviderAction::RenameModel))
+        ),
+        "模型 General 子页首行应提供 Model ID 重命名入口"
+    );
+    app.settings = Some(settings);
+    let press = |app: &mut App, mods, code| super::super::handle_key(app, &connection, mods, code);
+
+    // 首行 Model ID 按 Enter 打开重命名弹窗；未改动直接 Enter 静默关闭且不入 undo 栈。
+    press(&mut app, KeyModifiers::NONE, KeyCode::Enter);
+    assert!(matches!(
+        app.settings.as_ref().unwrap().edit.as_ref().map(|e| &e.target),
+        Some(EditTarget::RenameModel(pid, mid)) if pid == "p" && mid == "old-model"
+    ));
+    press(&mut app, KeyModifiers::NONE, KeyCode::Enter);
+    assert!(app.settings.as_ref().unwrap().edit.is_none());
+    assert!(app.settings.as_ref().unwrap().history.undo.is_empty());
+
+    // F2 打开弹窗：重名被拒且保留弹窗，改用合法新 ID（含 /）提交成功并同步引用。
+    press(&mut app, KeyModifiers::NONE, KeyCode::F(2));
+    press(&mut app, KeyModifiers::CONTROL, KeyCode::Char('u'));
+    super::super::paste(&mut app, "keep-model");
+    press(&mut app, KeyModifiers::NONE, KeyCode::Enter);
+    assert!(
+        app.settings
+            .as_ref()
+            .unwrap()
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("已存在"))
+    );
+    assert!(app.settings.as_ref().unwrap().edit.is_some());
+
+    press(&mut app, KeyModifiers::CONTROL, KeyCode::Char('u'));
+    super::super::paste(&mut app, "vendor/new-model");
+    press(&mut app, KeyModifiers::NONE, KeyCode::Enter);
+    response(&mut app, &connection, &mut receiver, false).await;
+
+    let saved = moc_core::config::editor::inspect(&boot, ConfigScope::Global, root.path()).unwrap();
+    assert!(saved.document["providers"]["p"]["models"].get("old-model").is_none());
+    assert_eq!(
+        saved.document["providers"]["p"]["models"]["vendor/new-model"]["context_window"],
+        json!(128000)
+    );
+    assert_eq!(
+        saved.document["models"]["roles"]["explore"],
+        json!("p/vendor/new-model:low")
+    );
+    assert_eq!(
+        saved.document["models"]["roles"]["title"],
+        json!("p/vendor/new-model")
+    );
+    assert_eq!(
+        saved.document["models"]["fusion"]["lead"],
+        json!("p/vendor/new-model:high")
+    );
+    assert_eq!(
+        saved.document["models"]["fusion"]["sidekick"],
+        json!("p/keep-model")
+    );
+    {
+        let p = app.settings.as_ref().unwrap();
+        assert_eq!(p.providers.editing_model.as_deref(), Some("vendor/new-model"));
+        assert!(
+            p.providers
+                .pinned_params
+                .contains("providers/p/models/vendor/new-model/compat/extra_body/reasoning/summary")
+        );
+        assert!(
+            p.message
+                .as_deref()
+                .is_some_and(|msg| msg.contains("vendor/new-model") && msg.contains("3"))
+        );
+    }
+
+    // 返回 Models 列表选中重命名后的模型，再按 F2 改名；随后 Ctrl+Z 撤回。
+    press(&mut app, KeyModifiers::NONE, KeyCode::Esc);
+    assert!(app.settings.as_ref().unwrap().providers.editing_model.is_none());
+    press(&mut app, KeyModifiers::NONE, KeyCode::F(2));
+    press(&mut app, KeyModifiers::CONTROL, KeyCode::Char('u'));
+    super::super::paste(&mut app, "final-model");
+    press(&mut app, KeyModifiers::NONE, KeyCode::Enter);
+    response(&mut app, &connection, &mut receiver, false).await;
+    assert_eq!(
+        app.settings.as_ref().unwrap().current_model_id().as_deref(),
+        Some("final-model")
+    );
+
+    press(&mut app, KeyModifiers::CONTROL, KeyCode::Char('z'));
+    response(&mut app, &connection, &mut receiver, false).await;
+    let undone = moc_core::config::editor::inspect(&boot, ConfigScope::Global, root.path()).unwrap();
+    assert!(undone.document["providers"]["p"]["models"].get("vendor/new-model").is_some());
+    assert!(undone.document["providers"]["p"]["models"].get("final-model").is_none());
+    assert_eq!(
+        undone.document["models"]["roles"]["explore"],
+        json!("p/vendor/new-model:low")
+    );
+
+    // Project 作用域下继承自 Global 的模型禁止原地重命名并给出清晰提示。
+    let p = app.settings.as_mut().unwrap();
+    p.scope = ConfigScope::Project;
+    p.data =
+        Some(moc_core::config::editor::inspect(&boot, ConfigScope::Project, root.path()).unwrap());
+    p.rebuild();
+    p.open_model("p", "vendor/new-model");
+    assert!(!p.can_rename_model("p", "vendor/new-model"));
+    p.start_rename_model();
+    assert!(p.edit.is_none());
+    assert!(
+        p.error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("Global"))
+    );
+
+    connection.shutdown().await;
+    core.shutdown().await;
+}

@@ -40,6 +40,9 @@ pub(super) fn label_column(panel: &SettingsPanel, width: usize) -> usize {
         .map(|row| {
             let text = match &row.kind {
                 RowKind::Group(group) => str_width(&group.title),
+                RowKind::Action(ProviderAction::RenameModel) => {
+                    str_width(&t!("tui.providers.model_id_label"))
+                }
                 RowKind::Action(_) => 0,
                 RowKind::Field(index) => {
                     let field = &panel.fields[*index];
@@ -152,6 +155,61 @@ pub(super) fn draw_fields(
             " ".repeat(usize::from(row.depth) * 2)
         );
         match &row.kind {
+            RowKind::Action(ProviderAction::RenameModel) => {
+                let model_id = panel.providers.editing_model.as_deref().unwrap_or("");
+                let pid = panel.providers.selected.as_deref();
+                let can_rename = pid.is_some_and(|p| panel.can_rename_model(p, model_id));
+                let inherited = pid.is_some_and(|p| {
+                    panel.inherited_from_global(&[
+                        "providers".into(),
+                        p.into(),
+                        "models".into(),
+                        model_id.into(),
+                    ])
+                });
+                let title_style = if can_rename && !selected {
+                    style.fg(theme.text_primary).add_modifier(Modifier::BOLD)
+                } else {
+                    style
+                };
+                let label_line = clip_line(
+                    Line::from(vec![
+                        Span::styled(lead, style),
+                        if can_rename {
+                            Span::styled("◆ ", style.fg(theme.accent_model))
+                        } else {
+                            Span::styled("○ ", style.fg(theme.gray))
+                        },
+                        Span::styled(t!("tui.providers.model_id_label").into_owned(), title_style),
+                    ]),
+                    usize::from(label_area.width),
+                );
+                frame
+                    .buffer_mut()
+                    .set_line(label_area.x, y, &label_line, label_area.width);
+                let id_style = if can_rename {
+                    style.fg(theme.accent_model).add_modifier(Modifier::BOLD)
+                } else {
+                    style.fg(theme.text_secondary)
+                };
+                let mut val_spans = vec![Span::styled(model_id.to_owned(), id_style)];
+                if can_rename {
+                    val_spans.push(Span::styled(
+                        if selected { "  ✎ F2" } else { "  ✎" },
+                        style.fg(if selected {
+                            theme.accent_tool
+                        } else {
+                            theme.gray_dim
+                        }),
+                    ));
+                } else if inherited {
+                    val_spans.push(Span::styled("  [Global]", style.fg(theme.gray)));
+                }
+                let val_line = clip_line(Line::from(val_spans), usize::from(value_area.width));
+                frame
+                    .buffer_mut()
+                    .set_line(value_area.x, y, &val_line, value_area.width);
+            }
             RowKind::Action(action) => {
                 let inline = panel
                     .edit
@@ -203,7 +261,8 @@ pub(super) fn draw_fields(
                         ProviderAction::Manual
                         | ProviderAction::FilterModels
                         | ProviderAction::AddParam
-                        | ProviderAction::Clone => theme.accent_tool,
+                        | ProviderAction::Clone
+                        | ProviderAction::RenameModel => theme.accent_tool,
                         ProviderAction::New => theme.accent_success,
                         ProviderAction::Remove | ProviderAction::BatchDelete => theme.accent_error,
                         ProviderAction::BatchReasoning
@@ -388,6 +447,30 @@ pub(super) fn draw_fields(
     }
     // 提示条从左丢项：最可省的写在前面，Esc 恒在末尾。
     match panel.row() {
+        Some(RowKind::Action(ProviderAction::RenameModel)) => {
+            let block_reason = panel
+                .providers
+                .selected
+                .as_deref()
+                .zip(panel.providers.editing_model.as_deref())
+                .and_then(|(pid, mid)| panel.rename_model_block_reason(pid, mid));
+            let source = if block_reason.is_none() {
+                t!("tui.settings.src_custom").into_owned()
+            } else {
+                t!("tui.settings.src_inherited").into_owned()
+            };
+            Footer {
+                description: block_reason
+                    .unwrap_or_else(|| t!("tui.settings.act_rename_model").into_owned()),
+                source: Some(source),
+                hint: hints(&[
+                    ("tab", h("tui.hint.focus")),
+                    ("↑↓", h("tui.hint.move")),
+                    ("enter/space", h("tui.hint.rename")),
+                    ("esc", h("tui.hint.back")),
+                ]),
+            }
+        }
         Some(RowKind::Action(action)) => Footer {
             description: match action {
                 ProviderAction::Test => t!("tui.settings.act_test"),
@@ -401,6 +484,7 @@ pub(super) fn draw_fields(
                 ProviderAction::BatchDelete => t!("tui.settings.act_batch_delete"),
                 ProviderAction::BatchClear => t!("tui.settings.act_batch_clear"),
                 ProviderAction::Clone => t!("tui.settings.act_clone"),
+                ProviderAction::RenameModel => t!("tui.settings.act_rename_model"),
                 ProviderAction::New => t!("tui.settings.act_new"),
                 ProviderAction::Remove => t!("tui.settings.act_remove"),
             }

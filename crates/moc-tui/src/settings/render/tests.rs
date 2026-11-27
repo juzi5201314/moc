@@ -630,3 +630,68 @@ fn mouse_move_follows_row_without_snapping_viewport() {
     assert_eq!(panel.selected, target_index);
     assert_eq!(panel.offset, offset);
 }
+
+/// 模型详情页顶栏渲染可点击的重命名胶囊、`General` 首行展示 `Model ID`，
+/// 且重命名弹窗在常规与窄矮终端下实时渲染预览、引用提示与冲突校验。
+#[test]
+fn model_rename_header_row_and_popup_render_cleanly() {
+    moc_i18n::set_locale("zh");
+    let doc = json!({
+        "models": { "roles": { "explore": "openai/gpt-5:low" } },
+        "providers": {
+            "openai": {
+                "api": "openai_responses",
+                "models": {
+                    "gpt-5": { "context_window": 200000 },
+                    "gpt-5-mini": {}
+                }
+            }
+        }
+    });
+    let mut panel = loaded("providers", doc.clone(), Vec::new());
+    if let Some(data) = &mut panel.data {
+        data.document = doc;
+        data.inherited = json!({});
+    }
+    panel.rebuild();
+    panel.open_model("openai", "gpt-5");
+
+    let rows = screen(&mut panel, 100, 30);
+    assert!(locate(&rows, "Model ID").is_some(), "General 首行应展示 Model ID");
+    assert!(locate(&rows, "Rename").is_some(), "顶栏应展示可点击的 Rename 胶囊");
+    assert!(
+        panel
+            .hits
+            .iter()
+            .any(|(_, hit)| matches!(hit, Hit::ProviderAction(ProviderAction::RenameModel))),
+        "顶栏 Rename 胶囊应登记点击命中区"
+    );
+
+    panel.start_rename_model();
+    assert!(panel.edit.is_some());
+
+    // Ready 状态：实时展示 selector 变更预览与受影响引用。
+    if let Some(edit) = &mut panel.edit
+        && let Editor::Text(text) = &mut edit.editor
+    {
+        text.input = crate::widgets::prompt::PromptState::from_text("gpt-5.2".into());
+    }
+    let rows = screen(&mut panel, 100, 30);
+    assert!(locate(&rows, "Rename Model ID").is_some());
+    assert!(locate(&rows, "openai/gpt-5 → openai/gpt-5.2").is_some());
+    assert!(locate(&rows, "models.roles.explore").is_some());
+
+    // Duplicate 状态：实时展示冲突红叉。
+    if let Some(edit) = &mut panel.edit
+        && let Editor::Text(text) = &mut edit.editor
+    {
+        text.input = crate::widgets::prompt::PromptState::from_text("gpt-5-mini".into());
+    }
+    let rows = screen(&mut panel, 100, 30);
+    assert!(locate(&rows, "已存在").is_some());
+
+    // 窄屏与极矮终端均不触发卡片越界断言。
+    for (w, h) in [(72, 20), (48, 16), (36, 13)] {
+        screen(&mut panel, w, h);
+    }
+}

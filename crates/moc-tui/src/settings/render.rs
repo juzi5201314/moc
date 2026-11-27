@@ -386,6 +386,7 @@ fn paint_hover(frame: &mut Frame, panel: &SettingsPanel, hits: &[(Rect, Hit)], t
             .edit
             .as_ref()
             .is_some_and(|edit| edit.editor.cursor() != *index),
+        Hit::ProviderAction(_) => true,
         _ => false,
     };
     if !hoverable {

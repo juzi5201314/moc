@@ -44,6 +44,69 @@ pub const APIS: [(&str, &str); 3] = [
     ("anthropic_messages", "Anthropic Messages"),
 ];
 
+/// 可能引用 `provider/model[:level]` 选择器的配置路径。
+const MODEL_REF_PATHS: [(&str, &[&str]); 4] = [
+    ("models.roles.explore", &["models", "roles", "explore"]),
+    ("models.roles.title", &["models", "roles", "title"]),
+    ("models.fusion.lead", &["models", "fusion", "lead"]),
+    ("models.fusion.sidekick", &["models", "fusion", "sidekick"]),
+];
+
+fn rewrite_single_selector(
+    selector: &str,
+    provider: &str,
+    old_id: &str,
+    new_id: &str,
+) -> Option<String> {
+    let old_prefix = format!("{provider}/{old_id}");
+    let new_prefix = format!("{provider}/{new_id}");
+    if selector == old_prefix {
+        return Some(new_prefix);
+    }
+    let level = selector
+        .strip_prefix(&old_prefix)
+        .and_then(|rest| rest.strip_prefix(':'))?;
+    if level.parse::<moc_core::ThinkingLevel>().is_ok() {
+        Some(format!("{new_prefix}:{level}"))
+    } else {
+        None
+    }
+}
+
+pub(super) fn rewrite_selector(
+    selector: &str,
+    provider: &str,
+    old_id: &str,
+    new_id: &str,
+) -> Option<String> {
+    if let Some(rest) = selector.strip_prefix(moc_core::config::model::FUSION_PREFIX) {
+        let (lead, sidekick) = rest.split_once('+')?;
+        let new_lead = rewrite_single_selector(lead, provider, old_id, new_id);
+        let new_sidekick = rewrite_single_selector(sidekick, provider, old_id, new_id);
+        if new_lead.is_none() && new_sidekick.is_none() {
+            return None;
+        }
+        return Some(format!(
+            "{}{}+{}",
+            moc_core::config::model::FUSION_PREFIX,
+            new_lead.as_deref().unwrap_or(lead),
+            new_sidekick.as_deref().unwrap_or(sidekick)
+        ));
+    }
+    rewrite_single_selector(selector, provider, old_id, new_id)
+}
+
+fn selector_mentions_model(selector: &str, provider: &str, model: &str) -> bool {
+    if let Some(rest) = selector.strip_prefix(moc_core::config::model::FUSION_PREFIX) {
+        let Some((lead, sidekick)) = rest.split_once('+') else {
+            return false;
+        };
+        return rewrite_single_selector(lead, provider, model, model).is_some()
+            || rewrite_single_selector(sidekick, provider, model, model).is_some();
+    }
+    rewrite_single_selector(selector, provider, model, model).is_some()
+}
+
 pub fn api_short_label(api: &str) -> &'static str {
     match api {
         "openai_chat" => "chat",
@@ -292,6 +355,7 @@ pub enum ProviderAction {
     BatchDelete,
     BatchClear,
     Clone,
+    RenameModel,
     Remove,
 }
 
@@ -612,6 +676,7 @@ impl SettingsPanel {
             ];
             match self.providers.model_subtab {
                 ModelSubTab::General => {
+                    push_action(&mut rows, ProviderAction::RenameModel);
                     for (index, field) in self.fields.iter().enumerate() {
                         if !field.path.starts_with(&prefix) {
                             continue;
@@ -861,6 +926,7 @@ impl SettingsPanel {
             .into_owned(),
             ProviderAction::BatchClear => t!("tui.providers.batch_clear").into_owned(),
             ProviderAction::Clone => t!("tui.providers.clone").into_owned(),
+            ProviderAction::RenameModel => t!("tui.providers.model_id_label").into_owned(),
             ProviderAction::Remove => t!("tui.providers.remove").into_owned(),
         }
     }
@@ -1003,7 +1069,7 @@ impl SettingsPanel {
         self.begin_edit(app, connection);
     }
 
-    fn current_model_id(&self) -> Option<String> {
+    pub fn current_model_id(&self) -> Option<String> {
         if let Some(mid) = &self.providers.editing_model {
             return Some(mid.clone());
         }
@@ -1014,6 +1080,157 @@ impl SettingsPanel {
             },
             _ => None,
         }
+    }
+
+    /// 列出当前作用域文档中显式引用了 `provider/model` 的角色或 Fusion 路径。
+    pub fn model_reference_labels(&self, provider: &str, model: &str) -> Vec<&'static str> {
+        let Some(data) = &self.data else {
+            return Vec::new();
+        };
+        MODEL_REF_PATHS
+            .iter()
+            .filter_map(|(label, segs)| {
+                let path: Vec<String> = segs.iter().map(|s| (*s).to_owned()).collect();
+                let current = get(&data.document, &path)?.as_str()?;
+                selector_mentions_model(current, provider, model).then_some(*label)
+            })
+            .collect()
+    }
+
+    /// 校验当前作用域下能否原地重命名该模型；返回 `Some(原因)` 表示禁止。
+    pub fn rename_model_block_reason(&self, provider: &str, model: &str) -> Option<String> {
+        let path = vec![
+            "providers".into(),
+            provider.into(),
+            "models".into(),
+            model.into(),
+        ];
+        let explicit = self.explicit(&path);
+        let in_other_layer = self
+            .data
+            .as_ref()
+            .is_some_and(|data| get(&data.inherited, &path).is_some());
+        match (self.scope, explicit, in_other_layer) {
+            (_, true, false) => None,
+            (ConfigScope::Project, false, _) => {
+                Some(t!("tui.providers.inherited_model_no_rename").into_owned())
+            }
+            (ConfigScope::Global, false, _) => {
+                Some(t!("tui.providers.project_model_no_rename").into_owned())
+            }
+            (ConfigScope::Project, true, true) => {
+                Some(t!("tui.providers.inherited_override_no_rename").into_owned())
+            }
+            (ConfigScope::Global, true, true) => {
+                Some(t!("tui.providers.project_override_no_rename").into_owned())
+            }
+        }
+    }
+
+    pub fn can_rename_model(&self, provider: &str, model: &str) -> bool {
+        self.rename_model_block_reason(provider, model).is_none()
+    }
+
+    pub fn start_rename_model(&mut self) {
+        let Some(pid) = self.providers.selected.clone() else {
+            return;
+        };
+        if self.providers.sidebar {
+            return;
+        }
+        let Some(mid) = self.current_model_id() else {
+            return;
+        };
+        if let Some(reason) = self.rename_model_block_reason(&pid, &mid) {
+            self.error = Some(reason);
+            return;
+        }
+        self.error = None;
+        self.begin_named(
+            EditTarget::RenameModel(pid, mid.clone()),
+            &t!("tui.providers.rename_model_title"),
+            "",
+            &mid,
+        );
+    }
+
+    /// 在当前作用域内将模型键从 `old_id` 原地重命名为 `new_id`，并同步当前文档内的角色/Fusion 引用与面板状态。
+    pub fn rename_model(
+        &mut self,
+        provider: &str,
+        old_id: &str,
+        new_id: &str,
+    ) -> anyhow::Result<usize> {
+        let src_path = vec![
+            "providers".into(),
+            provider.into(),
+            "models".into(),
+            old_id.into(),
+        ];
+        let dst_path = vec![
+            "providers".into(),
+            provider.into(),
+            "models".into(),
+            new_id.into(),
+        ];
+        let source = self
+            .data
+            .as_ref()
+            .and_then(|d| get(&d.document, &src_path))
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{}",
+                    self.rename_model_block_reason(provider, old_id)
+                        .unwrap_or_else(|| t!("tui.providers.inherited_model_no_rename").into_owned())
+                )
+            })?;
+        self.set_value(&dst_path, source);
+        self.remove_value(&src_path);
+
+        let mut updated_refs = 0usize;
+        let rewrites: Vec<(Vec<String>, String)> = self
+            .data
+            .as_ref()
+            .map(|data| {
+                MODEL_REF_PATHS
+                    .iter()
+                    .filter_map(|(_, segs)| {
+                        let path: Vec<String> = segs.iter().map(|s| (*s).to_owned()).collect();
+                        let current = get(&data.document, &path)?.as_str()?;
+                        let next = rewrite_selector(current, provider, old_id, new_id)?;
+                        Some((path, next))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (ref_path, next) in rewrites {
+            self.set_value(&ref_path, json!(next));
+            updated_refs += 1;
+        }
+
+        if self.providers.editing_model.as_deref() == Some(old_id) {
+            self.providers.editing_model = Some(new_id.to_owned());
+        }
+        if self.providers.batch_models.remove(old_id) {
+            self.providers.batch_models.insert(new_id.to_owned());
+        }
+        let old_pin_prefix = format!("providers/{provider}/models/{old_id}/");
+        let new_pin_prefix = format!("providers/{provider}/models/{new_id}/");
+        let migrated_pins: Vec<(String, String)> = self
+            .providers
+            .pinned_params
+            .iter()
+            .filter_map(|key| {
+                key.strip_prefix(&old_pin_prefix)
+                    .map(|rest| (key.clone(), format!("{new_pin_prefix}{rest}")))
+            })
+            .collect();
+        for (old_key, new_key) in migrated_pins {
+            self.providers.pinned_params.remove(&old_key);
+            self.providers.pinned_params.insert(new_key);
+        }
+        Ok(updated_refs)
     }
 
     pub fn toggle_selected_enabled(&mut self, app: &mut App, connection: &EmbeddedConnection) {
@@ -1167,6 +1384,7 @@ impl SettingsPanel {
                 self.rebuild_rows();
             }
             ProviderAction::Clone => self.start_clone(),
+            ProviderAction::RenameModel => self.start_rename_model(),
             ProviderAction::Remove => {
                 if let Some(id) = &self.providers.selected {
                     if self.inherited_from_global(&["providers".into(), id.clone()]) {
@@ -1507,6 +1725,14 @@ pub fn key(
     }
     if code == KeyCode::Char('c') && mods == KeyModifiers::NONE {
         panel.start_clone();
+        return true;
+    }
+    if code == KeyCode::F(2)
+        && mods == KeyModifiers::NONE
+        && !panel.providers.sidebar
+        && panel.current_model_id().is_some()
+    {
+        panel.start_rename_model();
         return true;
     }
     if code == KeyCode::Char('x') && mods == KeyModifiers::NONE {

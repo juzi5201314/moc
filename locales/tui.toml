@@ -85,11 +85,13 @@ act_batch_toggle = { zh = "批量切换已勾选 model 的启用/停用状态。
 act_batch_delete = { zh = "批量删除当前作用域下已勾选的 model。", en = "Delete all checked explicit models in this scope." }
 act_batch_clear = { zh = "清空已勾选的 model。", en = "Clear checked model selection." }
 act_clone = { zh = "复制当前 provider 或 model 配置到新 ID。", en = "Clone this provider or model configuration to a new ID." }
+act_rename_model = { zh = "修改当前 model ID（上游请求的 model 标识）；将保留全部能力、兼容项与参数，并同步本作用域内的角色与 Fusion 引用。", en = "Rename this model ID (sent upstream as model); keeps all capabilities, compat, and params, and updates role/Fusion references in this scope." }
 act_new = { zh = "新建一个 provider 配置。", en = "Create a new provider configuration." }
 act_remove = { zh = "移除当前 provider 及其下全部 model 配置。", en = "Remove this provider and all its configured models." }
 src_ui = { zh = "UI", en = "UI" }
 src_custom = { zh = "● Custom", en = "● Custom" }
 src_default = { zh = "○ Default", en = "○ Default" }
+src_inherited = { zh = "○ Inherited", en = "○ Inherited" }
 advanced_title = { zh = "Advanced", en = "Advanced" }
 
 [tui.err]
@@ -397,6 +399,7 @@ subtab = { zh = "Sub-tab", en = "Sub-tab" }
 sidebar = { zh = "Providers", en = "Providers" }
 test = { zh = "Test", en = "Test" }
 clone = { zh = "Clone", en = "Clone" }
+rename = { zh = "Rename", en = "Rename" }
 toggle_enabled = { zh = "Enable/Disable", en = "Enable/Disable" }
 scope = { zh = "Global/Project", en = "Global/Project" }
 back_models = { zh = "Models", en = "Models" }
@@ -513,6 +516,22 @@ batch_clear = { zh = "Clear selection", en = "Clear selection" }
 batch_delete_snap = { zh = "Batch delete models", en = "Batch delete models" }
 batch_no_explicit = { zh = "选中的 model 均继承自 Global，当前作用域无法删除。", en = "All selected models are inherited from Global and cannot be deleted in Project scope." }
 clone = { zh = "Clone", en = "Clone" }
+model_id_label = { zh = "Model ID", en = "Model ID" }
+rename_chip = { zh = " ✎ Rename ", en = " ✎ Rename " }
+rename_model_title = { zh = "Rename Model ID", en = "Rename Model ID" }
+rename_field_provider = { zh = "Provider", en = "Provider" }
+rename_field_current = { zh = "Current", en = "Current" }
+rename_field_new = { zh = "New Model ID", en = "New Model ID" }
+rename_placeholder = { zh = "输入新的 model ID（可包含 /）", en = "Enter a new model ID (may contain /)" }
+rename_unchanged = { zh = "编辑上方 ID 后按 Enter 应用，Esc 取消", en = "Edit the ID above and press Enter to apply, or Esc to cancel" }
+rename_refs_preview = { zh = "将同步更新 %{count} 处引用：%{targets}", en = "Will also update %{count} reference(s): %{targets}" }
+rename_keep_hint = { zh = "将保留全部能力、兼容项与请求参数；按 Ctrl+Z 可撤回。", en = "Keeps all capabilities, compat settings, and request params; Ctrl+Z to undo." }
+renamed = { zh = "已将 model ID 重命名为 “%{id}”。", en = "Renamed model ID to “%{id}”." }
+renamed_with_refs = { zh = "已重命名为 “%{id}”，并同步更新 %{count} 处引用。", en = "Renamed to “%{id}” and updated %{count} reference(s)." }
+inherited_model_no_rename = { zh = "该 model 继承自 Global 配置，请按 s 切回 Global 后修改 ID。", en = "This model is inherited from Global; press s to switch to Global before renaming." }
+project_model_no_rename = { zh = "该 model 定义在 Project 配置中，请按 s 切到 Project 后修改 ID。", en = "This model is defined in Project scope; press s to switch to Project before renaming." }
+inherited_override_no_rename = { zh = "该 model 同时存在于 Global 配置，请按 s 切回 Global 修改，或按 c 克隆为新 ID。", en = "This model also exists in Global; press s to rename in Global, or c to clone to a new ID." }
+project_override_no_rename = { zh = "Project 配置中也覆写了该 model ID，请先处理项目覆写或按 c 克隆为新 ID。", en = "Project config also overrides this model ID; clean up the project override first or press c to clone." }
 clone_provider_title = { zh = "Clone Provider · %{id}", en = "Clone Provider · %{id}" }
 clone_model_title = { zh = "Clone Model · %{id}", en = "Clone Model · %{id}" }
 clone_model_note = { zh = "输入新 model ID，将复制当前 model 的全部参数与兼容项。", en = "Enter a new model ID to clone all capabilities and compat settings." }
@@ -558,6 +577,7 @@ diagnostics = { zh = "diagnostics", en = "diagnostics" }
 [tui.snap]
 add_models = { zh = "Add selected models", en = "Add selected models" }
 add_provider = { zh = "Add provider %{id}", en = "Add provider %{id}" }
+rename_model = { zh = "Rename model %{from} → %{to}", en = "Rename model %{from} → %{to}" }
 azure_endpoint = { zh = "Endpoint: Azure OpenAI", en = "Endpoint: Azure OpenAI" }
 
 [tui.image_err]

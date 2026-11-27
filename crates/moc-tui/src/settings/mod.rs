@@ -258,6 +258,8 @@ pub enum EditTarget {
     CloneProvider(String),
     /// 克隆模型为新 ID（provider_id, source_model_id）。
     CloneModel(String, String),
+    /// 重命名现有模型 ID（provider_id, old_model_id）。
+    RenameModel(String, String),
     /// 在 Models 子页按关键词过滤已添加模型。
     ModelFilter,
     Mcp,

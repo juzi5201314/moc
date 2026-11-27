@@ -1,3 +1,4 @@
+use super::super::EditTarget;
 use super::super::Hit;
 use super::super::SettingsPanel;
 use super::super::controls::Entry;
@@ -16,6 +17,7 @@ use crate::render::wrap::clip_line;
 use crate::render::wrap::fit;
 use crate::render::wrap::fit_line;
 use crate::render::wrap::str_width;
+use crate::render::wrap::truncate;
 use crate::render::wrap::wrap_text;
 use crate::theme::Theme;
 use crate::widgets::prompt::PromptState;
@@ -36,6 +38,22 @@ pub(super) fn draw_edit_popup(
     area: Rect,
     hits: &mut Vec<(Rect, Hit)>,
 ) {
+    if let Some(edit) = panel.edit.as_ref().filter(|edit| edit.popup)
+        && let EditTarget::RenameModel(provider, old_id) = &edit.target
+        && let Editor::Text(text_editor) = &edit.editor
+    {
+        draw_rename_model_popup(
+            frame,
+            panel,
+            provider,
+            old_id,
+            text_editor,
+            theme,
+            area,
+            hits,
+        );
+        return;
+    }
     let Some(edit) = panel.edit.as_mut().filter(|edit| edit.popup) else {
         return;
     };
@@ -92,6 +110,273 @@ pub(super) fn draw_edit_popup(
         frame.set_cursor_position((
             layout.body.x + cells(column).min(layout.body.width.saturating_sub(1)),
             layout.body.y + cells(offset + row),
+        ));
+    }
+}
+
+/// 模型 ID 重命名卡片：展示上下文、高亮输入槽、实时冲突/格式校验、完整 selector 变更预览与受影响引用提示。
+#[allow(clippy::too_many_arguments)]
+fn draw_rename_model_popup(
+    frame: &mut Frame,
+    panel: &SettingsPanel,
+    provider: &str,
+    old_id: &str,
+    text_editor: &TextEditor,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RenameStatus {
+        Unchanged,
+        Empty,
+        Invalid,
+        Duplicate,
+        Ready,
+    }
+
+    hits.clear();
+    let card_width = overlay::card_width(area, 72);
+    let width = overlay::content_width(card_width);
+    let rows = overlay::max_body_rows(area, true).max(1);
+
+    let trimmed = text_editor.input.text.trim();
+    let status = if trimmed == old_id {
+        RenameStatus::Unchanged
+    } else if trimmed.is_empty() {
+        RenameStatus::Empty
+    } else if trimmed.chars().any(char::is_control) {
+        RenameStatus::Invalid
+    } else if panel.effective["providers"][provider]["models"]
+        .get(trimmed)
+        .is_some()
+    {
+        RenameStatus::Duplicate
+    } else {
+        RenameStatus::Ready
+    };
+
+    let refs = panel.model_reference_labels(provider, old_id);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(8);
+
+    // 上下文摘要区：Provider 与当前 Model ID（空间充足时展示）。
+    if rows >= 6 {
+        let meta_col = 10usize.min(width / 3);
+        let provider_key = fit(&t!("tui.providers.rename_field_provider"), meta_col);
+        let current_key = fit(&t!("tui.providers.rename_field_current"), meta_col);
+        lines.push(clip_line(
+            Line::from(vec![
+                Span::styled(provider_key, Style::new().fg(theme.gray)),
+                Span::styled(provider.to_owned(), Style::new().fg(theme.text_secondary)),
+            ]),
+            width,
+        ));
+        lines.push(clip_line(
+            Line::from(vec![
+                Span::styled(current_key, Style::new().fg(theme.gray)),
+                Span::styled(
+                    old_id.to_owned(),
+                    Style::new()
+                        .fg(theme.text_primary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            width,
+        ));
+        if rows >= 7 {
+            lines.push(Line::default());
+        }
+    }
+
+    // 输入槽标题
+    if rows >= 5 && lines.len() + 2 <= rows {
+        lines.push(clip_line(
+            Line::styled(
+                t!("tui.providers.rename_field_new").into_owned(),
+                Style::new()
+                    .fg(theme.text_secondary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            width,
+        ));
+    }
+
+    // 高亮输入槽：语义色竖条 + bg_visual 填充 + 横向滚动光标。
+    let input_row = lines.len();
+    let bar_color = match status {
+        RenameStatus::Ready => theme.accent_success,
+        RenameStatus::Empty | RenameStatus::Invalid | RenameStatus::Duplicate => theme.accent_error,
+        RenameStatus::Unchanged => theme.accent_model,
+    };
+    let slot_bg = theme.bg_visual;
+    let input_w = width.saturating_sub(3).max(1);
+    let (shown, col, text_style) = if text_editor.input.text.is_empty() {
+        (
+            truncate(t!("tui.providers.rename_placeholder").into_owned(), input_w).into_owned(),
+            0usize,
+            Style::new().fg(theme.gray_dim).bg(slot_bg),
+        )
+    } else {
+        let (shown, col) = tail(&text_editor.input.text, text_editor.input.cursor, input_w);
+        (
+            shown,
+            col,
+            Style::new()
+                .fg(theme.text_primary)
+                .bg(slot_bg)
+                .add_modifier(Modifier::BOLD),
+        )
+    };
+    let input_line = fit_line(
+        Line::from(vec![
+            Span::styled("┃", Style::new().fg(bar_color).bg(slot_bg)),
+            Span::styled(" ", Style::new().bg(slot_bg)),
+            Span::styled(shown, text_style),
+        ])
+        .style(Style::new().bg(slot_bg)),
+        width,
+    );
+    lines.push(input_line);
+    let cursor_col = 2 + col;
+
+    // 留白分隔：空间充裕时把输入槽和反馈区隔开。
+    if rows >= 8 && lines.len() + 2 < rows {
+        lines.push(Line::default());
+    }
+
+    // 实时校验与 selector 变更预览行。
+    if lines.len() < rows {
+        let status_line = match status {
+            RenameStatus::Ready => {
+                let full_old = format!("{provider}/{old_id}");
+                let full_new = format!("{provider}/{trimmed}");
+                let (shown_old, shown_new) =
+                    if 2 + str_width(&full_old) + 3 + str_width(&full_new) <= width {
+                        (full_old, full_new)
+                    } else {
+                        (old_id.to_owned(), trimmed.to_owned())
+                    };
+                Line::from(vec![
+                    Span::styled(
+                        "✓ ",
+                        Style::new()
+                            .fg(theme.accent_success)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(shown_old, Style::new().fg(theme.gray)),
+                    Span::styled(" → ", Style::new().fg(theme.gray_dim)),
+                    Span::styled(
+                        shown_new,
+                        Style::new()
+                            .fg(theme.accent_model)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ])
+            }
+            RenameStatus::Unchanged => Line::from(vec![
+                Span::styled("○ ", Style::new().fg(theme.gray)),
+                Span::styled(
+                    t!("tui.providers.rename_unchanged").into_owned(),
+                    Style::new().fg(theme.gray),
+                ),
+            ]),
+            RenameStatus::Empty => Line::from(vec![
+                Span::styled(
+                    "✗ ",
+                    Style::new()
+                        .fg(theme.accent_error)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    t!("tui.err.model_id_empty").into_owned(),
+                    Style::new().fg(theme.accent_error),
+                ),
+            ]),
+            RenameStatus::Invalid => Line::from(vec![
+                Span::styled(
+                    "✗ ",
+                    Style::new()
+                        .fg(theme.accent_error)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    t!("tui.ctrl.one_per_line").into_owned(),
+                    Style::new().fg(theme.accent_error),
+                ),
+            ]),
+            RenameStatus::Duplicate => Line::from(vec![
+                Span::styled(
+                    "✗ ",
+                    Style::new()
+                        .fg(theme.accent_error)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    t!("tui.err.model_exists", id = format!("{provider}/{trimmed}")).into_owned(),
+                    Style::new().fg(theme.accent_error),
+                ),
+            ]),
+        };
+        lines.push(clip_line(status_line, width));
+    }
+
+    // 受影响引用同步说明 / 参数保留提示。
+    if lines.len() < rows {
+        if !refs.is_empty() {
+            lines.push(clip_line(
+                Line::from(vec![
+                    Span::styled("↺ ", Style::new().fg(theme.accent_running)),
+                    Span::styled(
+                        t!(
+                            "tui.providers.rename_refs_preview",
+                            count = refs.len(),
+                            targets = refs.join(", ")
+                        )
+                        .into_owned(),
+                        Style::new().fg(theme.text_secondary),
+                    ),
+                ]),
+                width,
+            ));
+        } else if rows >= 7 {
+            lines.push(clip_line(
+                Line::styled(
+                    t!("tui.providers.rename_keep_hint").into_owned(),
+                    Style::new().fg(theme.gray),
+                ),
+                width,
+            ));
+        }
+    }
+
+    frame
+        .buffer_mut()
+        .set_style(area, Style::new().fg(theme.gray_dim).bg(theme.bg_dark));
+    let layout = overlay::Card {
+        title: t!("tui.providers.rename_model_title").into_owned(),
+        body: lines,
+        footer: Some(overlay::footer(
+            &[
+                ("ctrl+u", t!("tui.hint.clear").into_owned()),
+                ("enter", t!("tui.hint.rename").into_owned()),
+                ("esc", t!("tui.hint.cancel").into_owned()),
+            ],
+            width,
+            theme,
+        )),
+    }
+    .render(frame, area, card_width, theme);
+    hits.extend(
+        layout
+            .keys
+            .iter()
+            .map(|key| (key.area, Hit::Hint(key.code, key.modifiers))),
+    );
+    dismiss_around(layout.area, area, hits);
+    if layout.body.height > 0 && layout.body.width > 0 {
+        frame.set_cursor_position((
+            layout.body.x + cells(cursor_col).min(layout.body.width.saturating_sub(1)),
+            layout.body.y + cells(input_row).min(layout.body.height.saturating_sub(1)),
         ));
     }
 }
