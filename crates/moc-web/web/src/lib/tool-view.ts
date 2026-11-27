@@ -133,6 +133,49 @@ export function preferBuiltinRedirect(tool: ToolBlock): boolean {
   );
 }
 
+export type PreferBuiltinHint = {
+  /** 导流目标内置工具的规范展示名（保序去重），如 `["Read"]`、`["Read", "Grep"]`。 */
+  targets: string[];
+  /** 工具标题行小提示的紧凑文案，如 `"Read"`、`"Read, Grep"`、`"Find, Grep +1"`。 */
+  label: string;
+  /** 悬停 Tooltip 的简短说明，如 `"Forward to Read"`、`"Forward to Read, Grep"`。 */
+  tooltip: string;
+};
+
+/**
+ * 从 `[E_PREFER_BUILTIN]` 结果的 `- <tool> {…}` 建议行提取导流提示与 Tooltip；
+ * 非导流调用返回 `null`。
+ */
+export function preferBuiltinHint(tool: ToolBlock): PreferBuiltinHint | null {
+  if (!preferBuiltinRedirect(tool) || !tool.result) return null;
+  const targets: string[] = [];
+  const seen = new Set<string>();
+  for (const line of tool.result.split("\n").slice(1)) {
+    const match = /^- (\S+)(?:\s|$)/.exec(line);
+    if (!match) continue;
+    const display = toolDisplayName(match[1]);
+    if (seen.has(display)) continue;
+    seen.add(display);
+    targets.push(display);
+  }
+  if (targets.length === 0) {
+    return {
+      targets,
+      label: t("act.builtin"),
+      tooltip: t("act.forward_builtin"),
+    };
+  }
+  const label =
+    targets.length <= 2
+      ? targets.join(", ")
+      : `${targets.slice(0, 2).join(", ")} +${targets.length - 2}`;
+  return {
+    targets,
+    label,
+    tooltip: t("act.forward_to", { tools: targets.join(", ") }),
+  };
+}
+
 export function toolFailed(tool: ToolBlock): boolean {
   return tool.isError || tool.status === "error";
 }

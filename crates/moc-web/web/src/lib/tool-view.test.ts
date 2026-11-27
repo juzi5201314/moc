@@ -8,6 +8,7 @@ import {
   parseGrep,
   parseSidekickResult,
   parseTodo,
+  preferBuiltinHint,
   preferBuiltinRedirect,
   previewDiff,
   toggledLevel,
@@ -214,6 +215,39 @@ describe("toolDisplayName 与 TUI 对齐摘要", () => {
       result: '[E_PREFER_BUILTIN] Use read instead\n- read {"path":"a.rs"}',
     });
     expect(preferBuiltinRedirect(redirected)).toBe(true);
+    expect(preferBuiltinHint(redirected)).toEqual({
+      targets: ["Read"],
+      label: "Read",
+      tooltip: "Forward to Read",
+    });
+    expect(
+      preferBuiltinHint(
+        tool("bash", {
+          status: "error",
+          isError: true,
+          result:
+            '[E_PREFER_BUILTIN] Use built-in tools:\n- read {"path":"a.rs"}\n- read {"path":"b.rs"}\n- grep {"pattern":"x"}\n- find {"glob":["*.rs"]}',
+        }),
+      ),
+    ).toEqual({
+      targets: ["Read", "Grep", "Find"],
+      label: "Read, Grep +1",
+      tooltip: "Forward to Read, Grep, Find",
+    });
+    expect(
+      preferBuiltinHint(
+        tool("bash", {
+          status: "error",
+          isError: true,
+          result: "[E_PREFER_BUILTIN] Use built-in tools instead",
+        }),
+      ),
+    ).toEqual({
+      targets: [],
+      label: "Built-in",
+      tooltip: "Forward to built-in tool",
+    });
+    expect(preferBuiltinHint(tool("bash", { result: "ok" }))).toBeNull();
 
     const msg = tool("message_agent", {
       arguments: '{"target":"all","message":"hi"}',

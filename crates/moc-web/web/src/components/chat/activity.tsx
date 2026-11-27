@@ -2,14 +2,21 @@
 // 正文按显示档位（隐藏 / 简略 / 完整，见 lib/tool-view.ts）露出；点标题在「完整 ↔
 // 当前档位的收起形态」之间切换。全局档位一变，行按新档位重建，手动展开随之收回。
 
-import { ChevronRightIcon, CircleAlertIcon, Loader2Icon } from "lucide-react";
+import { ChevronRightIcon, CircleAlertIcon, ForwardIcon, Loader2Icon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { NoticeScope, toolBody } from "@/components/chat/tool-views";
 import { PlainLines } from "@/components/common/plain-lines";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  useHasTooltipProvider,
+} from "@/components/ui/tooltip";
 import { parseLinkTarget } from "@/lib/file-target";
 import { clockTime, formatDuration } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
@@ -22,8 +29,9 @@ import {
   grepCounts,
   groupActivity,
   headLines,
+  type PreferBuiltinHint,
   parseArgs,
-  preferBuiltinRedirect,
+  preferBuiltinHint,
   toggledLevel,
   toolDisplayName,
   toolExpandable,
@@ -339,12 +347,37 @@ export function turnDiffTotal(blocks: readonly Block[]): DiffTotal {
   return total;
 }
 
+/** `[E_PREFER_BUILTIN]` 拦截导流的小提示：复用 Badge 紧凑形态 + 警告 10% 淡底，悬停给出简短 Tooltip。 */
+function PreferBuiltinBadge({ hint }: { hint: PreferBuiltinHint }) {
+  const hasProvider = useHasTooltipProvider();
+  const badge = (
+    <Badge
+      variant="brand"
+      data-forward-hint=""
+      aria-label={hint.tooltip}
+      title={hasProvider ? undefined : hint.tooltip}
+      className="relative cursor-default gap-1 bg-warn/10 px-1.5 py-px font-medium text-warn transition-colors hover:bg-warn/15"
+    >
+      <ForwardIcon className="size-3 shrink-0" aria-hidden="true" />
+      <span>{hint.label}</span>
+    </Badge>
+  );
+  if (!hasProvider) return badge;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{badge}</TooltipTrigger>
+      <TooltipContent side="top">{hint.tooltip}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function toolSuffix(
   tool: ToolBlock,
   stat?: string,
   statError?: boolean,
   statWarn?: boolean,
   now = Date.now(),
+  forwardHint?: PreferBuiltinHint | null,
 ): ReactNode {
   if (tool.preview) {
     return (
@@ -383,6 +416,7 @@ function toolSuffix(
   return (
     <>
       {bgBadge}
+      {forwardHint && <PreferBuiltinBadge hint={forwardHint} />}
       {stat && (
         <span
           className={cn(
@@ -417,7 +451,8 @@ function ToolRow({
   const now = useNow(tool.status === "running" && Boolean(tool.job));
   const args = parseArgs(tool.arguments);
   const headline = toolHeadline(tool);
-  const redirect = preferBuiltinRedirect(tool);
+  const forwardHint = preferBuiltinHint(tool);
+  const redirect = forwardHint !== null;
   const failed = toolFailed(tool) && !redirect;
   const interactive =
     toolExpandable(tool) &&
@@ -519,7 +554,14 @@ function ToolRow({
         failed={failed}
         warn={redirect}
         pulse={tool.status === "generating"}
-        suffix={toolSuffix(tool, headline.stat, headline.statError, headline.statWarn, now)}
+        suffix={toolSuffix(
+          tool,
+          headline.stat,
+          headline.statError,
+          headline.statWarn,
+          now,
+          forwardHint,
+        )}
         inlineSuffix
         action={headerAction}
         interactive={interactive}

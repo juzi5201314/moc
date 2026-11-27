@@ -1,5 +1,6 @@
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import type { ToolBlock } from "@/lib/transcript-model";
 import { usePrefs } from "@/store/prefs";
@@ -285,7 +286,7 @@ it("bash 中段归档提示在隐藏和简略档都可见，且不会被重复�
   }
 });
 
-it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 TUI 对齐", () => {
+it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 TUI 对齐", async () => {
   usePrefs.setState({ toolDetail: "brief", thinkingDetail: "hidden" });
   const view = render(
     <ActivityGroup
@@ -351,9 +352,41 @@ it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 
   expect(view.getByText("IRC")).toBeTruthy();
   expect(view.getByText("◀ Scout")).toBeTruthy();
   expect(view.getByText("injected")).toBeTruthy();
-  // [E_PREFER_BUILTIN] 标题使用警告色而非 destructive 红
+  // [E_PREFER_BUILTIN] 标题使用警告色而非 destructive 红，并展示导流小提示与 Tooltip 降级文案
   const pbButton = view.getByRole("button", { name: /Bash cat a\.rs/ });
   expect(pbButton.parentElement?.innerHTML).toContain("text-warn");
   expect(pbButton.parentElement?.innerHTML).not.toContain("text-destructive");
+  const hint = pbButton.parentElement?.querySelector<HTMLElement>("[data-forward-hint]");
+  expect(hint?.textContent).toBe("Read");
+  expect(hint?.getAttribute("title")).toBe("Forward to Read");
   view.unmount();
+
+  // 挂载 TooltipProvider 时悬停导流提示展示简短 Radix Tooltip，不重复原生 title
+  const withTooltip = render(
+    <TooltipProvider delayDuration={0}>
+      <ActivityGroup
+        blocks={[
+          tool("bash", {
+            id: "pb-tip",
+            status: "error",
+            isError: true,
+            arguments: '{"command":"cat a.rs"}',
+            result: '[E_PREFER_BUILTIN] Use read instead\n- read {"path":"a.rs"}',
+          }),
+        ]}
+        live={false}
+        sessionId="pb-tip"
+      />
+    </TooltipProvider>,
+  );
+  const trigger = withTooltip.container.querySelector<HTMLElement>("[data-forward-hint]");
+  expect(trigger).not.toBeNull();
+  expect(trigger?.getAttribute("title")).toBeNull();
+  if (trigger) fireEvent.pointerMove(trigger);
+  await waitFor(() => {
+    expect(document.body.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe(
+      "Forward to Read",
+    );
+  });
+  withTooltip.unmount();
 });
