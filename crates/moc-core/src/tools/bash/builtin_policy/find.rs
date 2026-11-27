@@ -14,8 +14,11 @@ use serde_json::Value;
 
 // ---------- 列举翻译（find / fd / rg --files）----------
 
-/// `find [P...] [expr]`：只允许 `-name G`、`-path G`、`-type f`、`-print`
-/// 以及 `-o` 连接的上述谓词与包裹它们的括号。
+/// `find [P...] [expr]`：只允许 `-name G`、`-path G`、`-type f`、`-print`、`-a`/`-and`
+/// 以及 `-o`/`-or` 连接的上述谓词与配平括号。
+///
+/// POSIX `find` 默认遍历隐藏文件且不遵守 `.gitignore`，翻译时显式补齐
+/// `gitignore: false` 与 `hidden: true`。
 pub(super) fn find_translate(
     seg: &Simple,
     head: Option<usize>,
@@ -39,10 +42,11 @@ pub(super) fn find_translate(
     }
     let root_texts: Vec<String> = roots.iter().filter_map(|arg| arg.value.clone()).collect();
     // 表达式：`-o` 分隔的组，每组至多一个 -name/-path 谓词，其余谓词只认
-    // 可忽略的 -type f 与 -print。
+    // 可忽略的 -type f、-print、-a/-and 与配平括号。
     let mut globs = Vec::new();
     let mut group_named = false;
     let mut saw_or = false;
+    let mut paren_depth = 0usize;
     while index < args.len() {
         let arg = &args[index];
         index += 1;
@@ -70,7 +74,11 @@ pub(super) fn find_translate(
                 }
                 index += 1;
             }
-            "-print" | "(" | ")" => {}
+            "-print" | "-a" | "-and" => {}
+            "(" => paren_depth += 1,
+            ")" => {
+                paren_depth = paren_depth.checked_sub(1)?;
+            }
             "-o" | "-or" => {
                 if !group_named {
                     return None;
@@ -81,8 +89,7 @@ pub(super) fn find_translate(
             _ => return None,
         }
     }
-    // `-o` 的最后一组也必须有 -name/-path 谓词。
-    if saw_or && !group_named {
+    if paren_depth != 0 || (saw_or && !group_named) {
         return None;
     }
     let globs = if globs.is_empty() {
@@ -90,7 +97,10 @@ pub(super) fn find_translate(
     } else {
         globs
     };
-    find_suggestions(&roots, globs, head, Map::new(), scope)
+    let mut extra = Map::new();
+    extra.insert("gitignore".into(), false.into());
+    extra.insert("hidden".into(), true.into());
+    find_suggestions(&roots, globs, head, extra, scope)
 }
 
 /// `-path` 的 glob 去掉开头的 `./` 或 `P/` 前缀。
@@ -114,8 +124,14 @@ pub(super) fn find_suggestions(
     extra: Map<String, Value>,
     scope: &Scope,
 ) -> Option<Vec<Suggestion>> {
+    if head == Some(0) {
+        return None;
+    }
     let paths: Vec<Option<String>> = if roots.is_empty() {
         let dir = scope.dir.as_ref()?;
+        if !crate::sandbox::is_within(dir, &scope.root) {
+            return None;
+        }
         vec![scan_root_arg(
             &Operand::Workspace(dir.clone()),
             scope,
@@ -228,7 +244,12 @@ pub(super) fn rg_files(
     head: Option<usize>,
     scope: &Scope,
 ) -> Option<Vec<Suggestion>> {
-    let toks = tokens(&seg.argv[1..], &["glob", "type"], "gt", false);
+    let toks = tokens(
+        &seg.argv[1..],
+        &["glob", "type", "color", "colors"],
+        "gt",
+        false,
+    );
     let mut globs = Vec::new();
     let mut hidden = None;
     let mut gitignore = None;
@@ -238,7 +259,7 @@ pub(super) fn rg_files(
             continue;
         };
         match name.as_str() {
-            "files" => {}
+            "files" | "color" | "colors" => {}
             "g" | "glob" => {
                 let glob = value.as_deref()?;
                 if glob.starts_with('!') {

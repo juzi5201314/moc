@@ -103,6 +103,14 @@ fn read_family_translations() {
             &["grep {\"path\":\"src/a.rs\",\"pattern\":\"foo\"}"],
         ),
         ("cd src && cat a.rs", &["read {\"path\":\"src/a.rs\"}"]),
+        ("(cd src && cat a.rs)", &["read {\"path\":\"src/a.rs\"}"]),
+        (
+            "{ cat src/a.rs; cat src/b.rs; }",
+            &[
+                "read {\"path\":\"src/a.rs\"}",
+                "read {\"path\":\"src/b.rs\"}",
+            ],
+        ),
         ("nl -b a src/a.rs", &["read {\"path\":\"src/a.rs\"}"]),
         ("ls", &["read {\"limit\":200,\"path\":\".\"}"]),
         ("ls -la src", &["read {\"limit\":200,\"path\":\"src\"}"]),
@@ -125,8 +133,12 @@ fn grep_family_translations() {
     let cases: &[(&str, &[&str])] = &[
         ("rg foo", &["grep {\"pattern\":\"foo\"}"]),
         (
-            "rg -n -i 'fn main' src",
+            "rg --color never -n -i 'fn main' src",
             &["grep {\"case\":false,\"path\":\"src\",\"pattern\":\"fn main\"}"],
+        ),
+        (
+            "rg -- --files src",
+            &["grep {\"path\":\"src\",\"pattern\":\"--files\"}"],
         ),
         (
             "rg -F 'a.b(' -t rust",
@@ -145,25 +157,27 @@ fn grep_family_translations() {
                 "grep {\"context_after\":3,\"context_before\":3,\"path\":\"src\",\"pattern\":\"foo\"}",
             ],
         ),
+        // grep -r 默认搜隐藏文件且不遵守 .gitignore，翻译时必须保持等价范围。
         (
             "grep -rn \"foo\\|bar\" src/",
-            &["grep {\"path\":\"src\",\"pattern\":\"foo|bar\"}"],
+            &["grep {\"gitignore\":false,\"hidden\":true,\"path\":\"src\",\"pattern\":\"foo|bar\"}"],
         ),
         (
             "grep -rniw --include='*.ts' handler .",
-            &["grep {\"case\":false,\"glob\":[\"*.ts\"],\"pattern\":\"handler\",\"word\":true}"],
+            &["grep {\"case\":false,\"gitignore\":false,\"glob\":[\"*.ts\"],\"hidden\":true,\"pattern\":\"handler\",\"word\":true}"],
         ),
         (
             "grep -E 'a+b' -r src",
-            &["grep {\"path\":\"src\",\"pattern\":\"a+b\"}"],
+            &["grep {\"gitignore\":false,\"hidden\":true,\"path\":\"src\",\"pattern\":\"a+b\"}"],
         ),
         (
             "grep 'a+b' -r src",
-            &["grep {\"path\":\"src\",\"pattern\":\"a\\\\+b\"}"],
+            &["grep {\"gitignore\":false,\"hidden\":true,\"path\":\"src\",\"pattern\":\"a\\\\+b\"}"],
         ),
+        // BRE 字符类内的 `+`/`?`/`|` 保持原样不额外转义。
         (
-            "cargo build && rg foo src",
-            &["grep {\"path\":\"src\",\"pattern\":\"foo\"}"],
+            "grep '[a+b]' src/a.rs",
+            &["grep {\"path\":\"src/a.rs\",\"pattern\":\"[a+b]\"}"],
         ),
     ];
     for (command, expected) in cases {
@@ -174,10 +188,18 @@ fn grep_family_translations() {
 #[test]
 fn find_family_translations() {
     let cases: &[(&str, &[&str])] = &[
-        ("find . -name '*.rs'", &["find {\"glob\":[\"*.rs\"]}"]),
+        // POSIX find 默认遍历隐藏文件且不遵守 .gitignore。
+        (
+            "find . -name '*.rs'",
+            &["find {\"gitignore\":false,\"glob\":[\"*.rs\"],\"hidden\":true}"],
+        ),
         (
             "find src -type f -name '*.toml' -o -name '*.json'",
-            &["find {\"glob\":[\"*.toml\",\"*.json\"],\"path\":\"src\"}"],
+            &["find {\"gitignore\":false,\"glob\":[\"*.toml\",\"*.json\"],\"hidden\":true,\"path\":\"src\"}"],
+        ),
+        (
+            "find src -type f -a -name '*.rs'",
+            &["find {\"gitignore\":false,\"glob\":[\"*.rs\"],\"hidden\":true,\"path\":\"src\"}"],
         ),
         ("fd -e rs", &["find {\"glob\":[\"*.rs\"]}"]),
         (
@@ -187,7 +209,7 @@ fn find_family_translations() {
         ("rg --files -g '*.md'", &["find {\"glob\":[\"*.md\"]}"]),
         (
             "find . -name '*.rs' | head -20",
-            &["find {\"glob\":[\"*.rs\"],\"limit\":20}"],
+            &["find {\"gitignore\":false,\"glob\":[\"*.rs\"],\"hidden\":true,\"limit\":20}"],
         ),
     ];
     for (command, expected) in cases {
@@ -200,6 +222,15 @@ fn write_and_edit_detection() {
     let cases: &[(&str, &[&str])] = &[
         (
             "sed -i 's/a/b/' src/a.rs",
+            &["edit {\"path\":\"src/a.rs\"}"],
+        ),
+        // BSD/macOS 标准写法 `sed -i ''` 同样应识别唯一目标。
+        (
+            "sed -i '' 's/a/b/' src/a.rs",
+            &["edit {\"path\":\"src/a.rs\"}"],
+        ),
+        (
+            "sed -i '' -e 's/a/b/' src/a.rs",
             &["edit {\"path\":\"src/a.rs\"}"],
         ),
         (
@@ -230,19 +261,15 @@ fn write_and_edit_detection() {
             "cat <<EOF | tee src/a.rs\nhi\nEOF",
             &["write {\"path\":\"src/a.rs\"}"],
         ),
+        (
+            "echo hi | tee --append src/a.rs",
+            &["edit {\"path\":\"src/a.rs\"}"],
+        ),
         ("tee src/a.rs <<< 'hi'", &["write {\"path\":\"src/a.rs\"}"]),
         (": > src/a.rs", &["write {\"path\":\"src/a.rs\"}"]),
-        (
-            "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('src/a.rs'); p.write_text(p.read_text().replace('a', 'b'))\nEOF",
-            &["edit {}"],
-        ),
-        ("python -c \"open('out.txt','w').write('x')\"", &["edit {}"]),
-        (
-            "node -e \"require('fs').writeFileSync('a.json','{}')\"",
-            &["edit {}"],
-        ),
         ("bash -c 'cat src/a.rs'", &["read {\"path\":\"src/a.rs\"}"]),
         ("git apply <<'EOF'\n--- a/x\n+++ b/x\nEOF", &["edit {}"]),
+        ("patch -p 1 <<'EOF'\n--- a/x\n+++ b/x\nEOF", &["edit {}"]),
         (
             "sudo sed -i 's/a/b/' src/a.rs",
             &["edit {\"path\":\"src/a.rs\"}"],
@@ -268,13 +295,9 @@ fn write_and_edit_detection() {
 }
 
 #[test]
-fn verdict_leftover_and_render() {
+fn render_format() {
     let (_dir, root) = workspace();
-    let verdict = check("cargo build && rg foo src", &root, &root, false).expect("应拦截");
-    assert!(verdict.leftover);
-    assert!(render(&verdict).ends_with("Run the remaining shell steps in a separate bash call."));
     let verdict = check("echo == a == && cat src/a.rs", &root, &root, false).expect("应拦截");
-    assert!(!verdict.leftover);
     let text = render(&verdict);
     assert!(text.starts_with(
         "This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:"
@@ -294,6 +317,54 @@ fn verdict_leftover_and_render() {
 fn legitimate_shell_usage_is_left_alone() {
     let (_dir, root) = workspace();
     for command in [
+        // 含构建/测试等非平凡步骤的混合链直接放行。
+        "cargo build && rg foo src",
+        "cargo test && cat src/a.rs",
+        "git status && ls src",
+        "cargo build && sed -i 's/a/b/' src/a.rs",
+        "echo \"$(cargo test)\" && cat src/a.rs",
+        "FOO=1 && cat src/a.rs",
+        // 条件回退、控制流、带重定向或管道中的分组一律放行。
+        "test -f src/a.rs || echo init > src/a.rs",
+        "if [ -f src/a.rs ]; then cat src/a.rs; fi",
+        "for i in 1 2 3; do echo hi >> out.txt; done",
+        "(cat src/a.rs; cat src/b.rs) > merged.rs",
+        "(cat src/a.rs) | wc -l",
+        "{ rg foo src; } | sort -u",
+        "cat src/a.rs &",
+        "! grep foo src/a.rs",
+        "time rg foo src",
+        // 进程替换、特殊重定向与动态 heredoc/glob 放行。
+        "cat src/a.rs <(echo extra)",
+        "cat src/a.rs > >(wc -l)",
+        "cat src/a.rs <> src/a.rs",
+        "rg foo <<< 'hello foo'",
+        "rg foo <<EOF\nhello foo\nEOF",
+        "cat > version.txt <<EOF\n$(git rev-parse HEAD)\nEOF",
+        "echo src/*.rs > list.txt",
+        // 包装动词下的非原地编辑与脚本自身参数放行。
+        "sudo sed 's/a/b/' src/a.rs",
+        "timeout 5 awk '{print $1}' src/a.rs",
+        "time perl -e 'print 1' src/a.rs",
+        "env echo sed foo src/a.rs",
+        "perl my_tool.pl -i src/a.rs",
+        "git apply --check <<'EOF'\n--- a/x\n+++ b/x\nEOF",
+        "patch --dry-run <<'EOF'\n--- a/x\n+++ b/x\nEOF",
+        // 非法或 0 行边界不生成违背 schema 的建议。
+        "head -n 0 src/a.rs",
+        "tail -n 0 src/a.rs",
+        "tail -n +0 src/a.rs",
+        "sed -n '0p' src/a.rs",
+        "sed -n '20,10p' src/a.rs",
+        "find . -name '*.rs' | head -n 0",
+        "find . '(' -name '*.rs'",
+        "bash -c 'cat \"$1\"' _ src/a.rs",
+        "LC_ALL=C grep foo src/a.rs",
+        // 解释器内联脚本已移除模糊正则拦截（由提示词纪律约束）。
+        "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('src/a.rs'); p.write_text('x')\nEOF",
+        "python -c \"open('/tmp/out.txt','w').write('x')\"",
+        "node -e \"require('fs').writeFileSync('a.json','{}')\"",
+        // 常规合法管道与外部路径操作。
         "git log | rg foo",
         "git diff | grep -c x",
         "cargo test 2>&1 | rg FAIL",
@@ -356,6 +427,7 @@ fn legitimate_shell_usage_is_left_alone() {
         "find . -name '*.rs' -exec sed -i 's/a/b/' {} +",
         "for f in src/*.rs; do sed -i 's/a/b/' \"$f\"; done",
         "echo x > /tmp/scratch.txt",
+        "echo x | tee src/a.rs /tmp/copy.rs",
         "cat > /tmp/t.py <<EOF\nprint(1)\nEOF",
         "python3 -c 'print(1)'",
         "python3 gen.py",
@@ -376,4 +448,33 @@ fn legitimate_shell_usage_is_left_alone() {
     // bash cwd 在工作区外时相对路径不翻译。
     let outside = tempfile::tempdir().expect("临时目录");
     assert_eq!(blocked(&root, outside.path(), false, "cat a.rs"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_workspace_and_escaping_links_follow_canonical_roots() {
+    let base = tempfile::tempdir().expect("临时目录");
+    let real_ws = base.path().join("real_ws");
+    let outside = base.path().join("outside");
+    std::fs::create_dir_all(real_ws.join("src")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(real_ws.join("src/a.rs"), "fn x() {}\n").unwrap();
+    std::fs::write(outside.join("secret.txt"), "secret\n").unwrap();
+
+    // 工作区本身通过符号链接进入：root 未 canonicalize，dir 已 canonicalize，策略必须正常命中。
+    let link_ws = base.path().join("link_ws");
+    std::os::unix::fs::symlink(&real_ws, &link_ws).unwrap();
+    let canonical_dir = std::fs::canonicalize(&link_ws).unwrap();
+    assert_eq!(
+        blocked(&link_ws, &canonical_dir, false, "cat src/a.rs"),
+        Some(vec!["read {\"path\":\"src/a.rs\"}".to_string()])
+    );
+
+    // 工作区内部向外部逃逸的符号链接必须视为工作区外并放行。
+    let escape_link = real_ws.join("ext_link");
+    std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+    assert_eq!(
+        blocked(&link_ws, &canonical_dir, false, "cat ext_link/secret.txt"),
+        None
+    );
 }

@@ -123,9 +123,9 @@ fn collect_targets(kind: ShellKind, command: &str) -> Option<Vec<UriWord>> {
     let targets: Vec<UriWord> = words
         .into_iter()
         .filter_map(|word| {
-            let (scheme, remainder) = split_scheme(&word.text)?;
+            let (offset, scheme, remainder) = extract_uri(&word.text)?;
             Some(UriWord {
-                start: word.start,
+                start: word.start + offset,
                 end: word.end,
                 scheme: scheme.to_owned(),
                 remainder: remainder.to_owned(),
@@ -135,12 +135,22 @@ fn collect_targets(kind: ShellKind, command: &str) -> Option<Vec<UriWord>> {
     (!targets.is_empty()).then_some(targets)
 }
 
-/// 拆出词里的 scheme 和 `scheme://` 之后的部分；scheme 不在 urlfs 映射里时返回 `None`。
-fn split_scheme(word: &str) -> Option<(&str, &str)> {
-    let (scheme, remainder) = word.split_once("://")?;
-    FARM_SCHEMES
-        .contains(&scheme)
-        .then_some((scheme, remainder))
+/// 拆出词里的 scheme 和 `scheme://` 之后的部分；支持整词 `scheme://...` 与选项值
+/// `--flag=scheme://...`（只替换 `=` 之后的 URI 部分）。scheme 不在映射里返回 `None`。
+fn extract_uri(word: &str) -> Option<(usize, &str, &str)> {
+    if let Some((scheme, remainder)) = word.split_once("://")
+        && FARM_SCHEMES.contains(&scheme)
+    {
+        return Some((0, scheme, remainder));
+    }
+    if word.starts_with('-')
+        && let Some((opt, value)) = word.split_once('=')
+        && let Some((scheme, remainder)) = value.split_once("://")
+        && FARM_SCHEMES.contains(&scheme)
+    {
+        return Some((opt.len() + 1, scheme, remainder));
+    }
+    None
 }
 
 /// 在第一个 glob 元字符处拆成两段：路径前缀加引号，glob 部分原样留给 shell 展开
@@ -493,6 +503,35 @@ mod tests {
             rewritten.command,
             format!("echo 中文 '{}/artifact/jobs/x.log'", farm.display())
         );
+    }
+
+    #[test]
+    fn compound_input_redirect_and_option_value_uris_are_rewritten() {
+        let root = tempfile::tempdir().expect("临时目录");
+        let paths = paths(root.path());
+        let skills = SkillIndex::empty();
+        let farm = paths.sidecar.join("urlfs");
+        let farm = farm.display();
+        let cases = [
+            (
+                "(cat artifact://jobs/a.log)",
+                format!("(cat '{farm}/artifact/jobs/a.log')"),
+            ),
+            (
+                "cat < artifact://jobs/b.log",
+                format!("cat < '{farm}/artifact/jobs/b.log'"),
+            ),
+            (
+                "tool --log=artifact://jobs/c.log",
+                format!("tool --log='{farm}/artifact/jobs/c.log'"),
+            ),
+        ];
+        for (command, expected) in cases {
+            let rewritten = prepare_for(ShellKind::Bash, &paths, &skills, command)
+                .expect("改写")
+                .expect("应命中 URI");
+            assert_eq!(rewritten.command, expected, "{command}");
+        }
     }
 }
 

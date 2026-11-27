@@ -6,8 +6,14 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
-/// 路径操作数：必须静态且不含 glob；相对路径基于当前有效目录；规范化后
-/// 落在 root 下才算工作区内。资源 URI 原样保留。
+/// 把工作区根或当前目录统一解析到规范物理路径，避免 `resolve_cwd` canonicalize 后
+/// 与带符号链接的 `ctx.cwd` 坐标系不一致导致 `is_within` 恒为 false。
+pub(super) fn canonical_root(path: &Path) -> PathBuf {
+    crate::sandbox::resolve_access_path(path).unwrap_or_else(|| normalize(path))
+}
+
+/// 路径操作数：必须静态且不含 glob；相对路径基于当前有效目录；按真实落点解析符号链接
+/// 后落在 root 下才算工作区内。资源 URI 原样保留。
 pub(super) fn operand(arg: &Arg, scope: &Scope) -> Operand {
     if arg.glob {
         return Operand::Other;
@@ -19,16 +25,17 @@ pub(super) fn operand(arg: &Arg, scope: &Scope) -> Operand {
         return Operand::Uri(text.to_owned());
     }
     let path = Path::new(text);
-    let absolute = if path.is_absolute() {
-        normalize(path)
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
     } else {
         let Some(dir) = &scope.dir else {
             return Operand::Other;
         };
-        normalize(&dir.join(path))
+        dir.join(path)
     };
-    if absolute.starts_with(&scope.root) {
-        Operand::Workspace(absolute)
+    let resolved = crate::sandbox::resolve_access_path(&joined).unwrap_or_else(|| normalize(&joined));
+    if crate::sandbox::is_within(&resolved, &scope.root) {
+        Operand::Workspace(resolved)
     } else {
         Operand::Other
     }
@@ -49,17 +56,18 @@ pub(super) fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// `cd` 参数解析成新的有效目录；相对路径基于当前目录，目录未知则无法解析。
+/// `cd` 参数解析成新的有效目录；`-`、选项和资源 URI 视为未知目录。
 pub(super) fn resolve_dir(arg: &str, scope: &Scope) -> Option<PathBuf> {
-    if crate::resources::is_resource_uri(arg) {
+    if arg.is_empty() || arg.starts_with('-') || crate::resources::is_resource_uri(arg) {
         return None;
     }
     let path = Path::new(arg);
-    Some(if path.is_absolute() {
-        normalize(path)
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
     } else {
-        normalize(&scope.dir.as_ref()?.join(path))
-    })
+        scope.dir.as_ref()?.join(path)
+    };
+    Some(crate::sandbox::resolve_access_path(&joined).unwrap_or_else(|| normalize(&joined)))
 }
 
 /// 操作数对应的 path 参数：工作区内取相对 root 的路径（等于 root 时用

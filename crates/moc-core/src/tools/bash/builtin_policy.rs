@@ -1,16 +1,14 @@
-//! 内置工具优先策略：bash 调用如果只是在读/搜/列/改工作区文件，拒绝并给出
+//! 内置工具优先策略：bash 调用如果完全只是在读/搜/列/改工作区文件，拒绝并给出
 //! 等价的 read/grep/find/edit/write 调用。
 //!
-//! 判定分两层：整条管道规约到「一个读/搜/列命令」时产出 read/grep/find
-//! 建议；逐段的写/改检测（原地编辑器、tee、字面量重定向、解释器内联）在
-//! 管道的任何位置都算命中。不可翻译的一律放行，宁缺毋滥。
+//! 原则是「宁漏勿误」：含构建/测试等非平凡步骤的混合链、条件分支（`||`/`if`/`case`）、
+//! 循环、后台任务、带重定向或管道里的复合命令一律放行。
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use serde_json::{Map, Value};
 
-use super::syntax::{self, Arg, Cmd, Pipe, Redirect, Simple};
+use super::syntax::{self, Arg, Cmd, LinkOp, Pipe, Redirect, Simple, Tree};
 
 /// 拒绝时给模型的等价内置工具调用。
 pub(crate) struct Suggestion {
@@ -21,10 +19,9 @@ pub(crate) struct Suggestion {
     pub(crate) via: Option<&'static str>,
 }
 
-/// 一次判定的结果：建议列表 + 是否还有未覆盖的非平凡 shell 步骤。
+/// 一次判定的结果：仅整条命令完全可由内置工具替代时才产出。
 pub(crate) struct Verdict {
     pub(crate) suggestions: Vec<Suggestion>,
-    pub(crate) leftover: bool,
 }
 
 /// `None` = 放行；`Some` = 拒绝并给出建议。
@@ -35,14 +32,14 @@ pub(crate) fn check(command: &str, root: &Path, dir: &Path, stdin: bool) -> Opti
     eval(
         command,
         Scope {
-            root: root.to_owned(),
-            dir: Some(dir.to_owned()),
+            root: canonical_root(root),
+            dir: Some(canonical_root(dir)),
             stdin,
         },
     )
 }
 
-/// 拒绝消息的渲染：逐条列出等价调用，末尾按需提示剩余步骤另起 bash。
+/// 拒绝消息的渲染：逐条列出等价调用。
 pub(crate) fn render(verdict: &Verdict) -> String {
     let mut out = String::from(
         "This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:",
@@ -63,13 +60,10 @@ pub(crate) fn render(verdict: &Verdict) -> String {
             _ => {}
         }
     }
-    if verdict.leftover {
-        out.push_str("\nRun the remaining shell steps in a separate bash call.");
-    }
     out
 }
 
-/// 判定时的环境：工作区根、当前有效目录（`cd` 可更新，未知时为 `None`）、
+/// 判定时的环境：规范化后的工作区根、当前有效目录（`cd` 可更新，未知时为 `None`）、
 /// bash 调用是否带 stdin 字面量。
 #[derive(Clone)]
 struct Scope {
@@ -80,100 +74,107 @@ struct Scope {
 
 fn eval(command: &str, mut scope: Scope) -> Option<Verdict> {
     let tree = syntax::tree(command)?;
-    let mut verdict = Verdict {
-        suggestions: Vec::new(),
-        leftover: false,
-    };
-    for pipe in &tree.pipelines {
-        eval_pipe(pipe, &mut scope, &mut verdict);
+    let mut suggestions = Vec::new();
+    if !eval_tree(&tree, &mut scope, &mut suggestions) || suggestions.is_empty() {
+        return None;
     }
-    if verdict.suggestions.is_empty() {
-        None
-    } else {
-        Some(verdict)
-    }
+    Some(Verdict { suggestions })
 }
 
-fn eval_pipe(pipe: &Pipe, scope: &mut Scope, verdict: &mut Verdict) {
-    // 顶层 `cd` 更新后续管道的有效目录；`cd` 无参数或参数非静态时，
-    // 之后的相对路径一律视为非静态。
-    if let [Cmd::Simple(simple)] = pipe.commands.as_slice()
+/// 整棵命令树必须完全由「可翻译文件操作」和「平凡辅助命令」组成，
+/// 只要出现非平凡业务步骤、控制流、异步或不可归约结构就立刻返回 `false`（整条放行）。
+fn eval_tree(tree: &Tree, scope: &mut Scope, suggestions: &mut Vec<Suggestion>) -> bool {
+    for item in &tree.items {
+        if item.asynchronous {
+            return false;
+        }
+        for (op, pipe) in &item.chain {
+            // `||` 属于条件回退分支（如 `test -f a || echo init > a`），不能静态等价替代。
+            if matches!(op, LinkOp::Or) {
+                return false;
+            }
+            if !eval_pipe(pipe, scope, suggestions) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn eval_pipe(pipe: &Pipe, scope: &mut Scope, suggestions: &mut Vec<Suggestion>) -> bool {
+    if pipe.bang || pipe.timed || pipe.commands.is_empty() {
+        return false;
+    }
+    // 独立的无重定向分组 `{ ...; }` / `( ... )` 递归判定；带外层重定向或位于管道中的分组一律放行。
+    if let [
+        Cmd::Group {
+            subshell,
+            body,
+            redirects,
+        },
+    ] = pipe.commands.as_slice()
+    {
+        if !redirects.is_empty() {
+            return false;
+        }
+        return if *subshell {
+            let mut inner_scope = scope.clone();
+            eval_tree(body, &mut inner_scope, suggestions)
+        } else {
+            eval_tree(body, scope, suggestions)
+        };
+    }
+
+    let mut simples = Vec::with_capacity(pipe.commands.len());
+    for cmd in &pipe.commands {
+        let Cmd::Simple(simple) = cmd else {
+            return false;
+        };
+        if simple.has_env_prefix || simple.has_opaque_item || has_other_redirect(simple) {
+            return false;
+        }
+        simples.push(simple);
+    }
+
+    // 顶层无重定向的 `cd`：更新后续有效目录，不产出建议。
+    if let [simple] = simples.as_slice()
         && verb(simple) == Some("cd")
+        && !writes_file(simple)
+        && !has_stdin_redirect(simple)
     {
         scope.dir = match &simple.argv[1..] {
-            [arg] if arg.value.is_some() && !arg.glob => {
-                resolve_dir(arg.value.as_deref().expect("已检查 Some"), scope)
-            }
+            [arg] if !arg.glob => arg
+                .value
+                .as_deref()
+                .and_then(|target| resolve_dir(target, scope)),
             _ => None,
         };
-        if !writes_file(simple) {
-            return;
-        }
-    }
-    let mut simples: Vec<&Simple> = Vec::new();
-    let mut all_simple = true;
-    for cmd in &pipe.commands {
-        match cmd {
-            Cmd::Simple(simple) => simples.push(simple),
-            Cmd::Compound(inner) => {
-                all_simple = false;
-                // 体内的 `cd` 不影响外层：按当前目录的副本递归。
-                let mut inner_scope = scope.clone();
-                for inner in &inner.pipelines {
-                    eval_pipe(inner, &mut inner_scope, verdict);
-                }
-            }
-            Cmd::Opaque => all_simple = false,
-        }
-    }
-    // 逐段的写/改检测；记录每段是否被建议覆盖。
-    let mut covered = Vec::with_capacity(simples.len());
-    for (index, simple) in simples.iter().enumerate() {
-        let before = verdict.suggestions.len();
-        detect_edit(simple, index, &simples, scope, verdict);
-        covered.push(verdict.suggestions.len() > before);
-    }
-    // 字面量生产者喂给已覆盖下游段时，它本身也算被覆盖（cat <<EOF | tee F）。
-    for index in (1..simples.len()).rev() {
-        if covered[index] && is_literal_producer(simples[index - 1], index - 1, scope) {
-            covered[index - 1] = true;
-        }
-    }
-    // 整条管道规约到读/搜/列命令时才翻译。
-    let translated = all_simple
-        && translate_pipe(&simples, scope).is_some_and(|suggestions| {
-            verdict.suggestions.extend(suggestions);
-            true
-        });
-    if !translated {
-        let mut index = 0usize;
-        for cmd in &pipe.commands {
-            match cmd {
-                Cmd::Simple(simple) => {
-                    if !covered[index] && nontrivial(simple) {
-                        verdict.leftover = true;
-                    }
-                    index += 1;
-                }
-                // 无法判定的结构按还有 shell 步骤处理。
-                Cmd::Opaque => verdict.leftover = true,
-                // 复合体内部各管道已各自结算。
-                Cmd::Compound(_) => {}
-            }
-        }
-    }
-}
-
-/// 未命中时判断是否还有值得单独跑的 shell 步骤：cd/echo/printf/true/:
-/// 且无文件写入重定向的命令，以及只剩赋值/重定向的空命令，都是平凡的。
-fn nontrivial(simple: &Simple) -> bool {
-    if writes_file(simple) {
         return true;
     }
+
+    if let Some(found) = translate_write_pipe(&simples, scope) {
+        suggestions.extend(found);
+        return true;
+    }
+    if let Some(found) = translate_pipe(&simples, scope) {
+        suggestions.extend(found);
+        return true;
+    }
+
+    // 既不是可翻译的文件读写/搜索/列举，也不是平凡命令：属于混合链，整条放行。
+    matches!(simples.as_slice(), [simple] if is_trivial(simple))
+}
+
+/// 不产生物理副作用的平凡辅助命令：允许作为纯文件操作链里的分隔/提示（如 `echo == a == && cat f`）。
+fn is_trivial(simple: &Simple) -> bool {
+    if writes_file(simple) || has_stdin_redirect(simple) {
+        return false;
+    }
     match verb(simple) {
-        Some("cd" | "echo" | "printf" | "true" | ":") => false,
-        Some(_) => true,
-        None => false,
+        Some("true" | ":") => true,
+        // echo/printf 仅在全参数静态时算平凡，避免把 `echo "$(cargo test)"` 误判为平凡命令。
+        Some("echo" | "printf") => simple.argv[1..].iter().all(|a| a.value.is_some()),
+        _ => false,
     }
 }
 
@@ -183,6 +184,22 @@ fn writes_file(simple: &Simple) -> bool {
         .redirects
         .iter()
         .any(|r| matches!(r, Redirect::Output { fd: 1, .. }))
+}
+
+fn has_stdin_redirect(simple: &Simple) -> bool {
+    simple.redirects.iter().any(|r| {
+        matches!(
+            r,
+            Redirect::Input { .. } | Redirect::HereDoc { .. } | Redirect::HereString { .. }
+        )
+    })
+}
+
+fn has_other_redirect(simple: &Simple) -> bool {
+    simple
+        .redirects
+        .iter()
+        .any(|r| matches!(r, Redirect::Other))
 }
 
 fn verb(simple: &Simple) -> Option<&str> {
@@ -202,11 +219,12 @@ enum Operand {
     Workspace(PathBuf),
     /// 注册过的资源 URI（read/grep 可翻译，find 不接受）。
     Uri(String),
-    /// 工作区外（含 /tmp）或不是静态词：不翻译。
+    /// 工作区外（含 /tmp 与逃逸符号链接）或不是静态词：不翻译。
     Other,
 }
 
 mod operands;
+use operands::canonical_root;
 use operands::operand;
 use operands::resolve_dir;
 use operands::tokens;
@@ -224,8 +242,7 @@ mod find;
 use find::fd_translate;
 use find::find_translate;
 mod writes;
-use writes::detect_edit;
-use writes::is_literal_producer;
+use writes::translate_write_pipe;
 
 // ---------- argv 标志切分 ----------
 
@@ -250,22 +267,25 @@ fn translate_pipe(simples: &[&Simple], scope: &Scope) -> Option<Vec<Suggestion>>
         return None;
     }
     let mut segs: Vec<&Simple> = simples.to_vec();
-    // stdin 源归一化：首段 `cat F` / `nl` / `nl -ba F`（单个可翻译文件、无
-    // 其它 flag）去掉，把 F 当作第二段的输入文件。
+    // stdin 源归一化：首段 `cat F` / `nl F` / `nl -ba F`（单个可翻译文件、无
+    // 其它 flag 与输入重定向）去掉，把 F 当作第二段的输入文件。
     let mut input = None;
     let mut first = true;
     if segs.len() >= 2
+        && !has_stdin_redirect(segs[0])
         && let Some(file) = stdin_source(segs[0])
     {
         input = Some(operand(file, scope));
         segs.remove(0);
         first = false;
     }
-    // `X < F`：首段输入重定向同样是文件输入；其它段的 `<` 让管道无法规约。
+    // 首段的 `< F` 视为文件输入；`<<` / `<<<` 视为字面量 stdin（下游语义，不搜目录）；
+    // 非首段的任何 stdin 重定向均不可规约。
+    let mut heredoc_stdin = false;
     for (index, seg) in segs.iter().enumerate() {
         for redirect in &seg.redirects {
             match redirect {
-                Redirect::Input { target } if index == 0 && input.is_none() => {
+                Redirect::Input { target } if index == 0 && input.is_none() && !heredoc_stdin => {
                     input = Some(match target {
                         Some(text) => operand(
                             &Arg {
@@ -277,14 +297,23 @@ fn translate_pipe(simples: &[&Simple], scope: &Scope) -> Option<Vec<Suggestion>>
                         None => Operand::Other,
                     });
                 }
-                Redirect::Input { .. } => return None,
-                _ => {}
+                Redirect::HereDoc { .. } | Redirect::HereString { .. }
+                    if index == 0 && input.is_none() =>
+                {
+                    heredoc_stdin = true;
+                }
+                Redirect::Input { .. }
+                | Redirect::HereDoc { .. }
+                | Redirect::HereString { .. }
+                | Redirect::Other => return None,
+                Redirect::Output { .. } | Redirect::Dup => {}
             }
         }
     }
     // 尾随截断：搜索/列举类后接的 head 是可忽略的输出截断。
     let mut head = None;
     if segs.len() >= 2
+        && !has_stdin_redirect(segs[segs.len() - 1])
         && let Some(n) = head_lines(segs[segs.len() - 1])
     {
         head = Some(n);
@@ -293,9 +322,9 @@ fn translate_pipe(simples: &[&Simple], scope: &Scope) -> Option<Vec<Suggestion>>
     let &[seg] = segs.as_slice() else {
         return None;
     };
-    // 管道下游且无归一化输入、或首段带 stdin 参数：无文件操作数的命令
-    // 读的是 stdin 而不是文件。
-    let downstream = input.is_none() && (!first || scope.stdin);
+    // 管道下游且无归一化输入、或首段带 stdin/heredoc/here-string：无文件操作数的命令
+    // 读的是 stdin 而不是文件或目录。
+    let downstream = input.is_none() && (!first || scope.stdin || heredoc_stdin);
     let (kind, suggestions) = translate_command(seg, input.as_ref(), downstream, head, scope)?;
     // head 截断只对搜索/列举类有效；`ls | head` 之类不翻译。
     if head.is_some() && matches!(kind, Kind::Read) {
@@ -341,7 +370,7 @@ fn stdin_source(simple: &Simple) -> Option<&Arg> {
     }
 }
 
-/// `head`/`head -N`/`head -n N`/`--lines[=N]` 视为输出截断，返回 N；默认 10。
+/// `head`/`head -N`/`head -n N`/`--lines[=N]` 视为输出截断，返回 N（必须 >= 1）；默认 10。
 /// 其它 flag 或带操作数都不算。
 fn head_lines(simple: &Simple) -> Option<usize> {
     if verb(simple)? != "head" {
@@ -360,7 +389,7 @@ fn head_lines(simple: &Simple) -> Option<usize> {
             },
         }
     }
-    Some(n)
+    (n >= 1).then_some(n)
 }
 
 fn translate_command(
@@ -407,22 +436,6 @@ struct GrepShape {
     gitignore: Option<bool>,
     patterns: Vec<String>,
 }
-
-/// 解释器代码里的写文件模式（python/node/deno/bun/perl/ruby 共用）。
-static INTERP_WRITE: LazyLock<Vec<grep_regex::RegexMatcher>> = LazyLock::new(|| {
-    [
-        r#"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+]"#,
-        r#"\.write_(?:text|bytes)\s*\("#,
-        r#"inplace\s*=\s*True"#,
-        r#"\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream)\s*\("#,
-        r#"Deno\.writeTextFile|Bun\.write\s*\("#,
-        r#"\bopen\s*\(?[^;]*['"]\s*\+?>"#,
-        r#"File\.(?:write|open\s*\([^)]*['"][wa])"#,
-    ]
-    .iter()
-    .map(|pattern| grep_regex::RegexMatcher::new(pattern).expect("内联写文件正则必须编译"))
-    .collect()
-});
 
 #[cfg(test)]
 mod tests;

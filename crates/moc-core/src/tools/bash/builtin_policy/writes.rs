@@ -1,12 +1,9 @@
 use super::super::syntax::Arg;
 use super::super::syntax::Redirect;
 use super::super::syntax::Simple;
-use super::INTERP_WRITE;
 use super::Operand;
 use super::Scope;
 use super::Suggestion;
-use super::Tok;
-use super::Verdict;
 use super::basename;
 use super::eval;
 use super::operands::flag_names;
@@ -15,107 +12,101 @@ use super::operands::operands;
 use super::operands::relative;
 use super::operands::tokens;
 use super::verb;
-use grep_matcher::Matcher;
+use super::writes_file;
 use serde_json::Map;
 
-// ---------- 写 / 改判定 ----------
+// ---------- 写 / 改整条管道归约 ----------
 
-/// 逐段的写/改检测；命中往 `verdict.suggestions` 追加。
-pub(super) fn detect_edit(
-    seg: &Simple,
-    index: usize,
-    segs: &[&Simple],
-    scope: &Scope,
-    verdict: &mut Verdict,
-) {
+/// 整条管道是否完全等价于工作区文件写/改（或内嵌 `bash -c` 的纯文件操作）。
+/// 任何无法证明等价或混入外部副作用的管道都返回 `None` 放行。
+pub(super) fn translate_write_pipe(simples: &[&Simple], scope: &Scope) -> Option<Vec<Suggestion>> {
+    match simples {
+        [seg] => translate_single_write(seg, scope),
+        [up, down]
+            if verb(down) == Some("tee")
+                && !writes_file(up)
+                && is_literal_producer(up, true, scope) =>
+        {
+            tee_write(down, false, true, scope)
+        }
+        _ => None,
+    }
+}
+
+fn translate_single_write(seg: &Simple, scope: &Scope) -> Option<Vec<Suggestion>> {
     match verb(seg) {
-        // `bash|sh|zsh -c STR`：递归判定子串（同一有效目录），结果并入。
+        // `bash|sh|zsh -c STR`（无重定向、无多余位置参数）：递归判定子串，
+        // 只有内层整条也是纯文件操作时才拦截。
         Some("bash" | "sh" | "zsh") => {
-            if let Some(code) = dash_c(&seg.argv[1..])
-                && let Some(inner) = eval(&code, scope.clone())
-            {
-                verdict.leftover |= inner.leftover;
-                verdict.suggestions.extend(inner.suggestions);
+            if !seg.redirects.is_empty() {
+                return None;
             }
+            let code = dash_c(&seg.argv[1..])?;
+            eval(&code, scope.clone()).map(|verdict| verdict.suggestions)
         }
-        // 包装动词：只做尾部原地编辑器检测。
+        // 包装动词：严格剥离包装自身的参数后，校验内部命令确实命中原地编辑器规则。
         Some(
-            "sudo" | "env" | "command" | "nohup" | "nice" | "timeout" | "stdbuf" | "time" | "xargs",
+            wrapper @ ("sudo" | "env" | "command" | "nohup" | "nice" | "timeout" | "stdbuf"
+            | "time"),
         ) => {
-            if let Some(tail) = editor_tail(&seg.argv[1..]) {
-                emit_editor(tail, scope, &mut verdict.suggestions);
+            if writes_file(seg) {
+                return None;
             }
+            let tail = unwrap_wrapper(wrapper, &seg.argv[1..])?;
+            emit_verified_editor(tail, scope)
         }
+        // `find ... -exec <editor> ...`：同样必须校验编辑器命中且恰好唯一静态工作区目标。
         Some("find") => {
-            if let Some(tail) = find_exec_tail(&seg.argv[1..]) {
-                emit_editor(tail, scope, &mut verdict.suggestions);
+            if writes_file(seg) {
+                return None;
             }
+            let tail = find_exec_tail(&seg.argv[1..])?;
+            emit_verified_editor(tail, scope)
         }
-        // 原地编辑器与解释器内联（perl 无 -i 时走解释器分支）。
-        Some(name @ ("sed" | "perl" | "awk" | "gawk" | "ed" | "ex")) => {
-            if editor_hit(name, &seg.argv[1..]) {
-                emit_editor(&seg.argv, scope, &mut verdict.suggestions);
-                return;
+        Some("sed" | "perl" | "awk" | "gawk" | "ed" | "ex") => {
+            if writes_file(seg) {
+                return None;
             }
-            literal_or_interp(seg, index, segs, scope, verdict);
+            emit_verified_editor(&seg.argv, scope)
         }
         Some(name @ ("git" | "patch")) => {
-            if let Some(via) = patch_from_stdin(name, seg, index == 0 && scope.stdin) {
-                verdict.suggestions.push(Suggestion {
-                    tool: "edit",
-                    args: Map::new(),
-                    via: Some(via),
-                });
+            if writes_file(seg) {
+                return None;
             }
+            let via = patch_from_stdin(name, seg, scope.stdin)?;
+            Some(vec![Suggestion {
+                tool: "edit",
+                args: Map::new(),
+                via: Some(via),
+            }])
         }
-        _ => literal_or_interp(seg, index, segs, scope, verdict),
+        Some("tee") => tee_write(seg, true, false, scope),
+        _ => literal_write(seg, true, scope),
     }
 }
 
-pub(super) fn literal_or_interp(
-    seg: &Simple,
-    index: usize,
-    segs: &[&Simple],
-    scope: &Scope,
-    verdict: &mut Verdict,
-) {
-    if let Some(suggestions) = literal_write(seg, index, scope) {
-        verdict.suggestions.extend(suggestions);
-        return;
-    }
-    if let Some(suggestions) = tee_write(seg, index, segs, scope) {
-        verdict.suggestions.extend(suggestions);
-        return;
-    }
-    if let Some(via) = interp_writes(seg) {
-        verdict.suggestions.push(Suggestion {
-            tool: "edit",
-            args: Map::new(),
-            via: Some(via),
-        });
-    }
-}
-
-/// `bash|sh|zsh` 的 `-c STR`：允许 `-l`/`-e`/`-x` 等前置 flag 与 `-lc`
-/// 这类簇；STR 必须静态。
-pub(super) fn dash_c(args: &[Arg]) -> Option<String> {
+/// `bash|sh|zsh` 的 `-c STR`：允许 `-l`/`-e`/`-x` 等前置短 flag 与 `-lc` 这类簇；
+/// STR 必须静态且后面不能带额外位置参数（如 `bash -c 'cat "$1"' _ a.rs`）。
+fn dash_c(args: &[Arg]) -> Option<String> {
     for (index, arg) in args.iter().enumerate() {
         let text = arg.value.as_deref()?;
         if text == "--" {
             return None;
         }
-        let Some(cluster) = text
+        let cluster = text
             .strip_prefix('-')
-            .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))
-        else {
-            // 第一个非 flag 参数就是脚本文件路径，不是 -c 子串。
-            return None;
-        };
+            .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))?;
         if let Some(pos) = cluster.find('c') {
             let rest = &cluster[pos + 1..];
             return if rest.is_empty() {
+                if args.len() != index + 2 {
+                    return None;
+                }
                 args.get(index + 1)?.value.clone()
             } else {
+                if args.len() != index + 1 {
+                    return None;
+                }
                 Some(rest.to_owned())
             };
         }
@@ -123,18 +114,90 @@ pub(super) fn dash_c(args: &[Arg]) -> Option<String> {
     None
 }
 
-/// argv 中第一个 basename 为原地编辑器的位置起的切片。
-pub(super) fn editor_tail(args: &[Arg]) -> Option<&[Arg]> {
-    let pos = args.iter().position(|arg| {
-        arg.value
-            .as_deref()
-            .is_some_and(|v| matches!(basename(v), "sed" | "perl" | "awk" | "gawk" | "ed" | "ex"))
-    })?;
-    Some(&args[pos..])
+/// 按具体包装动词的选项规则剥离前置参数，返回被包装命令的起始切片。
+fn unwrap_wrapper<'a>(wrapper: &str, args: &'a [Arg]) -> Option<&'a [Arg]> {
+    let (short_values, long_values, allow_env_kv, positional_before_cmd): (
+        &str,
+        &[&str],
+        bool,
+        usize,
+    ) = match wrapper {
+        "sudo" => (
+            "ugCDhprtTU",
+            &[
+                "user", "group", "host", "prompt", "role", "type", "chdir", "other-user",
+            ],
+            true,
+            0,
+        ),
+        "env" => ("uCS", &["unset", "chdir", "split-string"], true, 0),
+        "timeout" => ("ks", &["kill-after", "signal"], false, 1),
+        "nice" => ("n", &["adjustment"], false, 0),
+        "stdbuf" => ("ioe", &["input", "output", "error"], false, 0),
+        _ => ("", &[], false, 0),
+    };
+    let mut index = 0usize;
+    let mut skipped_pos = 0usize;
+    let mut after_ddash = false;
+    while index < args.len() {
+        let text = args[index].value.as_deref()?;
+        if !after_ddash && text == "--" {
+            after_ddash = true;
+            index += 1;
+            continue;
+        }
+        if !after_ddash && let Some(long) = text.strip_prefix("--") {
+            let (name, has_eq) = match long.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (long, false),
+            };
+            index += 1;
+            if !has_eq && long_values.contains(&name) {
+                index += 1;
+            }
+            continue;
+        }
+        if !after_ddash
+            && let Some(cluster) = text.strip_prefix('-').filter(|rest| !rest.is_empty())
+        {
+            index += 1;
+            let mut chars = cluster.chars();
+            while let Some(c) = chars.next() {
+                if short_values.contains(c) {
+                    if chars.as_str().is_empty() {
+                        index += 1;
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+        if allow_env_kv && is_env_assignment(text) {
+            index += 1;
+            continue;
+        }
+        if skipped_pos < positional_before_cmd {
+            skipped_pos += 1;
+            index += 1;
+            continue;
+        }
+        return Some(&args[index..]);
+    }
+    None
 }
 
-/// `find` 的 `-exec`/`-execdir`/`-ok` 尾部（到 `;`/`+` 为止）里的编辑器段。
-pub(super) fn find_exec_tail(args: &[Arg]) -> Option<&[Arg]> {
+fn is_env_assignment(text: &str) -> bool {
+    let Some((name, _)) = text.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// `find` 的 `-exec`/`-execdir`/`-ok`/`-okdir` 尾部（到 `;`/`+` 为止）的内部命令切片。
+fn find_exec_tail(args: &[Arg]) -> Option<&[Arg]> {
     let start = args.iter().position(|arg| {
         matches!(
             arg.value.as_deref(),
@@ -146,60 +209,124 @@ pub(super) fn find_exec_tail(args: &[Arg]) -> Option<&[Arg]> {
         .iter()
         .position(|arg| matches!(arg.value.as_deref(), Some(";" | "+")))
         .unwrap_or(tail.len());
-    editor_tail(&tail[..end])
+    let inner = &tail[..end];
+    if inner.is_empty() { None } else { Some(inner) }
 }
 
-/// 该 argv 是否命中原地编辑器规则（不含目标解析）。
-pub(super) fn editor_hit(name: &str, args: &[Arg]) -> bool {
+/// 校验命令确为原地编辑器并解析唯一静态工作区目标。
+fn emit_verified_editor(argv: &[Arg], scope: &Scope) -> Option<Vec<Suggestion>> {
+    let name = argv.first()?.value.as_deref().map(basename)?;
+    if !editor_hit(name, &argv[1..]) {
+        return None;
+    }
+    let (via, target) = unique_editor_target(name, &argv[1..])?;
+    let Operand::Workspace(path) = operand(&target, scope) else {
+        return None;
+    };
+    let mut args = Map::new();
+    args.insert("path".into(), relative(&scope.root, &path).into());
+    Some(vec![Suggestion {
+        tool: "edit",
+        args,
+        via: Some(via),
+    }])
+}
+
+/// 该 argv 是否在选项区命中原地编辑器规则（遇到 `--` 或脚本位置参数即停止扫描）。
+fn editor_hit(name: &str, args: &[Arg]) -> bool {
     match name {
-        "sed" => args.iter().any(|arg| {
-            let Some(text) = arg.value.as_deref() else {
-                return false;
-            };
-            if let Some(rest) = text.strip_prefix("--in-place") {
-                return rest.is_empty() || rest.starts_with('=');
+        "sed" => {
+            let mut iter = args.iter();
+            while let Some(arg) = iter.next() {
+                let Some(text) = arg.value.as_deref() else {
+                    continue;
+                };
+                if text == "--" {
+                    break;
+                }
+                if let Some(rest) = text.strip_prefix("--in-place") {
+                    if rest.is_empty() || rest.starts_with('=') {
+                        return true;
+                    }
+                    continue;
+                }
+                if matches!(text, "--expression" | "--file") {
+                    let _ = iter.next();
+                    continue;
+                }
+                let Some(cluster) = text
+                    .strip_prefix('-')
+                    .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))
+                else {
+                    continue;
+                };
+                if let Some(pos) = cluster.find('i')
+                    && cluster[..pos].chars().all(|c| "nErsuz".contains(c))
+                {
+                    return true;
+                }
+                // `-e`/`-f` 若位于簇末尾会吃掉下一个参数（脚本或脚本文件）。
+                if cluster.ends_with(['e', 'f']) && !cluster.contains('i') {
+                    let _ = iter.next();
+                }
             }
-            let Some(cluster) = text
-                .strip_prefix('-')
-                .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))
-            else {
-                return false;
-            };
-            // `-[nErsuz]*i…`：含 `-i`、`-i.bak`、`-Ei`、`-ni`。
-            match cluster.find('i') {
-                Some(pos) => cluster[..pos].chars().all(|c| "nErsuz".contains(c)),
-                None => false,
+            false
+        }
+        "perl" => {
+            // perl 在 `--` 或第一个非选项位置参数（脚本文件名）之后的参数全部属于 @ARGV。
+            let mut iter = args.iter();
+            while let Some(arg) = iter.next() {
+                let Some(text) = arg.value.as_deref() else {
+                    break;
+                };
+                if text == "--" {
+                    break;
+                }
+                if text.starts_with("--") {
+                    continue;
+                }
+                let Some(cluster) = text.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
+                    break;
+                };
+                if let Some(pos) = cluster.find('i')
+                    && cluster[..pos]
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || "aFlnpsw".contains(c))
+                {
+                    return true;
+                }
+                // 常见带值短选项：若位于簇末尾则消费下一个参数。
+                if let Some(pos) = cluster.find(|c| "eEMmIx".contains(c))
+                    && pos + 1 == cluster.len()
+                {
+                    let _ = iter.next();
+                }
             }
-        }),
-        "perl" => args.iter().any(|arg| {
-            let Some(text) = arg.value.as_deref() else {
-                return false;
-            };
-            let Some(cluster) = text
-                .strip_prefix('-')
-                .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))
-            else {
-                return false;
-            };
-            // `i` 之前只有 [0-9aFlnpsw]：`-pi`、`-pie`、`-i.bak`、`-0pi`、`-lpi`。
-            match cluster.find('i') {
-                Some(pos) => cluster[..pos]
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || "aFlnpsw".contains(c)),
-                None => false,
-            }
-        }),
+            false
+        }
         "awk" | "gawk" => {
             let mut iter = args.iter().peekable();
             while let Some(arg) = iter.next() {
-                match arg.value.as_deref() {
-                    Some("-i") => {
+                let Some(text) = arg.value.as_deref() else {
+                    break;
+                };
+                if text == "--" {
+                    break;
+                }
+                match text {
+                    "-i" => {
                         if iter.peek().and_then(|arg| arg.value.as_deref()) == Some("inplace") {
                             return true;
                         }
+                        let _ = iter.next();
                     }
-                    Some("-iinplace") | Some("--include=inplace") => return true,
-                    _ => {}
+                    "-iinplace" | "--include=inplace" => return true,
+                    "-f" | "-F" | "-v" | "-e" | "-E" | "--file" | "--field-separator"
+                    | "--assign" | "--source" => {
+                        let _ = iter.next();
+                    }
+                    _ if text.starts_with('-') => {}
+                    _ => break,
                 }
             }
             false
@@ -211,56 +338,83 @@ pub(super) fn editor_hit(name: &str, args: &[Arg]) -> bool {
     }
 }
 
-/// 命中原地编辑器时产出 edit 建议：只有恰好一个目标、该目标静态且在工作
-/// 区内时才产出 `edit {"path":...}`；其它情况一律放行：目标未知（动态、
-/// glob、`{}`、无文件操作数）、两个及以上目标、或唯一目标在工作区外。
-pub(super) fn emit_editor(argv: &[Arg], scope: &Scope, suggestions: &mut Vec<Suggestion>) {
-    let Some(name) = argv
-        .first()
-        .and_then(|arg| arg.value.as_deref())
-        .map(basename)
-    else {
-        return;
+/// 拆出编辑器命令的唯一文件操作数；非唯一或不可判定时返回 `None`。
+fn unique_editor_target(name: &str, args: &[Arg]) -> Option<(&'static str, Arg)> {
+    let only = |files: Vec<&Arg>| -> Option<Arg> {
+        let [target] = files.as_slice() else {
+            return None;
+        };
+        Some(Arg {
+            value: target.value.clone(),
+            glob: target.glob,
+        })
     };
-    let (via, targets) = editor_targets(name, &argv[1..]);
-    let [target] = targets.as_slice() else {
-        return;
-    };
-    let Operand::Workspace(path) = operand(target, scope) else {
-        return;
-    };
-    let mut args = Map::new();
-    args.insert("path".into(), relative(&scope.root, &path).into());
-    suggestions.push(Suggestion {
-        tool: "edit",
-        args,
-        via: Some(via),
-    });
-}
-
-/// 拆出编辑器命令的文件操作数；返回 via 文案与目标参数。
-pub(super) fn editor_targets<'a>(name: &str, args: &'a [Arg]) -> (&'static str, Vec<&'a Arg>) {
     match name {
-        "sed" => (
-            "sed -i",
-            file_args(
-                args,
+        "sed" => {
+            let filtered = strip_bsd_sed_empty_suffix(args);
+            let target = only(file_args(
+                &filtered,
                 &["expression", "file"],
                 "ef",
                 &["e", "f", "expression", "file"],
-            ),
-        ),
-        "perl" => ("perl -i", file_args(args, &[], "eEMI", &["e", "E"])),
-        "awk" | "gawk" => ("awk -i inplace", file_args(args, &[], "eifvF", &["e", "f"])),
+            ))?;
+            Some(("sed -i", target))
+        }
+        "perl" => Some(("perl -i", only(file_args(args, &[], "eEMmI", &["e", "E"]))?)),
+        "awk" | "gawk" => Some((
+            "awk -i inplace",
+            only(file_args(
+                args,
+                &["file", "source", "assign"],
+                "eifvF",
+                &["e", "f"],
+            ))?,
+        )),
         // ed/ex 的非 flag 参数都是文件。
-        _ => ("ed", file_args(args, &[], "p", &[])),
+        _ => Some(("ed", only(file_args(args, &[], "p", &[]))?)),
     }
+}
+
+/// BSD/macOS 的 `sed -i '' ...` 会在无后缀 `-i` 后紧跟一个空串备份后缀参数 `''`；
+/// GNU sed 绝不会以空串作脚本或文件名，因此把这类紧跟 `-i` 的 `""` 剥掉即可跨平台统一。
+fn strip_bsd_sed_empty_suffix(args: &[Arg]) -> Vec<Arg> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut index = 0usize;
+    let mut after_ddash = false;
+    while index < args.len() {
+        let arg = &args[index];
+        out.push(Arg {
+            value: arg.value.clone(),
+            glob: arg.glob,
+        });
+        if !after_ddash && let Some(text) = arg.value.as_deref() {
+            if text == "--" {
+                after_ddash = true;
+            } else if let Some(cluster) = text
+                .strip_prefix('-')
+                .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))
+                && cluster.ends_with('i')
+                && cluster[..cluster.len() - 1]
+                    .chars()
+                    .all(|c| "nErsuz".contains(c))
+                && args
+                    .get(index + 1)
+                    .and_then(|next| next.value.as_deref())
+                    == Some("")
+            {
+                index += 2;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    out
 }
 
 /// 取非 flag 参数中的文件操作数：脚本标志（`script_flags`，如 -e/-f）已提供
 /// 程序文本时全部操作数都是文件；否则第一个操作数是脚本，其余是文件。
 /// `script_flags` 为空时所有非 flag 参数都算文件。
-pub(super) fn file_args<'a>(
+fn file_args<'a>(
     args: &'a [Arg],
     long_values: &[&str],
     short_values: &str,
@@ -275,21 +429,32 @@ pub(super) fn file_args<'a>(
     files
 }
 
-/// `git apply` / `patch` 且补丁来自 heredoc/here-string/bash stdin 参数：
-/// 无补丁文件操作数、无 `<` 文件输入。
-pub(super) fn patch_from_stdin(
-    name: &str,
-    seg: &Simple,
-    stdin_literal: bool,
-) -> Option<&'static str> {
-    let (via, args) = match name {
-        "git" if seg.argv.get(1).and_then(|a| a.value.as_deref()) == Some("apply") => {
-            ("git apply", &seg.argv[2..])
-        }
-        "patch" => ("patch", &seg.argv[1..]),
+/// `git apply` / `patch` 且补丁来自静态 heredoc/here-string/bash stdin 参数：
+/// 排除只读检查（`--check`/`--stat`/`--dry-run` 等）、无补丁文件操作数、无 `<` 文件输入。
+fn patch_from_stdin(name: &str, seg: &Simple, stdin_literal: bool) -> Option<&'static str> {
+    let (via, args, long_values, short_values, readonly_flags): (
+        &'static str,
+        &[Arg],
+        &[&str],
+        &str,
+        &[&str],
+    ) = match name {
+        "git" if seg.argv.get(1).and_then(|a| a.value.as_deref()) == Some("apply") => (
+            "git apply",
+            &seg.argv[2..],
+            &["directory", "whitespace", "include", "exclude"],
+            "pC",
+            &["check", "stat", "numstat", "summary"],
+        ),
+        "patch" => (
+            "patch",
+            &seg.argv[1..],
+            &["strip", "directory", "fuzz", "input", "output", "reject-file"],
+            "pdFiorB",
+            &["dry-run"],
+        ),
         _ => return None,
     };
-    // 补丁文件来自 `<` 输入时不是字面量。
     if seg
         .redirects
         .iter()
@@ -297,39 +462,27 @@ pub(super) fn patch_from_stdin(
     {
         return None;
     }
-    if args
-        .iter()
-        .any(|arg| !arg.value.as_deref().is_some_and(|v| v.starts_with('-')))
-    {
+    let toks = tokens(args, long_values, short_values, false);
+    if flag_names(&toks).any(|f| readonly_flags.contains(&f) || (name == "patch" && f == "i")) {
         return None;
     }
-    if seg
-        .redirects
-        .iter()
-        .any(|r| matches!(r, Redirect::HereDoc { .. } | Redirect::HereString { .. }))
-        || stdin_literal
-    {
-        Some(via)
-    } else {
-        None
+    if !operands(&toks).is_empty() {
+        return None;
     }
+    let static_here = seg.redirects.iter().any(|r| {
+        matches!(
+            r,
+            Redirect::HereDoc { is_static: true } | Redirect::HereString { is_static: true }
+        )
+    });
+    (static_here || stdin_literal).then_some(via)
 }
 
-/// 字面量内容写入：echo/printf 全静态、空命令/`:`/`true`、或 cat 无文件
-/// 操作数且 stdin 为字面量时，fd 1 的 Output 重定向：
-/// `>`/`>`→ write via "redirect"，`>>`→ edit via "append redirect"。
-/// 目标必须静态且在工作区内；动态目标放行。
-pub(super) fn literal_write(seg: &Simple, index: usize, scope: &Scope) -> Option<Vec<Suggestion>> {
-    let literal = match verb(seg) {
-        // 空命令（无命令名，如 `> f`）才算截断；argv[0] 非静态（`"$CMD" > f`）
-        // 不是字面量写入。
-        None => seg.argv.is_empty(),
-        Some("echo" | "printf") => seg.argv[1..].iter().all(|a| a.value.is_some()),
-        Some(":" | "true") => true,
-        Some("cat") => cat_stdin_literal(seg, index, scope),
-        _ => return None,
-    };
-    if !literal {
+/// 字面量内容写入：echo/printf 全静态且无 glob、空命令/`:`/`true`、或 cat 无文件
+/// 操作数且 stdin 为静态字面量时，fd 1 的 Output 重定向全部落在工作区内才拦截：
+/// `>`/`>|`→ write via "redirect"，`>>`→ edit via "append redirect"。
+fn literal_write(seg: &Simple, first: bool, scope: &Scope) -> Option<Vec<Suggestion>> {
+    if !is_literal_producer(seg, first, scope) {
         return None;
     }
     let mut out = Vec::new();
@@ -342,9 +495,7 @@ pub(super) fn literal_write(seg: &Simple, index: usize, scope: &Scope) -> Option
         else {
             continue;
         };
-        let Some(target) = target else {
-            continue;
-        };
+        let target = target.as_ref()?;
         let Operand::Workspace(path) = operand(
             &Arg {
                 value: Some(target.clone()),
@@ -352,7 +503,8 @@ pub(super) fn literal_write(seg: &Simple, index: usize, scope: &Scope) -> Option
             },
             scope,
         ) else {
-            continue;
+            // 任意输出目标落在工作区外（如 `/tmp` 或 `/dev/null`）：整条放行。
+            return None;
         };
         out.push(Suggestion {
             tool: if *append { "edit" } else { "write" },
@@ -371,9 +523,16 @@ pub(super) fn literal_write(seg: &Simple, index: usize, scope: &Scope) -> Option
     if out.is_empty() { None } else { Some(out) }
 }
 
-/// cat 的 stdin 是字面量：自身 heredoc/here-string，或管道首段且调用带
-/// stdin 参数；有文件操作数（`-` 除外）则读文件不是字面量。
-pub(super) fn cat_stdin_literal(seg: &Simple, index: usize, scope: &Scope) -> bool {
+/// cat 的 stdin 是静态字面量：无文件操作数（`-` 除外）、无 `<` 文件输入，且自身带静态
+/// heredoc/here-string 或管道首段带 stdin 参数。
+fn cat_stdin_literal(seg: &Simple, first: bool, scope: &Scope) -> bool {
+    if seg
+        .redirects
+        .iter()
+        .any(|r| matches!(r, Redirect::Input { .. }))
+    {
+        return false;
+    }
     if seg.argv[1..].iter().any(|arg| match arg.value.as_deref() {
         Some("-") => false,
         Some(v) => !v.starts_with('-'),
@@ -381,139 +540,86 @@ pub(super) fn cat_stdin_literal(seg: &Simple, index: usize, scope: &Scope) -> bo
     }) {
         return false;
     }
-    seg.redirects
-        .iter()
-        .any(|r| matches!(r, Redirect::HereDoc { .. } | Redirect::HereString { .. }))
-        || (index == 0 && scope.stdin)
+    seg.redirects.iter().any(|r| {
+        matches!(
+            r,
+            Redirect::HereDoc { is_static: true } | Redirect::HereString { is_static: true }
+        )
+    }) || (first && scope.stdin)
 }
 
-/// `tee [-a] F...`：stdin 为字面量时每个工作区内 F 一条建议；
-/// 上游是程序则放行。
-pub(super) fn tee_write(
+/// `tee [-a|--append] F...`：stdin 为静态字面量且全部输出目标落在工作区内时拦截；
+/// 允许 `>/dev/null` 丢弃 stdout，若向其他文件重定向 stdout 则放行。
+fn tee_write(
     seg: &Simple,
-    index: usize,
-    segs: &[&Simple],
+    first: bool,
+    upstream_literal: bool,
     scope: &Scope,
 ) -> Option<Vec<Suggestion>> {
     if verb(seg)? != "tee" {
         return None;
     }
-    let literal_stdin = seg
+    if seg
         .redirects
         .iter()
-        .any(|r| matches!(r, Redirect::HereDoc { .. } | Redirect::HereString { .. }))
-        || (index == 0 && scope.stdin)
-        || index
-            .checked_sub(1)
-            .is_some_and(|up| is_literal_producer(segs[up], up, scope));
+        .any(|r| matches!(r, Redirect::Input { .. }))
+    {
+        return None;
+    }
+    for redirect in &seg.redirects {
+        if let Redirect::Output { fd: 1, target, .. } = redirect
+            && target.as_deref() != Some("/dev/null")
+        {
+            return None;
+        }
+    }
+    let literal_stdin = upstream_literal
+        || seg.redirects.iter().any(|r| {
+            matches!(
+                r,
+                Redirect::HereDoc { is_static: true } | Redirect::HereString { is_static: true }
+            )
+        })
+        || (first && scope.stdin);
     if !literal_stdin {
         return None;
     }
-    let toks = tokens(&seg.argv[1..], &["append"], "", false);
+    // `--append` 是无值开关，绝不能放进 `long_values`。
+    let toks = tokens(&seg.argv[1..], &[], "", false);
     if flag_names(&toks).any(|name| name != "a" && name != "append") {
         return None;
     }
     let append = flag_names(&toks).any(|name| name == "a" || name == "append");
-    let mut out = Vec::new();
-    for file in operands(&toks) {
-        if let Operand::Workspace(path) = operand(file, scope) {
-            out.push(Suggestion {
-                tool: if append { "edit" } else { "write" },
-                args: {
-                    let mut args = Map::new();
-                    args.insert("path".into(), relative(&scope.root, &path).into());
-                    args
-                },
-                via: Some(if append { "tee -a" } else { "tee" }),
-            });
-        }
+    let files = operands(&toks);
+    if files.is_empty() {
+        return None;
     }
-    if out.is_empty() { None } else { Some(out) }
+    let mut out = Vec::with_capacity(files.len());
+    for file in files {
+        let Operand::Workspace(path) = operand(file, scope) else {
+            return None;
+        };
+        out.push(Suggestion {
+            tool: if append { "edit" } else { "write" },
+            args: {
+                let mut args = Map::new();
+                args.insert("path".into(), relative(&scope.root, &path).into());
+                args
+            },
+            via: Some(if append { "tee -a" } else { "tee" }),
+        });
+    }
+    Some(out)
 }
 
-/// 上游段是否为字面量生产者：echo/printf 全静态、空命令、`:`、`true`、
-/// 或 cat 无文件操作数且 stdin 为字面量。
-pub(super) fn is_literal_producer(seg: &Simple, index: usize, scope: &Scope) -> bool {
+/// 命令是否为纯静态字面量生产者：echo/printf 全静态且无 glob、空命令、`:`、`true`、
+/// 或 cat 无文件操作数且 stdin 为静态字面量。
+fn is_literal_producer(seg: &Simple, first: bool, scope: &Scope) -> bool {
     match verb(seg) {
-        None => seg.argv.is_empty(),
-        Some("echo" | "printf") => seg.argv[1..].iter().all(|a| a.value.is_some()),
+        None => seg.argv.is_empty() && !seg.has_env_prefix,
+        Some("echo" | "printf") => seg.argv[1..].iter().all(|a| a.value.is_some() && !a.glob),
         Some(":" | "true") => true,
-        Some("cat") => cat_stdin_literal(seg, index, scope),
+        Some("cat") => cat_stdin_literal(seg, first, scope),
         _ => false,
     }
-}
-
-/// 解释器内联写文件：python*/pypy*/node/deno/bun/perl/ruby 的代码文本
-/// 命中写文件模式 → edit（无 path）。
-pub(super) fn interp_writes(seg: &Simple) -> Option<&'static str> {
-    let name = verb(seg)?;
-    let family = if name.starts_with("python") || name.starts_with("pypy") {
-        "python"
-    } else if matches!(name, "node" | "deno" | "bun") {
-        "node"
-    } else if name == "perl" {
-        "perl"
-    } else if name == "ruby" {
-        "ruby"
-    } else {
-        return None;
-    };
-    let code = interp_code(seg, family)?;
-    // 正则按语言族分开：python 0-2、node 族 3-4、perl 5、ruby 6。
-    let patterns = match family {
-        "python" => &INTERP_WRITE[..3],
-        "node" => &INTERP_WRITE[3..5],
-        "perl" => &INTERP_WRITE[5..6],
-        "ruby" => &INTERP_WRITE[6..],
-        _ => return None,
-    };
-    if patterns
-        .iter()
-        .any(|re| re.is_match(code.as_bytes()).unwrap_or(false))
-    {
-        Some(family)
-    } else {
-        None
-    }
-}
-
-/// 内联代码来源：`-c`（python）、`-e`/`--eval`/`-E`、或无脚本操作数
-/// （或为 `-`）时的 heredoc/here-string；bash stdin 参数内容不可见，不判定。
-pub(super) fn interp_code(seg: &Simple, family: &str) -> Option<String> {
-    let (long_values, short_values, code_flags): (&[&str], &str, &[&str]) = match family {
-        "python" => (&["command", "module"], "cmWX", &["c", "command"]),
-        _ => (&["eval"], "eE", &["e", "E", "eval"]),
-    };
-    let toks = tokens(&seg.argv[1..], long_values, short_values, false);
-    for tok in &toks {
-        if let Tok::Flag { name, value } = tok {
-            if code_flags.contains(&name.as_str()) {
-                return value.clone();
-            }
-            // `python -m module` 以模块为脚本来源，不是内联代码。
-            if family == "python" && (name == "m" || name == "module") {
-                return None;
-            }
-        }
-    }
-    for tok in &toks {
-        if let Tok::Operand(arg) = tok {
-            if arg.value.as_deref() == Some("-") {
-                break;
-            }
-            // 有脚本文件：不是内联代码。
-            return None;
-        }
-    }
-    for redirect in &seg.redirects {
-        match redirect {
-            Redirect::HereDoc { body } => return Some(body.clone()),
-            Redirect::HereString { value } => return value.clone(),
-            // stdin 是文件时不是内联代码。
-            Redirect::Input { .. } => return None,
-            _ => {}
-        }
-    }
-    // stdin 来自 bash 的 stdin 参数时内容不可见，不判定。
-    None
 }

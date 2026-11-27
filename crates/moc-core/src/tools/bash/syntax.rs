@@ -1,8 +1,10 @@
 //! 用 brush-parser 的 AST 替代手写 shell 分词。
 //!
-//! 这里只回答两个问题：命令位置上的静态 argv 是什么，以及是否存在无法静态判定
-//! 的结构（重定向、复合命令、命令替换、`&`、`!` 等）。policy 与 urlfs 共用同一
-//! 棵树，避免各自维护一套易错的引号/转义规则。
+//! 向上层提供三类精确视图：
+//! - [`scan`]：简单命令段静态 argv 与裸词（供 sandbox 前缀授权与 urlfs 改写）；
+//! - [`tree`]：保留控制流连接符、分组重定向、进程替换与 heredoc 静态性的命令树
+//!   （供 builtin_policy 精确判定）；
+//! - [`Offsets`] 与 [`static_value`]：供 deny.rs 复用同一套字节偏移与词解析逻辑。
 
 use std::io::Cursor;
 
@@ -15,9 +17,7 @@ use brush_parser::{Parser, ParserOptions};
 pub(crate) struct ParsedCommand {
     /// 命令名与参数；已去引号，但未做变量/命令替换展开。
     pub(crate) argv: Vec<String>,
-    /// 命令名在源码中的字节范围，包含引号；危险规则不能把该位置当数据豁免。
-    pub(crate) name_span: Option<(usize, usize)>,
-    /// 含重定向、复合命令、函数、进程替换、动态词或 `time`：不能直接进沙盒。
+    /// 含重定向、复合命令、函数、进程替换、动态词或 `time`：不能直接进前缀授权。
     pub(crate) unsafe_syntax: bool,
     /// 以 `&` 结尾。
     pub(crate) asynchronous: bool,
@@ -41,8 +41,7 @@ pub(crate) struct Scan {
 /// 解析命令；语法错误或解析器无法处理时返回 `None`，调用方按“不能证明安全”处理。
 pub(crate) fn scan(command: &str) -> Option<Scan> {
     let options = ParserOptions::default();
-    let mut parser = Parser::new(Cursor::new(command.as_bytes()), &options);
-    let program = parser.parse_program().ok()?;
+    let program = parse_program(command, &options)?;
     let offsets = Offsets::new(command);
     let mut scan = Scan {
         commands: Vec::new(),
@@ -52,14 +51,13 @@ pub(crate) fn scan(command: &str) -> Option<Scan> {
         for item in &complete.0 {
             let asynchronous = matches!(item.1, SeparatorOperator::Async);
             for (_, pipeline) in item.0.iter() {
-                for command in &pipeline.seq {
+                for cmd in &pipeline.seq {
                     let mut parsed = ParsedCommand {
                         argv: Vec::new(),
-                        name_span: None,
                         unsafe_syntax: pipeline.bang || pipeline.timed.is_some(),
                         asynchronous,
                     };
-                    match command {
+                    match cmd {
                         ast::Command::Simple(simple) => {
                             collect_simple(
                                 simple,
@@ -69,8 +67,17 @@ pub(crate) fn scan(command: &str) -> Option<Scan> {
                                 &mut scan.bare_words,
                             );
                         }
-                        // 函数定义、复合命令、扩展测试都不能直接进沙盒。
-                        _ => parsed.unsafe_syntax = true,
+                        // 复合命令、函数定义、扩展测试都不能做前缀授权，但仍递归收集
+                        // 其中的裸词供 urlfs 改写。
+                        other => {
+                            parsed.unsafe_syntax = true;
+                            collect_bare_words_from_command(
+                                other,
+                                &options,
+                                &offsets,
+                                &mut scan.bare_words,
+                            );
+                        }
                     }
                     scan.commands.push(parsed);
                 }
@@ -78,6 +85,12 @@ pub(crate) fn scan(command: &str) -> Option<Scan> {
         }
     }
     Some(scan)
+}
+
+/// 使用 brush-parser 解析完整 shell 程序。
+pub(crate) fn parse_program(command: &str, options: &ParserOptions) -> Option<ast::Program> {
+    let mut parser = Parser::new(Cursor::new(command.as_bytes()), options);
+    parser.parse_program().ok()
 }
 
 fn collect_simple(
@@ -97,9 +110,13 @@ fn collect_simple(
                 }
                 // 普通词出现在 prefix 里不是常见形态；保守起见交给审批。
                 CommandPrefixOrSuffixItem::Word(_) => parsed.unsafe_syntax = true,
-                CommandPrefixOrSuffixItem::IoRedirect(_)
-                | CommandPrefixOrSuffixItem::ProcessSubstitution(..) => {
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     parsed.unsafe_syntax = true;
+                    collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                }
+                CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
+                    parsed.unsafe_syntax = true;
+                    collect_bare_words_from_list(&subshell.list, options, offsets, bare);
                 }
             }
         }
@@ -108,14 +125,10 @@ fn collect_simple(
         parsed.unsafe_syntax = true;
         return;
     };
-    parsed.name_span = name.loc.as_ref().and_then(|location| {
-        Some((
-            offsets.byte(location.start.index)?,
-            offsets.byte(location.end.index)?,
-        ))
-    });
     let Some(value) = static_value(name, options) else {
         parsed.unsafe_syntax = true;
+        // 命令名动态时仍需收集后缀里的裸词，供 urlfs 改写参数中的 URI。
+        collect_suffix_bare_only(simple, options, offsets, bare);
         return;
     };
     parsed.argv.push(value);
@@ -136,18 +149,178 @@ fn collect_simple(
                         parsed.unsafe_syntax = true;
                     }
                 }
-                CommandPrefixOrSuffixItem::IoRedirect(_)
-                | CommandPrefixOrSuffixItem::ProcessSubstitution(..) => {
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     parsed.unsafe_syntax = true;
+                    collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                }
+                CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
+                    parsed.unsafe_syntax = true;
+                    collect_bare_words_from_list(&subshell.list, options, offsets, bare);
                 }
             }
         }
     }
 }
 
+fn collect_suffix_bare_only(
+    simple: &ast::SimpleCommand,
+    options: &ParserOptions,
+    offsets: &Offsets,
+    bare: &mut Vec<BareWord>,
+) {
+    let Some(suffix) = &simple.suffix else {
+        return;
+    };
+    for item in &suffix.0 {
+        match item {
+            CommandPrefixOrSuffixItem::Word(word) => push_bare(word, options, offsets, bare),
+            CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
+                collect_bare_words_from_redirect(redirect, options, offsets, bare);
+            }
+            CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
+                collect_bare_words_from_list(&subshell.list, options, offsets, bare);
+            }
+            CommandPrefixOrSuffixItem::AssignmentWord(..) => {}
+        }
+    }
+}
+
+fn collect_bare_words_from_list(
+    list: &ast::CompoundList,
+    options: &ParserOptions,
+    offsets: &Offsets,
+    bare: &mut Vec<BareWord>,
+) {
+    for item in &list.0 {
+        for (_, pipeline) in item.0.iter() {
+            for cmd in &pipeline.seq {
+                collect_bare_words_from_command(cmd, options, offsets, bare);
+            }
+        }
+    }
+}
+
+fn collect_bare_words_from_command(
+    cmd: &ast::Command,
+    options: &ParserOptions,
+    offsets: &Offsets,
+    bare: &mut Vec<BareWord>,
+) {
+    match cmd {
+        ast::Command::Simple(simple) => {
+            if let Some(prefix) = &simple.prefix {
+                for item in &prefix.0 {
+                    match item {
+                        CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
+                            collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                        }
+                        CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
+                            collect_bare_words_from_list(&subshell.list, options, offsets, bare);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(name) = &simple.word_or_name {
+                push_bare(name, options, offsets, bare);
+            }
+            collect_suffix_bare_only(simple, options, offsets, bare);
+        }
+        ast::Command::Compound(compound, redirects) => {
+            match compound {
+                ast::CompoundCommand::Subshell(c) => {
+                    collect_bare_words_from_list(&c.list, options, offsets, bare);
+                }
+                ast::CompoundCommand::BraceGroup(c) => {
+                    collect_bare_words_from_list(&c.list, options, offsets, bare);
+                }
+                ast::CompoundCommand::ForClause(c) => {
+                    if let Some(values) = &c.values {
+                        for word in values {
+                            push_bare(word, options, offsets, bare);
+                        }
+                    }
+                    collect_bare_words_from_list(&c.body.list, options, offsets, bare);
+                }
+                ast::CompoundCommand::ArithmeticForClause(c) => {
+                    collect_bare_words_from_list(&c.body.list, options, offsets, bare);
+                }
+                ast::CompoundCommand::WhileClause(c) | ast::CompoundCommand::UntilClause(c) => {
+                    collect_bare_words_from_list(&c.0, options, offsets, bare);
+                    collect_bare_words_from_list(&c.1.list, options, offsets, bare);
+                }
+                ast::CompoundCommand::IfClause(c) => {
+                    collect_bare_words_from_list(&c.condition, options, offsets, bare);
+                    collect_bare_words_from_list(&c.then, options, offsets, bare);
+                    if let Some(elses) = &c.elses {
+                        for clause in elses {
+                            if let Some(condition) = &clause.condition {
+                                collect_bare_words_from_list(condition, options, offsets, bare);
+                            }
+                            collect_bare_words_from_list(&clause.body, options, offsets, bare);
+                        }
+                    }
+                }
+                ast::CompoundCommand::CaseClause(c) => {
+                    for case in &c.cases {
+                        if let Some(body) = &case.cmd {
+                            collect_bare_words_from_list(body, options, offsets, bare);
+                        }
+                    }
+                }
+                ast::CompoundCommand::Coprocess(c) => {
+                    collect_bare_words_from_command(&c.body, options, offsets, bare);
+                }
+                ast::CompoundCommand::Arithmetic(_) => {}
+            }
+            if let Some(redirects) = redirects {
+                for redirect in &redirects.0 {
+                    collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                }
+            }
+        }
+        ast::Command::Function(func) => {
+            collect_bare_words_from_command(
+                &ast::Command::Compound(func.body.0.clone(), func.body.1.clone()),
+                options,
+                offsets,
+                bare,
+            );
+        }
+        ast::Command::ExtendedTest(_, redirects) => {
+            if let Some(redirects) = redirects {
+                for redirect in &redirects.0 {
+                    collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                }
+            }
+        }
+    }
+}
+
+/// 只收集只读输入重定向目标（`< URI`）和进程替换子命令里的裸词；输出重定向目标
+/// 和 heredoc 正文均不收集（内部 URI 只读，不能改写输出目标）。
+fn collect_bare_words_from_redirect(
+    redirect: &ast::IoRedirect,
+    options: &ParserOptions,
+    offsets: &Offsets,
+    bare: &mut Vec<BareWord>,
+) {
+    if let ast::IoRedirect::File(_, kind, target) = redirect {
+        match (kind, target) {
+            (ast::IoFileRedirectKind::Read, ast::IoFileRedirectTarget::Filename(word)) => {
+                push_bare(word, options, offsets, bare);
+            }
+            (_, ast::IoFileRedirectTarget::ProcessSubstitution(_, subshell)) => {
+                collect_bare_words_from_list(&subshell.list, options, offsets, bare);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 把词展开成静态字符串；遇到变量、命令替换、算术、ANSI-C 引号或波浪号时返回
 /// `None`。单引号、转义和双引号里的纯文本可以安全拼接。
-fn static_value(word: &ast::Word, options: &ParserOptions) -> Option<String> {
+pub(crate) fn static_value(word: &ast::Word, options: &ParserOptions) -> Option<String> {
     let pieces = word::parse(&word.value, options).ok()?;
     let mut value = String::new();
     for piece in pieces {
@@ -176,7 +349,7 @@ fn push_piece(piece: WordPiece, out: &mut String) -> Option<()> {
     Some(())
 }
 
-/// 只收集未加引号、无转义的词；heredoc 正文、注释、重定向目标和赋值值都不在内。
+/// 只收集未加引号、无转义的词；heredoc 正文、注释、输出重定向目标和赋值值都不在内。
 fn push_bare(
     word: &ast::Word,
     options: &ParserOptions,
@@ -214,33 +387,58 @@ fn push_bare(
     });
 }
 
-/// 命令的富视图：管道按源码顺序展开，`;`、`&&`、`||`、`&` 的区别被抹平。
-/// builtin_policy 靠它判断一条命令是否只是在读/搜/列/改工作区文件。
+/// 命令的保真语法树：保留 `;`/`&`、`&&`/`||`、分组重定向与不透明节点，
+/// 让 builtin_policy 不会把条件分支、循环或重定向的复合命令误判成纯文件操作。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Tree {
-    pub(crate) pipelines: Vec<Pipe>,
+    pub(crate) items: Vec<ListItem>,
 }
 
-/// 一条管道：`a | b | c`。
+/// 列表中由 `;` / `&` 分隔的一项。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ListItem {
+    pub(crate) chain: Vec<(LinkOp, Pipe)>,
+    pub(crate) asynchronous: bool,
+}
+
+/// `&&` / `||` 链中各管道的连接语义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkOp {
+    First,
+    And,
+    Or,
+}
+
+/// 一条管道：`[time] [!] a | b | c`。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Pipe {
+    pub(crate) bang: bool,
+    pub(crate) timed: bool,
     pub(crate) commands: Vec<Cmd>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Cmd {
     Simple(Simple),
-    /// subshell/brace/for/while/until/if/case：体内全部管道按源码顺序展开；
-    /// 复合命令自身的重定向被忽略。
-    Compound(Tree),
-    /// 函数定义、`[[ ]]`、算术、coproc：内部对策略不透明。
+    /// `{ ...; }` 或 `( ... )`：保留子 shell 边界与外层重定向。
+    Group {
+        subshell: bool,
+        body: Tree,
+        redirects: Vec<Redirect>,
+    },
+    /// 条件/循环（if/case/for/while/until）、算术、coproc、函数定义、`[[ ]]`：
+    /// 含脚本控制流，builtin_policy 一律放行。
     Opaque,
 }
 
 /// 一条简单命令的静态视图。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Simple {
-    /// 命令名与参数；前缀赋值 `FOO=1` 忽略。
+    /// 含前缀赋值（如 `LC_ALL=C grep ...` 或纯赋值 `FOO=1`）。
+    pub(crate) has_env_prefix: bool,
+    /// 含进程替换、后缀赋值等不可静态归约的项。
+    pub(crate) has_opaque_item: bool,
+    /// 命令名与参数。
     pub(crate) argv: Vec<Arg>,
     pub(crate) redirects: Vec<Redirect>,
 }
@@ -254,102 +452,115 @@ pub(crate) struct Arg {
     pub(crate) glob: bool,
 }
 
-/// 重定向的静态视图；写文件所需的形态被细化，其余归入 `Dup`。
+/// 重定向的静态视图。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Redirect {
-    /// `>`、`>>`、`>|`、`&>`、`&>>`；fd 默认 1，`&>`/`&>>` 记为 1。
+    /// `>`、`>>`、`>|`、`&>`、`&>>`、`>& file`；fd 默认 1，`&>`/`&>>`/`>& file` 记为 1。
     Output {
         fd: i32,
         target: Option<String>,
         append: bool,
     },
-    /// `<`。
+    /// stdin（fd 0）上的 `<`。
     Input { target: Option<String> },
-    /// `<<` / `<<-`；body 取 `doc.value` 原文。
-    HereDoc { body: String },
-    /// `<<<`。
-    HereString { value: Option<String> },
-    /// `>&`、`<&`、`2>&1`、fd/Duplicate 目标、进程替换目标、`<>`。
+    /// stdin（fd 0）上的 `<<` / `<<-`。
+    HereDoc {
+        /// 是否完全静态（分隔符加引号，或正文无任何变量/命令/算术展开）。
+        is_static: bool,
+    },
+    /// stdin（fd 0）上的 `<<<`。
+    HereString { is_static: bool },
+    /// 纯 fd 复制/关闭（如 `2>&1`、`>&2`、`2>&-`）。
     Dup,
+    /// 进程替换目标（`> >(cmd)`）、读写重定向（`<>`）、非 0 fd 输入等不可归约形态。
+    Other,
 }
 
-/// 解析成富视图；语法错误或解析器无法处理时返回 `None`，调用方按放行处理。
+/// 解析成保真语法树；语法错误或解析器无法处理时返回 `None`，调用方按放行处理。
 pub(crate) fn tree(command: &str) -> Option<Tree> {
     let options = ParserOptions::default();
-    let mut parser = Parser::new(Cursor::new(command.as_bytes()), &options);
-    let program = parser.parse_program().ok()?;
-    let mut pipelines = Vec::new();
+    let program = parse_program(command, &options)?;
+    let mut items = Vec::new();
     for complete in &program.complete_commands {
-        collect_list(complete, &options, &mut pipelines);
+        collect_list(complete, &options, &mut items);
     }
-    Some(Tree { pipelines })
+    Some(Tree { items })
 }
 
-fn collect_list(list: &ast::CompoundList, options: &ParserOptions, pipelines: &mut Vec<Pipe>) {
+fn collect_list(list: &ast::CompoundList, options: &ParserOptions, out: &mut Vec<ListItem>) {
     for item in &list.0 {
-        for (_, pipeline) in item.0.iter() {
-            let commands = pipeline.seq.iter().map(|c| node(c, options)).collect();
-            pipelines.push(Pipe { commands });
+        let asynchronous = matches!(item.1, SeparatorOperator::Async);
+        let mut chain = Vec::with_capacity(1 + item.0.additional.len());
+        chain.push((LinkOp::First, rich_pipe(&item.0.first, options)));
+        for branch in &item.0.additional {
+            match branch {
+                ast::AndOr::And(pipeline) => chain.push((LinkOp::And, rich_pipe(pipeline, options))),
+                ast::AndOr::Or(pipeline) => chain.push((LinkOp::Or, rich_pipe(pipeline, options))),
+            }
         }
+        out.push(ListItem {
+            chain,
+            asynchronous,
+        });
+    }
+}
+
+fn rich_pipe(pipeline: &ast::Pipeline, options: &ParserOptions) -> Pipe {
+    Pipe {
+        bang: pipeline.bang,
+        timed: pipeline.timed.is_some(),
+        commands: pipeline.seq.iter().map(|c| node(c, options)).collect(),
     }
 }
 
 fn node(command: &ast::Command, options: &ParserOptions) -> Cmd {
     match command {
         ast::Command::Simple(simple) => Cmd::Simple(rich_simple(simple, options)),
-        ast::Command::Compound(compound, _) => {
-            compound_tree(compound, options).map_or(Cmd::Opaque, Cmd::Compound)
+        ast::Command::Compound(compound, redirects) => {
+            let (subshell, list) = match compound {
+                ast::CompoundCommand::Subshell(c) => (true, &c.list),
+                ast::CompoundCommand::BraceGroup(c) => (false, &c.list),
+                _ => return Cmd::Opaque,
+            };
+            let mut items = Vec::new();
+            collect_list(list, options, &mut items);
+            let redirects = redirects
+                .as_ref()
+                .map(|list| {
+                    list.0
+                        .iter()
+                        .map(|redirect| rich_redirect(redirect, options))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Cmd::Group {
+                subshell,
+                body: Tree { items },
+                redirects,
+            }
         }
         _ => Cmd::Opaque,
     }
 }
 
-/// 复合命令体内的全部管道按源码顺序展开；不透明形态返回 `None`。
-fn compound_tree(compound: &ast::CompoundCommand, options: &ParserOptions) -> Option<Tree> {
-    let mut pipelines = Vec::new();
-    match compound {
-        ast::CompoundCommand::Subshell(c) => collect_list(&c.list, options, &mut pipelines),
-        ast::CompoundCommand::BraceGroup(c) => collect_list(&c.list, options, &mut pipelines),
-        ast::CompoundCommand::ForClause(c) => collect_list(&c.body.list, options, &mut pipelines),
-        ast::CompoundCommand::WhileClause(c) | ast::CompoundCommand::UntilClause(c) => {
-            collect_list(&c.0, options, &mut pipelines);
-            collect_list(&c.1.list, options, &mut pipelines);
-        }
-        ast::CompoundCommand::IfClause(c) => {
-            collect_list(&c.condition, options, &mut pipelines);
-            collect_list(&c.then, options, &mut pipelines);
-            if let Some(elses) = &c.elses {
-                for clause in elses {
-                    if let Some(condition) = &clause.condition {
-                        collect_list(condition, options, &mut pipelines);
-                    }
-                    collect_list(&clause.body, options, &mut pipelines);
-                }
-            }
-        }
-        ast::CompoundCommand::CaseClause(c) => {
-            for case in &c.cases {
-                if let Some(cmd) = &case.cmd {
-                    collect_list(cmd, options, &mut pipelines);
-                }
-            }
-        }
-        ast::CompoundCommand::Arithmetic(_)
-        | ast::CompoundCommand::ArithmeticForClause(_)
-        | ast::CompoundCommand::Coprocess(_) => return None,
-    }
-    Some(Tree { pipelines })
-}
-
 fn rich_simple(simple: &ast::SimpleCommand, options: &ParserOptions) -> Simple {
     let mut parsed = Simple {
+        has_env_prefix: false,
+        has_opaque_item: false,
         argv: Vec::new(),
         redirects: Vec::new(),
     };
     if let Some(prefix) = &simple.prefix {
         for item in &prefix.0 {
-            if let CommandPrefixOrSuffixItem::IoRedirect(redirect) = item {
-                parsed.redirects.push(rich_redirect(redirect, options));
+            match item {
+                CommandPrefixOrSuffixItem::AssignmentWord(..) => parsed.has_env_prefix = true,
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
+                    parsed.redirects.push(rich_redirect(redirect, options));
+                }
+                CommandPrefixOrSuffixItem::Word(_)
+                | CommandPrefixOrSuffixItem::ProcessSubstitution(..) => {
+                    parsed.has_opaque_item = true;
+                }
             }
         }
     }
@@ -365,8 +576,10 @@ fn rich_simple(simple: &ast::SimpleCommand, options: &ParserOptions) -> Simple {
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     parsed.redirects.push(rich_redirect(redirect, options));
                 }
-                // 后缀赋值与进程替换都不是静态参数。
-                _ => {}
+                CommandPrefixOrSuffixItem::AssignmentWord(..)
+                | CommandPrefixOrSuffixItem::ProcessSubstitution(..) => {
+                    parsed.has_opaque_item = true;
+                }
             }
         }
     }
@@ -402,17 +615,41 @@ fn rich_redirect(redirect: &ast::IoRedirect, options: &ParserOptions) -> Redirec
                     append: matches!(kind, Kind::Append),
                 }
             }
-            (Kind::Read, Target::Filename(word)) => Redirect::Input {
+            (Kind::Read, Target::Filename(word)) if fd.unwrap_or(0) == 0 => Redirect::Input {
                 target: static_value(word, options),
             },
-            _ => Redirect::Dup,
+            (Kind::DuplicateInput | Kind::DuplicateOutput, Target::Fd(_)) => Redirect::Dup,
+            (Kind::DuplicateOutput, Target::Duplicate(word)) => {
+                if is_fd_dup_word(word, options) {
+                    Redirect::Dup
+                } else if fd.is_none() {
+                    // 无 fd 前缀的 `>& file` 在 bash 中等价于 `&> file`。
+                    Redirect::Output {
+                        fd: 1,
+                        target: static_value(word, options),
+                        append: false,
+                    }
+                } else {
+                    Redirect::Other
+                }
+            }
+            (Kind::DuplicateInput, Target::Duplicate(word)) => {
+                if is_fd_dup_word(word, options) {
+                    Redirect::Dup
+                } else {
+                    Redirect::Other
+                }
+            }
+            _ => Redirect::Other,
         },
-        ast::IoRedirect::HereDocument(_, doc) => Redirect::HereDoc {
-            body: doc.doc.value.clone(),
+        ast::IoRedirect::HereDocument(fd, doc) if fd.unwrap_or(0) == 0 => Redirect::HereDoc {
+            is_static: is_static_heredoc(doc, options),
         },
-        ast::IoRedirect::HereString(_, word) => Redirect::HereString {
-            value: static_value(word, options),
+        ast::IoRedirect::HereDocument(..) => Redirect::Other,
+        ast::IoRedirect::HereString(fd, word) if fd.unwrap_or(0) == 0 => Redirect::HereString {
+            is_static: static_value(word, options).is_some(),
         },
+        ast::IoRedirect::HereString(..) => Redirect::Other,
         ast::IoRedirect::OutputAndError(word, append) => Redirect::Output {
             fd: 1,
             target: static_value(word, options),
@@ -421,19 +658,44 @@ fn rich_redirect(redirect: &ast::IoRedirect, options: &ParserOptions) -> Redirec
     }
 }
 
+/// 判断 `>&`/`<&` 的目标词是否为 fd 号或关闭标记（如 `1`、`2`、`-`、`1-`）。
+fn is_fd_dup_word(word: &ast::Word, options: &ParserOptions) -> bool {
+    let Some(text) = static_value(word, options) else {
+        return false;
+    };
+    if text == "-" {
+        return true;
+    }
+    let digits = text.strip_suffix('-').unwrap_or(&text);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// HereDoc 是否不含任何展开：分隔符加了引号，或正文经 `parse_heredoc` 无动态片段。
+fn is_static_heredoc(doc: &ast::IoHereDocument, options: &ParserOptions) -> bool {
+    if !doc.requires_expansion {
+        return true;
+    }
+    let Ok(pieces) = word::parse_heredoc(&doc.doc.value, options) else {
+        return false;
+    };
+    pieces
+        .iter()
+        .all(|p| matches!(p.piece, WordPiece::Text(_) | WordPiece::EscapeSequence(_)))
+}
+
 /// 字符索引到字节偏移的映射。brush-parser 的 `SourcePosition.index` 是字符索引，
-/// 而重写命令需要 UTF-8 字节偏移；命令里出现中文或 emoji 时两者不相等。
-struct Offsets(Vec<usize>);
+/// 而重写命令与区间比对需要 UTF-8 字节偏移；命令里出现中文或 emoji 时两者不相等。
+pub(crate) struct Offsets(Vec<usize>);
 
 impl Offsets {
-    fn new(source: &str) -> Self {
+    pub(crate) fn new(source: &str) -> Self {
         let mut offsets = Vec::with_capacity(source.chars().count() + 1);
         offsets.extend(source.char_indices().map(|(offset, _)| offset));
         offsets.push(source.len());
         Self(offsets)
     }
 
-    fn byte(&self, char_index: usize) -> Option<usize> {
+    pub(crate) fn byte(&self, char_index: usize) -> Option<usize> {
         self.0.get(char_index).copied()
     }
 }
@@ -451,14 +713,6 @@ mod tests {
         let scan = scan("echo 'a b' \"c\" $HOME").expect("解析");
         assert_eq!(scan.commands[0].argv, vec!["echo", "a b", "c"]);
         assert!(scan.commands[0].unsafe_syntax);
-    }
-
-    #[test]
-    fn command_name_spans_include_quotes_and_use_byte_offsets() {
-        let source = "echo 中文; 'mkfs.ext4' /dev/sda1";
-        let scan = scan(source).expect("解析");
-        let (start, end) = scan.commands[1].name_span.expect("命令名范围");
-        assert_eq!(&source[start..end], "'mkfs.ext4'");
     }
 
     #[test]
@@ -487,10 +741,26 @@ mod tests {
     }
 
     #[test]
-    fn compound_commands_are_unsafe() {
-        assert!(scan("(echo hi)").expect("解析").commands[0].unsafe_syntax);
+    fn compound_commands_are_unsafe_but_collect_bare_words() {
+        let parsed = scan("(cat artifact://jobs/a.log)").expect("解析");
+        assert!(parsed.commands[0].unsafe_syntax);
+        assert!(
+            parsed
+                .bare_words
+                .iter()
+                .any(|w| w.text == "artifact://jobs/a.log")
+        );
+        let redir = scan("cat < artifact://jobs/b.log").expect("解析");
+        assert!(
+            redir
+                .bare_words
+                .iter()
+                .any(|w| w.text == "artifact://jobs/b.log")
+        );
         assert!(scan("! ls").expect("解析").commands[0].unsafe_syntax);
-        assert!(scan("for x in a; do echo $x; done").expect("解析").commands[0].unsafe_syntax);
+        assert!(
+            scan("for x in a; do echo $x; done").expect("解析").commands[0].unsafe_syntax
+        );
     }
 
     #[test]
@@ -526,20 +796,41 @@ mod tests {
     }
 
     #[test]
-    fn tree_flattens_lists_and_splits_pipelines() {
-        let tree = tree("a | b && c; d & e").expect("解析");
-        assert_eq!(tree.pipelines.len(), 4);
-        assert_eq!(tree.pipelines[0].commands.len(), 2);
-        let Cmd::Simple(first) = &tree.pipelines[0].commands[0] else {
-            panic!("应是简单命令");
+    fn tree_preserves_link_ops_async_and_group_redirects() {
+        let parsed = tree("a | b && c || d; e &").expect("解析");
+        assert_eq!(parsed.items.len(), 2);
+        assert!(!parsed.items[0].asynchronous);
+        assert_eq!(parsed.items[0].chain.len(), 3);
+        assert_eq!(parsed.items[0].chain[0].0, LinkOp::First);
+        assert_eq!(parsed.items[0].chain[1].0, LinkOp::And);
+        assert_eq!(parsed.items[0].chain[2].0, LinkOp::Or);
+        assert_eq!(parsed.items[0].chain[0].1.commands.len(), 2);
+        assert!(parsed.items[1].asynchronous);
+
+        let grouped = tree("(cat a; cat b) > out").expect("解析");
+        let Cmd::Group {
+            subshell,
+            redirects,
+            ..
+        } = &grouped.items[0].chain[0].1.commands[0]
+        else {
+            panic!("应是 Group");
         };
-        assert_eq!(first.argv[0].value.as_deref(), Some("a"));
+        assert!(*subshell);
+        assert_eq!(
+            redirects,
+            &vec![Redirect::Output {
+                fd: 1,
+                target: Some("out".into()),
+                append: false,
+            }]
+        );
     }
 
     #[test]
-    fn tree_models_redirects() {
-        let tree = tree("cmd 2>&1 > out >> log < in").expect("解析");
-        let Cmd::Simple(cmd) = &tree.pipelines[0].commands[0] else {
+    fn tree_models_redirects_and_heredoc_staticness() {
+        let parsed = tree("cmd 2>&1 > out >> log < in > >(wc) <> rw").expect("解析");
+        let Cmd::Simple(cmd) = &parsed.items[0].chain[0].1.commands[0] else {
             panic!("应是简单命令");
         };
         assert_eq!(cmd.redirects[0], Redirect::Dup);
@@ -565,44 +856,53 @@ mod tests {
                 target: Some("in".into())
             }
         );
-    }
+        assert_eq!(cmd.redirects[4], Redirect::Other);
+        assert_eq!(cmd.redirects[5], Redirect::Other);
 
-    #[test]
-    fn tree_keeps_heredoc_body() {
-        let tree = tree("cat <<EOF\nline one\nEOF").expect("解析");
-        let Cmd::Simple(cmd) = &tree.pipelines[0].commands[0] else {
+        let static_hd = tree("cat <<EOF\nplain text\nEOF").expect("解析");
+        let Cmd::Simple(cmd) = &static_hd.items[0].chain[0].1.commands[0] else {
             panic!("应是简单命令");
         };
-        let Redirect::HereDoc { body } = &cmd.redirects[0] else {
-            panic!("应是 heredoc");
+        assert_eq!(cmd.redirects[0], Redirect::HereDoc { is_static: true });
+
+        let dynamic_hd = tree("cat <<EOF\n$(git rev-parse HEAD)\nEOF").expect("解析");
+        let Cmd::Simple(cmd) = &dynamic_hd.items[0].chain[0].1.commands[0] else {
+            panic!("应是简单命令");
         };
-        assert!(body.contains("line one"), "{body:?}");
+        assert_eq!(cmd.redirects[0], Redirect::HereDoc { is_static: false });
+
+        let quoted_hd = tree("cat <<'EOF'\n$(git rev-parse HEAD)\nEOF").expect("解析");
+        let Cmd::Simple(cmd) = &quoted_hd.items[0].chain[0].1.commands[0] else {
+            panic!("应是简单命令");
+        };
+        assert_eq!(cmd.redirects[0], Redirect::HereDoc { is_static: true });
     }
 
     #[test]
-    fn tree_expands_compound_bodies() {
-        let parsed = tree("for f in src/*.rs; do sed -i 's/a/b/' \"$f\"; done").expect("解析");
-        let Cmd::Compound(inner) = &parsed.pipelines[0].commands[0] else {
-            panic!("for 循环应是 Compound");
+    fn tree_marks_control_flow_and_process_substitution_opaque() {
+        for cmd in [
+            "for f in src/*.rs; do sed -i 's/a/b/' \"$f\"; done",
+            "if true; then cat a; fi",
+            "((x++))",
+            "f() { cat a; }",
+        ] {
+            let parsed = tree(cmd).expect("解析");
+            assert!(
+                matches!(parsed.items[0].chain[0].1.commands[0], Cmd::Opaque),
+                "{cmd} 应为 Opaque"
+            );
+        }
+        let proc_sub = tree("cat src/a.rs <(echo extra)").expect("解析");
+        let Cmd::Simple(cmd) = &proc_sub.items[0].chain[0].1.commands[0] else {
+            panic!("应是简单命令");
         };
-        let Cmd::Simple(cmd) = &inner.pipelines[0].commands[0] else {
-            panic!("循环体应是简单命令");
-        };
-        assert_eq!(cmd.argv[0].value.as_deref(), Some("sed"));
-        assert!(matches!(
-            tree("((x++))").expect("解析").pipelines[0].commands[0],
-            Cmd::Opaque
-        ));
-        assert!(matches!(
-            tree("f() { cat a; }").expect("解析").pipelines[0].commands[0],
-            Cmd::Opaque
-        ));
+        assert!(cmd.has_opaque_item);
     }
 
     #[test]
     fn tree_marks_unquoted_globs() {
-        let tree = tree("cat *.rs '*.rs' a?x").expect("解析");
-        let Cmd::Simple(cmd) = &tree.pipelines[0].commands[0] else {
+        let parsed = tree("cat *.rs '*.rs' a?x").expect("解析");
+        let Cmd::Simple(cmd) = &parsed.items[0].chain[0].1.commands[0] else {
             panic!("应是简单命令");
         };
         assert!(cmd.argv[1].glob);

@@ -71,7 +71,7 @@ pub(super) fn nl_read(
     read_suggestions(&operands(&toks), input, Map::new(), scope)
 }
 
-/// `head [-n N | -N | --lines=N] F...` → read limit N（默认 10）；`-c` 等不翻译。
+/// `head [-n N | -N | --lines=N] F...` → read limit N（默认 10，必须 >= 1）；`-c` 等不翻译。
 pub(super) fn head_read(
     seg: &Simple,
     input: Option<&Operand>,
@@ -91,12 +91,15 @@ pub(super) fn head_read(
             Tok::Operand(_) => {}
         }
     }
+    if limit == 0 {
+        return None;
+    }
     let mut extra = Map::new();
     extra.insert("limit".into(), limit.into());
     read_suggestions(&operands(&toks), input, extra, scope)
 }
 
-/// `tail [-n N | -N] F` → read offset -N；`-n +K` → offset K；`-f/-F` 等不翻译。
+/// `tail [-n N | -N] F` → read offset -N（N >= 1）；`-n +K` → offset K（K >= 1）；`-f/-F` 等不翻译。
 pub(super) fn tail_read(
     seg: &Simple,
     input: Option<&Operand>,
@@ -109,7 +112,11 @@ pub(super) fn tail_read(
             Tok::Flag { name, value } => match name.as_str() {
                 "n" | "lines" => offset = tail_offset(value.as_deref()?)?,
                 digits if digits.chars().all(|c| c.is_ascii_digit()) => {
-                    offset = -(digits.parse::<i64>().ok()?);
+                    let count = digits.parse::<i64>().ok()?;
+                    if count == 0 {
+                        return None;
+                    }
+                    offset = -count;
                 }
                 _ => return None,
             },
@@ -123,26 +130,31 @@ pub(super) fn tail_read(
 
 pub(super) fn tail_offset(value: &str) -> Option<i64> {
     if let Some(plus) = value.strip_prefix('+') {
-        plus.parse().ok()
+        let line = plus.parse::<i64>().ok()?;
+        (line >= 1).then_some(line)
     } else {
-        value.parse::<i64>().ok().map(|n| -n)
+        if !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let count = value.parse::<i64>().ok()?;
+        (count >= 1).then_some(-count)
     }
 }
 
-/// `sed -n SCRIPT F`：只认 `Np`、`A,Bp`、`A,$p`。
+/// `sed -n SCRIPT F`：只认 `Np`、`A,Bp`、`A,$p`（要求 1-based 且 A <= B）。
 pub(super) fn sed_print(
     seg: &Simple,
     input: Option<&Operand>,
     scope: &Scope,
 ) -> Option<Vec<Suggestion>> {
-    let toks = tokens(&seg.argv[1..], &[], "e", false);
+    let toks = tokens(&seg.argv[1..], &["expression"], "e", false);
     let mut quiet = false;
     let mut script = None;
     for tok in &toks {
         match tok {
             Tok::Flag { name, value } => match name.as_str() {
-                "n" | "quiet" => quiet = true,
-                "e" => {
+                "n" | "quiet" | "silent" => quiet = true,
+                "e" | "expression" => {
                     if script.is_some() {
                         return None;
                     }
@@ -175,14 +187,18 @@ pub(super) fn sed_print(
     read_suggestions(&files, input, extra, scope)
 }
 
-/// `Np` → (N, 1)；`A,Bp` → (A, B-A+1)；`A,$p` → (A, 无 limit)。
+/// `Np` → (N, 1)；`A,Bp` → (A, B-A+1)；`A,$p` → (A, 无 limit)。0 行或倒序区间不翻译。
 pub(super) fn sed_range(script: &str) -> Option<(u64, Option<u64>)> {
     let range = script.strip_suffix('p')?;
-    let parse = |s: &str| s.parse::<u64>().ok();
+    let parse_line = |s: &str| s.parse::<u64>().ok().filter(|&n| n >= 1);
     match range.split_once(',') {
-        None => parse(range).map(|n| (n, Some(1))),
-        Some((a, "$")) => parse(a).map(|a| (a, None)),
-        Some((a, b)) => Some((parse(a)?, Some(parse(b)?.saturating_sub(parse(a)?) + 1))),
+        None => parse_line(range).map(|n| (n, Some(1))),
+        Some((a, "$")) => parse_line(a).map(|a| (a, None)),
+        Some((a, b)) => {
+            let a = parse_line(a)?;
+            let b = parse_line(b)?;
+            b.checked_sub(a)?.checked_add(1).map(|limit| (a, Some(limit)))
+        }
     }
 }
 
@@ -200,7 +216,7 @@ pub(super) fn ls_read(seg: &Simple, scope: &Scope) -> Option<Vec<Suggestion>> {
     let mut out = Vec::new();
     if dirs.is_empty() {
         let dir = scope.dir.as_ref()?;
-        if !dir.is_dir() {
+        if !crate::sandbox::is_within(dir, &scope.root) || !dir.is_dir() {
             return None;
         }
         out.push(ls_suggestion(relative(&scope.root, dir)));

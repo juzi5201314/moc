@@ -15,6 +15,18 @@ use super::operands::tokens;
 use serde_json::Map;
 use std::sync::LazyLock;
 
+/// 判断 `--` 之前是否存在 `--files` 标志，避免把 `rg -- --files src` 误判成列文件模式。
+fn has_files_flag(args: &[Arg]) -> bool {
+    for arg in args {
+        match arg.value.as_deref() {
+            Some("--") => return false,
+            Some("--files") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// `rg`：`-e` 可多次、位置参数首个为 pattern、其余为路径。
 pub(super) fn rg_translate(
     seg: &Simple,
@@ -23,11 +35,7 @@ pub(super) fn rg_translate(
     head: Option<usize>,
     scope: &Scope,
 ) -> Option<(Kind, Vec<Suggestion>)> {
-    // `rg --files` 是独立的 find 翻译。
-    if seg.argv[1..]
-        .iter()
-        .any(|arg| arg.value.as_deref() == Some("--files"))
-    {
+    if has_files_flag(&seg.argv[1..]) {
         return rg_files(seg, head, scope).map(|s| (Kind::Find, s));
     }
     let toks = tokens(
@@ -41,6 +49,8 @@ pub(super) fn rg_translate(
             "type",
             "max-count",
             "threads",
+            "color",
+            "colors",
         ],
         "ABCegtmj",
         false,
@@ -110,6 +120,9 @@ pub(super) fn rg_translate(
 }
 
 /// `grep`/`egrep`/`fgrep`：目录操作数需要 -r；BRE 需要转 Rust 正则。
+///
+/// 递归 `grep -r` 默认遍历隐藏文件且不遵守 `.gitignore`，翻译时显式补齐
+/// `gitignore: false` 与 `hidden: true`，保持搜索范围一致。
 pub(super) fn grep_translate(
     seg: &Simple,
     name: &str,
@@ -164,7 +177,7 @@ pub(super) fn grep_translate(
             }
             "e" | "regexp" => shape.patterns.push(value.clone()?),
             "include" => shape.globs.push(value.clone()?),
-            // 不影响语义的输出/性能类标志。
+            // GNU grep 的 --color/--colour 参数是可选的（只能 =WHEN，不吃下一个位置参数）。
             "n" | "H" | "h" | "s" | "I" | "color" | "colour" | "m" | "max-count"
             | "line-number" | "with-filename" | "no-filename" | "no-messages" | "ignore-errors" => {
             }
@@ -193,6 +206,8 @@ pub(super) fn grep_translate(
         }
     };
     let paths = if recursive {
+        shape.gitignore = Some(false);
+        shape.hidden = Some(true);
         search_roots(&files, input, downstream, scope)?
     } else {
         // 无 -r 时只接受文件操作数；无操作数则读 stdin，不翻译。
@@ -242,6 +257,9 @@ pub(super) fn search_roots(
         return None;
     }
     let dir = scope.dir.as_ref()?;
+    if !crate::sandbox::is_within(dir, &scope.root) {
+        return None;
+    }
     scan_root_arg(&Operand::Workspace(dir.clone()), scope, true).map(|root| vec![root])
 }
 
@@ -336,14 +354,56 @@ pub(super) fn regex_escape(text: &str) -> String {
     out
 }
 
-/// grep BRE → Rust 正则：`\(` `\)` `\{` `\}` `\|` `\+` `\?` 去反斜杠，
-/// 裸 `( ) { } | + ?` 加反斜杠；其余原样。
+/// grep BRE → Rust 正则：字符类 `[...]` 外部将 `\(` `\)` `\{` `\}` `\|` `\+` `\?`
+/// 去反斜杠，裸 `( ) { } | + ?` 加反斜杠；字符类内部保持字面量语义（`\` 转成 `\\`）。
 pub(super) fn bre_to_regex(pattern: &str) -> String {
     const META: &str = "(){}|+?";
     let mut out = String::with_capacity(pattern.len());
     let mut chars = pattern.chars().peekable();
+    let mut in_bracket = false;
+    let mut bracket_start = false;
     while let Some(c) = chars.next() {
-        if c == '\\' {
+        if in_bracket {
+            if c == '[' && matches!(chars.peek(), Some(':' | '.' | '=')) {
+                // POSIX 字符类/等价类，如 `[:alpha:]`，原样复制到配对的 `:]`。
+                let delim = chars.next().expect("已 peek");
+                out.push('[');
+                out.push(delim);
+                while let Some(inner) = chars.next() {
+                    out.push(inner);
+                    if inner == delim && chars.peek() == Some(&']') {
+                        out.push(chars.next().expect("已 peek"));
+                        break;
+                    }
+                }
+                bracket_start = false;
+                continue;
+            }
+            if c == ']' && !bracket_start {
+                in_bracket = false;
+                out.push(']');
+                continue;
+            }
+            if c == '^' && bracket_start {
+                out.push('^');
+                // `[^]...]` 中紧跟 `^` 的 `]` 仍是首字符字面量。
+                continue;
+            }
+            bracket_start = false;
+            if c == '\\' {
+                // BRE 字符类里反斜杠是字面量字符，Rust 正则里需双写转义。
+                out.push_str("\\\\");
+            } else {
+                out.push(c);
+            }
+            continue;
+        }
+
+        if c == '[' {
+            in_bracket = true;
+            bracket_start = true;
+            out.push('[');
+        } else if c == '\\' {
             match chars.next() {
                 Some(next) if META.contains(next) => out.push(next),
                 Some(next) => {
