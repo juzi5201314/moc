@@ -351,6 +351,8 @@ pub struct ToolScope {
     pub workflows: bool,
     /// 本次提示可派发的固定角色；不包含 sidekick 或 workflow 动态角色。
     pub roles: std::collections::BTreeMap<String, String>,
+    /// 本次会话实际使用的 bash shell（随 `[tools.bash].shell` 决定）；用于生成 bash 工具描述。
+    pub bash_shell: Option<crate::shell::ShellChoice>,
 }
 
 impl ToolScope {
@@ -367,6 +369,7 @@ impl ToolScope {
                 crate::agents::preset::EXPLORER_DESCRIPTION.to_owned(),
             )]
             .into(),
+            bash_shell: crate::shell::detect().cloned(),
         }
     }
 
@@ -392,6 +395,7 @@ impl ToolScope {
             policy: state.tool_policy.clone(),
             workflows: state.workflows_active(&config.workflow),
             roles,
+            bash_shell: crate::shell::resolve_configured(&config.tools.bash.shell).ok(),
         }
     }
 
@@ -421,6 +425,9 @@ impl ToolScope {
         let mut definition = tool.def();
         if definition.description.is_none() {
             definition.description = Some(tool.description().to_owned());
+        }
+        if tool.name() == "bash" {
+            definition.description = Some(bash::description_for(self.bash_shell.as_ref()));
         }
         if tool.name() == "spawn_agent" {
             let roles = serde_json::json!(self.roles.keys().collect::<Vec<_>>());

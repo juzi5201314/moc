@@ -363,6 +363,36 @@ fn model_role_fields_carry_their_own_specials() {
     let custom_idx = controls::current_pick(&picks, &json!("粤语"));
     assert_eq!(custom_idx, Some(picks.len() - 1));
 
+    // tools.bash.shell 走服务端自动探测列表 + 末项自定义路径控件。
+    let shell_field = ConfigField {
+        path: vec!["tools".into(), "bash".into(), "shell".into()],
+        tab: "Tools".into(),
+        label: "Shell".into(),
+        description: String::new(),
+        kind: FieldKind::Choice(vec![
+            moc_protocol::ChoiceOption::new("auto", "Auto (bash (/bin/bash))"),
+            moc_protocol::ChoiceOption::new("/bin/bash", "bash (/bin/bash)"),
+            moc_protocol::ChoiceOption::new("/bin/zsh", "zsh (/bin/zsh)"),
+        ]),
+        advanced: false,
+    };
+    let Control::Select(shell_picks) = controls::control(&shell_field) else {
+        panic!("tools.bash.shell 应为带自定义的 Select 控件");
+    };
+    assert_eq!(shell_picks.len(), 4);
+    assert!(matches!(
+        shell_picks.last().map(|pick| &pick.action),
+        Some(controls::PickAction::Custom)
+    ));
+    assert_eq!(
+        controls::current_pick(&shell_picks, &json!("/bin/zsh")),
+        Some(2)
+    );
+    assert_eq!(
+        controls::current_pick(&shell_picks, &json!("/opt/homebrew/bin/fish")),
+        Some(3)
+    );
+
     // 标题角色的 LevelState 默认关闭思考并写裸 ID，显式挑等级后附带后缀。
     let entry = crate::modal::ModelEntry {
         selector: "p/fast".into(),

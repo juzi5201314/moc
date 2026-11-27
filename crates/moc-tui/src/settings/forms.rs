@@ -204,6 +204,22 @@ fn apply_value(
     let EditTarget::Field(path) = &edit.target else {
         unreachable!("只有字段编辑会产出控件值");
     };
+    if super::editing::is_bash_shell(path)
+        && let Some(shell) = value
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty() && !text.eq_ignore_ascii_case("auto"))
+    {
+        panel.test_and_apply_shell(
+            path.clone(),
+            edit.title.clone(),
+            shell.to_owned(),
+            false,
+            app,
+            connection,
+        );
+        return Ok(());
+    }
     panel.commit(&edit.title, app, connection, |panel| {
         panel.put(path, value);
         Ok(Store::of(path))
@@ -558,6 +574,22 @@ fn apply_edit(
         }
         EditTarget::CustomValue(path) => {
             let value = text.trim();
+            if super::editing::is_bash_shell(path) {
+                anyhow::ensure!(
+                    !value.is_empty() && !value.chars().any(char::is_control),
+                    "{}",
+                    t!("tui.form.shell_custom_invalid")
+                );
+                panel.test_and_apply_shell(
+                    path.clone(),
+                    label.to_owned(),
+                    value.to_owned(),
+                    true,
+                    app,
+                    connection,
+                );
+                return Ok(());
+            }
             anyhow::ensure!(
                 !value.is_empty() && !value.chars().any(char::is_control),
                 "{}",

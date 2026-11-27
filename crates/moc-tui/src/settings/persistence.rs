@@ -26,6 +26,57 @@ pub fn response(
         panel.models_response(generation, result);
     } else if let Job::TestProvider(generation) = job {
         panel.test_provider_response(generation, result);
+    } else if let Job::TestShell {
+        path,
+        label,
+        shell,
+        from_custom,
+    } = job
+    {
+        panel.pending = None;
+        panel.busy = false;
+        match result {
+            Ok(ConfigReply::ShellTest(report)) if report.ok => {
+                let target = path.clone();
+                let value = shell.clone();
+                if panel
+                    .commit(&label, app, connection, |panel| {
+                        panel.set_value(&target, json!(value));
+                        Ok(Store::of(&target))
+                    })
+                    .is_ok()
+                {
+                    let notice = format!("✓ {}", report.message);
+                    panel.outcome = Some(notice.clone());
+                    panel.message = Some(notice);
+                }
+            }
+            Ok(ConfigReply::ShellTest(report)) => {
+                panel.message = None;
+                panel.error = Some(report.message);
+                if from_custom {
+                    panel.begin_named(
+                        super::EditTarget::CustomValue(path),
+                        &label,
+                        &t!("tui.form.shell_custom_hint"),
+                        &shell,
+                    );
+                }
+            }
+            Err(error) => {
+                panel.message = None;
+                panel.error = Some(error.to_string());
+                if from_custom {
+                    panel.begin_named(
+                        super::EditTarget::CustomValue(path),
+                        &label,
+                        &t!("tui.form.shell_custom_hint"),
+                        &shell,
+                    );
+                }
+            }
+            Ok(_) => {}
+        }
     } else {
         panel.pending = None;
         panel.busy = false;

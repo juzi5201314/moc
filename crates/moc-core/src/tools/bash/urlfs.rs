@@ -61,19 +61,7 @@ pub(crate) fn refresh_history(
     Ok(())
 }
 
-/// 把命令里没加引号的内部 URI 词换成当前 shell 可访问的路径；没有这类词时返回 `None`。
-pub(crate) fn prepare(
-    paths: &SessionPaths,
-    skills: &SkillIndex,
-    command: &str,
-) -> Result<Option<PreparedCommand>, ToolError> {
-    let Some(shell) = crate::shell::detect() else {
-        return Ok(None);
-    };
-    prepare_for(shell.kind, paths, skills, command)
-}
-
-/// 按显式 shell 类型改写；测试可以绕过进程级 shell 探测。
+/// 按显式 shell 类型改写命令里没加引号的内部 URI 词；没有这类词时返回 `None`。
 pub(crate) fn prepare_for(
     kind: ShellKind,
     paths: &SessionPaths,
@@ -119,6 +107,7 @@ fn collect_targets(kind: ShellKind, command: &str) -> Option<Vec<UriWord>> {
             super::syntax::scan(command)?.bare_words
         }
         ShellKind::PowerShell | ShellKind::Cmd => windows::scan(command, kind),
+        ShellKind::Fish | ShellKind::Nushell => return None,
     };
     let targets: Vec<UriWord> = words
         .into_iter()
@@ -343,7 +332,7 @@ fn command_path(path: &std::path::Path, kind: ShellKind) -> String {
         ShellKind::Bash | ShellKind::Zsh | ShellKind::Sh | ShellKind::GitBash => {
             text.replace('\\', "/")
         }
-        ShellKind::PowerShell | ShellKind::Cmd => text,
+        ShellKind::PowerShell | ShellKind::Cmd | ShellKind::Fish | ShellKind::Nushell => text,
     }
 }
 
@@ -554,9 +543,12 @@ mod windows_tests {
 
     fn read_command(kind: ShellKind) -> &'static str {
         match kind {
-            ShellKind::Bash | ShellKind::Zsh | ShellKind::Sh | ShellKind::GitBash => {
-                "cat artifact://jobs/job_1.log"
-            }
+            ShellKind::Bash
+            | ShellKind::Zsh
+            | ShellKind::Sh
+            | ShellKind::GitBash
+            | ShellKind::Fish
+            | ShellKind::Nushell => "cat artifact://jobs/job_1.log",
             ShellKind::PowerShell => "Get-Content artifact://jobs/job_1.log",
             ShellKind::Cmd => "type artifact://jobs/job_1.log",
         }
@@ -759,7 +751,7 @@ mod windows_tests {
             return;
         };
         let command = read_command(shell.kind);
-        let rewritten = prepare(&paths, &SkillIndex::empty(), command)
+        let rewritten = prepare_for(shell.kind, &paths, &SkillIndex::empty(), command)
             .expect("修正")
             .expect("有 URI");
         let mut process = std::process::Command::new(&shell.program);

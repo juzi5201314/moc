@@ -203,13 +203,14 @@ fn rank(key: &str) -> usize {
         "keep_recent_tokens" => 7,
         "protect_recent_tool_tokens" => 8,
         "shake" => 10,
-        "foreground_after_secs" => 0,
-        "monitored_timeout_secs" => 1,
-        "stall_after_secs" => 2,
-        "max_timeout_secs" => 3,
-        "max_output_bytes" => 4,
-        "persistent_log_bytes" => 5,
-        "prefer_builtin" => 6,
+        "shell" => 0,
+        "foreground_after_secs" => 1,
+        "monitored_timeout_secs" => 2,
+        "stall_after_secs" => 3,
+        "max_timeout_secs" => 4,
+        "max_output_bytes" => 5,
+        "persistent_log_bytes" => 6,
+        "prefer_builtin" => 7,
         // bash 资源限制：开关在前，CPU → 软限 → 硬顶 → swap
         "cpu_cores" => 1,
         "memory_high_bytes" => 2,
@@ -476,7 +477,19 @@ fn walk(
         ],
         _ => &[],
     };
-    let kind = if !options.is_empty() {
+    let kind = if path.as_slice() == ["tools", "bash", "shell"] {
+        let auto_label = match crate::shell::detect() {
+            Some(shell) => t!("core.shell.auto_detected", shell = shell.display_summary()),
+            None => t!("core.shell.auto_unavailable"),
+        };
+        let mut choices = vec![ChoiceOption::new("auto", &auto_label)];
+        for shell in crate::shell::available() {
+            let value = shell.program.to_string_lossy().into_owned();
+            let label = shell.display_summary();
+            choices.push(ChoiceOption { value, label });
+        }
+        FieldKind::Choice(choices)
+    } else if !options.is_empty() {
         FieldKind::Choice(
             options
                 .iter()

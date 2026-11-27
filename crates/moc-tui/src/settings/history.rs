@@ -226,7 +226,9 @@ impl SettingsPanel {
                 self.message = None;
                 self.rebuild();
             }
-            Ok(ConfigReply::Models(_)) | Ok(ConfigReply::ProviderTest(_)) => {}
+            Ok(ConfigReply::Models(_))
+            | Ok(ConfigReply::ProviderTest(_))
+            | Ok(ConfigReply::ShellTest(_)) => {}
             Ok(ConfigReply::Maintenance(report)) => {
                 self.view = View::Maintenance { report, offset: 0 }
             }

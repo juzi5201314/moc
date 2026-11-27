@@ -386,3 +386,111 @@ it("通配默认规则支持在列表与详情中重命名并保留原配置，�
     callSpy.mockRestore();
   }
 });
+
+it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，并在选择后当场检测可用性", async () => {
+  const shellDoc: SettingsDocument = {
+    ...doc,
+    defaults: { tools: { bash: { shell: "auto" } } },
+    effective: { tools: { bash: { shell: "auto" } } },
+    inherited: { tools: { bash: { shell: "auto" } } },
+    fields: [
+      {
+        tab: "Tools",
+        path: ["tools", "bash", "shell"],
+        label: "Shell",
+        description: "Shell used by bash tool.",
+        kind: {
+          type: "choice",
+          options: [
+            { value: "auto", label: "Auto（bash (/bin/bash)）" },
+            { value: "/bin/bash", label: "bash (/bin/bash)" },
+            { value: "/bin/zsh", label: "zsh (/bin/zsh)" },
+          ],
+        },
+        advanced: false,
+      },
+    ],
+  };
+  useSettings.setState({ docs: { global: shellDoc }, cwd: "/work" });
+
+  const tested: string[] = [];
+  const savedDocs: Record<string, unknown>[] = [];
+  const callSpy = vi
+    .spyOn(rpc, "call")
+    .mockImplementation(async (method: string, params?: unknown) => {
+      if (method === "config/manage") {
+        const action = params as {
+          action: string;
+          shell?: string;
+          document?: Record<string, unknown>;
+        };
+        if (action.action === "test_shell") {
+          tested.push(action.shell ?? "");
+          if (action.shell === "/bad/shell") {
+            return {
+              kind: "shell_test",
+              data: { ok: false, message: "找不到指定的 shell：/bad/shell" },
+            };
+          }
+          return {
+            kind: "shell_test",
+            data: {
+              ok: true,
+              kind: "fish",
+              path: action.shell,
+              message: `可用：fish（${action.shell}）`,
+            },
+          };
+        }
+        if (action.action === "save") {
+          savedDocs.push(action.document ?? {});
+          return {
+            kind: "settings",
+            data: {
+              ...shellDoc,
+              revision: String(savedDocs.length + 1),
+              document: action.document ?? {},
+              effective: action.document ?? {},
+            },
+          };
+        }
+      }
+      return { kind: "updated", data: "" };
+    });
+
+  try {
+    const view = openDialog();
+    const nav = within(view.getByRole("navigation"));
+    fireEvent.click(nav.getByRole("button", { name: "Tools" }));
+
+    const trigger = view.getByRole("combobox", { name: "Shell" });
+    fireEvent.click(trigger);
+
+    // 下拉包含探测到的 shell 选项及末项自定义输入框
+    expect(document.body.textContent).toContain("/bin/bash");
+    expect(document.body.textContent).toContain("/bin/zsh");
+    const customInput = document.body.querySelector(
+      'input[aria-label="自定义 Shell 路径"]',
+    ) as HTMLInputElement;
+    expect(customInput).not.toBeNull();
+
+    // 输入不可用路径：当场检测失败、不保存且提示错误
+    fireEvent.change(customInput, { target: { value: "/bad/shell" } });
+    fireEvent.keyDown(customInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(document.body.textContent).toContain("找不到指定的 shell：/bad/shell"),
+    );
+    expect(tested).toEqual(["/bad/shell"]);
+    expect(savedDocs).toHaveLength(0);
+
+    // 改为可用路径：检测通过并保存配置
+    fireEvent.change(customInput, { target: { value: "/opt/bin/fish" } });
+    fireEvent.keyDown(customInput, { key: "Enter" });
+    await waitFor(() => expect(savedDocs).toHaveLength(1));
+    expect(tested).toEqual(["/bad/shell", "/opt/bin/fish"]);
+    expect(savedDocs[0]).toEqual({ tools: { bash: { shell: "/opt/bin/fish" } } });
+    expect(view.getByText("可用：fish（/opt/bin/fish）")).toBeTruthy();
+  } finally {
+    callSpy.mockRestore();
+  }
+});

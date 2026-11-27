@@ -26,20 +26,25 @@ pub(crate) struct Process {
 }
 
 impl Process {
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn spawn(
         args: BashArgs,
+        shell: crate::shell::ShellChoice,
         cwd: PathBuf,
         timeout: Option<Duration>,
         log: JobLog,
         policy: SandboxPolicy,
         limits: Option<BashLimits>,
     ) -> Result<Self, ToolError> {
-        Self::spawn_with_drain_grace(args, cwd, timeout, log, policy, limits, DRAIN_GRACE).await
+        Self::spawn_with_drain_grace(args, shell, cwd, timeout, log, policy, limits, DRAIN_GRACE)
+            .await
     }
 
     /// 排空宽限按调用注入：测试构造短宽限的进程，不碰全局态，并行测试互不干扰。
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn spawn_with_drain_grace(
         args: BashArgs,
+        shell: crate::shell::ShellChoice,
         cwd: PathBuf,
         timeout: Option<Duration>,
         log: JobLog,
@@ -54,15 +59,16 @@ impl Process {
             ));
         }
         if args.pty.unwrap_or(false) {
-            Self::pty(args, cwd, timeout, log, policy, limits, drain_grace).await
+            Self::pty(args, shell, cwd, timeout, log, policy, limits, drain_grace).await
         } else {
-            Self::pipe(args, cwd, timeout, log, policy, limits, drain_grace)
+            Self::pipe(args, &shell, cwd, timeout, log, policy, limits, drain_grace)
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn pipe(
         args: BashArgs,
+        shell: &crate::shell::ShellChoice,
         cwd: PathBuf,
         timeout: Option<Duration>,
         log: JobLog,
@@ -70,9 +76,6 @@ impl Process {
         limits: Option<BashLimits>,
         drain_grace: Duration,
     ) -> Result<Self, ToolError> {
-        let shell = crate::shell::detect().ok_or_else(|| {
-            ToolError::new("E_BASH_SHELL", "no supported shell found on this platform")
-        })?;
         let wrapped = wrap_command(shell, &args.command, &cwd, &policy)?;
         let WrappedCommand {
             program,
@@ -195,8 +198,10 @@ impl Process {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn pty(
         args: BashArgs,
+        shell: crate::shell::ShellChoice,
         cwd: PathBuf,
         timeout: Option<Duration>,
         log: JobLog,
@@ -210,6 +215,7 @@ impl Process {
         let worker = tokio::task::spawn_blocking(move || {
             run_pty(
                 args,
+                shell,
                 cwd,
                 timeout,
                 log,
@@ -252,6 +258,7 @@ impl Process {
 #[allow(clippy::too_many_arguments)]
 fn run_pty(
     args: BashArgs,
+    shell: crate::shell::ShellChoice,
     cwd: PathBuf,
     timeout: Option<Duration>,
     log: JobLog,
@@ -269,8 +276,7 @@ fn run_pty(
             pixel_height: 0,
         })
         .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let shell = crate::shell::detect()
-        .ok_or_else(|| std::io::Error::other("no supported shell found on this platform"))?;
+    let shell = &shell;
     let user_env = args.env.clone().unwrap_or_default();
     #[cfg(unix)]
     let (program, arguments, sandbox_envs, _pty_keepalive) = {
@@ -451,6 +457,10 @@ mod unix_tests {
             force_bash: false,
         }
     }
+    fn test_shell() -> crate::shell::ShellChoice {
+        crate::shell::detect().expect("测试环境必须有 shell").clone()
+    }
+
     async fn test_log(path: PathBuf) -> JobLog {
         JobLog::create(path, 1024).expect("创建测试日志")
     }
@@ -499,6 +509,7 @@ mod unix_tests {
         let log = test_log(path).await;
         let process = Process::spawn(
             bash_args("printf x > workspace-marker"),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(5)),
             log,
@@ -521,6 +532,7 @@ mod unix_tests {
         let log = test_log(path).await;
         let process = Process::spawn(
             bash_args(&format!("printf x > {}", external.display())),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(5)),
             log,
@@ -565,6 +577,7 @@ mod unix_tests {
         let log = test_log(directory.path().join("denied.log")).await;
         let process = Process::spawn(
             bash_args(&format!("printf overwritten > {}", denied.display())),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(5)),
             log,
@@ -612,6 +625,7 @@ mod unix_tests {
         let log = test_log(directory.path().join("denied-dir.log")).await;
         let process = Process::spawn(
             bash_args(&format!("printf x > {}/new-file", denied.display())),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(5)),
             log,
@@ -664,6 +678,7 @@ mod unix_tests {
                 denied.display(),
                 denied.display()
             )),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(5)),
             log,
@@ -698,6 +713,7 @@ mod unix_tests {
         let command = format!(r#"printf x > "$HOME/{name}" && cat "$HOME/{name}""#);
         let process = Process::spawn(
             bash_args(&command),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(5)),
             log,
@@ -733,6 +749,7 @@ mod unix_tests {
         let log = test_log(directory.path().join("hidden.log")).await;
         let process = Process::spawn(
             bash_args(&format!("cat {}", marker.display())),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(5)),
             log,
@@ -758,6 +775,7 @@ mod unix_tests {
         let log = test_log(directory.path().join("drain.log")).await;
         let process = Process::spawn_with_drain_grace(
             bash_args("sleep 20 & echo done"),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(60)),
             log,
@@ -784,6 +802,7 @@ mod unix_tests {
         args.pty = Some(true);
         let process = Process::spawn_with_drain_grace(
             args,
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(1)),
             log.clone(),
@@ -823,6 +842,7 @@ mod unix_tests {
         let log = test_log(directory.path().join("env.log")).await;
         let process = Process::spawn(
             args,
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(5)),
             log,
@@ -852,6 +872,7 @@ mod unix_tests {
         };
         let process = Process::spawn(
             bash_args("printf 'CORE_COUNT=%s' \"$(nproc)\""),
+            test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(10)),
             log.clone(),
@@ -905,6 +926,7 @@ mod unix_tests {
                 .await;
                 let process = Process::spawn(
                     args,
+                    test_shell(),
                     directory.path().to_owned(),
                     Some(Duration::from_secs(10)),
                     log.clone(),

@@ -119,7 +119,7 @@ pub struct SettingsPanel {
 }
 
 /// 请求类型：决定回执如何落到面板上。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Job {
     /// 读取当前范围的配置文件。
     Load,
@@ -129,6 +129,13 @@ pub enum Job {
     Models(u64),
     /// 测试供应商连通性。
     TestProvider(u64),
+    /// 检测所选或自定义 bash shell 的可用性，通过后再写入配置。
+    TestShell {
+        path: Vec<String>,
+        label: String,
+        shell: String,
+        from_custom: bool,
+    },
     /// 存储维护的预览或执行结果。
     Maintenance,
     /// 确认卡片批准的一次性写入。

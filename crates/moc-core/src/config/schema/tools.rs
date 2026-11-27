@@ -28,6 +28,11 @@ pub(in super::super) fn validate_tools(
             t!("core.err.tools_max_concurrent_positive").into_owned(),
         ));
     }
+    if config.bash.shell.chars().any(char::is_control) {
+        return Err(crate::error::CoreError::Config(
+            t!("core.err.tools_bash_shell_invalid").into_owned(),
+        ));
+    }
     if config.bash.monitored_timeout_secs == 0
         || config.bash.stall_after_secs == 0
         || config.bash.max_timeout_secs == 0
@@ -145,6 +150,8 @@ pub(in super::super) fn validate_ptc(config: &PtcConfig) -> Result<(), crate::er
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BashConfig {
+    /// 执行 bash 工具与手动 `!command` 的 shell；空或 `"auto"` 表示自动探测。
+    pub shell: String,
     pub foreground_after_secs: u64,
     pub monitored_timeout_secs: u64,
     /// monitored 后台任务多久没有新输出就提醒模型可能卡住。
@@ -162,6 +169,7 @@ pub struct BashConfig {
 impl Default for BashConfig {
     fn default() -> Self {
         Self {
+            shell: "auto".into(),
             foreground_after_secs: 60,
             monitored_timeout_secs: 1800,
             stall_after_secs: 120,

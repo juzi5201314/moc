@@ -263,6 +263,8 @@ fn spawn(cwd: PathBuf, id: u64, cols: u16, rows: u16) -> std::io::Result<Arc<Ter
             ShellKind::Bash | ShellKind::GitBash => &["--login", "-i"],
             ShellKind::Zsh => &["-l", "-i"],
             ShellKind::Sh => &["-i"],
+            ShellKind::Fish => &["-i"],
+            ShellKind::Nushell => &[],
             ShellKind::PowerShell => &["-NoLogo"],
             ShellKind::Cmd => &[],
         };

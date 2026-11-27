@@ -2,10 +2,12 @@
 // 显示规则：当前范围显式写过的值是输入框内容，继承值 / 默认值作为占位提示；
 // 清空或点「重置」删除该键，回落到上一层。
 
-import { RotateCcwIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, Loader2Icon, RotateCcwIcon } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -18,7 +20,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { choiceDisplay, choiceValue, formatField, getPath, parseField } from "@/lib/settings-doc";
 import { cn } from "@/lib/utils";
-import type { ConfigField, SettingsDocument } from "@/protocol/types";
+import { rpc } from "@/protocol/client";
+import type {
+  ChoiceOption,
+  ConfigAction,
+  ConfigField,
+  ConfigReply,
+  SettingsDocument,
+} from "@/protocol/types";
 import {
   ApiKeyInput,
   EndpointEditor,
@@ -45,6 +54,290 @@ const TITLE_LANG_PRESETS: readonly { value: string; label?: string }[] = [
 ];
 
 const TITLE_LANG_PRESET_SET = new Set(TITLE_LANG_PRESETS.map((item) => item.value));
+
+/** 解析 `"zsh (/bin/zsh)"` 形式的 shell 选项标签为名称与路径，便于双栏对齐展示。 */
+function splitShellOption(option: ChoiceOption): { name: string; path: string | null } {
+  const suffix = ` (${option.value})`;
+  if (option.label.endsWith(suffix)) {
+    return {
+      name: option.label.slice(0, -suffix.length),
+      path: option.value,
+    };
+  }
+  return { name: option.label, path: option.label === option.value ? null : option.value };
+}
+
+/**
+ * `[tools.bash].shell` 编辑器：Popover 下拉列表展示自动探测到的全部可用 shell，
+ * 末项内嵌自定义路径输入框；选择任意显式 shell 或提交自定义路径后当场调用
+ * `config/manage` `test_shell` 检测可用性，通过才写入配置。
+ *
+ * 使用 shadcn Popover 而非 Radix Select，是因为 Radix Select 不支持在菜单末项
+ * 内嵌交互式 `<Input>`（其键盘事件会被 typeahead 拦截）。
+ */
+function BashShellEditor({
+  field,
+  explicit,
+  fallback,
+  onError,
+}: {
+  field: ConfigField;
+  explicit: unknown;
+  fallback: unknown;
+  onError: (error: string | null) => void;
+}) {
+  const t = useT();
+  const options = useMemo(
+    () => (field.kind.type === "choice" ? field.kind.options : []),
+    [field.kind],
+  );
+  const autoOption = options.find((option) => option.value === "auto");
+  const detectedOptions = useMemo(
+    () => options.filter((option) => option.value !== "auto"),
+    [options],
+  );
+  const detectedValues = useMemo(
+    () => new Set(detectedOptions.map((option) => option.value)),
+    [detectedOptions],
+  );
+
+  const explicitText = typeof explicit === "string" ? explicit.trim() : "";
+  const overridden = explicit !== undefined;
+  const fallbackText = typeof fallback === "string" && fallback.trim() ? fallback.trim() : "auto";
+  const isCustomExplicit =
+    explicitText !== "" && explicitText !== "auto" && !detectedValues.has(explicitText);
+
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(isCustomExplicit ? explicitText : "");
+  const [testing, setTesting] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [verified, setVerified] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(isCustomExplicit ? explicitText : "");
+    setLocalError(null);
+    if (!overridden) setVerified(null);
+  }, [explicitText, isCustomExplicit, overridden]);
+
+  const optionLabel = (value: string) => {
+    if (value === "auto") return autoOption?.label ?? t("common.auto");
+    return detectedOptions.find((option) => option.value === value)?.label ?? value;
+  };
+
+  const triggerLabel = overridden
+    ? optionLabel(explicitText || "auto")
+    : fallbackText === "auto"
+      ? optionLabel("auto")
+      : t("sf.default_of", { value: optionLabel(fallbackText) });
+
+  const selectInheritOrAuto = async (target: "inherit" | "auto") => {
+    if (testing !== null) return;
+    setLocalError(null);
+    setVerified(null);
+    onError(null);
+    const nextValue =
+      target === "inherit" ? undefined : fallbackText === "auto" ? undefined : "auto";
+    const saved = await writeField(field.path, nextValue);
+    if (saved) setOpen(false);
+  };
+
+  const testAndCommit = async (candidate: string, marker: string) => {
+    const trimmed = candidate.trim();
+    if (!trimmed || testing !== null) return;
+    if (
+      [...trimmed].some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 32 || code === 127;
+      })
+    ) {
+      const msg = t("ss.shell_custom_err");
+      setLocalError(msg);
+      onError(msg);
+      return;
+    }
+    setTesting(marker);
+    setLocalError(null);
+    setVerified(null);
+    onError(null);
+    try {
+      const action: ConfigAction = { action: "test_shell", shell: trimmed };
+      const reply = await rpc.call<ConfigReply>("config/manage", action);
+      if (reply.kind !== "shell_test") {
+        throw new Error(t("sd.bad_reply"));
+      }
+      if (!reply.data.ok) {
+        setLocalError(reply.data.message);
+        onError(reply.data.message);
+        return;
+      }
+      const saved = await writeField(field.path, trimmed);
+      if (saved) {
+        setVerified(reply.data.message);
+        setOpen(false);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setLocalError(msg);
+      onError(msg);
+    } finally {
+      setTesting(null);
+    }
+  };
+
+  const showSeparateInherit = fallbackText !== "auto";
+  const isInheritActive = !overridden && showSeparateInherit;
+  const isAutoActive =
+    (overridden && (explicitText === "auto" || explicitText === "")) ||
+    (!overridden && !showSeparateInherit);
+
+  return (
+    <div className="flex flex-col gap-1">
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          if (testing !== null) return;
+          setOpen(next);
+          if (next) setLocalError(null);
+        }}
+      >
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            role="combobox"
+            aria-expanded={open}
+            aria-label={field.label}
+            title={triggerLabel}
+            className={cn(
+              "flex h-8 w-full items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-3 text-left text-ui transition-colors outline-none dark:bg-input/30 dark:hover:bg-input/50",
+            )}
+          >
+            <span className="min-w-0 truncate">{triggerLabel}</span>
+            {testing !== null ? (
+              <Loader2Icon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+            ) : (
+              <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
+            )}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          sideOffset={4}
+          className="w-[max(var(--radix-popover-trigger-width),288px)] max-w-[min(420px,calc(100vw-2rem))] rounded-[10px] bg-popover/95 p-1 backdrop-blur-md shadow-[var(--elevation-popover)]"
+        >
+          <div className="max-h-60 overflow-y-auto">
+            {showSeparateInherit && (
+              <button
+                type="button"
+                disabled={testing !== null}
+                onClick={() => void selectInheritOrAuto("inherit")}
+                className="relative flex w-full cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
+              >
+                <span className="min-w-0 truncate">
+                  {t("sf.default_of", { value: optionLabel(fallbackText) })}
+                </span>
+                {isInheritActive && (
+                  <CheckIcon className="absolute right-2 size-4 text-muted-foreground" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={testing !== null}
+              onClick={() => void selectInheritOrAuto("auto")}
+              className="relative flex w-full cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
+            >
+              <span className="min-w-0 truncate">{optionLabel("auto")}</span>
+              {isAutoActive && (
+                <CheckIcon className="absolute right-2 size-4 text-muted-foreground" />
+              )}
+            </button>
+            {detectedOptions.map((option) => {
+              const { name, path } = splitShellOption(option);
+              const active = overridden && explicitText === option.value;
+              const busy = testing === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  disabled={testing !== null}
+                  onClick={() => void testAndCommit(option.value, option.value)}
+                  className="relative flex w-full cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
+                >
+                  <span className="shrink-0 font-medium text-foreground">{name}</span>
+                  {path && (
+                    <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                      {path}
+                    </span>
+                  )}
+                  {busy ? (
+                    <Loader2Icon className="absolute right-2 size-3.5 animate-spin text-muted-foreground" />
+                  ) : active ? (
+                    <CheckIcon className="absolute right-2 size-4 text-muted-foreground" />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+          <div className="my-1 h-px bg-border-subtle" />
+          <div className="space-y-1.5 p-1.5">
+            <div className="flex items-center justify-between text-2xs font-medium text-text-tertiary">
+              <span>{t("ss.shell_custom")}</span>
+              {isCustomExplicit && <CheckIcon className="size-3.5 text-muted-foreground" />}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="text"
+                value={draft}
+                placeholder={t("ss.shell_custom_ph")}
+                aria-label={t("ss.shell_custom")}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={testing !== null}
+                onChange={(event) => {
+                  setDraft(event.target.value);
+                  if (localError) setLocalError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void testAndCommit(draft, "__custom__");
+                  }
+                }}
+                className="h-7.5 min-w-0 flex-1 rounded-md font-mono text-xs shadow-none"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={testing !== null || !draft.trim()}
+                onClick={() => void testAndCommit(draft, "__custom__")}
+                className="h-7.5 shrink-0 px-2.5 text-xs shadow-none"
+              >
+                {testing === "__custom__" ? (
+                  <Loader2Icon className="size-3.5 animate-spin" />
+                ) : (
+                  t("ss.shell_apply")
+                )}
+              </Button>
+            </div>
+            {testing !== null && (
+              <p className="text-xs text-muted-foreground">{t("ss.shell_checking")}</p>
+            )}
+            {localError && (
+              <p className="break-words text-xs leading-4 text-destructive">{localError}</p>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+      {verified && (
+        <p className="flex items-center gap-1 text-xs text-success" title={verified}>
+          <CheckIcon className="size-3 shrink-0" />
+          <span className="min-w-0 truncate">{verified}</span>
+        </p>
+      )}
+    </div>
+  );
+}
 
 /** 标题生成语言编辑器：内置常见语言下拉 + 选择 Custom 时展开自由输入框。 */
 function TitleLanguageEditor({
@@ -388,11 +681,20 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
   const isThinkingLevels = isModelField && leaf === "thinking_levels";
   const isTitleLanguage =
     field.path.length === 2 && field.path[0] === "session" && leaf === "title_language";
+  const isBashShell =
+    field.path.length === 3 &&
+    field.path[0] === "tools" &&
+    field.path[1] === "bash" &&
+    leaf === "shell";
 
   let editor: ReactNode;
   let wide = kind.type === "multiline" || kind.type === "object" || kind.type === "json";
 
-  if (isTitleLanguage) {
+  if (isBashShell) {
+    editor = (
+      <BashShellEditor field={field} explicit={explicit} fallback={fallback} onError={setError} />
+    );
+  } else if (isTitleLanguage) {
     editor = (
       <TitleLanguageEditor
         field={field}

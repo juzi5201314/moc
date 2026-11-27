@@ -28,6 +28,11 @@ use moc_protocol::FieldKind;
 use serde_json::Value;
 use serde_json::json;
 
+/// 判断字段路径是否为 `[tools.bash].shell`。
+pub(super) fn is_bash_shell(path: &[String]) -> bool {
+    path == ["tools", "bash", "shell"]
+}
+
 impl SettingsPanel {
     /// 在配置里写入一项；`tui` 开头的路径写界面偏好。
     pub(super) fn set_value(&mut self, path: &[String], value: Value) {
@@ -163,6 +168,21 @@ impl SettingsPanel {
         let field_label = field.label.clone();
         match &pick.action {
             PickAction::Set(value) => {
+                if is_bash_shell(&path)
+                    && let Some(shell) = value
+                        .as_str()
+                        .filter(|text| !text.trim().is_empty() && !text.eq_ignore_ascii_case("auto"))
+                {
+                    self.test_and_apply_shell(
+                        path,
+                        label,
+                        shell.to_owned(),
+                        false,
+                        app,
+                        connection,
+                    );
+                    return true;
+                }
                 let value = Some(value.clone());
                 let _ = self.commit(&label, app, connection, |panel| {
                     panel.put(&path, value);
@@ -222,25 +242,76 @@ impl SettingsPanel {
         );
     }
 
+    /// 当场检测 shell 可用性；通过后在回执中写入配置，失败则提示错误并保留自定义输入。
+    pub(super) fn test_and_apply_shell(
+        &mut self,
+        path: Vec<String>,
+        label: String,
+        shell: String,
+        from_custom: bool,
+        app: &mut App,
+        connection: &EmbeddedConnection,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.message = Some(t!("tui.form.shell_testing", shell = shell.as_str()).into_owned());
+        self.request(
+            connection,
+            &app.events,
+            ConfigAction::TestShell {
+                shell: shell.clone(),
+            },
+            Job::TestShell {
+                path,
+                label,
+                shell,
+                from_custom,
+            },
+        );
+    }
+
     /// 单选列表选「自定义…」后填写自由文本；当前已是自定义值时带出原值。
     pub(super) fn begin_custom_value(&mut self, path: Vec<String>, label: &str) {
-        let current = self
-            .value(&path)
-            .and_then(Value::as_str)
-            .filter(|value| {
-                !matches!(
-                    *value,
-                    "auto" | "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es"
-                )
-            })
-            .unwrap_or_default()
-            .to_owned();
-        self.begin_named(
-            EditTarget::CustomValue(path),
-            label,
-            &t!("tui.form.title_lang_custom_hint"),
-            &current,
-        );
+        let (hint, current) = if is_bash_shell(&path) {
+            let presets: Vec<String> = self
+                .fields
+                .iter()
+                .find(|field| field.path == path)
+                .and_then(|field| match &field.kind {
+                    FieldKind::Choice(options) => {
+                        Some(options.iter().map(|opt| opt.value.clone()).collect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let current = self
+                .value(&path)
+                .and_then(Value::as_str)
+                .filter(|value| {
+                    let trimmed = value.trim();
+                    !trimmed.is_empty()
+                        && !trimmed.eq_ignore_ascii_case("auto")
+                        && !presets.iter().any(|preset| preset == trimmed)
+                })
+                .unwrap_or_default()
+                .to_owned();
+            (t!("tui.form.shell_custom_hint").into_owned(), current)
+        } else {
+            let current = self
+                .value(&path)
+                .and_then(Value::as_str)
+                .filter(|value| {
+                    !matches!(
+                        *value,
+                        "auto" | "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es"
+                    )
+                })
+                .unwrap_or_default()
+                .to_owned();
+            (t!("tui.form.title_lang_custom_hint").into_owned(), current)
+        };
+        self.begin_named(EditTarget::CustomValue(path), label, &hint, &current);
     }
 
     pub(super) fn add(&mut self) {

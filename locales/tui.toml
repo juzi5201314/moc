@@ -196,6 +196,7 @@ price_cache_write = { zh = "Cache write", en = "Cache write" }
 custom_level = { zh = "Custom", en = "Custom" }
 title_lang_auto = { zh = "Auto（跟随首条消息语言）", en = "Auto (match first message)" }
 title_lang_custom = { zh = "Custom…", en = "Custom…" }
+shell_custom = { zh = "自定义路径…", en = "Custom path…" }
 unset = { zh = "Unset", en = "Unset" }
 none = { zh = "None", en = "None" }
 default_list = { zh = "Default (%{items})", en = "Default (%{items})" }
@@ -734,6 +735,9 @@ azure_title = { zh = "Azure API Version", en = "Azure API Version" }
 azure_hint = { zh = "输入 api-version，例如 2024-10-21", en = "Enter api-version, e.g. 2024-10-21" }
 title_lang_custom_hint = { zh = "输入语言名称或代码，例如 繁體中文、粤语、Русский", en = "Enter a language name or code, e.g. Traditional Chinese, Russian" }
 title_lang_custom_invalid = { zh = "语言不能为空，且不能包含控制字符或换行。", en = "Language must be a non-empty single line without control characters." }
+shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }
+shell_custom_invalid = { zh = "Shell 路径不能为空，且不能包含控制字符或换行。", en = "Shell path must be a non-empty single line without control characters." }
+shell_testing = { zh = "正在检测 shell 可用性：%{shell}…", en = "Checking shell availability: %{shell}…" }
 add_mcp_title = { zh = "Add MCP Server", en = "Add MCP Server" }
 add_mcp_hint = { zh = "输入 MCP server ID，例如 filesystem", en = "Enter an MCP server ID, e.g. filesystem" }
 add_hint_wrong_tab = { zh = "请切换到 Providers 或 MCP 页后再添加条目。", en = "Switch to the Providers or MCP tab to add entries." }

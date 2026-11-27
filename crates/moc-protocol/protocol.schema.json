@@ -1303,6 +1303,24 @@
         },
         {
           "additionalProperties": false,
+          "description": "检测指定的 bash shell 路径在当前宿主环境是否可用。",
+          "properties": {
+            "action": {
+              "const": "test_shell",
+              "type": "string"
+            },
+            "shell": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "shell"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "用户在尚未创建会话的模型选择器中主动选择模型。",
           "properties": {
             "action": {
@@ -1511,6 +1529,22 @@
             },
             "kind": {
               "const": "provider_test",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ShellTestResult"
+            },
+            "kind": {
+              "const": "shell_test",
               "type": "string"
             }
           },
@@ -8095,6 +8129,36 @@
         "fields",
         "provider_template",
         "model_template"
+      ],
+      "type": "object"
+    },
+    "ShellTestResult": {
+      "description": "Shell 可用性检测结果。",
+      "properties": {
+        "kind": {
+          "description": "检测识别到的 shell 类型标签（如 `bash` / `zsh` / `fish` / `pwsh`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "path": {
+          "description": "实际解析到的可执行文件绝对路径。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "message"
       ],
       "type": "object"
     },

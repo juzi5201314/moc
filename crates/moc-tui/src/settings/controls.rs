@@ -226,6 +226,23 @@ pub fn control(field: &ConfigField) -> Control {
             ordered: true,
             empty: Empty::Array,
         }),
+        "shell" if path == ["tools", "bash", "shell"] => {
+            let mut picks: Vec<Pick> = match &field.kind {
+                FieldKind::Choice(options) => options
+                    .iter()
+                    .map(|option| Pick::set(json!(option.value), option.label.clone()))
+                    .collect(),
+                _ => vec![Pick::set(
+                    json!("auto"),
+                    t!("tui.ctrl.auto_detect").into_owned(),
+                )],
+            };
+            picks.push(Pick {
+                label: t!("tui.ctrl.shell_custom").into_owned(),
+                action: PickAction::Custom,
+            });
+            Control::Select(picks)
+        }
         "title_language" if path == ["session", "title_language"] => Control::Select(vec![
             Pick::set(json!("auto"), t!("tui.ctrl.title_lang_auto").into_owned()),
             Pick::set(json!("zh"), "中文 (zh)"),

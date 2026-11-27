@@ -150,6 +150,21 @@ fn validate_description(args: &BashArgs) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// 按当前生效的 shell 生成 bash 工具描述（模型可见，保持英文）。
+pub(crate) fn description_for(shell: Option<&crate::shell::ShellChoice>) -> String {
+    match shell {
+        Some(shell) => format!(
+            "Run a shell command. The active shell is {} ({}); write {} commands. {BACKGROUND_NOTE}",
+            shell.label(),
+            shell.program.display(),
+            crate::shell::dialect(shell),
+        ),
+        None => format!(
+            "Run a shell command. No supported shell was found on this platform. {BACKGROUND_NOTE}"
+        ),
+    }
+}
+
 pub struct BashTool;
 
 impl Tool for BashTool {
@@ -166,17 +181,7 @@ impl Tool for BashTool {
         false
     }
     fn def(&self) -> ToolDef {
-        let description = match crate::shell::detect() {
-            Some(shell) => format!(
-                "Run a shell command. The active shell is {} ({}); write {} commands. {BACKGROUND_NOTE}",
-                shell.label(),
-                shell.program.display(),
-                crate::shell::dialect(shell),
-            ),
-            None => format!(
-                "Run a shell command. No supported shell was found on this platform. {BACKGROUND_NOTE}"
-            ),
-        };
+        let description = description_for(crate::shell::detect());
         ToolDef::new(
             "bash",
             schema(
@@ -223,6 +228,8 @@ impl Tool for BashTool {
             let lifecycle = args.lifecycle.unwrap_or_default();
             let timeout = resolve_timeout(&args, lifecycle, &ctx.config.tools.bash)?;
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
+            let shell = crate::shell::resolve_configured(&ctx.config.tools.bash.shell)
+                .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))?;
             if args.asynchronous && !ctx.config.tools.job.enabled {
                 return Err(ToolError::new(
                     "E_TOOL_DISABLED",
@@ -256,6 +263,7 @@ impl Tool for BashTool {
             let limits = ctx.config.tools.bash.limits.resolve();
             let process = Process::spawn(
                 args,
+                shell,
                 cwd,
                 timeout,
                 log.clone(),
@@ -356,8 +364,10 @@ pub(crate) async fn run_manual(
     if cancel.is_cancelled() {
         return Err(ToolError::new("E_CANCELLED", "Command cancelled"));
     }
+    let shell = crate::shell::resolve_configured(&config.shell)
+        .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))?;
     let policy = crate::sandbox::SandboxPolicy::full(cwd.clone());
-    let command = match urlfs::prepare(paths, skills, &command)? {
+    let command = match urlfs::prepare_for(shell.kind, paths, skills, &command)? {
         Some(prepared) => {
             if prepared.history_view {
                 urlfs::refresh_history(paths, &policy)?;
@@ -386,7 +396,8 @@ pub(crate) async fn run_manual(
         force_bash: false,
     };
     // 用户手打的命令不受资源限制：输入本身即授权。
-    let mut process = Process::spawn(args, cwd.clone(), Some(timeout), log, policy, None).await?;
+    let mut process =
+        Process::spawn(args, shell, cwd.clone(), Some(timeout), log, policy, None).await?;
     tokio::select! {
         biased;
         result = &mut process.completion => Ok(exit_outcome(

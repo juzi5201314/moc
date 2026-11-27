@@ -264,13 +264,14 @@ async fn execute_tool(
     if name == "bash"
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
+        let active_shell = crate::shell::resolve_configured(&config.tools.bash.shell).ok();
         // 内置工具优先：只对 POSIX shell 生效；命令只是读/搜/列/改工作区文件时
         // 拒绝并给出等价调用。resolve_cwd 失败时跳过策略，让 bash 自己报错；
         // force_bash 为模型兜底逃生口，但危险命令规则照常执行。
         if args.get("force_bash").and_then(Value::as_bool) != Some(true)
             && config.tools.bash.prefer_builtin
             && matches!(
-                crate::shell::detect().map(|choice| choice.kind),
+                active_shell.as_ref().map(|choice| choice.kind),
                 Some(
                     crate::shell::ShellKind::Bash
                         | crate::shell::ShellKind::Zsh
@@ -315,13 +316,20 @@ async fn execute_tool(
             }
             Ok(_) => {}
         }
-        match crate::tools::bash::urlfs::prepare(&ctx.paths, &ctx.skills, command) {
-            Ok(Some(prepared)) => {
-                history_view = prepared.history_view;
-                args["command"] = Value::String(prepared.command);
+        if let Some(shell) = active_shell {
+            match crate::tools::bash::urlfs::prepare_for(
+                shell.kind,
+                &ctx.paths,
+                &ctx.skills,
+                command,
+            ) {
+                Ok(Some(prepared)) => {
+                    history_view = prepared.history_view;
+                    args["command"] = Value::String(prepared.command);
+                }
+                Ok(None) => {}
+                Err(error) => return Ok(error.into_outcome()),
             }
-            Ok(None) => {}
-            Err(error) => return Ok(error.into_outcome()),
         }
     }
     ctx.anchors

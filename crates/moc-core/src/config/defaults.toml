@@ -69,6 +69,8 @@ tail_bytes = 20480
 max_file_bytes = 104857600
 
 [tools.bash]
+# 执行 bash 工具与手动 !command 的 shell；"auto" 自动探测，也可指定环境中的 shell 或自定义可执行路径
+shell = "auto"
 foreground_after_secs = 60
 monitored_timeout_secs = 1800
 stall_after_secs = 120

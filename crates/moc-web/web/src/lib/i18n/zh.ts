@@ -1238,6 +1238,11 @@ export const zh = {
   "ss.running_enter_desc":
     "Steer 将消息并入当前轮次；Interrupt 则先中断当前生成，再作为新的一轮发送。",
   "ss.server": "Server",
+  "ss.shell_apply": "检测并应用",
+  "ss.shell_checking": "正在检测可用性…",
+  "ss.shell_custom": "自定义 Shell 路径",
+  "ss.shell_custom_err": "Shell 路径不能包含控制字符或换行。",
+  "ss.shell_custom_ph": "输入 shell 路径，如 /bin/zsh",
   "ss.theme": "Theme",
   "ss.theme_dark": "Dark",
   "ss.theme_desc": "跟随系统外观，或固定为浅色 / 深色主题。",

@@ -381,6 +381,13 @@ pub(super) async fn manage(
                 result = discovery::test_provider(&id, provider) => result.map(ConfigReply::ProviderTest),
             }
         }
+        ConfigAction::TestShell { shell } => {
+            let cancel = ctx.cancel();
+            tokio::select! {
+                _ = cancel.cancelled() => Err(CoreError::Cancelled),
+                result = crate::shell::probe(&shell) => Ok(ConfigReply::ShellTest(result)),
+            }
+        }
         ConfigAction::SelectModel { cwd, selector } => {
             let config = inner.project_config(Path::new(&cwd))?;
             let model = config.resolve_model(&selector)?;

@@ -1267,6 +1267,11 @@ export const en: Record<MsgKey, string> = {
   "ss.running_enter_desc":
     "Steer appends the message to the current turn; Interrupt stops generation and sends it as a new turn.",
   "ss.server": "Server",
+  "ss.shell_apply": "Verify & Apply",
+  "ss.shell_checking": "Checking availability…",
+  "ss.shell_custom": "Custom shell path",
+  "ss.shell_custom_err": "Shell path must not contain control characters or newlines.",
+  "ss.shell_custom_ph": "Enter shell path, e.g. /bin/zsh",
   "ss.theme": "Theme",
   "ss.theme_dark": "Dark",
   "ss.theme_desc": "Follow system appearance, or pin light / dark mode.",

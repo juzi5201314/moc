@@ -375,9 +375,13 @@ fn repo_rules_piece(context_files: &[context_files::ContextFile]) -> Option<Prom
 }
 
 fn environment_piece(config: &ResolvedConfig, model: &ResolvedModel, cwd: &Path) -> PromptPiece {
-    let shell = crate::shell::detect()
-        .map(crate::shell::ShellChoice::summary)
-        .unwrap_or_else(|| "unavailable".to_owned());
+    let shell = match crate::shell::resolve_configured(&config.tools.bash.shell) {
+        Ok(choice) => choice.summary(),
+        Err(_) if !crate::shell::is_auto(&config.tools.bash.shell) => {
+            format!("unavailable ({})", config.tools.bash.shell.trim())
+        }
+        Err(_) => "unavailable".to_owned(),
+    };
     let limits = crate::limits::prompt_line(&config.tools.bash.limits)
         .map(|line| format!("\n{line}"))
         .unwrap_or_default();

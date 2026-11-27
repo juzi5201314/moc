@@ -354,6 +354,10 @@ desc = { zh = "无活跃脚本后自动回收 worker 进程的等待时间（秒
 label = { zh = "Persisted State Cap (bytes)", en = "Persisted State Cap (bytes)" }
 desc = { zh = "PTC session 跨脚本持久化状态的最大字节数。", en = "Maximum bytes of cross-script persisted state per PTC session." }
 
+[core.config.fields.tools_bash_shell]
+label = { zh = "Shell", en = "Shell" }
+desc = { zh = "执行 bash 工具与手动 !command 使用的 shell；auto 自动探测，也可选择环境中的可用 shell 或自定义可执行路径。", en = "Shell used by the bash tool and manual !commands; auto detects a platform shell, or pick an available shell or custom executable path." }
+
 [core.config.fields.tools_bash_limits_enabled]
 label = { zh = "Limit Bash Resources", en = "Limit Bash Resources" }
 desc = { zh = "为 model 发起的每条 bash 命令单独限制 CPU 与内存；手动 !command 不受影响。", en = "Limit CPU and memory per model-issued bash command; manual !commands are unaffected." }
@@ -1220,6 +1224,7 @@ limits_max_days = { zh = "limits.connect_deadline_secs 不得超过 7 天", en =
 tools_job_positive = { zh = "tools.job 的 max_running 与 max_wait_secs 必须大于 0", en = "tools.job.max_running and tools.job.max_wait_secs must be greater than 0" }
 tools_max_concurrent_positive = { zh = "tools.max_concurrent_calls 必须大于 0", en = "tools.max_concurrent_calls must be greater than 0" }
 tools_bash_invalid = { zh = "tools.bash 的 monitored_timeout_secs、stall_after_secs、max_timeout_secs、max_output_bytes、persistent_log_bytes 必须大于 0，且 monitored_timeout_secs 不得超过 max_timeout_secs", en = "tools.bash monitored_timeout_secs, stall_after_secs, max_timeout_secs, max_output_bytes, and persistent_log_bytes must be > 0, and monitored_timeout_secs must not exceed max_timeout_secs" }
+tools_bash_shell_invalid = { zh = "tools.bash.shell 不能包含控制字符或换行", en = "tools.bash.shell must not contain control characters or newlines" }
 tools_todo_positive = { zh = "tools.todo 的 reminders_after 与 reminders_max 必须大于 0", en = "tools.todo.reminders_after and tools.todo.reminders_max must be greater than 0" }
 ptc_field_err = { zh = "tools.ptc.%{field}：%{reason}", en = "tools.ptc.%{field}: %{reason}" }
 ptc_default_timeout = { zh = "必须大于 0 且不超过 max_timeout_secs", en = "must be > 0 and <= max_timeout_secs" }
@@ -1539,3 +1544,19 @@ no_models_endpoint = { zh = "服务可达（HTTP %{status}，%{ms} ms），但�
 auth_failed = { zh = "鉴权失败（HTTP %{status}），请检查 API Key 或请求头", en = "Authentication failed (HTTP %{status}); check API Key or headers" }
 http_error = { zh = "上游返回 HTTP %{status}", en = "Upstream returned HTTP %{status}" }
 network_error = { zh = "连接失败：%{error}", en = "Connection failed: %{error}" }
+
+[core.shell]
+auto_detected = { zh = "Auto（%{shell}）", en = "Auto (%{shell})" }
+auto_unavailable = { zh = "Auto（未探测到可用 shell）", en = "Auto (no shell detected)" }
+empty = { zh = "Shell 路径不能为空", en = "Shell path must not be empty" }
+no_platform_shell = { zh = "当前平台未探测到可用的 shell", en = "No supported shell found on this platform" }
+invalid_chars = { zh = "Shell 路径不能包含控制字符或换行", en = "Shell path must not contain control characters or newlines" }
+not_found = { zh = "找不到指定的 shell：%{path}", en = "Shell not found: %{path}" }
+not_file = { zh = "指定路径不是可执行文件：%{path}", en = "Path is not a regular file: %{path}" }
+not_executable = { zh = "指定路径缺少执行权限或无法访问：%{path}", en = "Shell is not executable or cannot be accessed: %{path}" }
+spawn_failed = { zh = "无法启动 shell：%{error}", en = "Failed to start shell: %{error}" }
+timeout = { zh = "Shell 可用性检测超时（%{secs}s）", en = "Shell availability check timed out after %{secs}s" }
+exit_failed = { zh = "Shell 自检失败（%{status}）", en = "Shell check failed (%{status})" }
+exit_failed_detail = { zh = "Shell 自检失败（%{status}）：%{detail}", en = "Shell check failed (%{status}): %{detail}" }
+unexpected_output = { zh = "该可执行文件未按预期执行 shell 命令（输出不匹配）", en = "Executable did not behave like a supported shell (unexpected output)" }
+probe_ok = { zh = "可用：%{kind}（%{path}）", en = "Available: %{kind} (%{path})" }

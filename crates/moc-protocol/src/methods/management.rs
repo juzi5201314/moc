@@ -36,6 +36,10 @@ pub enum ConfigAction {
         id: String,
         provider: Value,
     },
+    /// 检测指定的 bash shell 路径在当前宿主环境是否可用。
+    TestShell {
+        shell: String,
+    },
     /// 用户在尚未创建会话的模型选择器中主动选择模型。
     SelectModel {
         cwd: String,
@@ -157,6 +161,19 @@ pub struct ProviderTestResult {
     pub message: String,
 }
 
+/// Shell 可用性检测结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShellTestResult {
+    pub ok: bool,
+    /// 检测识别到的 shell 类型标签（如 `bash` / `zsh` / `fish` / `pwsh`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// 实际解析到的可执行文件绝对路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct MaintenanceReport {
     pub removed: Vec<String>,
@@ -172,6 +189,7 @@ pub enum ConfigReply {
     Settings(Box<SettingsDocument>),
     Models(Vec<CatalogModel>),
     ProviderTest(ProviderTestResult),
+    ShellTest(ShellTestResult),
     Maintenance(MaintenanceReport),
     Updated(String),
 }

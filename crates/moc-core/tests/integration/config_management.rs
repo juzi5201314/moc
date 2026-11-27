@@ -489,3 +489,55 @@ fn web_fetch_fields_are_in_tool_tab_and_round_trip() {
         toml::from_str(&std::fs::read_to_string(boot.home.join("config.toml")).unwrap()).unwrap();
     assert_eq!(saved["web_fetch"]["max_bytes"].as_integer(), Some(1024));
 }
+
+#[tokio::test]
+async fn bash_shell_field_exposes_available_shells_and_round_trips() {
+    let (_root, boot) = workspace();
+    let view = editor::inspect(&boot, ConfigScope::Global, &boot.cwd).unwrap();
+    let field = view
+        .fields
+        .iter()
+        .find(|field| field.path == ["tools", "bash", "shell"])
+        .expect("tools.bash.shell 出现在设置目录");
+    let FieldKind::Choice(options) = &field.kind else {
+        panic!("tools.bash.shell 应为 Choice");
+    };
+    assert_eq!(options.first().map(|o| o.value.as_str()), Some("auto"));
+    let detected = moc_core::shell::detect().expect("测试环境必须有可用 shell");
+    let detected_path = detected.program.display().to_string();
+    assert!(
+        options.iter().any(|opt| opt.value != "auto"),
+        "应列出至少一个环境探测到的 shell"
+    );
+
+    let ok_probe = moc_core::shell::probe(&detected_path).await;
+    assert!(ok_probe.ok, "探测真实 shell 应通过：{}", ok_probe.message);
+
+    let bad_probe = moc_core::shell::probe("/nonexistent/moc-missing-shell").await;
+    assert!(!bad_probe.ok, "不存在的 shell 路径必须失败");
+
+    let resolved = editor::save(
+        &boot,
+        ConfigScope::Global,
+        &boot.cwd,
+        json!({"tools": {"bash": {"shell": detected_path}}}),
+        &view.revision,
+    )
+    .unwrap();
+    assert_eq!(resolved.tools.bash.shell, detected_path);
+
+    let bad_revision = editor::inspect(&boot, ConfigScope::Global, &boot.cwd)
+        .unwrap()
+        .revision;
+    assert!(
+        editor::save(
+            &boot,
+            ConfigScope::Global,
+            &boot.cwd,
+            json!({"tools": {"bash": {"shell": "/bin/bash\nrm -rf /"}}}),
+            &bad_revision,
+        )
+        .is_err(),
+        "含换行控制字符的 shell 配置必须拒绝保存"
+    );
+}

@@ -107,7 +107,7 @@ pub use job::{
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
     FieldKind, MaintenanceReport, ProviderTestResult, SessionSteer, SessionUnsteer,
-    SettingsDocument, SteerParams, SteerResult, UnsteerParams, UnsteerResult,
+    SettingsDocument, ShellTestResult, SteerParams, SteerResult, UnsteerParams, UnsteerResult,
 };
 pub use mcp::{
     McpList, McpListParams, McpReconnect, McpReconnectParams, McpServerInfo, McpServerPhase,

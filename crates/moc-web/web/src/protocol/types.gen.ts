@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 0e8e887894bf1635
+// schema sha256: dfb9e9d59e919a4e
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -248,6 +248,10 @@ export type ConfigAction =
       provider: unknown;
     }
   | {
+      action: "test_shell";
+      shell: string;
+    }
+  | {
       action: "select_model";
       cwd: string;
       selector: string;
@@ -329,6 +333,10 @@ export type ConfigReply =
   | {
       data: ProviderTestResult;
       kind: "provider_test";
+    }
+  | {
+      data: ShellTestResult;
+      kind: "shell_test";
     }
   | {
       data: MaintenanceReport;
@@ -2264,6 +2272,24 @@ export interface ProviderTestResult {
   models_count?: number | null;
   ok: boolean;
   status?: number | null;
+}
+/**
+ * Shell 可用性检测结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellTestResult".
+ */
+export interface ShellTestResult {
+  /**
+   * 检测识别到的 shell 类型标签（如 `bash` / `zsh` / `fish` / `pwsh`）。
+   */
+  kind?: string | null;
+  message: string;
+  ok: boolean;
+  /**
+   * 实际解析到的可执行文件绝对路径。
+   */
+  path?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
