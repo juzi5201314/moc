@@ -200,7 +200,13 @@ pub(super) async fn git_branch(cwd: &str) -> WorkspaceGitBranchResult {
     };
     let Ok(output) = run_git(
         &root,
-        &["-c", "core.quotePath=false", "status", "--porcelain=v2", "--branch"],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+        ],
         GIT_READ_TIMEOUT,
     )
     .await
@@ -431,14 +437,15 @@ async fn other_worktree_branches(root: &Path) -> HashMap<String, String> {
     let mut current_wt: Option<PathBuf> = None;
     let mut current_branch: Option<String> = None;
 
-    let flush = |wt: &mut Option<PathBuf>, br: &mut Option<String>, out: &mut HashMap<String, String>| {
-        if let (Some(wt_path), Some(branch)) = (wt.take(), br.take()) {
-            let canonical = std::fs::canonicalize(&wt_path).unwrap_or_else(|_| wt_path.clone());
-            if canonical != root {
-                out.insert(branch, wt_path.to_string_lossy().into_owned());
+    let flush =
+        |wt: &mut Option<PathBuf>, br: &mut Option<String>, out: &mut HashMap<String, String>| {
+            if let (Some(wt_path), Some(branch)) = (wt.take(), br.take()) {
+                let canonical = std::fs::canonicalize(&wt_path).unwrap_or_else(|_| wt_path.clone());
+                if canonical != root {
+                    out.insert(branch, wt_path.to_string_lossy().into_owned());
+                }
             }
-        }
-    };
+        };
 
     for line in output.stdout.lines() {
         let trimmed = line.trim();
@@ -682,7 +689,13 @@ pub(super) async fn git_branches(inner: &CoreInner, cwd: &str) -> WorkspaceGitBr
     let (status_out, in_progress, other_worktrees, busy_sessions) = tokio::join!(
         run_git(
             &root,
-            &["-c", "core.quotePath=false", "status", "--porcelain=v2", "--branch"],
+            &[
+                "-c",
+                "core.quotePath=false",
+                "status",
+                "--porcelain=v2",
+                "--branch"
+            ],
             GIT_READ_TIMEOUT,
         ),
         detect_in_progress(&root),
@@ -757,7 +770,11 @@ fn first_error_line(stderr: &str) -> String {
         .to_owned()
 }
 
-fn blocked(reason: GitSwitchBlockReason, message: String, details: Vec<String>) -> WorkspaceGitSwitchResult {
+fn blocked(
+    reason: GitSwitchBlockReason,
+    message: String,
+    details: Vec<String>,
+) -> WorkspaceGitSwitchResult {
     WorkspaceGitSwitchResult::Blocked {
         reason,
         message,
@@ -776,9 +793,13 @@ async fn ref_exists(root: &Path, full_ref: &str) -> bool {
 }
 
 async fn rev_oid(root: &Path, rev: &str) -> Option<String> {
-    let output = run_git(root, &["rev-parse", "--verify", "-q", rev], GIT_READ_TIMEOUT)
-        .await
-        .ok()?;
+    let output = run_git(
+        root,
+        &["rev-parse", "--verify", "-q", rev],
+        GIT_READ_TIMEOUT,
+    )
+    .await
+    .ok()?;
     if !output.success {
         return None;
     }
@@ -803,7 +824,13 @@ pub(super) async fn git_switch(
     let (status_out, in_progress, other_worktrees, busy_sessions) = tokio::join!(
         run_git(
             &root,
-            &["-c", "core.quotePath=false", "status", "--porcelain=v2", "--branch"],
+            &[
+                "-c",
+                "core.quotePath=false",
+                "status",
+                "--porcelain=v2",
+                "--branch"
+            ],
             GIT_READ_TIMEOUT,
         ),
         detect_in_progress(&root),
@@ -837,7 +864,11 @@ pub(super) async fn git_switch(
             let message = if reason == GitSwitchBlockReason::LockFile {
                 t!("core.git.lock_file").into_owned()
             } else {
-                t!("core.git.switch_failed", error = first_error_line(&output.stderr)).into_owned()
+                t!(
+                    "core.git.switch_failed",
+                    error = first_error_line(&output.stderr)
+                )
+                .into_owned()
             };
             return blocked(reason, message, Vec::new());
         }
@@ -860,7 +891,11 @@ pub(super) async fn git_switch(
     if parsed.status.conflicted > 0 {
         return blocked(
             GitSwitchBlockReason::UnresolvedConflicts,
-            t!("core.git.unresolved_conflicts", n = parsed.status.conflicted).into_owned(),
+            t!(
+                "core.git.unresolved_conflicts",
+                n = parsed.status.conflicted
+            )
+            .into_owned(),
             parsed.conflicted_files,
         );
     }
@@ -974,7 +1009,8 @@ pub(super) async fn git_switch(
             .as_deref()
             .or(parsed.head_oid.as_deref())
             .unwrap_or("HEAD");
-        let stash_msg = format!("moc: auto-stash from {prev_label} before switching to {local_name}");
+        let stash_msg =
+            format!("moc: auto-stash from {prev_label} before switching to {local_name}");
         match run_git(
             &root,
             &["stash", "push", "--include-untracked", "-m", &stash_msg],
@@ -992,8 +1028,11 @@ pub(super) async fn git_switch(
                 let message = if reason == GitSwitchBlockReason::LockFile {
                     t!("core.git.lock_file").into_owned()
                 } else {
-                    t!("core.git.stash_failed", error = first_error_line(&output.stderr))
-                        .into_owned()
+                    t!(
+                        "core.git.stash_failed",
+                        error = first_error_line(&output.stderr)
+                    )
+                    .into_owned()
                 };
                 return blocked(reason, message, Vec::new());
             }
@@ -1317,7 +1356,10 @@ mod tests {
 
         // Linked worktree
         let wt = tmp.path().join("repo-wt");
-        git(&repo, &["worktree", "add", "-b", "wt-branch", wt.to_str().unwrap()]);
+        git(
+            &repo,
+            &["worktree", "add", "-b", "wt-branch", wt.to_str().unwrap()],
+        );
         let wt_probed = git_branch(wt.to_str().unwrap()).await;
         assert_eq!(wt_probed.branch.as_deref(), Some("wt-branch"));
         assert!(!wt_probed.unborn && wt_probed.head_oid.is_some());
@@ -1341,7 +1383,10 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_repo(&repo);
-        git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         git(&repo, &["push", "-u", "origin", "master"]);
 
         // 构造远程独有分支 origin/remote-only
@@ -1362,7 +1407,10 @@ mod tests {
 
         // 构造 worktree 占用分支 wt-busy
         let wt = tmp.path().join("wt-busy");
-        git(&repo, &["worktree", "add", "-b", "wt-busy", wt.to_str().unwrap()]);
+        git(
+            &repo,
+            &["worktree", "add", "-b", "wt-busy", wt.to_str().unwrap()],
+        );
 
         let core_dir = tmp.path().join("core-home");
         std::fs::create_dir_all(&core_dir).unwrap();
@@ -1476,7 +1524,10 @@ mod tests {
                 ..
             } if branch == "feat/keep-wip"
         ));
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "local dirty\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "local dirty\n"
+        );
         assert!(repo.join("untracked.txt").exists());
 
         // Stash & switch 到 conflict-br：应自动暂存并清空未跟踪文件
@@ -1500,7 +1551,10 @@ mod tests {
             } if branch == "conflict-br"
         ));
         assert!(!repo.join("untracked.txt").exists());
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "branch version\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "branch version\n"
+        );
 
         // 4. 切换到远程分支 origin/remote-only：自动创建本地跟踪分支
         let remote_res = git_switch(

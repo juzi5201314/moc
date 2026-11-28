@@ -211,6 +211,8 @@ fn rank(key: &str) -> usize {
         "max_output_bytes" => 5,
         "persistent_log_bytes" => 6,
         "prefer_builtin" => 7,
+        "safety_guard" => 8,
+        "deny_patterns" => 9,
         // bash 资源限制：开关在前，CPU → 软限 → 硬顶 → swap
         "cpu_cores" => 1,
         "memory_high_bytes" => 2,

@@ -430,7 +430,11 @@ async fn create_discover_filter_add_and_edit_in_one_page() {
         "导入候选不替用户选择模型"
     );
     // 批量添加后保持发现弹窗打开并显示成功反馈，允许继续筛选添加，Esc 关闭。
-    let d = panel.providers.discovery.as_ref().expect("添加后弹窗保持打开");
+    let d = panel
+        .providers
+        .discovery
+        .as_ref()
+        .expect("添加后弹窗保持打开");
     assert!(d.checked.is_empty());
     assert!(d.status.is_some());
     app.settings = Some(panel);
@@ -580,7 +584,10 @@ fn discovery_popup_cursor_aligns_with_locale_search_prefix_width() {
 
     let (zh_pos, zh_w) = render_cursor("zh");
     let (en_pos, en_w) = render_cursor("en");
-    assert_eq!(en_pos.x.saturating_sub(zh_pos.x) as usize, en_w.saturating_sub(zh_w));
+    assert_eq!(
+        en_pos.x.saturating_sub(zh_pos.x) as usize,
+        en_w.saturating_sub(zh_w)
+    );
     moc_i18n::set_locale("zh");
 }
 
@@ -604,8 +611,13 @@ async fn rename_model_id_updates_references_and_enforces_scope_guards() {
         None
     );
     assert_eq!(
-        rewrite_selector("fusion:p/gpt-5:high+p/gpt-5-mini:low", "p", "gpt-5", "gpt-5.2")
-            .as_deref(),
+        rewrite_selector(
+            "fusion:p/gpt-5:high+p/gpt-5-mini:low",
+            "p",
+            "gpt-5",
+            "gpt-5.2"
+        )
+        .as_deref(),
         Some("fusion:p/gpt-5.2:high+p/gpt-5-mini:low")
     );
 
@@ -696,7 +708,11 @@ async fn rename_model_id_updates_references_and_enforces_scope_guards() {
     response(&mut app, &connection, &mut receiver, false).await;
 
     let saved = moc_core::config::editor::inspect(&boot, ConfigScope::Global, root.path()).unwrap();
-    assert!(saved.document["providers"]["p"]["models"].get("old-model").is_none());
+    assert!(
+        saved.document["providers"]["p"]["models"]
+            .get("old-model")
+            .is_none()
+    );
     assert_eq!(
         saved.document["providers"]["p"]["models"]["vendor/new-model"]["context_window"],
         json!(128000)
@@ -719,11 +735,14 @@ async fn rename_model_id_updates_references_and_enforces_scope_guards() {
     );
     {
         let p = app.settings.as_ref().unwrap();
-        assert_eq!(p.providers.editing_model.as_deref(), Some("vendor/new-model"));
+        assert_eq!(
+            p.providers.editing_model.as_deref(),
+            Some("vendor/new-model")
+        );
         assert!(
-            p.providers
-                .pinned_params
-                .contains("providers/p/models/vendor/new-model/compat/extra_body/reasoning/summary")
+            p.providers.pinned_params.contains(
+                "providers/p/models/vendor/new-model/compat/extra_body/reasoning/summary"
+            )
         );
         assert!(
             p.message
@@ -734,7 +753,14 @@ async fn rename_model_id_updates_references_and_enforces_scope_guards() {
 
     // 返回 Models 列表选中重命名后的模型，再按 F2 改名；随后 Ctrl+Z 撤回。
     press(&mut app, KeyModifiers::NONE, KeyCode::Esc);
-    assert!(app.settings.as_ref().unwrap().providers.editing_model.is_none());
+    assert!(
+        app.settings
+            .as_ref()
+            .unwrap()
+            .providers
+            .editing_model
+            .is_none()
+    );
     press(&mut app, KeyModifiers::NONE, KeyCode::F(2));
     press(&mut app, KeyModifiers::CONTROL, KeyCode::Char('u'));
     super::super::paste(&mut app, "final-model");
@@ -747,9 +773,18 @@ async fn rename_model_id_updates_references_and_enforces_scope_guards() {
 
     press(&mut app, KeyModifiers::CONTROL, KeyCode::Char('z'));
     response(&mut app, &connection, &mut receiver, false).await;
-    let undone = moc_core::config::editor::inspect(&boot, ConfigScope::Global, root.path()).unwrap();
-    assert!(undone.document["providers"]["p"]["models"].get("vendor/new-model").is_some());
-    assert!(undone.document["providers"]["p"]["models"].get("final-model").is_none());
+    let undone =
+        moc_core::config::editor::inspect(&boot, ConfigScope::Global, root.path()).unwrap();
+    assert!(
+        undone.document["providers"]["p"]["models"]
+            .get("vendor/new-model")
+            .is_some()
+    );
+    assert!(
+        undone.document["providers"]["p"]["models"]
+            .get("final-model")
+            .is_none()
+    );
     assert_eq!(
         undone.document["models"]["roles"]["explore"],
         json!("p/vendor/new-model:low")
@@ -765,11 +800,7 @@ async fn rename_model_id_updates_references_and_enforces_scope_guards() {
     assert!(!p.can_rename_model("p", "vendor/new-model"));
     p.start_rename_model();
     assert!(p.edit.is_none());
-    assert!(
-        p.error
-            .as_deref()
-            .is_some_and(|msg| msg.contains("Global"))
-    );
+    assert!(p.error.as_deref().is_some_and(|msg| msg.contains("Global")));
 
     connection.shutdown().await;
     core.shutdown().await;

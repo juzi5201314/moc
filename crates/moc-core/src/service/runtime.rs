@@ -299,21 +299,22 @@ impl CoreInner {
         if others.is_empty() {
             return;
         }
-        let dead: Vec<u64> = futures_util::future::join_all(others.into_iter().map(|(id, sink)| {
-            let session_id = session_id.clone();
-            let update = update.clone();
-            async move {
-                matches!(
-                    sink.emit(session_id, update).await,
-                    Err(moc_protocol::ProtocolError::ConnectionClosed)
-                )
-                .then_some(id)
-            }
-        }))
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
+        let dead: Vec<u64> =
+            futures_util::future::join_all(others.into_iter().map(|(id, sink)| {
+                let session_id = session_id.clone();
+                let update = update.clone();
+                async move {
+                    matches!(
+                        sink.emit(session_id, update).await,
+                        Err(moc_protocol::ProtocolError::ConnectionClosed)
+                    )
+                    .then_some(id)
+                }
+            }))
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
         if !dead.is_empty() {
             let mut table = self.mcp_status_sinks.lock();
             for id in dead {

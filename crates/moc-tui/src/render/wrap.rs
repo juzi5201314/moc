@@ -283,11 +283,7 @@ pub fn wrap_spans_atomic(spans: &[(Span<'_>, bool)], width: usize) -> Vec<Line<'
     out
 }
 
-pub(super) fn wrap_spans_into(
-    spans: &[Span<'_>],
-    width: usize,
-    emit: impl FnMut(Line<'static>),
-) {
+pub(super) fn wrap_spans_into(spans: &[Span<'_>], width: usize, emit: impl FnMut(Line<'static>)) {
     wrap_styled_into(
         spans.iter().map(|span| (span, false)),
         spans.len(),

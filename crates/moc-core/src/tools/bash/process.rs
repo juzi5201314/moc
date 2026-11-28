@@ -458,7 +458,9 @@ mod unix_tests {
         }
     }
     fn test_shell() -> crate::shell::ShellChoice {
-        crate::shell::detect().expect("测试环境必须有 shell").clone()
+        crate::shell::detect()
+            .expect("测试环境必须有 shell")
+            .clone()
     }
 
     async fn test_log(path: PathBuf) -> JobLog {

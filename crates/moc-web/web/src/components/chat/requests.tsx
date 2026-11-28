@@ -29,6 +29,13 @@ const OPTION_VARIANT: Record<PermissionOption["kind"], "default" | "outline" | "
   reject_once: "ghost",
 };
 
+const DANGEROUS_OPTION_VARIANT: Record<PermissionOption["kind"], "default" | "outline" | "ghost"> =
+  {
+    reject_once: "default",
+    allow_once: "outline",
+    allow_session: "ghost",
+  };
+
 export function PermissionCard({
   sessionId,
   request,
@@ -38,7 +45,9 @@ export function PermissionCard({
 }) {
   const t = useT();
   const cwd = useTranscript((state) => state.bySession[sessionId]?.info.cwd);
+  const dangerous = request.dangerous === true;
   const options = request.options.toSorted((a, b) => OPTION_ORDER[a.kind] - OPTION_ORDER[b.kind]);
+  const variants = dangerous ? DANGEROUS_OPTION_VARIANT : OPTION_VARIANT;
   return (
     <Confirmation
       approval={{ id: request.request_id }}
@@ -47,7 +56,12 @@ export function PermissionCard({
     >
       <ConfirmationRequest>
         <div className="flex items-start gap-3 px-4 pt-3.5 pb-3">
-          <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <span
+            className={cn(
+              "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full",
+              dangerous ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground",
+            )}
+          >
             <ShieldAlertIcon className="size-3.5" />
           </span>
           <div className="min-w-0 flex-1 space-y-1">
@@ -80,8 +94,13 @@ export function PermissionCard({
           <Button
             key={option.id}
             size="sm"
-            variant={OPTION_VARIANT[option.kind]}
-            className={cn("h-8", option.kind === "reject_once" && "text-muted-foreground")}
+            variant={variants[option.kind]}
+            className={cn(
+              "h-8",
+              !dangerous && option.kind === "reject_once" && "text-muted-foreground",
+              dangerous && option.kind === "allow_once" && "text-destructive",
+              dangerous && option.kind === "allow_session" && "text-muted-foreground",
+            )}
             onClick={() => resolvePermission(sessionId, request.request_id, option.id)}
           >
             {option.label}

@@ -494,7 +494,9 @@ fn collect_list(list: &ast::CompoundList, options: &ParserOptions, out: &mut Vec
         chain.push((LinkOp::First, rich_pipe(&item.0.first, options)));
         for branch in &item.0.additional {
             match branch {
-                ast::AndOr::And(pipeline) => chain.push((LinkOp::And, rich_pipe(pipeline, options))),
+                ast::AndOr::And(pipeline) => {
+                    chain.push((LinkOp::And, rich_pipe(pipeline, options)))
+                }
                 ast::AndOr::Or(pipeline) => chain.push((LinkOp::Or, rich_pipe(pipeline, options))),
             }
         }
@@ -758,9 +760,7 @@ mod tests {
                 .any(|w| w.text == "artifact://jobs/b.log")
         );
         assert!(scan("! ls").expect("解析").commands[0].unsafe_syntax);
-        assert!(
-            scan("for x in a; do echo $x; done").expect("解析").commands[0].unsafe_syntax
-        );
+        assert!(scan("for x in a; do echo $x; done").expect("解析").commands[0].unsafe_syntax);
     }
 
     #[test]

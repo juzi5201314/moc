@@ -285,6 +285,7 @@ pub fn sample_permission_params(
         title: title.into(),
         body: Some("cargo test".into()),
         diff: None,
+        dangerous: false,
         options: options
             .iter()
             .enumerate()

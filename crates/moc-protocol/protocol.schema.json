@@ -4060,6 +4060,10 @@
             "null"
           ]
         },
+        "dangerous": {
+          "description": "是否由危险命令护栏触发；前端可据此弱化允许引导，CLI `--allow-tools` 不自动放行。",
+          "type": "boolean"
+        },
         "diff": {
           "anyOf": [
             {

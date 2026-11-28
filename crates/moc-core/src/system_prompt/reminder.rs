@@ -133,10 +133,7 @@ pub struct Selection<'a> {
 /// 一次性条目总是入选；持久条目在从未注入或摘要变化时入选；撤回条目只在
 /// 历史里已有同 key 条目且还没撤回过时入选；基线条目在首次出现时静默记录
 /// 摘要，后续摘要变化时才注入正文。
-pub fn select<'a>(
-    candidates: &'a [Reminder],
-    known: &BTreeMap<String, String>,
-) -> Selection<'a> {
+pub fn select<'a>(candidates: &'a [Reminder], known: &BTreeMap<String, String>) -> Selection<'a> {
     let mut selection = Selection::default();
     for reminder in candidates {
         match reminder.kind {

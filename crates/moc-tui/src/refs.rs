@@ -525,10 +525,19 @@ mod tests {
         assert_eq!(map.to_buffer(disp.end - 1), buf.end);
         // 选区映射：只要触及控件内部就向外扩到完整边界，不误吞相邻外侧文本。
         assert_eq!(map.to_buffer_range(0..disp.start), 0..buf.start);
-        assert_eq!(map.to_buffer_range(disp.end..map.text.len()), buf.end..text.len());
+        assert_eq!(
+            map.to_buffer_range(disp.end..map.text.len()),
+            buf.end..text.len()
+        );
         assert_eq!(map.to_buffer_range(0..disp.start + 2), 0..buf.end);
-        assert_eq!(map.to_buffer_range(disp.start + 2..disp.start + 5), buf.clone());
-        assert_eq!(map.to_buffer_range(disp.end - 2..map.text.len()), buf.start..text.len());
+        assert_eq!(
+            map.to_buffer_range(disp.start + 2..disp.start + 5),
+            buf.clone()
+        );
+        assert_eq!(
+            map.to_buffer_range(disp.end - 2..map.text.len()),
+            buf.start..text.len()
+        );
         // 段外偏移双向往返。
         for offset in [0usize, 2, text.len() - 1, text.len()] {
             assert_eq!(map.to_buffer(map.to_display(offset)), offset, "{offset}");

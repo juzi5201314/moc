@@ -169,9 +169,9 @@ impl SettingsPanel {
         match &pick.action {
             PickAction::Set(value) => {
                 if is_bash_shell(&path)
-                    && let Some(shell) = value
-                        .as_str()
-                        .filter(|text| !text.trim().is_empty() && !text.eq_ignore_ascii_case("auto"))
+                    && let Some(shell) = value.as_str().filter(|text| {
+                        !text.trim().is_empty() && !text.eq_ignore_ascii_case("auto")
+                    })
                 {
                     self.test_and_apply_shell(
                         path,

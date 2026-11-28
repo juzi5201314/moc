@@ -20,7 +20,10 @@ fn resolve_for_probe(id: &str, value: Value) -> Result<LlmConfig, CoreError> {
     Ok(resolved.catalog_config())
 }
 
-fn build_client(config: &LlmConfig, timeout: Option<Duration>) -> Result<reqwest::Client, CoreError> {
+fn build_client(
+    config: &LlmConfig,
+    timeout: Option<Duration>,
+) -> Result<reqwest::Client, CoreError> {
     let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     if let Some(seconds) = config.connect_timeout_secs {
         builder = builder.connect_timeout(Duration::from_secs_f64(seconds));
@@ -142,9 +145,9 @@ fn parse_catalog_row(row: &Value) -> Result<CatalogModel, CoreError> {
             row.get("supported_parameters")
                 .and_then(Value::as_array)
                 .map(|params| {
-                    params.iter().any(|v| {
-                        matches!(v.as_str(), Some("reasoning" | "include_reasoning"))
-                    })
+                    params
+                        .iter()
+                        .any(|v| matches!(v.as_str(), Some("reasoning" | "include_reasoning")))
                 })
         });
     let pricing = parse_pricing(row);

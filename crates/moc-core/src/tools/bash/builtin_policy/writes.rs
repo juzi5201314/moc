@@ -125,7 +125,14 @@ fn unwrap_wrapper<'a>(wrapper: &str, args: &'a [Arg]) -> Option<&'a [Arg]> {
         "sudo" => (
             "ugCDhprtTU",
             &[
-                "user", "group", "host", "prompt", "role", "type", "chdir", "other-user",
+                "user",
+                "group",
+                "host",
+                "prompt",
+                "role",
+                "type",
+                "chdir",
+                "other-user",
             ],
             true,
             0,
@@ -190,10 +197,7 @@ fn is_env_assignment(text: &str) -> bool {
     let Some((name, _)) = text.split_once('=') else {
         return false;
     };
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// `find` 的 `-exec`/`-execdir`/`-ok`/`-okdir` 尾部（到 `;`/`+` 为止）的内部命令切片。
@@ -397,10 +401,7 @@ fn strip_bsd_sed_empty_suffix(args: &[Arg]) -> Vec<Arg> {
                 && cluster[..cluster.len() - 1]
                     .chars()
                     .all(|c| "nErsuz".contains(c))
-                && args
-                    .get(index + 1)
-                    .and_then(|next| next.value.as_deref())
-                    == Some("")
+                && args.get(index + 1).and_then(|next| next.value.as_deref()) == Some("")
             {
                 index += 2;
                 continue;
@@ -449,7 +450,14 @@ fn patch_from_stdin(name: &str, seg: &Simple, stdin_literal: bool) -> Option<&'s
         "patch" => (
             "patch",
             &seg.argv[1..],
-            &["strip", "directory", "fuzz", "input", "output", "reject-file"],
+            &[
+                "strip",
+                "directory",
+                "fuzz",
+                "input",
+                "output",
+                "reject-file",
+            ],
             "pdFiorB",
             &["dry-run"],
         ),

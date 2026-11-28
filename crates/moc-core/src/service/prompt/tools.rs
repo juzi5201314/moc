@@ -257,17 +257,19 @@ async fn execute_tool(
             diff: None,
         });
     }
-    // bash 执行前先过危险规则，并把命令里没加引号的内部 URI 换成 urlfs 目录里的路径：
-    // 危险规则命中改为向用户申请确认（用户看到的是模型写的原命令），
+    // bash 执行前先过方言感知安全护栏，并把命令里没加引号的内部 URI 换成 urlfs 目录里的路径：
+    // 明确语法陷阱直接硬拒退回模型重写；高危操作弹窗确认（盘根删除禁止会话级豁免）；
     // 沙盒判定和审批提示看到的都是真实路径，URI 交给 shell 也不会悄悄失效。
     let mut history_view = false;
     if name == "bash"
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
         let active_shell = crate::shell::resolve_configured(&config.tools.bash.shell).ok();
+        let resolved_cwd =
+            crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
         // 内置工具优先：只对 POSIX shell 生效；命令只是读/搜/列/改工作区文件时
         // 拒绝并给出等价调用。resolve_cwd 失败时跳过策略，让 bash 自己报错；
-        // force_bash 为模型兜底逃生口，但危险命令规则照常执行。
+        // force_bash 为模型兜底逃生口，但安全护栏照常执行。
         if args.get("force_bash").and_then(Value::as_bool) != Some(true)
             && config.tools.bash.prefer_builtin
             && matches!(
@@ -279,12 +281,11 @@ async fn execute_tool(
                         | crate::shell::ShellKind::GitBash
                 )
             )
-            && let Ok(dir) =
-                crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str))
+            && let Ok(dir) = resolved_cwd.as_ref()
             && let Some(verdict) = crate::tools::bash::prefer_builtin_check(
                 command,
                 &ctx.cwd,
-                &dir,
+                dir,
                 args.get("stdin")
                     .and_then(Value::as_str)
                     .is_some_and(|value| !value.is_empty()),
@@ -299,22 +300,30 @@ async fn execute_tool(
                 crate::tools::bash::render_prefer_builtin(&verdict),
             ));
         }
-        match crate::tools::bash::denied_rule(&config.tools.bash.deny_patterns, command) {
+        let guard_cwd = resolved_cwd.as_deref().unwrap_or(ctx.cwd.as_path());
+        let guard_ctx = crate::tools::bash::GuardContext {
+            shell_kind: active_shell.as_ref().map(|choice| choice.kind),
+            workspace: &ctx.cwd,
+            cwd: guard_cwd,
+            safety_guard: config.tools.bash.safety_guard,
+            deny_patterns: &config.tools.bash.deny_patterns,
+        };
+        match crate::tools::bash::guard_command(command, &guard_ctx) {
             Err(error) => return Ok(error.into_outcome()),
-            Ok(Some(rule)) if !ctx.sandbox_grants.read().dangerous_allowed(command) => {
-                match confirm_dangerous(
-                    ctx,
-                    &call.id,
-                    command,
-                    &config.tools.bash.deny_patterns[rule],
-                )
-                .await?
-                {
-                    Authorization::Allowed(_) => {}
-                    denied => return Ok(denied_outcome(denied)),
+            Ok(crate::tools::bash::GuardVerdict::Allow) => {}
+            Ok(crate::tools::bash::GuardVerdict::Reject { code, message }) => {
+                return Ok(ToolOutcome::failure(code, message));
+            }
+            Ok(crate::tools::bash::GuardVerdict::Confirm(finding)) => {
+                let exempted =
+                    finding.allow_session && ctx.sandbox_grants.read().dangerous_allowed(command);
+                if !exempted {
+                    match confirm_dangerous(ctx, &call.id, command, &finding).await? {
+                        Authorization::Allowed(_) => {}
+                        denied => return Ok(denied_outcome(denied)),
+                    }
                 }
             }
-            Ok(_) => {}
         }
         if let Some(shell) = active_shell {
             match crate::tools::bash::urlfs::prepare_for(

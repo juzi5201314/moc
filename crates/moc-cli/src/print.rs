@@ -311,12 +311,23 @@ pub fn emit_early_error(format: OutputFormat, error: &anyhow::Error) {
     PrintResult::early_error(error).emit(format);
 }
 
-/// `--print` 下的非交互权限应答：命中 `--allow-tools` 的申请选会话级放行
-/// （没有会话级选项时退回单次放行），其余按拒绝处理——与「未注册处理器」语义一致。
-pub fn auto_permission(params: &PermissionRequestParams, allow: &[String]) -> PermissionResult {
-    let allowed = allow
-        .iter()
-        .any(|name| name == "*" || name.eq_ignore_ascii_case("all") || name == &params.tool_name);
+/// `--print` 下的非交互权限应答：
+/// - 危险命令确认（`params.dangerous == true`）不随 `--allow-tools` 自动放行，必须显式启用
+///   `allow_dangerous`；
+/// - 常规沙盒/路径申请命中 `--allow-tools` 时选会话级放行（无会话级选项时退回单次放行），
+///   其余按拒绝处理。
+pub fn auto_permission(
+    params: &PermissionRequestParams,
+    allow: &[String],
+    allow_dangerous: bool,
+) -> PermissionResult {
+    let allowed = if params.dangerous {
+        allow_dangerous
+    } else {
+        allow.iter().any(|name| {
+            name == "*" || name.eq_ignore_ascii_case("all") || name == &params.tool_name
+        })
+    };
     let preferred = if allowed {
         [
             PermissionOptionKind::AllowSession,
@@ -376,6 +387,7 @@ mod tests {
             title: String::new(),
             body: None,
             diff: None,
+            dangerous: false,
             options: options(),
         }
     }
@@ -384,23 +396,43 @@ mod tests {
     fn auto_permission_selects_session_grant_or_reject() {
         let allow = vec!["bash".to_owned()];
         assert_eq!(
-            auto_permission(&params("bash"), &allow).option_id,
+            auto_permission(&params("bash"), &allow, false).option_id,
             "allow_session"
         );
         assert_eq!(
-            auto_permission(&params("edit"), &allow).option_id,
+            auto_permission(&params("edit"), &allow, false).option_id,
             "reject_once"
         );
         let all = vec!["all".to_owned()];
         assert_eq!(
-            auto_permission(&params("edit"), &all).option_id,
+            auto_permission(&params("edit"), &all, false).option_id,
             "allow_session"
         );
         let star = vec!["*".to_owned()];
         assert_eq!(
-            auto_permission(&params("read"), &star).option_id,
+            auto_permission(&params("read"), &star, false).option_id,
             "allow_session"
         );
+    }
+
+    #[test]
+    fn auto_permission_blocks_dangerous_unless_explicitly_enabled() {
+        let mut req = params("bash");
+        req.dangerous = true;
+        req.options = moc_protocol::methods::dangerous_options(false);
+        assert_eq!(
+            auto_permission(&req, &["bash".to_owned()], false).option_id,
+            "reject_once"
+        );
+        assert_eq!(
+            auto_permission(&req, &["all".to_owned()], false).option_id,
+            "reject_once"
+        );
+        assert_eq!(
+            auto_permission(&req, &["*".to_owned()], false).option_id,
+            "reject_once"
+        );
+        assert_eq!(auto_permission(&req, &[], true).option_id, "allow_once");
     }
 
     #[test]
@@ -408,7 +440,7 @@ mod tests {
         let mut params = params("bash");
         params.options.retain(|option| option.id != "allow_session");
         assert_eq!(
-            auto_permission(&params, &["bash".to_owned()]).option_id,
+            auto_permission(&params, &["bash".to_owned()], false).option_id,
             "allow_once"
         );
     }

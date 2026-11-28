@@ -657,8 +657,14 @@ fn model_rename_header_row_and_popup_render_cleanly() {
     panel.open_model("openai", "gpt-5");
 
     let rows = screen(&mut panel, 100, 30);
-    assert!(locate(&rows, "Model ID").is_some(), "General 首行应展示 Model ID");
-    assert!(locate(&rows, "Rename").is_some(), "顶栏应展示可点击的 Rename 胶囊");
+    assert!(
+        locate(&rows, "Model ID").is_some(),
+        "General 首行应展示 Model ID"
+    );
+    assert!(
+        locate(&rows, "Rename").is_some(),
+        "顶栏应展示可点击的 Rename 胶囊"
+    );
     assert!(
         panel
             .hits

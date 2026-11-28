@@ -38,13 +38,13 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
     }
 }
 
-/// 危险规则命中后向用户申请确认；`allow_once` 只放本次，`allow_session` 按完整命令
-/// 文本记入会话豁免。批准后命令继续走常规沙盒授权，危险确认不提升权限模式。
+/// 危险规则命中后向用户申请确认；选项中「拒绝」置首防误触，`allow_once` 只放本次，
+/// 仅当 `finding.allow_session` 允许时才提供会话级豁免。批准后继续走常规沙盒授权。
 pub(super) async fn confirm_dangerous(
     ctx: &ToolCtx,
     tool_call_id: &str,
     command: &str,
-    pattern: &str,
+    finding: &crate::tools::bash::DangerFinding,
 ) -> Result<Authorization, CoreError> {
     if ctx.config.sandbox.on_denied == crate::config::OnDenied::Deny {
         return Ok(Authorization::SandboxDenied(
@@ -53,22 +53,26 @@ pub(super) async fn confirm_dangerous(
     }
     let body = t!(
         "core.err.perm_dangerous_body",
+        reason = finding.reason.as_str(),
         command = command,
-        pattern = pattern
+        source = finding.source.as_str()
+    )
+    .into_owned();
+    let title = t!(
+        "core.err.perm_dangerous_title",
+        summary = finding.summary.as_str(),
+        cmd = finding.snippet.as_str()
     )
     .into_owned();
     match ask_permission(
         ctx,
         tool_call_id,
         "bash",
-        t!(
-            "core.err.perm_dangerous_title",
-            cmd = command.lines().next().unwrap_or(command)
-        )
-        .into_owned(),
+        title,
         Some(body),
         None,
-        moc_protocol::methods::command_options(None),
+        true,
+        moc_protocol::methods::dangerous_options(finding.allow_session),
     )
     .await?
     {
@@ -77,7 +81,9 @@ pub(super) async fn confirm_dangerous(
         PermissionAnswer::Selected(option) if option == "allow_once" => {
             Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
         }
-        PermissionAnswer::Selected(option) if option == "allow_session" => {
+        PermissionAnswer::Selected(option)
+            if option == "allow_session" && finding.allow_session =>
+        {
             ctx.sandbox_grants.write().grant_dangerous(command);
             Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
         }
@@ -285,6 +291,7 @@ pub(super) async fn request_paths(
         title,
         body,
         diff,
+        false,
         moc_protocol::methods::path_options(),
     )
     .await?
@@ -380,6 +387,7 @@ pub(super) async fn authorize_bash(
         .into_owned(),
         Some(body),
         None,
+        false,
         moc_protocol::methods::command_options(prefix.as_deref()),
     )
     .await?
@@ -445,6 +453,7 @@ pub(super) fn write_preview(content: &str) -> String {
 }
 
 /// 发起一次权限询问；前端不支持时返回 Unavailable，用户关闭弹窗按 Dismissed。
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn ask_permission(
     ctx: &ToolCtx,
     tool_call_id: &str,
@@ -452,6 +461,7 @@ pub(super) async fn ask_permission(
     title: String,
     body: Option<String>,
     diff: Option<moc_protocol::methods::ToolDiff>,
+    dangerous: bool,
     options: Vec<moc_protocol::methods::PermissionOption>,
 ) -> Result<PermissionAnswer, CoreError> {
     let request = &ctx.request;
@@ -513,6 +523,7 @@ pub(super) async fn ask_permission(
             title,
             body,
             diff,
+            dangerous,
             options,
         })
         .await;

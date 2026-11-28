@@ -113,9 +113,11 @@ impl ShellResolveError {
             Self::NotFile(path) => {
                 t!("core.shell.not_file", path = path.display().to_string()).into_owned()
             }
-            Self::NotExecutable(path) => {
-                t!("core.shell.not_executable", path = path.display().to_string()).into_owned()
-            }
+            Self::NotExecutable(path) => t!(
+                "core.shell.not_executable",
+                path = path.display().to_string()
+            )
+            .into_owned(),
         }
     }
 }
@@ -146,8 +148,7 @@ pub fn resolve_explicit(
     if trimmed.chars().any(char::is_control) {
         return Err(ShellResolveError::InvalidChars);
     }
-    let has_separator =
-        trimmed.contains('/') || trimmed.contains('\\') || trimmed.starts_with('~');
+    let has_separator = trimmed.contains('/') || trimmed.contains('\\') || trimmed.starts_with('~');
     let program = if has_separator {
         let expanded = crate::config::expand_user_path(trimmed);
         validate_shell_file(&expanded)?;
@@ -687,7 +688,9 @@ fn available_unix(
             (canonical, name)
         };
         let rank_of = |choice: &ShellChoice| {
-            let is_default = default_key.as_ref().is_some_and(|key| *key == key_of(choice));
+            let is_default = default_key
+                .as_ref()
+                .is_some_and(|key| *key == key_of(choice));
             let kind_rank = match choice.kind {
                 ShellKind::Bash | ShellKind::GitBash => 1u8,
                 ShellKind::Zsh => 2,
@@ -703,7 +706,12 @@ fn available_unix(
                 }
                 ShellKind::Cmd => 8,
             };
-            (!is_default, kind_rank, choice.display_name(), choice.program.clone())
+            (
+                !is_default,
+                kind_rank,
+                choice.display_name(),
+                choice.program.clone(),
+            )
         };
         rank_of(left).cmp(&rank_of(right))
     });
@@ -783,7 +791,10 @@ fn available_windows(path: Option<&OsStr>, git_bash: Option<&OsStr>) -> Vec<Shel
     for key in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(directory) = std::env::var_os(key) {
             candidates.push((
-                PathBuf::from(directory).join("Git").join("bin").join("bash.exe"),
+                PathBuf::from(directory)
+                    .join("Git")
+                    .join("bin")
+                    .join("bash.exe"),
                 Some(ShellKind::GitBash),
             ));
         }
@@ -801,10 +812,7 @@ fn available_windows(path: Option<&OsStr>, git_bash: Option<&OsStr>) -> Vec<Shel
     if let Some(git) = find_in_path_windows("git", path)
         && let Some(root) = git.parent().and_then(Path::parent)
     {
-        candidates.push((
-            root.join("bin").join("bash.exe"),
-            Some(ShellKind::GitBash),
-        ));
+        candidates.push((root.join("bin").join("bash.exe"), Some(ShellKind::GitBash)));
     }
     for unix_env in [r"C:\msys64\usr\bin\bash.exe", r"C:\cygwin64\bin\bash.exe"] {
         candidates.push((PathBuf::from(unix_env), Some(ShellKind::GitBash)));

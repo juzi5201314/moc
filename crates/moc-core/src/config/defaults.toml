@@ -80,6 +80,9 @@ persistent_log_bytes = 16777216
 # 开启后，只读/搜索/列目录/改工作区文件的 bash 命令会被拒绝并给出等价的
 # read/grep/find/edit/write 调用；过滤命令输出等正常用法不受影响。
 prefer_builtin = true
+# 开启后，执行前做方言感知的语法陷阱硬拒（PowerShell \" 断串、POSIX 空变量拼根）
+# 与破坏性删除语义分析（跨平台盘根、系统目录、工作区外与动态未知目标）。
+safety_guard = true
 deny_patterns = [
     # 命中的命令先向用户申请确认（允许一次/本会话允许该命令/拒绝），不是直接拒绝；
     # 引号内的纯数据不算命中，除非命令行里有 bash -c、eval、解释器、管道进 shell 等执行型动词。
@@ -104,8 +107,8 @@ deny_patterns = [
     "(?i)\\b(?:fdisk|sfdisk)\\s+/dev/|\\bparted\\s+(?:-\\S+\\s+)*/dev/\\S+\\s+(?:mklabel|mkpart|rm|move|resize|rescue|set)\\b|\\bsgdisk\\b[^;&|]*(?:-Z\\b|--zap-all\\b)",
     # 覆写关键系统账户/引导文件。
     "(?i)(?:>\\s*|\\btee\\b[^;&|]*?)/etc/(?:passwd|shadow|sudoers|gshadow|fstab)\\b",
-    # 命令位置的关机/格式化/Windows 危险动词；分隔符锚定避免误伤 clang-format 等命令名。
-    "(?i)(?:^|[;&|`'\"\\n])\\s*(?:(?:sudo|doas|pkexec|run0|busybox)\\s+)?(?:shutdown|reboot|halt|poweroff|format|diskpart|del|erase|rd|rmdir|stop-computer|restart-computer|remove-item|clear-disk|initialize-disk|remove-partition)\\b",
+    # 命令位置的关机/格式化/磁盘破坏动词；Windows 常规删除动词由 safety_guard 按路径分级处理。
+    "(?i)(?:^|[;&|`'\"({\\n])\\s*(?:(?:sudo|doas|pkexec|run0|busybox)\\s+)?(?:shutdown|reboot|halt|poweroff|format|diskpart|stop-computer|restart-computer|clear-disk|initialize-disk|remove-partition|format-volume)\\b",
     "(?i)\\bsystemctl\\s+[^;&|]*\\b(?:halt|poweroff|reboot|kexec|soft-reboot)\\b",
     # 销毁存储卷、系统账户、防火墙规则、swap、cron。
     "(?i)\\b(?:lvremove|vgremove|pvremove|userdel|groupdel|deluser|delgroup)\\b|\\bcryptsetup\\s+(?:luksFormat|luksErase|erase|reencrypt)\\b|\\bzpool\\s+(?:destroy|labelclear)\\b|\\bzfs\\s+destroy\\b[^;&|]*-[a-z]*r[a-z]*",

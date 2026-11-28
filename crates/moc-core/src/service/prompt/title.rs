@@ -176,7 +176,11 @@ pub(super) async fn apply_and_spawn(
         let t = title.clone();
         tokio::spawn(async move {
             inner_bg
-                .broadcast_session_update_others(conn, sid, SessionUpdate::TitleChanged { title: t })
+                .broadcast_session_update_others(
+                    conn,
+                    sid,
+                    SessionUpdate::TitleChanged { title: t },
+                )
                 .await;
         });
         title
@@ -459,7 +463,9 @@ fn strip_matching_wrappers(mut s: &str) -> &str {
             ("《", "》"),
             ("“", "”"),
         ] {
-            if let Some(inner) = s.strip_prefix(open).and_then(|rest| rest.strip_suffix(close))
+            if let Some(inner) = s
+                .strip_prefix(open)
+                .and_then(|rest| rest.strip_suffix(close))
                 && !inner.trim().is_empty()
             {
                 s = inner.trim();
@@ -630,7 +636,10 @@ fn strip_list_prefix(mut line: &str) -> &str {
         let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
         if digits > 0 && digits <= 3 {
             let after = &trimmed[digits..];
-            if let Some(rest) = after.strip_prefix(". ").or_else(|| after.strip_prefix(") ")) {
+            if let Some(rest) = after
+                .strip_prefix(". ")
+                .or_else(|| after.strip_prefix(") "))
+            {
                 line = rest;
                 continue;
             }
@@ -825,11 +834,14 @@ fn strip_filler_prefixes(text: &str) -> String {
 fn is_ref_only(text: &str) -> bool {
     let mut has_meaningful = false;
     for token in text.split_whitespace() {
-        let stripped = token.trim_matches(|c: char| c.is_ascii_punctuation() || "，。！？：；、".contains(c));
+        let stripped =
+            token.trim_matches(|c: char| c.is_ascii_punctuation() || "，。！？：；、".contains(c));
         if stripped.is_empty() {
             continue;
         }
-        if token.starts_with('#') && token.len() > 1 && token[1..].bytes().all(|b| b.is_ascii_digit())
+        if token.starts_with('#')
+            && token.len() > 1
+            && token[1..].bytes().all(|b| b.is_ascii_digit())
         {
             continue;
         }
@@ -848,9 +860,7 @@ fn take_first_sentence(text: &str) -> String {
         let end_idx = idx + ch.len_utf8();
         let sentence_break = match ch {
             '。' | '！' | '？' => true,
-            '!' | '?' => iter
-                .peek()
-                .is_none_or(|(_, next)| next.is_whitespace()),
+            '!' | '?' => iter.peek().is_none_or(|(_, next)| next.is_whitespace()),
             '.' => iter.peek().is_some_and(|(_, next)| next.is_whitespace()),
             _ => false,
         };
@@ -884,7 +894,8 @@ fn truncate_display_width(text: &str, max_width: usize) -> String {
         }
         width += w;
         cut = idx + ch.len_utf8();
-        if ch.is_whitespace() || matches!(ch, ',' | ';' | ':' | '，' | '；' | '：' | '、' | '/' | '-')
+        if ch.is_whitespace()
+            || matches!(ch, ',' | ';' | ':' | '，' | '；' | '：' | '、' | '/' | '-')
         {
             last_boundary = idx;
             boundary_width = width.saturating_sub(w);
@@ -1056,8 +1067,14 @@ mod tests {
 
     #[test]
     fn clean_model_title_strips_quotes_prefix_and_period() {
-        assert_eq!(clean_model_title("Title: \"Fix Image Title Bug\"."), "Fix Image Title Bug");
-        assert_eq!(clean_model_title("标题：《会话标题生成改造》。"), "会话标题生成改造");
+        assert_eq!(
+            clean_model_title("Title: \"Fix Image Title Bug\"."),
+            "Fix Image Title Bug"
+        );
+        assert_eq!(
+            clean_model_title("标题：《会话标题生成改造》。"),
+            "会话标题生成改造"
+        );
     }
 
     #[test]

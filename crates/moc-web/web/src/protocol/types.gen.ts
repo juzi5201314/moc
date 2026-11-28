@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: dfb9e9d59e919a4e
+// schema sha256: 3a87733d2dbf23ae
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -3274,6 +3274,10 @@ export interface PermissionRequestParams {
    * 详细内容（命令全文等）；`None` 表示无可展示的细节。
    */
   body?: string | null;
+  /**
+   * 是否由危险命令护栏触发；前端可据此弱化允许引导，CLI `--allow-tools` 不自动放行。
+   */
+  dangerous?: boolean;
   /**
    * `edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；
    * `None` 表示无 diff 可展示。

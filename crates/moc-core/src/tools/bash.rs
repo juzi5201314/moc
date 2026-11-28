@@ -15,13 +15,13 @@ use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, schema};
 
 mod builtin_policy;
 pub(crate) use builtin_policy::{check as prefer_builtin_check, render as render_prefer_builtin};
-mod deny;
-pub(crate) use deny::denied_rule;
 mod exit;
 pub(crate) use exit::ProcessExit;
 mod group;
 pub(crate) use super::job_log::JobLog;
 pub(crate) use group::ProcessGroup;
+mod guard;
+pub(crate) use guard::{DangerFinding, GuardContext, GuardVerdict, evaluate as guard_command};
 mod process;
 pub(crate) use process::Process;
 pub(crate) mod syntax;

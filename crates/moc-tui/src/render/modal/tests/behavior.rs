@@ -133,6 +133,7 @@ fn permission_scroll_is_clamped_on_draw() {
             title: "权限确认".into(),
             body: Some(body),
             diff: None,
+            dangerous: false,
             options: vec![moc_protocol::methods::PermissionOption {
                 id: "allow".into(),
                 label: "允许".into(),

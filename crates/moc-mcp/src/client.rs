@@ -737,9 +737,8 @@ mod tests {
                 }
                 buf.extend_from_slice(&chunk[..n]);
             }
-            let response = format!(
-                "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
+            let response =
+                format!("HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             let _ = socket.write_all(response.as_bytes()).await;
             let _ = socket.shutdown().await;
         });
@@ -778,9 +777,7 @@ mod tests {
         }
 
         let uri: Arc<str> = Arc::from(serve_delete_status("500 Internal Server Error").await);
-        let result = client
-            .delete_session(uri, sid, None, HashMap::new())
-            .await;
+        let result = client.delete_session(uri, sid, None, HashMap::new()).await;
         assert!(
             matches!(
                 result,

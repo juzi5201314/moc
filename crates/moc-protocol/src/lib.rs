@@ -236,6 +236,7 @@
 //!             title: "执行命令：cargo test".to_owned(),
 //!             body: None,
 //!             diff: None,
+//!             dangerous: false,
 //!             options: moc_protocol::methods::default_options(),
 //!         };
 //!         let allowed = ctx.ask_permission(permission).await.is_ok();

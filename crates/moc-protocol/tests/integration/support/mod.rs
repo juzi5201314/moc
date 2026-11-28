@@ -384,6 +384,7 @@ impl ScriptedService {
                 title: "执行命令：cargo test".to_owned(),
                 body: None,
                 diff: None,
+                dangerous: false,
                 options: default_options(),
             })
             .await;

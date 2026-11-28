@@ -541,10 +541,7 @@ pub(super) fn agent_preset_declaration(definition: &str) -> Result<AgentPresetDe
 const MAX_COMMAND_PARAM_DEPTH: usize = 4;
 
 fn valid_param_token(text: &str) -> bool {
-    (1..=64).contains(&text.len())
-        && !text
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
+    (1..=64).contains(&text.len()) && !text.chars().any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
 fn json_optional_string(

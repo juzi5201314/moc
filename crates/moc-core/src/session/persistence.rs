@@ -107,7 +107,9 @@ impl SessionTable {
             Ok(Some(info))
         })
         .await
-        .map_err(|error| CoreError::Session(t!("core.err.session_write_interrupted", error = error).into_owned()))?
+        .map_err(|error| {
+            CoreError::Session(t!("core.err.session_write_interrupted", error = error).into_owned())
+        })?
     }
 
     /// 追加新 entry；持有状态锁时不跨文件 I/O 的 await。

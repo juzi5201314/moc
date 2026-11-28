@@ -397,7 +397,11 @@ fn widget_artifact_write_enforces_safe_filename_and_preserves_read_only_uris() {
         .expect("合法 widget URI")
         .expect("属于内部资源");
     assert_eq!(resolved.uri, "artifact://widgets/logo-lab.html");
-    assert!(resolved.path.starts_with(paths.widgets().canonicalize().unwrap()));
+    assert!(
+        resolved
+            .path
+            .starts_with(paths.widgets().canonicalize().unwrap())
+    );
     fs::write(&resolved.path, "<div>v1</div>\n").unwrap();
 
     // 已存在文件可供 edit 定位，且与 resolve_uri 落到同一规范路径。

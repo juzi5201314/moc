@@ -33,7 +33,8 @@ pub(super) fn operand(arg: &Arg, scope: &Scope) -> Operand {
         };
         dir.join(path)
     };
-    let resolved = crate::sandbox::resolve_access_path(&joined).unwrap_or_else(|| normalize(&joined));
+    let resolved =
+        crate::sandbox::resolve_access_path(&joined).unwrap_or_else(|| normalize(&joined));
     if crate::sandbox::is_within(&resolved, &scope.root) {
         Operand::Workspace(resolved)
     } else {

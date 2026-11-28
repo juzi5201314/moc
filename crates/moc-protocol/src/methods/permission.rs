@@ -57,6 +57,9 @@ pub struct PermissionRequestParams {
     /// 反向请求会失败并被 core 按拒绝处理——core 与前端同仓库同步升级。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<ToolDiff>,
+    /// 是否由危险命令护栏触发；前端可据此弱化允许引导，CLI `--allow-tools` 不自动放行。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dangerous: bool,
     /// 可选答案；前端必须回其中一个 `id`。
     pub options: Vec<PermissionOption>,
 }
@@ -159,6 +162,31 @@ pub fn command_options(prefix: Option<&str>) -> Vec<PermissionOption> {
     options
 }
 
+/// 危险命令确认选项：「拒绝」置于首位，防止 TUI/CLI 默认焦点手滑回车放行；
+/// 对盘根/系统根等极高危操作关闭 `allow_session`，只留「拒绝 / 允许一次」。
+pub fn dangerous_options(allow_session: bool) -> Vec<PermissionOption> {
+    let mut options = vec![
+        PermissionOption {
+            id: "reject_once".to_owned(),
+            label: moc_i18n::t!("protocol.perm.deny").into_owned(),
+            kind: PermissionOptionKind::RejectOnce,
+        },
+        PermissionOption {
+            id: "allow_once".to_owned(),
+            label: moc_i18n::t!("protocol.perm.allow_once").into_owned(),
+            kind: PermissionOptionKind::AllowOnce,
+        },
+    ];
+    if allow_session {
+        options.push(PermissionOption {
+            id: "allow_session".to_owned(),
+            label: moc_i18n::t!("protocol.perm.allow_command").into_owned(),
+            kind: PermissionOptionKind::AllowSession,
+        });
+    }
+    options
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +203,7 @@ mod tests {
             title: "执行命令：cargo test".into(),
             body: None,
             diff: None,
+            dangerous: false,
             options: default_options(),
         };
         assert_eq!(
@@ -239,5 +268,16 @@ mod tests {
             serde_json::to_value(PermissionOptionKind::AllowSession).unwrap(),
             "allow_session"
         );
+
+        let strict = dangerous_options(false);
+        assert_eq!(strict.first().map(|o| o.id.as_str()), Some("reject_once"));
+        assert!(!strict.iter().any(|o| o.id == "allow_session"));
+
+        let sessionable = dangerous_options(true);
+        assert_eq!(
+            sessionable.first().map(|o| o.id.as_str()),
+            Some("reject_once")
+        );
+        assert!(sessionable.iter().any(|o| o.id == "allow_session"));
     }
 }

@@ -63,9 +63,7 @@ pub(super) fn draw_providers(
             let (text, disabled) = match ids.get(index) {
                 Some(id) => {
                     let prov = &panel.effective["providers"][id];
-                    let count = prov["models"]
-                        .as_object()
-                        .map_or(0, serde_json::Map::len);
+                    let count = prov["models"].as_object().map_or(0, serde_json::Map::len);
                     let disabled = prov.get("enabled").and_then(Value::as_bool) == Some(false);
                     let api = prov.get("api").and_then(Value::as_str).unwrap_or("");
                     let proto = api_short_label(api);
@@ -352,10 +350,7 @@ pub(super) fn draw_providers(
         } else {
             t!("tui.providers.key_set").into_owned()
         };
-        let summary = format!(
-            "{} · {key_desc}",
-            if url.is_empty() { "—" } else { url }
-        );
+        let summary = format!("{} · {key_desc}", if url.is_empty() { "—" } else { url });
         label(
             frame,
             Rect::new(detail.x, next_y, detail.width, 1),
@@ -461,7 +456,10 @@ fn draw_model_header(
         if items.is_empty() {
             0
         } else {
-            items.iter().map(|(text, _, _)| str_width(text)).sum::<usize>()
+            items
+                .iter()
+                .map(|(text, _, _)| str_width(text))
+                .sum::<usize>()
                 + badge_gap * (items.len() - 1)
         }
     };
@@ -621,7 +619,12 @@ pub(super) fn draw_provider_draft(
             let preset_label = PROVIDER_PRESETS[draft.preset % PROVIDER_PRESETS.len()].label;
             label(frame, input_area, &format!("‹ {preset_label} ›"), style);
         } else if index == 2 {
-            label(frame, input_area, &format!("‹ {} ›", APIS[draft.api].1), style);
+            label(
+                frame,
+                input_area,
+                &format!("‹ {} ›", APIS[draft.api].1),
+                style,
+            );
         } else if let Some(input) = match index {
             1 => Some(&draft.id),
             3 => Some(&draft.url),

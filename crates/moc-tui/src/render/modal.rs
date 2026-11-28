@@ -466,8 +466,18 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
         } => {
             let mut all_content = Vec::new();
             if let Some(body) = &params.body {
-                let style = Style::new().fg(theme.text_secondary);
+                let normal_style = Style::new().fg(theme.text_secondary);
+                let risk_style = Style::new().fg(theme.accent_warning);
+                let mut in_risk_header = params.dangerous;
                 for row in body.lines() {
+                    if row.is_empty() {
+                        in_risk_header = false;
+                    }
+                    let style = if in_risk_header {
+                        risk_style
+                    } else {
+                        normal_style
+                    };
                     all_content.extend(
                         crate::render::wrap::wrap_text(row, width.saturating_sub(2))
                             .into_iter()

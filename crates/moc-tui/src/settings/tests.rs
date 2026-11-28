@@ -335,7 +335,10 @@ fn model_role_fields_carry_their_own_specials() {
         model_role(&path(["models", "roles", "explore"])),
         Some("explore")
     );
-    assert_eq!(model_role(&path(["models", "roles", "title"])), Some("title"));
+    assert_eq!(
+        model_role(&path(["models", "roles", "title"])),
+        Some("title")
+    );
     assert_eq!(model_role(&path(["models", "fusion", "lead"])), None);
     assert_eq!(model_role(&path(["providers", "test", "models"])), None);
     assert!(role_specials("default").is_empty());

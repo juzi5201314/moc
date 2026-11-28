@@ -197,7 +197,9 @@ pub(super) fn sed_range(script: &str) -> Option<(u64, Option<u64>)> {
         Some((a, b)) => {
             let a = parse_line(a)?;
             let b = parse_line(b)?;
-            b.checked_sub(a)?.checked_add(1).map(|limit| (a, Some(limit)))
+            b.checked_sub(a)?
+                .checked_add(1)
+                .map(|limit| (a, Some(limit)))
         }
     }
 }

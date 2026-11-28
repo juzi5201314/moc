@@ -20,16 +20,19 @@ CPU 与内存上限属于另一套独立机制，不随沙盒模式变化，详�
 2. **会话临时目录**：独立的 `/tmp`、`/var/tmp`、`XDG_CACHE_HOME`（`workspace-only` 下还包括合成的 `$HOME`），对宿主机不可见，会话结束后清理。
 3. **显式放行路径**：配置中的 `extra_read_paths` / `extra_write_paths` 以及你在本会话中临时批准的路径。
 
-## 危险命令拦截
+## 危险命令拦截与语法护栏
 
-即使在 `full` 模式下，`[tools.bash].deny_patterns` 依然生效。默认规则会拦截两类高风险命令：
+即使在 `full` 模式下（以及 `/autonomy dont_ask|unattended` 下），方言感知的安全护栏 `[tools.bash].safety_guard`（默认 `true`）与 `[tools.bash].deny_patterns` 依然强制生效，分两级处置：
 
-- 作用于根目录、家目录或顶层系统目录的递归删除与权限变更（如 `rm -rf /`、`find -delete`、`chmod -R` / `chown -R`）。
-- 必然造成破坏的系统操作（如格式化磁盘、写块设备、改分区、覆写 `/etc` 关键文件、关机、杀掉全部进程）。
+1. **明确语法陷阱直接硬拒（`E_BASH_GUARD`，不弹窗）**：
+   - **PowerShell 双引号 `\"` 断串**：PowerShell 的转义符是反引号（`` ` ``）而非 `\`；在破坏性命令或 `cmd /c` 嵌套中写成 `\"` 会提前闭合引号并把 `\` 吐成盘根参数，护栏直接报错并指示模型改写，避免用户误点放行。
+   - **POSIX / Git Bash 空变量拼根删除**：如 `rm -rf "$target/"`、`rm -rf /$target`、`rm -rf /d/$target` 等未做 `${var:?}` 防空校验的根路径拼接，直接报错让模型补充保护或改用工作区相对路径。
+2. **高危操作分级确认**：
+   - 支持 PowerShell / Cmd / POSIX / Git Bash 词法分析、同命令简单变量追踪与嵌套执行器解包（`cmd /c`、`powershell -Command/-EncodedCommand`、`bash -c`、`wsl`、`python -c`、`node -e` 等），覆盖 `Remove-Item`（及别名 `ri`/`rm`/`rd`/`rmdir`/`del`/`erase`）、`robocopy /MIR`、`[IO.Directory]::Delete` 及跨平台盘符根（`\`、`D:\`、`/d`、`/mnt/c`）。
+   - **按目标路径分级**：严格落在工作区内部的真子路径删除（如 `Remove-Item ./dist -Recurse -Force`）免弹窗；删除工作区根自身、工作区外路径或动态未知目标时弹窗确认；针对根目录、盘符根、家目录或顶层系统目录的破坏性操作**禁止按会话永久放行**。
+   - 确认弹窗标题直接展示风险分类与命中的危险语句（不再只取多行命令首行），且「拒绝」固定置于选项首位防止误触；`moc --print --allow-tools bash|all` 默认不自动放行危险命令，确需自动化放行时须显式传 `--allow-dangerous`（语法硬拒仍不可绕过）。
 
-规则能识别 Shell 语法：像 `grep "rm -rf /"` 这类引号里的普通搜索文本不会被误拦；而嵌套在 `bash -c`、`eval`、`ssh` 或管道进 Shell 中的命令仍会被检查。
-
-命中危险规则时，不会一概硬拒，而是弹出确认框让你选择「允许一次」「本会话始终允许该完整命令」或「拒绝」（若设为 `on_denied = "deny"` 或当前前端不支持弹窗，则直接拒绝）。批准后，命令仍受当前会话的沙盒模式约束。
+规则能识别各 Shell 语法：像 `grep "rm -rf /"`、`Select-String 'shutdown /s' README.md` 这类引号里的纯搜索文本不会被误拦；而嵌套在 `bash -c`、`cmd /c`、`eval`、`ssh` 或管道进 Shell 中的命令仍会被检查。若设为 `on_denied = "deny"` 或当前前端不支持弹窗，命中的高危命令直接拒绝。批准后，命令仍受当前会话的沙盒模式约束。
 
 ## 配置说明
 

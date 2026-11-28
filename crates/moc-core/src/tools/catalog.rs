@@ -191,7 +191,8 @@ impl ToolCatalog {
             || state.tools.iter().zip(&next_tools).any(|(old, new)| {
                 old.name() != new.name()
                     || old.description() != new.description()
-                    || (old.origin() == ToolOrigin::Mcp && old.def().parameters != new.def().parameters)
+                    || (old.origin() == ToolOrigin::Mcp
+                        && old.def().parameters != new.def().parameters)
             });
         let servers_changed = state.servers != snapshot.statuses;
         let instructions_changed = state.instructions != snapshot.instructions;

@@ -304,6 +304,7 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
     let permission_input = Arc::clone(&input);
     let ask_input = Arc::clone(&input);
     let allow_tools = args.allow_tools.clone();
+    let allow_dangerous = args.allow_dangerous;
     let print_mode = args.print;
     // 通知回调在 client 建立前注册；槽位在握手完成后填充。
     let notification_client = Arc::new(std::sync::Mutex::new(Option::<ClientHandle>::None));
@@ -319,9 +320,9 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
         frontend: if args.print { "print" } else { "tui" }.into(),
     })
     .capabilities(ClientCapabilities {
-        // print 默认弹不出权限询问（未注册处理器等效拒绝）；给了 --allow-tools
-        // 就换成非交互的自动应答，让名单内的工具放行、其余照旧拒绝。
-        permission_requests: !args.print || !args.allow_tools.is_empty(),
+        // print 默认弹不出权限询问（未注册处理器等效拒绝）；给了 --allow-tools 或
+        // --allow-dangerous 就换成非交互的自动应答，按各自边界放行或拒绝。
+        permission_requests: !args.print || !args.allow_tools.is_empty() || args.allow_dangerous,
         ask_requests: !args.print,
     })
     .on_notification::<SessionUpdateMethod, _, _>(move |params, _ctx| {
@@ -393,7 +394,11 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
         let allow = allow_tools.clone();
         async move {
             if print_mode {
-                return Ok(crate::print::auto_permission(&params, &allow));
+                return Ok(crate::print::auto_permission(
+                    &params,
+                    &allow,
+                    allow_dangerous,
+                ));
             }
             tokio::select! {
                 _ = ctx.cancel.cancelled() => Err(RpcError::of(RpcErrorCode::RequestCancelled)),

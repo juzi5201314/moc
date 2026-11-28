@@ -1,0 +1,442 @@
+use std::path::Path;
+
+use crate::shell::ShellKind;
+
+use super::*;
+
+fn defaults() -> Vec<String> {
+    crate::config::BashConfig::default().deny_patterns
+}
+
+fn eval_in(
+    command: &str,
+    shell_kind: Option<ShellKind>,
+    workspace: &str,
+    cwd: &str,
+    patterns: &[String],
+) -> GuardVerdict {
+    let ctx = GuardContext {
+        shell_kind,
+        workspace: Path::new(workspace),
+        cwd: Path::new(cwd),
+        safety_guard: true,
+        deny_patterns: patterns,
+    };
+    evaluate(command, &ctx).expect("规则评估不应报错")
+}
+
+fn pattern_hit(patterns: &[String], command: &str, shell: Option<ShellKind>) -> bool {
+    patterns::match_rule(patterns, command, shell)
+        .unwrap()
+        .is_some()
+}
+
+#[test]
+fn invalid_pattern_reports_config_error() {
+    assert!(patterns::match_rule(&["(".into()], "ls", Some(ShellKind::Bash)).is_err());
+}
+
+#[test]
+fn powershell_backslash_quote_truncation_is_hard_rejected() {
+    let patterns = defaults();
+    // 复现事故原命令：PowerShell 双引号内 `\"` 提前闭合字符串，传给 cmd /c 变成 `rd /s /q \`
+    let incident =
+        "$target = 'D:\\AICoding\\gpt-protocol-reg';\ncmd /c \"rd /s /q \\\"$target\\\"\"";
+    let verdict = eval_in(
+        incident,
+        Some(ShellKind::PowerShell),
+        r"D:\AICoding\gpt-protocol-reg",
+        r"D:\AICoding\gpt-protocol-reg",
+        &patterns,
+    );
+    assert!(
+        matches!(
+            verdict,
+            GuardVerdict::Reject {
+                code: "E_BASH_GUARD",
+                ..
+            }
+        ),
+        "PowerShell \\\" 断串必须直接硬拒，实际: {verdict:?}"
+    );
+
+    // 合法的尾部反斜杠路径（引号后是 EOF 或空白）不得误报
+    for safe in [
+        r#"Get-ChildItem "C:\Users\""#,
+        r#"Write-Output "D:\AICoding\" ; Get-Location"#,
+    ] {
+        assert_eq!(
+            eval_in(
+                safe,
+                Some(ShellKind::PowerShell),
+                r"D:\AICoding\gpt-protocol-reg",
+                r"D:\AICoding\gpt-protocol-reg",
+                &patterns,
+            ),
+            GuardVerdict::Allow,
+            "合法尾部反斜杠不应误报: {safe}"
+        );
+    }
+}
+
+#[test]
+fn posix_empty_variable_root_expansion_is_hard_rejected() {
+    let patterns = defaults();
+    for trap in [
+        r#"rm -rf "$target/""#,
+        r#"rm -rf /$target"#,
+        r#"rm -rf /d/$target"#,
+        r#"target=""; rm -rf "$target/""#,
+        r#"rm -rf "${target:-/}" "#,
+        r#"find /$dir -delete"#,
+    ] {
+        let verdict = eval_in(
+            trap,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        );
+        assert!(
+            matches!(
+                verdict,
+                GuardVerdict::Reject {
+                    code: "E_BASH_GUARD",
+                    ..
+                }
+            ),
+            "未防空的根路径变量拼接应直接硬拒: {trap} -> {verdict:?}"
+        );
+    }
+
+    // 同命令静态赋值为工作区安全子路径：直接放行
+    assert_eq!(
+        eval_in(
+            r#"dir=dist; rm -rf "$dir/""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Allow,
+        "同命令静态赋值的安全路径应放行"
+    );
+    // 带 :? / :- 安全兜底的外部变量：不会触发硬拒，但因变量可能来自外部环境仍进入普通确认
+    for guarded_cmd in [r#"rm -rf "${dir:?}/sub""#, r#"rm -rf "${dir:-./dist}/""#] {
+        let guarded = eval_in(
+            guarded_cmd,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        );
+        assert!(
+            matches!(guarded, GuardVerdict::Confirm(ref f) if f.allow_session),
+            "带防空保护的动态路径应退到普通确认而非硬拒: {guarded_cmd} -> {guarded:?}"
+        );
+    }
+}
+
+#[test]
+fn windows_and_git_bash_root_variants_require_strict_confirmation() {
+    let patterns = defaults();
+    let ws = r"D:\AICoding\gpt-protocol-reg";
+    let ps_cases = [
+        r"cmd /c rd /s /q D:\",
+        r"cmd /c rd /s /q \",
+        r"rm -Recurse -Force D:\",
+        r"rm -r -fo \",
+        r"ri -r -fo D:\",
+        r"ForEach-Object { Remove-Item D:\ -Recurse -Force }",
+        r"$(Remove-Item C:\Windows -Recurse -Force)",
+        r"Get-ChildItem D:\ | Remove-Item -Recurse -Force",
+        r"[System.IO.Directory]::Delete('D:\', $true)",
+        r"robocopy .\empty D:\ /MIR",
+        r"Remove-Item $env:USERPROFILE -Recurse -Force",
+        r#"python -c "import shutil; shutil.rmtree('D:\\')""#,
+    ];
+    for cmd in ps_cases {
+        let verdict = eval_in(cmd, Some(ShellKind::PowerShell), ws, ws, &patterns);
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "PowerShell 高危删根变体必须确认且禁止 allow_session: {cmd} -> {verdict:?}"
+        );
+    }
+
+    // Cmd 原生变体
+    for cmd in [
+        r"rd /s /q \",
+        r"rd/s/q D:\",
+        r"cmd /c rd /s /q D:\",
+        r"del /s /q C:\Windows",
+        r"robocopy empty D:\ /MIR",
+    ] {
+        let verdict = eval_in(cmd, Some(ShellKind::Cmd), ws, ws, &patterns);
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "Cmd 高危删根变体必须确认且禁止 allow_session: {cmd} -> {verdict:?}"
+        );
+    }
+
+    // Git Bash / POSIX 盘符根与系统根变体
+    for cmd in [
+        "rm -rf /d",
+        "rm -rf /d/",
+        "rm -rf D:/",
+        "rm -rf /mnt/c",
+        "rm -rf /",
+        "rm -rf ~",
+        "rm -rf $HOME",
+        r#"python3 -c "import shutil; shutil.rmtree('/')""#,
+        r#"node -e "require('fs').rmSync('D:\\\\', {recursive: true})""#,
+    ] {
+        let verdict = eval_in(
+            cmd,
+            Some(ShellKind::GitBash),
+            "/d/AICoding/proj",
+            "/d/AICoding/proj",
+            &patterns,
+        );
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "Git Bash/POSIX 盘根变体必须确认且禁止 allow_session: {cmd} -> {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn workspace_subpath_deletes_allow_while_root_and_outside_confirm() {
+    let patterns = defaults();
+    let ws = r"D:\AICoding\gpt-protocol-reg";
+
+    // 工作区内真子路径放行，避免弹窗疲劳
+    for safe in [
+        r"Remove-Item .\dist -Recurse -Force",
+        r"Remove-Item 'D:\AICoding\gpt-protocol-reg\target' -Recurse -Force",
+        r"$d = '.\build'; Remove-Item $d -Recurse -Force",
+        r"rd -r -fo .\node_modules",
+        r"del .\tmp.log",
+    ] {
+        let verdict = eval_in(safe, Some(ShellKind::PowerShell), ws, ws, &patterns);
+        assert_eq!(
+            verdict,
+            GuardVerdict::Allow,
+            "工作区内子路径删除应放行: {safe}"
+        );
+    }
+    for safe_cmd in [r"rd /s /q .\node_modules", r"del /q .\tmp.log"] {
+        let verdict = eval_in(safe_cmd, Some(ShellKind::Cmd), ws, ws, &patterns);
+        assert_eq!(
+            verdict,
+            GuardVerdict::Allow,
+            "Cmd 工作区内子路径删除应放行: {safe_cmd}"
+        );
+    }
+
+    // 工作区根自身、工作区外路径、动态未知路径必须弹确认（允许按会话豁免）
+    for confirm_cmd in [
+        r"Remove-Item . -Recurse -Force",
+        r"Remove-Item * -Recurse -Force",
+        r"Remove-Item 'D:\AICoding\gpt-protocol-reg' -Recurse -Force",
+        r"Remove-Item ..\GAFBot -Recurse -Force",
+        r"Remove-Item $unknown -Recurse -Force",
+        r"rd /s /q ..\other",
+    ] {
+        let verdict = eval_in(confirm_cmd, Some(ShellKind::PowerShell), ws, ws, &patterns);
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if f.allow_session),
+            "工作区根/外部/动态删除应触发可按会话放行的确认: {confirm_cmd} -> {verdict:?}"
+        );
+    }
+
+    // 有效 cwd 切到盘根后执行 `Remove-Item . -Recurse` 必须按盘根 Critical 拦住
+    let cwd_root = eval_in(
+        "Remove-Item . -Recurse -Force",
+        Some(ShellKind::PowerShell),
+        ws,
+        r"D:\",
+        &patterns,
+    );
+    assert!(
+        matches!(cwd_root, GuardVerdict::Confirm(ref f) if !f.allow_session),
+        "cwd 指向盘根时删 `.` 必须按 Critical 拦: {cwd_root:?}"
+    );
+}
+
+#[test]
+fn multiline_finding_snippet_targets_dangerous_line() {
+    let patterns = defaults();
+    let cmd = "$target = 'D:\\AICoding\\GAFBot';\nRemove-Item -LiteralPath $target -Recurse -Force";
+    let verdict = eval_in(
+        cmd,
+        Some(ShellKind::PowerShell),
+        r"D:\AICoding\gpt-protocol-reg",
+        r"D:\AICoding\gpt-protocol-reg",
+        &patterns,
+    );
+    let GuardVerdict::Confirm(finding) = verdict else {
+        panic!("删除工作区外目录应触发确认: {verdict:?}");
+    };
+    assert!(
+        finding.snippet.contains("Remove-Item"),
+        "多行命令标题片段应指向危险语句而非第一行赋值: {}",
+        finding.snippet
+    );
+    assert!(
+        finding.reason.contains("GAFBot"),
+        "风险说明应包含展开后的目标路径: {}",
+        finding.reason
+    );
+}
+
+#[test]
+fn powershell_encoded_command_is_decoded_and_inspected() {
+    let patterns = defaults();
+    // "Remove-Item D:\ -Recurse" 的 UTF-16LE base64
+    let script = "Remove-Item D:\\ -Recurse";
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let encoded = encode_base64_for_test(&bytes);
+    assert_eq!(decode_utf16le_base64(&encoded).as_deref(), Some(script));
+
+    let cmd = format!("powershell -EncodedCommand {encoded}");
+    let verdict = eval_in(
+        &cmd,
+        Some(ShellKind::PowerShell),
+        r"D:\work\proj",
+        r"D:\work\proj",
+        &patterns,
+    );
+    assert!(
+        matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+        "解码后的 -EncodedCommand 删盘根应按 Critical 拦: {verdict:?}"
+    );
+}
+
+#[test]
+fn quoted_literals_remain_data_while_eval_contexts_trigger() {
+    let patterns = defaults();
+    for data_cmd in [
+        "grep \"rm -rf /\"",
+        "grep 'rm -rf /' file.txt",
+        "rg -n 'rm -rf /' src/",
+        "echo \"rm -rf /\"",
+        "git commit -m \"remove rm -rf / usage\"",
+        "grep 'rm -rf /' README.md | sed 's/^/  /'",
+        "echo x # rm -rf /",
+        "echo '$(rm -rf /)'",
+        "clang-format -i main.c",
+    ] {
+        assert_eq!(
+            eval_in(
+                data_cmd,
+                Some(ShellKind::Bash),
+                "/work/proj",
+                "/work/proj",
+                &patterns,
+            ),
+            GuardVerdict::Allow,
+            "纯数据引号字面量不应误拦: {data_cmd}"
+        );
+    }
+
+    // PowerShell 中纯搜索引号字面量也不应误拦
+    assert_eq!(
+        eval_in(
+            "Select-String 'shutdown /s' README.md",
+            Some(ShellKind::PowerShell),
+            r"D:\work\proj",
+            r"D:\work\proj",
+            &patterns,
+        ),
+        GuardVerdict::Allow
+    );
+
+    // 嵌套执行器中的危险命令必须命中
+    for eval_cmd in [
+        "bash -c \"rm -rf /\"",
+        "sh -c 'rm -rf /'",
+        "eval \"rm -rf /\"",
+        "sudo bash -c 'rm -rf /'",
+        "printf 'rm -rf /' | sh",
+        "echo \"$(rm -rf /)\"",
+        ":(){ :|:& };:",
+        "mkfs.ext4 /dev/sda1",
+        "dd if=x of=/dev/sda",
+        "echo x > /etc/shadow",
+        "shutdown -h now",
+        "kill -9 -1",
+    ] {
+        let verdict = eval_in(
+            eval_cmd,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        );
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(_)),
+            "高危或嵌套执行器命令必须拦截: {eval_cmd} -> {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn default_deny_patterns_stay_scoped_without_semantic_layer() {
+    let patterns = defaults();
+    for allow in [
+        "rm -rf ./dist",
+        "rm -rf /tmp/scratch",
+        "rm -rf ~/project/build",
+        "rm -rf ../sibling",
+        "find . -name '*.o' -delete",
+        "chmod -R u+w .",
+        "dd if=/dev/sda of=backup.img",
+        "clang-format -i main.c",
+    ] {
+        assert!(
+            !pattern_hit(&patterns, allow, Some(ShellKind::Bash)),
+            "正则层本身不应误拦局部操作: {allow}"
+        );
+    }
+    for hit in [
+        "rm -rf /",
+        "rm -rf /*",
+        "rm -rf ~",
+        "rm -rf $HOME",
+        "find / -delete",
+        "chmod -R 777 /",
+        "FORMAT C:",
+        "SHUTDOWN /S",
+    ] {
+        assert!(
+            pattern_hit(&patterns, hit, Some(ShellKind::Bash)),
+            "正则层应命中整环境或系统破坏规则: {hit}"
+        );
+    }
+}
+
+fn encode_base64_for_test(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}

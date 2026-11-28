@@ -279,13 +279,8 @@ async fn apply_one(
             Ok(Ok(output))
         }
         Err(EditError::Tool(content)) => {
-            let mut outcome = error_outcome(
-                ctx,
-                &request,
-                &source_path,
-                target_path.as_deref(),
-                content,
-            );
+            let mut outcome =
+                error_outcome(ctx, &request, &source_path, target_path.as_deref(), content);
             if let Some(uri) = &display_uri
                 && let super::ToolOutput::Verbatim(text) = &mut outcome.content
             {

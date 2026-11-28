@@ -505,9 +505,11 @@ mod tests {
         )
         .unwrap();
         let cwd = boot.cwd.to_string_lossy().into_owned();
-        let core =
-            Core::new_with_sandbox_support(boot.clone(), crate::sandbox::SandboxSupport::full_only())
-                .unwrap();
+        let core = Core::new_with_sandbox_support(
+            boot.clone(),
+            crate::sandbox::SandboxSupport::full_only(),
+        )
+        .unwrap();
         let server = Server::new((*core).clone());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);

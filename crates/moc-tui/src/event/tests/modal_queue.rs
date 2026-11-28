@@ -22,6 +22,7 @@ fn permission(
                 title: "执行命令".into(),
                 body: None,
                 diff: None,
+                dangerous: false,
                 options: vec![PermissionOption {
                     id: "allow_once".into(),
                     label: "允许一次".into(),

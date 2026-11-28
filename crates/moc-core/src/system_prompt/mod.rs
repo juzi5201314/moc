@@ -375,12 +375,21 @@ fn repo_rules_piece(context_files: &[context_files::ContextFile]) -> Option<Prom
 }
 
 fn environment_piece(config: &ResolvedConfig, model: &ResolvedModel, cwd: &Path) -> PromptPiece {
-    let shell = match crate::shell::resolve_configured(&config.tools.bash.shell) {
+    let resolved_shell = crate::shell::resolve_configured(&config.tools.bash.shell);
+    let shell = match &resolved_shell {
         Ok(choice) => choice.summary(),
         Err(_) if !crate::shell::is_auto(&config.tools.bash.shell) => {
             format!("unavailable ({})", config.tools.bash.shell.trim())
         }
         Err(_) => "unavailable".to_owned(),
+    };
+    let shell_note = if matches!(
+        resolved_shell.as_ref().map(|c| c.kind),
+        Ok(crate::shell::ShellKind::PowerShell)
+    ) {
+        "\nshell-note: In PowerShell, escape with backtick (`), not backslash; avoid wrapping cmd /c around PowerShell variables."
+    } else {
+        ""
     };
     let limits = crate::limits::prompt_line(&config.tools.bash.limits)
         .map(|line| format!("\n{line}"))
@@ -390,7 +399,7 @@ fn environment_piece(config: &ResolvedConfig, model: &ResolvedModel, cwd: &Path)
         name: PIECE_ENVIRONMENT,
         scope: PieceScope::Project,
         text: format!(
-            "<env>\ncwd: {}\nplatform: {} {}\nshell: {}{limits}\nmodel: {}\n</env>",
+            "<env>\ncwd: {}\nplatform: {} {}\nshell: {}{shell_note}{limits}\nmodel: {}\n</env>",
             cwd.display(),
             std::env::consts::OS,
             std::env::consts::ARCH,

@@ -496,8 +496,7 @@ async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
                 }
                 return template;
             }
-            ResponseTemplate::new(200)
-                .set_body_raw(text_stream("主回复完成"), "text/event-stream")
+            ResponseTemplate::new(200).set_body_raw(text_stream("主回复完成"), "text/event-stream")
         })
         .mount(&upstream)
         .await;

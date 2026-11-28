@@ -47,9 +47,12 @@ pub struct CliArgs {
     /// `--print` 下单次提示的模型请求轮数上限；超出后取消提示并以退出码 3 结束。
     #[arg(long, requires = "print", help = t!("cli.args.max_turns").into_owned())]
     pub max_turns: Option<u32>,
-    /// `--print` 下自动批准这些工具的权限申请（逗号分隔，可重复）；`all` 放行全部。
+    /// `--print` 下自动批准这些工具的权限申请（逗号分隔，可重复）；`all` 放行全部（不含危险命令）。
     #[arg(long = "allow-tools", value_name = "TOOL", value_delimiter = ',', requires = "print", help = t!("cli.args.allow_tools").into_owned())]
     pub allow_tools: Vec<String>,
+    /// `--print` 下自动放行命中的危险命令确认（语法硬拒仍不可绕过）。
+    #[arg(long = "allow-dangerous", requires = "print", help = t!("cli.args.allow_dangerous").into_owned())]
+    pub allow_dangerous: bool,
     /// 强制使用行式 REPL（默认进入 TUI；无 TTY 时自动降级 REPL）。
     #[arg(long = "repl", help = t!("cli.args.repl").into_owned())]
     pub repl: bool,

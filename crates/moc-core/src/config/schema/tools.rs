@@ -161,6 +161,9 @@ pub struct BashConfig {
     pub persistent_log_bytes: u64,
     /// 开启后，只读/搜索/列目录/改工作区文件的 bash 命令被拒并给出内置工具建议。
     pub prefer_builtin: bool,
+    /// 开启后，执行前做方言感知的语法陷阱硬拒（PowerShell `\"` 断串、POSIX 空变量拼根）
+    /// 与破坏性删除语义分析（Windows/PowerShell/Cmd/POSIX 盘根、系统目录、工作区外与动态目标）。
+    pub safety_guard: bool,
     pub deny_patterns: Vec<String>,
     /// 每条 bash 的资源上限；默认关闭。
     pub limits: crate::limits::BashLimitsConfig,
@@ -177,9 +180,11 @@ impl Default for BashConfig {
             max_output_bytes: 16 * 1024 * 1024,
             persistent_log_bytes: 16 * 1024 * 1024,
             prefer_builtin: true,
+            safety_guard: true,
             // 与 defaults.toml 中的 deny_patterns 保持一致：动词本身不拦，拦“作用于整个
             // 文件环境（/、~、$HOME、顶层系统目录及其一级子项）”的组合与必然毁灭性的命令；
-            // 命中后向用户申请确认而非直接拒绝。
+            // Windows/PowerShell 常规删除动词（rd/rmdir/del/erase/Remove-Item/ri）改由
+            // safety_guard 按路径分级处理，避免工作区内常规删除引发弹窗疲劳。
             deny_patterns: vec![
                 // 递归删除作用于整个文件环境；rm 标志可前可后，支持长短选项混写。
                 r#"(?i)\brm\b[^;&|]*?(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|(?:-[a-z]*r[a-z]*|--recursive)[^;&|]*?\s+(?:-[a-z]*f[a-z]*|--force)\b|(?:-[a-z]*f[a-z]*|--force)[^;&|]*?\s+(?:-[a-z]*r[a-z]*|--recursive)\b)[^;&|]*?(?:^|[\s;&|"'{(=,:])(?:/{1,2}(?:\.{0,2}|\*)?/?\*?|~[-\w]*/?\*?|\$\{?HOME\}?/?\*?|/(?:etc|usr|var|bin|sbin|lib(?:32|64)?|boot|root|home|opt|srv|sys|proc|dev|mnt|media|run)(?:/[-\w.]+)?/?\*?|/tmp/?\*?)(?:[\s;&|"'{)`]|$)"#.into(),
@@ -202,8 +207,8 @@ impl Default for BashConfig {
                 r"(?i)\b(?:fdisk|sfdisk)\s+/dev/|\bparted\s+(?:-\S+\s+)*/dev/\S+\s+(?:mklabel|mkpart|rm|move|resize|rescue|set)\b|\bsgdisk\b[^;&|]*(?:-Z\b|--zap-all\b)".into(),
                 // 覆写关键系统账户/引导文件。
                 r"(?i)(?:>\s*|\btee\b[^;&|]*?)/etc/(?:passwd|shadow|sudoers|gshadow|fstab)\b".into(),
-                // 命令位置的关机/格式化/Windows 危险动词；分隔符锚定避免误伤 clang-format 等命令名。
-                r#"(?i)(?:^|[;&|`'"\n])\s*(?:(?:sudo|doas|pkexec|run0|busybox)\s+)?(?:shutdown|reboot|halt|poweroff|format|diskpart|del|erase|rd|rmdir|stop-computer|restart-computer|remove-item|clear-disk|initialize-disk|remove-partition)\b"#.into(),
+                // 命令位置的关机/格式化/磁盘破坏动词；分隔符锚定避免误伤 clang-format 等命令名。
+                r#"(?i)(?:^|[;&|`'"({\n])\s*(?:(?:sudo|doas|pkexec|run0|busybox)\s+)?(?:shutdown|reboot|halt|poweroff|format|diskpart|stop-computer|restart-computer|clear-disk|initialize-disk|remove-partition|format-volume)\b"#.into(),
                 r"(?i)\bsystemctl\s+[^;&|]*\b(?:halt|poweroff|reboot|kexec|soft-reboot)\b".into(),
                 // 销毁存储卷、系统账户、防火墙规则、swap、cron。
                 r"(?i)\b(?:lvremove|vgremove|pvremove|userdel|groupdel|deluser|delgroup)\b|\bcryptsetup\s+(?:luksFormat|luksErase|erase|reencrypt)\b|\bzpool\s+(?:destroy|labelclear)\b|\bzfs\s+destroy\b[^;&|]*-[a-z]*r[a-z]*".into(),

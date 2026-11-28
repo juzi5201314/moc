@@ -719,7 +719,12 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         })
         .await
         .expect("list tool:// in tui");
-    assert!(!tui_tools.entries.iter().any(|entry| entry.uri == "tool://widget"));
+    assert!(
+        !tui_tools
+            .entries
+            .iter()
+            .any(|entry| entry.uri == "tool://widget")
+    );
     assert!(
         tui_client
             .call::<ResourceRead>(ResourceReadParams {
@@ -762,7 +767,12 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         })
         .await
         .expect("list tool:// in webui");
-    assert!(web_tools.entries.iter().any(|entry| entry.uri == "tool://widget"));
+    assert!(
+        web_tools
+            .entries
+            .iter()
+            .any(|entry| entry.uri == "tool://widget")
+    );
     let widget_doc = web_client
         .call::<ResourceRead>(ResourceReadParams {
             session_id: web_session.id.clone(),
@@ -810,7 +820,12 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         })
         .await
         .expect("list tool:// when disabled");
-    assert!(!web_tools_off.entries.iter().any(|entry| entry.uri == "tool://widget"));
+    assert!(
+        !web_tools_off
+            .entries
+            .iter()
+            .any(|entry| entry.uri == "tool://widget")
+    );
     assert!(
         web_client
             .call::<ResourceRead>(ResourceReadParams {
@@ -1201,13 +1216,21 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
 
     // 5. 后续未再变更 → 不再重复注入。
     send("turn 5").await;
-    assert_eq!(mcp_phase.load(Ordering::SeqCst), 2, "ask 回调必须已触发运行中重连");
+    assert_eq!(
+        mcp_phase.load(Ordering::SeqCst),
+        2,
+        "ask 回调必须已触发运行中重连"
+    );
 
     conn.close();
     admin_conn.close();
 
     let requests = upstream.received_requests().await.expect("requests");
-    assert_eq!(requests.len(), 6, "5 条 prompt（其中第 4 条含 1 次工具调用）共 6 个请求");
+    assert_eq!(
+        requests.len(),
+        6,
+        "5 条 prompt（其中第 4 条含 1 次工具调用）共 6 个请求"
+    );
 
     let mcp_reminders_in = |req: &wiremock::Request| -> Vec<String> {
         let body: serde_json::Value = serde_json::from_slice(&req.body).expect("json body");

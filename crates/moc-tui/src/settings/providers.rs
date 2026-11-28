@@ -296,7 +296,14 @@ impl ProviderDraft {
         if let Some(version) = &self.azure_version {
             obj["endpoint"] = json!({ "Azure": { "api_version": version } });
         }
-        Ok((if id.is_empty() { "preview".into() } else { id.into() }, obj))
+        Ok((
+            if id.is_empty() {
+                "preview".into()
+            } else {
+                id.into()
+            },
+            obj,
+        ))
     }
 
     pub fn value(&self, panel: &SettingsPanel) -> anyhow::Result<(String, Value)> {
@@ -418,7 +425,9 @@ impl SettingsPanel {
         if let (Some(pid), Some(mid)) = (
             self.providers.selected.as_deref(),
             self.providers.editing_model.as_deref(),
-        ) && self.effective["providers"][pid]["models"].get(mid).is_none()
+        ) && self.effective["providers"][pid]["models"]
+            .get(mid)
+            .is_none()
         {
             self.providers.editing_model = None;
             self.providers.param_picker = None;
@@ -1182,7 +1191,9 @@ impl SettingsPanel {
                 anyhow::anyhow!(
                     "{}",
                     self.rename_model_block_reason(provider, old_id)
-                        .unwrap_or_else(|| t!("tui.providers.inherited_model_no_rename").into_owned())
+                        .unwrap_or_else(
+                            || t!("tui.providers.inherited_model_no_rename").into_owned()
+                        )
                 )
             })?;
         self.set_value(&dst_path, source);
@@ -1340,7 +1351,11 @@ impl SettingsPanel {
                         .and_then(Value::as_bool)
                         .unwrap_or(true)
                 });
-                let next = if any_enabled { Some(json!(false)) } else { None };
+                let next = if any_enabled {
+                    Some(json!(false))
+                } else {
+                    None
+                };
                 self.batch_update_models(app, connection, "enabled", next);
             }
             ProviderAction::BatchDelete => {
@@ -1365,17 +1380,22 @@ impl SettingsPanel {
                     self.error = Some(t!("tui.providers.batch_no_explicit").into_owned());
                     return;
                 }
-                let _ = self.commit(&t!("tui.providers.batch_delete_snap"), app, connection, |panel| {
-                    for mid in &ids {
-                        panel.remove_value(&[
-                            "providers".into(),
-                            pid.clone(),
-                            "models".into(),
-                            mid.clone(),
-                        ]);
-                    }
-                    Ok(Store::Core)
-                });
+                let _ = self.commit(
+                    &t!("tui.providers.batch_delete_snap"),
+                    app,
+                    connection,
+                    |panel| {
+                        for mid in &ids {
+                            panel.remove_value(&[
+                                "providers".into(),
+                                pid.clone(),
+                                "models".into(),
+                                mid.clone(),
+                            ]);
+                        }
+                        Ok(Store::Core)
+                    },
+                );
                 self.providers.batch_models.clear();
                 self.rebuild_rows();
             }

@@ -160,11 +160,15 @@ fn grep_family_translations() {
         // grep -r 默认搜隐藏文件且不遵守 .gitignore，翻译时必须保持等价范围。
         (
             "grep -rn \"foo\\|bar\" src/",
-            &["grep {\"gitignore\":false,\"hidden\":true,\"path\":\"src\",\"pattern\":\"foo|bar\"}"],
+            &[
+                "grep {\"gitignore\":false,\"hidden\":true,\"path\":\"src\",\"pattern\":\"foo|bar\"}",
+            ],
         ),
         (
             "grep -rniw --include='*.ts' handler .",
-            &["grep {\"case\":false,\"gitignore\":false,\"glob\":[\"*.ts\"],\"hidden\":true,\"pattern\":\"handler\",\"word\":true}"],
+            &[
+                "grep {\"case\":false,\"gitignore\":false,\"glob\":[\"*.ts\"],\"hidden\":true,\"pattern\":\"handler\",\"word\":true}",
+            ],
         ),
         (
             "grep -E 'a+b' -r src",
@@ -172,7 +176,9 @@ fn grep_family_translations() {
         ),
         (
             "grep 'a+b' -r src",
-            &["grep {\"gitignore\":false,\"hidden\":true,\"path\":\"src\",\"pattern\":\"a\\\\+b\"}"],
+            &[
+                "grep {\"gitignore\":false,\"hidden\":true,\"path\":\"src\",\"pattern\":\"a\\\\+b\"}",
+            ],
         ),
         // BRE 字符类内的 `+`/`?`/`|` 保持原样不额外转义。
         (
@@ -195,7 +201,9 @@ fn find_family_translations() {
         ),
         (
             "find src -type f -name '*.toml' -o -name '*.json'",
-            &["find {\"gitignore\":false,\"glob\":[\"*.toml\",\"*.json\"],\"hidden\":true,\"path\":\"src\"}"],
+            &[
+                "find {\"gitignore\":false,\"glob\":[\"*.toml\",\"*.json\"],\"hidden\":true,\"path\":\"src\"}",
+            ],
         ),
         (
             "find src -type f -a -name '*.rs'",

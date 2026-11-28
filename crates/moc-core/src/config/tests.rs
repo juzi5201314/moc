@@ -493,9 +493,11 @@ fn editor_inspect_preserves_wildcard_model_defaults_for_editing() {
         view.effective["defaults"]["models"]["gpt-5*"]["context_window"],
         400000
     );
-    assert!(view.fields.iter().any(|field| {
-        field.path == ["defaults", "models", "gpt-5*", "context_window"]
-    }));
+    assert!(
+        view.fields
+            .iter()
+            .any(|field| { field.path == ["defaults", "models", "gpt-5*", "context_window"] })
+    );
 }
 
 #[test]
