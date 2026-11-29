@@ -275,8 +275,8 @@ label = { zh = "Prompt Budget (chars)", en = "Prompt Budget (chars)" }
 desc = { zh = "所有 plugin 向 System Prompt 注入文本的总字符上限。", en = "Total character cap for text all plugins inject into the system prompt." }
 
 [core.config.fields.compaction_enabled]
-label = { zh = "Auto Compaction", en = "Auto Compaction" }
-desc = { zh = "关闭后不再自动压缩对话历史。", en = "When off, conversation history is not compacted automatically." }
+label = { zh = "Enable Compaction", en = "Enable Compaction" }
+desc = { zh = "关闭后手动与自动压缩一并禁用。", en = "When off, both manual and automatic compaction are disabled." }
 
 [core.config.fields.sandbox_default_mode]
 label = { zh = "Default Mode", en = "Default Mode" }
