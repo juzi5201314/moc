@@ -535,7 +535,7 @@ export function SettingRow({
           )}
         </div>
         <div
-          className={cn("min-w-0 shrink-0", wide ? "w-full" : "w-full md:w-[260px] md:max-w-[45%]")}
+          className={cn("min-w-0 shrink-0", wide ? "w-full" : "w-full md:w-[300px] md:max-w-[50%]")}
         >
           {children}
         </div>
