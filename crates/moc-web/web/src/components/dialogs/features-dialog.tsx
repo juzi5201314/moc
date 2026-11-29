@@ -69,11 +69,11 @@ export function FeaturesDialog() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-2xs text-text-tertiary">
-                  <th className="pb-2 font-medium">{t("feat.name")}</th>
-                  <th className="pb-2 font-medium">{t("feat.stage")}</th>
-                  <th className="pb-2 font-medium">{t("feat.status")}</th>
-                  <th className="pb-2 font-medium">{t("feat.cost")}</th>
-                  <th className="pb-2 font-medium">{t("feat.note")}</th>
+                  <th className="pb-2 pr-4 font-medium whitespace-nowrap">{t("feat.name")}</th>
+                  <th className="pb-2 pr-4 font-medium whitespace-nowrap">{t("feat.stage")}</th>
+                  <th className="pb-2 pr-4 font-medium whitespace-nowrap">{t("feat.status")}</th>
+                  <th className="pb-2 pr-4 font-medium whitespace-nowrap">{t("feat.cost")}</th>
+                  <th className="pb-2 font-medium whitespace-nowrap">{t("feat.note")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -81,18 +81,18 @@ export function FeaturesDialog() {
                   const summary = FEATURE_SUMMARY.get(row.summary);
                   return (
                     <tr key={row.key}>
-                      <td className="py-2 pr-3 font-mono text-xs">{row.key}</td>
-                      <td className="py-2 pr-3">
+                      <td className="py-2 pr-4 font-mono text-xs whitespace-nowrap">{row.key}</td>
+                      <td className="py-2 pr-4 whitespace-nowrap">
                         <Badge variant="secondary" className="font-normal">
                           {STAGE_LABEL[row.stage] ? t(STAGE_LABEL[row.stage]) : row.stage}
                         </Badge>
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className="py-2 pr-4 whitespace-nowrap">
                         <Badge variant={row.enabled ? "brand" : "outline"} className="font-normal">
                           {row.enabled ? t("feat.on") : t("feat.off")}
                         </Badge>
                       </td>
-                      <td className="py-2 pr-3 whitespace-nowrap text-xs text-muted-foreground">
+                      <td className="py-2 pr-4 whitespace-nowrap text-xs text-muted-foreground">
                         {row.contextTokens !== null ? `~${row.contextTokens} tok` : t("feat.env")}
                       </td>
                       <td className="py-2 text-xs text-muted-foreground">
