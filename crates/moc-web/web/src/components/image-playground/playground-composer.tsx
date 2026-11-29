@@ -450,7 +450,8 @@ function FavoritesQuickPicker({
         align="end"
         side="top"
         sideOffset={8}
-        className="w-[380px] rounded-xl border-0 bg-popover p-2.5 shadow-[var(--elevation-popover)]"
+        collisionPadding={12}
+        className="flex max-h-(--radix-popover-content-available-height) w-[380px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border-0 bg-popover p-2.5 shadow-[var(--elevation-popover)]"
       >
         <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
           <span className="text-xs font-medium text-muted-foreground">
@@ -683,7 +684,8 @@ function ImageModelPicker({
         align="end"
         side="top"
         sideOffset={8}
-        className="w-72 overflow-hidden rounded-xl border-0 bg-popover p-0 shadow-[var(--elevation-popover)]"
+        collisionPadding={12}
+        className="flex max-h-(--radix-popover-content-available-height) w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border-0 bg-popover p-0 shadow-[var(--elevation-popover)]"
       >
         <Command loop>
           <CommandInput placeholder={t("mp.search")} className="h-9 text-ui" />
@@ -807,7 +809,8 @@ function ParamsPopover({
         align="start"
         side="top"
         sideOffset={8}
-        className="max-h-[75vh] w-96 overflow-y-auto rounded-xl border-0 bg-popover p-3 shadow-[var(--elevation-popover)]"
+        collisionPadding={12}
+        className="max-h-[min(75vh,var(--radix-popover-content-available-height))] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border-0 bg-popover p-3 shadow-[var(--elevation-popover)]"
       >
         <div className="mb-2.5 flex items-center justify-between">
           <span className="text-xs font-medium text-muted-foreground">{t("ip.params")}</span>

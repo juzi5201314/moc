@@ -328,8 +328,14 @@ export function UsagePopover({ sessionId, label }: { sessionId: string; label: s
           {label}
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" sideOffset={8} className="w-80 p-0">
-        <div className="max-h-[70vh] overflow-y-auto">
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        collisionPadding={12}
+        className="w-80 max-w-[calc(100vw-2rem)] p-0"
+      >
+        <div className="max-h-[min(70vh,var(--radix-popover-content-available-height))] overflow-y-auto">
           <UsageTab key={sessionId} sessionId={sessionId} />
         </div>
       </PopoverContent>
@@ -363,8 +369,14 @@ export function AgentsPopover({
           {running > 0 ? t("pop.agents_running", { n: running }) : t("pop.agents_n", { n: total })}
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" sideOffset={8} className="w-96 p-0">
-        <div className="max-h-[70vh] overflow-y-auto">
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        collisionPadding={12}
+        className="w-96 max-w-[calc(100vw-2rem)] p-0"
+      >
+        <div className="max-h-[min(70vh,var(--radix-popover-content-available-height))] overflow-y-auto">
           <AgentsTab key={sessionId} sessionId={sessionId} />
         </div>
       </PopoverContent>
