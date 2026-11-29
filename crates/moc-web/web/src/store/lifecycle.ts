@@ -31,8 +31,8 @@ import { usePrefs } from "./prefs";
 import { useSessionMeta } from "./session-meta";
 import { type DraftSession, useSessions } from "./sessions";
 import { useTabs } from "./tabs";
-import { refreshJobs, useTranscript } from "./transcript";
-import { requestComposerFocus, useUi } from "./ui";
+import { refreshAgents, refreshJobs, setReadOnlyReloader, useTranscript } from "./transcript";
+import { clearSubagentFocus, requestComposerFocus, useUi } from "./ui";
 import { cancelViewReads, startViewReads, viewReadSignal } from "./view-reads";
 
 const PAGE_SIZE = 80;
@@ -54,6 +54,7 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
     useTabs.getState().close("draft-session");
   }
   const activate = options.activate ?? true;
+  if (activate) clearSubagentFocus(sessionId);
   useTabs.getState().add(sessionId, activate);
   if (
     activate &&
@@ -183,6 +184,7 @@ async function loadSession(
     useSessions.getState().upsert(page.session);
     committed = true;
     void refreshJobs(sessionId).catch(() => undefined);
+    if (!page.session.parent_session_id) void refreshAgents(sessionId).catch(() => undefined);
     void refreshSideData(sessionId);
   } catch (error) {
     if (signal.aborted) return;
@@ -323,6 +325,8 @@ export async function reloadReadOnly(sessionId: string): Promise<void> {
     view.beforeEntryId = page.entries[0]?.id;
   });
 }
+
+setReadOnlyReloader(reloadReadOnly);
 
 /** 只读横幅「重新获取写权限」：丢掉视图后按写模式重开（调用方自行弹出获取失败提示）。 */
 export async function reacquire(sessionId: string): Promise<void> {
@@ -706,6 +710,7 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
 /** 删除成功后的统一收尾：关标签页、丢 transcript、从列表移除并重列。 */
 function finalizeDeleted(sessionIds: string[]): void {
   for (const id of sessionIds) {
+    clearSubagentFocus(id);
     useTabs.getState().close(id);
     usePanel.getState().dropSession(id);
     useTranscript.getState().drop(id);

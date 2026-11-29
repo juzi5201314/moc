@@ -476,10 +476,12 @@ function AgentStatusRows({
   rows,
   level,
   onExpand,
+  onOpenAgent,
 }: {
   rows: WaitRowItem[];
   level: DetailLevel;
   onExpand: () => void;
+  onOpenAgent?: (agentId: string) => void;
 }) {
   if (rows.length === 0) return null;
   const shown = level === "full" ? rows : rows.slice(0, BRIEF_BODY_ROWS);
@@ -495,7 +497,18 @@ function AgentStatusRows({
             ) : (
               <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
             )}
-            <span className="min-w-0 truncate text-foreground">{row.title}</span>
+            {onOpenAgent && row.id ? (
+              <button
+                type="button"
+                onClick={() => onOpenAgent(row.id)}
+                className="min-w-0 truncate text-left text-foreground transition-colors hover:text-brand"
+                title={row.title}
+              >
+                {row.title}
+              </button>
+            ) : (
+              <span className="min-w-0 truncate text-foreground">{row.title}</span>
+            )}
             <span className={cn("shrink-0 text-2xs", tone.text)}>{row.status}</span>
             {row.elapsedMs > 0 && (
               <span className="shrink-0 font-mono text-2xs tabular-nums text-text-tertiary">
@@ -518,11 +531,13 @@ function MessageAgentView({
   receipts,
   level,
   onExpand,
+  onOpenAgent,
 }: {
   message: string;
   receipts: AgentMessageReceipt[] | null;
   level: DetailLevel;
   onExpand: () => void;
+  onOpenAgent?: (agentId: string) => void;
 }) {
   const showReceipts = Boolean(
     receipts &&
@@ -565,7 +580,17 @@ function MessageAgentView({
                   : "text-text-tertiary";
             return (
               <div key={receipt.agent_id} className="flex items-baseline gap-2">
-                <span className="shrink-0 text-muted-foreground">{receipt.title}</span>
+                {onOpenAgent && receipt.agent_id ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAgent(receipt.agent_id)}
+                    className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    {receipt.title}
+                  </button>
+                ) : (
+                  <span className="shrink-0 text-muted-foreground">{receipt.title}</span>
+                )}
                 <span className={cn("shrink-0 text-2xs", outcomeClass)}>{receipt.outcome}</span>
                 {receipt.error && (
                   <span className="min-w-0 truncate text-2xs text-destructive">
@@ -718,7 +743,11 @@ function PreviewLines({ text, onExpand }: { text: string; onExpand: () => void }
 }
 
 /** 固定摘要不展示原始正文；隐藏档仍保留通知与逐页警告。 */
-function fixedSummary(tool: ToolBlock, warningsOnly = false): ReactNode {
+function fixedSummary(
+  tool: ToolBlock,
+  warningsOnly = false,
+  onOpenAgent?: (agentId: string) => void,
+): ReactNode {
   const pages = fetchedPages(tool.result ?? "").filter(
     (page) => !warningsOnly || page.truncated || page.error,
   );
@@ -752,7 +781,19 @@ function fixedSummary(tool: ToolBlock, warningsOnly = false): ReactNode {
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: 任务列表是只读调用快照
           <div key={index} className="border-l-2 border-border pl-3">
-            <div className="mb-0.5 text-xs font-medium text-muted-foreground">{preview.label}</div>
+            {preview.agentId && onOpenAgent ? (
+              <button
+                type="button"
+                onClick={() => onOpenAgent(preview.agentId as string)}
+                className="mb-0.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                {preview.label}
+              </button>
+            ) : (
+              <div className="mb-0.5 text-xs font-medium text-muted-foreground">
+                {preview.label}
+              </div>
+            )}
             <div className="moc-tool-preview max-h-[3.75rem] overflow-hidden text-xs [--moc-prose-size:12px] [--moc-prose-leading:20px] [--moc-prose-color:var(--muted-foreground)]">
               <MessageResponse>{head.lines.join("\n")}</MessageResponse>
             </div>
@@ -771,7 +812,12 @@ function fixedSummary(tool: ToolBlock, warningsOnly = false): ReactNode {
  * 工具正文：按工具策略与档位选视图。返回 null 表示这一档没有正文（只剩标题行）。
  * 子调用、进度行与图片由调用方另行追加。
  */
-export function toolBody(tool: ToolBlock, level: DetailLevel, onExpand: () => void): ReactNode {
+export function toolBody(
+  tool: ToolBlock,
+  level: DetailLevel,
+  onExpand: () => void,
+  onOpenAgent?: (agentId: string) => void,
+): ReactNode {
   if (tool.preview) {
     if (level === "hidden") return null;
     const preview = tool.preview;
@@ -872,7 +918,8 @@ export function toolBody(tool: ToolBlock, level: DetailLevel, onExpand: () => vo
     return level === "full" ? <PlainOutput text={result} error /> : <ErrorLine text={result} />;
   }
 
-  if (policy === "summary" || policy === "agent-preview") return fixedSummary(tool);
+  if (policy === "summary" || policy === "agent-preview")
+    return fixedSummary(tool, false, onOpenAgent);
 
   if (tool.name === "edit" || tool.name === "write") {
     if (tool.diff?.files.length)
@@ -896,7 +943,13 @@ export function toolBody(tool: ToolBlock, level: DetailLevel, onExpand: () => vo
     const message = arg("message");
     if (message || receipts) {
       return (
-        <MessageAgentView message={message} receipts={receipts} level={level} onExpand={onExpand} />
+        <MessageAgentView
+          message={message}
+          receipts={receipts}
+          level={level}
+          onExpand={onExpand}
+          onOpenAgent={onOpenAgent}
+        />
       );
     }
   }
@@ -917,7 +970,9 @@ export function toolBody(tool: ToolBlock, level: DetailLevel, onExpand: () => vo
           elapsedMs: 0,
         }));
     if (rows.length > 0) {
-      return <AgentStatusRows rows={rows} level={level} onExpand={onExpand} />;
+      return (
+        <AgentStatusRows rows={rows} level={level} onExpand={onExpand} onOpenAgent={onOpenAgent} />
+      );
     }
   }
 
@@ -931,7 +986,14 @@ export function toolBody(tool: ToolBlock, level: DetailLevel, onExpand: () => vo
           elapsedMs: row.elapsed_ms,
           activity: row.activity,
         }));
-        return <AgentStatusRows rows={rows} level={level} onExpand={onExpand} />;
+        return (
+          <AgentStatusRows
+            rows={rows}
+            level={level}
+            onExpand={onExpand}
+            onOpenAgent={onOpenAgent}
+          />
+        );
       }
       return null;
     }

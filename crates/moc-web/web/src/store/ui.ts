@@ -56,6 +56,8 @@ export type UiState = {
   statusPopover: { sessionId: string; kind: "usage" | "agents" | "mcp" } | null;
   /** 统一上下文总览与来源阅读面板。 */
   contextDialog: string | null;
+  /** 主舞台内聚焦查看的子代理路径栈（按根会话 ID 分桶，不持久化）。 */
+  focusedAgents: Record<string, string[]>;
   set: (patch: Partial<Omit<UiState, "set">>) => void;
 };
 
@@ -77,8 +79,45 @@ export const useUi = create<UiState>()((set) => ({
   focusBtw: 0,
   statusPopover: null,
   contextDialog: null,
+  focusedAgents: {},
   set: (patch) => set(patch),
 }));
+
+/** 主舞台压入聚焦子代理：已在栈中时截断到该层，避免重复压栈。 */
+export function pushSubagentFocus(rootSessionId: string, agentId: string): void {
+  if (!rootSessionId || rootSessionId === "draft-session" || rootSessionId === agentId) return;
+  useUi.setState((state) => {
+    const current = state.focusedAgents[rootSessionId] ?? [];
+    if (current.at(-1) === agentId) return state;
+    const existing = current.indexOf(agentId);
+    const next = existing >= 0 ? current.slice(0, existing + 1) : [...current, agentId];
+    return { focusedAgents: { ...state.focusedAgents, [rootSessionId]: next } };
+  });
+}
+
+/** 退出一层或回退到指定层级的聚焦子代理；`toIndex < 0` 或弹空后回到根会话。 */
+export function popSubagentFocus(rootSessionId: string, toIndex?: number): void {
+  useUi.setState((state) => {
+    const current = state.focusedAgents[rootSessionId];
+    if (!current || current.length === 0) return state;
+    const next =
+      toIndex === undefined
+        ? current.slice(0, -1)
+        : toIndex < 0
+          ? []
+          : current.slice(0, toIndex + 1);
+    if (next.length === 0) {
+      const { [rootSessionId]: _, ...rest } = state.focusedAgents;
+      return { focusedAgents: rest };
+    }
+    return { focusedAgents: { ...state.focusedAgents, [rootSessionId]: next } };
+  });
+}
+
+/** 清除某根会话的主舞台子代理聚焦态。 */
+export function clearSubagentFocus(rootSessionId: string): void {
+  popSubagentFocus(rootSessionId, -1);
+}
 
 /** 有模态浮层打开时暂停队列派发（设置）。 */
 export function dispatchPaused(state: UiState): boolean {

@@ -5,6 +5,7 @@
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
 import { askCloseDirtyFile, disposeFileBuffer, isFileDirty, targetKey } from "./files";
+import { loadReadOnlySession } from "./lifecycle";
 import {
   type GroupId,
   getActiveTab,
@@ -16,6 +17,7 @@ import {
 import { useSessions } from "./sessions";
 import { closeTerminal, refreshTerminals, spawnTerminal, useTerminals } from "./terminal";
 import { useTranscript } from "./transcript";
+import { clearSubagentFocus, pushSubagentFocus } from "./ui";
 import { openWorkflowRun, useWorkflow, workflowRuns } from "./workflow";
 
 function sessionCwd(sessionId: string): string | undefined {
@@ -218,7 +220,59 @@ export function openWorkflowRunTab(sessionId: string, runId: string, preview = f
   );
 }
 
-/** 在检查面板以只读标签打开子代理转写。 */
-export function openAgentTab(sessionId: string, agentId: string, preview = true): void {
-  usePanel.getState().openTab(sessionId, { kind: "agent", agentId }, { preview });
+/** 在检查面板以标签打开子代理视图。 */
+export function openAgentTab(
+  sessionId: string,
+  agentId: string,
+  preview = true,
+  group?: GroupId,
+): void {
+  usePanel.getState().openTab(sessionId, { kind: "agent", agentId }, { preview, group });
+}
+
+/** 在侧面板内原地切换当前子代理标签的目标代理；目标已开成独立标签时直接激活，避免重复标签。 */
+export function switchAgentTabTarget(
+  sessionId: string,
+  currentAgentId: string,
+  nextAgentId: string,
+): void {
+  if (currentAgentId === nextAgentId) return;
+  const panel = selectSessionPanel(usePanel.getState(), sessionId);
+  const nextKey = `agent:${nextAgentId}`;
+  const alreadyOpen =
+    panel.groups.primary.tabs.some((tab) => tab.key === nextKey) ||
+    panel.groups.secondary.tabs.some((tab) => tab.key === nextKey);
+  if (alreadyOpen) {
+    usePanel.getState().activateTab(sessionId, nextKey);
+    return;
+  }
+  usePanel
+    .getState()
+    .replaceTabRef(sessionId, `agent:${currentAgentId}`, { kind: "agent", agentId: nextAgentId });
+}
+
+/**
+ * 在主舞台以 Full View 聚焦查看子代理，保留根会话的左侧选中与右侧检查工作台。
+ * 若右侧聚焦组正停留在同一个子代理标签，顺手切回最近一个其他工具标签避免双份重复显示。
+ */
+export function focusSubagentInMain(rootSessionId: string, agentId: string): void {
+  pushSubagentFocus(rootSessionId, agentId);
+  void loadReadOnlySession(agentId).catch(() => undefined);
+  const panel = selectSessionPanel(usePanel.getState(), rootSessionId);
+  if (!panel.open) return;
+  const selfKey = `agent:${agentId}`;
+  const group = panel.groups[panel.focusedGroup];
+  if (group.active !== selfKey) return;
+  const fallback = [...group.mru]
+    .reverse()
+    .find((key) => key !== selfKey && group.tabs.some((tab) => tab.key === key));
+  if (fallback) {
+    usePanel.getState().activateTab(rootSessionId, fallback);
+  }
+}
+
+/** 从 Full View 收回到右侧面板，并恢复主舞台到父会话。 */
+export function dockSubagentToPanel(rootSessionId: string, agentId: string): void {
+  clearSubagentFocus(rootSessionId);
+  openAgentTab(rootSessionId, agentId, false);
 }

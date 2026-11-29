@@ -360,9 +360,17 @@
   margin-inline: auto;
 }
 
+/* 侧面板等较窄承载区收紧左右留白，减少窄栏正文折行挤压。 */
+.moc-chat-pane-compact .moc-chat-column {
+  width: min(768px, calc(100cqi - 24px));
+}
+
 @supports not (width: 1cqi) {
   .moc-chat-column {
     width: min(768px, calc(100% - 48px));
+  }
+  .moc-chat-pane-compact .moc-chat-column {
+    width: min(768px, calc(100% - 24px));
   }
 }
 

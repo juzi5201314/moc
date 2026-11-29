@@ -33,6 +33,8 @@ import {
   headLines,
   type PreferBuiltinHint,
   parseArgs,
+  parseMessageReceipts,
+  parseSpawnedAgents,
   preferBuiltinHint,
   toggledLevel,
   toolDisplayName,
@@ -47,6 +49,7 @@ import { rpc } from "@/protocol/client";
 import type { ImageSource, JobInfo, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
 import { openFile } from "@/store/files";
+import { openAgentTab } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
 
@@ -467,7 +470,12 @@ function ToolRow({
         tool.progress?.length,
     );
   const toggle = () => setLevel(toggledLevel(axis, level));
-  const body = toolBody(tool, level, () => setLevel("full"));
+  const openAgent = (agentId: string) => {
+    const owner =
+      useTranscript.getState().bySession[sessionId]?.info.parent_session_id || sessionId;
+    openAgentTab(owner, agentId);
+  };
+  const body = toolBody(tool, level, () => setLevel("full"), openAgent);
   // read / edit / write 的目标路径可点击：在文件分页打开（read 带 offset 行号）。
   const targetClick = (() => {
     if (tool.preview || (tool.name !== "read" && tool.name !== "edit" && tool.name !== "write"))
@@ -480,6 +488,24 @@ function ToolRow({
       const offset = tool.name === "read" ? argOffset(tool) : undefined;
       if (parsed) openFile(sessionId, parsed.target, { line: parsed.line ?? offset });
     };
+  })();
+  // 单目标子代理工具在行尾提供 Open 入口直达侧面板，不与点击行头展开/收起冲突。
+  const targetAgentId = (() => {
+    if (tool.preview) return null;
+    if (tool.name === "spawn_agent") {
+      const spawned = parseSpawnedAgents(tool.result);
+      return spawned.length === 1 ? spawned[0].agentId : null;
+    }
+    if (tool.name === "stop_agent") {
+      return typeof args.agent_id === "string" && args.agent_id ? args.agent_id : null;
+    }
+    if (tool.name === "message_agent") {
+      const receipts = parseMessageReceipts(tool.result);
+      return receipts && receipts.length === 1 && receipts[0].agent_id
+        ? receipts[0].agent_id
+        : null;
+    }
+    return null;
   })();
   // wait_agent / sidekick 的进度行已由 toolBody 渲染，避免在 ToolExtras 中重复展示。
   const showExtraProgress =
@@ -535,6 +561,19 @@ function ToolRow({
       }}
     >
       {t("act.reask")}
+    </Button>
+  ) : targetAgentId ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      className="h-auto rounded px-1 text-2xs text-brand hover:bg-brand/10 hover:text-brand"
+      onClick={(event) => {
+        event.stopPropagation();
+        openAgent(targetAgentId);
+      }}
+    >
+      {t("sb.open")}
     </Button>
   ) : undefined;
   return (
@@ -631,7 +670,18 @@ function ToolExtras({
                   )}
                 />
               )}
-              <span className="min-w-0 flex-1 truncate">{row.title}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const owner =
+                    useTranscript.getState().bySession[sessionId]?.info.parent_session_id ||
+                    sessionId;
+                  openAgentTab(owner, row.agent_id);
+                }}
+                className="min-w-0 flex-1 truncate text-left transition-colors hover:text-foreground"
+              >
+                {row.title}
+              </button>
               {row.activity && <span className="truncate text-text-tertiary">{row.activity}</span>}
               <span className="font-mono text-2xs text-text-tertiary">
                 {formatDuration(row.elapsed_ms)}
@@ -795,9 +845,17 @@ function bashAsTool(block: Extract<Block, { kind: "bash" }>): ToolBlock {
 }
 
 /** 结果卡片独立于处理过程；全局工具档位改变时收回手动展开。 */
-export function AgentResultCard({ block }: { block: Extract<Block, { kind: "agent-result" }> }) {
+export function AgentResultCard({
+  sessionId,
+  block,
+}: {
+  sessionId?: string;
+  block: Extract<Block, { kind: "agent-result" }>;
+}) {
   const axis = usePrefs((state) => state.toolDetail);
-  return <AgentReportRow key={`${block.id}:${axis}`} block={block} axis={axis} />;
+  return (
+    <AgentReportRow key={`${block.id}:${axis}`} sessionId={sessionId} block={block} axis={axis} />
+  );
 }
 
 /** 任务通知的状态尾注：停滞优先（通知发出时任务仍在运行）。 */
@@ -879,24 +937,56 @@ function JobNoticeRow({
 }
 
 function AgentReportRow({
+  sessionId,
   block,
   axis,
 }: {
+  sessionId?: string;
   block: Extract<Block, { kind: "agent-message" | "agent-result" }>;
   axis: DetailLevel;
 }) {
   const t = useT();
-  const [level, setLevel] = useState(axis);
+  const parentSessionId = useTranscript((state) =>
+    sessionId ? state.bySession[sessionId]?.info.parent_session_id : undefined,
+  );
+  const result = block.kind === "agent-result";
+  const fromParent =
+    !result && Boolean(parentSessionId && block.fromId && block.fromId === parentSessionId);
+  const [level, setLevel] = useState<DetailLevel>(fromParent ? "hidden" : axis);
   const head = headLines(block.body, BRIEF_BODY_ROWS);
   const lines = level === "full" ? block.body : head.lines.join("\n");
-  const result = block.kind === "agent-result";
   const delivery = result ? undefined : block.delivery;
+  // 面板挂靠在顶层/父会话下：主会话内点击子代理名、或子代理内点击兄弟代理名均可直达侧面板。
+  const panelOwner = parentSessionId || sessionId;
+  const openTargetAgent =
+    panelOwner && result && block.meta.agent_id
+      ? () => openAgentTab(panelOwner, block.meta.agent_id)
+      : panelOwner && !result && !fromParent && block.fromId
+        ? () => openAgentTab(panelOwner, block.fromId as string)
+        : undefined;
+
   return (
     <div>
       <RowHeader
         atMs={block.atMs}
-        verb={result ? t("act.agent_result") : t("act.irc")}
-        target={result ? block.meta.title : `◀ ${block.from}`}
+        verb={result ? t("act.agent_result") : fromParent ? t("act.msg_from_parent") : t("act.irc")}
+        target={result ? block.meta.title : fromParent ? undefined : `◀ ${block.from}`}
+        action={
+          openTargetAgent ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="h-auto rounded px-1 text-2xs text-brand hover:bg-brand/10 hover:text-brand"
+              onClick={(event) => {
+                event.stopPropagation();
+                openTargetAgent();
+              }}
+            >
+              {t("sb.open")}
+            </Button>
+          ) : undefined
+        }
         failed={result ? block.meta.status === "failed" : delivery === "failed"}
         emphasized={result}
         inlineSuffix={!result}
@@ -921,14 +1011,16 @@ function AgentReportRow({
         interactive
         open={level === "full"}
         sticky
-        onToggle={() => setLevel(toggledLevel(axis, level))}
+        onToggle={() =>
+          setLevel(fromParent ? (level === "full" ? "hidden" : "full") : toggledLevel(axis, level))
+        }
       />
       {level !== "hidden" && (
         <Body>
           <div
             className={cn(
-              "rounded-lg bg-code px-3.5 py-2.5 text-sm",
-              result ? "text-foreground" : "text-muted-foreground",
+              "rounded-xl bg-code px-3.5 py-2.5 text-ui",
+              result || fromParent ? "text-foreground" : "text-muted-foreground",
             )}
           >
             {result ? (
@@ -1055,7 +1147,14 @@ export function ActivityGroup({
               />
             );
           case "agent-message":
-            return <AgentReportRow key={`${block.id}:${tools}`} block={block} axis={tools} />;
+            return (
+              <AgentReportRow
+                key={`${block.id}:${tools}`}
+                sessionId={sessionId}
+                block={block}
+                axis={tools}
+              />
+            );
           case "goal-round":
             return <GoalRoundRow key={`${block.id}:${tools}`} block={block} axis={tools} />;
           case "status":

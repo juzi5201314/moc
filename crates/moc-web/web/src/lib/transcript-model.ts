@@ -83,6 +83,7 @@ export type Block =
   | {
       kind: "agent-message";
       id: string;
+      fromId?: string;
       from: string;
       delivery?: AgentMessageOutcome;
       body: string;
@@ -427,6 +428,7 @@ export function entriesToBlocks(
       blocks.push({
         kind: "agent-message",
         id: nextId(),
+        fromId: entry.agent.from_id,
         from: entry.agent.from_title,
         delivery: entry.agent.delivery,
         body: messageText(message),
@@ -1296,6 +1298,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.blocks.push({
         kind: "agent-message",
         id: nextId(view),
+        fromId: update.meta.from_id,
         from: update.meta.from_title,
         delivery: update.meta.delivery,
         body: update.body,

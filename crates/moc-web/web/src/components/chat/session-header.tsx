@@ -1,18 +1,22 @@
 // 会话顶栏：标题（双击/菜单重命名）+ 目录与分支面包屑 + 只读状态 + 检查面板与更多操作。
 
 import {
+  ChevronRightIcon,
   CopyIcon,
   FolderIcon,
   ListTodoIcon,
+  Loader2Icon,
   LockIcon,
   MoreHorizontalIcon,
   PanelRightIcon,
   PencilIcon,
+  RefreshCwIcon,
+  SquareIcon,
   SquarePenIcon,
   Trash2Icon,
   UnlockIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { Button } from "@/components/ui/button";
@@ -24,14 +28,27 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useT } from "@/lib/i18n";
+import { type MsgKey, useT } from "@/lib/i18n";
+import { modelName } from "@/lib/models";
 import { useNarrow } from "@/lib/use-narrow";
+import { cn } from "@/lib/utils";
+import { rpc } from "@/protocol/client";
+import type { AgentStatus } from "@/protocol/types";
 import { useLayout } from "@/store/layout";
-import { createQuickSession, reacquire, releaseSession, renameSession } from "@/store/lifecycle";
+import {
+  createQuickSession,
+  loadReadOnlySession,
+  openSession,
+  reacquire,
+  releaseSession,
+  reloadReadOnly,
+  renameSession,
+} from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
+import { dockSubagentToPanel } from "@/store/panel-actions";
 import { workspaceName } from "@/store/sessions";
-import { attentionCount, useTranscript } from "@/store/transcript";
-import { useUi } from "@/store/ui";
+import { attentionCount, refreshAgents, useTranscript } from "@/store/transcript";
+import { popSubagentFocus, useUi } from "@/store/ui";
 import { GitBranchPicker } from "./git-branch-picker";
 
 function errorText(error: unknown): string {
@@ -78,9 +95,174 @@ export function InspectorToggle({ sessionId }: { sessionId: string }) {
   );
 }
 
+const AGENT_STATUS_STYLE: Record<AgentStatus, { label: MsgKey; dot: string }> = {
+  queued: { label: "ag.queued", dot: "bg-warn" },
+  running: { label: "ag.running", dot: "bg-brand animate-pulse" },
+  idle: { label: "ag.idle", dot: "bg-text-tertiary" },
+  completed: { label: "ag.completed", dot: "bg-success" },
+  stopped: { label: "ag.stopped", dot: "bg-text-tertiary" },
+  failed: { label: "ag.failed", dot: "bg-destructive" },
+};
+
+/**
+ * 主舞台聚焦子代理时的顶栏：父子 sans 面包屑（点击任意上层立即返回）+
+ * 运行状态、停止/刷新、收回到侧面板与根会话检查区开关。
+ */
+export function SubagentFocusHeader({
+  rootSessionId,
+  stack,
+}: {
+  rootSessionId: string;
+  stack: readonly string[];
+}) {
+  const t = useT();
+  const currentId = stack[stack.length - 1];
+  const parentId = stack.length > 1 ? stack[stack.length - 2] : rootSessionId;
+  const rootInfo = useTranscript((state) => state.bySession[rootSessionId]?.info);
+  const parentReadOnly = useTranscript((state) => Boolean(state.bySession[parentId]?.readOnly));
+  const agentInfo = useTranscript((state) => state.bySession[parentId]?.agents[currentId]);
+  const currentView = useTranscript((state) => state.bySession[currentId]);
+  const bySession = useTranscript((state) => state.bySession);
+  const [refreshing, setRefreshing] = useState(false);
+  const [stopping, setStopping] = useState(false);
+
+  const rootTitle = rootInfo?.title || t("hd.untitled");
+  const cwd = rootInfo?.cwd || currentView?.info.cwd;
+  const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
+  const active =
+    Boolean(currentView?.running) ||
+    agentInfo?.status === "running" ||
+    agentInfo?.status === "queued";
+  const model = agentInfo?.model || currentView?.info.model;
+
+  const titleOf = (id: string, idx: number): string => {
+    const owner = idx > 0 ? stack[idx - 1] : rootSessionId;
+    return bySession[owner]?.agents[id]?.title || bySession[id]?.info.title || id;
+  };
+
+  const refresh = () => {
+    setRefreshing(true);
+    void refreshAgents(parentId).catch(() => undefined);
+    const task = bySession[currentId] ? reloadReadOnly(currentId) : loadReadOnlySession(currentId);
+    void task.catch((error) => toast.error(errorText(error))).finally(() => setRefreshing(false));
+  };
+
+  const stop = async () => {
+    setStopping(true);
+    try {
+      await rpc.call("agent/stop", { session_id: parentId, agent_id: currentId });
+    } catch (error) {
+      toast.error(t("cb.stop_failed", { error: errorText(error) }));
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  return (
+    <header className="flex h-12 shrink-0 items-center gap-2 px-4">
+      <SidebarReveal />
+
+      <nav
+        aria-label={t("ag.back_parent")}
+        className="flex min-w-0 flex-1 items-center gap-1 text-sm"
+      >
+        {cwd && (
+          <>
+            <span
+              className="hidden max-w-[120px] shrink-0 truncate text-muted-foreground sm:inline"
+              title={cwd}
+            >
+              {workspaceName(cwd)}
+            </span>
+            <ChevronRightIcon className="hidden size-3.5 shrink-0 text-text-tertiary sm:block" />
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => popSubagentFocus(rootSessionId, -1)}
+          title={rootTitle}
+          className="max-w-[200px] min-w-0 truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+        >
+          {rootTitle}
+        </button>
+        {stack.map((id, idx) => {
+          const isLast = idx === stack.length - 1;
+          const label = titleOf(id, idx);
+          return (
+            <Fragment key={id}>
+              <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary" />
+              {isLast ? (
+                <span className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-foreground">
+                  {status && <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />}
+                  <span className="min-w-0 truncate" title={label}>
+                    {label}
+                  </span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => popSubagentFocus(rootSessionId, idx)}
+                  title={label}
+                  className="max-w-[180px] min-w-0 truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                >
+                  {label}
+                </button>
+              )}
+            </Fragment>
+          );
+        })}
+        {model && (
+          <span className="ml-1 hidden shrink-0 text-xs text-text-tertiary lg:inline">
+            {modelName(model)}
+          </span>
+        )}
+        {status && (
+          <span className="ml-1 hidden shrink-0 text-xs text-text-tertiary md:inline">
+            {t(status.label)}
+          </span>
+        )}
+      </nav>
+
+      <div className="flex shrink-0 items-center gap-0.5">
+        {active && !parentReadOnly && (
+          <IconButton
+            label={t("keys.stop")}
+            size="sm"
+            disabled={stopping}
+            onClick={() => void stop()}
+          >
+            {stopping ? (
+              <Loader2Icon className="animate-spin" />
+            ) : (
+              <SquareIcon className="size-3 fill-current" />
+            )}
+          </IconButton>
+        )}
+        <IconButton label={t("it.refresh")} size="sm" disabled={refreshing} onClick={refresh}>
+          {refreshing ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+        </IconButton>
+        <button
+          type="button"
+          onClick={() => dockSubagentToPanel(rootSessionId, currentId)}
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+          title={t("ag.side_panel")}
+        >
+          <PanelRightIcon className="size-3.5" />
+          <span className="hidden sm:inline">{t("ag.side_panel")}</span>
+        </button>
+        <InspectorToggle sessionId={rootSessionId} />
+      </div>
+    </header>
+  );
+}
+
 export function SessionHeader({ sessionId }: { sessionId: string }) {
   const t = useT();
   const view = useTranscript((state) => state.bySession[sessionId]);
+  const parentId = view?.info.parent_session_id ?? null;
+  const parentTitle = useTranscript((state) =>
+    parentId ? state.bySession[parentId]?.info.title : undefined,
+  );
   const [editing, setEditing] = useState<string | null>(null);
   const renamingFromMenu = useRef(false);
   const titleButton = useRef<HTMLButtonElement>(null);
@@ -104,6 +286,19 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
       <SidebarReveal />
 
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        {parentId && (
+          <div className="flex shrink-0 items-center gap-1 text-sm">
+            <button
+              type="button"
+              onClick={() => void openSession(parentId).catch(() => undefined)}
+              className="max-w-[160px] truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              title={parentTitle || t("ag.back_parent")}
+            >
+              {parentTitle || t("ag.back_parent")}
+            </button>
+            <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary" />
+          </div>
+        )}
         {editing !== null ? (
           <input
             // biome-ignore lint/a11y/noAutofocus: 进入重命名后立即编辑

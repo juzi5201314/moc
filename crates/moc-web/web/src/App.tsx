@@ -2,7 +2,7 @@ import { Loader2Icon } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
 import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
-import { SessionHeader } from "@/components/chat/session-header";
+import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
 import { ContextDialog } from "@/components/context/context-dialog";
 import { CommandPalette } from "@/components/dialogs/command-palette";
@@ -16,6 +16,7 @@ import { WorkspacePicker } from "@/components/dialogs/workspace-picker";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { InspectorPanel } from "@/components/panels/inspector-panel";
 import { QuickOpenDialog } from "@/components/panels/quick-open-dialog";
+import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { PluginsPage } from "@/components/settings/plugins-page";
 import { SettingsDialog } from "@/components/settings/settings-dialog";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
@@ -27,17 +28,19 @@ import { useRoute } from "@/lib/route";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import { useThemeSync } from "@/lib/theme";
 import { rpc } from "@/protocol/client";
-import { createQuickSession } from "@/store/lifecycle";
+import { createQuickSession, loadReadOnlySession } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { useSessionMeta } from "@/store/session-meta";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
-import { useUi } from "@/store/ui";
+import { popSubagentFocus, useUi } from "@/store/ui";
 import { useWorkflow } from "@/store/workflow";
 import "@/store/connection";
 import "@/store/dispatch";
 
 const ImagePlaygroundApp = lazy(() => import("@/components/image-playground/playground-app"));
+
+const EMPTY_FOCUS_STACK: readonly string[] = [];
 
 export function App() {
   useThemeSync();
@@ -56,6 +59,13 @@ export function App() {
 
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
+  const focusedStack = useUi((state) => state.focusedAgents[sessionId]) ?? EMPTY_FOCUS_STACK;
+  const focusedAgentId = focusedStack.at(-1) ?? null;
+  const focusedParentId =
+    focusedStack.length > 1 ? focusedStack[focusedStack.length - 2] : sessionId;
+  const focusedReady = useTranscript((state) =>
+    focusedAgentId ? Boolean(state.bySession[focusedAgentId]) : false,
+  );
   const panelOpen = usePanel((state) => selectSessionPanel(state, sessionId).open);
   const panelMaximized = usePanel((state) => selectSessionPanel(state, sessionId).maximized);
   // 草稿与还没有任何消息的会话走欢迎页；真实会话还在加载时显示占位。
@@ -80,6 +90,42 @@ export function App() {
     }
   }, [route, active]);
 
+  useEffect(() => {
+    if (focusedAgentId && !useTranscript.getState().bySession[focusedAgentId]) {
+      void loadReadOnlySession(focusedAgentId).catch(() => undefined);
+    }
+  }, [focusedAgentId]);
+
+  // Full View 聚焦子代理时，非编辑态按 Esc 退出一层回到父会话（与 TUI 键位对齐）。
+  useEffect(() => {
+    if (!focusedAgentId || (panelOpen && panelMaximized)) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (
+        document.querySelector(
+          '[data-state="open"]:is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])',
+        )
+      ) {
+        return;
+      }
+      const el = document.activeElement;
+      if (
+        el instanceof HTMLElement &&
+        (el.isContentEditable ||
+          el.tagName === "INPUT" ||
+          el.tagName === "TEXTAREA" ||
+          el.tagName === "SELECT" ||
+          el.closest(".cm-editor, .xterm"))
+      ) {
+        return;
+      }
+      event.preventDefault();
+      popSubagentFocus(sessionId);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [focusedAgentId, panelOpen, panelMaximized, sessionId]);
+
   return (
     <TooltipProvider delayDuration={300}>
       {inPlayground ? (
@@ -100,7 +146,24 @@ export function App() {
             sidebar={<WorkspaceSidebar />}
             location={sessionId}
             main={
-              stage === "welcome" ? (
+              focusedAgentId ? (
+                <div className="flex h-full min-h-0 flex-1 flex-col">
+                  <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
+                  {focusedReady ? (
+                    <ChatThread sessionId={focusedAgentId} />
+                  ) : (
+                    <div className="flex flex-1 items-center justify-center">
+                      <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                    </div>
+                  )}
+                  <SubagentComposer
+                    parentSessionId={focusedParentId}
+                    agentId={focusedAgentId}
+                    variant="full"
+                    onEscapeEmpty={() => popSubagentFocus(sessionId)}
+                  />
+                </div>
+              ) : stage === "welcome" ? (
                 <WelcomeView sessionId={sessionId} />
               ) : stage === "loading" ? (
                 <div className="flex h-full flex-1 items-center justify-center">

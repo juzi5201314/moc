@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getActiveTab, selectSessionPanel, tabKey, usePanel } from "./panel";
+import { dockSubagentToPanel, focusSubagentInMain, switchAgentTabTarget } from "./panel-actions";
+import { clearSubagentFocus, popSubagentFocus, useUi } from "./ui";
 
 beforeEach(() => {
   localStorage.clear();
@@ -155,5 +157,43 @@ describe("panel store 核心不变量", () => {
     usePanel.getState().closeLauncher(s, "secondary");
     panel = selectSessionPanel(usePanel.getState(), s);
     expect(panel.split).toBe("none");
+  });
+
+  it("子代理侧面板原地切换、Full View 聚焦与收回到侧面板闭环", () => {
+    const root = "root-session";
+    const changes = { kind: "changes" as const };
+    const agentA = { kind: "agent" as const, agentId: "ag-a" };
+    const agentB = { kind: "agent" as const, agentId: "ag-b" };
+
+    clearSubagentFocus(root);
+    usePanel.getState().openTab(root, changes, { preview: false });
+    usePanel.getState().openTab(root, agentA, { preview: false });
+
+    // 原地切换到未打开的 ag-b：替换 ag-a 而不平铺重复标签。
+    switchAgentTabTarget(root, "ag-a", "ag-b");
+    let panel = selectSessionPanel(usePanel.getState(), root);
+    expect(panel.groups.primary.tabs.map((x) => x.key)).toEqual([tabKey(changes), tabKey(agentB)]);
+    expect(panel.groups.primary.active).toBe(tabKey(agentB));
+
+    // 切到 Full View：压入聚焦栈，右侧面板切回 MRU 上一个工具标签（changes）而不清空工作台。
+    focusSubagentInMain(root, "ag-b");
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-b"]);
+    panel = selectSessionPanel(usePanel.getState(), root);
+    expect(panel.groups.primary.active).toBe(tabKey(changes));
+
+    // 收回到侧面板：清空聚焦栈并在右侧激活该子代理标签。
+    dockSubagentToPanel(root, "ag-b");
+    expect(useUi.getState().focusedAgents[root]).toBeUndefined();
+    panel = selectSessionPanel(usePanel.getState(), root);
+    expect(panel.groups.primary.active).toBe(tabKey(agentB));
+
+    // 多层聚焦支持逐层返回。
+    focusSubagentInMain(root, "ag-a");
+    focusSubagentInMain(root, "ag-b");
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-a", "ag-b"]);
+    popSubagentFocus(root);
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-a"]);
+    popSubagentFocus(root);
+    expect(useUi.getState().focusedAgents[root]).toBeUndefined();
   });
 });

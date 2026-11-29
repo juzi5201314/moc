@@ -237,16 +237,62 @@ export function fetchedPages(result: string): FetchedPage[] {
   }
 }
 
-export function agentPreviews(tool: ToolBlock): { label: string; text: string }[] {
+export type SpawnedAgentRef = {
+  agentId: string;
+  status?: string;
+  role?: string;
+};
+
+/** 解析 `spawn_agent` 工具结果 JSON 中的子代理列表，供对话流直达侧面板。 */
+export function parseSpawnedAgents(result?: string): SpawnedAgentRef[] {
+  if (!result) return [];
+  try {
+    const parsed: unknown = JSON.parse(result);
+    if (!parsed || typeof parsed !== "object") return [];
+    const list = (parsed as { agents?: unknown }).agents;
+    if (!Array.isArray(list)) return [];
+    const out: SpawnedAgentRef[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const agentId = (item as { agent_id?: unknown }).agent_id;
+      if (typeof agentId !== "string" || !agentId) continue;
+      const status = (item as { status?: unknown }).status;
+      const role = (item as { role?: unknown }).role;
+      out.push({
+        agentId,
+        status: typeof status === "string" ? status : undefined,
+        role: typeof role === "string" ? role : undefined,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function agentPreviews(
+  tool: ToolBlock,
+): { label: string; text: string; agentId?: string }[] {
   const args = parseArgs(tool.arguments);
   if (tool.name === "yield") return [{ label: t("tool.report"), text: str(args, "report") }];
   if (tool.name !== "spawn_agent") return [];
-  if (Array.isArray(args.tasks))
-    return args.tasks.map((task: Record<string, unknown>) => ({
+  const spawned = parseSpawnedAgents(tool.result);
+  if (Array.isArray(args.tasks)) {
+    // 批量 spawn 仅在全部成功时按顺序与 tasks[] 一一对应，部分失败时避免错配 id。
+    const aligned = spawned.length === args.tasks.length;
+    return args.tasks.map((task: Record<string, unknown>, index: number) => ({
       label: str(task, "title") || t("tool.subagent_task"),
       text: str(task, "task"),
+      agentId: aligned ? spawned[index]?.agentId : undefined,
     }));
-  return [{ label: str(args, "title") || t("tool.subagent_task"), text: str(args, "task") }];
+  }
+  return [
+    {
+      label: str(args, "title") || t("tool.subagent_task"),
+      text: str(args, "task"),
+      agentId: spawned[0]?.agentId,
+    },
+  ];
 }
 
 export function parseArgs(raw: string): Record<string, unknown> {

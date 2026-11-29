@@ -744,3 +744,52 @@ it("进行中活跃段默认展开并展示实时动态标题，可点标题折�
   });
   thread.unmount();
 });
+
+it("子代理会话把首条父任务与父代理消息折叠为 Message from Parent Agent，人类插话仍直接展示", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const childInfo: SessionInfo = {
+    ...info,
+    id: "child-session",
+    parent_session_id: "parent-session",
+  };
+  const view = createView(childInfo);
+  view.blocks = [
+    { kind: "user", id: "u1", text: "父代理派发的初始长任务", images: [], atMs: 1 },
+    { kind: "text", id: "t1", text: "收到，开始排查" },
+    {
+      kind: "agent-message",
+      id: "m1",
+      fromId: "parent-session",
+      from: "主会话",
+      delivery: "injected",
+      body: "补充检查边界条件",
+      atMs: 2,
+    },
+    { kind: "user", id: "u2", text: "人类用户直接追问", images: [], atMs: 3 },
+  ];
+  useTranscript.setState({ bySession: { [childInfo.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={childInfo.id} compact />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+
+  // 首条父任务与父代理后续消息默认收起，人类直接插话可见。
+  expect(thread.queryByText("父代理派发的初始长任务")).toBeNull();
+  expect(thread.queryByText("补充检查边界条件")).toBeNull();
+  expect(thread.getByText("人类用户直接追问")).toBeTruthy();
+
+  const parentFolds = thread.getAllByRole("button", { name: /Message from Parent Agent/ });
+  expect(parentFolds.length).toBeGreaterThanOrEqual(1);
+  fireEvent.click(parentFolds[0]);
+  expect(thread.getByText("父代理派发的初始长任务")).toBeTruthy();
+  thread.unmount();
+});

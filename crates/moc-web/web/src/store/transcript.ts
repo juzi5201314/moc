@@ -20,6 +20,7 @@ import {
 import { invalidateGitBranch } from "@/lib/use-git-branch";
 import { rpc } from "@/protocol/client";
 import type {
+  AgentListResult,
   AskParams,
   AskResult,
   ContextUsageResult,
@@ -79,6 +80,12 @@ function withBlockChanges(recipe: (state: TranscriptState) => void) {
     }
     return next;
   };
+}
+
+/** 由 lifecycle 注入只读重载函数，避免 transcript ↔ lifecycle 循环依赖并保持单一 session/update 路由。 */
+let readOnlyReloader: ((sessionId: string) => Promise<void>) | null = null;
+export function setReadOnlyReloader(fn: (sessionId: string) => Promise<void>): void {
+  readOnlyReloader = fn;
 }
 
 const permissionResolvers = new Map<string, (result: PermissionResult) => void>();
@@ -306,6 +313,24 @@ rpc.on("session/update", (params: SessionUpdateParams) => {
   } else if (update.type === "prompt_finished" && shouldMarkUnread(sessionId)) {
     useSessionMeta.getState().markUnread(sessionId);
   }
+  if (update.type === "agent_status_changed") {
+    const view = useTranscript.getState().bySession[sessionId];
+    if (view && !view.agents[update.agent_id]) {
+      void refreshAgents(sessionId).catch(() => undefined);
+    }
+    if (
+      readOnlyReloader &&
+      (update.status === "completed" ||
+        update.status === "stopped" ||
+        update.status === "failed" ||
+        update.status === "idle")
+    ) {
+      const childView = useTranscript.getState().bySession[update.agent_id];
+      if (childView && !childView.running && childView.live === null) {
+        void readOnlyReloader(update.agent_id).catch(() => undefined);
+      }
+    }
+  }
   if (
     CONTEXT_EVENTS.has(update.type) ||
     (update.type === "assistant_delta" && update.delta.type === "usage")
@@ -357,6 +382,29 @@ export async function refreshContext(sessionId: string): Promise<void> {
   useTranscript.getState().mutate(sessionId, (view) => {
     view.context = context;
   });
+}
+
+export async function refreshAgents(sessionId: string): Promise<void> {
+  if (sessionId === "draft-session") return;
+  const signal = viewReadSignal(sessionId);
+  if (!signal) return;
+  const result = await rpc.call<AgentListResult>("agent/list", { session_id: sessionId });
+  if (signal.aborted) return;
+  useTranscript.setState(
+    withBlockChanges((state: TranscriptState) => {
+      const view = state.bySession[sessionId];
+      if (!view) return;
+      // 仅保留当前会话的直接子代理，避免子代理会话混入平级兄弟。
+      const next: typeof view.agents = {};
+      for (const agent of result.agents) {
+        if (agent.parent_id !== sessionId) continue;
+        const existing = view.agents[agent.id];
+        next[agent.id] =
+          existing && existing.updated_at_ms > agent.updated_at_ms ? existing : agent;
+      }
+      view.agents = next;
+    }),
+  );
 }
 
 export async function refreshJobs(sessionId: string): Promise<void> {

@@ -79,6 +79,7 @@ const CLAMP_LINES = 14;
 
 type TurnContext = {
   sessionId: string;
+  parentSessionId?: string | null;
   readOnly: boolean;
   running: boolean;
   widgets: boolean;
@@ -133,12 +134,20 @@ function copy(text: string, message: string) {
   toast.success(message);
 }
 
-export function ChatThread({ sessionId }: { sessionId: string }) {
+export function ChatThread({
+  sessionId,
+  compact = false,
+}: {
+  sessionId: string;
+  /** 侧面板等窄容器：收紧左右边距与轮次间距。 */
+  compact?: boolean;
+}) {
   const view = useTranscript(
     useShallow((state) => {
       const view = state.bySession[sessionId];
       return view
         ? {
+            parentSessionId: view.info.parent_session_id,
             readOnly: view.readOnly,
             running: view.running,
             hasMore: view.hasMore,
@@ -156,16 +165,22 @@ export function ChatThread({ sessionId }: { sessionId: string }) {
   const context: TurnContext = useMemo(
     () => ({
       sessionId,
+      parentSessionId: view?.parentSessionId,
       readOnly: Boolean(view?.readOnly),
       running: Boolean(view?.running),
       widgets,
     }),
-    [sessionId, view?.readOnly, view?.running, widgets],
+    [sessionId, view?.parentSessionId, view?.readOnly, view?.running, widgets],
   );
   if (!view) return null;
 
   return (
-    <div className="moc-chat-pane relative flex min-h-0 flex-1 overflow-hidden">
+    <div
+      className={cn(
+        "moc-chat-pane relative flex min-h-0 flex-1 overflow-hidden",
+        compact && "moc-chat-pane-compact",
+      )}
+    >
       {/* key 按会话重挂：换会话时虚拟器与贴底状态都从零开始，不会沿用旧滚动位置。 */}
       <Conversation key={sessionId} className="flex-1">
         <TranscriptRows
@@ -175,6 +190,7 @@ export function ChatThread({ sessionId }: { sessionId: string }) {
           turnIds={turnIds}
           permissions={permissions}
           asks={asks}
+          compact={compact}
         />
         <ConversationScrollButton className="bottom-4 z-30 size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
       </Conversation>
@@ -226,6 +242,7 @@ function TranscriptRows({
   turnIds,
   permissions,
   asks,
+  compact,
 }: {
   sessionId: string;
   view: RowsView;
@@ -233,6 +250,7 @@ function TranscriptRows({
   turnIds: readonly string[];
   permissions: readonly PermissionRequestParams[];
   asks: readonly AskParams[];
+  compact: boolean;
 }) {
   const t = useT();
   const { scrollRef, stopScroll } = useStickToBottomContext();
@@ -258,9 +276,9 @@ function TranscriptRows({
     getItemKey: (index) => rowKey(rows[index]),
     anchorTo: anchorEnd ? "end" : "start",
     overscan: 5,
-    gap: 32,
-    paddingStart: 32,
-    paddingEnd: 64,
+    gap: compact ? 20 : 32,
+    paddingStart: compact ? 16 : 32,
+    paddingEnd: compact ? 32 : 64,
     // jsdom 与尚未完成布局的容器都测得 0 高，此时 range=null 一行不挂；
     // 0 高时给个兜底视口，真实尺寸一到就会被覆盖。
     observeElementRect: (instance, cb) =>
@@ -277,6 +295,7 @@ function TranscriptRows({
         return (
           <TurnView
             turnId={row.turnId}
+            first={row.index === 0 && !view.hasMore}
             last={row.index === lastIndex}
             liveStartedAt={row.index === lastIndex ? view.liveStartedAt : undefined}
             context={context}
@@ -389,11 +408,13 @@ function LoadOlder({ sessionId, loading }: { sessionId: string; loading: boolean
 
 const TurnView = memo(function TurnView({
   turnId,
+  first,
   last,
   liveStartedAt,
   context,
 }: {
   turnId: string;
+  first: boolean;
   last: boolean;
   liveStartedAt?: number;
   context: TurnContext;
@@ -401,10 +422,17 @@ const TurnView = memo(function TurnView({
   const turn = useTurn(context.sessionId, turnId);
   if (!turn) return null;
   const live = last && context.running;
+  // 子代理的首条任务指令来自父代理，收进左侧折叠条，避免在窄侧面板渲染成大块用户气泡。
+  const isInitialParentTask = Boolean(context.parentSessionId) && first;
   // 虚拟化后不在视口附近的行根本不挂载，contentVisibility 的占位尺寸反而干扰测量。
   return (
     <section className="flex flex-col gap-3">
-      {turn.user && <UserMessage block={turn.user} context={context} />}
+      {turn.user &&
+        (isInitialParentTask ? (
+          <ParentMessageFold block={turn.user} context={context} />
+        ) : (
+          <UserMessage block={turn.user} context={context} />
+        ))}
       {(turn.segments.length > 0 || live) && (
         <AssistantTurn
           turn={turn}
@@ -417,6 +445,93 @@ const TurnView = memo(function TurnView({
     </section>
   );
 });
+
+/** 子代理首条来自父代理的委派任务：默认折叠，点开呈灰底卡片，区分于人类用户的右侧气泡。 */
+function ParentMessageFold({
+  block,
+  context,
+}: {
+  block: Extract<Block, { kind: "user" }>;
+  context: TurnContext;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="group/parent flex h-7 w-fit max-w-full items-center gap-1.5 rounded-md text-ui text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <span>{t("act.msg_from_parent")}</span>
+        <ChevronRightIcon
+          className={cn(
+            "size-3.5 shrink-0 text-text-tertiary motion-safe:transition-transform",
+            open && "rotate-90",
+          )}
+        />
+      </button>
+      {open && (
+        <div className="group/pcard relative rounded-xl bg-code px-3.5 py-2.5 text-ui text-foreground">
+          <ImageThumbs sessionId={context.sessionId} images={block.images} className="mb-2" />
+          {block.attachments && block.attachments.length > 0 && (
+            <Attachments variant="inline" className="mb-2">
+              {block.attachments.map((attachment) => (
+                <Attachment
+                  data={{
+                    id: attachment.path,
+                    type: "file",
+                    url: "",
+                    filename: attachment.ref ?? attachment.path,
+                    mediaType: "text/plain",
+                  }}
+                  key={attachment.path}
+                  onClick={() =>
+                    attachment.kind === "dir"
+                      ? revealDir(context.sessionId, attachment.path)
+                      : openFile(context.sessionId, { kind: "fs", path: attachment.path })
+                  }
+                  title={attachment.path}
+                >
+                  <AttachmentPreview
+                    fallbackIcon={
+                      attachment.kind === "dir" ? (
+                        <RefKindIcon kind="dir" className="size-3" />
+                      ) : (
+                        <FileTypeIcon name={attachment.path} className="size-3" />
+                      )
+                    }
+                  />
+                  <AttachmentInfo />
+                </Attachment>
+              ))}
+            </Attachments>
+          )}
+          {block.text && (
+            <RefText
+              sessionId={context.sessionId}
+              text={block.text}
+              images={block.images}
+              attachments={block.attachments ?? []}
+            />
+          )}
+          {block.text && (
+            <div className="absolute top-2 right-2 opacity-0 transition-opacity group-hover/pcard:opacity-100 focus-within:opacity-100">
+              <IconButton
+                label={t("th.copy")}
+                size="xs"
+                onClick={() => copy(block.text, t("th.copied"))}
+              >
+                <CopyIcon />
+              </IconButton>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const ImageThumbs = memo(function ImageThumbs({
   sessionId,
@@ -819,7 +934,9 @@ function AssistantTurn({
       case "plan":
         return <PlanCard key={segment.id} sessionId={context.sessionId} block={segment.block} />;
       case "agent-result":
-        return <AgentResultCard key={segment.id} block={segment.block} />;
+        return (
+          <AgentResultCard key={segment.id} sessionId={context.sessionId} block={segment.block} />
+        );
       case "job-notice":
         return <JobNoticeCard key={segment.id} block={segment.block} />;
       case "notice":
