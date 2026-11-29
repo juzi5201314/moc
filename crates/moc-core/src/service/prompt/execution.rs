@@ -73,7 +73,7 @@ pub(super) async fn run_prompt_locked(
     let mut tool_cycles = ToolCycles::default();
     let mut state = record.state.lock().await;
     state.todo_reminders_sent = 0;
-    if run != PromptRun::Normal {
+    if !matches!(run, PromptRun::Normal | PromptRun::AgentUserWake) {
         // 重试与后台唤醒不落库用户消息，`prompt_sequence` 不会随 append 自增；
         // 这里显式推进一位，保证本次 `prompt_id` 与上一条提示不撞号（该计数由
         // transcript 推导、不落盘，协议层也不解释它，重启后重新计数即可）。

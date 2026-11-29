@@ -53,7 +53,7 @@ pub(super) async fn prepare(
     let mut replay_calls: Option<Vec<moc_llm::ToolCall>> = None;
     let mut input_image_names = Vec::new();
     let user_message = match run {
-        PromptRun::Normal => {
+        PromptRun::Normal | PromptRun::AgentUserWake => {
             let runtime = inner.runtime(&params.session_id).await;
             input_image_names = super::title::collect_image_names(&params.input);
             let message = project_input(
@@ -195,7 +195,8 @@ pub(super) async fn prepare(
         }
         None => None,
     };
-    let first_prompt = run == PromptRun::Normal && state_snapshot.prompt_sequence == 0;
+    let first_prompt =
+        matches!(run, PromptRun::Normal | PromptRun::AgentUserWake) && state_snapshot.prompt_sequence == 0;
     if let Some(user_message) = &user_message {
         match &agent_meta {
             Some(meta) => {
@@ -239,6 +240,18 @@ pub(super) async fn prepare(
                         .append_message(&params.session_id, user_message.clone(), None, None)
                         .await
                         .map_err(to_rpc)?;
+                    if run == PromptRun::AgentUserWake {
+                        update
+                            .emit(
+                                params.session_id.clone(),
+                                SessionUpdate::SteeringApplied {
+                                    id: 0,
+                                    text: user_message.text(),
+                                },
+                            )
+                            .await
+                            .map_err(protocol_to_rpc)?;
+                    }
                 }
             },
         }

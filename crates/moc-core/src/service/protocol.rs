@@ -177,6 +177,7 @@ impl AgentService for Core {
             params.session_id,
             params.target,
             params.message,
+            params.from_user,
         )
         .await
         .map_err(to_rpc)

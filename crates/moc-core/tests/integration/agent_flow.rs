@@ -93,6 +93,7 @@ async fn message_agent(
             session_id: parent_id.to_owned(),
             target: target.to_owned(),
             message: text.to_owned(),
+            from_user: false,
         })
         .await
 }

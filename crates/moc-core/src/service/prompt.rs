@@ -31,6 +31,8 @@ mod warnings;
 pub(crate) enum PromptRun {
     /// 普通提示：解析并校验新输入，写入用户消息。
     Normal,
+    /// 用户经 `agent/message`（`from_user = true`）唤醒空闲子代理：写入普通用户消息并回显 `SteeringApplied`。
+    AgentUserWake,
     /// 重试提示：剪掉失败尾部并按需重放工具，不追加用户消息。
     Retry,
     /// 后台唤醒：沿用现有上下文，不解析输入、不剪尾、不追加用户消息。

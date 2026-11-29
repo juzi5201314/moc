@@ -99,6 +99,7 @@ pub(super) async fn activate(
         agent,
         prompt_lock,
         retry,
+        emit_user,
     } = wakeup;
     let record = inner.sessions.get(&agent_id).await?;
     let session = record.state.lock().await.session.clone();
@@ -162,6 +163,8 @@ pub(super) async fn activate(
             prompt_lock,
             if retry {
                 PromptRun::Retry
+            } else if emit_user {
+                PromptRun::AgentUserWake
             } else {
                 PromptRun::Normal
             },
@@ -423,6 +426,7 @@ pub(crate) async fn retry_wakeup(
             agent: None,
             prompt_lock: Some(prompt_lock),
             retry: true,
+            emit_user: false,
         },
     )
     .await

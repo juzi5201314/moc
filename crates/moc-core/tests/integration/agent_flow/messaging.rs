@@ -304,6 +304,7 @@ async fn message_agent_to_a_sidekick_requires_the_sidekick_tool() {
             session_id: lead_id.clone(),
             target: sidekick.id.clone(),
             message: "wake up".into(),
+            from_user: false,
         })
         .await
         .expect_err("直接寻址 sidekick 必须失败");
@@ -313,5 +314,105 @@ async fn message_agent_to_a_sidekick_requires_the_sidekick_tool() {
             .contains("Address the sidekick through the sidekick tool"),
         "{error}"
     );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn from_user_message_writes_plain_user_entries_and_rejects_broadcast() {
+    let upstream = MockServer::builder().start().await;
+    let gate = support::Gate::new();
+    let held = gate.clone();
+    mount_router(&upstream, move |body| {
+        let text = body.to_string();
+        if text.contains("USER_WAKE") {
+            return yield_call("call_yield", "USER_WAKE_DONE");
+        }
+        if text.contains("USER_INJECT") {
+            return yield_call("call_yield", "USER_INJECT_DONE");
+        }
+        if text.contains("SLOW_TASK") {
+            held.wait();
+            return yield_call("call_yield", "SLOW_DONE");
+        }
+        text_response("PARENT_OK")
+    })
+    .await;
+    let harness = harness(&upstream).await;
+    let parent_id = harness.session(moc_protocol::SessionEngine::Standard).await;
+    let child_id = spawn_child(&harness, &parent_id, "SLOW_TASK").await;
+
+    // from_user 不允许广播或发往 parent。
+    assert!(
+        harness
+            .client
+            .call::<AgentMessage>(AgentMessageParams {
+                session_id: parent_id.clone(),
+                target: "all".into(),
+                message: "nope".into(),
+                from_user: true,
+            })
+            .await
+            .is_err()
+    );
+
+    // 运行中注入：必须写入普通用户消息（agent = None）并推 SteeringApplied。
+    let injected = harness
+        .client
+        .call::<AgentMessage>(AgentMessageParams {
+            session_id: parent_id.clone(),
+            target: child_id.clone(),
+            message: "USER_INJECT".into(),
+            from_user: true,
+        })
+        .await
+        .expect("from_user 注入成功");
+    assert_eq!(injected.receipts[0].outcome, AgentMessageOutcome::Injected);
+    gate.open();
+    let waited = wait_children(&harness, &parent_id, Some(vec![child_id.clone()]), Some(10)).await;
+    assert!(waited.settled);
+
+    // 空闲唤醒：同样写入普通用户消息并推 SteeringApplied，不包装 `<agent-message>`。
+    let woken = harness
+        .client
+        .call::<AgentMessage>(AgentMessageParams {
+            session_id: parent_id.clone(),
+            target: child_id.clone(),
+            message: "USER_WAKE".into(),
+            from_user: true,
+        })
+        .await
+        .expect("from_user 唤醒成功");
+    assert_eq!(woken.receipts[0].outcome, AgentMessageOutcome::Woken);
+    let waited = wait_children(&harness, &parent_id, Some(vec![child_id.clone()]), Some(10)).await;
+    assert!(waited.settled);
+
+    let child = harness
+        .client
+        .call::<SessionLoad>(SessionLoadParams {
+            omit_auxiliary: false,
+            session_id: child_id.clone(),
+            max_entries: None,
+            read_only: false,
+        })
+        .await
+        .expect("child transcript 可加载");
+    for expected in ["USER_INJECT", "USER_WAKE"] {
+        let entry = child
+            .entries
+            .iter()
+            .find(|entry| entry.message.text() == expected)
+            .unwrap_or_else(|| panic!("必须落盘用户消息 {expected}"));
+        assert!(entry.agent.is_none(), "from_user 不得带代理消息元信息");
+        let context = entry.context_message().expect("在上下文内");
+        assert_eq!(context.text(), expected, "模型上下文不得包裹 <agent-message>");
+        let echoed = harness.updates.lock().iter().any(|update| {
+            matches!(
+                update,
+                moc_protocol::methods::SessionUpdate::SteeringApplied { text, .. }
+                    if text == expected
+            )
+        });
+        assert!(echoed, "必须推送 SteeringApplied 让前端即时显示 {expected}");
+    }
     harness.close().await;
 }

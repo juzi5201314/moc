@@ -96,8 +96,9 @@ pub(crate) async fn message(
     session_id: String,
     target: String,
     text: String,
+    from_user: bool,
 ) -> Result<AgentMessageResult, CoreError> {
-    message_scoped(inner, request, session_id, target, text, None).await
+    message_scoped(inner, request, session_id, target, text, from_user, None).await
 }
 
 /// 仅 workflow driver 持有此入口，run 身份不会暴露为模型可传参数。
@@ -109,7 +110,16 @@ pub(crate) async fn message_workflow(
     target: String,
     text: String,
 ) -> Result<AgentMessageResult, CoreError> {
-    message_scoped(inner, request, session_id, target, text, Some(run_id)).await
+    message_scoped(
+        inner,
+        request,
+        session_id,
+        target,
+        text,
+        false,
+        Some(run_id),
+    )
+    .await
 }
 
 pub(super) async fn message_scoped(
@@ -118,10 +128,14 @@ pub(super) async fn message_scoped(
     session_id: String,
     target: String,
     text: String,
+    from_user: bool,
     workflow_run: Option<&str>,
 ) -> Result<AgentMessageResult, CoreError> {
     let text = validate_text(&text, "message")?;
     let target = validate_text(&target, "target")?;
+    if from_user && (target == BROADCAST_TARGET || target == PARENT_TARGET) {
+        return Err(invalid("from_user requires a specific subagent target"));
+    }
     let peers = peers(&inner, &session_id).await?;
     // 调用方自己已被父会话回退孤立：它发出的一切消息都属于死时间线。
     if let Some(parent_id) = peers.me.parent_session_id.as_deref()
@@ -136,18 +150,18 @@ pub(super) async fn message_scoped(
             peers.me.id
         )));
     }
-    let from = AgentMessageMeta {
+    let from = (!from_user).then(|| AgentMessageMeta {
         from_id: peers.me.id.clone(),
         from_title: peers.me.title.clone(),
         delivery: AgentMessageOutcome::Injected,
-    };
+    });
     let targets = resolve_targets(&peers, &target, peers.is_subagent())?;
     for target in &targets {
         workflow_scope::authorize_message(&inner, &peers.me, &target.session, workflow_run).await?;
     }
     let mut receipts = Vec::with_capacity(targets.len());
     for target in targets {
-        receipts.push(deliver(&inner, &request, &from, &target, &text).await);
+        receipts.push(deliver(&inner, &request, from.as_ref(), &target, &text).await);
     }
     Ok(AgentMessageResult { receipts })
 }
@@ -166,10 +180,11 @@ pub(super) fn receipt(
 }
 
 /// 投递一条消息：运行中的目标进收件箱，空闲目标唤醒一个新回合。
+/// `from` 为 `None` 表示人类用户直发，作为普通用户消息落盘且不包装 `<agent-message>`。
 pub(super) async fn deliver(
     inner: &Arc<CoreInner>,
     request: &RequestContext,
-    from: &AgentMessageMeta,
+    from: Option<&AgentMessageMeta>,
     target: &MessageTarget,
     text: &str,
 ) -> AgentMessageReceipt {
@@ -197,10 +212,10 @@ pub(super) async fn deliver(
             ),
         };
     };
-    let woken = AgentMessageMeta {
+    let woken = from.map(|meta| AgentMessageMeta {
         delivery: AgentMessageOutcome::Woken,
-        ..from.clone()
-    };
+        ..meta.clone()
+    });
     match &target.session.parent_session_id {
         Some(parent_id) => {
             // 提示锁可能先于旧 finish 释放；等收尾结束后才能重建条目，
@@ -223,9 +238,10 @@ pub(super) async fn deliver(
                 text.to_owned(),
                 cancel,
                 Wakeup {
-                    agent: Some(woken),
+                    agent: woken,
                     prompt_lock: Some(prompt_lock),
                     retry: false,
+                    emit_user: from.is_none(),
                 },
             )
             .await
@@ -243,13 +259,17 @@ pub(super) async fn deliver(
                         text: text.to_owned(),
                     }],
                     mode: None,
-                    agent_message: Some(woken),
+                    agent_message: woken,
                     goal_round: None,
                     max_turns: None,
                 },
                 record,
                 prompt_lock,
-                PromptRun::Normal,
+                if from.is_none() {
+                    PromptRun::AgentUserWake
+                } else {
+                    PromptRun::Normal
+                },
             )
             .await;
         }
@@ -260,7 +280,7 @@ pub(super) async fn deliver(
 /// 放入收件箱；队列满了就明确回报失败。
 pub(super) fn push_inbox(
     inbox: &mut AgentInbox,
-    from: &AgentMessageMeta,
+    from: Option<&AgentMessageMeta>,
     text: &str,
     target: &MessageTarget,
 ) -> AgentMessageReceipt {
@@ -272,14 +292,18 @@ pub(super) fn push_inbox(
         );
     }
     inbox.messages.push_back(PendingAgentMessage {
-        meta: from.clone(),
+        meta: from.cloned(),
         message: Message::user_text(text),
     });
     inbox.notify.notify_waiters();
-    receipt(target, from.delivery, None)
+    receipt(
+        target,
+        from.map_or(AgentMessageOutcome::Injected, |meta| meta.delivery),
+        None,
+    )
 }
 
-/// 把收件箱里的消息写入会话，并推送 `SessionUpdate::AgentMessage`。
+/// 把收件箱里的消息写入会话，并推送 `SessionUpdate::AgentMessage`（用户直发则推送 `SteeringApplied`）。
 pub(crate) async fn drain_inbox(
     inner: &CoreInner,
     updates: &UpdateSink,
@@ -299,7 +323,12 @@ pub(crate) async fn drain_inbox(
     let orphans = inner.sessions.orphan_marks(session).await;
     let pending: Vec<PendingAgentMessage> = pending
         .into_iter()
-        .filter(|queued| !orphans.contains(&queued.meta.from_id))
+        .filter(|queued| {
+            queued
+                .meta
+                .as_ref()
+                .is_none_or(|meta| !orphans.contains(&meta.from_id))
+        })
         .collect();
     let count = pending.len();
     if count == 0 {
@@ -337,31 +366,53 @@ pub(crate) async fn drain_inbox(
             let rewrite = crate::service::plugin_events::message_received(
                 host,
                 context,
-                "agent",
+                if meta.is_some() { "agent" } else { "user" },
                 &message.text(),
                 images,
-                Some(&meta),
+                meta.as_ref(),
             )
             .await;
             if let Some(text) = rewrite.text {
                 message = crate::service::plugin_events::rewrite_message_text(message, text);
             }
         }
-        inner
-            .sessions
-            .append_agent_message(session, message.clone(), meta.clone())
-            .await?;
-        if let Err(error) = updates
-            .emit(
-                session,
-                SessionUpdate::AgentMessage {
-                    meta,
-                    body: message.text(),
-                },
-            )
-            .await
-        {
-            tracing::warn!(session = %session, %error, "代理消息卡片推送失败");
+        match meta {
+            Some(meta) => {
+                inner
+                    .sessions
+                    .append_agent_message(session, message.clone(), meta.clone())
+                    .await?;
+                if let Err(error) = updates
+                    .emit(
+                        session,
+                        SessionUpdate::AgentMessage {
+                            meta,
+                            body: message.text(),
+                        },
+                    )
+                    .await
+                {
+                    tracing::warn!(session = %session, %error, "代理消息卡片推送失败");
+                }
+            }
+            None => {
+                inner
+                    .sessions
+                    .append_message(session, message.clone(), None, None)
+                    .await?;
+                if let Err(error) = updates
+                    .emit(
+                        session,
+                        SessionUpdate::SteeringApplied {
+                            id: 0,
+                            text: message.text(),
+                        },
+                    )
+                    .await
+                {
+                    tracing::warn!(session = %session, %error, "用户直发子代理消息推送失败");
+                }
+            }
         }
     }
     Ok(count)

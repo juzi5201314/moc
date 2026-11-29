@@ -297,6 +297,7 @@ impl Tool for MessageAgentTool {
                 ctx.session_id.clone(),
                 text(&args.target, "target")?,
                 text(&args.message, "message")?,
+                false,
             )
             .await
             .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?;

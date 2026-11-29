@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 3a87733d2dbf23ae
+// schema sha256: 83fe443426fbb4e9
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1383,6 +1383,10 @@ export interface AgentMessageMeta {
  * via the `definition` "AgentMessageParams".
  */
 export interface AgentMessageParams {
+  /**
+   * 是否由人类用户从前端直接发送；为 true 时作为普通用户消息写入目标子代理，不包装 `<agent-message>` 来源头。
+   */
+  from_user?: boolean;
   message: string;
   /**
    * 调用方会话 ID。

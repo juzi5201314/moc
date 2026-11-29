@@ -188,7 +188,7 @@ async fn deliver_handoff(
     let target = super::MessageTarget {
         session: target.clone(),
     };
-    let mut receipt = super::deliver(inner, request, &from, &target, message).await;
+    let mut receipt = super::deliver(inner, request, Some(&from), &target, message).await;
     if receipt.outcome == AgentMessageOutcome::Failed {
         // 「正在收尾」窗口：注册表里还是运行态。等它落定后再投一次；
         // 等待期间 lead 取消就不再投递。
@@ -212,7 +212,7 @@ async fn deliver_handoff(
             if cancel.is_cancelled() {
                 return Ok(Delivery::Cancelled);
             }
-            receipt = super::deliver(inner, request, &from, &target, message).await;
+            receipt = super::deliver(inner, request, Some(&from), &target, message).await;
         }
     }
     if receipt.outcome == AgentMessageOutcome::Failed {

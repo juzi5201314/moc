@@ -2206,6 +2206,7 @@ return {first, second};
                 session_id: session.clone(),
                 target: child.clone(),
                 message: "run 外追加任务".into(),
+                from_user: false,
             })
             .await
             .is_err()

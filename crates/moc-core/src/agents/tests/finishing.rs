@@ -78,6 +78,7 @@ async fn message_wakeup_waits_for_old_finish_before_replacing_agent() {
         session_id: parent_id.clone(),
         target: child.id.clone(),
         message: "SECOND_TASK".into(),
+        from_user: false,
     };
     let wakeup = tokio::spawn(async move { client.call::<AgentMessage>(params).await });
     timeout(Duration::from_secs(10), async {

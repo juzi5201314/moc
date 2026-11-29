@@ -90,6 +90,9 @@ pub struct AgentMessageParams {
     /// 代理 ID、`"parent"`（仅子代理可用）或 `"all"`（全部运行中的平级代理）。
     pub target: String,
     pub message: String,
+    /// 是否由人类用户从前端直接发送；为 true 时作为普通用户消息写入目标子代理，不包装 `<agent-message>` 来源头。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_user: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -364,6 +367,23 @@ mod tests {
             }))
             .is_err()
         );
+        let default_params: AgentMessageParams = serde_json::from_value(json!({
+            "session_id": "ses_parent",
+            "target": "ses_child",
+            "message": "hi"
+        }))
+        .unwrap();
+        assert!(!default_params.from_user);
+        assert!(serde_json::to_value(&default_params).unwrap().get("from_user").is_none());
+        let user_params: AgentMessageParams = serde_json::from_value(json!({
+            "session_id": "ses_parent",
+            "target": "ses_child",
+            "message": "hi",
+            "from_user": true
+        }))
+        .unwrap();
+        assert!(user_params.from_user);
+        assert_eq!(serde_json::to_value(&user_params).unwrap()["from_user"], json!(true));
         assert!(
             serde_json::from_value::<AgentMessageParams>(json!({
                 "session_id": "ses_parent",

@@ -48,9 +48,9 @@ pub(crate) struct AgentRuntime {
     pub activity: Option<String>,
 }
 
-/// 待投递的代理消息。
+/// 待投递的代理消息；`meta` 为 `None` 表示人类用户直发。
 pub(crate) struct PendingAgentMessage {
-    pub meta: AgentMessageMeta,
+    pub meta: Option<AgentMessageMeta>,
     pub message: Message,
 }
 
@@ -224,13 +224,15 @@ pub(crate) struct SpawnSpec {
 /// `spawn` 的首轮任务两者都为空；被代理消息唤醒时则带着来源信息和已占用的提示锁。
 #[derive(Default)]
 struct Wakeup {
-    /// 来源信息；写入会话后显示为 `IRC ◀` 卡片。
+    /// 来源信息；写入会话后显示为代理间消息，用户直发时为 `None`。
     agent: Option<AgentMessageMeta>,
     /// 派发前已抢占的提示锁。
     prompt_lock: Option<tokio::sync::OwnedMutexGuard<()>>,
     /// `sidekick` 工具的 `mode="retry"`：不带新消息重跑，`run_prompt_locked`
     /// 的 retry 分支负责剪尾并重放未执行的调用。
     retry: bool,
+    /// 用户通过 `agent/message`（`from_user = true`）唤醒时回显普通用户消息。
+    emit_user: bool,
 }
 
 /// 会话与其注册表状态的组合。
