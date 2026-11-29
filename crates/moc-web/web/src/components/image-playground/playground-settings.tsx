@@ -64,10 +64,20 @@ export function ImagePlaygroundSettingsSection() {
   const committedQualityRef = useRef(85);
   const committedAnimQualityRef = useRef(80);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick 显式触发重试拉取
   useEffect(() => {
-    void refreshConfig().catch(() => undefined);
-  }, [refreshConfig]);
+    let alive = true;
+    setLoadError(null);
+    void refreshConfig().catch((error: unknown) => {
+      if (alive) setLoadError(error instanceof Error ? error.message : String(error));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [refreshConfig, reloadTick]);
 
   useEffect(() => {
     if (!config) return;
@@ -81,6 +91,18 @@ export function ImagePlaygroundSettingsSection() {
   }, [config]);
 
   if (!config) {
+    if (loadError) {
+      return (
+        <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
+          <p role="alert" className="max-w-md text-sm text-destructive">
+            {t("sd.load_failed", { error: loadError })}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => setReloadTick((n) => n + 1)}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      );
+    }
     return (
       <div className="flex justify-center py-16 text-text-tertiary">
         <Loader2Icon className="size-5 animate-spin" />
