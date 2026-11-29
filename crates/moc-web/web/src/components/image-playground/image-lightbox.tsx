@@ -7,6 +7,7 @@ import {
   DownloadIcon,
   FolderOpenIcon,
   PencilIcon,
+  PenToolIcon,
   StarIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -17,6 +18,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { relativeTime } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { pgImageUrl, revealPgImage } from "@/lib/image-playground-api";
+import { openPlaygroundAnnotate } from "@/lib/sketch-actions";
 import { cn } from "@/lib/utils";
 import { useImagePlayground } from "@/store/image-playground";
 import { formatFileSize } from "./image-card";
@@ -99,12 +101,25 @@ export function ImageLightbox() {
               <StarIcon className={cn(image.favorite && "fill-current text-amber-500")} />
             </IconButton>
             {image.format.toLowerCase() !== "avif" && (
-              <IconButton
-                label={t("ip.ctx_edit_with")}
-                onClick={() => void editWithImage(image.id)}
-              >
-                <PencilIcon />
-              </IconButton>
+              <>
+                <IconButton
+                  label={t("ip.ctx_edit_with")}
+                  onClick={() => void editWithImage(image.id)}
+                >
+                  <PencilIcon />
+                </IconButton>
+                <IconButton
+                  label={t("ip.ctx_annotate_edit")}
+                  onClick={() =>
+                    openPlaygroundAnnotate({
+                      src: pgImageUrl(image.id, false, `${image.format}-${image.size_bytes}`),
+                      name: image.filename,
+                    })
+                  }
+                >
+                  <PenToolIcon />
+                </IconButton>
+              </>
             )}
             <IconButton
               label={t("ip.ctx_download")}

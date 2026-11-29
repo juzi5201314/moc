@@ -2,10 +2,17 @@
 
 import { nanoid } from "nanoid";
 import { create } from "zustand";
+import type { SketchDocument } from "@/components/sketch/types";
 import { remapFileRefs, remapImageRefs, uniqueRefName } from "@/lib/refs";
 import type { ImageSource, InputPart, PromptMode } from "@/protocol/types";
 
-export type Attachment = { id: string; name: string; source: ImageSource };
+export type Attachment = {
+  id: string;
+  name: string;
+  source: ImageSource;
+  /** 草图矢量源数据：仅在前端内存保留，用于发送前无损二次编辑，不发给后端。 */
+  sketch?: SketchDocument;
+};
 
 /** 按路径引用的文件：正文用 `#name` 指代；core 只拿到路径与大小，不内联内容。 */
 export type ComposerFile = {
@@ -40,6 +47,8 @@ export type ComposerState = {
   pending: Record<string, PendingItem[]>;
   setText: (sessionId: string, text: string) => void;
   addImage: (sessionId: string, image: Attachment) => void;
+  /** 原地更新已有图片附件（草图二次编辑/底图标注替换模式，保持 `#N` 序号不变）。 */
+  updateImage: (sessionId: string, id: string, patch: Partial<Omit<Attachment, "id">>) => void;
   /** 删除图片并改写正文：它的 `#N` 引用随之删除，后面的序号依次前移。 */
   removeImage: (sessionId: string, id: string) => void;
   addFile: (sessionId: string, file: ComposerFile) => void;
@@ -69,6 +78,20 @@ export const useComposer = create<ComposerState>()((set) => ({
       const draft = state.drafts[sessionId] ?? EMPTY;
       return {
         drafts: { ...state.drafts, [sessionId]: { ...draft, images: [...draft.images, image] } },
+      };
+    }),
+  updateImage: (sessionId, id, patch) =>
+    set((state) => {
+      const draft = state.drafts[sessionId];
+      if (!draft) return {};
+      return {
+        drafts: {
+          ...state.drafts,
+          [sessionId]: {
+            ...draft,
+            images: draft.images.map((image) => (image.id === id ? { ...image, ...patch } : image)),
+          },
+        },
       };
     }),
   removeImage: (sessionId, id) =>

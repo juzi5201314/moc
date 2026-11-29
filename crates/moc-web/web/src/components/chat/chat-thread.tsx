@@ -50,6 +50,7 @@ import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
 import { type MsgKey, t, useT } from "@/lib/i18n";
 import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
+import { openSessionSketch } from "@/lib/sketch-actions";
 import { type Block, finishLabel } from "@/lib/transcript-model";
 import {
   formatDuration,
@@ -418,9 +419,11 @@ const TurnView = memo(function TurnView({
 });
 
 const ImageThumbs = memo(function ImageThumbs({
+  sessionId,
   images,
   className,
 }: {
+  sessionId: string;
   images: ImageSource[];
   className?: string;
 }) {
@@ -458,6 +461,15 @@ const ImageThumbs = memo(function ImageThumbs({
         alt={t("th.image_preview")}
         title={t("th.image_preview")}
         onOpenChange={(open) => !open && setPreview(null)}
+        onAnnotate={
+          preview
+            ? () => {
+                const src = preview;
+                setPreview(null);
+                openSessionSketch(sessionId, { backgroundImage: { src } });
+              }
+            : undefined
+        }
       />
     </>
   );
@@ -477,7 +489,7 @@ function UserMessage({
 
   return (
     <div className="group/user flex flex-col items-end gap-1">
-      <ImageThumbs images={block.images} className="justify-end" />
+      <ImageThumbs sessionId={context.sessionId} images={block.images} className="justify-end" />
       {block.attachments && block.attachments.length > 0 && (
         <Attachments variant="inline" className="justify-end">
           {block.attachments.map((attachment) => (

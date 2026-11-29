@@ -2,6 +2,7 @@
 
 import { nanoid } from "nanoid";
 import { create } from "zustand";
+import type { SketchDocument } from "@/components/sketch/types";
 import {
   type ConvertFormat,
   type ConvertImageResponse,
@@ -45,6 +46,8 @@ export type DraftUpload = {
   id: string;
   file: File;
   previewUrl: string;
+  /** 画板草图矢量源数据：仅前端内存保留，发送前可无损二次编辑。 */
+  sketch?: SketchDocument;
 };
 
 export type SessionDraft = {
@@ -130,6 +133,19 @@ export type ImagePlaygroundState = {
 
   updateDraft: (sessionId: string, updater: (prev: SessionDraft) => SessionDraft) => void;
   addUploadFiles: (sessionId: string, files: File[]) => void;
+  addSketchUpload: (sessionId: string, file: File, sketch: SketchDocument) => void;
+  replaceUploadFile: (
+    sessionId: string,
+    uploadId: string,
+    file: File,
+    sketch?: SketchDocument,
+  ) => void;
+  replaceRefWithUpload: (
+    sessionId: string,
+    imageId: string,
+    file: File,
+    sketch?: SketchDocument,
+  ) => void;
   removeUploadFile: (sessionId: string, uploadId: string) => void;
   toggleRefImage: (sessionId: string, imageId: string) => void;
   removeRefImage: (sessionId: string, imageId: string) => void;
@@ -540,6 +556,50 @@ export const useImagePlayground = create<ImagePlaygroundState>()((set, get) => (
     get().updateDraft(sessionId, (prev) => ({
       ...prev,
       uploads: [...prev.uploads, ...added],
+    }));
+  },
+
+  addSketchUpload: (sessionId, file, sketch) => {
+    const entry: DraftUpload = {
+      id: nanoid(),
+      file,
+      previewUrl: URL.createObjectURL(file),
+      sketch,
+    };
+    get().updateDraft(sessionId, (prev) => ({
+      ...prev,
+      uploads: [...prev.uploads, entry],
+    }));
+  },
+
+  replaceUploadFile: (sessionId, uploadId, file, sketch) => {
+    const previewUrl = URL.createObjectURL(file);
+    get().updateDraft(sessionId, (prev) => {
+      const target = prev.uploads.find((u) => u.id === uploadId);
+      if (!target) {
+        return { ...prev, uploads: [...prev.uploads, { id: nanoid(), file, previewUrl, sketch }] };
+      }
+      URL.revokeObjectURL(target.previewUrl);
+      return {
+        ...prev,
+        uploads: prev.uploads.map((u) =>
+          u.id === uploadId ? { ...u, file, previewUrl, sketch } : u,
+        ),
+      };
+    });
+  },
+
+  replaceRefWithUpload: (sessionId, imageId, file, sketch) => {
+    const entry: DraftUpload = {
+      id: nanoid(),
+      file,
+      previewUrl: URL.createObjectURL(file),
+      sketch,
+    };
+    get().updateDraft(sessionId, (prev) => ({
+      ...prev,
+      refImageIds: prev.refImageIds.filter((id) => id !== imageId),
+      uploads: [...prev.uploads, entry],
     }));
   },
 

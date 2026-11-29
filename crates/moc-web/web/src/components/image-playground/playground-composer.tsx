@@ -6,14 +6,17 @@ import {
   BookmarkPlusIcon,
   CheckIcon,
   ChevronRightIcon,
+  EyeIcon,
   FolderIcon,
   ImageIcon,
   PaperclipIcon,
+  PenToolIcon,
   Settings2Icon,
   SlidersHorizontalIcon,
   SparklesIcon,
   SquareIcon,
   StarIcon,
+  Trash2Icon,
 } from "lucide-react";
 import {
   type ClipboardEvent,
@@ -32,6 +35,8 @@ import {
   Attachments,
 } from "@/components/ai-elements/attachments";
 import { CHIP } from "@/components/chat/composer-parts";
+import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import type { SketchDocument } from "@/components/sketch/types";
 import {
   Command,
   CommandEmpty,
@@ -40,6 +45,13 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -59,7 +71,8 @@ import {
   pgImageUrl,
 } from "@/lib/image-playground-api";
 import { cn } from "@/lib/utils";
-import { useImagePlayground } from "@/store/image-playground";
+import { type DraftUpload, useImagePlayground } from "@/store/image-playground";
+import { openSketch } from "@/store/sketch";
 import { openSettings } from "@/store/ui";
 
 const UNSET = "__unset__";
@@ -114,6 +127,11 @@ export function PlaygroundComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<
+    | { kind: "upload"; upload: DraftUpload }
+    | { kind: "ref"; id: string; src: string; name: string }
+    | null
+  >(null);
 
   const draft = useImagePlayground((s) => s.drafts[sessionId]);
   const running = useImagePlayground((s) => Boolean(s.runningBySession[sessionId]));
@@ -123,6 +141,9 @@ export function PlaygroundComposer({
   const imagesById = useImagePlayground((s) => s.imagesById);
   const updateDraft = useImagePlayground((s) => s.updateDraft);
   const addUploadFiles = useImagePlayground((s) => s.addUploadFiles);
+  const addSketchUpload = useImagePlayground((s) => s.addSketchUpload);
+  const replaceUploadFile = useImagePlayground((s) => s.replaceUploadFile);
+  const replaceRefWithUpload = useImagePlayground((s) => s.replaceRefWithUpload);
   const removeUploadFile = useImagePlayground((s) => s.removeUploadFile);
   const removeRefImage = useImagePlayground((s) => s.removeRefImage);
   const submitGenerate = useImagePlayground((s) => s.submitGenerate);
@@ -174,6 +195,54 @@ export function PlaygroundComposer({
     addUploadFiles(sessionId, files);
   };
 
+  const openNewSketch = () => {
+    openSketch({
+      allowReplace: false,
+      onConfirm: (result) => {
+        addSketchUpload(sessionId, result.file, result.document);
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      },
+    });
+  };
+
+  const annotateUpload = (upload: DraftUpload) => {
+    setPreviewTarget(null);
+    openSketch({
+      initialDocument: upload.sketch,
+      backgroundImage: upload.sketch
+        ? undefined
+        : { src: upload.previewUrl, name: upload.file.name },
+      defaultName: upload.file.name,
+      allowReplace: true,
+      onConfirm: (result) => {
+        if (result.mode === "replace") {
+          replaceUploadFile(sessionId, upload.id, result.file, result.document);
+        } else {
+          addSketchUpload(sessionId, result.file, result.document);
+        }
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      },
+    });
+  };
+
+  const annotateRef = (id: string, src: string, name: string, sketch?: SketchDocument) => {
+    setPreviewTarget(null);
+    openSketch({
+      initialDocument: sketch,
+      backgroundImage: sketch ? undefined : { src, name },
+      defaultName: name,
+      allowReplace: true,
+      onConfirm: (result) => {
+        if (result.mode === "replace") {
+          replaceRefWithUpload(sessionId, id, result.file, result.document);
+        } else {
+          addSketchUpload(sessionId, result.file, result.document);
+        }
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      },
+    });
+  };
+
   const card = (
     // biome-ignore lint/a11y/noStaticElementInteractions: 拖放图片文件上传参考图区域
     <div
@@ -209,38 +278,110 @@ export function PlaygroundComposer({
           <Attachments variant="grid" className="px-3 pt-3">
             {refImageIds.map((id) => {
               const img = imagesById[id];
+              const url = pgImageUrl(id);
+              const name = img?.filename || id;
               return (
-                <Attachment
-                  key={`ref-${id}`}
-                  data={{
-                    id: `ref-${id}`,
-                    type: "file",
-                    filename: img?.filename || id,
-                    mediaType: img?.mime_type || "image/png",
-                    url: pgImageUrl(id),
-                  }}
-                  onRemove={() => removeRefImage(sessionId, id)}
-                >
-                  <AttachmentPreview />
-                  <AttachmentRemove label={t("common.remove")} />
-                </Attachment>
+                <ContextMenu key={`ref-${id}`}>
+                  <ContextMenuTrigger asChild>
+                    <Attachment
+                      data={{
+                        id: `ref-${id}`,
+                        type: "file",
+                        filename: name,
+                        mediaType: img?.mime_type || "image/png",
+                        url,
+                      }}
+                      onRemove={() => removeRefImage(sessionId, id)}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTarget({ kind: "ref", id, src: url, name })}
+                        aria-label={t("th.image_preview")}
+                        className="size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand"
+                      >
+                        <AttachmentPreview />
+                      </button>
+                      <AttachmentRemove label={t("common.remove")} />
+                    </Attachment>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent className="w-44 rounded-xl border-0 bg-popover p-1 shadow-[var(--elevation-popover)]">
+                    <ContextMenuItem
+                      className="rounded-lg text-ui"
+                      onSelect={() => setPreviewTarget({ kind: "ref", id, src: url, name })}
+                    >
+                      <EyeIcon className="size-4" />
+                      {t("th.image_preview")}
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      className="rounded-lg text-ui"
+                      onSelect={() => annotateRef(id, url, name)}
+                    >
+                      <PenToolIcon className="size-4" />
+                      {t("sk.annotate")}
+                    </ContextMenuItem>
+                    <ContextMenuSeparator className="bg-border-subtle" />
+                    <ContextMenuItem
+                      variant="destructive"
+                      className="rounded-lg text-ui"
+                      onSelect={() => removeRefImage(sessionId, id)}
+                    >
+                      <Trash2Icon className="size-4" />
+                      {t("common.remove")}
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenu>
               );
             })}
             {uploads.map((up) => (
-              <Attachment
-                key={up.id}
-                data={{
-                  id: up.id,
-                  type: "file",
-                  filename: up.file.name || "image",
-                  mediaType: up.file.type || "image/png",
-                  url: up.previewUrl,
-                }}
-                onRemove={() => removeUploadFile(sessionId, up.id)}
-              >
-                <AttachmentPreview />
-                <AttachmentRemove label={t("common.remove")} />
-              </Attachment>
+              <ContextMenu key={up.id}>
+                <ContextMenuTrigger asChild>
+                  <Attachment
+                    data={{
+                      id: up.id,
+                      type: "file",
+                      filename: up.file.name || "image",
+                      mediaType: up.file.type || "image/png",
+                      url: up.previewUrl,
+                    }}
+                    onRemove={() => removeUploadFile(sessionId, up.id)}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTarget({ kind: "upload", upload: up })}
+                      aria-label={t("th.image_preview")}
+                      className="size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand"
+                    >
+                      <AttachmentPreview />
+                    </button>
+                    <AttachmentRemove label={t("common.remove")} />
+                  </Attachment>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="w-44 rounded-xl border-0 bg-popover p-1 shadow-[var(--elevation-popover)]">
+                  <ContextMenuItem
+                    className="rounded-lg text-ui"
+                    onSelect={() => setPreviewTarget({ kind: "upload", upload: up })}
+                  >
+                    <EyeIcon className="size-4" />
+                    {t("th.image_preview")}
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    className="rounded-lg text-ui"
+                    onSelect={() => annotateUpload(up)}
+                  >
+                    <PenToolIcon className="size-4" />
+                    {up.sketch ? t("sk.edit_sketch") : t("sk.annotate")}
+                  </ContextMenuItem>
+                  <ContextMenuSeparator className="bg-border-subtle" />
+                  <ContextMenuItem
+                    variant="destructive"
+                    className="rounded-lg text-ui"
+                    onSelect={() => removeUploadFile(sessionId, up.id)}
+                  >
+                    <Trash2Icon className="size-4" />
+                    {t("common.remove")}
+                  </ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
             ))}
           </Attachments>
         )}
@@ -291,6 +432,20 @@ export function PlaygroundComposer({
               </button>
             </TooltipTrigger>
             <TooltipContent side="top">{t("ip.add_ref_image")}</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={openNewSketch}
+                className={cn(CHIP, "w-8 justify-center px-0")}
+                aria-label={t("ac.draw_sketch")}
+              >
+                <PenToolIcon className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">{t("ac.draw_sketch")}</TooltipContent>
           </Tooltip>
 
           <ParamsPopover
@@ -355,6 +510,34 @@ export function PlaygroundComposer({
           </div>
         </div>
       </div>
+      <ImagePreviewDialog
+        open={previewTarget !== null}
+        src={
+          previewTarget?.kind === "upload"
+            ? previewTarget.upload.previewUrl
+            : (previewTarget?.src ?? null)
+        }
+        alt={
+          previewTarget?.kind === "upload"
+            ? previewTarget.upload.file.name || t("th.image_preview")
+            : (previewTarget?.name ?? t("th.image_preview"))
+        }
+        title={t("th.image_preview")}
+        onOpenChange={(open) => !open && setPreviewTarget(null)}
+        annotateLabel={
+          previewTarget?.kind === "upload" && previewTarget.upload.sketch
+            ? t("sk.edit_sketch")
+            : t("sk.annotate")
+        }
+        onAnnotate={
+          previewTarget
+            ? () => {
+                if (previewTarget.kind === "upload") annotateUpload(previewTarget.upload);
+                else annotateRef(previewTarget.id, previewTarget.src, previewTarget.name);
+              }
+            : undefined
+        }
+      />
     </div>
   );
 

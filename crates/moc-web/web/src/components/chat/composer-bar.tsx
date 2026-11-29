@@ -3,7 +3,16 @@
 // 有效引用（命令、`@` 路径、资源 URI、`#N` 图片、`#name` 文件）在输入框里渲染成整体控件。
 
 import type { EditorView } from "@codemirror/view";
-import { ArrowUpIcon, ListPlusIcon, Loader2Icon, LockIcon, SquareIcon } from "lucide-react";
+import {
+  ArrowUpIcon,
+  EyeIcon,
+  ListPlusIcon,
+  Loader2Icon,
+  LockIcon,
+  PenToolIcon,
+  SquareIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { nanoid } from "nanoid";
 import { type DragEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -15,8 +24,16 @@ import {
   Attachments,
 } from "@/components/ai-elements/attachments";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import type { SketchResult } from "@/components/sketch/types";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -53,6 +70,7 @@ import { reacquire, togglePlanMode } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
 import { useSessions } from "@/store/sessions";
+import { openSketch } from "@/store/sketch";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { AddContextMenu, type AttachKind } from "./add-context-menu";
@@ -193,7 +211,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   };
   /** 逐字键入中的光标位置：覆盖它的引用还在输入，不成形为控件；移动光标或非键入改动即清除。 */
   const [typingAt, setTypingAt] = useState<number | null>(null);
-  const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
+  const [previewImage, setPreviewImage] = useState<ComposerAttachment | null>(null);
   const [reading, setReading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -740,6 +758,57 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       },
     });
 
+  /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处。 */
+  const applySketchResult = (result: SketchResult, replaceId?: string) => {
+    if (!acceptsImages) {
+      void addFiles([result.file]);
+      return;
+    }
+    const source: ImageSource = {
+      Base64: { media_type: result.mediaType, data: result.base64 },
+    };
+    const composer = useComposer.getState();
+    const exists =
+      replaceId !== undefined &&
+      (composer.drafts[sessionId]?.images.some((img) => img.id === replaceId) ?? false);
+    if (result.mode === "replace" && replaceId && exists) {
+      composer.updateImage(sessionId, replaceId, {
+        name: result.file.name,
+        source,
+        sketch: result.document,
+      });
+    } else {
+      composer.addImage(sessionId, {
+        id: nanoid(),
+        name: result.file.name,
+        source,
+        sketch: result.document,
+      });
+      insertRef(`#${useComposer.getState().drafts[sessionId]?.images.length ?? 1}`);
+    }
+    requestAnimationFrame(() => editorRef.current?.focus());
+  };
+
+  /** 打开空画板绘制新草图。 */
+  const openDrawSketch = () => {
+    openSketch({
+      allowReplace: false,
+      onConfirm: (result) => applySketchResult(result),
+    });
+  };
+
+  /** 对草稿中的图片附件打开画板（草图无损二次编辑，普通图片打底标注，支持 Replace/Append 切换）。 */
+  const editDraftImage = (image: ComposerAttachment) => {
+    setPreviewImage(null);
+    openSketch({
+      initialDocument: image.sketch,
+      backgroundImage: image.sketch ? undefined : { src: imageUrl(image.source), name: image.name },
+      defaultName: image.name,
+      allowReplace: true,
+      onConfirm: (result) => applySketchResult(result, image.id),
+    });
+  };
+
   const onPaste = (event: ClipboardEvent, view: EditorView): boolean => {
     const data = event.clipboardData;
     if (!data) return false;
@@ -1233,34 +1302,60 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             {images.length > 0 && (
               <Attachments variant="grid" className="px-3 pt-3">
                 {images.map((image, index) => (
-                  <Attachment
-                    key={image.id}
-                    data={{
-                      id: image.id,
-                      type: "file",
-                      filename: image.name,
-                      mediaType:
-                        "Base64" in image.source ? image.source.Base64.media_type : "image/*",
-                      url: imageUrl(image.source),
-                    }}
-                    onRemove={() => useComposer.getState().removeImage(sessionId, image.id)}
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPreviewImage({ src: imageUrl(image.source), name: image.name })
-                      }
-                      aria-label={t("th.image_preview")}
-                      className="size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand"
-                    >
-                      <AttachmentPreview />
-                    </button>
-                    {/* 正文用 `#N` 指代这张图 */}
-                    <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-[10px] leading-4 font-medium text-foreground tabular-nums">
-                      #{index + 1}
-                    </span>
-                    <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />
-                  </Attachment>
+                  <ContextMenu key={image.id}>
+                    <ContextMenuTrigger asChild>
+                      <Attachment
+                        data={{
+                          id: image.id,
+                          type: "file",
+                          filename: image.name,
+                          mediaType:
+                            "Base64" in image.source ? image.source.Base64.media_type : "image/*",
+                          url: imageUrl(image.source),
+                        }}
+                        onRemove={() => useComposer.getState().removeImage(sessionId, image.id)}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setPreviewImage(image)}
+                          aria-label={t("th.image_preview")}
+                          className="size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand"
+                        >
+                          <AttachmentPreview />
+                        </button>
+                        {/* 正文用 `#N` 指代这张图 */}
+                        <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-[10px] leading-4 font-medium text-foreground tabular-nums">
+                          #{index + 1}
+                        </span>
+                        <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />
+                      </Attachment>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent className="w-44 rounded-xl border-0 bg-popover p-1 shadow-[var(--elevation-popover)]">
+                      <ContextMenuItem
+                        className="rounded-lg text-ui"
+                        onSelect={() => setPreviewImage(image)}
+                      >
+                        <EyeIcon className="size-4" />
+                        {t("th.image_preview")}
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        className="rounded-lg text-ui"
+                        onSelect={() => editDraftImage(image)}
+                      >
+                        <PenToolIcon className="size-4" />
+                        {image.sketch ? t("sk.edit_sketch") : t("sk.annotate")}
+                      </ContextMenuItem>
+                      <ContextMenuSeparator className="bg-border-subtle" />
+                      <ContextMenuItem
+                        variant="destructive"
+                        className="rounded-lg text-ui"
+                        onSelect={() => useComposer.getState().removeImage(sessionId, image.id)}
+                      >
+                        <Trash2Icon className="size-4" />
+                        {t("common.remove")}
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
                 ))}
               </Attachments>
             )}
@@ -1426,6 +1521,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 canReference={!isDraft}
                 onUpload={() => fileInputRef.current?.click()}
                 onBrowseServer={browseServer}
+                onDrawSketch={openDrawSketch}
                 onInsert={insertTrigger}
                 onClose={() => editorRef.current?.focus()}
               />
@@ -1513,10 +1609,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           </div>
           <ImagePreviewDialog
             open={previewImage !== null}
-            src={previewImage?.src ?? null}
+            src={previewImage ? imageUrl(previewImage.source) : null}
             alt={previewImage?.name ?? t("th.image_preview")}
             title={t("th.image_preview")}
             onOpenChange={(open) => !open && setPreviewImage(null)}
+            annotateLabel={previewImage?.sketch ? t("sk.edit_sketch") : t("sk.annotate")}
+            onAnnotate={previewImage ? () => editDraftImage(previewImage) : undefined}
           />
         </div>
       </div>

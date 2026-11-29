@@ -7,6 +7,7 @@ import {
   FolderIcon,
   HistoryIcon,
   PackageIcon,
+  PenToolIcon,
   PlusIcon,
   ServerIcon,
   SquareSlashIcon,
@@ -44,6 +45,7 @@ export function AddContextMenu({
   canReference,
   onUpload,
   onBrowseServer,
+  onDrawSketch,
   onInsert,
   onClose,
 }: {
@@ -56,6 +58,8 @@ export function AddContextMenu({
   onUpload: () => void;
   /** 服务端文件选取器：直接引用 core 所在机器上的文件，不复制。 */
   onBrowseServer: () => void;
+  /** 打开矢量草图画板：绘制完成后附到输入框。 */
+  onDrawSketch?: () => void;
   onInsert: (prefix: string, kind?: AttachKind) => void;
   /** 菜单关闭后把焦点还给输入框，插入前缀后可直接接着打字。 */
   onClose: () => void;
@@ -105,6 +109,16 @@ export function AddContextMenu({
           <ServerIcon />
           {t("ac.server")}
         </DropdownMenuItem>
+        {onDrawSketch && (
+          <DropdownMenuItem
+            onSelect={() => {
+              pending.current = onDrawSketch;
+            }}
+          >
+            <PenToolIcon />
+            {t("ac.draw_sketch")}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         {ITEMS.map((item) => (
           <DropdownMenuItem

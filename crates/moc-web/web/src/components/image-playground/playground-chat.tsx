@@ -1,7 +1,7 @@
 // Image Playground 会话对话视图：每一次消息是一次独立的 OpenAI Images API 调用。
 
 import { AlertCircleIcon, BookmarkPlusIcon, CopyIcon, RotateCcwIcon } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   Conversation,
@@ -9,6 +9,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { PlainLines } from "@/components/common/plain-lines";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ import {
   pgImageUrl,
   pgUploadUrl,
 } from "@/lib/image-playground-api";
+import { openPlaygroundAnnotate } from "@/lib/sketch-actions";
 import { cn } from "@/lib/utils";
 import { PLAYGROUND_DRAFT_ID, useImagePlayground } from "@/store/image-playground";
 import { formatFileSize, ImageCard } from "./image-card";
@@ -114,6 +116,7 @@ export function PlaygroundChatView() {
 
 function TurnItem({ sessionId, turn }: { sessionId: string; turn: PlaygroundTurn }) {
   const t = useT();
+  const [previewUpload, setPreviewUpload] = useState<{ src: string; name: string } | null>(null);
   const imagesById = useImagePlayground((s) => s.imagesById);
   const setLightbox = useImagePlayground((s) => s.setLightbox);
   const retryTurn = useImagePlayground((s) => s.retryTurn);
@@ -147,7 +150,10 @@ function TurnItem({ sessionId, turn }: { sessionId: string; turn: PlaygroundTurn
                   // biome-ignore lint/suspicious/noArrayIndexKey: 输入附件只读
                   key={idx}
                   type="button"
-                  onClick={() => input.image_id && setLightbox(input.image_id, [input.image_id])}
+                  onClick={() => {
+                    if (input.image_id) setLightbox(input.image_id, [input.image_id]);
+                    else setPreviewUpload({ src, name: input.filename });
+                  }}
                   className="size-16 overflow-hidden rounded-xl bg-card ring-1 ring-inset ring-border-subtle"
                   title={input.filename}
                 >
@@ -286,6 +292,22 @@ function TurnItem({ sessionId, turn }: { sessionId: string; turn: PlaygroundTurn
           )}
         </div>
       )}
+      <ImagePreviewDialog
+        open={previewUpload !== null}
+        src={previewUpload?.src ?? null}
+        alt={previewUpload?.name ?? t("th.image_preview")}
+        title={t("th.image_preview")}
+        onOpenChange={(open) => !open && setPreviewUpload(null)}
+        onAnnotate={
+          previewUpload
+            ? () => {
+                const target = previewUpload;
+                setPreviewUpload(null);
+                openPlaygroundAnnotate(target);
+              }
+            : undefined
+        }
+      />
     </section>
   );
 }

@@ -11,6 +11,7 @@ import {
   FolderInputIcon,
   FolderOpenIcon,
   PencilIcon,
+  PenToolIcon,
   StarIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -32,6 +33,7 @@ import {
   pgImageUrl,
   revealPgImage,
 } from "@/lib/image-playground-api";
+import { openPlaygroundAnnotate } from "@/lib/sketch-actions";
 import { cn } from "@/lib/utils";
 import { useImagePlayground } from "@/store/image-playground";
 
@@ -247,13 +249,22 @@ export function ImageCard({
           {t("ip.ctx_preview")}
         </ContextMenuItem>
         {!isAvif && (
-          <ContextMenuItem
-            className="rounded-lg text-ui"
-            onSelect={() => void editWithImage(image.id)}
-          >
-            <PencilIcon className="size-4" />
-            {t("ip.ctx_edit_with")}
-          </ContextMenuItem>
+          <>
+            <ContextMenuItem
+              className="rounded-lg text-ui"
+              onSelect={() => void editWithImage(image.id)}
+            >
+              <PencilIcon className="size-4" />
+              {t("ip.ctx_edit_with")}
+            </ContextMenuItem>
+            <ContextMenuItem
+              className="rounded-lg text-ui"
+              onSelect={() => openPlaygroundAnnotate({ src, name: image.filename })}
+            >
+              <PenToolIcon className="size-4" />
+              {t("ip.ctx_annotate_edit")}
+            </ContextMenuItem>
+          </>
         )}
         <ContextMenuItem className="rounded-lg text-ui" onSelect={onFavorite}>
           <StarIcon className={cn("size-4", image.favorite && "fill-current text-amber-500")} />

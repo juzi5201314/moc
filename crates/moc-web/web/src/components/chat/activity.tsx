@@ -6,6 +6,7 @@ import { ChevronRightIcon, CircleAlertIcon, ForwardIcon, Loader2Icon } from "luc
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { NoticeScope, toolBody } from "@/components/chat/tool-views";
 import { PlainLines } from "@/components/common/plain-lines";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
@@ -20,6 +21,7 @@ import {
 import { parseLinkTarget } from "@/lib/file-target";
 import { clockTime, formatDuration } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
+import { openSessionSketch } from "@/lib/sketch-actions";
 import {
   BRIEF_BODY_ROWS,
   BRIEF_THINKING_ROWS,
@@ -573,7 +575,9 @@ function ToolRow({
       {(body || extras) && (
         <Body>
           {body}
-          {extras && <ToolExtras tool={tool} showProgress={showExtraProgress} />}
+          {extras && (
+            <ToolExtras tool={tool} sessionId={sessionId} showProgress={showExtraProgress} />
+          )}
         </Body>
       )}
       {tool.children.length > 0 && (
@@ -600,8 +604,17 @@ function argOffset(tool: ToolBlock): number | undefined {
 }
 
 /** 子代理进度行与工具返回的图片。 */
-function ToolExtras({ tool, showProgress }: { tool: ToolBlock; showProgress: boolean }) {
+function ToolExtras({
+  tool,
+  sessionId,
+  showProgress,
+}: {
+  tool: ToolBlock;
+  sessionId: string;
+  showProgress: boolean;
+}) {
   const t = useT();
+  const [preview, setPreview] = useState<string | null>(null);
   return (
     <>
       {showProgress && tool.progress && tool.progress.length > 0 && (
@@ -629,23 +642,39 @@ function ToolExtras({ tool, showProgress }: { tool: ToolBlock; showProgress: boo
       )}
       {tool.images.length > 0 && (
         <div className="flex flex-wrap gap-2">
-          {tool.images.map((image, index) => (
-            <a
-              // biome-ignore lint/suspicious/noArrayIndexKey: 工具结果的图片列表只读不重排，且没有稳定 id
-              key={index}
-              href={imageSrc(image)}
-              target="_blank"
-              rel="noreferrer"
-              className="overflow-hidden rounded-lg bg-code"
-            >
-              <img
-                src={imageSrc(image)}
-                alt={t("act.tool_image")}
-                className="max-h-48 max-w-[240px] object-contain"
-              />
-            </a>
-          ))}
+          {tool.images.map((image, index) => {
+            const src = imageSrc(image);
+            return (
+              <button
+                // biome-ignore lint/suspicious/noArrayIndexKey: 工具结果的图片列表只读不重排，且没有稳定 id
+                key={index}
+                type="button"
+                onClick={() => setPreview(src)}
+                className="cursor-zoom-in overflow-hidden rounded-lg bg-code transition-opacity hover:opacity-90"
+              >
+                <img
+                  src={src}
+                  alt={t("act.tool_image")}
+                  className="max-h-48 max-w-[240px] object-contain"
+                />
+              </button>
+            );
+          })}
         </div>
+      )}
+      {preview !== null && (
+        <ImagePreviewDialog
+          open
+          src={preview}
+          alt={t("act.tool_image")}
+          title={t("act.tool_image")}
+          onOpenChange={(open) => !open && setPreview(null)}
+          onAnnotate={() => {
+            const src = preview;
+            setPreview(null);
+            openSessionSketch(sessionId, { backgroundImage: { src } });
+          }}
+        />
       )}
     </>
   );

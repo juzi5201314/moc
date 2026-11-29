@@ -19,6 +19,7 @@ import { QuickOpenDialog } from "@/components/panels/quick-open-dialog";
 import { PluginsPage } from "@/components/settings/plugins-page";
 import { SettingsDialog } from "@/components/settings/settings-dialog";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
+import { SketchModalHost } from "@/components/sketch/sketch-host";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkflowApprovalDialog } from "@/components/workflow/workflow-approval-dialog";
@@ -144,6 +145,7 @@ export function App() {
         </>
       )}
       <SettingsDialog />
+      <SketchModalHost />
       <Toaster />
     </TooltipProvider>
   );

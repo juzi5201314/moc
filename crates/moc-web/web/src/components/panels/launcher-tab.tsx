@@ -12,6 +12,7 @@ import {
   type LucideIcon,
   MessagesSquareIcon,
   NetworkIcon,
+  PenToolIcon,
   SearchIcon,
   SettingsIcon,
   SquareTerminalIcon,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type MsgKey, useT } from "@/lib/i18n";
+import { openSessionSketch } from "@/lib/sketch-actions";
 import { type GroupId, usePanel } from "@/store/panel";
 import { openNewTerminalTab, openWorkflowRunsTab } from "@/store/panel-actions";
 import { openSettings, useUi } from "@/store/ui";
@@ -87,6 +89,13 @@ function entries(sessionId: string, groupId: GroupId): { group: MsgKey; items: E
     {
       group: "nt.tools",
       items: [
+        {
+          id: "sketch",
+          label: "ac.draw_sketch",
+          hint: "nt.sketch_hint",
+          icon: PenToolIcon,
+          run: () => openSessionSketch(sessionId),
+        },
         {
           id: "context",
           label: "nt.context",

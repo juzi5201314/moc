@@ -12,6 +12,7 @@ import {
   MoonIcon,
   PanelLeftIcon,
   PanelRightIcon,
+  PenToolIcon,
   PlusIcon,
   SettingsIcon,
   SunIcon,
@@ -29,6 +30,7 @@ import {
 import { relativeTime } from "@/lib/format";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { cyclePlan } from "@/lib/shortcuts";
+import { openSessionSketch } from "@/lib/sketch-actions";
 import { SEARCH_MIN_CHARS, useSessionSearch } from "@/lib/use-session-search";
 import { useLayout } from "@/store/layout";
 import { createQuickSession, openSession } from "@/store/lifecycle";
@@ -141,6 +143,11 @@ export function CommandPalette() {
           },
         ]
       : []),
+    {
+      icon: <PenToolIcon />,
+      label: t("ac.draw_sketch"),
+      onSelect: () => openSessionSketch(activeId ?? "draft-session"),
+    },
     {
       icon: <FileSearchIcon />,
       label: t("nt.quick_open"),

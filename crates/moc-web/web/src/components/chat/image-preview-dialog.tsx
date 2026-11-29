@@ -1,8 +1,9 @@
 // 图片大图预览模态：全视口透明舞台，支持空白处点击关闭、滚轮缩放、拖拽平移与双击复位。
 
-import { XIcon } from "lucide-react";
+import { PenToolIcon, XIcon } from "lucide-react";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -24,6 +25,9 @@ type ImagePreviewDialogProps = {
   alt: string;
   title: string;
   onOpenChange: (open: boolean) => void;
+  /** 可选涂鸦/编辑入口：点击在画板中打开此图。 */
+  onAnnotate?: () => void;
+  annotateLabel?: string;
 };
 
 function clampZoom(value: number): number {
@@ -232,8 +236,11 @@ export function ImagePreviewDialog({
   alt,
   title,
   onOpenChange,
+  onAnnotate,
+  annotateLabel,
 }: ImagePreviewDialogProps) {
   const t = useT();
+  const actionLabel = annotateLabel ?? t("sk.annotate");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -243,12 +250,29 @@ export function ImagePreviewDialog({
         className="inset-0 block h-dvh w-dvw max-w-none translate-x-0 translate-y-0 gap-0 rounded-none border-0 bg-transparent p-0 shadow-none sm:max-w-none"
       >
         <DialogTitle className="sr-only">{title}</DialogTitle>
-        <DialogClose
-          aria-label={t("common.close")}
-          className="absolute top-4 right-4 z-10 flex size-9 items-center justify-center rounded-full bg-popover/90 text-foreground shadow-[var(--elevation-popover)] transition-colors hover:bg-popover focus-visible:outline-2 [&_svg]:size-4"
-        >
-          <XIcon />
-        </DialogClose>
+        <div className="absolute top-4 right-4 z-10 flex items-center gap-2">
+          {onAnnotate && src && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={actionLabel}
+                  onClick={onAnnotate}
+                  className="flex size-9 items-center justify-center rounded-full bg-popover/90 text-foreground shadow-[var(--elevation-popover)] transition-colors hover:bg-popover focus-visible:outline-2 [&_svg]:size-4"
+                >
+                  <PenToolIcon />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{actionLabel}</TooltipContent>
+            </Tooltip>
+          )}
+          <DialogClose
+            aria-label={t("common.close")}
+            className="flex size-9 items-center justify-center rounded-full bg-popover/90 text-foreground shadow-[var(--elevation-popover)] transition-colors hover:bg-popover focus-visible:outline-2 [&_svg]:size-4"
+          >
+            <XIcon />
+          </DialogClose>
+        </div>
         <ImageStage
           key={src ?? ""}
           src={src}

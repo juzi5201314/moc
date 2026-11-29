@@ -10,6 +10,7 @@ import { isResourceUri } from "@/lib/file-target";
 import { useT } from "@/lib/i18n";
 import { useRefInfo } from "@/lib/ref-inspect";
 import { scanRefs } from "@/lib/refs";
+import { openSessionSketch } from "@/lib/sketch-actions";
 import type { UserAttachment } from "@/lib/transcript-model";
 import type { ImageSource } from "@/protocol/types";
 import { openFile, revealDir } from "@/store/files";
@@ -110,6 +111,11 @@ export const RefText = memo(function RefText({
           alt={t("th.image_preview")}
           title={preview.title}
           onOpenChange={(open) => !open && setPreview(null)}
+          onAnnotate={() => {
+            const src = preview.src;
+            setPreview(null);
+            openSessionSketch(sessionId, { backgroundImage: { src } });
+          }}
         />
       )}
     </>
