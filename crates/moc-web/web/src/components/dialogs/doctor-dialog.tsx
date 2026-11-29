@@ -17,7 +17,8 @@ import type { PingResult, WorkspaceGitBranchResult } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { useUi } from "@/store/ui";
 
-type Row = { label: string; ok: boolean | null; text: string };
+type RowStatus = "ok" | "warn" | "loading";
+type Row = { label: string; status: RowStatus; text: string };
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -73,7 +74,7 @@ export function DoctorDialog() {
   const rows: (Row | null)[] = [
     {
       label: t("dr.conn"),
-      ok: online,
+      status: handshakeError ? "warn" : online ? "ok" : "loading",
       text: handshakeError
         ? t("sb.handshake_failed", { error: handshakeError.message })
         : online
@@ -82,7 +83,7 @@ export function DoctorDialog() {
     },
     {
       label: t("dr.proto"),
-      ok: online ? true : null,
+      status: online ? "ok" : handshakeError ? "warn" : "loading",
       text: server
         ? t("dr.server_info", {
             name: server.server.name,
@@ -93,36 +94,36 @@ export function DoctorDialog() {
     },
     info && {
       label: t("dr.runtime"),
-      ok: true,
+      status: "ok",
       text: `${info.os}/${info.arch} · moc web ${info.version}`,
     },
     info && {
       label: t("dr.config_dir"),
-      ok: true,
+      status: "ok",
       text: info.configHome,
     },
     info && {
       label: "Git",
-      ok: info.gitVersion !== null,
+      status: info.gitVersion !== null ? "ok" : "warn",
       text: info.gitVersion
         ? `${info.gitVersion}${branch ? t("dr.git_branch", { cwd: config?.cwd ?? "", branch }) : ""}`
         : t("dr.no_git"),
     },
     info && {
       label: t("dr.sandbox"),
-      ok: info.sandbox.runner !== null ? true : null,
+      status: info.sandbox.runner !== null ? "ok" : "warn",
       text: info.sandbox.runner
         ? `${info.sandbox.runner} · ${t("dr.sandbox_modes", { modes: info.sandbox.modes.join(", ") })}${info.sandbox.homeOverlay ? t("dr.home_overlay") : ""}`
         : t("dr.no_sandbox", { modes: info.sandbox.modes.join(", ") }),
     },
     {
       label: t("dr.browser"),
-      ok: navigator.onLine ? true : null,
+      status: navigator.onLine ? "ok" : "warn",
       text: `${navigator.language} · ${navigator.onLine ? t("dr.online") : t("dr.offline")}`,
     },
     config && {
       label: t("dr.features"),
-      ok: true,
+      status: "ok",
       text: t("dr.features_text", {
         on: features,
         total: Object.keys(featureStates).length,
@@ -139,23 +140,25 @@ export function DoctorDialog() {
           <DialogDescription>{t("dr.desc")}</DialogDescription>
         </DialogHeader>
         <div className="min-h-0 overflow-y-auto">
-          <ul className="flex flex-col gap-2.5">
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-5 gap-y-2.5 text-sm">
             {rows
               .filter((row): row is Row => row !== null)
               .map((row) => (
-                <li key={row.label} className="flex items-start gap-2.5 text-sm">
-                  {row.ok === null ? (
-                    <Loader2Icon className="mt-0.5 size-4 shrink-0 animate-spin text-text-tertiary" />
-                  ) : row.ok ? (
-                    <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
-                  ) : (
-                    <CircleAlertIcon className="mt-0.5 size-4 shrink-0 text-warn" />
-                  )}
-                  <span className="w-16 shrink-0 text-muted-foreground">{row.label}</span>
-                  <span className="min-w-0 break-words">{row.text}</span>
-                </li>
+                <div key={row.label} className="contents">
+                  <dt className="flex items-center gap-2 whitespace-nowrap text-muted-foreground">
+                    {row.status === "loading" ? (
+                      <Loader2Icon className="size-4 shrink-0 animate-spin text-text-tertiary" />
+                    ) : row.status === "ok" ? (
+                      <CheckCircle2Icon className="size-4 shrink-0 text-success" />
+                    ) : (
+                      <CircleAlertIcon className="size-4 shrink-0 text-warn" />
+                    )}
+                    <span>{row.label}</span>
+                  </dt>
+                  <dd className="min-w-0 break-words text-foreground">{row.text}</dd>
+                </div>
               ))}
-          </ul>
+          </dl>
           {error && (
             <p role="alert" className="mt-3 text-sm text-destructive">
               {t("dr.fetch_failed", { error })}
