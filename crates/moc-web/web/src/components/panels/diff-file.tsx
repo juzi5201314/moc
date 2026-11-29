@@ -1,7 +1,7 @@
 // 单文件 diff：工具详情、检查面板「变更」与计划版本对比共用，固定按 hunk 渲染统一视图。
 
 import { ChevronRightIcon, FileCodeIcon } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { DiffLine, ToolFileDiff } from "@/protocol/types";
 
@@ -103,7 +103,7 @@ export function DiffBody({ file, maxHeight }: { file: ToolFileDiff; maxHeight?: 
 }
 
 /** 会话目录下的路径转相对路径（兼容尾斜杠、根目录与 Windows 分隔符）。 */
-function relativeToCwd(filePath: string, cwd: string | undefined): string {
+export function relativeToCwd(filePath: string, cwd: string | undefined): string {
   if (!cwd) return filePath;
   const trimmed = cwd.replace(/[\\/]+$/, "");
   if (!trimmed) {
@@ -125,12 +125,15 @@ export function DiffFile({
   cwd,
   defaultOpen = true,
   maxHeight,
+  actions,
 }: {
   file: ToolFileDiff;
   /** 会话目录：其下的文件显示相对路径，完整路径留在悬停提示。 */
   cwd?: string;
   defaultOpen?: boolean;
   maxHeight?: number;
+  /** 头部右侧附加操作按钮（不触发展开/收起）。 */
+  actions?: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const stats = diffStats(file);
@@ -141,26 +144,29 @@ export function DiffFile({
 
   return (
     <section className="overflow-hidden rounded-xl bg-card ring-1 ring-inset ring-border-subtle">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        className="flex h-10 w-full items-center gap-2 px-3.5 text-left text-xs hover:bg-surface-hover"
-        title={file.path}
-      >
-        <ChevronRightIcon
-          className={cn(
-            "size-3.5 shrink-0 text-text-tertiary transition-transform",
-            open && "rotate-90",
-          )}
-        />
-        <FileCodeIcon className="size-3.5 shrink-0 text-text-tertiary" />
-        {/* 目录先截断、文件名完整保留：窄面板里末尾的文件名才是辨认依据。 */}
-        <span className="flex min-w-0 flex-1 font-mono">
-          <span className="min-w-0 truncate text-text-tertiary">{dir}</span>
-          <span className="max-w-full shrink-0 truncate text-foreground">{name}</span>
-        </span>
-        <DiffStat {...stats} />
-      </button>
+      <div className="flex h-10 items-center gap-1 pr-2 hover:bg-surface-hover">
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 pl-3.5 text-left text-xs"
+          title={file.path}
+        >
+          <ChevronRightIcon
+            className={cn(
+              "size-3.5 shrink-0 text-text-tertiary transition-transform",
+              open && "rotate-90",
+            )}
+          />
+          <FileCodeIcon className="size-3.5 shrink-0 text-text-tertiary" />
+          {/* 目录先截断、文件名完整保留：窄面板里末尾的文件名才是辨认依据。 */}
+          <span className="flex min-w-0 flex-1 font-mono">
+            <span className="min-w-0 truncate text-text-tertiary">{dir}</span>
+            <span className="max-w-full shrink-0 truncate text-foreground">{name}</span>
+          </span>
+          <DiffStat {...stats} />
+        </button>
+        {actions && <div className="flex shrink-0 items-center gap-0.5">{actions}</div>}
+      </div>
       {open && (
         <div className="border-t border-border-subtle">
           <DiffBody file={file} maxHeight={maxHeight} />

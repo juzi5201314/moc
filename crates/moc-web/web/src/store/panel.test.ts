@@ -1,0 +1,159 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getActiveTab, selectSessionPanel, tabKey, usePanel } from "./panel";
+
+beforeEach(() => {
+  localStorage.clear();
+  usePanel.setState({ bySession: {}, legacyConsumed: true });
+});
+
+afterEach(() => {
+  localStorage.clear();
+  usePanel.setState({ bySession: {}, legacyConsumed: true });
+});
+
+describe("panel store 核心不变量", () => {
+  it("同组预览槽位唯一，新预览原地替换旧预览并返回被替换项，转正后不再被替换", () => {
+    const s = "s1";
+    const f1 = { kind: "file" as const, target: { kind: "fs" as const, path: "/w/a.ts" } };
+    const f2 = { kind: "file" as const, target: { kind: "fs" as const, path: "/w/b.ts" } };
+    const f3 = { kind: "file" as const, target: { kind: "fs" as const, path: "/w/c.ts" } };
+
+    const r1 = usePanel.getState().openTab(s, f1, { preview: true });
+    expect(r1.replaced).toBeUndefined();
+
+    const r2 = usePanel.getState().openTab(s, f2, { preview: true });
+    expect(r2.replaced).toEqual(f1);
+    expect(
+      selectSessionPanel(usePanel.getState(), s).groups.primary.tabs.map((x) => x.key),
+    ).toEqual([tabKey(f2)]);
+
+    usePanel.getState().promotePreview(s, tabKey(f2));
+    const r3 = usePanel.getState().openTab(s, f3, { preview: true });
+    expect(r3.replaced).toBeUndefined();
+    expect(
+      selectSessionPanel(usePanel.getState(), s).groups.primary.tabs.map((x) => x.key),
+    ).toEqual([tabKey(f2), tabKey(f3)]);
+  });
+
+  it("关闭激活标签按 MRU 回退，支持重开最近关闭；固定标签排在最前且转正", () => {
+    const s = "s2";
+    const a = { kind: "changes" as const };
+    const b = { kind: "btw" as const };
+    const c = { kind: "jobs" as const };
+
+    usePanel.getState().openTab(s, a, { preview: false });
+    usePanel.getState().openTab(s, b, { preview: false });
+    usePanel.getState().openTab(s, c, { preview: true });
+    usePanel.getState().activateTab(s, tabKey(a));
+    usePanel.getState().activateTab(s, tabKey(c));
+
+    // 固定 c 后它应排到最左且 preview=false
+    usePanel.getState().togglePinTab(s, tabKey(c));
+    let grp = selectSessionPanel(usePanel.getState(), s).groups.primary;
+    expect(grp.tabs.map((x) => x.key)).toEqual([tabKey(c), tabKey(a), tabKey(b)]);
+    expect(grp.tabs[0]).toMatchObject({ pinned: true, preview: false });
+
+    // 关闭 c，应按 MRU 回退到刚才访问过的 a
+    usePanel.getState().closeTab(s, tabKey(c));
+    grp = selectSessionPanel(usePanel.getState(), s).groups.primary;
+    expect(grp.active).toBe(tabKey(a));
+
+    // 重开最近关闭栈顶应恢复 c
+    const reopened = usePanel.getState().reopenClosedTab(s);
+    expect(reopened).toEqual(c);
+    expect(selectSessionPanel(usePanel.getState(), s).groups.primary.active).toBe(tabKey(c));
+  });
+
+  it("跨组移动自动开启上下分屏；清空 secondary 折叠分屏，清空 primary 提升 secondary", () => {
+    const s = "s3";
+    const a = { kind: "changes" as const };
+    const b = { kind: "btw" as const };
+
+    usePanel.getState().openTab(s, a, { preview: false });
+    usePanel.getState().openTab(s, b, { preview: false });
+    usePanel.getState().moveTabToGroup(s, tabKey(b), "secondary");
+
+    let panel = selectSessionPanel(usePanel.getState(), s);
+    expect(panel.split).toBe("vertical");
+    expect(panel.groups.primary.tabs.map((x) => x.key)).toEqual([tabKey(a)]);
+    expect(panel.groups.secondary.tabs.map((x) => x.key)).toEqual([tabKey(b)]);
+
+    // 关闭 primary 唯一标签 → secondary 自动提升回 primary 并退出分屏
+    usePanel.getState().closeTab(s, tabKey(a));
+    panel = selectSessionPanel(usePanel.getState(), s);
+    expect(panel.split).toBe("none");
+    expect(panel.groups.primary.tabs.map((x) => x.key)).toEqual([tabKey(b)]);
+    expect(panel.groups.secondary.tabs).toHaveLength(0);
+  });
+
+  it("文件重命名同步 file/diff 标签路径与关闭栈；草稿升格与删除会话正确维护持久化", () => {
+    const draftFile = {
+      kind: "file" as const,
+      target: { kind: "fs" as const, path: "/w/old/a.ts" },
+    };
+    const draftDiff = { kind: "diff" as const, path: "/w/old/a.ts" };
+
+    usePanel.getState().openTab("draft-session", draftFile, { preview: false });
+    usePanel.getState().openTab("draft-session", draftDiff, { preview: false });
+    usePanel.getState().migrateDraft("real-1");
+
+    expect(usePanel.getState().bySession["draft-session"]).toBeUndefined();
+    expect(selectSessionPanel(usePanel.getState(), "real-1").groups.primary.tabs).toHaveLength(2);
+
+    usePanel.getState().remapFilePaths((p) => p.replace(/^\/w\/old/, "/w/new"));
+    const keys = selectSessionPanel(usePanel.getState(), "real-1").groups.primary.tabs.map(
+      (x) => x.key,
+    );
+    expect(keys).toEqual(["file:fs:/w/new/a.ts", "diff:/w/new/a.ts"]);
+
+    const persisted = JSON.parse(localStorage.getItem("moc-web-panel-v1") ?? "{}");
+    expect(persisted["real-1"]?.groups?.primary?.tabs).toHaveLength(2);
+
+    usePanel.getState().dropSession("real-1");
+    const afterDrop = JSON.parse(localStorage.getItem("moc-web-panel-v1") ?? "{}");
+    expect(afterDrop["real-1"]).toBeUndefined();
+  });
+
+  it("Launcher 不在标签条中占位，打开实际标签后退出，且支撑空下分屏", () => {
+    const s = "s4";
+    const a = { kind: "changes" as const };
+    const b = { kind: "btw" as const };
+    const c = { kind: "jobs" as const };
+
+    usePanel.getState().openTab(s, a, { preview: false });
+    usePanel.getState().openTab(s, b, { preview: false });
+    usePanel.getState().activateTab(s, tabKey(a));
+
+    // 点击 `+` 打开 Launcher：不增加占位标签，getActiveTab 返回 null。
+    usePanel.getState().toggleLauncher(s, "primary");
+    let panel = selectSessionPanel(usePanel.getState(), s);
+    expect(panel.groups.primary.launcher).toBe(true);
+    expect(panel.groups.primary.tabs.map((x) => x.key)).toEqual([tabKey(a), tabKey(b)]);
+    expect(getActiveTab(panel)).toBeNull();
+
+    // 再次点击 `+` 退回原激活标签。
+    usePanel.getState().toggleLauncher(s, "primary");
+    panel = selectSessionPanel(usePanel.getState(), s);
+    expect(panel.groups.primary.launcher).toBe(false);
+    expect(getActiveTab(panel)?.key).toBe(tabKey(a));
+
+    // 在 Launcher 中打开新标签：自动退出 Launcher 并追加到末尾。
+    usePanel.getState().openLauncher(s, "primary");
+    usePanel.getState().openTab(s, c, { group: "primary", preview: false });
+    panel = selectSessionPanel(usePanel.getState(), s);
+    expect(panel.groups.primary.launcher).toBe(false);
+    expect(panel.groups.primary.tabs.map((x) => x.key)).toEqual([tabKey(a), tabKey(b), tabKey(c)]);
+    expect(panel.groups.primary.active).toBe(tabKey(c));
+
+    // 空下分屏通过 secondary.launcher 维持，不在 secondary.tabs 塞占位项；退出后自动收起分屏。
+    usePanel.getState().splitDown(s);
+    panel = selectSessionPanel(usePanel.getState(), s);
+    expect(panel.split).toBe("vertical");
+    expect(panel.groups.secondary.tabs).toHaveLength(0);
+    expect(panel.groups.secondary.launcher).toBe(true);
+
+    usePanel.getState().closeLauncher(s, "secondary");
+    panel = selectSessionPanel(usePanel.getState(), s);
+    expect(panel.split).toBe("none");
+  });
+});

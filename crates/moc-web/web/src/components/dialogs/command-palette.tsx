@@ -5,6 +5,7 @@
 import {
   BoxesIcon,
   CpuIcon,
+  FileSearchIcon,
   KeyboardIcon,
   ListChecksIcon,
   MessageSquareIcon,
@@ -31,6 +32,7 @@ import { cyclePlan } from "@/lib/shortcuts";
 import { SEARCH_MIN_CHARS, useSessionSearch } from "@/lib/use-session-search";
 import { useLayout } from "@/store/layout";
 import { createQuickSession, openSession } from "@/store/lifecycle";
+import { usePanel } from "@/store/panel";
 import { usePrefs } from "@/store/prefs";
 import { allSessions, useSessions, workspaceName } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
@@ -140,6 +142,12 @@ export function CommandPalette() {
         ]
       : []),
     {
+      icon: <FileSearchIcon />,
+      label: t("nt.quick_open"),
+      keys: "Ctrl P",
+      onSelect: () => useUi.getState().set({ quickOpen: true }),
+    },
+    {
       icon: <PanelLeftIcon />,
       label: t("pal.toggle_sidebar"),
       keys: "Ctrl B",
@@ -149,7 +157,7 @@ export function CommandPalette() {
       icon: <PanelRightIcon />,
       label: t("pal.toggle_inspector"),
       keys: "Alt R",
-      onSelect: () => useLayout.getState().toggleRightbar(),
+      onSelect: () => usePanel.getState().toggleOpen(activeId ?? "draft-session"),
     },
     {
       icon: theme === "dark" ? <SunIcon /> : <MoonIcon />,

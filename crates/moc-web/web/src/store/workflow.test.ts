@@ -7,8 +7,6 @@ const base = (): WorkflowState => ({
   approvalOpen: false,
   runs: {},
   runList: [],
-  panelRun: null,
-  runsOpen: false,
 });
 
 const approval = {

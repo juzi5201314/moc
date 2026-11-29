@@ -1,5 +1,5 @@
 // 三栏骨架：会话侧栏、主舞台与检查区拼成一张内嵌窗框。
-// 窄窗口下侧栏与检查面板都改成浮层，主舞台保持完整宽度。
+// 窄窗口下侧栏与检查面板都改成浮层，主舞台保持完整宽度；检查面板支持最大化覆盖主舞台。
 
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useT } from "@/lib/i18n";
@@ -13,6 +13,12 @@ type AppFrameProps = {
   sidebar?: ReactNode;
   main: ReactNode;
   rightbar: ReactNode;
+  /** 右侧检查面板是否打开（由调用方按会话传入）。 */
+  rightbarOpen?: boolean;
+  /** 右侧检查面板是否处于最大化状态。 */
+  rightbarMaximized?: boolean;
+  onCloseRightbar?: () => void;
+  onRestoreRightbar?: () => void;
   /** 主舞台当前展示的对象（会话、视图）；窄窗口下它一变就收起侧栏浮层，点选后直接露出结果。 */
   location?: string;
 };
@@ -58,13 +64,14 @@ function ResizeHandle({
       onPointerCancel={onPointerUp}
       className={cn(
         "group absolute inset-y-0 z-30 w-2 cursor-col-resize",
-        side === "left" ? "-right-1" : "-left-1",
+        side === "left" ? "-right-1" : "-left-1.5",
       )}
     >
       <div
         className={cn(
-          "mx-auto h-full w-px transition-colors",
-          dragging ? "bg-brand/60" : "bg-transparent group-hover:bg-border-strong",
+          "mx-auto w-px transition-colors",
+          side === "right" ? "my-3 h-[calc(100%-1.5rem)] rounded-full" : "h-full",
+          dragging ? "bg-foreground/20" : "bg-transparent group-hover:bg-border-strong",
         )}
       />
       {dragging && <div className="fixed inset-0 z-50 cursor-col-resize" />}
@@ -72,18 +79,36 @@ function ResizeHandle({
   );
 }
 
-export function AppFrame({ sidebar, main, rightbar, location }: AppFrameProps) {
+function isEditableFocus(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return false;
+  if (active.isContentEditable) return true;
+  const tag = active.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  // CodeMirror 与 xterm 内部输入框自身消费 Esc，不抢占。
+  return Boolean(active.closest(".cm-editor, .xterm"));
+}
+
+export function AppFrame({
+  sidebar,
+  main,
+  rightbar,
+  rightbarOpen = false,
+  rightbarMaximized = false,
+  onCloseRightbar,
+  onRestoreRightbar,
+  location,
+}: AppFrameProps) {
   const t = useT();
   const narrow = useNarrow();
   const sidebarCollapsed = useLayout((state) => state.sidebarCollapsed);
   const sidebarOverlay = useLayout((state) => state.sidebarOverlay);
   const sidebarWidth = useLayout((state) => state.sidebarWidth);
-  const rightbarOpen = useLayout((state) => state.rightbarOpen);
   const rightbarWidth = useLayout((state) => state.rightbarWidth);
-  const { setSidebarWidth, setRightbarWidth, setSidebarOverlay, toggleRightbar } =
-    useLayout.getState();
+  const { setSidebarWidth, setRightbarWidth, setSidebarOverlay } = useLayout.getState();
 
   const sidebarVisible = narrow ? sidebarOverlay : !sidebarCollapsed;
+  const maximized = Boolean(rightbar) && rightbarOpen && rightbarMaximized;
 
   // 从窄窗口拉宽时收起浮层，避免回到宽布局后仍盖着一层遮罩。
   useEffect(() => {
@@ -97,13 +122,11 @@ export function AppFrame({ sidebar, main, rightbar, location }: AppFrameProps) {
     setSidebarOverlay(false);
   }, [location, setSidebarOverlay]);
 
-  // 窄窗口的浮层按 Esc 收起，先收叠在最上层的侧栏（z-50，盖过检查面板）。
-  // 输入框处理过的 Esc 带 defaultPrevented；弹窗与菜单的 Esc 只关它们自己
-  // （Radix 不标记事件，按仍处于打开态的浮层判断）。
+  // Esc 优先级：弹窗/菜单 > 窄窗口侧栏浮层 > 最大化恢复 > 窄窗口检查面板浮层。
   const inspectorOverlay = narrow && Boolean(rightbar) && rightbarOpen;
   const sidebarFloating = narrow && Boolean(sidebar) && sidebarOverlay;
   useEffect(() => {
-    if (!inspectorOverlay && !sidebarFloating) return;
+    if (!inspectorOverlay && !sidebarFloating && !maximized) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (
@@ -112,12 +135,28 @@ export function AppFrame({ sidebar, main, rightbar, location }: AppFrameProps) {
         )
       )
         return;
-      if (sidebarFloating) setSidebarOverlay(false);
-      else toggleRightbar(false);
+      if (sidebarFloating) {
+        setSidebarOverlay(false);
+        return;
+      }
+      if (maximized && !isEditableFocus()) {
+        onRestoreRightbar?.();
+        return;
+      }
+      if (inspectorOverlay && !isEditableFocus()) {
+        onCloseRightbar?.();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [inspectorOverlay, sidebarFloating, toggleRightbar, setSidebarOverlay]);
+  }, [
+    inspectorOverlay,
+    sidebarFloating,
+    maximized,
+    onCloseRightbar,
+    onRestoreRightbar,
+    setSidebarOverlay,
+  ]);
 
   return (
     <div className="flex h-dvh w-screen overflow-hidden bg-chrome text-foreground md:py-1.5 md:pr-1.5">
@@ -160,10 +199,12 @@ export function AppFrame({ sidebar, main, rightbar, location }: AppFrameProps) {
         </aside>
       )}
 
+      {/* 最大化时隐藏而不卸载主舞台，保留对话滚动位置与输入草稿。 */}
       <div
         className={cn(
           "relative flex min-w-0 flex-1 overflow-hidden bg-background md:rounded-r-xl",
           sidebar && !narrow && sidebarVisible ? "border-l border-border" : "md:rounded-l-xl",
+          maximized && !narrow && "hidden",
         )}
       >
         <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">{main}</main>
@@ -174,22 +215,32 @@ export function AppFrame({ sidebar, main, rightbar, location }: AppFrameProps) {
               type="button"
               aria-label={t("layout.close_inspector")}
               className="absolute inset-0 z-30 bg-black/20 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-160"
-              onClick={() => toggleRightbar(false)}
+              onClick={() => onCloseRightbar?.()}
             />
-            <aside className="absolute inset-y-0 right-0 z-40 w-[min(420px,92%)] overflow-hidden rounded-l-xl bg-panel shadow-[var(--elevation-popover)] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-right-2 motion-safe:duration-160">
+            <aside
+              className={cn(
+                "absolute inset-y-0 right-0 z-40 overflow-hidden bg-panel shadow-[var(--elevation-popover)] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-right-2 motion-safe:duration-160",
+                maximized ? "w-full" : "w-[min(460px,92%)] rounded-l-xl",
+              )}
+            >
               {rightbar}
             </aside>
           </>
         )}
       </div>
 
-      {/* 宽屏检查面板是窗框里独立的一张卡片，与主舞台之间留 chrome 缝隙。 */}
+      {/* 宽屏检查面板是窗框里独立的一张卡片，最大化时接管主舞台全部宽度。 */}
       {rightbar && rightbarOpen && !narrow && (
         <aside
-          style={{ width: rightbarWidth }}
-          className="relative ml-1 h-full max-w-[max(320px,calc(100%-560px))] shrink-0 rounded-xl bg-background shadow-[var(--elevation-ring)]"
+          style={maximized ? undefined : { width: rightbarWidth }}
+          className={cn(
+            "relative h-full rounded-xl bg-background shadow-[var(--elevation-ring)]",
+            maximized ? "ml-1 min-w-0 flex-1" : "ml-1 max-w-[max(320px,calc(100%-560px))] shrink-0",
+          )}
         >
-          <ResizeHandle side="right" width={rightbarWidth} onResize={setRightbarWidth} />
+          {!maximized && (
+            <ResizeHandle side="right" width={rightbarWidth} onResize={setRightbarWidth} />
+          )}
           <div className="h-full overflow-hidden rounded-xl">{rightbar}</div>
         </aside>
       )}

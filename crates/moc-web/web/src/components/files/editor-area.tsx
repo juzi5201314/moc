@@ -1,11 +1,10 @@
-// 编辑区：标签条（预览斜体、未保存 ●、×/中键关闭）+ 面包屑 + 操作 + 内容视图。
+// 单文件编辑视图：面包屑 + 操作 + 内容视图，以及未保存关闭确认框。
 // 内容按类型渲染：CodeMirror 文本编辑、Markdown 预览/源码、图片/音视频、
 // 二进制卡片、截断只读、artifact 日志 ANSI、计划文件走 PlanReview。
 
 import Ansi from "ansi-to-react";
 import {
   AlertTriangleIcon,
-  ArrowLeftIcon,
   ChevronRightIcon,
   CodeIcon,
   CopyIcon,
@@ -16,7 +15,6 @@ import {
   RotateCcwIcon,
   SaveIcon,
   WrapTextIcon,
-  XIcon,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -37,6 +35,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import type { FileTarget } from "@/lib/file-target";
 import { useI18n, useT } from "@/lib/i18n";
 import { useIsDark } from "@/lib/use-dark";
 import { cn, formatBytes } from "@/lib/utils";
@@ -45,19 +44,18 @@ import type { PlanAction, PlanInfo, SessionEngine } from "@/protocol/types";
 import { approvePlan } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import {
-  activateTab,
   closeTab,
+  ensureFileLoaded,
   type FileRoot,
   type OpenFile,
   openFile,
-  pinTab,
   reloadFromDisk,
   saveFile,
   setDraft,
-  setStackedView,
   targetKey,
   useFiles,
 } from "@/store/files";
+import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
 
@@ -70,77 +68,30 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function EditorArea({
-  sessionId,
-  workspaceRoot,
-  stacked,
-}: {
-  sessionId: string;
-  workspaceRoot: FileRoot | null;
-  stacked: boolean;
-}) {
+/** 单文件面板标签视图：从持久化恢复时自动懒加载文件内容。 */
+export function FileTabView({ sessionId, target }: { sessionId: string; target: FileTarget }) {
   const t = useT();
-  const files = useFiles((state) => state.bySession[sessionId]);
-  const tabs = files?.tabs ?? [];
-  const active = tabs.find((tab) => targetKey(tab.target) === files?.active);
-
-  return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-      {/* 标签条 */}
-      <div className="flex h-10 shrink-0 items-center gap-0.5 overflow-x-auto px-1.5 [scrollbar-width:none]">
-        {stacked && (
-          <IconButton
-            label={t("fe.back_tree")}
-            size="sm"
-            onClick={() => setStackedView(sessionId, "tree")}
-          >
-            <ArrowLeftIcon />
-          </IconButton>
-        )}
-        {tabs.map((tab) => {
-          const key = targetKey(tab.target);
-          const dirty = tab.draft !== undefined && tab.draft !== tab.content;
-          return (
-            // biome-ignore lint/a11y/useKeyWithClickEvents: 标签中键关闭在 onAuxClick
-            // biome-ignore lint/a11y/noStaticElementInteractions: 标签条用 span 才能放中键/aux 事件
-            <span
-              key={key}
-              onClick={() => activateTab(sessionId, key)}
-              onAuxClick={(event) => {
-                if (event.button === 1) closeTab(sessionId, key);
-              }}
-              onDoubleClick={() => pinTab(sessionId, key)}
-              className={cn(
-                "group/tab flex h-7 shrink-0 cursor-default items-center gap-1.5 rounded-md px-2 text-ui transition-colors",
-                key === files?.active
-                  ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                tab.preview && "italic",
-              )}
-            >
-              <span className="max-w-40 truncate">{tabTitle(tab)}</span>
-              {dirty && <span className="size-1.5 rounded-full bg-brand" />}
-              <button
-                type="button"
-                aria-label={t("common.close")}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeTab(sessionId, key);
-                }}
-                className="flex size-4 items-center justify-center rounded text-text-tertiary opacity-0 transition-opacity group-hover/tab:opacity-100 hover:text-foreground"
-              >
-                <XIcon className="size-3" />
-              </button>
-            </span>
-          );
-        })}
-      </div>
-      {active ? (
-        <FileView sessionId={sessionId} tab={active} workspaceRoot={workspaceRoot} />
-      ) : null}
-      <CloseConfirm sessionId={sessionId} />
-    </div>
+  const key = targetKey(target);
+  const tab = useFiles((state) =>
+    state.bySession[sessionId]?.tabs.find((item) => targetKey(item.target) === key),
   );
+  const isDraft = sessionId === "draft-session";
+  const draft = useSessions((state) => state.draftSession);
+  const cwd = useTranscript((state) =>
+    isDraft ? draft?.cwd : state.bySession[sessionId]?.info.cwd,
+  );
+  const workspaceRoot: FileRoot | null = cwd ? { kind: "workspace", cwd } : null;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 按稳定 key 触发懒加载，避免 target 对象引用抖动
+  useEffect(() => {
+    ensureFileLoaded(sessionId, target);
+  }, [sessionId, key]);
+
+  if (!tab) {
+    return <p className="px-4 py-6 text-xs text-text-tertiary">{t("common.loading")}</p>;
+  }
+
+  return <FileView sessionId={sessionId} tab={tab} workspaceRoot={workspaceRoot} />;
 }
 
 /** 面包屑：路径段用细箭头分隔，前段淡、末段正文色，过长时从左侧截掉。 */
@@ -567,8 +518,8 @@ function PlanPane({ sessionId, plan }: { sessionId: string; plan: PlanInfo }) {
   );
 }
 
-/** 关闭未保存标签的确认框。 */
-function CloseConfirm({ sessionId }: { sessionId: string }) {
+/** 关闭未保存标签的确认框（挂载在检查面板顶层，跨分组共享）。 */
+export function FileCloseConfirm({ sessionId }: { sessionId: string }) {
   const t = useT();
   const closing = useFiles((state) => state.bySession[sessionId]?.closing);
   const dismiss = () =>

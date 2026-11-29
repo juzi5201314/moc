@@ -1,9 +1,10 @@
-// workflow run 面板：实时图着色 + role 模型热改 + reports/artifacts/log/holes
-// + 停止/续跑；runsOpen 时是 run 列表。
+// workflow 面板标签视图：WorkflowRunsPanel（运行列表）+ WorkflowRunTabView（单 run 实时详情）。
+// 实时图着色 + role 模型热改 + reports/artifacts/log/holes + 停止/续跑。
 // artifacts 按 member 渲染：file/markdown 预览（session/workflow_artifact 取内容），
 // table key 去重、metrics 取最新值、board 按 status 分列（无专用组件，Tailwind 注释处自绘），
-// chart 以数据点表呈现（web 无现成 chart 组件，数据完整展示）。
+// chart 经 Streamdown/Mermaid 渲染。
 
+import { Loader2Icon, RefreshCwIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Streamdown } from "streamdown";
@@ -12,10 +13,11 @@ import {
   streamdownPlugins,
   useStreamdownTranslations,
 } from "@/components/ai-elements/message";
+import { IconButton } from "@/components/common/icon-button";
+import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -27,6 +29,7 @@ import { WorkflowModelSelect } from "@/components/workflow/workflow-model-select
 import { type MsgKey, t, useT } from "@/lib/i18n";
 import { type ChartSpecLite, chartToMermaid } from "@/lib/workflow-chart";
 import type { WorkflowRunStatus } from "@/protocol/types";
+import { openWorkflowRunTab } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import type { WorkflowRunView } from "@/store/workflow";
 import {
@@ -35,6 +38,7 @@ import {
   useWorkflow,
   workflowArtifact,
   workflowResume,
+  workflowRuns,
   workflowSetRoleModel,
   workflowStop,
 } from "@/store/workflow";
@@ -277,25 +281,99 @@ ${source}
   );
 }
 
-export function WorkflowRunPanel({ sessionId }: { sessionId: string }) {
+/** Workflow 运行列表标签：列出当前会话所有 run，点击某行打开独立的 workflow:<id> 标签。 */
+export function WorkflowRunsPanel({ sessionId }: { sessionId: string }) {
   const t = useT();
-  const readOnly = useTranscript((s) => s.bySession[sessionId]?.readOnly ?? true);
-  const runsOpen = useWorkflow((s) => s.runsOpen);
-  const panelRun = useWorkflow((s) => s.panelRun);
+  const isDraft = sessionId === "draft-session";
   const runList = useWorkflow((s) => s.runList);
-  const view = useWorkflow((s) => (panelRun ? s.runs[panelRun] : undefined));
+  const [loading, setLoading] = useState(false);
+
+  const reload = () => {
+    if (isDraft) return;
+    setLoading(true);
+    void workflowRuns(sessionId)
+      .then((runs) => useWorkflow.setState({ runList: runs }))
+      .catch((error) => toast.error(t("slash.runs_failed", { error: String(error) })))
+      .finally(() => setLoading(false));
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 挂载与切会话时拉取运行列表
+  useEffect(() => {
+    reload();
+  }, [isDraft, sessionId]);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3">
+        <span className="text-xs font-medium text-muted-foreground">{t("wfr.runs_title")}</span>
+        {!isDraft && (
+          <IconButton label={t("it.refresh")} size="xs" onClick={reload} disabled={loading}>
+            {loading ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+          </IconButton>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {runList.length === 0 ? (
+          <PanelEmpty title={t("wfr.no_runs")} />
+        ) : (
+          <div className="flex flex-col gap-1">
+            {runList.map((run) => (
+              <button
+                key={run.run_id}
+                type="button"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ui transition-colors hover:bg-surface-hover"
+                onClick={() => openWorkflowRunTab(sessionId, run.run_id, true)}
+                onDoubleClick={() => openWorkflowRunTab(sessionId, run.run_id, false)}
+              >
+                <Badge variant="secondary">{statusText(run.status)}</Badge>
+                <span className="min-w-0 flex-1 truncate text-foreground">
+                  {run.title ?? run.run_id}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 单个 Workflow 运行详情标签：图 + role 模型热改 + reports / artifacts / holes / log。 */
+export function WorkflowRunTabView({ sessionId, runId }: { sessionId: string; runId: string }) {
+  const t = useT();
+  const isDraft = sessionId === "draft-session";
+  const readOnly = useTranscript((s) => s.bySession[sessionId]?.readOnly ?? true);
+  const view = useWorkflow((s) => s.runs[runId]);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(!view);
+  const [error, setError] = useState<string | null>(null);
   const stoppable = view?.status?.state === "running" || view?.status?.state === "pending";
 
+  const loadSnapshot = () => {
+    if (isDraft) return;
+    setLoading(true);
+    setError(null);
+    void openWorkflowRun(sessionId, runId)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setLoading(false));
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 恢复持久化标签或打开新 run 时拉快照
   useEffect(() => {
-    if (runsOpen || !panelRun || !stoppable) return;
+    if (isDraft) return;
+    if (!useWorkflow.getState().runs[runId]) loadSnapshot();
+    else setLoading(false);
+  }, [isDraft, sessionId, runId]);
+
+  useEffect(() => {
+    if (isDraft || !stoppable) return;
     const controller = new AbortController();
     let timer: number;
     const refresh = async () => {
       try {
-        await refreshWorkflowRun(sessionId, panelRun, controller.signal);
+        await refreshWorkflowRun(sessionId, runId, controller.signal);
       } catch {
-        // 临时断线后重试，关闭面板时停止。
+        // 临时断线后重试，关闭标签时停止。
       }
       if (!controller.signal.aborted) timer = window.setTimeout(refresh, 1500);
     };
@@ -304,61 +382,70 @@ export function WorkflowRunPanel({ sessionId }: { sessionId: string }) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [sessionId, panelRun, runsOpen, stoppable]);
+  }, [isDraft, sessionId, runId, stoppable]);
 
   const act = (fn: () => Promise<void>, label: string) => {
     setBusy(true);
     void fn()
-      .catch((error) =>
+      .catch((err) =>
         toast.error(
-          t("wfr.act_failed", { label, error: error instanceof Error ? error.message : error }),
+          t("wfr.act_failed", { label, error: err instanceof Error ? err.message : String(err) }),
         ),
       )
       .finally(() => setBusy(false));
   };
 
-  if (runsOpen) {
+  if (error && !view) {
     return (
-      <Dialog open onOpenChange={(o) => useWorkflow.setState({ runsOpen: o })}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{t("wfr.runs_title")}</DialogTitle>
-          </DialogHeader>
-          <div className="max-h-[60vh] space-y-1 overflow-y-auto">
-            {runList.length === 0 && (
-              <div className="text-ui text-muted-foreground">{t("wfr.no_runs")}</div>
-            )}
-            {runList.map((run) => (
-              <button
-                key={run.run_id}
-                type="button"
-                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui hover:bg-accent"
-                onClick={() => act(() => openWorkflowRun(sessionId, run.run_id), t("wfr.open"))}
-              >
-                <Badge variant="secondary">{statusText(run.status)}</Badge>
-                <span className="min-w-0 flex-1 truncate">{run.title ?? run.run_id}</span>
-              </button>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+        <p className="max-w-72 text-xs text-destructive">{error}</p>
+        <Button size="xs" variant="outline" onClick={loadSnapshot}>
+          {t("common.retry")}
+        </Button>
+      </div>
     );
   }
 
-  if (!panelRun || !view) return null;
+  if (!view) {
+    return <PanelEmpty title={t("common.loading")} />;
+  }
 
   const resumable = view.status?.state === "stopped";
 
   return (
-    <Dialog open onOpenChange={(o) => !o && useWorkflow.setState({ panelRun: null })}>
-      <DialogContent className="max-h-[85dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle className="flex flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
-            {view.title} <Badge variant="secondary">{statusText(view.status)}</Badge>
-          </DialogTitle>
-        </DialogHeader>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
+        <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
+          {view.title}
+        </span>
+        <Badge variant="secondary">{statusText(view.status)}</Badge>
+        {resumable && (
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={readOnly || busy}
+            onClick={() => act(() => workflowResume(sessionId, view.run_id), t("wfr.resume"))}
+          >
+            {t("wfr.resume")}
+          </Button>
+        )}
+        {stoppable && (
+          <Button
+            variant="destructive"
+            size="xs"
+            disabled={readOnly || busy}
+            onClick={() => act(() => workflowStop(sessionId, view.run_id), t("wfr.stop"))}
+          >
+            {t("wfr.stop")}
+          </Button>
+        )}
+        <IconButton label={t("it.refresh")} size="xs" disabled={loading} onClick={loadSnapshot}>
+          {loading ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+        </IconButton>
+      </div>
 
-        <div className="h-[280px]">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
+        <div className="h-[280px] shrink-0">
           <Suspense
             fallback={
               <div className="grid h-full place-items-center text-ui text-muted-foreground">…</div>
@@ -379,8 +466,8 @@ export function WorkflowRunPanel({ sessionId }: { sessionId: string }) {
           </Suspense>
         </div>
 
-        <div className="space-y-2">
-          <div className="text-ui text-muted-foreground">{t("wfr.roles")}</div>
+        <div className="flex flex-col gap-2">
+          <div className="text-xs font-medium text-muted-foreground">{t("wfr.roles")}</div>
           {view.roles.map((role) => (
             <Card
               key={role.role_id}
@@ -413,11 +500,12 @@ export function WorkflowRunPanel({ sessionId }: { sessionId: string }) {
         </div>
 
         {view.reports.length > 0 && (
-          <div className="space-y-1">
-            <div className="text-ui text-muted-foreground">{t("wfr.reports")}</div>
-            {view.reports.slice(-20).map((report) => (
+          <div className="flex flex-col gap-1">
+            <div className="text-xs font-medium text-muted-foreground">{t("wfr.reports")}</div>
+            {view.reports.slice(-20).map((report, index) => (
               <div
-                key={JSON.stringify(report.item)}
+                // biome-ignore lint/suspicious/noArrayIndexKey: report item 可重复，按到达顺序展示
+                key={`${index}:${JSON.stringify(report.item)}`}
                 className="truncate text-ui text-text-tertiary"
               >
                 {JSON.stringify(report.item)}
@@ -427,8 +515,8 @@ export function WorkflowRunPanel({ sessionId }: { sessionId: string }) {
         )}
 
         {view.artifacts.length > 0 && (
-          <div className="space-y-2">
-            <div className="text-ui text-muted-foreground">{t("wfr.artifacts")}</div>
+          <div className="flex flex-col gap-2">
+            <div className="text-xs font-medium text-muted-foreground">{t("wfr.artifacts")}</div>
             {(() => {
               // 同一 artifact_id 多次声明=版本；展示取最新声明，版本序列全传给块。
               const groups = new Map<string, Record<string, unknown>[]>();
@@ -452,8 +540,8 @@ export function WorkflowRunPanel({ sessionId }: { sessionId: string }) {
         )}
 
         {view.holes.length > 0 && (
-          <div className="space-y-1">
-            <div className="text-ui text-muted-foreground">{t("wfr.holes")}</div>
+          <div className="flex flex-col gap-1">
+            <div className="text-xs font-medium text-muted-foreground">{t("wfr.holes")}</div>
             {view.holes.map((hole) => (
               <div key={String(hole.name)} className="text-ui text-warn">
                 ? {String(hole.name)} {typeof hole.prompt === "string" ? `— ${hole.prompt}` : ""}
@@ -463,35 +551,14 @@ export function WorkflowRunPanel({ sessionId }: { sessionId: string }) {
         )}
 
         {view.log.length > 0 && (
-          <div className="space-y-1">
-            <div className="text-ui text-muted-foreground">{t("wfr.log")}</div>
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap text-ui text-text-tertiary">
+          <div className="flex flex-col gap-1">
+            <div className="text-xs font-medium text-muted-foreground">{t("wfr.log")}</div>
+            <pre className="max-h-48 overflow-auto rounded-lg bg-code p-2.5 font-mono text-xs whitespace-pre-wrap text-text-tertiary">
               {view.log.join("\n")}
             </pre>
           </div>
         )}
-
-        <div className="flex justify-end gap-2">
-          {resumable && (
-            <Button
-              variant="ghost"
-              disabled={readOnly || busy}
-              onClick={() => act(() => workflowResume(sessionId, view.run_id), t("wfr.resume"))}
-            >
-              {t("wfr.resume")}
-            </Button>
-          )}
-          {stoppable && (
-            <Button
-              variant="destructive"
-              disabled={readOnly || busy}
-              onClick={() => act(() => workflowStop(sessionId, view.run_id), t("wfr.stop"))}
-            >
-              {t("wfr.stop")}
-            </Button>
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </div>
   );
 }

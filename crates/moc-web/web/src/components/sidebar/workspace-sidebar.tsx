@@ -43,13 +43,14 @@ import type { ConnectionStatus } from "@/protocol/rpc";
 import { type InitializeResult, PROTOCOL_VERSION, type SessionInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { createQuickSession, openSession, renameSession } from "@/store/lifecycle";
+import { openWorkflowRunsTab } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { type DropEdge, moveSessionId, useSessionMeta } from "@/store/session-meta";
 import { allSessions, groupWorkspaces, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { attentionCount, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
-import { selectWorkflowBadges, useWorkflow, workflowRuns } from "@/store/workflow";
+import { selectWorkflowBadges, useWorkflow } from "@/store/workflow";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
 
 /** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
@@ -110,12 +111,7 @@ function WorkflowNavRow() {
         if (wf.approvals.length > 0) {
           useWorkflow.setState({ approvalOpen: true });
         } else {
-          useWorkflow.setState({ runsOpen: true });
-          if (active) {
-            void workflowRuns(active)
-              .then((runs) => useWorkflow.setState({ runList: runs }))
-              .catch((error) => toast.error(t("slash.runs_failed", { error: String(error) })));
-          }
+          openWorkflowRunsTab(active ?? "draft-session");
         }
       }}
     />

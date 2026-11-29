@@ -1,8 +1,9 @@
-// 检查面板的「新标签页」：居中搜索框 + 分组入口，打开其它分页或工具弹窗。
-// 列表很短，直接按标签与说明做子串过滤；回车打开第一个命中项。
+// 检查面板的「新标签页（Launcher）」：不在标签条中占位，打开实际标签或切换回已有标签后自动退出。
+// 居中搜索框 + Panels（打开面板标签）/ Tools（打开独立弹窗）。
 
 import {
   ActivityIcon,
+  FileSearchIcon,
   FlagIcon,
   FolderIcon,
   GitCompareArrowsIcon,
@@ -10,6 +11,7 @@ import {
   ListTodoIcon,
   type LucideIcon,
   MessagesSquareIcon,
+  NetworkIcon,
   SearchIcon,
   SettingsIcon,
   SquareTerminalIcon,
@@ -18,45 +20,67 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type MsgKey, useT } from "@/lib/i18n";
-import { useLayout } from "@/store/layout";
+import { type GroupId, usePanel } from "@/store/panel";
+import { openNewTerminalTab, openWorkflowRunsTab } from "@/store/panel-actions";
 import { openSettings, useUi } from "@/store/ui";
 
 type Entry = { id: string; label: MsgKey; hint: MsgKey; icon: LucideIcon; run: () => void };
 
-function entries(sessionId: string): { group: MsgKey; items: Entry[] }[] {
-  const open = useLayout.getState().openInspector;
+function entries(sessionId: string, groupId: GroupId): { group: MsgKey; items: Entry[] }[] {
+  const panel = usePanel.getState();
   const ui = useUi.getState().set;
   return [
     {
       group: "nt.panels",
       items: [
         {
+          id: "quick-open",
+          label: "nt.quick_open",
+          hint: "nt.quick_open_hint",
+          icon: FileSearchIcon,
+          run: () => ui({ quickOpen: true }),
+        },
+        {
           id: "files",
           label: "insp.files",
           hint: "nt.files_hint",
           icon: FolderIcon,
-          run: () => open("files"),
+          run: () => panel.setExplorer(sessionId, "files"),
         },
         {
           id: "terminal",
           label: "insp.terminal",
           hint: "nt.terminal_hint",
           icon: SquareTerminalIcon,
-          run: () => open("terminal"),
+          run: () => void openNewTerminalTab(sessionId, undefined, { group: groupId }),
         },
         {
           id: "changes",
           label: "insp.changes",
           hint: "nt.changes_hint",
           icon: GitCompareArrowsIcon,
-          run: () => open("changes"),
+          run: () => panel.openTab(sessionId, { kind: "changes" }, { group: groupId }),
         },
         {
           id: "btw",
           label: "insp.btw",
           hint: "nt.btw_hint",
           icon: MessagesSquareIcon,
-          run: () => open("btw"),
+          run: () => panel.openTab(sessionId, { kind: "btw" }, { group: groupId }),
+        },
+        {
+          id: "jobs",
+          label: "nt.jobs",
+          hint: "nt.jobs_hint",
+          icon: ListTodoIcon,
+          run: () => panel.openTab(sessionId, { kind: "jobs" }, { group: groupId }),
+        },
+        {
+          id: "workflows",
+          label: "wfr.runs_title",
+          hint: "nt.workflows_hint",
+          icon: NetworkIcon,
+          run: () => openWorkflowRunsTab(sessionId, groupId),
         },
       ],
     },
@@ -69,13 +93,6 @@ function entries(sessionId: string): { group: MsgKey; items: Entry[] }[] {
           hint: "nt.context_hint",
           icon: LayersIcon,
           run: () => ui({ contextDialog: sessionId }),
-        },
-        {
-          id: "jobs",
-          label: "nt.jobs",
-          hint: "nt.jobs_hint",
-          icon: ListTodoIcon,
-          run: () => ui({ jobsSession: sessionId }),
         },
         {
           id: "tools",
@@ -117,12 +134,18 @@ function entries(sessionId: string): { group: MsgKey; items: Entry[] }[] {
   ];
 }
 
-export function LauncherTab({ sessionId }: { sessionId: string }) {
+export function LauncherTab({
+  sessionId,
+  groupId = "primary",
+}: {
+  sessionId: string;
+  groupId?: GroupId;
+}) {
   const t = useT();
   const [query, setQuery] = useState("");
   const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return entries(sessionId)
+    return entries(sessionId, groupId)
       .map(({ group, items }) => ({
         group,
         items: needle
@@ -132,12 +155,12 @@ export function LauncherTab({ sessionId }: { sessionId: string }) {
           : items,
       }))
       .filter(({ items }) => items.length > 0);
-  }, [query, sessionId, t]);
+  }, [query, sessionId, groupId, t]);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-5 pt-[12vh] pb-10">
-        <label className="flex h-10 items-center gap-2.5 rounded-xl bg-card px-3.5 shadow-[var(--elevation-composer-inset)] transition-shadow focus-within:shadow-[0_0_0_1px_var(--ring)]">
+      <div className="mx-auto flex w-full max-w-md flex-col gap-4 px-4 py-5">
+        <label className="flex h-10 items-center gap-2.5 rounded-xl bg-card px-3.5 shadow-[var(--elevation-composer-inset)]">
           <SearchIcon className="size-4 shrink-0 text-text-tertiary" />
           <input
             // biome-ignore lint/a11y/noAutofocus: 新标签页的唯一主操作就是搜索
@@ -145,10 +168,17 @@ export function LauncherTab({ sessionId }: { sessionId: string }) {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape") {
+                event.preventDefault();
+                if (query) setQuery("");
+                else usePanel.getState().closeLauncher(sessionId, groupId);
+                return;
+              }
+              if (event.key !== "Enter") return;
               event.preventDefault();
               const first = groups[0]?.items[0];
-              // 等本次按键结束再开弹窗，避免 Enter 落到弹窗内刚获焦的按钮上把它关掉。
+              // 等本次按键结束再开弹窗或新标签，避免 Enter 落到刚获焦的按钮上。
               if (first) setTimeout(first.run, 0);
             }}
             placeholder={t("nt.ph")}

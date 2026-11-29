@@ -1,6 +1,6 @@
 // 全局快捷键。Alt 组合用 event.code 判断：macOS 上 Option 会改写 event.key。
 // 与 TUI 同义的功能必须用 TUI 的同一个键；浏览器保留、拦不住的键（Ctrl+N/T/W/Tab）
-// 宁可不做，只走鼠标——例如 TUI 的 Ctrl+T（思考档位）在这里没有快捷键。
+// 用 Alt 替代（如 Alt W 关标签、Alt Shift T 重开最近关闭标签、Alt 1-9 切标签）。
 // Esc 由 composer 和各浮层自己处理。
 // 键位表同时供设置页「快捷键」分区展示，改动只需改这一处。
 
@@ -12,6 +12,8 @@ import type { SessionEngine } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import { createQuickSession, setSessionEngine, togglePlanMode } from "@/store/lifecycle";
+import { getActiveTab, selectSessionPanel, usePanel } from "@/store/panel";
+import { requestClosePanelTab, toggleTerminalShortcut } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
@@ -19,10 +21,14 @@ import { openSettings, requestComposerFocus, useUi } from "@/store/ui";
 
 export const SHORTCUTS: { keys: string; label: MsgKey }[] = [
   { keys: "Ctrl K", label: "keys.palette" },
+  { keys: "Ctrl P", label: "keys.quick_open" },
   { keys: "Alt N", label: "keys.new" },
   { keys: "Ctrl B", label: "keys.sidebar" },
   { keys: "Alt R", label: "keys.inspector" },
   { keys: "Ctrl `", label: "keys.terminal" },
+  { keys: "Alt W", label: "keys.close_tab" },
+  { keys: "Alt Shift T", label: "keys.reopen_tab" },
+  { keys: "Alt 1-9", label: "keys.switch_tab" },
   { keys: "Alt P", label: "keys.model" },
   { keys: "Alt M", label: "keys.engine" },
   { keys: "Alt J", label: "keys.plan" },
@@ -55,6 +61,10 @@ const ENGINE_FLAG: Partial<Record<SessionEngine, string>> = {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function activeSessionId(): string {
+  return useTabs.getState().active ?? "draft-session";
 }
 
 function activeView() {
@@ -102,6 +112,13 @@ export function cyclePlan(): void {
 
 /** 返回 true 表示已处理（调用方 preventDefault）。 */
 function handleAlt(code: string): boolean {
+  if (/^Digit[1-9]$/.test(code)) {
+    const sid = activeSessionId();
+    const panel = selectSessionPanel(usePanel.getState(), sid);
+    if (!panel.open) return false;
+    usePanel.getState().activateTabByIndex(sid, Number(code.slice(5)) - 1);
+    return true;
+  }
   switch (code) {
     case "KeyN": {
       const active = useTabs.getState().active;
@@ -111,8 +128,33 @@ function handleAlt(code: string): boolean {
       return true;
     }
     case "KeyR":
-      useLayout.getState().toggleRightbar();
+      usePanel.getState().toggleOpen(activeSessionId());
       return true;
+    case "KeyW": {
+      const sid = activeSessionId();
+      const panel = selectSessionPanel(usePanel.getState(), sid);
+      if (!panel.open) return false;
+      if (panel.groups[panel.focusedGroup].launcher) {
+        usePanel.getState().closeLauncher(sid, panel.focusedGroup);
+        return true;
+      }
+      const tab = getActiveTab(panel);
+      if (!tab) return false;
+      requestClosePanelTab(sid, tab.key);
+      return true;
+    }
+    case "BracketLeft": {
+      const sid = activeSessionId();
+      if (!selectSessionPanel(usePanel.getState(), sid).open) return false;
+      usePanel.getState().cycleTab(sid, -1);
+      return true;
+    }
+    case "BracketRight": {
+      const sid = activeSessionId();
+      if (!selectSessionPanel(usePanel.getState(), sid).open) return false;
+      usePanel.getState().cycleTab(sid, 1);
+      return true;
+    }
     case "KeyP": {
       const target = activeView();
       if (target) useUi.getState().set({ modelPicker: target.id });
@@ -129,6 +171,14 @@ function handleAlt(code: string): boolean {
   }
 }
 
+function handleAltShift(code: string): boolean {
+  if (code === "KeyT") {
+    const sid = activeSessionId();
+    return usePanel.getState().reopenClosedTab(sid) !== null;
+  }
+  return false;
+}
+
 function handleCtrl(code: string): boolean {
   switch (code) {
     case "KeyK": {
@@ -136,18 +186,17 @@ function handleCtrl(code: string): boolean {
       ui.set({ palette: !ui.palette });
       return true;
     }
+    case "KeyP": {
+      const ui = useUi.getState();
+      ui.set({ quickOpen: !ui.quickOpen });
+      return true;
+    }
     case "KeyB":
       useLayout.getState().toggleSidebar();
       return true;
-    case "Backquote": {
-      const layout = useLayout.getState();
-      if (layout.rightbarOpen && layout.inspectorTab === "terminal") {
-        layout.toggleRightbar(false);
-      } else {
-        layout.openInspector("terminal");
-      }
+    case "Backquote":
+      void toggleTerminalShortcut(activeSessionId());
       return true;
-    }
     case "Slash":
       openSettings("shortcuts");
       return true;
@@ -168,7 +217,8 @@ export function useGlobalShortcuts(): void {
       if (event.isComposing || event.repeat) return;
       const ctrl = event.ctrlKey || event.metaKey;
       let handled = false;
-      if (event.altKey && !ctrl && !event.shiftKey) handled = handleAlt(event.code);
+      if (event.altKey && event.shiftKey && !ctrl) handled = handleAltShift(event.code);
+      else if (event.altKey && !ctrl && !event.shiftKey) handled = handleAlt(event.code);
       else if (ctrl && !event.altKey && !event.shiftKey) handled = handleCtrl(event.code);
       if (handled) event.preventDefault();
     };

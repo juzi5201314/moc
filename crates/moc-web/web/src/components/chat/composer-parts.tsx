@@ -58,13 +58,13 @@ import type {
 } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
 import { selectModels, useConnection } from "@/store/connection";
-import { useLayout } from "@/store/layout";
 import {
   setSessionAutonomy,
   setSessionEngine,
   setSessionPermission,
   togglePlanMode,
 } from "@/store/lifecycle";
+import { usePanel } from "@/store/panel";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
@@ -290,7 +290,8 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
   const allDone = todos.length > 0 && done === todos.length;
   const inProgress = todos.find((item) => item.status === "in_progress");
   const current = inProgress ?? todos.find((item) => item.status !== "completed");
-  const inspect = (tab: "changes") => useLayout.getState().openInspector(tab);
+  const inspect = () =>
+    usePanel.getState().openTab(sessionId, { kind: "changes" }, { preview: false });
   const agentTotal = Object.keys(view?.agents ?? {}).length;
   const popoverKind = useUi((state) => state.statusPopover);
   const popoverOpen = popoverKind?.sessionId === sessionId ? popoverKind.kind : null;
@@ -371,12 +372,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
           )}
         </div>
         {todos.length > 0 && changes.files > 0 && (
-          <button
-            type="button"
-            onClick={() => inspect("changes")}
-            className={STAT}
-            title={t("cp.changes")}
-          >
+          <button type="button" onClick={() => inspect()} className={STAT} title={t("cp.changes")}>
             <span>{t("cp.files_n", { n: changes.files })}</span>
             <DiffStat
               added={changes.added}

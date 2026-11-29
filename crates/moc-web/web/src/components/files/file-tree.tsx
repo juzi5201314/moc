@@ -26,7 +26,6 @@ import { type MsgKey, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useComposer } from "@/store/composer";
 import {
-  activateTab,
   askDelete,
   cancelDelete,
   cancelNaming,
@@ -40,10 +39,8 @@ import {
   parentPath,
   refreshExpanded,
   renameFile,
-  setStackedView,
   startNaming,
   type TreeNode,
-  targetKey,
   toggleDir,
   uploadFiles,
   useFiles,
@@ -170,9 +167,12 @@ function rootFor(sessionId: string): FileRoot {
 export function FileTree({
   sessionId,
   workspaceRoot,
+  onSelectFile,
 }: {
   sessionId: string;
   workspaceRoot: FileRoot | null;
+  /** 选中打开文件后的回调（窄面板浮层 Explorer 自动收起）。 */
+  onSelectFile?: () => void;
 }) {
   sessionKey = sessionId;
   const t = useT();
@@ -265,7 +265,10 @@ export function FileTree({
         const row = flat[index];
         if (!row) break;
         if (row.node.kind === "dir") toggleDir(sessionId, fileRoot, row.node);
-        else openFile(sessionId, targetOf(row.node), { pin: true });
+        else {
+          openFile(sessionId, targetOf(row.node), { pin: true });
+          onSelectFile?.();
+        }
         break;
       }
       case "F2": {
@@ -347,7 +350,12 @@ export function FileTree({
     if (session) {
       return (
         <ContextMenuContent>
-          <ContextMenuItem onSelect={() => openFile(sessionId, targetOf(node), { pin: true })}>
+          <ContextMenuItem
+            onSelect={() => {
+              openFile(sessionId, targetOf(node), { pin: true });
+              onSelectFile?.();
+            }}
+          >
             {t("wsp.open")}
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => quote(node)}>{t("ft.quote")}</ContextMenuItem>
@@ -357,10 +365,15 @@ export function FileTree({
     }
     return (
       <ContextMenuContent>
-        <ContextMenuItem onSelect={() => openFile(sessionId, targetOf(node), { pin: true })}>
+        <ContextMenuItem
+          onSelect={() => {
+            openFile(sessionId, targetOf(node), { pin: true });
+            onSelectFile?.();
+          }}
+        >
           {t("wsp.open")}
         </ContextMenuItem>
-        <ContextMenuItem onSelect={() => void openTerminal(dirFor(node))}>
+        <ContextMenuItem onSelect={() => void openTerminal(dirFor(node), sessionId)}>
           {t("ft.open_terminal")}
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => quote(node)}>{t("ft.quote")}</ContextMenuItem>
@@ -438,10 +451,16 @@ export function FileTree({
                 onClick={() => {
                   setSelected(node.key);
                   if (node.kind === "dir") toggleDir(sessionId, fileRoot, node);
-                  else openFile(sessionId, targetOf(node));
+                  else {
+                    openFile(sessionId, targetOf(node));
+                    onSelectFile?.();
+                  }
                 }}
                 onDoubleClick={() => {
-                  if (node.kind === "file") openFile(sessionId, targetOf(node), { pin: true });
+                  if (node.kind === "file") {
+                    openFile(sessionId, targetOf(node), { pin: true });
+                    onSelectFile?.();
+                  }
                 }}
                 draggable={root === "workspace"}
                 onDragStart={(event) => event.dataTransfer.setData("moc/tree-key", node.key)}
@@ -497,34 +516,6 @@ export function FileTree({
       }}
       className="min-h-full py-1 outline-none"
     >
-      {/* 层叠模式的树视图：有打开标签时在树上方给一条标签条，点回去 */}
-      {files && files.stackedView === "tree" && files.tabs.length > 0 && (
-        <div className="mb-1 flex items-center gap-0.5 overflow-x-auto px-1 [scrollbar-width:none]">
-          {files.tabs.map((tab) => {
-            const key = targetKey(tab.target);
-            const dirty = tab.draft !== undefined && tab.draft !== tab.content;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  activateTab(sessionId, key);
-                  setStackedView(sessionId, "editor");
-                }}
-                className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-ui text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-              >
-                <span className="max-w-32 truncate">
-                  {(tab.target.kind === "fs" ? tab.target.path : tab.target.uri)
-                    .split("/")
-                    .filter(Boolean)
-                    .at(-1)}
-                </span>
-                {dirty && <span className="size-1.5 rounded-full bg-brand" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
       {files?.loading[rootKey] && !tree ? (
         <p className="px-4 py-6 text-xs text-text-tertiary">{t("ft.reading")}</p>
       ) : tree?.error ? (

@@ -1,209 +1,323 @@
-// 右侧检查面板：文件 / 终端 / 变更 / 旁路。
-// 计数徽标只保留 changes；需要远端数据的分页只在打开时拉取。
+// 右侧检查工作台：顶部全宽主标签条（永不被遮挡）+ 下方 Explorer 与多标签内容组。
+// 宽面板（≥580px）左树右编辑区并排；窄面板（<580px）Explorer 整洁全宽切换，零黑遮罩与切片碎渣。
 
 import {
-  FolderIcon,
-  GitCompareArrowsIcon,
-  type LucideIcon,
-  MessagesSquareIcon,
-  PanelRightIcon,
-  PlusIcon,
-  SquareTerminalIcon,
-} from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { IconButton } from "@/components/common/icon-button";
-import { FilesTab } from "@/components/files/files-tab";
-import { DiffFile } from "@/components/panels/diff-file";
-import { type MsgKey, useI18n, useT } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
-import type { ToolFileDiff } from "@/protocol/types";
-import { type InspectorTab, useLayout } from "@/store/layout";
-import { useTranscript } from "@/store/transcript";
-import { BtwTab, PanelEmpty } from "./inspector-tabs";
-import { LauncherTab } from "./launcher-tab";
+  type CollisionDetection,
+  closestCenter,
+  DndContext,
+  type DragEndEvent,
+  type DragOverEvent,
+  DragOverlay,
+  type DragStartEvent,
+  PointerSensor,
+  pointerWithin,
+  TouchSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { PlusIcon, SquareTerminalIcon } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { FileCloseConfirm } from "@/components/files/editor-area";
+import { ExplorerDrawer, ExplorerResizer } from "@/components/panels/explorer";
+import { LauncherTab } from "@/components/panels/launcher-tab";
+import { TabContent } from "@/components/panels/registry";
+import { TabDragOverlay, TabStrip } from "@/components/panels/tab-strip";
+import { Button } from "@/components/ui/button";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { useT } from "@/lib/i18n";
+import { SHORTCUTS } from "@/lib/shortcuts";
+import { useLayout } from "@/store/layout";
+import { type GroupId, type PanelTab, selectSessionPanel, usePanel } from "@/store/panel";
+import { openNewTerminalTab } from "@/store/panel-actions";
 
-// 终端整页懒加载：xterm 依赖大，不进主路径。
-const TerminalTab = lazy(() =>
-  import("@/components/terminal/terminal-tab").then((module) => ({ default: module.TerminalTab })),
-);
+/** 面板宽度达到此值时 Explorer 与内容区并排展示；更窄时在标签条下方整洁全宽切换。 */
+const WIDE_EXPLORER_MIN = 580;
 
-const TABS: { id: Exclude<InspectorTab, "launcher">; label: MsgKey; icon: LucideIcon }[] = [
-  { id: "files", label: "insp.files", icon: FolderIcon },
-  { id: "terminal", label: "insp.terminal", icon: SquareTerminalIcon },
-  { id: "changes", label: "insp.changes", icon: GitCompareArrowsIcon },
-  { id: "btw", label: "insp.btw", icon: MessagesSquareIcon },
-];
+/** 指针落点优先（跨组拖向空白标签条时也能准确命中），回退最近中心点。 */
+const collisionDetection: CollisionDetection = (args) => {
+  const hits = pointerWithin(args);
+  return hits.length > 0 ? hits : closestCenter(args);
+};
 
-const TAB_CLASS =
-  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-ui transition-colors [&_svg]:size-3.5";
-
-/**
- * 标签条两端被裁掉时对应边缘渐隐：滚动条是隐藏的，渐隐是还能横向滑动的唯一提示。
- * `content` 变化（标签增减、计数变宽）时重新测量。
- */
-function useEdgeFade(content: string) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [fade, setFade] = useState({ start: false, end: false });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 标签增减不改变容器尺寸，靠 content 触发重测
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    const update = () => {
-      const start = node.scrollLeft > 1;
-      const end = node.scrollLeft + node.clientWidth < node.scrollWidth - 1;
-      setFade((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(node);
-    node.addEventListener("scroll", update, { passive: true });
-    return () => {
-      observer.disconnect();
-      node.removeEventListener("scroll", update);
-    };
-  }, [content]);
-  const mask =
-    fade.start && fade.end
-      ? "[mask-image:linear-gradient(to_right,transparent,black_1.5rem,black_calc(100%-1.5rem),transparent)]"
-      : fade.start
-        ? "[mask-image:linear-gradient(to_right,transparent,black_1.5rem)]"
-        : fade.end
-          ? "[mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)]"
-          : undefined;
-  return { ref, mask };
+function groupFromOverId(
+  overId: string,
+  panel: ReturnType<typeof selectSessionPanel>,
+): GroupId | null {
+  if (overId === "group:primary") return "primary";
+  if (overId === "group:secondary") return "secondary";
+  if (panel.groups.primary.tabs.some((item) => item.key === overId)) return "primary";
+  if (panel.groups.secondary.tabs.some((item) => item.key === overId)) return "secondary";
+  return null;
 }
 
 export function InspectorPanel({ sessionId }: { sessionId: string }) {
-  const t = useT();
-  const locale = useI18n((state) => state.locale);
-  const tab = useLayout((state) => state.inspectorTab);
-  const view = useTranscript((state) => state.bySession[sessionId]);
+  const panel = usePanel((state) => selectSessionPanel(state, sessionId));
+  const treeWidth = useLayout((state) => state.filesTreeWidth);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
 
-  const counts: Partial<Record<InspectorTab, number>> = {
-    changes: new Set(view?.diffs.flatMap((record) => record.diff.files.map((file) => file.path)))
-      .size,
+  useEffect(() => {
+    const node = hostRef.current;
+    if (!node) return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      setWide(width >= WIDE_EXPLORER_MIN);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // 窄面板下从外部入口（对话文件引用、/jobs、/btw、Ctrl+`、Ctrl+P 等）打开或切换标签时，
+  // 自动收起全宽 Explorer 直接露出内容，避免标签开了却还停在文件树里。
+  const focused = panel.groups[panel.focusedGroup];
+  const activeSignature = `${panel.focusedGroup}:${focused.active ?? ""}:${focused.launcher ? "1" : "0"}`;
+  const prevSig = useRef(activeSignature);
+  useEffect(() => {
+    if (prevSig.current === activeSignature) return;
+    prevSig.current = activeSignature;
+    if (!wide && (focused.active || focused.launcher) && panel.explorer !== null) {
+      usePanel.getState().setExplorer(sessionId, null);
+    }
+  }, [activeSignature, wide, panel.explorer, focused.active, focused.launcher, sessionId]);
+
+  // @dnd-kit 拖放状态
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 5 } }),
+  );
+  const [dragging, setDragging] = useState<{ tab: PanelTab; fromGroup: GroupId } | null>(null);
+  const [overGroup, setOverGroup] = useState<GroupId | null>(null);
+
+  const onDragStart = (event: DragStartEvent) => {
+    const data = event.active.data.current as { groupId?: GroupId; tab?: PanelTab } | undefined;
+    if (!data?.groupId || !data.tab) return;
+    setDragging({ tab: data.tab, fromGroup: data.groupId });
+    if (data.tab.preview) usePanel.getState().promotePreview(sessionId, data.tab.key);
   };
-  const strip = useEdgeFade(`${locale}:${tab}:${counts.changes}`);
+
+  const onDragOver = (event: DragOverEvent) => {
+    if (!event.over) {
+      setOverGroup(null);
+      return;
+    }
+    const current = selectSessionPanel(usePanel.getState(), sessionId);
+    setOverGroup(groupFromOverId(String(event.over.id), current));
+  };
+
+  const onDragEnd = (event: DragEndEvent) => {
+    const activeData = event.active.data.current as
+      | { groupId?: GroupId; tab?: PanelTab }
+      | undefined;
+    const over = event.over;
+    setDragging(null);
+    setOverGroup(null);
+    if (!activeData?.groupId || !activeData.tab || !over) return;
+
+    const current = selectSessionPanel(usePanel.getState(), sessionId);
+    const overId = String(over.id);
+    const targetGroup = groupFromOverId(overId, current);
+    if (!targetGroup) return;
+
+    const srcGroup = activeData.groupId;
+    const activeKey = activeData.tab.key;
+
+    if (srcGroup === targetGroup) {
+      const tabs = current.groups[srcGroup].tabs;
+      const fromIdx = tabs.findIndex((item) => item.key === activeKey);
+      const toIdx =
+        overId === `group:${targetGroup}`
+          ? tabs.length - 1
+          : tabs.findIndex((item) => item.key === overId);
+      if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+        usePanel.getState().reorderTab(sessionId, srcGroup, fromIdx, toIdx);
+      }
+      return;
+    }
+
+    const dstTabs = current.groups[targetGroup].tabs;
+    const dstIndex =
+      overId === `group:${targetGroup}`
+        ? dstTabs.length
+        : dstTabs.findIndex((item) => item.key === overId);
+    usePanel
+      .getState()
+      .moveTabToGroup(sessionId, activeKey, targetGroup, dstIndex >= 0 ? dstIndex : undefined);
+  };
+
+  const showExplorer = panel.explorer !== null;
+  const explorerCovering = showExplorer && !wide;
+  const hasStageContent =
+    panel.groups.primary.tabs.length > 0 ||
+    panel.groups.secondary.tabs.length > 0 ||
+    panel.groups.primary.launcher ||
+    panel.groups.secondary.launcher;
+  const closeNarrowExplorer = () => {
+    if (!wide && panel.explorer !== null) usePanel.getState().setExplorer(sessionId, null);
+  };
 
   return (
-    <div className="flex h-full w-full min-w-0 flex-col bg-background text-foreground">
-      <div className="flex h-11 shrink-0 items-center gap-1 px-2">
-        <div
-          ref={strip.ref}
-          className={cn(
-            "flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]",
-            strip.mask,
-          )}
-        >
-          {TABS.map((item) => {
-            const count = counts[item.id] ?? 0;
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => useLayout.getState().openInspector(item.id)}
-                className={cn(
-                  TAB_CLASS,
-                  tab === item.id
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                )}
-              >
-                <Icon />
-                {t(item.label)}
-                {count > 0 && (
-                  <span className="min-w-4 rounded-full bg-foreground/10 px-1 text-center text-2xs leading-4 tabular-nums text-muted-foreground">
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-          {tab === "launcher" && (
-            <span className={cn(TAB_CLASS, "bg-accent text-foreground")}>
-              <PlusIcon />
-              {t("nt.title")}
-            </span>
-          )}
-          <IconButton
-            label={t("nt.open")}
-            size="sm"
-            className="size-7 shrink-0"
-            onClick={() => useLayout.getState().openInspector("launcher")}
-          >
-            <PlusIcon />
-          </IconButton>
-        </div>
-        <IconButton
-          label={t("insp.close")}
-          shortcut="Alt R"
-          size="sm"
-          onClick={() => useLayout.getState().toggleRightbar(false)}
-        >
-          <PanelRightIcon />
-        </IconButton>
-      </div>
-
-      {/* files/terminal/btw 各自管理内部滚动，只有 changes 用外层滚动 */}
-      <div
-        className={cn("min-h-0 flex-1", tab === "changes" ? "overflow-y-auto" : "flex flex-col")}
+    <div
+      ref={hostRef}
+      className="flex h-full w-full min-w-0 flex-col bg-background text-foreground"
+    >
+      <DndContext
+        sensors={sensors}
+        collisionDetection={collisionDetection}
+        onDragStart={onDragStart}
+        onDragOver={onDragOver}
+        onDragEnd={onDragEnd}
+        onDragCancel={() => {
+          setDragging(null);
+          setOverGroup(null);
+        }}
       >
-        {tab === "files" && <FilesTab key={sessionId} sessionId={sessionId} />}
-        {tab === "terminal" && (
-          <Suspense
-            fallback={<p className="px-4 py-6 text-xs text-text-tertiary">{t("insp.term_load")}</p>}
-          >
-            <TerminalTab key={sessionId} sessionId={sessionId} />
-          </Suspense>
-        )}
-        {tab === "changes" && <ChangesTab sessionId={sessionId} />}
-        {tab === "btw" && <BtwTab key={sessionId} sessionId={sessionId} />}
-        {tab === "launcher" && <LauncherTab key={sessionId} sessionId={sessionId} />}
-      </div>
+        {/* 主顶栏全宽常驻最上方：Explorer 切换 + 主组标签 + 新建/分屏/最大化/收起，永不被遮挡。 */}
+        <TabStrip
+          sessionId={sessionId}
+          groupId="primary"
+          isDropTarget={Boolean(
+            dragging && dragging.fromGroup !== "primary" && overGroup === "primary",
+          )}
+          explorerCovering={explorerCovering}
+          onSelectTab={closeNarrowExplorer}
+        />
+
+        {/* 下方主体：宽屏左树右编辑区并排；窄屏 Explorer 开启时整洁全宽切换，无遮罩无切片。 */}
+        <div className="flex min-h-0 min-w-0 flex-1">
+          {explorerCovering ? (
+            <div className="min-h-0 min-w-0 flex-1">
+              <ExplorerDrawer
+                sessionId={sessionId}
+                onSelect={closeNarrowExplorer}
+                onClose={hasStageContent ? closeNarrowExplorer : undefined}
+              />
+            </div>
+          ) : (
+            <>
+              {showExplorer && wide && (
+                <>
+                  <div
+                    className="h-full min-w-0 shrink-0 overflow-hidden border-r border-border-subtle"
+                    style={{ width: treeWidth }}
+                  >
+                    <ExplorerDrawer sessionId={sessionId} />
+                  </div>
+                  <ExplorerResizer />
+                </>
+              )}
+
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                {panel.split === "vertical" ? (
+                  <ResizablePanelGroup
+                    key={sessionId}
+                    orientation="vertical"
+                    onLayoutChanged={(layout, meta) => {
+                      const primarySize = layout.primary;
+                      if (meta.isUserInteraction && typeof primarySize === "number") {
+                        usePanel.getState().setSplitRatio(sessionId, primarySize);
+                      }
+                    }}
+                  >
+                    <ResizablePanel id="primary" defaultSize={`${panel.splitRatio}%`} minSize="20%">
+                      <GroupBody sessionId={sessionId} groupId="primary" />
+                    </ResizablePanel>
+                    <ResizableHandle />
+                    <ResizablePanel
+                      id="secondary"
+                      defaultSize={`${100 - panel.splitRatio}%`}
+                      minSize="20%"
+                    >
+                      <div className="flex h-full min-h-0 min-w-0 flex-col">
+                        <TabStrip
+                          sessionId={sessionId}
+                          groupId="secondary"
+                          isDropTarget={Boolean(
+                            dragging &&
+                              dragging.fromGroup !== "secondary" &&
+                              overGroup === "secondary",
+                          )}
+                        />
+                        <GroupBody sessionId={sessionId} groupId="secondary" />
+                      </div>
+                    </ResizablePanel>
+                  </ResizablePanelGroup>
+                ) : (
+                  <GroupBody sessionId={sessionId} groupId="primary" />
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        <DragOverlay dropAnimation={null}>
+          {dragging ? <TabDragOverlay sessionId={sessionId} tab={dragging.tab} /> : null}
+        </DragOverlay>
+      </DndContext>
+
+      <FileCloseConfirm sessionId={sessionId} />
     </div>
   );
 }
 
-// ---------- 变更 ----------
+function GroupBody({ sessionId, groupId }: { sessionId: string; groupId: GroupId }) {
+  const panel = usePanel((state) => selectSessionPanel(state, sessionId));
+  const group = panel.groups[groupId];
+  const activeTab = group.active ? group.tabs.find((item) => item.key === group.active) : undefined;
 
-/** 同一文件的多次编辑合成一张卡片，hunk 按编辑先后排列。 */
-function ChangesTab({ sessionId }: { sessionId: string }) {
-  const t = useT();
-  const diffs = useTranscript((state) => state.bySession[sessionId]?.diffs);
-  const cwd = useTranscript((state) => state.bySession[sessionId]?.info.cwd);
-  const files = useMemo(() => {
-    const byPath = new Map<string, ToolFileDiff>();
-    for (const record of diffs ?? []) {
-      for (const file of record.diff.files) {
-        const existing = byPath.get(file.path);
-        if (existing) existing.hunks = [...existing.hunks, ...file.hunks];
-        else byPath.set(file.path, { path: file.path, hunks: [...file.hunks] });
-      }
-    }
-    return [...byPath.values()];
-  }, [diffs]);
-
-  if (files.length === 0) {
-    return <PanelEmpty title={t("insp.no_changes")} hint={t("insp.no_changes_hint")} />;
-  }
   return (
-    <div className="flex flex-col">
-      <div className="flex h-10 items-center justify-between px-4">
-        <span className="text-xs font-medium text-muted-foreground">
-          {t("cp.files_n", { n: files.length })}
-        </span>
-      </div>
-      <div className="space-y-2 px-3 pb-4">
-        {files.map((file) => (
-          <DiffFile
-            key={file.path}
-            file={file}
-            cwd={cwd}
-            defaultOpen={files.length <= 3}
-            maxHeight={480}
-          />
+    <div
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col"
+      onMouseDownCapture={() => {
+        if (panel.focusedGroup !== groupId) usePanel.getState().focusGroup(sessionId, groupId);
+      }}
+    >
+      {group.launcher ? (
+        <LauncherTab
+          key={`${sessionId}:${groupId}:launcher`}
+          sessionId={sessionId}
+          groupId={groupId}
+        />
+      ) : activeTab ? (
+        <TabContent sessionId={sessionId} tab={activeTab} />
+      ) : (
+        <EmptyGroupStage sessionId={sessionId} groupId={groupId} />
+      )}
+    </div>
+  );
+}
+
+const HINT_KEYS = new Set(["keys.quick_open", "keys.terminal", "keys.inspector", "keys.palette"]);
+
+/** 空工作区：安静的快捷键指引与常用入口按钮，不放装饰插画。 */
+function EmptyGroupStage({ sessionId, groupId }: { sessionId: string; groupId: GroupId }) {
+  const t = useT();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 px-6">
+      <dl className="grid w-56 grid-cols-[1fr_auto] gap-x-6 gap-y-2.5 text-xs">
+        {SHORTCUTS.filter((item) => HINT_KEYS.has(item.label)).map((item) => (
+          <Fragment key={item.label}>
+            <dt className="text-text-tertiary">{t(item.label)}</dt>
+            <dd className="text-right text-text-tertiary tabular-nums">{item.keys}</dd>
+          </Fragment>
         ))}
+      </dl>
+      <div className="flex items-center gap-2">
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => usePanel.getState().openLauncher(sessionId, groupId)}
+        >
+          <PlusIcon data-icon="inline-start" />
+          {t("nt.open")}
+        </Button>
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => void openNewTerminalTab(sessionId, undefined, { group: groupId })}
+        >
+          <SquareTerminalIcon data-icon="inline-start" />
+          {t("insp.terminal")}
+        </Button>
       </div>
     </div>
   );

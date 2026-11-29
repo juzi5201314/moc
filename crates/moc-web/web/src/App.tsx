@@ -10,24 +10,24 @@ import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog"
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
 import { DoctorDialog } from "@/components/dialogs/doctor-dialog";
 import { FeaturesDialog } from "@/components/dialogs/features-dialog";
-import { JobsDialog } from "@/components/dialogs/jobs-dialog";
 import { MonitorDialog } from "@/components/dialogs/monitor-dialog";
 import { ToolsDialog } from "@/components/dialogs/tools-dialog";
 import { WorkspacePicker } from "@/components/dialogs/workspace-picker";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { InspectorPanel } from "@/components/panels/inspector-panel";
+import { QuickOpenDialog } from "@/components/panels/quick-open-dialog";
 import { PluginsPage } from "@/components/settings/plugins-page";
 import { SettingsDialog } from "@/components/settings/settings-dialog";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkflowApprovalDialog } from "@/components/workflow/workflow-approval-dialog";
-import { WorkflowRunPanel } from "@/components/workflow/workflow-run-panel";
 import { useRoute } from "@/lib/route";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import { useThemeSync } from "@/lib/theme";
 import { rpc } from "@/protocol/client";
 import { createQuickSession } from "@/store/lifecycle";
+import { selectSessionPanel, usePanel } from "@/store/panel";
 import { useSessionMeta } from "@/store/session-meta";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
@@ -46,7 +46,6 @@ export function App() {
   const route = useRoute();
   const inPlayground = route === "image";
 
-  const jobsSession = useUi((state) => state.jobsSession);
   const toolsSession = useUi((state) => state.toolsSession);
   const featuresOpen = useUi((state) => state.features);
   const doctorOpen = useUi((state) => state.doctor);
@@ -56,6 +55,8 @@ export function App() {
 
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
+  const panelOpen = usePanel((state) => selectSessionPanel(state, sessionId).open);
+  const panelMaximized = usePanel((state) => selectSessionPanel(state, sessionId).maximized);
   // 草稿与还没有任何消息的会话走欢迎页；真实会话还在加载时显示占位。
   const stage = useTranscript((state) => {
     const view = state.bySession[sessionId];
@@ -113,6 +114,10 @@ export function App() {
               )
             }
             rightbar={<InspectorPanel sessionId={sessionId} />}
+            rightbarOpen={panelOpen}
+            rightbarMaximized={panelMaximized}
+            onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}
+            onRestoreRightbar={() => usePanel.getState().setMaximized(sessionId, false)}
           />
           <WorkflowApprovalDialog
             sessionId={sessionId}
@@ -120,20 +125,11 @@ export function App() {
             open={wfApprovalOpen && wfApproval !== null}
             onOpenChange={(open) => useWorkflow.setState({ approvalOpen: open })}
           />
-          <WorkflowRunPanel sessionId={sessionId} />
           <WorkspacePicker />
           <CommandPalette />
+          <QuickOpenDialog sessionId={sessionId} />
           <DeleteSessionDialog />
           <DeleteWorkspaceDialog />
-          {jobsSession && (
-            <JobsDialog
-              sessionId={jobsSession}
-              open
-              onOpenChange={(open) => {
-                if (!open) useUi.getState().set({ jobsSession: null });
-              }}
-            />
-          )}
           {toolsSession ? (
             <ToolsDialog
               key={toolsSession}

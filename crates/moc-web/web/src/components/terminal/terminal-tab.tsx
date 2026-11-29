@@ -1,120 +1,74 @@
-// 终端分页：标签条 + xterm 附着视图。整页懒加载（不进面板主路径）。
+// 单终端实例标签视图：整页懒加载 xterm，按工作区 cwd 查找指定 ptyId 附着。
+// 若对应 PTY 已销毁（例如页面刷新前服务重启），提供原地一键新建替换。
 
-import { PlusIcon, XIcon } from "lucide-react";
-import { lazy, Suspense, useEffect } from "react";
-import { IconButton } from "@/components/common/icon-button";
+import { PlusIcon } from "lucide-react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
+import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
+import { openNewTerminalTab } from "@/store/panel-actions";
 import { useSessions } from "@/store/sessions";
-import {
-  activateTerminal,
-  closeTerminal,
-  refreshTerminals,
-  spawnTerminal,
-  useTerminals,
-} from "@/store/terminal";
+import { refreshTerminals, useTerminals } from "@/store/terminal";
 import { useTranscript } from "@/store/transcript";
 
 const XtermView = lazy(() => import("./xterm-view"));
 
-export function TerminalTab({ sessionId }: { sessionId: string }) {
+export function TerminalTabView({ sessionId, ptyId }: { sessionId: string; ptyId: number }) {
   const t = useT();
   const isDraft = sessionId === "draft-session";
   const draft = useSessions((state) => state.draftSession);
   const cwd = useTranscript((state) =>
     isDraft ? draft?.cwd : state.bySession[sessionId]?.info.cwd,
   );
-  const state = useTerminals((state) => (cwd ? state.byCwd[cwd] : undefined));
-  const items = state?.items ?? [];
+  const bucket = useTerminals((state) => (cwd ? state.byCwd[cwd] : undefined));
+  const item = bucket?.items.find((entry) => entry.id === ptyId);
+  const [probed, setProbed] = useState(Boolean(bucket));
 
   useEffect(() => {
-    if (cwd) void refreshTerminals(cwd, true);
-  }, [cwd]);
+    if (!cwd) return;
+    if (useTerminals.getState().byCwd[cwd]?.items.some((entry) => entry.id === ptyId)) {
+      setProbed(true);
+      return;
+    }
+    let alive = true;
+    setProbed(false);
+    void refreshTerminals(cwd, false).finally(() => {
+      if (alive) setProbed(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [cwd, ptyId]);
 
   if (!cwd) return <PanelEmpty title={t("term.no_cwd")} />;
+  if (!item) {
+    if (!probed) {
+      return <p className="px-4 py-6 text-xs text-text-tertiary">{t("insp.term_load")}</p>;
+    }
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+        <p className="text-ui text-muted-foreground">{t("term.ended")}</p>
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() =>
+            void openNewTerminalTab(sessionId, cwd, { replaceKey: `terminal:${ptyId}` })
+          }
+        >
+          <PlusIcon data-icon="inline-start" />
+          {t("term.new")}
+        </Button>
+      </div>
+    );
+  }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto px-2 [scrollbar-width:none]">
-        {items.map((item) => (
-          <TerminalChip key={item.id} cwd={cwd} item={item} active={state?.active === item.id} />
-        ))}
-        <IconButton label={t("term.new")} size="xs" onClick={() => void spawnTerminal(cwd)}>
-          <PlusIcon />
-        </IconButton>
-      </div>
-      <div className="min-h-0 flex-1">
-        {items.length === 0 ? (
-          <PanelEmpty title={t("term.empty")} hint={t("term.empty_hint")} />
-        ) : (
-          items.map((item) => (
-            <div
-              key={item.id}
-              className={cn("h-full", state?.active === item.id ? "block" : "hidden")}
-            >
-              {state?.active === item.id && (
-                <Suspense
-                  fallback={
-                    <p className="px-4 py-6 text-xs text-text-tertiary">{t("term.loading")}</p>
-                  }
-                >
-                  <XtermView terminal={item} />
-                </Suspense>
-              )}
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  );
-}
-
-function TerminalChip({
-  cwd,
-  item,
-  active,
-}: {
-  cwd: string;
-  item: import("@/lib/web-api").PtyInfo;
-  active: boolean;
-}) {
-  const t = useT();
-  const basename = item.shell.split("/").filter(Boolean).at(-1) ?? item.shell;
-  const relative =
-    item.cwd !== cwd && item.cwd.startsWith(cwd) ? ` · ${item.cwd.slice(cwd.length + 1)}` : "";
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: 标签 chip 与文件标签同款的 span+onClick 形态
-    // biome-ignore lint/a11y/useKeyWithClickEvents: 键盘用户经 Ctrl+` 与标签顺序切换
-    <span
-      onClick={() => activateTerminal(cwd, item.id)}
-      className={cn(
-        "group/tchip flex h-7 shrink-0 cursor-default items-center gap-1.5 rounded-lg px-2.5 text-ui",
-        active ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-      )}
-    >
-      <span className={cn("truncate font-mono", item.exited && "text-text-tertiary")}>
-        {basename}
-        {relative}
-      </span>
-      {item.exited && (
-        <span className="text-2xs text-text-tertiary">
-          {item.exit_code !== null
-            ? t("term.exited", { code: item.exit_code })
-            : t("term.exited_plain")}
-        </span>
-      )}
-      <button
-        type="button"
-        aria-label={t("term.close")}
-        onClick={(event) => {
-          event.stopPropagation();
-          void closeTerminal(cwd, item.id);
-        }}
-        className="flex size-4 items-center justify-center rounded text-text-tertiary opacity-0 transition-opacity group-hover/tchip:opacity-100 hover:text-foreground"
+    <div className="h-full min-h-0 flex-1">
+      <Suspense
+        fallback={<p className="px-4 py-6 text-xs text-text-tertiary">{t("term.loading")}</p>}
       >
-        <XIcon className="size-3" />
-      </button>
-    </span>
+        <XtermView terminal={item} />
+      </Suspense>
+    </div>
   );
 }

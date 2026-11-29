@@ -27,6 +27,7 @@ import {
   setSessionPermission,
   syncEntryIds,
 } from "./lifecycle";
+import { usePanel } from "./panel";
 import { useSessions } from "./sessions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
@@ -158,6 +159,7 @@ async function materialize(sessionId: string): Promise<string> {
   }
   useSessions.getState().setDraftSession(null);
   useTabs.getState().replace("draft-session", info.id);
+  usePanel.getState().migrateDraft(info.id);
   useTranscript.getState().drop("draft-session");
   return info.id;
 }

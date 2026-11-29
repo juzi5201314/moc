@@ -26,6 +26,7 @@ import type {
 import { useComposer } from "./composer";
 import { useConnection } from "./connection";
 import { useMcp } from "./mcp";
+import { usePanel } from "./panel";
 import { usePrefs } from "./prefs";
 import { useSessionMeta } from "./session-meta";
 import { type DraftSession, useSessions } from "./sessions";
@@ -84,6 +85,17 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
     options.notify ?? true,
     signal,
   ).finally(() => opening.delete(sessionId));
+  opening.set(sessionId, { signal, task });
+  return task;
+}
+
+/** 仅按只读加载会话转写到 transcript（不切换主舞台标签，供侧栏子代理标签使用）。 */
+export function loadReadOnlySession(sessionId: string): Promise<void> {
+  if (useTranscript.getState().bySession[sessionId]) return Promise.resolve();
+  const existing = opening.get(sessionId);
+  if (existing && !existing.signal.aborted) return existing.task;
+  const signal = startViewReads(sessionId);
+  const task = loadSession(sessionId, true, false, signal).finally(() => opening.delete(sessionId));
   opening.set(sessionId, { signal, task });
   return task;
 }
@@ -695,6 +707,7 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
 function finalizeDeleted(sessionIds: string[]): void {
   for (const id of sessionIds) {
     useTabs.getState().close(id);
+    usePanel.getState().dropSession(id);
     useTranscript.getState().drop(id);
     useSessions.getState().remove(id);
   }

@@ -22,7 +22,6 @@ import { retrySession, sendPrompt } from "@/store/actions";
 import { useBtw } from "@/store/btw";
 import { toInput, useComposer } from "@/store/composer";
 import { openFile } from "@/store/files";
-import { useLayout } from "@/store/layout";
 import {
   closeSession,
   compactSkills,
@@ -34,10 +33,12 @@ import {
   triggerSessionCompact,
 } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
+import { usePanel } from "@/store/panel";
+import { openWorkflowRunsTab } from "@/store/panel-actions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
-import { useWorkflow, workflowActivate, workflowRuns } from "@/store/workflow";
+import { workflowActivate } from "@/store/workflow";
 
 const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
   full: "perm.full",
@@ -432,7 +433,7 @@ export function runSlash(
       break;
     }
     case "btw":
-      useLayout.getState().openInspector("btw");
+      usePanel.getState().openTab(sessionId, { kind: "btw" }, { preview: false });
       if (!useBtw.getState().ask(sessionId, args)) toast(t("slash.btw_busy"));
       break;
     case "tools":
@@ -455,17 +456,14 @@ export function runSlash(
       break;
     }
     case "workflows": {
-      useWorkflow.setState({ runsOpen: true });
-      void workflowRuns(sessionId)
-        .then((runs) => useWorkflow.setState({ runList: runs }))
-        .catch((error) => toast.error(t("slash.runs_failed", { error: errorText(error) })));
+      openWorkflowRunsTab(sessionId);
       break;
     }
     case "agents":
       useUi.getState().set({ statusPopover: { sessionId, kind: "agents" } });
       break;
     case "jobs":
-      useUi.getState().set({ jobsSession: sessionId });
+      usePanel.getState().openTab(sessionId, { kind: "jobs" }, { preview: false });
       break;
     case "mcp": {
       const rest = args.trim();

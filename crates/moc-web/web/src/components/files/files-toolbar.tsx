@@ -6,7 +6,9 @@ import {
   FolderPlusIcon,
   MoreHorizontalIcon,
   RefreshCwIcon,
+  SearchIcon,
   UploadIcon,
+  XIcon,
 } from "lucide-react";
 import { useRef } from "react";
 import { IconButton } from "@/components/common/icon-button";
@@ -28,13 +30,17 @@ import {
   useFiles,
 } from "@/store/files";
 import { useLayout } from "@/store/layout";
+import { useUi } from "@/store/ui";
 
 export function FilesToolbar({
   sessionId,
   workspaceRoot,
+  onClose,
 }: {
   sessionId: string;
   workspaceRoot: FileRoot | null;
+  /** 窄面板全宽切换态下提供显式收起按钮。 */
+  onClose?: () => void;
 }) {
   const t = useT();
   const root = useFiles((state) => state.bySession[sessionId]?.root ?? "workspace");
@@ -72,7 +78,7 @@ export function FilesToolbar({
     });
 
   return (
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border-subtle px-2">
+    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border-subtle px-2">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -101,6 +107,14 @@ export function FilesToolbar({
         </DropdownMenuContent>
       </DropdownMenu>
       <div className="ml-auto flex items-center gap-0.5">
+        <IconButton
+          label={t("nt.quick_open")}
+          shortcut="Ctrl P"
+          size="xs"
+          onClick={() => useUi.getState().set({ quickOpen: true })}
+        >
+          <SearchIcon />
+        </IconButton>
         {root === "workspace" && (
           <>
             <IconButton label={t("ft.new_file")} size="xs" onClick={() => startCreate("new-file")}>
@@ -137,6 +151,11 @@ export function FilesToolbar({
               <DropdownMenuItem onSelect={collapseAll}>{t("ft.collapse")}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        )}
+        {onClose && (
+          <IconButton label={t("insp.close")} size="xs" onClick={onClose}>
+            <XIcon />
+          </IconButton>
         )}
       </div>
       <input

@@ -51,10 +51,6 @@ export type WorkflowState = {
   runs: Record<string, WorkflowRunView>;
   /** run 列表（/workflows）。 */
   runList: WorkflowRunSummary[];
-  /** 打开的 run 面板 id。 */
-  panelRun: string | null;
-  /** run 列表面板是否打开。 */
-  runsOpen: boolean;
 };
 
 const emptyView = (runId: string): WorkflowRunView => ({
@@ -78,8 +74,6 @@ export const useWorkflow = create<WorkflowState>()(() => ({
   approvalOpen: false,
   runs: {},
   runList: [],
-  panelRun: null,
-  runsOpen: false,
 }));
 
 const set = (fn: (state: WorkflowState) => void) => useWorkflow.setState(produce(fn));
@@ -234,7 +228,7 @@ export async function workflowArtifact(
   return rpc.call<WorkflowArtifactResult>("session/workflow_artifact", params);
 }
 
-function applySnapshot(runId: string, snapshot: WorkflowRunSnapshot, open: boolean): void {
+function applySnapshot(runId: string, snapshot: WorkflowRunSnapshot): void {
   set((state) => {
     const view = emptyView(runId);
     view.log = state.runs[runId]?.log ?? [];
@@ -256,16 +250,12 @@ function applySnapshot(runId: string, snapshot: WorkflowRunSnapshot, open: boole
     view.usage = snapshot.usage;
     state.runs[runId] = view;
     setRunStatus(state, runId, snapshot.status);
-    if (open) {
-      state.panelRun = runId;
-      state.runsOpen = false;
-    }
   });
 }
 
-/** 打开 run 面板：快照灌进视图（事件投影在其上叠加）。 */
+/** 加载 run 快照灌进视图（事件投影在其上叠加）。 */
 export async function openWorkflowRun(sessionId: string, runId: string): Promise<void> {
-  applySnapshot(runId, await workflowRun(sessionId, runId), true);
+  applySnapshot(runId, await workflowRun(sessionId, runId));
 }
 
 /** 运行面板用快照补偿错过的状态通知；不覆盖更新的实时状态。 */
@@ -277,7 +267,7 @@ export async function refreshWorkflowRun(
   const previous = useWorkflow.getState().runs[runId];
   const snapshot = await workflowRun(sessionId, runId);
   if (!signal.aborted && useWorkflow.getState().runs[runId] === previous) {
-    applySnapshot(runId, snapshot, false);
+    applySnapshot(runId, snapshot);
   }
 }
 

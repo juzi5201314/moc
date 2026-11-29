@@ -22,6 +22,7 @@ import type {
   SessionUpdateParams,
 } from "@/protocol/types";
 import { useLayout } from "./layout";
+import { getActiveTab, selectSessionPanel, usePanel } from "./panel";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 
@@ -274,19 +275,63 @@ export async function loadFileContent(sessionId: string, target: FileTarget): Pr
   }
 }
 
+/** 确保某文件已在内存缓冲中加载（用于刷新后从持久化 panel 恢复文件标签）。 */
+export function ensureFileLoaded(sessionId: string, target: FileTarget): void {
+  const key = targetKey(target);
+  const files = session(useFiles.getState(), sessionId);
+  if (files.tabs.some((tab) => targetKey(tab.target) === key)) return;
+  const tab: OpenFile = {
+    target,
+    preview: false,
+    loading: true,
+    encoding: "utf8",
+    size: 0,
+    truncated: false,
+    lineNonce: 0,
+  };
+  patch(sessionId, (current) => ({ ...current, tabs: [...current.tabs, tab] }));
+  void loadFileContent(sessionId, target);
+}
+
+export function isFileDirty(sessionId: string, key: string): boolean {
+  const tab = session(useFiles.getState(), sessionId).tabs.find(
+    (item) => targetKey(item.target) === key,
+  );
+  return Boolean(tab && tab.draft !== undefined && tab.draft !== tab.content);
+}
+
+export function askCloseDirtyFile(sessionId: string, key: string): void {
+  const tab = session(useFiles.getState(), sessionId).tabs.find(
+    (item) => targetKey(item.target) === key,
+  );
+  if (!tab) return;
+  patch(sessionId, (current) => ({
+    ...current,
+    closing: { key, title: titleOf(tab.target) },
+  }));
+}
+
+/** 释放已关闭文件标签对应的内容缓冲。 */
+export function disposeFileBuffer(sessionId: string, key: string): void {
+  patch(sessionId, (current) => {
+    const tabs = current.tabs.filter((item) => targetKey(item.target) !== key);
+    const last = tabs.at(-1);
+    const active =
+      current.active === key ? (last ? targetKey(last.target) : undefined) : current.active;
+    const closing = current.closing?.key === key ? undefined : current.closing;
+    return { ...current, tabs, active, closing };
+  });
+}
+
 /**
- * 打开文件的统一入口：开面板 → 切 files 分页 → 切根 → 展开树 → 开标签。
- * `pin` 打开为固定标签，否则是预览标签（再开别的会被替换）。
+ * 打开文件的统一入口：加载文件缓冲 → 在检查面板打开对应标签 → 同步文件树根与展开路径。
+ * `pin` 打开为正式标签，否则是预览标签（同组再开别的预览会被替换）。
  */
 export function openFile(
   sessionId: string,
   target: FileTarget,
   options: { line?: number; pin?: boolean } = {},
 ): void {
-  const layout = useLayout.getState();
-  if (!(layout.rightbarOpen && layout.inspectorTab === "files")) {
-    layout.openInspector("files");
-  }
   const root: "workspace" | "session" = target.kind === "fs" ? "workspace" : "session";
 
   const key = targetKey(target);
@@ -300,7 +345,6 @@ export function openFile(
       diskConflict: undefined,
     });
   } else {
-    // 预览标签被替换：同一个 preview 槽位只留一个。
     const tab: OpenFile = {
       target,
       preview: !options.pin,
@@ -313,12 +357,17 @@ export function openFile(
     };
     patch(sessionId, (current) => ({
       ...current,
-      tabs: [...current.tabs.filter((item) => !item.preview), tab],
+      tabs: [...current.tabs, tab],
       active: key,
     }));
     void loadFileContent(sessionId, target);
   }
-  // 层叠模式下开文件即切到编辑视图。
+  const result = usePanel
+    .getState()
+    .openTab(sessionId, { kind: "file", target }, { preview: !options.pin });
+  if (result.replaced?.kind === "file") {
+    disposeFileBuffer(sessionId, targetKey(result.replaced.target));
+  }
   patch(sessionId, (current) => ({ ...current, root, active: key, stackedView: "editor" }));
   // 树里展开到该文件所在的各级目录。
   if (target.kind === "fs") {
@@ -329,13 +378,9 @@ export function openFile(
   }
 }
 
-/** 目录引用：不开文件页签（read_path 拒绝目录），只在树里展开并定位。 */
+/** 目录引用：不开文件页签（read_path 拒绝目录），展开检查面板的 Files Explorer 并定位。 */
 export function revealDir(sessionId: string, path: string): void {
-  const layout = useLayout.getState();
-  if (!(layout.rightbarOpen && layout.inspectorTab === "files")) {
-    layout.openInspector("files");
-  }
-  // 窄面板是 tree/editor 层叠：切回 tree 才看得见目录，不能沿用旧文件视图。
+  usePanel.getState().setExplorer(sessionId, "files");
   patch(sessionId, (current) => ({ ...current, root: "workspace", stackedView: "tree" }));
   const cwd = useTranscript.getState().bySession[sessionId]?.info.cwd ?? "";
   const root: FileRoot = { kind: "workspace", cwd };
@@ -388,17 +433,22 @@ export function parentPath(path: string): string {
 
 export function activateTab(sessionId: string, key: string): void {
   patch(sessionId, (files) => ({ ...files, active: key, stackedView: "editor" }));
+  usePanel.getState().activateTab(sessionId, `file:${key}`);
 }
 
 /** 双击或开始编辑 → 预览标签转正。 */
 export function pinTab(sessionId: string, key: string): void {
   patchFileTab(sessionId, key, { preview: false });
+  usePanel.getState().promotePreview(sessionId, `file:${key}`);
 }
 
 export function closeTab(sessionId: string, key: string, force = false): void {
   const files = session(useFiles.getState(), sessionId);
   const tab = files.tabs.find((item) => targetKey(item.target) === key);
-  if (!tab) return;
+  if (!tab) {
+    usePanel.getState().closeTab(sessionId, `file:${key}`);
+    return;
+  }
   if (!force && tab.draft !== undefined && tab.draft !== tab.content) {
     patch(sessionId, (current) => ({
       ...current,
@@ -406,13 +456,8 @@ export function closeTab(sessionId: string, key: string, force = false): void {
     }));
     return;
   }
-  patch(sessionId, (current) => {
-    const tabs = current.tabs.filter((item) => targetKey(item.target) !== key);
-    const last = tabs.at(-1);
-    const active =
-      current.active === key ? (last ? targetKey(last.target) : undefined) : current.active;
-    return { ...current, tabs, active, stackedView: tabs.length ? "editor" : "tree" };
-  });
+  usePanel.getState().closeTab(sessionId, `file:${key}`);
+  disposeFileBuffer(sessionId, key);
 }
 
 function titleOf(target: FileTarget): string {
@@ -428,6 +473,7 @@ export function setDraft(sessionId: string, key: string, draft: string): void {
       targetKey(item.target) === key ? { ...item, draft, preview: false } : item,
     ),
   }));
+  usePanel.getState().promotePreview(sessionId, `file:${key}`);
 }
 
 /** 每标签一条保存队列：并发调用按序执行，后到的保存等前一次落盘后再读最新标签。
@@ -651,6 +697,8 @@ export async function renameFile(from: string, to: string): Promise<void> {
       }),
     ),
   }));
+  // 同步面板中的 file/diff 标签路径。
+  usePanel.getState().remapFilePaths(remapPath);
   // 改名时在飞的读取按旧 key 落地会被丢弃：仍在加载的改名标签按新路径重读，
   // 否则该标签永远停在 loading。已加载的标签内容不变（改的是路径不是内容），不重读。
   for (const [id, target] of reloading) void loadFileContent(id, target);
@@ -882,19 +930,18 @@ window.addEventListener("focus", () => {
   }
 });
 
-// Ctrl/Cmd+S 全局保存：只在文件分页有激活的、可写且有未保存修改的 fs 文件时接管。
+// Ctrl/Cmd+S 全局保存：只在检查面板当前聚焦组激活的是可写且有未保存修改的 fs 文件时接管。
 window.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.key !== "s") return;
-  const layout = useLayout.getState();
-  if (!layout.rightbarOpen || layout.inspectorTab !== "files") return;
-  const sessionId = useTabs.getState().active;
-  if (!sessionId) return;
+  const sessionId = useTabs.getState().active ?? "draft-session";
+  const panel = selectSessionPanel(usePanel.getState(), sessionId);
+  if (!panel.open) return;
+  const active = getActiveTab(panel);
+  if (active?.ref.kind !== "file" || active.ref.target.kind !== "fs") return;
+  const key = targetKey(active.ref.target);
   const files = session(useFiles.getState(), sessionId);
-  const key = files.active;
-  if (!key) return;
   const tab = files.tabs.find((item) => targetKey(item.target) === key);
-  if (tab?.target.kind !== "fs") return;
-  if (tab.draft === undefined || tab.draft === tab.content) return;
+  if (!tab || tab.draft === undefined || tab.draft === tab.content) return;
   event.preventDefault();
   void saveFile(sessionId, key);
 });

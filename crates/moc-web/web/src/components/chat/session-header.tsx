@@ -28,6 +28,7 @@ import { useT } from "@/lib/i18n";
 import { useNarrow } from "@/lib/use-narrow";
 import { useLayout } from "@/store/layout";
 import { createQuickSession, reacquire, releaseSession, renameSession } from "@/store/lifecycle";
+import { selectSessionPanel, usePanel } from "@/store/panel";
 import { workspaceName } from "@/store/sessions";
 import { attentionCount, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
@@ -55,7 +56,7 @@ export function SidebarReveal() {
 
 export function InspectorToggle({ sessionId }: { sessionId: string }) {
   const t = useT();
-  const open = useLayout((state) => state.rightbarOpen);
+  const open = usePanel((state) => selectSessionPanel(state, sessionId).open);
   const pending = useTranscript((state) => attentionCount(state, sessionId));
   const narrow = useNarrow();
   // 宽屏面板打开时，开关已在面板标签条右端，主舞台不再重复一个。
@@ -66,7 +67,7 @@ export function InspectorToggle({ sessionId }: { sessionId: string }) {
         label={open ? t("hd.inspector_close") : t("hd.inspector_open")}
         shortcut="Alt R"
         active={open}
-        onClick={() => useLayout.getState().toggleRightbar()}
+        onClick={() => usePanel.getState().toggleOpen(sessionId)}
       >
         <PanelRightIcon />
       </IconButton>
@@ -180,7 +181,9 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
         {!isDraft && (
           <IconButton
             label={t("hd.jobs")}
-            onClick={() => useUi.getState().set({ jobsSession: sessionId })}
+            onClick={() =>
+              usePanel.getState().openTab(sessionId, { kind: "jobs" }, { preview: false })
+            }
           >
             <ListTodoIcon />
           </IconButton>

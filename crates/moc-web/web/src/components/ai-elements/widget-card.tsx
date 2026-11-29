@@ -29,7 +29,6 @@ import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { useComposer } from "@/store/composer";
 import { openFile } from "@/store/files";
-import { useLayout } from "@/store/layout";
 import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
 import {
@@ -465,7 +464,6 @@ export const WidgetCard = memo(function WidgetCard({
   const handleOpenInPanel = () => {
     if (!src || !sessionId) return;
     setFullscreen(false);
-    useLayout.getState().openInspector("files");
     openFile(sessionId, { kind: "resource", uri: src }, { pin: true });
   };
 

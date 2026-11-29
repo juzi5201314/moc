@@ -1,16 +1,17 @@
-// 终端分页的状态：每个工作区（会话 cwd）一份终端列表与激活标签。
-// xterm 实例不进 store，组件按 terminal id 附着；这里只记元信息与激活项。
+// 工作区终端 PTY 元信息缓存：每个工作区（cwd）一份 PTY 列表。
+// 终端标签的排序与激活由 store/panel.ts 按会话管理；xterm 实例按 terminal id 附着。
 
 import { toast } from "sonner";
 import { create } from "zustand";
 import { t } from "@/lib/i18n";
 import type { PtyInfo } from "@/lib/web-api";
 import { createPty, deletePty, listPty } from "@/lib/web-api";
-import { useLayout } from "./layout";
+import { usePanel } from "./panel";
+import { useTabs } from "./tabs";
 
 export type TerminalsState = {
-  /** workspace cwd → 该工作区的终端列表与激活 id。 */
-  byCwd: Record<string, { items: PtyInfo[]; active?: number }>;
+  /** workspace cwd → 该工作区的终端列表。 */
+  byCwd: Record<string, { items: PtyInfo[] }>;
 };
 
 export const useTerminals = create<TerminalsState>()(() => ({ byCwd: {} }));
@@ -19,28 +20,16 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** dev StrictMode 双跑 effect 会让 autoCreate 建两个终端：按 cwd 记一次就够。 */
-const autoCreated = new Set<string>();
-
-/** 拉取某工作区的终端列表；`autoCreate` 时一个都没有就顺手建一个。 */
+/** 拉取某工作区的终端列表。 */
 export async function refreshTerminals(cwd: string, autoCreate = false): Promise<PtyInfo[]> {
   try {
     let items = await listPty(cwd);
-    if (items.length === 0 && autoCreate && !autoCreated.has(cwd)) {
-      autoCreated.add(cwd);
+    if (items.length === 0 && autoCreate) {
       items = [await createPty(cwd)];
     }
-    useTerminals.setState((state) => {
-      const current = state.byCwd[cwd];
-      const active = current?.active;
-      const stillThere = items.some((item) => item.id === active);
-      return {
-        byCwd: {
-          ...state.byCwd,
-          [cwd]: { items, active: stillThere ? active : items.at(-1)?.id },
-        },
-      };
-    });
+    useTerminals.setState((state) => ({
+      byCwd: { ...state.byCwd, [cwd]: { items } },
+    }));
     return items;
   } catch (error) {
     toast.error(t("term.list_failed", { error: errorText(error) }));
@@ -48,7 +37,7 @@ export async function refreshTerminals(cwd: string, autoCreate = false): Promise
   }
 }
 
-/** 新建终端并激活；切到终端分页由调用方做。 */
+/** 新建 PTY 并写入缓存；打开终端标签由调用方完成。 */
 export async function spawnTerminal(cwd: string): Promise<PtyInfo | null> {
   try {
     const item = await createPty(cwd);
@@ -57,7 +46,7 @@ export async function spawnTerminal(cwd: string): Promise<PtyInfo | null> {
       return {
         byCwd: {
           ...state.byCwd,
-          [cwd]: { items: [...current.items, item], active: item.id },
+          [cwd]: { items: [...current.items, item] },
         },
       };
     });
@@ -68,7 +57,7 @@ export async function spawnTerminal(cwd: string): Promise<PtyInfo | null> {
   }
 }
 
-/** 关闭终端标签：杀进程并移除条目。 */
+/** 终止 PTY 进程并从工作区列表移除。 */
 export async function closeTerminal(cwd: string, id: number): Promise<void> {
   try {
     await deletePty(id);
@@ -82,23 +71,16 @@ export async function closeTerminal(cwd: string, id: number): Promise<void> {
     return {
       byCwd: {
         ...state.byCwd,
-        [cwd]: { items, active: current.active === id ? items.at(-1)?.id : current.active },
+        [cwd]: { items },
       },
     };
   });
 }
 
-export function activateTerminal(cwd: string, id: number): void {
-  useTerminals.setState((state) => {
-    const current = state.byCwd[cwd];
-    if (!current) return state;
-    return { byCwd: { ...state.byCwd, [cwd]: { ...current, active: id } } };
-  });
-}
-
-/** 文件树「在终端中打开」：建终端、切到终端分页并激活。 */
-export async function openTerminal(cwd: string): Promise<void> {
+/** 文件树「在终端中打开」：新建 PTY 并在当前会话检查面板打开对应标签。 */
+export async function openTerminal(cwd: string, sessionId?: string): Promise<void> {
   const item = await spawnTerminal(cwd);
   if (!item) return;
-  useLayout.getState().openInspector("terminal");
+  const sid = sessionId ?? useTabs.getState().active ?? "draft-session";
+  usePanel.getState().openTab(sid, { kind: "terminal", ptyId: item.id }, { preview: false });
 }

@@ -28,7 +28,7 @@ import type {
   SessionUsageResult,
 } from "@/protocol/types";
 import { useBtw } from "@/store/btw";
-import { openSession } from "@/store/lifecycle";
+import { openAgentTab } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 
@@ -249,9 +249,14 @@ export function AgentsTab({ sessionId }: { sessionId: string }) {
               <li key={agent.id} className="group/agent relative">
                 <button
                   type="button"
-                  onClick={() =>
-                    void openSession(agent.id, { readOnly: true }).catch(() => undefined)
-                  }
+                  onClick={() => {
+                    useUi.getState().set({ statusPopover: null });
+                    openAgentTab(sessionId, agent.id, true);
+                  }}
+                  onDoubleClick={() => {
+                    useUi.getState().set({ statusPopover: null });
+                    openAgentTab(sessionId, agent.id, false);
+                  }}
                   className="flex w-full flex-col gap-1 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover"
                 >
                   <span className="flex w-full min-w-0 items-center gap-2 pr-7">
@@ -433,8 +438,8 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <SectionBar title={t("it.btw_title")}>
-        {turns.length > 0 && (
+      {turns.length > 0 && (
+        <SectionBar title={t("it.btw_title")}>
           <IconButton
             label={t("common.clear")}
             size="xs"
@@ -442,8 +447,8 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
           >
             <Trash2Icon />
           </IconButton>
-        )}
-      </SectionBar>
+        </SectionBar>
+      )}
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-4">
         {turns.length === 0 && (
           <PanelEmpty title={t("it.btw_empty")} hint={t("it.btw_empty_hint")} />

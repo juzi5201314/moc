@@ -33,14 +33,14 @@ export type UiState = {
   };
   settings: { open: boolean; section?: SettingsSection };
   palette: boolean;
+  /** Ctrl+P 工作区文件快速打开浮层。 */
+  quickOpen: boolean;
   /** 打开模型选择器的会话；由 composer 渲染。 */
   modelPicker: string | null;
   /** 删除确认对话框的目标会话。 */
   confirmDelete: { id: string; title: string } | null;
   /** 删除工作区确认对话框的目标目录。 */
   confirmDeleteWorkspace: { cwd: string } | null;
-  /** 当前打开的后台任务弹窗所属会话。 */
-  jobsSession: string | null;
   /** 当前打开的实际工具列表弹窗所属会话。 */
   toolsSession: string | null;
   /** 特性开关一览（/features）。 */
@@ -65,10 +65,10 @@ export const useUi = create<UiState>()((set) => ({
   folderPicker: { open: false },
   settings: { open: false },
   palette: false,
+  quickOpen: false,
   modelPicker: null,
   confirmDelete: null,
   confirmDeleteWorkspace: null,
-  jobsSession: null,
   toolsSession: null,
   features: false,
   doctor: false,
