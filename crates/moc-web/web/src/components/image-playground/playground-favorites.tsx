@@ -254,7 +254,7 @@ export function PlaygroundFavoritesView() {
         <span className="font-mono text-xs tabular-nums text-text-tertiary">{totalVisible}</span>
 
         <div className="ml-auto flex items-center gap-1.5">
-          <label className="hidden h-7 w-44 items-center gap-1.5 rounded-lg bg-muted/70 px-2.5 md:flex">
+          <label className="hidden h-7 w-56 items-center gap-1.5 rounded-lg bg-muted/70 px-2.5 md:flex">
             <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
             <input
               value={query}
@@ -477,7 +477,7 @@ export function PlaygroundFavoritesView() {
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
         {totalVisible === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-            <p className="max-w-sm text-sm text-muted-foreground">
+            <p className="max-w-sm text-balance text-sm text-muted-foreground">
               {counts.all === 0
                 ? t("ip.fav_empty_page")
                 : query.trim()
