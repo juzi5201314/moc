@@ -41,6 +41,7 @@ export default defineConfig({
       "/fs/raw": "http://127.0.0.1:7432",
       "/uploads": "http://127.0.0.1:7432",
       "/widget-host": "http://127.0.0.1:7432",
+      "/image-playground/api": "http://127.0.0.1:7432",
     },
   },
   test: {
