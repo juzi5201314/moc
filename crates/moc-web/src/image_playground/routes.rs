@@ -71,11 +71,22 @@ pub struct ImageModelRow {
     pub id: String,
     pub provider: String,
     pub name: String,
+    pub protocol: String,
 }
 
 #[derive(Serialize)]
 pub struct ModelsResponse {
     pub models: Vec<ImageModelRow>,
+}
+
+fn protocol_wire_name(protocol: moc_llm::Protocol) -> String {
+    match protocol {
+        moc_llm::Protocol::OpenAiChat => "openai_chat",
+        moc_llm::Protocol::OpenAiResponses => "openai_responses",
+        moc_llm::Protocol::AnthropicMessages => "anthropic_messages",
+        moc_llm::Protocol::GeminiGenerateContent => "gemini_generate_content",
+    }
+    .to_owned()
 }
 
 pub async fn list_models(State(state): State<AppState>) -> Json<ModelsResponse> {
@@ -87,6 +98,7 @@ pub async fn list_models(State(state): State<AppState>) -> Json<ModelsResponse> 
             id: m.id,
             provider: m.provider_id,
             name: m.model_id,
+            protocol: protocol_wire_name(m.llm.protocol),
         })
         .collect();
     Json(ModelsResponse { models })
@@ -254,7 +266,7 @@ pub async fn get_session(State(state): State<AppState>, Path(id): Path<String>) 
         };
         let mut images = HashMap::new();
         for turn in &session.turns {
-            for out_id in &turn.outputs {
+            for out_id in turn.outputs.iter().chain(turn.thought_outputs.iter()) {
                 if let Some(img) = index.images.get(out_id) {
                     images.insert(
                         out_id.clone(),
@@ -421,7 +433,10 @@ enum PrepOutcome {
 }
 
 enum TranscodeOutcome {
-    Ready(Vec<StoredImage>),
+    Ready {
+        outputs: Vec<StoredImage>,
+        thought_outputs: Vec<StoredImage>,
+    },
     Cancelled,
 }
 
@@ -593,6 +608,18 @@ pub async fn generate(
     let resolved_model = match core_cfg.resolve_image_model(&model_selector) {
         Ok(model) => model,
         Err(error) => return err_response(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    let is_gemini = resolved_model.llm.protocol == moc_llm::Protocol::GeminiGenerateContent;
+    let params = if is_gemini {
+        ImageGenParams {
+            n: params.n.filter(|&n| n > 0).map(|n| n.min(8)),
+            aspect_ratio: params.aspect_ratio,
+            image_size: params.image_size,
+            extra_params: params.extra_params,
+            ..Default::default()
+        }
+    } else {
+        params
     };
 
     let (pg_cfg, storage_dir) = match load_cfg_and_dir(&state).await {
@@ -782,7 +809,7 @@ pub async fn generate(
         ),
         PrepOutcome::Ready(api_inputs, turn_inputs) => {
             let mut effective_params = params.clone();
-            if !api_inputs.is_empty() && effective_params.edit_encoding.is_none() {
+            if !is_gemini && !api_inputs.is_empty() && effective_params.edit_encoding.is_none() {
                 effective_params.edit_encoding = Some(pg_cfg.default_edit_encoding);
             }
             let mode = if api_inputs.is_empty() {
@@ -822,47 +849,63 @@ pub async fn generate(
             let prompt_clone = prompt_trimmed.clone();
             let cancel_for_transcode = flight.cancel.clone();
 
+            let thought_text = resp.thought_text;
             let transcode_outcome = match tokio::task::spawn_blocking(move || {
-                let mut stored: Vec<StoredImage> = Vec::with_capacity(resp.images.len());
-                for item in resp.images {
-                    if cancel_for_transcode.is_cancelled() {
-                        for img in &stored {
-                            let _ = std::fs::remove_file(&img.file_path);
+                let mut outputs: Vec<StoredImage> = Vec::with_capacity(resp.images.len());
+                let mut thought_outputs: Vec<StoredImage> =
+                    Vec::with_capacity(resp.thought_images.len());
+                let batches = [
+                    (resp.images, ImageOrigin::Generated),
+                    (resp.thought_images, ImageOrigin::ThoughtDraft),
+                ];
+                for (items, origin) in batches {
+                    for item in items {
+                        if cancel_for_transcode.is_cancelled() {
+                            for img in outputs.iter().chain(thought_outputs.iter()) {
+                                let _ = std::fs::remove_file(&img.file_path);
+                            }
+                            return Ok(TranscodeOutcome::Cancelled);
                         }
-                        return Ok(TranscodeOutcome::Cancelled);
+                        let encoded = codec::transcode_output(
+                            item.bytes,
+                            item.mime_hint.as_deref(),
+                            &compression,
+                        )?;
+                        let img_id = store::new_id();
+                        let file_path =
+                            store::write_generated_image(&dir_for_write, &img_id, &encoded)?;
+                        let filename = format!("{img_id}.{}", encoded.extension);
+                        let stored_item = StoredImage {
+                            id: img_id,
+                            origin,
+                            session_id: Some(sid_clone.clone()),
+                            turn_id: Some(tid_clone.clone()),
+                            created_at_ms: now,
+                            model: Some(model_clone.clone()),
+                            prompt: Some(prompt_clone.clone()),
+                            revised_prompt: item.revised_prompt,
+                            width: encoded.width,
+                            height: encoded.height,
+                            format: encoded.format,
+                            extension: encoded.extension,
+                            mime_type: encoded.mime_type,
+                            is_animated: encoded.is_animated,
+                            size_bytes: encoded.bytes.len() as u64,
+                            original_size_bytes: encoded.original_size_bytes,
+                            original_format: encoded.original_format,
+                            file_path: file_path.to_string_lossy().into_owned(),
+                            filename,
+                        };
+                        match origin {
+                            ImageOrigin::ThoughtDraft => thought_outputs.push(stored_item),
+                            _ => outputs.push(stored_item),
+                        }
                     }
-                    let encoded = codec::transcode_output(
-                        item.bytes,
-                        item.mime_hint.as_deref(),
-                        &compression,
-                    )?;
-                    let img_id = store::new_id();
-                    let file_path =
-                        store::write_generated_image(&dir_for_write, &img_id, &encoded)?;
-                    let filename = format!("{img_id}.{}", encoded.extension);
-                    stored.push(StoredImage {
-                        id: img_id,
-                        origin: ImageOrigin::Generated,
-                        session_id: Some(sid_clone.clone()),
-                        turn_id: Some(tid_clone.clone()),
-                        created_at_ms: now,
-                        model: Some(model_clone.clone()),
-                        prompt: Some(prompt_clone.clone()),
-                        revised_prompt: item.revised_prompt,
-                        width: encoded.width,
-                        height: encoded.height,
-                        format: encoded.format,
-                        extension: encoded.extension,
-                        mime_type: encoded.mime_type,
-                        is_animated: encoded.is_animated,
-                        size_bytes: encoded.bytes.len() as u64,
-                        original_size_bytes: encoded.original_size_bytes,
-                        original_format: encoded.original_format,
-                        file_path: file_path.to_string_lossy().into_owned(),
-                        filename,
-                    });
                 }
-                Ok::<_, anyhow::Error>(TranscodeOutcome::Ready(stored))
+                Ok::<_, anyhow::Error>(TranscodeOutcome::Ready {
+                    outputs,
+                    thought_outputs,
+                })
             })
             .await
             {
@@ -882,20 +925,28 @@ pub async fn generate(
                 TranscodeOutcome::Cancelled => Some(moc_llm::ImageGenError::Transport(
                     t!("web.playground.generation_cancelled").into_owned(),
                 )),
-                TranscodeOutcome::Ready(encoded_items) if flight.cancel.is_cancelled() => {
-                    for img in &encoded_items {
+                TranscodeOutcome::Ready {
+                    outputs,
+                    thought_outputs,
+                } if flight.cancel.is_cancelled() => {
+                    for img in outputs.iter().chain(thought_outputs.iter()) {
                         let _ = std::fs::remove_file(&img.file_path);
                     }
                     Some(moc_llm::ImageGenError::Transport(
                         t!("web.playground.generation_cancelled").into_owned(),
                     ))
                 }
-                TranscodeOutcome::Ready(encoded_items) => {
-                    let revised_prompt = encoded_items
+                TranscodeOutcome::Ready {
+                    outputs,
+                    thought_outputs,
+                } => {
+                    let revised_prompt = outputs
                         .iter()
                         .find_map(|img| img.revised_prompt.clone());
                     let output_ids: Vec<String> =
-                        encoded_items.iter().map(|img| img.id.clone()).collect();
+                        outputs.iter().map(|img| img.id.clone()).collect();
+                    let thought_output_ids: Vec<String> =
+                        thought_outputs.iter().map(|img| img.id.clone()).collect();
                     let turn = PlaygroundTurn {
                         id: turn_id,
                         created_at_ms: now,
@@ -905,6 +956,8 @@ pub async fn generate(
                         params,
                         inputs: turn_inputs,
                         outputs: output_ids,
+                        thought_outputs: thought_output_ids,
+                        thought_text,
                         revised_prompt,
                         duration_ms,
                         error: None,
@@ -914,7 +967,9 @@ pub async fn generate(
                     let dir_for_save = storage_dir.clone();
                     let turn_for_save = turn.clone();
                     let sid_for_save = session_id.clone();
-                    let dtos: Vec<ImageDto> = encoded_items
+                    let mut all_encoded = outputs;
+                    all_encoded.extend(thought_outputs);
+                    let dtos: Vec<ImageDto> = all_encoded
                         .iter()
                         .map(|img| ImageDto::from_stored(img, false, None))
                         .collect();
@@ -925,7 +980,7 @@ pub async fn generate(
                             index.sessions.iter_mut().find(|s| s.id == sid_for_save)
                         else {
                             // 会话已被删除：清理刚写入磁盘的图片文件，不写入索引，避免留下孤立图片。
-                            for img in &encoded_items {
+                            for img in &all_encoded {
                                 let _ = std::fs::remove_file(&img.file_path);
                             }
                             return Ok::<_, anyhow::Error>(None);
@@ -939,7 +994,7 @@ pub async fn generate(
                         session.updated_at_ms = now;
                         session.turns.push(turn_for_save);
                         let session_title = session.title.clone();
-                        for img in encoded_items {
+                        for img in all_encoded {
                             index.images.insert(img.id.clone(), img);
                         }
                         store::save_index(&dir_for_save, &index)?;
@@ -986,6 +1041,8 @@ pub async fn generate(
         params,
         inputs: turn_inputs,
         outputs: Vec::new(),
+        thought_outputs: Vec::new(),
+        thought_text: None,
         revised_prompt: None,
         duration_ms,
         error: Some(turn_error),

@@ -89,10 +89,13 @@ const SIZE_PRESETS = [
   "2048x2048",
 ];
 
-const ASPECT_PRESETS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"];
+const ASPECT_PRESETS = ["1:1", "16:9", "9:16", "4:3", "3:4", "4:5", "5:4", "3:2", "2:3", "21:9"];
+const IMAGE_SIZE_OPTIONS = ["512", "1K", "2K", "4K"];
 const QUALITY_OPTIONS = ["auto", "low", "medium", "high", "standard", "hd"];
 const FORMAT_OPTIONS = ["png", "webp", "jpeg", "gif"];
 const BACKGROUND_OPTIONS = ["auto", "opaque", "transparent"];
+
+const GEMINI_PARAM_KEYS = new Set(["aspect_ratio", "image_size", "n", "extra_params"]);
 
 function groupImageModels(models: ImageModelRow[]): [string, ImageModelRow[]][] {
   const map = new Map<string, ImageModelRow[]>();
@@ -104,9 +107,10 @@ function groupImageModels(models: ImageModelRow[]): [string, ImageModelRow[]][] 
   return [...map.entries()];
 }
 
-function countActiveParams(params: ImageGenParams): number {
+function countActiveParams(params: ImageGenParams, isGemini: boolean): number {
   let n = 0;
   for (const [k, v] of Object.entries(params)) {
+    if (isGemini && !GEMINI_PARAM_KEYS.has(k)) continue;
     if (k === "extra_params") {
       if (v && typeof v === "object" && Object.keys(v).length > 0) n += 1;
     } else if (v !== undefined && v !== null && v !== "") {
@@ -155,6 +159,7 @@ export function PlaygroundComposer({
   const params = draft?.params ?? {};
 
   const totalRefs = uploads.length + refImageIds.length;
+  const selectedProtocol = models.find((m) => m.id === selectedModel)?.protocol;
   const canSend = prompt.trim().length > 0 && Boolean(selectedModel) && !running;
 
   const onSend = () => {
@@ -451,6 +456,7 @@ export function PlaygroundComposer({
           <ParamsPopover
             key={sessionId}
             params={params}
+            protocol={selectedProtocol}
             onChange={(next) => updateDraft(sessionId, (prev) => ({ ...prev, params: next }))}
           />
 
@@ -919,17 +925,20 @@ function ImageModelPicker({
   );
 }
 
-/** 参数设置浮层：全部字段默认不指定（不发送），兼容 OpenAI 与第三方扩展。 */
+/** 参数设置浮层：全部字段默认不指定（不发送），按所选模型协议展示有效参数。 */
 function ParamsPopover({
   params,
+  protocol,
   onChange,
 }: {
   params: ImageGenParams;
+  protocol?: string;
   onChange: (next: ImageGenParams) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const isGemini = protocol === "gemini_generate_content";
   const serializedExtra = useMemo(
     () =>
       params.extra_params && Object.keys(params.extra_params).length > 0
@@ -945,7 +954,7 @@ function ParamsPopover({
     setExtraErr(null);
   }, [serializedExtra]);
 
-  const activeCount = countActiveParams(params);
+  const activeCount = countActiveParams(params, isGemini);
 
   const patch = (partial: Partial<ImageGenParams>) => {
     const next: ImageGenParams = { ...params, ...partial };
@@ -976,6 +985,79 @@ function ParamsPopover({
       setExtraErr(t("set.err_json", { error: String(error) }));
     }
   };
+
+  const renderAspectRatio = () => (
+    <div className="space-y-1">
+      <div>
+        <div className="font-mono text-foreground">aspect_ratio</div>
+        <p className="text-2xs leading-4 text-text-tertiary">{t("ip.param_aspect_ratio_desc")}</p>
+      </div>
+      <Select
+        value={params.aspect_ratio ?? UNSET}
+        onValueChange={(v) => patch({ aspect_ratio: v === UNSET ? undefined : v })}
+      >
+        <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
+          {ASPECT_PRESETS.map((r) => (
+            <SelectItem key={r} value={r}>
+              {r}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+
+  const renderImageSize = () => (
+    <div className="space-y-1">
+      <div>
+        <div className="font-mono text-foreground">image_size</div>
+        <p className="text-2xs leading-4 text-text-tertiary">{t("ip.param_image_size_desc")}</p>
+      </div>
+      <Select
+        value={params.image_size ?? UNSET}
+        onValueChange={(v) => patch({ image_size: v === UNSET ? undefined : v })}
+      >
+        <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
+          {IMAGE_SIZE_OPTIONS.map((v) => (
+            <SelectItem key={v} value={v}>
+              {v}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+
+  const renderCount = (maxCount: number) => (
+    <div className="space-y-1">
+      <div>
+        <div className="font-mono text-foreground">n</div>
+        <p className="text-2xs leading-4 text-text-tertiary">
+          {t("ip.param_n_desc", { max: maxCount })}
+        </p>
+      </div>
+      <Input
+        type="number"
+        min={1}
+        max={maxCount}
+        value={params.n !== undefined ? Math.min(params.n, maxCount) : ""}
+        onChange={(e) => {
+          const val = Number.parseInt(e.target.value, 10);
+          patch({ n: Number.isFinite(val) && val > 0 ? Math.min(val, maxCount) : undefined });
+        }}
+        placeholder="1"
+        className="h-7 rounded-lg font-mono text-xs tabular-nums shadow-none"
+      />
+    </div>
+  );
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -1013,127 +1095,97 @@ function ParamsPopover({
         </div>
 
         <div className="space-y-3 text-xs">
-          {/* size：支持预设或自由输入 */}
-          <div className="space-y-1">
-            <div>
-              <div className="font-mono text-foreground">size</div>
-              <p className="text-2xs leading-4 text-text-tertiary">{t("ip.param_size_desc")}</p>
-            </div>
-            <Input
-              value={params.size ?? ""}
-              onChange={(e) => patch({ size: e.target.value || undefined })}
-              placeholder={t("ip.param_unset")}
-              list="moc-ip-size-presets"
-              className="h-7 rounded-lg font-mono text-xs shadow-none"
-            />
-            <datalist id="moc-ip-size-presets">
-              {SIZE_PRESETS.map((s) => (
-                <option key={s} value={s} />
-              ))}
-            </datalist>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            {/* n */}
-            <div className="space-y-1">
-              <div>
-                <div className="font-mono text-foreground">n</div>
-                <p className="text-2xs leading-4 text-text-tertiary">{t("ip.param_n_desc")}</p>
+          {isGemini ? (
+            <>
+              <div className="grid grid-cols-2 gap-2.5">
+                {renderAspectRatio()}
+                {renderImageSize()}
               </div>
-              <Input
-                type="number"
-                min={1}
-                max={10}
-                value={params.n ?? ""}
-                onChange={(e) => {
-                  const val = Number.parseInt(e.target.value, 10);
-                  patch({ n: Number.isFinite(val) && val > 0 ? Math.min(val, 10) : undefined });
-                }}
-                placeholder="1"
-                className="h-7 rounded-lg font-mono text-xs tabular-nums shadow-none"
-              />
-            </div>
-
-            {/* quality */}
-            <div className="space-y-1">
-              <div>
-                <div className="font-mono text-foreground">quality</div>
-                <p className="text-2xs leading-4 text-text-tertiary">
-                  {t("ip.param_quality_desc")}
-                </p>
-              </div>
-              <Select
-                value={params.quality ?? UNSET}
-                onValueChange={(v) => patch({ quality: v === UNSET ? undefined : v })}
-              >
-                <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
-                  {QUALITY_OPTIONS.map((q) => (
-                    <SelectItem key={q} value={q}>
-                      {q}
-                    </SelectItem>
+              <div className="grid grid-cols-2 gap-2.5">{renderCount(8)}</div>
+            </>
+          ) : (
+            <>
+              {/* size：支持预设或自由输入 */}
+              <div className="space-y-1">
+                <div>
+                  <div className="font-mono text-foreground">size</div>
+                  <p className="text-2xs leading-4 text-text-tertiary">{t("ip.param_size_desc")}</p>
+                </div>
+                <Input
+                  value={params.size ?? ""}
+                  onChange={(e) => patch({ size: e.target.value || undefined })}
+                  placeholder={t("ip.param_unset")}
+                  list="moc-ip-size-presets"
+                  className="h-7 rounded-lg font-mono text-xs shadow-none"
+                />
+                <datalist id="moc-ip-size-presets">
+                  {SIZE_PRESETS.map((s) => (
+                    <option key={s} value={s} />
                   ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            {/* output_format（含 gif） */}
-            <div className="space-y-1">
-              <div>
-                <div className="font-mono text-foreground">output_format</div>
-                <p className="text-2xs leading-4 text-text-tertiary">
-                  {t("ip.param_output_format_desc")}
-                </p>
+                </datalist>
               </div>
-              <Select
-                value={params.output_format ?? UNSET}
-                onValueChange={(v) => patch({ output_format: v === UNSET ? undefined : v })}
-              >
-                <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
-                  {FORMAT_OPTIONS.map((fmt) => (
-                    <SelectItem key={fmt} value={fmt}>
-                      {fmt}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
 
-            {/* aspect_ratio（第三方兼容网关常用） */}
-            <div className="space-y-1">
-              <div>
-                <div className="font-mono text-foreground">aspect_ratio</div>
-                <p className="text-2xs leading-4 text-text-tertiary">
-                  {t("ip.param_aspect_ratio_desc")}
-                </p>
+              <div className="grid grid-cols-2 gap-2.5">
+                {renderCount(10)}
+
+                {/* quality */}
+                <div className="space-y-1">
+                  <div>
+                    <div className="font-mono text-foreground">quality</div>
+                    <p className="text-2xs leading-4 text-text-tertiary">
+                      {t("ip.param_quality_desc")}
+                    </p>
+                  </div>
+                  <Select
+                    value={params.quality ?? UNSET}
+                    onValueChange={(v) => patch({ quality: v === UNSET ? undefined : v })}
+                  >
+                    <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
+                      {QUALITY_OPTIONS.map((q) => (
+                        <SelectItem key={q} value={q}>
+                          {q}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
-              <Select
-                value={params.aspect_ratio ?? UNSET}
-                onValueChange={(v) => patch({ aspect_ratio: v === UNSET ? undefined : v })}
-              >
-                <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
-                  {ASPECT_PRESETS.map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {r}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                {/* output_format（含 gif） */}
+                <div className="space-y-1">
+                  <div>
+                    <div className="font-mono text-foreground">output_format</div>
+                    <p className="text-2xs leading-4 text-text-tertiary">
+                      {t("ip.param_output_format_desc")}
+                    </p>
+                  </div>
+                  <Select
+                    value={params.output_format ?? UNSET}
+                    onValueChange={(v) => patch({ output_format: v === UNSET ? undefined : v })}
+                  >
+                    <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
+                      {FORMAT_OPTIONS.map((fmt) => (
+                        <SelectItem key={fmt} value={fmt}>
+                          {fmt}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {renderAspectRatio()}
+              </div>
+            </>
+          )}
 
           <button
             type="button"
@@ -1148,161 +1200,158 @@ function ParamsPopover({
 
           {showAdvanced && (
             <div className="space-y-3 border-t border-border-subtle pt-2.5">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <div>
-                    <div className="font-mono text-foreground">background</div>
-                    <p className="text-2xs leading-4 text-text-tertiary">
-                      {t("ip.param_background_desc")}
-                    </p>
-                  </div>
-                  <Select
-                    value={params.background ?? UNSET}
-                    onValueChange={(v) => patch({ background: v === UNSET ? undefined : v })}
-                  >
-                    <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
-                      {BACKGROUND_OPTIONS.map((b) => (
-                        <SelectItem key={b} value={b}>
-                          {b}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+              {!isGemini && (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <div>
+                        <div className="font-mono text-foreground">background</div>
+                        <p className="text-2xs leading-4 text-text-tertiary">
+                          {t("ip.param_background_desc")}
+                        </p>
+                      </div>
+                      <Select
+                        value={params.background ?? UNSET}
+                        onValueChange={(v) => patch({ background: v === UNSET ? undefined : v })}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="h-7 w-full rounded-lg text-xs shadow-none"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
+                          {BACKGROUND_OPTIONS.map((b) => (
+                            <SelectItem key={b} value={b}>
+                              {b}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
 
-                <div className="space-y-1">
-                  <div>
-                    <div className="font-mono text-foreground">image_size</div>
-                    <p className="text-2xs leading-4 text-text-tertiary">
-                      {t("ip.param_image_size_desc")}
-                    </p>
+                    {renderImageSize()}
                   </div>
-                  <Select
-                    value={params.image_size ?? UNSET}
-                    onValueChange={(v) => patch({ image_size: v === UNSET ? undefined : v })}
-                  >
-                    <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
-                      {["1K", "2K", "4K"].map((v) => (
-                        <SelectItem key={v} value={v}>
-                          {v}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <div>
-                    <div className="font-mono text-foreground">input_fidelity</div>
-                    <p className="text-2xs leading-4 text-text-tertiary">
-                      {t("ip.param_input_fidelity_desc")}
-                    </p>
-                  </div>
-                  <Select
-                    value={params.input_fidelity ?? UNSET}
-                    onValueChange={(v) => patch({ input_fidelity: v === UNSET ? undefined : v })}
-                  >
-                    <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
-                      {["low", "high"].map((v) => (
-                        <SelectItem key={v} value={v}>
-                          {v}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <div>
+                        <div className="font-mono text-foreground">input_fidelity</div>
+                        <p className="text-2xs leading-4 text-text-tertiary">
+                          {t("ip.param_input_fidelity_desc")}
+                        </p>
+                      </div>
+                      <Select
+                        value={params.input_fidelity ?? UNSET}
+                        onValueChange={(v) =>
+                          patch({ input_fidelity: v === UNSET ? undefined : v })
+                        }
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="h-7 w-full rounded-lg text-xs shadow-none"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
+                          {["low", "high"].map((v) => (
+                            <SelectItem key={v} value={v}>
+                              {v}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
 
-                <div className="space-y-1">
-                  <div>
-                    <div className="font-mono text-foreground">response_format</div>
-                    <p className="text-2xs leading-4 text-text-tertiary">
-                      {t("ip.param_response_format_desc")}
-                    </p>
+                    <div className="space-y-1">
+                      <div>
+                        <div className="font-mono text-foreground">response_format</div>
+                        <p className="text-2xs leading-4 text-text-tertiary">
+                          {t("ip.param_response_format_desc")}
+                        </p>
+                      </div>
+                      <Select
+                        value={params.response_format ?? UNSET}
+                        onValueChange={(v) =>
+                          patch({ response_format: v === UNSET ? undefined : v })
+                        }
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="h-7 w-full rounded-lg text-xs shadow-none"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
+                          {["b64_json", "url"].map((v) => (
+                            <SelectItem key={v} value={v}>
+                              {v}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
-                  <Select
-                    value={params.response_format ?? UNSET}
-                    onValueChange={(v) => patch({ response_format: v === UNSET ? undefined : v })}
-                  >
-                    <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={UNSET}>{t("ip.param_unset")}</SelectItem>
-                      {["b64_json", "url"].map((v) => (
-                        <SelectItem key={v} value={v}>
-                          {v}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <div>
-                    <div className="font-mono text-foreground">output_compression</div>
-                    <p className="text-2xs leading-4 text-text-tertiary">
-                      {t("ip.param_output_compression_desc")}
-                    </p>
-                  </div>
-                  <Input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={params.output_compression ?? ""}
-                    onChange={(e) => {
-                      const val = Number.parseInt(e.target.value, 10);
-                      patch({
-                        output_compression: Number.isFinite(val)
-                          ? Math.max(0, Math.min(100, val))
-                          : undefined,
-                      });
-                    }}
-                    placeholder="0–100"
-                    className="h-7 rounded-lg font-mono text-xs tabular-nums shadow-none"
-                  />
-                </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <div>
+                        <div className="font-mono text-foreground">output_compression</div>
+                        <p className="text-2xs leading-4 text-text-tertiary">
+                          {t("ip.param_output_compression_desc")}
+                        </p>
+                      </div>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={params.output_compression ?? ""}
+                        onChange={(e) => {
+                          const val = Number.parseInt(e.target.value, 10);
+                          patch({
+                            output_compression: Number.isFinite(val)
+                              ? Math.max(0, Math.min(100, val))
+                              : undefined,
+                          });
+                        }}
+                        placeholder="0–100"
+                        className="h-7 rounded-lg font-mono text-xs tabular-nums shadow-none"
+                      />
+                    </div>
 
-                <div className="space-y-1">
-                  <div>
-                    <div className="font-mono text-foreground">edit_encoding</div>
-                    <p className="text-2xs leading-4 text-text-tertiary">
-                      {t("ip.param_edit_encoding_desc")}
-                    </p>
+                    <div className="space-y-1">
+                      <div>
+                        <div className="font-mono text-foreground">edit_encoding</div>
+                        <p className="text-2xs leading-4 text-text-tertiary">
+                          {t("ip.param_edit_encoding_desc")}
+                        </p>
+                      </div>
+                      <Select
+                        value={params.edit_encoding ?? UNSET}
+                        onValueChange={(v) =>
+                          patch({ edit_encoding: v === UNSET ? undefined : (v as EditEncoding) })
+                        }
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="h-7 w-full rounded-lg text-xs shadow-none"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={UNSET}>{t("common.default")}</SelectItem>
+                          <SelectItem value="multipart">multipart (image[])</SelectItem>
+                          <SelectItem value="multipart_repeat_image">multipart (image)</SelectItem>
+                          <SelectItem value="json">json (images[])</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
-                  <Select
-                    value={params.edit_encoding ?? UNSET}
-                    onValueChange={(v) =>
-                      patch({ edit_encoding: v === UNSET ? undefined : (v as EditEncoding) })
-                    }
-                  >
-                    <SelectTrigger size="sm" className="h-7 w-full rounded-lg text-xs shadow-none">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={UNSET}>{t("common.default")}</SelectItem>
-                      <SelectItem value="multipart">multipart (image[])</SelectItem>
-                      <SelectItem value="multipart_repeat_image">multipart (image)</SelectItem>
-                      <SelectItem value="json">json (images[])</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
+                </>
+              )}
 
               <div className="space-y-1">
                 <div>
@@ -1315,7 +1364,7 @@ function ParamsPopover({
                   value={extraText}
                   onChange={(e) => setExtraText(e.target.value)}
                   onBlur={() => commitExtra(extraText)}
-                  placeholder='{"seed": 42}'
+                  placeholder={isGemini ? '{"generationConfig": {"seed": 42}}' : '{"seed": 42}'}
                   className="min-h-16 rounded-lg font-mono text-xs shadow-none"
                 />
                 {extraErr && <p className="text-2xs text-destructive">{extraErr}</p>}

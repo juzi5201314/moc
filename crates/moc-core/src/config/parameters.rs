@@ -31,6 +31,50 @@ struct Parameter(&'static str, Kind);
 
 fn parameters(api: Protocol) -> Vec<Parameter> {
     use Kind::*;
+    if api == Protocol::GeminiGenerateContent {
+        return vec![
+            Parameter("generationConfig.temperature", Number(0.0, 2.0)),
+            Parameter("generationConfig.topP", Number(0.0, 1.0)),
+            Parameter("generationConfig.topK", Integer(1, i64::MAX)),
+            Parameter("generationConfig.candidateCount", Integer(1, 8)),
+            Parameter("generationConfig.stopSequences", Strings),
+            Parameter("generationConfig.presencePenalty", Number(-2.0, 2.0)),
+            Parameter("generationConfig.frequencyPenalty", Number(-2.0, 2.0)),
+            Parameter("generationConfig.seed", Integer(i64::MIN, i64::MAX)),
+            Parameter("generationConfig.responseLogprobs", Bool),
+            Parameter("generationConfig.logprobs", Integer(0, 20)),
+            Parameter(
+                "generationConfig.mediaResolution",
+                Choice(&[
+                    "MEDIA_RESOLUTION_LOW",
+                    "MEDIA_RESOLUTION_MEDIUM",
+                    "MEDIA_RESOLUTION_HIGH",
+                ]),
+            ),
+            Parameter(
+                "generationConfig.responseMimeType",
+                Choice(&["text/plain", "application/json", "text/x.enum"]),
+            ),
+            Parameter("generationConfig.responseJsonSchema", Object),
+            Parameter("generationConfig.thinkingConfig.thinkingLevel", Text),
+            Parameter(
+                "generationConfig.thinkingConfig.thinkingBudget",
+                Integer(-1, i64::MAX),
+            ),
+            Parameter("generationConfig.thinkingConfig.includeThoughts", Bool),
+            Parameter(
+                "toolConfig.functionCallingConfig.mode",
+                Choice(&["AUTO", "ANY", "NONE", "VALIDATED"]),
+            ),
+            Parameter(
+                "toolConfig.functionCallingConfig.allowedFunctionNames",
+                Strings,
+            ),
+            Parameter("cachedContent", Text),
+            Parameter("serviceTier", Choice(&["standard", "flex", "priority"])),
+            Parameter("safetySettings", Json),
+        ];
+    }
     let mut fields = vec![
         Parameter(
             "temperature",
@@ -163,6 +207,7 @@ fn parameters(api: Protocol) -> Vec<Parameter> {
             Parameter("tool_choice.name", Text),
             Parameter("tool_choice.disable_parallel_tool_use", Bool),
         ]),
+        Protocol::GeminiGenerateContent => unreachable!("Gemini 参数已在函数开头返回"),
     }
     fields
 }
@@ -175,6 +220,10 @@ fn headers(api: Protocol) -> Vec<Parameter> {
             Parameter("anthropic-beta", Text),
             Parameter("anthropic-workspace-id", Text),
             Parameter("anthropic-user-profile-id", Text),
+        ],
+        Protocol::GeminiGenerateContent => vec![
+            Parameter("x-goog-user-project", Text),
+            Parameter("x-goog-api-client", Text),
         ],
         _ => vec![
             Parameter("OpenAI-Organization", Text),
@@ -191,6 +240,7 @@ fn describe(api: Protocol, name: &'static str) -> (Cow<'static, str>, Cow<'stati
         Protocol::OpenAiChat => "openai_chat",
         Protocol::OpenAiResponses => "openai_responses",
         Protocol::AnthropicMessages => "anthropic",
+        Protocol::GeminiGenerateContent => "gemini",
     };
     let desc = [
         format!("core.params.{api_stem}.{stem}.desc"),
@@ -353,6 +403,7 @@ pub(super) fn validate(
         Protocol::OpenAiChat => "reasoning_effort",
         Protocol::OpenAiResponses => "reasoning.effort",
         Protocol::AnthropicMessages => "output_config.effort",
+        Protocol::GeminiGenerateContent => "generationConfig.thinkingConfig.thinkingLevel",
     };
     if let Some(value) = get(body, effort).and_then(Value::as_str)
         && value != "none"
@@ -362,11 +413,21 @@ pub(super) fn validate(
             t!("core.params.invalid_effort", label = label, effort = effort).into(),
         ));
     }
+    if api == Protocol::GeminiGenerateContent
+        && get(body, "generationConfig.thinkingConfig.thinkingLevel")
+            .is_some_and(|v| !v.is_null())
+        && get(body, "generationConfig.thinkingConfig.thinkingBudget")
+            .is_some_and(|v| !v.is_null())
+    {
+        return Err(CoreError::Config(
+            t!("core.params.gemini_thinking_conflict", label = label).into_owned(),
+        ));
+    }
     // 停止序列是字符串／数组联合类型，不能按逗号拆分丢失内容。
     let stop = match api {
         Protocol::OpenAiChat => Some("stop"),
         Protocol::AnthropicMessages => Some("stop_sequences"),
-        Protocol::OpenAiResponses => None,
+        Protocol::OpenAiResponses | Protocol::GeminiGenerateContent => None,
     };
     if let Some(name) = stop
         && let Some(value) = get(body, name)
@@ -398,6 +459,14 @@ pub(super) fn merge_body(
 }
 
 pub(crate) fn summary(api: Protocol, body: &Map<String, Value>) -> ReasoningSummary {
+    if api == Protocol::GeminiGenerateContent {
+        return match get(body, "generationConfig.thinkingConfig.includeThoughts")
+            .and_then(Value::as_bool)
+        {
+            Some(false) => ReasoningSummary::Omitted,
+            _ => ReasoningSummary::Auto,
+        };
+    }
     let name = match api {
         Protocol::AnthropicMessages => "thinking.display",
         _ => "reasoning.summary",
@@ -422,10 +491,17 @@ pub(super) fn default_effort(
     {
         return Some(ThinkingLevel::Off);
     }
+    if api == Protocol::GeminiGenerateContent
+        && get(body, "generationConfig.thinkingConfig.thinkingBudget").and_then(Value::as_i64)
+            == Some(0)
+    {
+        return Some(ThinkingLevel::Off);
+    }
     let field = match api {
         Protocol::OpenAiChat => wire.effort_field.as_deref()?,
         Protocol::OpenAiResponses => "reasoning.effort",
         Protocol::AnthropicMessages => "output_config.effort",
+        Protocol::GeminiGenerateContent => "generationConfig.thinkingConfig.thinkingLevel",
     };
     get(body, field).and_then(Value::as_str).and_then(|value| {
         if value == "none" {
@@ -445,7 +521,8 @@ mod tests {
         let mut effective = json!({"providers":{
             "chat":{"api":"openai_chat","models":{"m":{}}},
             "responses":{"api":"openai_responses","models":{"m":{}}},
-            "anthropic":{"api":"anthropic_messages","models":{"m":{}}}
+            "anthropic":{"api":"anthropic_messages","models":{"m":{}}},
+            "gemini":{"api":"gemini_generate_content","models":{"m":{}}}
         }});
         super::super::catalog::complete_view(&mut effective);
         let fields = super::super::catalog::fields(&effective);
@@ -453,6 +530,7 @@ mod tests {
             ("chat", "frequency_penalty"),
             ("responses", "reasoning.summary"),
             ("anthropic", "thinking.display"),
+            ("gemini", "generationConfig.thinkingConfig.thinkingLevel"),
         ] {
             let path: Vec<_> = ["providers", id, "models", "m", "compat", "extra_body"]
                 .into_iter()

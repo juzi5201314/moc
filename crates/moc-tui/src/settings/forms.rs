@@ -174,6 +174,12 @@ fn edit_key(
             }
             return false;
         }
+        Outcome::VertexAi => {
+            if let EditTarget::Field(path) = edit.target {
+                panel.begin_vertex(path);
+            }
+            return false;
+        }
         Outcome::Custom => {
             if let EditTarget::Field(path) = edit.target {
                 panel.begin_custom_value(path, &edit.title);
@@ -568,6 +574,27 @@ fn apply_edit(
             );
             let value = json!({ "Azure": { "api_version": version } });
             panel.commit(&t!("tui.snap.azure_endpoint"), app, connection, |panel| {
+                panel.set_value(path, value);
+                Ok(Store::Core)
+            })?;
+        }
+        EditTarget::VertexAi(path) => {
+            let Some((raw_project, raw_location)) = text.trim().split_once('/') else {
+                anyhow::bail!("{}", t!("tui.form.vertex_invalid"));
+            };
+            let project = raw_project.trim();
+            let location = raw_location.trim();
+            anyhow::ensure!(
+                !project.is_empty()
+                    && !location.is_empty()
+                    && !project.contains(char::is_whitespace)
+                    && !location.contains(char::is_whitespace)
+                    && !location.contains('/'),
+                "{}",
+                t!("tui.form.vertex_invalid")
+            );
+            let value = json!({ "VertexAi": { "project": project, "location": location } });
+            panel.commit(&t!("tui.snap.vertex_endpoint"), app, connection, |panel| {
                 panel.set_value(path, value);
                 Ok(Store::Core)
             })?;

@@ -24,6 +24,8 @@ pub(crate) enum ReasoningEchoPlan {
     TextOnly,
     /// 回传文本块与不透明块（Anthropic 的 `thinking` / `redacted_thinking`）。
     TextAndOpaque,
+    /// 回传文本块与 Gemini part 级思维签名（`thought: true` / `thoughtSignature`）。
+    TextAndThoughtSignature,
     /// 只回传不透明条目（Responses 的 reasoning item）。
     ItemsOnly,
 }
@@ -37,6 +39,10 @@ impl ReasoningEchoPlan {
             ReasoningEchoPlan::TextAndOpaque => matches!(
                 block,
                 ReasoningBlock::Text { .. } | ReasoningBlock::Redacted { .. }
+            ),
+            ReasoningEchoPlan::TextAndThoughtSignature => matches!(
+                block,
+                ReasoningBlock::Text { .. } | ReasoningBlock::ThoughtSignature { .. }
             ),
             ReasoningEchoPlan::ItemsOnly => matches!(block, ReasoningBlock::Item(_)),
         }
@@ -52,13 +58,16 @@ impl ReasoningEchoPlan {
 /// | Chat | 请求携带 `tools` 时回传，否则丢弃 |
 /// | Anthropic | 总是回传 |
 /// | Responses | 总是回传 |
+/// | Gemini | 总是回传（多轮与工具调用需保留 `thoughtSignature`） |
 pub(crate) fn echoes_reasoning(cfg: &LlmConfig, req: &ChatRequest) -> bool {
     match req.options.echo_reasoning {
         ReasoningEcho::Always => true,
         ReasoningEcho::Never => false,
         ReasoningEcho::Protocol => match cfg.protocol {
             Protocol::OpenAiChat => !req.tools.is_empty(),
-            Protocol::OpenAiResponses | Protocol::AnthropicMessages => true,
+            Protocol::OpenAiResponses
+            | Protocol::AnthropicMessages
+            | Protocol::GeminiGenerateContent => true,
         },
     }
 }
@@ -72,6 +81,7 @@ pub(crate) fn plan(cfg: &LlmConfig, req: &ChatRequest) -> ReasoningEchoPlan {
         Protocol::OpenAiChat => ReasoningEchoPlan::TextOnly,
         Protocol::AnthropicMessages => ReasoningEchoPlan::TextAndOpaque,
         Protocol::OpenAiResponses => ReasoningEchoPlan::ItemsOnly,
+        Protocol::GeminiGenerateContent => ReasoningEchoPlan::TextAndThoughtSignature,
     }
 }
 

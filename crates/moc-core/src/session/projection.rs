@@ -86,6 +86,10 @@ pub(super) fn project_parts(role: Role, parts: &[ContentPart], budget: usize) ->
                 remaining = remaining.saturating_sub(data.len());
                 ContentPart::Reasoning(ReasoningBlock::Redacted { data })
             }
+            ContentPart::Reasoning(ReasoningBlock::ThoughtSignature { .. }) => {
+                // Gemini part 级签名仅用于线上回传，不进入前端展示投影。
+                continue;
+            }
             ContentPart::Reasoning(reasoning @ ReasoningBlock::Item(_)) => {
                 let display = reasoning.display_text().unwrap_or_default();
                 let (text, was_truncated) = truncate_text(&display, remaining);

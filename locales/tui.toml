@@ -574,12 +574,17 @@ output = { zh = "output", en = "output" }
 image = { zh = "image", en = "image" }
 access_programs = { zh = "access_programs", en = "access_programs" }
 diagnostics = { zh = "diagnostics", en = "diagnostics" }
+generationConfig = { zh = "generationConfig", en = "generationConfig" }
+thinkingConfig = { zh = "thinkingConfig", en = "thinkingConfig" }
+toolConfig = { zh = "toolConfig", en = "toolConfig" }
+functionCallingConfig = { zh = "functionCallingConfig", en = "functionCallingConfig" }
 
 [tui.snap]
 add_models = { zh = "Add selected models", en = "Add selected models" }
 add_provider = { zh = "Add provider %{id}", en = "Add provider %{id}" }
 rename_model = { zh = "Rename model %{from} → %{to}", en = "Rename model %{from} → %{to}" }
 azure_endpoint = { zh = "Endpoint: Azure OpenAI", en = "Endpoint: Azure OpenAI" }
+vertex_endpoint = { zh = "Endpoint: Google Vertex AI", en = "Endpoint: Google Vertex AI" }
 
 [tui.image_err]
 base64 = { zh = "base64 解码失败：%{err}", en = "base64 decode failed: %{err}" }
@@ -733,6 +738,9 @@ maint_confirm = { zh = "确认执行维护？预计清理 %{count} 个临时文�
 azure_version = { zh = "api-version 不能为空且不能包含空白，例如 2024-10-21。", en = "api-version cannot be empty or contain whitespace, e.g. 2024-10-21." }
 azure_title = { zh = "Azure API Version", en = "Azure API Version" }
 azure_hint = { zh = "输入 api-version，例如 2024-10-21", en = "Enter api-version, e.g. 2024-10-21" }
+vertex_title = { zh = "Vertex AI Project / Location", en = "Vertex AI Project / Location" }
+vertex_hint = { zh = "输入 project/location，例如 my-gcp-project/global 或 my-gcp-project/us-central1", en = "Enter project/location, e.g. my-gcp-project/global or my-gcp-project/us-central1" }
+vertex_invalid = { zh = "请按 project/location 格式填写，且两侧均不能为空、不含空白或额外斜杠。", en = "Use project/location format with non-empty segments and no whitespace or extra slashes." }
 title_lang_custom_hint = { zh = "输入语言名称或代码，例如 繁體中文、粤语、Русский", en = "Enter a language name or code, e.g. Traditional Chinese, Russian" }
 title_lang_custom_invalid = { zh = "语言不能为空，且不能包含控制字符或换行。", en = "Language must be a non-empty single line without control characters." }
 shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }

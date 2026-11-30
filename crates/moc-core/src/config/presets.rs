@@ -15,6 +15,8 @@ pub struct ProviderPreset {
     pub base_url: &'static str,
     pub api_key_hint: &'static str,
     pub azure_api_version: Option<&'static str>,
+    pub vertex_project: Option<&'static str>,
+    pub vertex_location: Option<&'static str>,
 }
 
 /// 内置供应商预设顺序：Custom 置首便于完全自定义，常用服务紧随其后。
@@ -27,6 +29,8 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         base_url: "",
         api_key_hint: "",
         azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
     },
     ProviderPreset {
         key: "openai",
@@ -36,6 +40,8 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         base_url: "https://api.openai.com/v1",
         api_key_hint: "env:OPENAI_API_KEY",
         azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
     },
     ProviderPreset {
         key: "anthropic",
@@ -45,6 +51,8 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         base_url: "https://api.anthropic.com",
         api_key_hint: "env:ANTHROPIC_API_KEY",
         azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
     },
     ProviderPreset {
         key: "deepseek",
@@ -54,6 +62,8 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         base_url: "https://api.deepseek.com/v1",
         api_key_hint: "env:DEEPSEEK_API_KEY",
         azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
     },
     ProviderPreset {
         key: "openrouter",
@@ -63,15 +73,30 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         base_url: "https://openrouter.ai/api/v1",
         api_key_hint: "env:OPENROUTER_API_KEY",
         azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
     },
     ProviderPreset {
         key: "gemini",
         label: "Google Gemini",
         id: "gemini",
-        api: "openai_chat",
-        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        api: "gemini_generate_content",
+        base_url: "https://generativelanguage.googleapis.com/v1beta",
         api_key_hint: "env:GEMINI_API_KEY",
         azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
+    },
+    ProviderPreset {
+        key: "vertex_ai",
+        label: "Google Vertex AI",
+        id: "vertex",
+        api: "gemini_generate_content",
+        base_url: "https://aiplatform.googleapis.com",
+        api_key_hint: "!gcloud auth print-access-token",
+        azure_api_version: None,
+        vertex_project: Some("YOUR-PROJECT-ID"),
+        vertex_location: Some("global"),
     },
     ProviderPreset {
         key: "xai",
@@ -81,6 +106,8 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         base_url: "https://api.x.ai/v1",
         api_key_hint: "env:XAI_API_KEY",
         azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
     },
     ProviderPreset {
         key: "ollama",
@@ -90,6 +117,8 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         base_url: "http://127.0.0.1:11434/v1",
         api_key_hint: "",
         azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
     },
     ProviderPreset {
         key: "azure",
@@ -99,6 +128,8 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         base_url: "https://YOUR-RESOURCE.openai.azure.com",
         api_key_hint: "env:AZURE_OPENAI_API_KEY",
         azure_api_version: Some("2025-04-01-preview"),
+        vertex_project: None,
+        vertex_location: None,
     },
 ];
 
@@ -138,6 +169,7 @@ pub fn infer_model_hint(model_id: &str) -> Option<ModelHint> {
         || name.starts_with("imagen-")
         || name.starts_with("flux-")
         || name.contains("image-generation")
+        || (name.starts_with("gemini-") && (name.contains("-image") || name.ends_with("image")))
     {
         return Some(ModelHint {
             image_gen: Some(true),
@@ -273,6 +305,12 @@ pub fn infer_model_hint(model_id: &str) -> Option<ModelHint> {
 
 /// 将推断/发现到的模型元数据转为写入配置表的精简对象（只写有别于默认模板的字段）。
 pub fn model_entry_from_catalog(model: &CatalogModel) -> Value {
+    model_entry_from_catalog_for_api(model, None)
+}
+
+/// 按供应商协议生成模型配置对象：在 `gemini_generate_content` 下为 `gemini-2.5*` 推理模型
+/// 预填 `thinkingBudget = -1`（动态思考预算），避免 2.5 系列收到 Gemini 3 的 `thinkingLevel` 报 400。
+pub fn model_entry_from_catalog_for_api(model: &CatalogModel, api: Option<&str>) -> Value {
     let mut entry = Map::new();
     if model.image_gen == Some(true) {
         entry.insert("image_gen".into(), json!(true));
@@ -313,25 +351,51 @@ pub fn model_entry_from_catalog(model: &CatalogModel) -> Value {
         }
         entry.insert("pricing".into(), Value::Object(p));
     }
+    if api == Some("gemini_generate_content")
+        && model.image_gen != Some(true)
+        && model.reasoning != Some(false)
+        && bare_model_name(&model.id).starts_with("gemini-2.5")
+    {
+        entry.insert(
+            "compat".into(),
+            json!({
+                "extra_body": {
+                    "generationConfig": {
+                        "thinkingConfig": {
+                            "thinkingBudget": -1
+                        }
+                    }
+                }
+            }),
+        );
+    }
     Value::Object(entry)
 }
 
 /// 手动按 ID 添加模型时，按常见模型家族补全初始字段；未知 ID 返回 `{}`。
 pub fn model_entry_for_id(model_id: &str) -> Value {
+    model_entry_for_id_and_api(model_id, None)
+}
+
+/// 手动按 ID 添加模型时结合所属供应商协议补全初始字段。
+pub fn model_entry_for_id_and_api(model_id: &str, api: Option<&str>) -> Value {
     let Some(hint) = infer_model_hint(model_id) else {
         return json!({});
     };
-    model_entry_from_catalog(&CatalogModel {
-        id: model_id.to_owned(),
-        name: model_id.to_owned(),
-        context_window: hint.context_window,
-        max_output_tokens: hint.max_output_tokens,
-        reasoning: hint.reasoning,
-        input: hint.input,
-        pricing: None,
-        fast_mode: None,
-        image_gen: hint.image_gen,
-    })
+    model_entry_from_catalog_for_api(
+        &CatalogModel {
+            id: model_id.to_owned(),
+            name: model_id.to_owned(),
+            context_window: hint.context_window,
+            max_output_tokens: hint.max_output_tokens,
+            reasoning: hint.reasoning,
+            input: hint.input,
+            pricing: None,
+            fast_mode: None,
+            image_gen: hint.image_gen,
+        },
+        api,
+    )
 }
 
 /// 将已知模型提示合并到上游发现的条目上（上游显式返回的字段优先）。
@@ -384,5 +448,22 @@ mod tests {
         assert_eq!(upstream.context_window, Some(1_000_000));
         assert_eq!(upstream.max_output_tokens, Some(64_000));
         assert_eq!(upstream.reasoning, Some(true));
+
+        let g25_native = model_entry_for_id_and_api("gemini-2.5-pro", Some("gemini_generate_content"));
+        assert_eq!(
+            g25_native["compat"]["extra_body"]["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            -1
+        );
+        let g25_openai = model_entry_for_id_and_api("google/gemini-2.5-pro", Some("openai_chat"));
+        assert!(g25_openai.get("compat").is_none(), "非原生协议不写入 generationConfig");
+
+        let g3_native = model_entry_for_id_and_api("gemini-3-pro-preview", Some("gemini_generate_content"));
+        assert!(g3_native.get("compat").is_none(), "Gemini 3 默认走 thinkingLevel");
+
+        let g_img = model_entry_for_id_and_api("gemini-3-pro-image-preview", Some("gemini_generate_content"));
+        assert_eq!(g_img, json!({"image_gen": true}));
+
+        let g25_img = model_entry_for_id_and_api("gemini-2.5-flash-image", Some("gemini_generate_content"));
+        assert_eq!(g25_img, json!({"image_gen": true}));
     }
 }

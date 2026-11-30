@@ -26,6 +26,8 @@ pub enum Outcome {
     Value(Option<Value>),
     /// 选中 Azure 端点，接着填写 api-version。
     Azure,
+    /// 选中 Vertex AI 端点，接着填写 project/location。
+    VertexAi,
     /// 选中自定义选项，接着弹出文本输入框。
     Custom,
     /// 留在编辑器里并提示错误。
@@ -366,8 +368,9 @@ impl SelectEditor {
                     return Outcome::Cancel;
                 };
                 match &pick.action {
-                    // 已是 Azure 或自定义值也要能再次打开输入框修改。
+                    // 已是 Azure、Vertex AI 或自定义值也要能再次打开输入框修改。
                     PickAction::Azure => Outcome::Azure,
+                    PickAction::VertexAi => Outcome::VertexAi,
                     PickAction::Custom => Outcome::Custom,
                     _ if self.current == Some(self.selected) => Outcome::Cancel,
                     PickAction::Set(value) => Outcome::Value(Some(value.clone())),

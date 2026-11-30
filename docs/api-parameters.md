@@ -9,6 +9,7 @@
 | `openai_chat` | 温度、核采样、惩罚项、随机种子、停止序列、思考强度、回复详细度、结构化输出（JSON Schema）、工具选择与并行调用、提示缓存、流式选项、服务档位、组织/项目请求头等 |
 | `openai_responses` | 采样参数、思考摘要/历史范围/模式/强度、文本详细度与结构化输出、附加返回数据、超长输入截断策略、提示模板、缓存与图片压缩、工具选择与并行调用、服务档位、组织/项目请求头等 |
 | `anthropic_messages` | 采样参数、停止序列、思考模式/预算/展示方式、思考强度与结构化输出、工具选择、服务容量/速度/处理区域、自动缓存，以及版本/实验特性/工作区请求头等 |
+| `gemini_generate_content` | `generationConfig` 采样/惩罚/停止序列/媒体分辨率/结构化输出、`thinkingConfig`（`thinkingLevel` / `thinkingBudget` / `includeThoughts`）、`toolConfig` 函数调用模式、`cachedContent`、`serviceTier`、`safetySettings` 以及 `x-goog-user-project` / `x-goog-api-client` 请求头等 |
 
 连接超时、请求超时、重试、并发、缓存策略、回复 token 上限及协议兼容开关均在同一页面中管理，并按当前所选协议自动过滤，不展示与该协议无关的字段。切换协议不会删掉旧协议已保存的字段，切回后仍可继续编辑。
 
@@ -20,8 +21,9 @@
 - **模型级覆盖**：保存在 `providers.<供应商>.models.<模型>.compat.extra_body` 与 `compat.headers`。
 - **合并规则**：对象字段逐层合并，数组字段整体替换（例如模型只覆盖 `reasoning.mode` 时，供应商设置的 `reasoning.summary` 与 `reasoning.context` 依然保留）。清空或恢复「默认/继承」仅移除当前层级的覆盖。
 - **JSON 编辑器**：页面仍保留「扩展请求体（JSON）」与完整请求头编辑器，用于填写供应商私有字段或复合配置；它与独立表单字段操作同一份数据。
-- **思考强度优先级**：你在会话中手动选定的思考等级优先于 API 默认强度（`reasoning_effort` / `reasoning.effort` / `output_config.effort`）；会话选择 `off` 时会自动移除强度、预算与显示字段。
-- **默认体验保留**：未显式覆盖时，moc 默认开启 Responses 的 `reasoning.summary = "auto"`、Anthropic 的 `thinking.display = "summarized"` 及 Chat 流式的 `stream_options.include_usage = true`（关闭用量统计会导致 token 与费用统计缺失）。会话中的 Fast Mode 仍优先写入 `service_tier = "fast"`。
+- **思考强度优先级**：你在会话中手动选定的思考等级优先于 API 默认强度（`reasoning_effort` / `reasoning.effort` / `output_config.effort` / `generationConfig.thinkingConfig.thinkingLevel`）；会话选择 `off` 时会自动移除强度、预算与显示字段（Gemini 显式配置了 `thinkingBudget` 时自动写入 `thinkingBudget = 0`）。
+- **默认体验保留**：未显式覆盖时，moc 默认开启 Responses 的 `reasoning.summary = "auto"`、Anthropic 的 `thinking.display = "summarized"`、Gemini 开启思考时的 `generationConfig.thinkingConfig.includeThoughts = true` 及 Chat 流式的 `stream_options.include_usage = true`（关闭用量统计会导致 token 与费用统计缺失）。会话中的 Fast Mode 优先写入 OpenAI `service_tier = "fast"` 或 Gemini `serviceTier = "priority"`。
+- **Gemini 2.5 与 Gemini 3+ 思考模式**：`generationConfig.thinkingConfig.thinkingLevel` 与 `thinkingBudget` 互斥。默认发送 `thinkingLevel`（适配 Gemini 3+）；若显式配置 `thinkingBudget`（如 Gemini 2.5 动态预算 `-1`），则切换为预算模式且不发送 `thinkingLevel`。通过内置预设或模型发现向 `gemini_generate_content` 添加 `gemini-2.5*` 模型时会自动预填 `thinkingBudget = -1`。
 
 ## 配置示例
 
@@ -59,5 +61,7 @@ OpenAI-Project = "your-project-id"
 - [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 - [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create)
 - [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)
+- [Google Gemini GenerateContent](https://ai.google.dev/api/generate-content)
+- [Google Cloud Vertex AI GenerateContent](https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/inference)
 
 > 开发者注：参数目录与协议可见范围分别维护在 `crates/moc-core/src/config/parameters.rs` 与 `crates/moc-core/src/config/catalog.rs`，TUI 与 Web 共用。

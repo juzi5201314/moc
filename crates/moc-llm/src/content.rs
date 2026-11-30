@@ -214,6 +214,7 @@ fn part_heap_capacity_bytes(part: &ContentPart) -> usize {
             ReasoningBlock::Item(item) => std::mem::size_of_val(item.as_ref())
                 .saturating_add(json_heap_capacity(&item.raw))
                 .saturating_add(item.display_text.as_ref().map_or(0, String::capacity)),
+            ReasoningBlock::ThoughtSignature { signature } => signature.capacity(),
         },
         Part::ToolCall(call) => call
             .id

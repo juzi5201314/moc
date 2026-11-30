@@ -382,6 +382,8 @@ chat_index_cap = { zh = "Chat 工具调用 index %{index} 超过本地上限 %{m
 chat_stream_json = { zh = "Chat 流数据不是合法 JSON：%{err}", en = "Chat stream data is not valid JSON: %{err}" }
 chat_stream_nomsg = { zh = "Chat 流返回了错误，但没有提供消息", en = "Chat stream returned an error without a message" }
 anthropic_stream_json = { zh = "Anthropic 流数据不是合法 JSON：%{err}", en = "Anthropic stream data is not valid JSON: %{err}" }
+gemini_stream_json = { zh = "Gemini 流数据不是合法 JSON：%{err}", en = "Gemini stream data is not valid JSON: %{err}" }
+gemini_stream_nomsg = { zh = "Gemini 流返回了错误，但没有提供消息", en = "Gemini stream returned an error without a message" }
 cache_block_oob = { zh = "线上消息只有 %{len} 个内容块，缓存断点块下标 %{block} 越界", en = "The wire message has only %{len} content blocks; cache breakpoint block index %{block} is out of bounds" }
 cache_no_instr = { zh = "缓存断点下标 %{message} 没有对应的指令消息", en = "Cache breakpoint index %{message} has no matching instruction message" }
 anthropic_cache_system = { zh = "Anthropic 缓存断点需要非空系统提示才能落位（系统提示为空）", en = "Anthropic cache breakpoints require a non-empty system prompt (system prompt is empty)" }
@@ -417,6 +419,7 @@ redirect_no_location = { zh = "下载生成图片收到重定向但缺少 Locati
 redirect_bad_target = { zh = "下载生成图片重定向目标无效：%{error}", en = "Generated image redirect target is invalid: %{error}" }
 download_http_status = { zh = "下载生成图片失败：HTTP %{status}", en = "Failed to download generated image: HTTP %{status}" }
 body_too_large = { zh = "图片响应体超过大小上限（%{mib} MiB）", en = "Image response body exceeded size limit (%{mib} MiB)" }
+gemini_no_image = { zh = "Gemini 响应未包含生成图片（%{detail}）", en = "Gemini response contained no generated image (%{detail})" }
 
 [llm.img]
 diagnostics = { zh = "请求体 %{bytes} 字节（%{kib} KiB），图片 %{images} 张（历史 %{history} 张），图片 Base64 %{b64_before} → %{b64_after} 字节，非图片部分 %{other} 字节，本地请求上限 %{limit} 字节，等待 %{wait} 秒", en = "request body %{bytes} bytes (%{kib} KiB), %{images} images (%{history} from history), image Base64 %{b64_before} → %{b64_after} bytes, %{other} bytes outside images, local cap %{limit} bytes, waited %{wait}s" }

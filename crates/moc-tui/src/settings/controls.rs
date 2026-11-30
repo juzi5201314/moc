@@ -36,6 +36,8 @@ pub enum PickAction {
     Remove,
     /// Azure 端点：选中后再填 `api_version`。
     Azure,
+    /// Google Vertex AI 端点：选中后再填 `project/location`。
+    VertexAi,
     /// 自定义自由文本：选中后弹出单行输入框（必须放在所有预设 `Set` 之后）。
     Custom,
 }
@@ -54,6 +56,7 @@ impl Pick {
             PickAction::Set(candidate) => candidate == value,
             PickAction::Remove => value.is_null(),
             PickAction::Azure => value.get("Azure").is_some(),
+            PickAction::VertexAi => value.get("VertexAi").is_some(),
             // `current_pick` 按顺序查找，所有预设 `Set` 未命中时才落到末位的 `Custom`。
             PickAction::Custom => value.as_str().is_some_and(|text| !text.trim().is_empty()),
         }
@@ -263,6 +266,10 @@ pub fn control(field: &ConfigField) -> Control {
                 label: "Azure OpenAI".into(),
                 action: PickAction::Azure,
             },
+            Pick {
+                label: "Google Vertex AI".into(),
+                action: PickAction::VertexAi,
+            },
         ]),
         "headers" | "env" if matches!(field.kind, FieldKind::Object) => {
             Control::Record(RecordSpec {
@@ -378,6 +385,21 @@ pub fn summary(control: &Control, value: &Value) -> Option<String> {
                         pick.label,
                         version.as_str().unwrap_or_default()
                     ),
+                    (PickAction::VertexAi, _) => {
+                        let project = value
+                            .pointer("/VertexAi/project")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let location = value
+                            .pointer("/VertexAi/location")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if !project.is_empty() || !location.is_empty() {
+                            format!("‹ {} · {project}/{location} ›", pick.label)
+                        } else {
+                            format!("‹ {} ›", pick.label)
+                        }
+                    }
                     (PickAction::Custom, _) => match value.as_str() {
                         Some(text) if !text.is_empty() => format!("‹ {} · {text} ›", pick.label),
                         _ => format!("‹ {} ›", pick.label),

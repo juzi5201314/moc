@@ -1,6 +1,12 @@
-// Image Playground 会话对话视图：每一次消息是一次独立的 OpenAI Images API 调用。
+// Image Playground 会话对话视图：每一次消息是一次独立的图片生成或编辑 API 调用。
 
-import { AlertCircleIcon, BookmarkPlusIcon, CopyIcon, RotateCcwIcon } from "lucide-react";
+import {
+  AlertCircleIcon,
+  BookmarkPlusIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  RotateCcwIcon,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -130,6 +136,15 @@ function TurnItem({ sessionId, turn }: { sessionId: string; turn: PlaygroundTurn
     [turn.outputs, imagesById],
   );
   const outputIds = useMemo(() => outputs.map((i) => i.id), [outputs]);
+  const thoughtOutputs = useMemo(
+    () =>
+      (turn.thought_outputs ?? [])
+        .map((id) => imagesById[id])
+        .filter((img): img is NonNullable<typeof img> => Boolean(img)),
+    [turn.thought_outputs, imagesById],
+  );
+  const thoughtOutputIds = useMemo(() => thoughtOutputs.map((i) => i.id), [thoughtOutputs]);
+  const hasThoughts = Boolean(turn.thought_text?.trim()) || thoughtOutputs.length > 0;
   const chips = paramChips(turn.params);
 
   return (
@@ -253,7 +268,35 @@ function TurnItem({ sessionId, turn }: { sessionId: string; turn: PlaygroundTurn
           </div>
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
+          {/* 思考链与中间草图默认折叠，展开后支持放大预览、收藏或作为参考图继续编辑 */}
+          {hasThoughts && (
+            <details className="group/thought rounded-xl border border-border-subtle bg-card/60">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground transition-colors select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary transition-transform group-open/thought:rotate-90" />
+                <span className="font-medium">{t("ip.thought_summary")}</span>
+                {thoughtOutputs.length > 0 && (
+                  <span className="font-mono text-2xs text-text-tertiary tabular-nums">
+                    · {t("ip.thought_drafts", { n: thoughtOutputs.length })}
+                  </span>
+                )}
+              </summary>
+              <div className="space-y-2.5 border-t border-border-subtle px-3 py-2.5">
+                {turn.thought_text && (
+                  <div className="text-xs leading-5 text-muted-foreground">
+                    <PlainLines text={turn.thought_text} />
+                  </div>
+                )}
+                {thoughtOutputs.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {thoughtOutputs.map((img) => (
+                      <ImageCard key={img.id} image={img} listIds={thoughtOutputIds} aspectSquare />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
           <div
             className={cn(
               "grid gap-3",

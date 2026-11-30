@@ -351,6 +351,11 @@ pub enum ReasoningBlock {
     },
     /// Responses 的原样线上 item 与本地展示摘要；本地摘要不参与上游回传。
     Item(Box<ReasoningItem>),
+    /// Gemini 的 part 级思维签名（`thoughtSignature`），紧随宿主内容块（`Text` / `ToolCall`）之后保存。
+    ThoughtSignature {
+        /// 上游返回的不透明签名。
+        signature: String,
+    },
 }
 
 /// Responses reasoning 的持久化表示。flatten 保持既有会话的 Item JSON 可读，
@@ -410,7 +415,7 @@ impl ReasoningBlock {
     pub fn display_text(&self) -> Option<String> {
         match self {
             ReasoningBlock::Text { text, .. } => Some(text.clone()),
-            ReasoningBlock::Redacted { .. } => None,
+            ReasoningBlock::Redacted { .. } | ReasoningBlock::ThoughtSignature { .. } => None,
             ReasoningBlock::Item(item) => {
                 let text = item
                     .display_text
@@ -663,14 +668,14 @@ impl std::fmt::Display for FinishReason {
 /// `input_tokens` 已做跨协议归一化，恒为完整输入量（含缓存命中与缓存写入部分）；
 /// 其余字段保持上游原始语义：
 ///
-/// | 字段 | Chat 来源 | Anthropic 来源 | Responses 来源 |
-/// |---|---|---|---|
-/// | `input_tokens` | `prompt_tokens` | `input_tokens` + 缓存字段折入 | `input_tokens` |
-/// | `output_tokens` | `completion_tokens` | `output_tokens` | `output_tokens` |
-/// | `total_tokens` | `total_tokens` | 无对应字段 | `total_tokens` |
-/// | `cached_input_tokens` | `prompt_tokens_details.cached_tokens` | `cache_read_input_tokens` | `input_tokens_details.cached_tokens` |
-/// | `cache_creation_input_tokens` | 无 | `cache_creation_input_tokens` | 无 |
-/// | `reasoning_tokens` | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` |
+/// | 字段 | Chat 来源 | Anthropic 来源 | Responses 来源 | Gemini 来源 |
+/// |---|---|---|---|---|
+/// | `input_tokens` | `prompt_tokens` | `input_tokens` + 缓存字段折入 | `input_tokens` | `promptTokenCount` + `toolUsePromptTokenCount` |
+/// | `output_tokens` | `completion_tokens` | `output_tokens` | `output_tokens` | `candidatesTokenCount` + `thoughtsTokenCount` |
+/// | `total_tokens` | `total_tokens` | 无对应字段 | `total_tokens` | `totalTokenCount` |
+/// | `cached_input_tokens` | `prompt_tokens_details.cached_tokens` | `cache_read_input_tokens` | `input_tokens_details.cached_tokens` | `cachedContentTokenCount` |
+/// | `cache_creation_input_tokens` | 无 | `cache_creation_input_tokens` | 无 | 无 |
+/// | `reasoning_tokens` | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` | `thoughtsTokenCount` |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Usage {
     /// 完整输入 token 数，含缓存命中与缓存写入部分。
@@ -893,11 +898,18 @@ pub enum StreamEvent {
         /// 增量文本。
         text: String,
     },
-    /// 思维链签名增量（Anthropic）。
+    /// 思维链签名增量（Anthropic / Gemini 思考块）。
     ReasoningSignature {
         /// 内容块序号。
         index: usize,
         /// 签名分片；需要按序拼接。
+        signature: String,
+    },
+    /// Gemini 的 part 级思维签名（附着在紧邻前一个正文或工具调用块上）。
+    ThoughtSignature {
+        /// 内容块序号。
+        index: usize,
+        /// 不透明签名原文。
         signature: String,
     },
     /// 完整思维链条目（Anthropic 的 `redacted_thinking`、Responses 的 reasoning item）。

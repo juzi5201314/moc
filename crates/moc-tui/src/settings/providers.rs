@@ -2,7 +2,7 @@
 //! 模型钻取编辑、按需添加请求参数、预设新建、连通性测试、模型发现与批量管理。
 
 use super::*;
-use moc_core::config::presets::{PROVIDER_PRESETS, model_entry_from_catalog};
+use moc_core::config::presets::{PROVIDER_PRESETS, model_entry_from_catalog_for_api};
 use moc_protocol::ProviderTestResult;
 
 #[cfg(test)]
@@ -38,10 +38,11 @@ fn is_provider_connection_field(id: &str, field: &ConfigField) -> bool {
         && field.path.get(2).is_some_and(|p| p != "models")
 }
 
-pub const APIS: [(&str, &str); 3] = [
+pub const APIS: [(&str, &str); 4] = [
     ("openai_chat", "OpenAI Chat"),
     ("openai_responses", "OpenAI Responses"),
     ("anthropic_messages", "Anthropic Messages"),
+    ("gemini_generate_content", "Gemini GenerateContent"),
 ];
 
 /// 可能引用 `provider/model[:level]` 选择器的配置路径。
@@ -112,6 +113,7 @@ pub fn api_short_label(api: &str) -> &'static str {
         "openai_chat" => "chat",
         "openai_responses" => "resp",
         "anthropic_messages" => "anth",
+        "gemini_generate_content" => "gem",
         _ => "",
     }
 }
@@ -217,6 +219,8 @@ pub struct ProviderDraft {
     pub url: TextEditor,
     pub key: TextEditor,
     pub azure_version: Option<String>,
+    pub vertex_project: Option<String>,
+    pub vertex_location: Option<String>,
     /// 8 个控件：0 Preset, 1 ID, 2 API, 3 Base URL, 4 API Key, 5 Test, 6 Add & Fetch, 7 Add。
     pub focus: usize,
     pub offset: usize,
@@ -237,6 +241,8 @@ impl Default for ProviderDraft {
             url: TextEditor::new(FieldKind::Text, String::new()),
             key: TextEditor::new(FieldKind::Secret, String::new()),
             azure_version: None,
+            vertex_project: None,
+            vertex_location: None,
             focus: 0,
             offset: 0,
             scroll: Default::default(),
@@ -262,6 +268,8 @@ impl ProviderDraft {
         self.preset = index;
         let preset = PROVIDER_PRESETS[index];
         self.azure_version = preset.azure_api_version.map(str::to_owned);
+        self.vertex_project = preset.vertex_project.map(str::to_owned);
+        self.vertex_location = preset.vertex_location.map(str::to_owned);
         if preset.key == "custom" {
             return;
         }
@@ -295,6 +303,10 @@ impl ProviderDraft {
         });
         if let Some(version) = &self.azure_version {
             obj["endpoint"] = json!({ "Azure": { "api_version": version } });
+        } else if APIS[self.api].0 == "gemini_generate_content"
+            && let (Some(project), Some(location)) = (&self.vertex_project, &self.vertex_location)
+        {
+            obj["endpoint"] = json!({ "VertexAi": { "project": project, "location": location } });
         }
         Ok((
             if id.is_empty() {
@@ -1031,9 +1043,12 @@ impl SettingsPanel {
             return;
         }
         let count = chosen.len();
+        let provider_api = self.effective["providers"][&provider]["api"]
+            .as_str()
+            .map(str::to_owned);
         let result = self.commit(&t!("tui.snap.add_models"), app, connection, |panel| {
             for model in &chosen {
-                let entry = model_entry_from_catalog(model);
+                let entry = model_entry_from_catalog_for_api(model, provider_api.as_deref());
                 panel.insert_model_entry(&provider, &model.id, entry)?;
             }
             Ok(Store::Core)

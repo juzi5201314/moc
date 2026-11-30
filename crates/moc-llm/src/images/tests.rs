@@ -49,6 +49,7 @@ fn fifteen_images_keep_every_occurrence_and_original_history() {
         crate::Protocol::OpenAiChat,
         crate::Protocol::OpenAiResponses,
         crate::Protocol::AnthropicMessages,
+        crate::Protocol::GeminiGenerateContent,
     ] {
         let cfg = LlmConfig {
             protocol,

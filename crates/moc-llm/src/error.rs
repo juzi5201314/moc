@@ -430,12 +430,15 @@ impl ApiErrorKind {
             "out of credits",
             "余额不足",
         ];
-        const CONTEXT: [&str; 5] = [
+        const CONTEXT: [&str; 8] = [
             "context length",
             "context_length",
             "context window",
             "maximum context",
             "prompt is too long",
+            "input token count",
+            "exceeds the maximum number of tokens",
+            "token count exceeds",
         ];
         const FILTER: [&str; 4] = [
             "content_policy",
@@ -468,14 +471,20 @@ impl ApiErrorKind {
             }
         }
         let coded = match code_lower.as_str() {
-            "invalid_api_key" | "authentication_error" | "unauthorized" => Some(Self::Auth),
+            "invalid_api_key" | "authentication_error" | "unauthorized" | "unauthenticated"
+            | "api_key_invalid" => Some(Self::Auth),
             "permission_denied" | "permission_error" | "access_denied" => Some(Self::Permission),
             "billing_error" | "payment_required" => Some(Self::Billing),
-            "model_not_found" | "deploymentnotfound" | "not_found_error" => Some(Self::NotFound),
+            "model_not_found" | "deploymentnotfound" | "not_found_error" | "not_found" => {
+                Some(Self::NotFound)
+            }
             "invalid_request_error"
             | "invalid_parameter"
             | "unsupported_parameter"
-            | "unsupported_value" => Some(Self::InvalidRequest),
+            | "unsupported_value"
+            | "invalid_argument"
+            | "failed_precondition"
+            | "out_of_range" => Some(Self::InvalidRequest),
             "request_too_large" => Some(Self::RequestTooLarge),
             _ => None,
         };
@@ -490,6 +499,7 @@ impl ApiErrorKind {
             "rate limit",
             "too many requests",
             "tokens per minute",
+            "resource_exhausted",
         ]
         .iter()
         .any(|needle| haystack.contains(needle))
@@ -500,9 +510,12 @@ impl ApiErrorKind {
             return self;
         }
         match code_lower.as_str() {
-            "overloaded_error" | "overloaded" => Self::Overloaded,
-            "server_error" | "internal_server_error" | "api_error" => Self::ServerError,
-            "timeout_error" | "request_timeout" => Self::Timeout,
+            "overloaded_error" | "overloaded" | "unavailable" => Self::Overloaded,
+            "server_error" | "internal_server_error" | "api_error" | "internal" => {
+                Self::ServerError
+            }
+            "timeout_error" | "request_timeout" | "deadline_exceeded" => Self::Timeout,
+            "aborted" => Self::Conflict,
             _ => self,
         }
     }
@@ -521,6 +534,17 @@ fn is_thinking_signature_invalid(haystack: &str) -> bool {
         && (haystack.contains("could not be verified")
             || haystack.contains("could not be decrypted")
             || haystack.contains("invalid"))
+    {
+        return true;
+    }
+    if (haystack.contains("thought_signature") || haystack.contains("thoughtsignature"))
+        && (haystack.contains("invalid")
+            || haystack.contains("corrupted")
+            || haystack.contains("missing")
+            || haystack.contains("mismatch")
+            || haystack.contains("expired")
+            || haystack.contains("verified")
+            || haystack.contains("verify"))
     {
         return true;
     }

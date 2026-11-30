@@ -250,6 +250,25 @@ function purgeRemovedImageState(
   };
 }
 
+function sanitizeParamsForModel(
+  params: ImageGenParams,
+  models: ImageModelRow[],
+  modelId: string,
+): ImageGenParams {
+  const protocol = models.find((m) => m.id === modelId)?.protocol;
+  if (protocol !== "gemini_generate_content") {
+    return { ...params };
+  }
+  const next: ImageGenParams = {};
+  if (params.aspect_ratio) next.aspect_ratio = params.aspect_ratio;
+  if (params.image_size) next.image_size = params.image_size;
+  if (params.n !== undefined && params.n > 0) next.n = Math.min(params.n, 8);
+  if (params.extra_params && Object.keys(params.extra_params).length > 0) {
+    next.extra_params = params.extra_params;
+  }
+  return next;
+}
+
 async function executeGenerateRequest(
   sessionId: string,
   payload: {
@@ -277,7 +296,8 @@ async function executeGenerateRequest(
             turns: [...existing.turns, resp.turn],
           }
         : undefined;
-      const newIds = resp.images.map((i) => i.id);
+      // 思考草图（thought_draft）进入 imagesById 供轮次折叠区查看，但不计入主画廊与会话成图数。
+      const generatedIds = resp.images.filter((i) => i.origin === "generated").map((i) => i.id);
       return {
         sessionDetails: nextSession
           ? { ...prev.sessionDetails, [sessionId]: nextSession }
@@ -291,13 +311,16 @@ async function executeGenerateRequest(
                   model: payload.model,
                   updated_at_ms: resp.turn.created_at_ms,
                   turn_count: s.turn_count + 1,
-                  image_count: s.image_count + newIds.length,
+                  image_count: s.image_count + generatedIds.length,
                 }
               : s,
           )
           .toSorted((a, b) => b.updated_at_ms - a.updated_at_ms),
         imagesById: mergeImages(prev.imagesById, resp.images),
-        galleryIds: [...newIds, ...prev.galleryIds.filter((id) => !newIds.includes(id))],
+        galleryIds: [
+          ...generatedIds,
+          ...prev.galleryIds.filter((id) => !generatedIds.includes(id)),
+        ],
       };
     });
   } finally {
@@ -647,7 +670,7 @@ export const useImagePlayground = create<ImagePlaygroundState>()((set, get) => (
 
     const files = draft.uploads.map((u) => u.file);
     const refIds = [...draft.refImageIds];
-    const params = { ...draft.params };
+    const params = sanitizeParamsForModel(draft.params, state.models, model);
 
     if (sessionId === PLAYGROUND_DRAFT_ID) {
       set((prev) => ({
@@ -738,7 +761,7 @@ export const useImagePlayground = create<ImagePlaygroundState>()((set, get) => (
     await executeGenerateRequest(sessionId, {
       prompt: trimmed,
       model,
-      params: { ...params },
+      params: sanitizeParamsForModel(params, state.models, model),
       sourceImageIds,
       sourceUploads,
       files: [],
@@ -961,6 +984,7 @@ export const useImagePlayground = create<ImagePlaygroundState>()((set, get) => (
           turns: session.turns.map((turn) => ({
             ...turn,
             outputs: turn.outputs.filter((id) => id !== imageId),
+            thought_outputs: turn.thought_outputs?.filter((id) => id !== imageId),
           })),
         };
       }

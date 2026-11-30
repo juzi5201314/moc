@@ -40,6 +40,7 @@ export type ImageModelRow = {
   id: string;
   provider: string;
   name: string;
+  protocol?: string;
 };
 
 export type ImageGenParams = {
@@ -86,6 +87,8 @@ export type PlaygroundTurn = {
   params: ImageGenParams;
   inputs: TurnInputRef[];
   outputs: string[];
+  thought_outputs?: string[];
+  thought_text?: string | null;
   revised_prompt: string | null;
   duration_ms: number;
   error: TurnError | null;
@@ -113,7 +116,7 @@ export type PlaygroundSession = {
 
 export type PlaygroundImage = {
   id: string;
-  origin: "generated" | "uploaded_favorite";
+  origin: "generated" | "uploaded_favorite" | "thought_draft";
   session_id: string | null;
   turn_id: string | null;
   created_at_ms: number;

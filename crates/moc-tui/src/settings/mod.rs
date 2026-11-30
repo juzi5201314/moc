@@ -258,6 +258,8 @@ pub enum EditTarget {
     Field(Vec<String>),
     /// 选中 Azure 端点后填写 `api_version`；路径指向 `providers.<p>.endpoint`。
     Azure(Vec<String>),
+    /// 选中 Google Vertex AI 端点后填写 `project/location`；路径指向 `providers.<p>.endpoint`。
+    VertexAi(Vec<String>),
     /// 单选列表里选「自定义…」后填写自由文本（如 `session.title_language`）。
     CustomValue(Vec<String>),
     Model(String),

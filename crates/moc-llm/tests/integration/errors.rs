@@ -581,6 +581,7 @@ async fn startup_sse_error_and_http_failure_share_budget() {
         Protocol::OpenAiChat,
         Protocol::OpenAiResponses,
         Protocol::AnthropicMessages,
+        Protocol::GeminiGenerateContent,
     ] {
         let server = start().await;
         let count = Arc::new(AtomicUsize::new(0));
@@ -593,6 +594,7 @@ async fn startup_sse_error_and_http_failure_share_budget() {
                 Protocol::OpenAiChat => "data: {\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"exceeded token rate limit\"}}\n\n",
                 Protocol::OpenAiResponses => "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"exceeded token rate limit\"}}}\n\n",
                 Protocol::AnthropicMessages => "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"exceeded token rate limit\"}}\n\n",
+                Protocol::GeminiGenerateContent => "data: {\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"exceeded token rate limit\"}}\n\n",
             };
             ResponseTemplate::new(200).insert_header("x-request-id", "retry-stream")
                 .insert_header("retry-after", "0").set_body_raw(frame, "text/event-stream")

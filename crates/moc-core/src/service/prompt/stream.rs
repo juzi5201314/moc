@@ -103,6 +103,7 @@ pub(super) async fn forward_event(
         | StreamEvent::TextSnapshot { .. }
         | StreamEvent::ResponsePhase { .. }
         | StreamEvent::ReasoningSignature { .. }
+        | StreamEvent::ThoughtSignature { .. }
         | StreamEvent::ReasoningItem { .. } => None,
     };
     if let Some(delta) = delta {

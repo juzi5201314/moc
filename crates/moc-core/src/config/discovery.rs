@@ -164,16 +164,72 @@ fn parse_catalog_row(row: &Value) -> Result<CatalogModel, CoreError> {
     }))
 }
 
+fn parse_gemini_catalog_row(row: &Value) -> Result<Option<CatalogModel>, CoreError> {
+    // 跳过仅支持 embedding / aqa 等非 generateContent 的模型，避免污染模型目录。
+    if let Some(methods) = row
+        .get("supportedGenerationMethods")
+        .and_then(Value::as_array)
+        && !methods
+            .iter()
+            .any(|method| method.as_str() == Some("generateContent"))
+    {
+        return Ok(None);
+    }
+    let raw_id = row
+        .get("name")
+        .or_else(|| row.get("id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| CoreError::Config(t!("core.err.model_entry_no_id").into_owned()))?;
+    let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
+    let name = row
+        .get("displayName")
+        .or_else(|| row.get("display_name"))
+        .and_then(Value::as_str)
+        .unwrap_or(id);
+    let context_window = parse_u64(
+        row.get("inputTokenLimit")
+            .or_else(|| row.get("input_token_limit")),
+    );
+    let max_output_tokens = parse_u64(
+        row.get("outputTokenLimit")
+            .or_else(|| row.get("output_token_limit")),
+    )
+    .and_then(|v| u32::try_from(v).ok());
+    let reasoning = row.get("thinking").and_then(Value::as_bool);
+    Ok(Some(presets::enrich_catalog_model(CatalogModel {
+        id: id.into(),
+        name: name.into(),
+        context_window,
+        max_output_tokens,
+        reasoning,
+        input: None,
+        pricing: None,
+        fast_mode: None,
+        image_gen: None,
+    })))
+}
+
 pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreError> {
     let config = resolve_for_probe(id, value)?;
     let client = build_client(&config, None)?;
+    if matches!(config.endpoint, EndpointStyle::VertexAi { .. }) {
+        return Err(CoreError::Config(
+            t!("core.err.vertex_no_public_models").into_owned(),
+        ));
+    }
     let url = reqwest::Url::parse(&config.models_endpoint_url())
         .map_err(|error| CoreError::Config(error.to_string()))?;
+    let is_gemini = config.protocol == Protocol::GeminiGenerateContent;
     let mut result = Vec::new();
     let mut cursor = None::<String>;
     loop {
         let mut page = url.clone();
-        if let Some(cursor) = &cursor {
+        if is_gemini {
+            page.query_pairs_mut().append_pair("pageSize", "100");
+            if let Some(token) = &cursor {
+                page.query_pairs_mut().append_pair("pageToken", token);
+            }
+        } else if let Some(cursor) = &cursor {
             page.query_pairs_mut().append_pair("after_id", cursor);
         }
         let response = build_request(&client, &config, page)
@@ -183,25 +239,55 @@ pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreErr
             .error_for_status()
             .map_err(failure)?;
         let body: Value = response.json().await.map_err(failure)?;
-        let rows = body
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| CoreError::Config(t!("core.err.no_model_list").into_owned()))?;
-        for row in rows {
-            result.push(parse_catalog_row(row)?);
+        if is_gemini {
+            if let Some(rows) = body.get("models").and_then(Value::as_array) {
+                for row in rows {
+                    if let Some(model) = parse_gemini_catalog_row(row)? {
+                        result.push(model);
+                    }
+                }
+            } else if let Some(rows) = body.get("data").and_then(Value::as_array) {
+                // 兼容部分第三方 Gemini 网关以 OpenAI `data` 数组返回模型目录。
+                for row in rows {
+                    result.push(parse_catalog_row(row)?);
+                }
+            } else {
+                return Err(CoreError::Config(t!("core.err.no_model_list").into_owned()));
+            }
+            let Some(next) = body
+                .get("nextPageToken")
+                .and_then(Value::as_str)
+                .filter(|token| !token.is_empty())
+            else {
+                break;
+            };
+            if cursor.as_deref() == Some(next) {
+                return Err(CoreError::Config(t!("core.err.same_page").into_owned()));
+            }
+            cursor = Some(next.into());
+        } else {
+            let rows = body
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| CoreError::Config(t!("core.err.no_model_list").into_owned()))?;
+            for row in rows {
+                result.push(parse_catalog_row(row)?);
+            }
+            if body.get("has_more").and_then(Value::as_bool) != Some(true) {
+                break;
+            }
+            let next = body
+                .get("last_id")
+                .and_then(Value::as_str)
+                .or_else(|| rows.last()?.get("id")?.as_str())
+                .ok_or_else(|| {
+                    CoreError::Config(t!("core.err.pagination_incomplete").into_owned())
+                })?;
+            if cursor.as_deref() == Some(next) {
+                return Err(CoreError::Config(t!("core.err.same_page").into_owned()));
+            }
+            cursor = Some(next.into());
         }
-        if body.get("has_more").and_then(Value::as_bool) != Some(true) {
-            break;
-        }
-        let next = body
-            .get("last_id")
-            .and_then(Value::as_str)
-            .or_else(|| rows.last()?.get("id")?.as_str())
-            .ok_or_else(|| CoreError::Config(t!("core.err.pagination_incomplete").into_owned()))?;
-        if cursor.as_deref() == Some(next) {
-            return Err(CoreError::Config(t!("core.err.same_page").into_owned()));
-        }
-        cursor = Some(next.into());
     }
     result.sort_by(|left, right| left.id.cmp(&right.id));
     result.dedup_by(|left, right| left.id == right.id);
@@ -257,11 +343,12 @@ pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult,
     let status = response.status();
     let code = status.as_u16();
     if status.is_success() {
-        let models_count = response
-            .json::<Value>()
-            .await
-            .ok()
-            .and_then(|body| body.get("data").and_then(Value::as_array).map(Vec::len));
+        let models_count = response.json::<Value>().await.ok().and_then(|body| {
+            body.get("data")
+                .or_else(|| body.get("models"))
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        });
         let message = match models_count {
             Some(count) => t!(
                 "core.provider_test.ok_models",

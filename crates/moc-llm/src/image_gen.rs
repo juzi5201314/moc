@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use tokio::time::Instant;
 
 use crate::client::Client;
-use crate::config::{Auth, LlmConfig};
+use crate::config::{Auth, LlmConfig, Protocol};
 use crate::traffic::{record_rx, record_tx};
 
 /// 响应体读取上限（允许单次返回多张高分辨率 base64 图片）。
@@ -103,6 +103,10 @@ pub struct GeneratedImage {
 #[derive(Debug, Clone)]
 pub struct ImageGenResponse {
     pub images: Vec<GeneratedImage>,
+    /// 思考过程中的中间草图（例如 Gemini 生图模型返回的 `thought: true` 图片）。
+    pub thought_images: Vec<GeneratedImage>,
+    /// 思考过程中的文字摘要（例如 Gemini 生图模型返回的 `thought: true` 文本）。
+    pub thought_text: Option<String>,
     pub output_format: Option<String>,
     pub usage: Option<Value>,
 }
@@ -139,7 +143,8 @@ impl ImageGenError {
 }
 
 impl Client {
-    /// 调用 OpenAI 兼容图像生成或编辑接口：无输入图走 `/images/generations`，有输入图走 `/images/edits`。
+    /// 调用图像生成或编辑接口：OpenAI 兼容协议按是否含输入图走 `/images/generations` 或 `/images/edits`，
+    /// Gemini 原生协议统一走 `:generateContent`。
     pub async fn generate_images(
         &self,
         cfg: &LlmConfig,
@@ -147,6 +152,9 @@ impl Client {
         inputs: &[ImageInputFile],
         params: &ImageGenParams,
     ) -> Result<ImageGenResponse, ImageGenError> {
+        if cfg.protocol == Protocol::GeminiGenerateContent {
+            return self.generate_images_gemini(cfg, prompt, inputs, params).await;
+        }
         let http = self
             .http_for(cfg)
             .map_err(|error| ImageGenError::Transport(error.to_string()))?;
@@ -229,6 +237,8 @@ impl Client {
                     revised_prompt: None,
                     source_url: None,
                 }],
+                thought_images: Vec::new(),
+                thought_text: None,
                 output_format: None,
                 usage: None,
             });
@@ -236,6 +246,281 @@ impl Client {
 
         parse_json_response(cfg, &bytes).await
     }
+
+    /// Gemini 原生 `generateContent` 文生图与图生图/编辑（同时兼容 Developer API 与 Vertex AI）。
+    async fn generate_images_gemini(
+        &self,
+        cfg: &LlmConfig,
+        prompt: &str,
+        inputs: &[ImageInputFile],
+        params: &ImageGenParams,
+    ) -> Result<ImageGenResponse, ImageGenError> {
+        let http = self
+            .http_for(cfg)
+            .map_err(|error| ImageGenError::Transport(error.to_string()))?;
+        let url = cfg.endpoint_url_for(false);
+        let body = build_gemini_image_body(cfg, prompt, inputs, params);
+        let encoded = serde_json::to_vec(&body)
+            .map_err(|error| ImageGenError::Decode(error.to_string()))?;
+        record_tx(encoded.len() as u64);
+
+        let mut req = http
+            .post(&url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(encoded);
+        req = apply_common_headers(req, cfg);
+        let response = req
+            .send()
+            .await
+            .map_err(|error| ImageGenError::Transport(error.to_string()))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let raw = read_limited(response, MAX_ERROR_BODY_BYTES).await;
+            let raw_body = String::from_utf8_lossy(&raw).into_owned();
+            let message = extract_upstream_message(&raw_body)
+                .unwrap_or_else(|| status.canonical_reason().unwrap_or("Upstream error").into());
+            return Err(ImageGenError::Upstream {
+                status: status.as_u16(),
+                message,
+                raw_body,
+            });
+        }
+
+        let bytes = read_limited_checked(response, MAX_RESPONSE_BYTES).await?;
+        parse_gemini_image_response(&bytes)
+    }
+}
+
+/// 递归合并 JSON 对象，确保 `extra_body` / `extra_params` 中的嵌套 `generationConfig` / `imageConfig` 不被整块覆盖。
+fn merge_json_object(target: &mut Map<String, Value>, patch: &Map<String, Value>) {
+    for (key, value) in patch {
+        if let Value::Object(patch_obj) = value
+            && let Some(Value::Object(target_obj)) = target.get_mut(key)
+        {
+            merge_json_object(target_obj, patch_obj);
+        } else {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn build_gemini_image_body(
+    cfg: &LlmConfig,
+    prompt: &str,
+    inputs: &[ImageInputFile],
+    params: &ImageGenParams,
+) -> Map<String, Value> {
+    let mut body = cfg.extra_body.clone();
+    merge_json_object(&mut body, &params.extra_params);
+
+    let mut parts = Vec::with_capacity(inputs.len() + 1);
+    for file in inputs {
+        parts.push(serde_json::json!({
+            "inlineData": {
+                "mimeType": file.mime_type,
+                "data": STANDARD.encode(&file.bytes),
+            }
+        }));
+    }
+    if !prompt.is_empty() {
+        parts.push(serde_json::json!({ "text": prompt }));
+    }
+    body.insert(
+        "contents".into(),
+        Value::Array(vec![serde_json::json!({
+            "role": "user",
+            "parts": parts,
+        })]),
+    );
+
+    let mut gen_cfg = body
+        .get("generationConfig")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if !gen_cfg.contains_key("responseModalities") {
+        gen_cfg.insert(
+            "responseModalities".into(),
+            serde_json::json!(["TEXT", "IMAGE"]),
+        );
+    }
+    if let Some(n) = params.n
+        && n > 1
+    {
+        gen_cfg.insert("candidateCount".into(), Value::Number(n.min(8).into()));
+    }
+
+    let mut image_cfg = gen_cfg
+        .get("imageConfig")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(ratio) = params
+        .aspect_ratio
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        image_cfg.insert("aspectRatio".into(), Value::String(ratio.to_owned()));
+    }
+    if let Some(size) = params
+        .image_size
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        image_cfg.insert("imageSize".into(), Value::String(size.to_owned()));
+    }
+    if !image_cfg.is_empty() {
+        gen_cfg.insert("imageConfig".into(), Value::Object(image_cfg));
+    }
+
+    body.insert("generationConfig".into(), Value::Object(gen_cfg));
+    body
+}
+
+fn parse_gemini_image_response(body: &[u8]) -> Result<ImageGenResponse, ImageGenError> {
+    let value: Value = serde_json::from_slice(body).map_err(|error| {
+        let preview = String::from_utf8_lossy(&body[..body.len().min(512)]);
+        ImageGenError::Decode(
+            moc_i18n::t!("llm.image_gen.json_parse", error = error, preview = preview).into_owned(),
+        )
+    })?;
+    let root = value
+        .as_array()
+        .and_then(|arr| arr.first())
+        .unwrap_or(&value);
+    if root.get("error").is_some_and(|err| !err.is_null()) {
+        let raw_body = String::from_utf8_lossy(body).into_owned();
+        let status = root
+            .pointer("/error/code")
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+            .unwrap_or(500);
+        let message = extract_upstream_message(&raw_body).unwrap_or_else(|| "Upstream error".into());
+        return Err(ImageGenError::Upstream {
+            status,
+            message,
+            raw_body,
+        });
+    }
+
+    let mut images = Vec::new();
+    let mut thought_images = Vec::new();
+    let mut thought_texts = Vec::new();
+    let mut fallback_texts = Vec::new();
+    let mut first_finish_reason: Option<String> = None;
+
+    for candidate in root
+        .get("candidates")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if first_finish_reason.is_none() {
+            first_finish_reason = candidate
+                .get("finishReason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        let mut candidate_text = Vec::new();
+        let mut candidate_images: Vec<GeneratedImage> = Vec::new();
+        for part in candidate
+            .pointer("/content/parts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
+            if let Some(text) = part
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if is_thought {
+                    thought_texts.push(text.to_owned());
+                } else {
+                    candidate_text.push(text.to_owned());
+                }
+            }
+            if let Some(inline) = part.get("inlineData").and_then(Value::as_object)
+                && let Some(raw_b64) = inline
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let (data_mime, b64) = strip_data_url(raw_b64);
+                let decoded = STANDARD.decode(b64.trim()).map_err(|error| {
+                    ImageGenError::Decode(
+                        moc_i18n::t!("llm.image_gen.b64_decode", error = error).into_owned(),
+                    )
+                })?;
+                let mime_hint = data_mime.map(str::to_owned).or_else(|| {
+                    inline
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                });
+                let generated = GeneratedImage {
+                    bytes: decoded,
+                    mime_hint,
+                    revised_prompt: None,
+                    source_url: None,
+                };
+                if is_thought {
+                    thought_images.push(generated);
+                } else {
+                    candidate_images.push(generated);
+                }
+            }
+        }
+        let joined_text = (!candidate_text.is_empty()).then(|| candidate_text.join("\n"));
+        if candidate_images.is_empty() {
+            if let Some(text) = joined_text {
+                fallback_texts.push(text);
+            }
+        } else {
+            if let Some(text) = joined_text
+                && let Some(first) = candidate_images.first_mut()
+            {
+                first.revised_prompt = Some(text);
+            }
+            images.extend(candidate_images);
+        }
+    }
+
+    if images.is_empty() {
+        let block_reason = root
+            .pointer("/promptFeedback/blockReason")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let detail = if let Some(reason) = block_reason {
+            format!("promptFeedback.blockReason={reason}")
+        } else if !fallback_texts.is_empty() {
+            fallback_texts.join("\n")
+        } else if let Some(reason) = first_finish_reason {
+            format!("finishReason={reason}")
+        } else {
+            moc_i18n::t!("llm.image_gen.empty_data").into_owned()
+        };
+        return Err(ImageGenError::Decode(
+            moc_i18n::t!("llm.image_gen.gemini_no_image", detail = detail).into_owned(),
+        ));
+    }
+
+    let thought_text = (!thought_texts.is_empty()).then(|| thought_texts.join("\n\n"));
+    Ok(ImageGenResponse {
+        images,
+        thought_images,
+        thought_text,
+        output_format: None,
+        usage: root.get("usageMetadata").cloned(),
+    })
 }
 
 fn apply_common_headers(
@@ -442,6 +727,8 @@ async fn parse_json_response(
 
     Ok(ImageGenResponse {
         images,
+        thought_images: Vec::new(),
+        thought_text: None,
         output_format: wire.output_format,
         usage: wire.usage,
     })
@@ -827,10 +1114,11 @@ fn format_to_mime(format: &str) -> Option<&'static str> {
 
 fn extract_upstream_message(raw: &str) -> Option<String> {
     let json: Value = serde_json::from_str(raw).ok()?;
-    json.get("error")
+    let root = json.as_array().and_then(|arr| arr.first()).unwrap_or(&json);
+    root.get("error")
         .and_then(|err| err.get("message").or(Some(err)))
         .and_then(Value::as_str)
-        .or_else(|| json.get("message").and_then(Value::as_str))
+        .or_else(|| root.get("message").and_then(Value::as_str))
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
 }
@@ -1064,5 +1352,99 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("超时"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn gemini_native_image_gen_separates_thought_drafts_and_supports_edits() {
+        let server = MockServer::start().await;
+        let draft_png = b"\x89PNG\r\n\x1a\ndraft";
+        let final_png = b"\x89PNG\r\n\x1a\nfinal";
+
+        Mock::given(method("POST"))
+            .and(path(
+                "/v1beta/models/gemini-3-pro-image-preview:generateContent",
+            ))
+            .and(header("x-goog-api-key", "gem-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            { "thought": true, "text": "sketch composition" },
+                            {
+                                "thought": true,
+                                "inlineData": {
+                                    "mimeType": "image/png",
+                                    "data": STANDARD.encode(draft_png)
+                                }
+                            },
+                            { "text": "Here is the edited neon city." },
+                            {
+                                "inlineData": {
+                                    "mimeType": "image/png",
+                                    "data": STANDARD.encode(final_png)
+                                }
+                            }
+                        ]
+                    },
+                    "finishReason": "STOP"
+                }],
+                "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 20 }
+            })))
+            .mount(&server)
+            .await;
+
+        let cfg = LlmConfig {
+            protocol: Protocol::GeminiGenerateContent,
+            base_url: server.uri(),
+            model: "gemini-3-pro-image-preview".into(),
+            auth: Auth::Header {
+                name: "x-goog-api-key".into(),
+                value: "gem-key".into(),
+            },
+            ..Default::default()
+        };
+        let inputs = vec![ImageInputFile {
+            filename: "ref.png".into(),
+            mime_type: "image/png".into(),
+            bytes: b"ref-bytes".to_vec(),
+        }];
+        let params = ImageGenParams {
+            aspect_ratio: Some("16:9".into()),
+            image_size: Some("2K".into()),
+            size: Some("1024x1024".into()), // OpenAI 专属字段不应透传到 Gemini。
+            ..Default::default()
+        };
+
+        let resp = Client::new()
+            .generate_images(&cfg, "add neon rain", &inputs, &params)
+            .await
+            .expect("Gemini 生图成功");
+        assert_eq!(resp.images.len(), 1);
+        assert_eq!(resp.images[0].bytes, final_png);
+        assert_eq!(
+            resp.images[0].revised_prompt.as_deref(),
+            Some("Here is the edited neon city.")
+        );
+        assert_eq!(resp.thought_images.len(), 1);
+        assert_eq!(resp.thought_images[0].bytes, draft_png);
+        assert_eq!(resp.thought_text.as_deref(), Some("sketch composition"));
+
+        let reqs = server.received_requests().await.unwrap();
+        let sent: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert_eq!(
+            sent["generationConfig"]["imageConfig"],
+            serde_json::json!({"aspectRatio": "16:9", "imageSize": "2K"})
+        );
+        assert_eq!(
+            sent["generationConfig"]["responseModalities"],
+            serde_json::json!(["TEXT", "IMAGE"])
+        );
+        assert!(sent.get("size").is_none());
+        assert_eq!(
+            sent["contents"][0]["parts"][0]["inlineData"]["mimeType"],
+            "image/png"
+        );
+        assert_eq!(sent["contents"][0]["parts"][1]["text"], "add neon rain");
     }
 }

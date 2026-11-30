@@ -98,6 +98,12 @@ pub struct PlaygroundTurn {
     pub inputs: Vec<TurnInputRef>,
     #[serde(default)]
     pub outputs: Vec<String>,
+    /// 模型思考阶段生成的中间草图 ID（不计入主画廊与会话成图数，前端默认折叠展示）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thought_outputs: Vec<String>,
+    /// 模型思考阶段输出的说明文本（如 Gemini 生图思考链）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_text: Option<String>,
     pub revised_prompt: Option<String>,
     pub duration_ms: u64,
     pub error: Option<TurnError>,
@@ -124,6 +130,8 @@ pub struct TurnError {
 pub enum ImageOrigin {
     Generated,
     UploadedFavorite,
+    /// 模型思考阶段产出的中间草图，默认隔离于主画廊之外。
+    ThoughtDraft,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -366,6 +374,7 @@ impl PlaygroundIndex {
         for session in &mut self.sessions {
             for turn in &mut session.turns {
                 turn.outputs.retain(|id| id != image_id);
+                turn.thought_outputs.retain(|id| id != image_id);
             }
         }
         Some(PathBuf::from(removed.file_path))
@@ -427,7 +436,10 @@ impl PlaygroundIndex {
             .collect();
         for (id, img) in &mut self.images {
             if img.session_id.as_deref() == Some(session_id) {
-                if protected_ids.contains(id) || !delete_unfavorited {
+                // 未收藏的思考草图不出现在主画廊，保留会导致永久孤儿文件，因此随会话删除一并清理。
+                if protected_ids.contains(id)
+                    || (!delete_unfavorited && img.origin != ImageOrigin::ThoughtDraft)
+                {
                     img.session_id = None;
                 } else {
                     to_remove_ids.push(id.clone());
@@ -584,5 +596,82 @@ mod tests {
         assert_eq!(pruned, vec![("img4".into(), f4)]);
         assert!(!index.images.contains_key("img4"));
         assert!(index.images.contains_key("img5"));
+    }
+
+    #[test]
+    fn thought_draft_images_are_excluded_from_counts_and_cleaned_on_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let f_final = dir.path().join("final.png");
+        let f_draft = dir.path().join("draft.png");
+        let f_draft_fav = dir.path().join("draft-fav.png");
+        std::fs::write(&f_final, b"1").unwrap();
+        std::fs::write(&f_draft, b"2").unwrap();
+        std::fs::write(&f_draft_fav, b"3").unwrap();
+
+        let mut draft = dummy_image("draft", Some("s1"), &f_draft);
+        draft.origin = ImageOrigin::ThoughtDraft;
+        let mut draft_fav = dummy_image("draft-fav", Some("s1"), &f_draft_fav);
+        draft_fav.origin = ImageOrigin::ThoughtDraft;
+
+        let mut index = PlaygroundIndex {
+            version: 1,
+            sessions: vec![PlaygroundSession {
+                id: "s1".into(),
+                title: "gemini".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                model: Some("gemini/gemini-2.5-flash-image".into()),
+                params: ImageGenParams::default(),
+                turns: vec![PlaygroundTurn {
+                    id: "t1".into(),
+                    created_at_ms: 1,
+                    model: "gemini/gemini-2.5-flash-image".into(),
+                    mode: "generate".into(),
+                    prompt: "cat".into(),
+                    params: ImageGenParams::default(),
+                    inputs: vec![],
+                    outputs: vec!["final".into()],
+                    thought_outputs: vec!["draft".into(), "draft-fav".into()],
+                    thought_text: Some("sketching".into()),
+                    revised_prompt: None,
+                    duration_ms: 100,
+                    error: None,
+                }],
+            }],
+            images: BTreeMap::from([
+                ("final".into(), dummy_image("final", Some("s1"), &f_final)),
+                ("draft".into(), draft),
+                ("draft-fav".into(), draft_fav),
+            ]),
+            favorites: vec!["draft-fav".into()],
+            ..Default::default()
+        };
+
+        assert_eq!(index.summaries()[0].image_count, 1);
+
+        // 删除单张草图应从 turn.thought_outputs 移除
+        assert_eq!(index.remove_image("draft"), Some(f_draft));
+        assert_eq!(
+            index.sessions[0].turns[0].thought_outputs,
+            vec!["draft-fav"]
+        );
+
+        // 删除会话（保留未收藏成图模式）：成图与已收藏草图保留，未收藏草图仍应清理避免孤儿泄漏。
+        let mut keep_index = index.clone();
+        let f_draft2 = dir.path().join("draft2.png");
+        std::fs::write(&f_draft2, b"4").unwrap();
+        let mut draft2 = dummy_image("draft2", Some("s1"), &f_draft2);
+        draft2.origin = ImageOrigin::ThoughtDraft;
+        keep_index.images.insert("draft2".into(), draft2);
+        let trashed_keep = keep_index.remove_session("s1", false);
+        assert_eq!(trashed_keep, vec![("draft2".into(), f_draft2)]);
+        assert!(keep_index.images.contains_key("final"));
+        assert!(keep_index.images.contains_key("draft-fav"));
+
+        // 删除会话（同时清理未收藏图）：未收藏成图被清理，已收藏草图受保护
+        let trashed = index.remove_session("s1", true);
+        assert_eq!(trashed, vec![("final".into(), f_final)]);
+        assert!(index.images.contains_key("draft-fav"));
+        assert_eq!(index.images["draft-fav"].session_id, None);
     }
 }

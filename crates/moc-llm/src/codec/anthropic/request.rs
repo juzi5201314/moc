@@ -387,6 +387,8 @@ pub(super) fn encode_assistant_blocks(
                     ReasoningBlock::Redacted { data } => {
                         blocks.push(json!({"type": "redacted_thinking", "data": data}));
                     }
+                    // Gemini 的 part 级签名仅用于 Gemini 历史回传，切到 Anthropic 时跳过。
+                    ReasoningBlock::ThoughtSignature { .. } => {}
                     ReasoningBlock::Item(_) => {
                         return Err(LlmError::Encode(
                             t!("llm.err.anthropic_reasoning_item").into_owned(),

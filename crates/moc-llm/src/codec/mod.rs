@@ -19,6 +19,7 @@ use self::sse::SseEvent;
 pub(crate) mod anthropic;
 pub(crate) mod chat;
 pub(crate) mod echo;
+pub(crate) mod gemini;
 mod inspection;
 pub(crate) mod openai;
 pub(crate) mod responses;
@@ -128,6 +129,7 @@ pub(crate) fn encode(
         Protocol::OpenAiChat => chat::encode(cfg, req, stream),
         Protocol::OpenAiResponses => responses::encode(cfg, req, stream),
         Protocol::AnthropicMessages => anthropic::encode(cfg, req, stream),
+        Protocol::GeminiGenerateContent => gemini::encode(cfg, req, stream),
     }
 }
 
@@ -148,6 +150,7 @@ pub(crate) fn decode_response(
         Protocol::OpenAiChat => chat::decode_response(cfg, req, &value)?,
         Protocol::OpenAiResponses => responses::decode_response(cfg, req, &value)?,
         Protocol::AnthropicMessages => anthropic::decode_response(cfg, req, &value)?,
+        Protocol::GeminiGenerateContent => gemini::decode_response(cfg, req, &value)?,
     };
     if req.options.capture_raw {
         response.raw = Some(Box::new(value));
@@ -157,26 +160,38 @@ pub(crate) fn decode_response(
 
 /// 识别「HTTP 200 但响应体是错误对象」的形态：网关与代理经常这样返回。
 ///
-/// 流式路径三家协议都有等价判断，非流式此前会把它解码成空回复，用户只看到
+/// 流式路径各协议都有等价判断，非流式此前会把它解码成空回复，用户只看到
 /// 「成功但没有内容」。错误消息与代号由各协议的错误体解析器给出；解析不出
 /// 任何字段（`{"error":null}`、`{"error":{}}`）时按正常响应继续解码。
 fn in_band_error(cfg: &LlmConfig, value: &Value, body: &[u8]) -> Option<ApiError> {
-    if !value.get("error").is_some_and(|error| !error.is_null()) {
+    let root = if cfg.protocol == Protocol::GeminiGenerateContent {
+        value
+            .as_array()
+            .and_then(|items| items.first())
+            .unwrap_or(value)
+    } else {
+        value
+    };
+    if !root.get("error").is_some_and(|error| !error.is_null()) {
         return None;
     }
     let (kind, fields) = match cfg.protocol {
         // Anthropic 的错误类型有现成映射表，流中错误事件与 200 响应体共用。
         Protocol::AnthropicMessages => {
-            let fields = anthropic::parse_error_value(value)?;
+            let fields = anthropic::parse_error_value(root)?;
             let kind = anthropic::kind_from_error_type(
                 fields.code.as_deref().unwrap_or_default(),
                 &fields.message,
             );
             (kind, fields)
         }
+        Protocol::GeminiGenerateContent => {
+            let (fields, kind) = gemini::parse_error_value_with_kind(root)?;
+            (kind, fields)
+        }
         // HTTP 200 的业务错误仍需按代号和消息分类。
         Protocol::OpenAiChat | Protocol::OpenAiResponses => {
-            let fields = openai::parse_error_value(value)?;
+            let fields = openai::parse_error_value(root)?;
             let kind = ApiErrorKind::Unknown.refine(fields.code.as_deref(), &fields.message);
             (kind, fields)
         }
@@ -203,14 +218,22 @@ pub(crate) fn decode_error(
 ) -> ApiError {
     let raw = String::from_utf8_lossy(body).into_owned().into_boxed_str();
     let kind = ApiErrorKind::from_status(status);
-    let fields = match cfg.protocol {
-        Protocol::AnthropicMessages => anthropic::parse_error_body(body),
-        Protocol::OpenAiChat | Protocol::OpenAiResponses => openai::parse_error_body(body),
+    let parsed = match cfg.protocol {
+        Protocol::AnthropicMessages => anthropic::parse_error_body(body).map(|fields| {
+            let refined = kind.refine(fields.code.as_deref(), &fields.message);
+            (fields, refined)
+        }),
+        Protocol::GeminiGenerateContent => gemini::parse_error_body_with_kind(body, Some(status)),
+        Protocol::OpenAiChat | Protocol::OpenAiResponses => {
+            openai::parse_error_body(body).map(|fields| {
+                let refined = kind.refine(fields.code.as_deref(), &fields.message);
+                (fields, refined)
+            })
+        }
     };
-    let mut error = match fields {
-        Some(fields) => {
-            let kind = kind.refine(fields.code.as_deref(), &fields.message);
-            let mut error = ApiError::new(Some(status), kind, fields.message, raw);
+    let mut error = match parsed {
+        Some((fields, resolved_kind)) => {
+            let mut error = ApiError::new(Some(status), resolved_kind, fields.message, raw);
             error.code = fields.code;
             error.request_id = fields.request_id;
             error
@@ -302,6 +325,11 @@ pub(crate) trait StreamDecoder: Send {
 
     /// `[DONE]` 哨兵是否出现、或流是否已到达终态；终态之后的帧直接丢弃。
     fn is_terminated(&self) -> bool;
+
+    /// EOF 收尾时流是否已收到协议终态信号（例如 Gemini 的 `finishReason` 在 EOF 前仍允许后续 `usageMetadata` 帧）。
+    fn has_terminal_signal(&self) -> bool {
+        self.is_terminated()
+    }
 }
 
 /// 按协议构造流式解码器。
@@ -310,6 +338,7 @@ pub(crate) fn stream_decoder(cfg: &LlmConfig, req: &ChatRequest) -> Box<dyn Stre
         Protocol::OpenAiChat => Box::new(chat::ChatStreamDecoder::new(cfg)),
         Protocol::OpenAiResponses => Box::new(responses::ResponsesStreamDecoder::new(cfg)),
         Protocol::AnthropicMessages => Box::new(anthropic::AnthropicStreamDecoder::new(cfg, req)),
+        Protocol::GeminiGenerateContent => Box::new(gemini::GeminiStreamDecoder::new(cfg, req)),
     }
 }
 
@@ -584,6 +613,7 @@ mod tests {
             Protocol::OpenAiChat,
             Protocol::OpenAiResponses,
             Protocol::AnthropicMessages,
+            Protocol::GeminiGenerateContent,
         ] {
             let cfg = LlmConfig {
                 protocol,

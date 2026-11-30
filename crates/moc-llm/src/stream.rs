@@ -32,6 +32,8 @@ enum BlockKind {
     Text,
     /// 思维链。
     Reasoning,
+    /// Gemini part 级思维签名。
+    ThoughtSignature,
     /// 工具调用。
     ToolCall,
 }
@@ -49,6 +51,10 @@ enum AccumulatedBlock {
         item: Option<Box<serde_json::Value>>,
         /// Anthropic 的不可读思维链（`redacted_thinking`）的不透明数据。
         redacted: Option<String>,
+    },
+    /// Gemini 的 part 级思维签名，保持在宿主块之后落位。
+    ThoughtSignature {
+        signature: String,
     },
     ToolCall {
         id: String,
@@ -115,6 +121,14 @@ impl Accumulator {
                         signature: buffer, ..
                     } => {
                         buffer.get_or_insert_with(String::new).push_str(signature);
+                    }
+                    _ => unreachable!("同一种类同一 index 的块结构固定"),
+                });
+            }
+            StreamEvent::ThoughtSignature { index, signature } => {
+                self.with_block(BlockKind::ThoughtSignature, *index, |slot| match slot {
+                    AccumulatedBlock::ThoughtSignature { signature: buffer } => {
+                        buffer.clone_from(signature);
                     }
                     _ => unreachable!("同一种类同一 index 的块结构固定"),
                 });
@@ -225,6 +239,9 @@ impl Accumulator {
                         item: None,
                         redacted: None,
                     },
+                    BlockKind::ThoughtSignature => AccumulatedBlock::ThoughtSignature {
+                        signature: String::new(),
+                    },
                     BlockKind::ToolCall => AccumulatedBlock::ToolCall {
                         id: String::new(),
                         name: String::new(),
@@ -333,6 +350,13 @@ impl Accumulator {
                     } else if !text.is_empty() || signature.is_some() {
                         content.push(ContentPart::Reasoning(ReasoningBlock::Text {
                             text: text.clone(),
+                            signature: signature.clone(),
+                        }));
+                    }
+                }
+                AccumulatedBlock::ThoughtSignature { signature } => {
+                    if !signature.is_empty() {
+                        content.push(ContentPart::Reasoning(ReasoningBlock::ThoughtSignature {
                             signature: signature.clone(),
                         }));
                     }
@@ -566,6 +590,9 @@ impl ChatStream {
             }
             Poll::Ready(None) => {
                 self.finished = true;
+                if self.decoder.has_terminal_signal() {
+                    self.terminal_seen = true;
+                }
                 self.decoder.finish(&mut self.pending);
                 self.flush_pending();
                 Poll::Ready(())

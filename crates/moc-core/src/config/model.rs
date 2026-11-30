@@ -29,6 +29,7 @@ pub(super) enum ProviderApi {
     OpenaiChat,
     OpenaiResponses,
     AnthropicMessages,
+    GeminiGenerateContent,
 }
 
 impl ProviderApi {
@@ -37,6 +38,7 @@ impl ProviderApi {
             Self::OpenaiChat => Protocol::OpenAiChat,
             Self::OpenaiResponses => Protocol::OpenAiResponses,
             Self::AnthropicMessages => Protocol::AnthropicMessages,
+            Self::GeminiGenerateContent => Protocol::GeminiGenerateContent,
         }
     }
 }
@@ -427,13 +429,19 @@ impl ResolvedModel {
         }
     }
 
-    /// 按会话开关启用 Fast Mode：模型支持且会话打开时在请求体顶层写入
-    /// `service_tier = "fast"`；三种协议的编码器都会把 `extra_body` 并入请求体。
+    /// 按会话开关启用 Fast Mode：模型支持且会话打开时写入高速档位（Gemini 用顶层
+    /// `serviceTier = "priority"`，其余协议用 `service_tier = "fast"`）。
     pub fn with_fast_mode(mut self, enabled: bool) -> Self {
         if enabled && self.fast_mode {
-            self.llm
-                .extra_body
-                .insert("service_tier".to_owned(), serde_json::json!("fast"));
+            if self.llm.protocol == Protocol::GeminiGenerateContent {
+                self.llm
+                    .extra_body
+                    .insert("serviceTier".to_owned(), serde_json::json!("priority"));
+            } else {
+                self.llm
+                    .extra_body
+                    .insert("service_tier".to_owned(), serde_json::json!("fast"));
+            }
         }
         self
     }
@@ -477,6 +485,29 @@ impl ResolvedProvider {
             return Err(CoreError::Config(
                 t!("core.err.provider_base_url", id = id).into_owned(),
             ));
+        }
+        if let EndpointStyle::VertexAi { project, location } = &document.endpoint {
+            if api.protocol() != Protocol::GeminiGenerateContent {
+                return Err(CoreError::Config(
+                    t!("core.err.vertex_endpoint_api", id = id).into_owned(),
+                ));
+            }
+            if project.is_empty()
+                || project.chars().any(char::is_whitespace)
+                || project.contains('/')
+            {
+                return Err(CoreError::Config(
+                    t!("core.err.vertex_project_invalid", id = id).into_owned(),
+                ));
+            }
+            if location.is_empty()
+                || location.chars().any(char::is_whitespace)
+                || location.contains('/')
+            {
+                return Err(CoreError::Config(
+                    t!("core.err.vertex_location_invalid", id = id).into_owned(),
+                ));
+            }
         }
         super::parameters::validate(
             api.protocol(),
@@ -549,13 +580,20 @@ impl ResolvedProvider {
         // 已停用的供应商跳过密钥环境变量/命令求值，避免停用项阻塞其他配置保存。
         let auth = if document.enabled {
             let key = resolve_api_key(id, &document.api_key)?;
-            match (api.protocol(), key) {
-                (_, None) => Auth::None,
-                (Protocol::AnthropicMessages, Some(value)) => Auth::Header {
+            match (api.protocol(), &document.endpoint, key) {
+                (_, _, None) => Auth::None,
+                (Protocol::AnthropicMessages, _, Some(value)) => Auth::Header {
                     name: "x-api-key".into(),
                     value,
                 },
-                (_, Some(value)) => Auth::Bearer(value),
+                (Protocol::GeminiGenerateContent, EndpointStyle::VertexAi { .. }, Some(value)) => {
+                    Auth::Bearer(value)
+                }
+                (Protocol::GeminiGenerateContent, _, Some(value)) => Auth::Header {
+                    name: "x-goog-api-key".into(),
+                    value,
+                },
+                (_, _, Some(value)) => Auth::Bearer(value),
             }
         } else {
             Auth::None
@@ -587,7 +625,10 @@ impl ResolvedProvider {
         let mut extra_body =
             super::parameters::merge_body(&self.extra_body, &model.compat.extra_body);
         if self.cache == CachePolicy::Long
-            && self.api.protocol() != Protocol::AnthropicMessages
+            && matches!(
+                self.api.protocol(),
+                Protocol::OpenAiChat | Protocol::OpenAiResponses
+            )
             && model.compat.supports_prompt_cache_key
         {
             // 24h 是 OpenAI 自动缓存协议的长保留值；只在用户明确选择长缓存时发送。
@@ -629,6 +670,21 @@ impl ResolvedProvider {
             && thinking.get("type").and_then(serde_json::Value::as_str) == Some("disabled")
         {
             thinking.insert("type".into(), serde_json::json!("adaptive"));
+        }
+        if self.api.protocol() == Protocol::GeminiGenerateContent
+            && level != ThinkingLevel::Off
+            && let Some(thinking) = extra_body
+                .get_mut("generationConfig")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|gen_cfg| gen_cfg.get_mut("thinkingConfig"))
+                .and_then(serde_json::Value::as_object_mut)
+            && thinking
+                .get("thinkingBudget")
+                .and_then(serde_json::Value::as_i64)
+                == Some(0)
+        {
+            // 保留预算模式并切回动态思考预算（-1），避免删除后回退发送互斥的 thinkingLevel 导致 Gemini 2.5 报 400。
+            thinking.insert("thinkingBudget".into(), serde_json::json!(-1));
         }
         // HTTP 请求头不区分大小写；先供应商后模型，避免大小写变体打乱覆盖顺序。
         let headers = self

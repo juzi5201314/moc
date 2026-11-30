@@ -10,6 +10,8 @@ export type ProviderPreset = {
   baseUrl: string;
   apiKeyHint: string;
   azureApiVersion?: string;
+  vertexProject?: string;
+  vertexLocation?: string;
 };
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
@@ -49,9 +51,19 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     key: "gemini",
     label: "Google Gemini",
     id: "gemini",
-    api: "openai_chat",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    api: "gemini_generate_content",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     apiKeyHint: "env:GEMINI_API_KEY",
+  },
+  {
+    key: "vertex_ai",
+    label: "Google Vertex AI",
+    id: "vertex",
+    api: "gemini_generate_content",
+    baseUrl: "https://aiplatform.googleapis.com",
+    apiKeyHint: "!gcloud auth print-access-token",
+    vertexProject: "YOUR-PROJECT-ID",
+    vertexLocation: "global",
   },
   {
     key: "xai",
@@ -119,8 +131,52 @@ export function isValidCustomThinkingLevel(value: string): boolean {
   return /^[a-z0-9._-]+$/.test(trimmed);
 }
 
+function applyGemini25ThinkingBudget(
+  entry: Record<string, unknown>,
+  modelId: string,
+  api?: string,
+): Record<string, unknown> {
+  if (api !== "gemini_generate_content" || entry.image_gen === true || entry.reasoning === false) {
+    return entry;
+  }
+  const name = bareModelName(modelId);
+  if (!name.startsWith("gemini-2.5")) {
+    return entry;
+  }
+  const compat =
+    typeof entry.compat === "object" && entry.compat !== null && !Array.isArray(entry.compat)
+      ? { ...(entry.compat as Record<string, unknown>) }
+      : {};
+  const extraBody =
+    typeof compat.extra_body === "object" &&
+    compat.extra_body !== null &&
+    !Array.isArray(compat.extra_body)
+      ? { ...(compat.extra_body as Record<string, unknown>) }
+      : {};
+  const genCfg =
+    typeof extraBody.generationConfig === "object" &&
+    extraBody.generationConfig !== null &&
+    !Array.isArray(extraBody.generationConfig)
+      ? { ...(extraBody.generationConfig as Record<string, unknown>) }
+      : {};
+  const thinkingCfg =
+    typeof genCfg.thinkingConfig === "object" &&
+    genCfg.thinkingConfig !== null &&
+    !Array.isArray(genCfg.thinkingConfig)
+      ? { ...(genCfg.thinkingConfig as Record<string, unknown>) }
+      : {};
+  if (thinkingCfg.thinkingBudget === undefined && thinkingCfg.thinkingLevel === undefined) {
+    thinkingCfg.thinkingBudget = -1;
+  }
+  genCfg.thinkingConfig = thinkingCfg;
+  extraBody.generationConfig = genCfg;
+  compat.extra_body = extraBody;
+  entry.compat = compat;
+  return entry;
+}
+
 /** 构造由发现或推断得到的模型初始配置（只写有别于默认模板的字段）。 */
-export function modelEntryFromCatalog(model: CatalogModel): Record<string, unknown> {
+export function modelEntryFromCatalog(model: CatalogModel, api?: string): Record<string, unknown> {
   const entry: Record<string, unknown> = {};
   if (model.image_gen) {
     entry.image_gen = true;
@@ -154,7 +210,7 @@ export function modelEntryFromCatalog(model: CatalogModel): Record<string, unkno
     }
     entry.pricing = p;
   }
-  return entry;
+  return applyGemini25ThinkingBudget(entry, model.id, api);
 }
 
 function bareModelName(modelId: string): string {
@@ -164,7 +220,7 @@ function bareModelName(modelId: string): string {
 }
 
 /** 手动输入模型 ID 时按常见模型家族推断默认字段，未知 ID 返回 `{}`。 */
-export function inferModelEntry(modelId: string): Record<string, unknown> {
+export function inferModelEntry(modelId: string, api?: string): Record<string, unknown> {
   const name = bareModelName(modelId);
   if (!name) return {};
   if (
@@ -172,7 +228,8 @@ export function inferModelEntry(modelId: string): Record<string, unknown> {
     name.startsWith("dall-e-") ||
     name.startsWith("imagen-") ||
     name.startsWith("flux-") ||
-    name.includes("image-generation")
+    name.includes("image-generation") ||
+    (name.startsWith("gemini-") && (name.includes("-image") || name.endsWith("image")))
   ) {
     return { image_gen: true };
   }
@@ -211,12 +268,16 @@ export function inferModelEntry(modelId: string): Record<string, unknown> {
     return { context_window: 128_000, max_output_tokens: 8_192 };
   }
   if (name.startsWith("gemini-2.5") || name.startsWith("gemini-3")) {
-    return {
-      context_window: 1_048_576,
-      max_output_tokens: 65_536,
-      reasoning: true,
-      input: ["text", "image"],
-    };
+    return applyGemini25ThinkingBudget(
+      {
+        context_window: 1_048_576,
+        max_output_tokens: 65_536,
+        reasoning: true,
+        input: ["text", "image"],
+      },
+      modelId,
+      api,
+    );
   }
   if (name.startsWith("gemini-2.0") || name.startsWith("gemini-1.5")) {
     return { context_window: 1_048_576, max_output_tokens: 8_192, input: ["text", "image"] };

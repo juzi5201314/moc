@@ -254,8 +254,13 @@ fn compat_field_applies(api: Option<Protocol>, key: &str) -> bool {
         | "developer_role" => api == Some(Protocol::OpenAiChat),
         "supports_stop" => matches!(
             api,
-            Some(Protocol::OpenAiChat | Protocol::AnthropicMessages)
+            Some(
+                Protocol::OpenAiChat
+                    | Protocol::AnthropicMessages
+                    | Protocol::GeminiGenerateContent
+            )
         ),
+        "parallel_tool_calls" => api != Some(Protocol::GeminiGenerateContent),
         "supports_prompt_cache_key" => {
             matches!(api, Some(Protocol::OpenAiChat | Protocol::OpenAiResponses))
         }
@@ -402,6 +407,10 @@ fn walk(
             (
                 "anthropic_messages",
                 "core.config.opt.api.anthropic_messages",
+            ),
+            (
+                "gemini_generate_content",
+                "core.config.opt.api.gemini_generate_content",
             ),
         ],
         "cache" => &[
@@ -621,10 +630,11 @@ mod tests {
 
     #[test]
     fn provider_compat_fields_follow_api_without_removing_saved_values() {
-        for (api, chat, stop, cache) in [
-            ("openai_chat", true, true, true),
-            ("openai_responses", false, false, true),
-            ("anthropic_messages", false, true, false),
+        for (api, chat, stop, cache, parallel) in [
+            ("openai_chat", true, true, true, true),
+            ("openai_responses", false, false, true, true),
+            ("anthropic_messages", false, true, false, true),
+            ("gemini_generate_content", false, true, false, false),
         ] {
             let mut effective = json!({"providers":{"p.with.dot":{
                 "api":api,"models":{"m.with.dot":{"compat":{
@@ -644,7 +654,7 @@ mod tests {
                 ("supports_prompt_cache_key", cache),
                 ("tool_choice_dialect", true),
                 ("response_format_dialect", true),
-                ("parallel_tool_calls", true),
+                ("parallel_tool_calls", parallel),
                 ("echo_reasoning", true),
                 ("requires_reasoning_content_for_tool_calls", true),
                 ("requires_reasoning_content_for_all_assistant_turns", true),

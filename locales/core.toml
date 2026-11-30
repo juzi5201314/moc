@@ -30,6 +30,7 @@ en = { zh = "English", en = "English" }
 openai_chat = { zh = "OpenAI Chat", en = "OpenAI Chat" }
 openai_responses = { zh = "OpenAI Responses", en = "OpenAI Responses" }
 anthropic_messages = { zh = "Anthropic Messages", en = "Anthropic Messages" }
+gemini_generate_content = { zh = "Gemini GenerateContent", en = "Gemini GenerateContent" }
 
 [core.config.opt.cache]
 auto = { zh = "Auto", en = "Auto" }
@@ -508,7 +509,7 @@ desc = { zh = "为重试等待加入随机抖动，避免并发雪崩。", en = 
 
 [core.config.keys.endpoint]
 label = { zh = "Endpoint", en = "Endpoint" }
-desc = { zh = "一般保持默认；Azure 需填写 api-version。", en = "Usually keep the default; Azure requires an api-version." }
+desc = { zh = "一般保持默认；Azure 需填写 api-version，Vertex AI 需填写 project 与 location。", en = "Usually keep the default; Azure requires an api-version, and Vertex AI requires project and location." }
 
 [core.config.keys.context_window]
 label = { zh = "Context Window", en = "Context Window" }
@@ -516,7 +517,7 @@ desc = { zh = "model 的最大 context token 数，用于估算压缩时机。",
 
 [core.config.keys.max_output_tokens]
 label = { zh = "Max Output Tokens", en = "Max Output Tokens" }
-desc = { zh = "单次回复的输出 token 上限；Chat 对应 `max_tokens` 或 `max_completion_tokens`，Responses 对应 `max_output_tokens`，Anthropic 对应 `max_tokens`（含 thinking 预算）。", en = "Output token cap per response: `max_tokens` or `max_completion_tokens` for Chat, `max_output_tokens` for Responses, `max_tokens` (including thinking budget) for Anthropic." }
+desc = { zh = "单次回复的输出 token 上限；Chat 对应 `max_tokens` 或 `max_completion_tokens`，Responses 对应 `max_output_tokens`，Anthropic 对应 `max_tokens`（含 thinking 预算），Gemini 对应 `generationConfig.maxOutputTokens`。", en = "Output token cap per response: `max_tokens` or `max_completion_tokens` for Chat, `max_output_tokens` for Responses, `max_tokens` (including thinking budget) for Anthropic, and `generationConfig.maxOutputTokens` for Gemini." }
 
 [core.config.keys.max_request_bytes]
 label = { zh = "Max Request Bytes", en = "Max Request Bytes" }
@@ -536,7 +537,7 @@ desc = { zh = "model 支持接收 text 或 text + image 多模态输入。", en 
 
 [core.config.keys.fast_mode]
 label = { zh = "Fast Mode", en = "Fast Mode" }
-desc = { zh = "开启后 model 选择器显示 Fast Mode 开关（请求携带 service_tier = \"fast\"）。", en = "When on, the model picker shows a Fast Mode switch (requests send service_tier = \"fast\")." }
+desc = { zh = "开启后 model 选择器显示 Fast Mode 开关（OpenAI 发送 service_tier = \"fast\"，Gemini 发送 serviceTier = \"priority\"）。", en = "When on, the model picker shows a Fast Mode switch (OpenAI sends service_tier = \"fast\", Gemini sends serviceTier = \"priority\")." }
 
 [core.config.keys.image_gen]
 label = { zh = "Image Gen", en = "Image Gen" }
@@ -872,6 +873,7 @@ desc = { zh = "界面显示语言。auto 时 Web 跟随浏览器语言、TUI 跟
 invalid_value = { zh = "%{label}.%{name} 的值或类型无效：%{desc}", en = "%{label}.%{name} has an invalid value or type: %{desc}" }
 invalid_effort = { zh = "%{label}.%{effort} 须为小写 thinking 等级名", en = "%{label}.%{effort} requires a lowercase thinking-level name" }
 invalid_stop = { zh = "%{label}.%{name} 须为字符串数组；stop 也接受单个字符串，最多 4 项", en = "%{label}.%{name} requires a string array; stop also accepts a single string, up to 4 items" }
+gemini_thinking_conflict = { zh = "%{label} 不能同时设置 generationConfig.thinkingConfig.thinkingLevel 与 thinkingBudget（二者在 Gemini API 中互斥）", en = "%{label} cannot set both generationConfig.thinkingConfig.thinkingLevel and thinkingBudget (mutually exclusive in Gemini API)" }
 
 [core.params.temperature]
 desc = { zh = "采样温度：越低越确定，越高越随机；仅支持此参数的 model 可用，通常与 top_p 二选一。", en = "Sampling temperature: lower is more deterministic, higher more random; only for models supporting it, usually chosen instead of top_p." }
@@ -1104,6 +1106,75 @@ desc = { zh = "为多组织凭据指定 OpenAI 组织 ID；须与 API Key 权限
 [core.params.OpenAI-Project]
 desc = { zh = "为凭据指定上游 OpenAI 项目 ID；须与 API Key 权限匹配。", en = "Upstream OpenAI project ID for the credential; must match the API Key permissions." }
 
+[core.params.gemini.generationConfig_temperature]
+desc = { zh = "采样温度（0–2）：越低越确定，越高越随机；Gemini 3 系列通常建议保持默认值 1.0。", en = "Sampling temperature (0–2): lower is more deterministic, higher more random; Gemini 3 models generally recommend keeping the default 1.0." }
+
+[core.params.gemini.generationConfig_topP]
+desc = { zh = "核采样比例（0–1）：仅从累计概率达到此值的候选中采样。", en = "Nucleus sampling threshold (0–1): sample only from candidates up to this cumulative probability." }
+
+[core.params.gemini.generationConfig_topK]
+desc = { zh = "仅从概率最高的 K 个候选中采样；仅在支持的 model 上生效。", en = "Sample only from the top K most likely token candidates; effective only on models that support it." }
+
+[core.params.gemini.generationConfig_candidateCount]
+desc = { zh = "生成的候选回复数量（1–8）；moc 仅消费首个候选，通常保持 1。", en = "Number of candidate responses to generate (1–8); moc consumes only the first, usually keep 1." }
+
+[core.params.gemini.generationConfig_stopSequences]
+desc = { zh = "停止序列字符串数组；命中任一序列时立即停止生成。", en = "Array of stop sequences; generation stops immediately when any sequence is matched." }
+
+[core.params.gemini.generationConfig_presencePenalty]
+desc = { zh = "主题重复惩罚（-2 至 2）：正值抑制重复出现过的 token，鼓励新内容。", en = "Presence penalty (-2 to 2): positive values penalize tokens that have already appeared to encourage new topics." }
+
+[core.params.gemini.generationConfig_frequencyPenalty]
+desc = { zh = "词频重复惩罚（-2 至 2）：正值按出现频率抑制重复词句。", en = "Frequency penalty (-2 to 2): positive values penalize tokens proportionally to how often they appear." }
+
+[core.params.gemini.generationConfig_seed]
+desc = { zh = "采样随机种子（整数）；相同种子尽力保持输出一致，不保证严格确定性。", en = "Integer sampling seed; best-effort reproducibility, not strictly deterministic." }
+
+[core.params.gemini.generationConfig_responseLogprobs]
+desc = { zh = "是否在响应中返回输出 token 的对数概率；moc 不单独展示概率表。", en = "Whether to return output token log probabilities in the response; moc does not render a probability table." }
+
+[core.params.gemini.generationConfig_logprobs]
+desc = { zh = "每个位置返回的候选 token 概率数量（0–20）；需同时开启 responseLogprobs。", en = "Number of top candidate token log probabilities per step (0–20); requires responseLogprobs." }
+
+[core.params.gemini.generationConfig_mediaResolution]
+desc = { zh = "输入图片/媒体的解析分辨率档位：LOW、MEDIUM 或 HIGH，用于平衡细节与 token 开销。", en = "Input image/media resolution tier: LOW, MEDIUM, or HIGH to balance visual detail and token cost." }
+
+[core.params.gemini.generationConfig_responseMimeType]
+desc = { zh = "指定输出 MIME 类型（如 text/plain、application/json、text/x.enum）。", en = "Target output MIME type (e.g. text/plain, application/json, text/x.enum)." }
+
+[core.params.gemini.generationConfig_responseJsonSchema]
+desc = { zh = "结构化输出遵循的 JSON Schema 对象；通常配合 responseMimeType = application/json 使用。", en = "JSON Schema object constraining structured output; typically paired with responseMimeType = application/json." }
+
+[core.params.gemini.generationConfig_thinkingConfig_thinkingLevel]
+desc = { zh = "Gemini 3+ 默认 thinking 等级（minimal / low / medium / high 等）；与 thinkingBudget 互斥，session 显式选择优先。", en = "Default Gemini 3+ thinking level (minimal / low / medium / high, etc.); mutually exclusive with thinkingBudget, explicit session choices win." }
+
+[core.params.gemini.generationConfig_thinkingConfig_thinkingBudget]
+desc = { zh = "Gemini 2.5 思考 token 预算：-1 动态思考、0 关闭思考、正整数设预算上限；与 thinkingLevel 互斥。", en = "Gemini 2.5 thinking token budget: -1 for dynamic thinking, 0 to disable, positive integer for a token cap; mutually exclusive with thinkingLevel." }
+
+[core.params.gemini.generationConfig_thinkingConfig_includeThoughts]
+desc = { zh = "是否在响应中返回思维链摘要；开启思考时 moc 默认请求 true。", en = "Whether to include thought summaries in the response; moc defaults to true when thinking is enabled." }
+
+[core.params.gemini.toolConfig_functionCallingConfig_mode]
+desc = { zh = "函数调用策略：AUTO 自动、ANY 必调、NONE 禁用、VALIDATED 按 schema 严格校验。", en = "Function calling mode: AUTO, ANY (force a call), NONE, or VALIDATED (strict schema validation)." }
+
+[core.params.gemini.toolConfig_functionCallingConfig_allowedFunctionNames]
+desc = { zh = "当函数调用模式为 ANY / VALIDATED 时限定允许调用的函数名列表。", en = "List of allowed function names when function calling mode is ANY or VALIDATED." }
+
+[core.params.gemini.cachedContent]
+desc = { zh = "引用已在上游创建的显式 Context Cache 资源名（如 cachedContents/…）。", en = "Resource name of a pre-created upstream Context Cache (e.g. cachedContents/…)." }
+
+[core.params.gemini.serviceTier]
+desc = { zh = "服务容量与计费档位：standard、flex 或 priority；session 开启 Fast Mode 时优先发送 priority。", en = "Service capacity and billing tier: standard, flex, or priority; session Fast Mode takes precedence with priority." }
+
+[core.params.gemini.safetySettings]
+desc = { zh = "安全过滤阈值规则数组 JSON（SafetySetting[]）；留空沿用上游默认策略。", en = "Safety threshold rules array JSON (SafetySetting[]); empty uses upstream defaults." }
+
+[core.params.gemini.x-goog-user-project]
+desc = { zh = "指定配额与计费归属的 Google Cloud Project ID（常用于 ADC / OAuth 凭据）。", en = "Google Cloud Project ID used for quota and billing attribution (commonly with ADC / OAuth credentials)." }
+
+[core.params.gemini.x-goog-api-client]
+desc = { zh = "自定义 Google API 客户端标识请求头，原样随请求发送。", en = "Custom Google API client identifier header sent verbatim with requests." }
+
 # ---- 空闲 Tips（initialize 下发至 TUI / Web）----
 
 [core.tips]
@@ -1289,6 +1360,10 @@ eocc_handoff_failed = { zh = "EoCC：无法生成合格的交接状态：%{reaso
 
 provider_no_api = { zh = "provider %{id} 尚未选择 API 协议", en = "Provider %{id} has no API protocol selected" }
 provider_base_url = { zh = "provider %{id} 的 Base URL 必须以 http:// 或 https:// 开头", en = "Provider %{id} Base URL must start with http:// or https://" }
+vertex_endpoint_api = { zh = "provider %{id} 的 VertexAi 端点仅支持 gemini_generate_content 协议", en = "Provider %{id} VertexAi endpoint is only supported with the gemini_generate_content protocol" }
+vertex_project_invalid = { zh = "provider %{id} 的 Vertex AI project 不能为空，且不能包含空白或斜杠", en = "Provider %{id} Vertex AI project must be non-empty and contain no whitespace or slashes" }
+vertex_location_invalid = { zh = "provider %{id} 的 Vertex AI location 不能为空，且不能包含空白或斜杠", en = "Provider %{id} Vertex AI location must be non-empty and contain no whitespace or slashes" }
+vertex_no_public_models = { zh = "Vertex AI 不提供公开的 publisher model 列表接口，请使用「+ Add model ID」手动添加（如 gemini-2.5-pro 或 gemini-2.5-flash）", en = "Vertex AI does not expose a public publisher models listing API; add model IDs manually (e.g. gemini-2.5-pro or gemini-2.5-flash)" }
 cmd_status = { zh = "%{label} 命令以状态 %{status} 失败", en = "%{label} command failed with status %{status}" }
 model_fmt_bad = { zh = "model 写法「%{value}」无效，应为 provider/model", en = "Model selector \"%{value}\" is invalid; expected provider/model" }
 model_fmt_incomplete = { zh = "model 写法「%{value}」不完整", en = "Model selector \"%{value}\" is incomplete" }

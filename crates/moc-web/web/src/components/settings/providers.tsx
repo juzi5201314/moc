@@ -63,6 +63,7 @@ const API_FALLBACK: ChoiceOption[] = [
   { value: "openai_chat", label: "OpenAI Chat" },
   { value: "openai_responses", label: "OpenAI Responses" },
   { value: "anthropic_messages", label: "Anthropic Messages" },
+  { value: "gemini_generate_content", label: "Gemini GenerateContent" },
 ];
 
 const PRIMARY_CONN: Record<string, true> = {
@@ -275,12 +276,16 @@ function AddProvider({
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [azureVersion, setAzureVersion] = useState("");
+  const [vertexProject, setVertexProject] = useState("");
+  const [vertexLocation, setVertexLocation] = useState("");
   const [busy, setBusy] = useState(false);
 
   const applyPreset = (preset: ProviderPreset) => {
     setPresetKey(preset.key);
     if (preset.key === "custom") {
       setAzureVersion("");
+      setVertexProject("");
+      setVertexLocation("");
       return;
     }
     const suggestedId = existing.includes(preset.id) ? nextCopyId(preset.id, existing) : preset.id;
@@ -289,6 +294,8 @@ function AddProvider({
     setBaseUrl(preset.baseUrl);
     setApiKey(preset.apiKeyHint);
     setAzureVersion(preset.azureApiVersion ?? "");
+    setVertexProject(preset.vertexProject ?? "");
+    setVertexLocation(preset.vertexLocation ?? "");
   };
 
   const trimmed = id.trim();
@@ -300,8 +307,23 @@ function AddProvider({
     presetKey === "azure" && (!azureVersion.trim() || /\s/.test(azureVersion.trim()))
       ? t("sp.azure_version_invalid")
       : null;
+  const isVertexPreset = presetKey === "vertex_ai" && api === "gemini_generate_content";
+  const vertexProjectInvalid =
+    isVertexPreset && (!vertexProject.trim() || /[\s/]/.test(vertexProject.trim()))
+      ? t("sp.vertex_field_invalid")
+      : null;
+  const vertexLocationInvalid =
+    isVertexPreset && (!vertexLocation.trim() || /[\s/]/.test(vertexLocation.trim()))
+      ? t("sp.vertex_field_invalid")
+      : null;
   const ready =
-    Boolean(trimmed && trimmedUrl) && !idInvalid && !idDuplicate && !urlInvalid && !azureInvalid;
+    Boolean(trimmed && trimmedUrl) &&
+    !idInvalid &&
+    !idDuplicate &&
+    !urlInvalid &&
+    !azureInvalid &&
+    !vertexProjectInvalid &&
+    !vertexLocationInvalid;
 
   const buildPayload = () => {
     const payload: Record<string, unknown> = {
@@ -312,6 +334,10 @@ function AddProvider({
     };
     if (presetKey === "azure" && azureVersion.trim()) {
       payload.endpoint = { Azure: { api_version: azureVersion.trim() } };
+    } else if (isVertexPreset && vertexProject.trim() && vertexLocation.trim()) {
+      payload.endpoint = {
+        VertexAi: { project: vertexProject.trim(), location: vertexLocation.trim() },
+      };
     }
     return payload;
   };
@@ -411,6 +437,36 @@ function AddProvider({
               spellCheck={false}
             />
           </Labeled>
+        )}
+        {isVertexPreset && (
+          <>
+            <Labeled
+              label="project"
+              hint={vertexProjectInvalid ?? t("sp.vertex_project_hint")}
+              error={Boolean(vertexProjectInvalid)}
+            >
+              <Input
+                value={vertexProject}
+                onChange={(event) => setVertexProject(event.target.value)}
+                placeholder="my-gcp-project"
+                className="h-8 rounded-lg font-mono text-xs shadow-none"
+                spellCheck={false}
+              />
+            </Labeled>
+            <Labeled
+              label="location"
+              hint={vertexLocationInvalid ?? t("sp.vertex_location_hint")}
+              error={Boolean(vertexLocationInvalid)}
+            >
+              <Input
+                value={vertexLocation}
+                onChange={(event) => setVertexLocation(event.target.value)}
+                placeholder="global"
+                className="h-8 rounded-lg font-mono text-xs shadow-none"
+                spellCheck={false}
+              />
+            </Labeled>
+          </>
         )}
         <Labeled label={t("sp.api_key")} hint={t("sp.api_key_hint")}>
           <ApiKeyInput
@@ -524,9 +580,9 @@ function ProviderDetail({
     [providerObj.models],
   );
 
+  const providerApi = typeof providerObj.api === "string" ? providerObj.api : undefined;
   const apiLabel =
-    options.find((opt) => opt.value === providerObj.api)?.label ??
-    (typeof providerObj.api === "string" ? providerObj.api : t("sp.no_api"));
+    options.find((opt) => opt.value === providerObj.api)?.label ?? providerApi ?? t("sp.no_api");
   const baseUrlStr = typeof providerObj.base_url === "string" ? providerObj.base_url : "";
   const apiKeyStr = typeof providerObj.api_key === "string" ? providerObj.api_key : "";
 
@@ -958,6 +1014,7 @@ function ProviderDetail({
           {discovered.models && (
             <DiscoveryPanel
               providerId={id}
+              providerApi={providerApi}
               candidates={discovered.models}
               existing={new Set(models)}
               onClose={() => setDiscovered({ busy: false, models: null, error: null })}
@@ -988,7 +1045,12 @@ function ProviderDetail({
                 />
               ))
             )}
-            <ManualAdd providerId={id} existing={models} onAdded={(m) => onEditModel(m)} />
+            <ManualAdd
+              providerId={id}
+              providerApi={providerApi}
+              existing={models}
+              onAdded={(m) => onEditModel(m)}
+            />
           </div>
         </div>
       )}
@@ -1169,10 +1231,12 @@ function ModelRow({
 
 function ManualAdd({
   providerId,
+  providerApi,
   existing,
   onAdded,
 }: {
   providerId: string;
+  providerApi?: string;
   existing: string[];
   onAdded: (modelId: string) => void;
 }) {
@@ -1181,7 +1245,7 @@ function ManualAdd({
   const id = value.trim();
   const add = () => {
     if (!id || existing.includes(id)) return;
-    const entry = inferModelEntry(id);
+    const entry = inferModelEntry(id, providerApi);
     void writeSettings((doc) => setPath(doc, ["providers", providerId, "models", id], entry)).then(
       (ok) => {
         if (ok) {
@@ -1217,11 +1281,13 @@ type DiscoveryFilter = "all" | "new" | "reasoning" | "vision";
 
 function DiscoveryPanel({
   providerId,
+  providerApi,
   candidates,
   existing,
   onClose,
 }: {
   providerId: string;
+  providerApi?: string;
   candidates: CatalogModel[];
   existing: Set<string>;
   onClose: () => void;
@@ -1265,7 +1331,9 @@ function DiscoveryPanel({
         let next = doc;
         for (const id of ids) {
           const cand = byId.get(id);
-          const entry = cand ? modelEntryFromCatalog(cand) : inferModelEntry(id);
+          const entry = cand
+            ? modelEntryFromCatalog(cand, providerApi)
+            : inferModelEntry(id, providerApi);
           next = setPath(next, ["providers", providerId, "models", id], entry);
         }
         return next;

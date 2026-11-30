@@ -516,15 +516,21 @@ export function ThinkingLevelsEditor({
   );
 }
 
-// ---------- Endpoint 选择器（Default / Azure OpenAI） ----------
+// ---------- Endpoint 选择器（Default / Azure OpenAI / Google Vertex AI） ----------
+
+function isValidVertexSegment(value: string): boolean {
+  return Boolean(value) && !/[\s/]/.test(value);
+}
 
 export function EndpointEditor({
   path,
+  api,
   explicit,
   fallback,
   onError,
 }: {
   path: string[];
+  api?: string;
   explicit: unknown;
   fallback: unknown;
   onError: (error: string | null) => void;
@@ -532,26 +538,52 @@ export function EndpointEditor({
   const t = useT();
   const effective = explicit ?? fallback;
   const isAzure = isObject(effective) && isObject(effective.Azure);
+  const isVertex = isObject(effective) && isObject(effective.VertexAi);
   const currentVersion =
     isAzure && isObject(effective.Azure) && typeof effective.Azure.api_version === "string"
       ? effective.Azure.api_version
       : "";
+  const currentProject =
+    isVertex && isObject(effective.VertexAi) && typeof effective.VertexAi.project === "string"
+      ? effective.VertexAi.project
+      : "";
+  const currentLocation =
+    isVertex && isObject(effective.VertexAi) && typeof effective.VertexAi.location === "string"
+      ? effective.VertexAi.location
+      : "";
   const [version, setVersion] = useState(currentVersion || "2025-04-01-preview");
+  const [project, setProject] = useState(currentProject || "YOUR-PROJECT-ID");
+  const [location, setLocation] = useState(currentLocation || "global");
 
   useEffect(() => {
     if (currentVersion) setVersion(currentVersion);
   }, [currentVersion]);
 
+  useEffect(() => {
+    if (currentProject) setProject(currentProject);
+  }, [currentProject]);
+
+  useEffect(() => {
+    if (currentLocation) setLocation(currentLocation);
+  }, [currentLocation]);
+
   const selectMode = (mode: string) => {
     onError(null);
     if (mode === "default") {
-      // 上层继承值是 Azure 时需显式写入 "Default" 才能覆盖；否则删键回落默认即可。
-      const fallbackIsAzure = isObject(fallback) && isObject(fallback.Azure);
-      void writeField(path, fallbackIsAzure ? "Default" : undefined);
-    } else {
+      // 上层继承值是 Azure 或 VertexAi 时需显式写入 "Default" 才能覆盖；否则删键回落默认即可。
+      const fallbackIsCustom =
+        isObject(fallback) && (isObject(fallback.Azure) || isObject(fallback.VertexAi));
+      void writeField(path, fallbackIsCustom ? "Default" : undefined);
+    } else if (mode === "azure") {
       const v = version.trim() || "2025-04-01-preview";
       setVersion(v);
       void writeField(path, { Azure: { api_version: v } });
+    } else {
+      const p = isValidVertexSegment(project.trim()) ? project.trim() : "YOUR-PROJECT-ID";
+      const l = isValidVertexSegment(location.trim()) ? location.trim() : "global";
+      setProject(p);
+      setLocation(l);
+      void writeField(path, { VertexAi: { project: p, location: l } });
     }
   };
 
@@ -567,15 +599,34 @@ export function EndpointEditor({
     }
   };
 
+  const commitVertex = () => {
+    const trimmedProject = project.trim();
+    const trimmedLocation = location.trim();
+    if (!isValidVertexSegment(trimmedProject) || !isValidVertexSegment(trimmedLocation)) {
+      onError(t("sp.vertex_field_invalid"));
+      return;
+    }
+    onError(null);
+    if (trimmedProject !== currentProject || trimmedLocation !== currentLocation) {
+      void writeField(path, {
+        VertexAi: { project: trimmedProject, location: trimmedLocation },
+      });
+    }
+  };
+
+  const modeValue = isAzure ? "azure" : isVertex ? "vertex" : "default";
+  const allowVertex = api === "gemini_generate_content" || isVertex;
+
   return (
     <div className="space-y-2">
-      <Select value={isAzure ? "azure" : "default"} onValueChange={selectMode}>
+      <Select value={modeValue} onValueChange={selectMode}>
         <SelectTrigger size="sm" className="h-8 w-full rounded-lg text-ui shadow-none">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="default">{t("common.default")}</SelectItem>
           <SelectItem value="azure">Azure OpenAI</SelectItem>
+          {allowVertex && <SelectItem value="vertex">Google Vertex AI</SelectItem>}
         </SelectContent>
       </Select>
       {isAzure && (
@@ -592,6 +643,38 @@ export function EndpointEditor({
             spellCheck={false}
             className="h-8 rounded-lg font-mono text-xs shadow-none"
           />
+        </div>
+      )}
+      {isVertex && (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="flex items-center gap-2">
+            <span className="shrink-0 font-mono text-2xs text-text-tertiary">project</span>
+            <Input
+              value={project}
+              onChange={(event) => setProject(event.target.value)}
+              onBlur={commitVertex}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+              placeholder="my-gcp-project"
+              spellCheck={false}
+              className="h-8 rounded-lg font-mono text-xs shadow-none"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="shrink-0 font-mono text-2xs text-text-tertiary">location</span>
+            <Input
+              value={location}
+              onChange={(event) => setLocation(event.target.value)}
+              onBlur={commitVertex}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+              placeholder="global"
+              spellCheck={false}
+              className="h-8 rounded-lg font-mono text-xs shadow-none"
+            />
+          </div>
         </div>
       )}
     </div>

@@ -37,6 +37,9 @@ pub fn inspect_request(
         Protocol::AnthropicMessages => {
             super::anthropic::encode_inspected(cfg, req, stream, Some(&mut sources))
         }
+        Protocol::GeminiGenerateContent => {
+            super::gemini::encode_inspected(cfg, req, stream, Some(&mut sources))
+        }
     }?;
     Ok(RequestInspection {
         body: encoded.body,

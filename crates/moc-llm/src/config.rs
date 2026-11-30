@@ -27,15 +27,19 @@ pub enum Protocol {
     /// Anthropic Messages（`/messages`）。
     #[serde(rename = "anthropic_messages")]
     AnthropicMessages,
+    /// Google Gemini GenerateContent（`/models/{model}:generateContent` / `:streamGenerateContent`）。
+    #[serde(rename = "gemini_generate_content")]
+    GeminiGenerateContent,
 }
 
 impl Protocol {
-    /// 版本前缀之后的路径片段。
+    /// 版本前缀之后的路径片段（Gemini 路径包含模型名与动作，由 [`LlmConfig::endpoint_url_for`] 构造）。
     pub fn path(self) -> &'static str {
         match self {
             Protocol::OpenAiChat => "chat/completions",
             Protocol::OpenAiResponses => "responses",
             Protocol::AnthropicMessages => "messages",
+            Protocol::GeminiGenerateContent => "models",
         }
     }
 }
@@ -50,6 +54,14 @@ pub enum EndpointStyle {
     Azure {
         /// Azure 要求的 `api-version` 查询参数。
         api_version: String,
+    },
+    /// Google Cloud Vertex AI：
+    /// `{base_url}/v1/projects/{project}/locations/{location}/publishers/google/models/{model}:{action}`。
+    VertexAi {
+        /// GCP 项目 ID。
+        project: String,
+        /// 区域（如 `global`、`us-central1`）。
+        location: String,
     },
 }
 
@@ -372,31 +384,62 @@ impl LlmConfig {
                     None
                 }
             }
+            Protocol::GeminiGenerateContent => {
+                if !reasoning.enabled {
+                    return None;
+                }
+                // 显式配置 thinkingBudget（Gemini 2.5 预算模式）时不自动注入互斥的 thinkingLevel。
+                if self
+                    .extra_body
+                    .get("generationConfig")
+                    .and_then(|v| v.get("thinkingConfig"))
+                    .and_then(|v| v.get("thinkingBudget"))
+                    .is_some_and(|v| !v.is_null())
+                {
+                    return None;
+                }
+                reasoning
+                    .effort
+                    .as_ref()
+                    .map(|effort| effort.as_str().to_owned())
+            }
         }
     }
 
     /// 模型目录沿用推理端点的版本路径规则，不包含会话模型或 deployment。
     pub fn models_endpoint_url(&self) -> String {
         match &self.endpoint {
-            EndpointStyle::Default => format!("{}/models", normalize_base_url(&self.base_url)),
+            EndpointStyle::Default => match self.protocol {
+                Protocol::GeminiGenerateContent => {
+                    format!("{}/models", normalize_gemini_base_url(&self.base_url))
+                }
+                _ => format!("{}/models", normalize_base_url(&self.base_url)),
+            },
             EndpointStyle::Azure { api_version } => format!(
                 "{}/openai/models?api-version={api_version}",
                 self.base_url.trim_end_matches('/')
             ),
+            EndpointStyle::VertexAi { project, location } => format!(
+                "{}/projects/{project}/locations/{location}/publishers/google/models",
+                normalize_vertex_base_url(&self.base_url)
+            ),
         }
     }
 
-    /// OpenAI Images API 文生图端点（`POST .../images/generations`）。
+    /// 图像生成端点（OpenAI 为 `POST .../images/generations`，Gemini 为 `:generateContent`）。
     pub fn images_generations_url(&self) -> String {
         self.images_endpoint_url("images/generations")
     }
 
-    /// OpenAI Images API 图片编辑端点（`POST .../images/edits`）。
+    /// 图像编辑端点（OpenAI 为 `POST .../images/edits`，Gemini 为 `:generateContent`）。
     pub fn images_edits_url(&self) -> String {
         self.images_endpoint_url("images/edits")
     }
 
     fn images_endpoint_url(&self, path: &str) -> String {
+        if self.protocol == Protocol::GeminiGenerateContent {
+            return self.endpoint_url_for(false);
+        }
         match &self.endpoint {
             EndpointStyle::Default => format!("{}/{path}", normalize_base_url(&self.base_url)),
             EndpointStyle::Azure { api_version } => format!(
@@ -404,19 +447,46 @@ impl LlmConfig {
                 self.base_url.trim_end_matches('/'),
                 self.model
             ),
+            EndpointStyle::VertexAi { .. } => self.endpoint_url_for(false),
         }
     }
 
-    /// 本次请求的完整 URL（不含查询串之外的内容）。
+    /// 本次请求的完整 URL（非流式；流式请调用 [`LlmConfig::endpoint_url_for`]）。
     pub(crate) fn endpoint_url(&self) -> String {
-        let base = match &self.endpoint {
-            EndpointStyle::Default => normalize_base_url(&self.base_url),
-            EndpointStyle::Azure { .. } => self.base_url.trim_end_matches('/').to_owned(),
-        };
-        match &self.endpoint {
-            EndpointStyle::Default => format!("{base}/{}", self.protocol.path()),
-            EndpointStyle::Azure { api_version } => format!(
-                "{base}/openai/deployments/{}/{}?api-version={api_version}",
+        self.endpoint_url_for(false)
+    }
+
+    /// 按是否流式生成完整请求 URL（Gemini 的流式与非流式使用不同动作后缀与查询串）。
+    pub(crate) fn endpoint_url_for(&self, stream: bool) -> String {
+        match (&self.protocol, &self.endpoint) {
+            (Protocol::GeminiGenerateContent, EndpointStyle::Default) => {
+                let base = normalize_gemini_base_url(&self.base_url);
+                let model = strip_models_prefix(&self.model);
+                if stream {
+                    format!("{base}/models/{model}:streamGenerateContent?alt=sse")
+                } else {
+                    format!("{base}/models/{model}:generateContent")
+                }
+            }
+            (_, EndpointStyle::VertexAi { project, location }) => {
+                let base = normalize_vertex_base_url(&self.base_url);
+                let model = strip_models_prefix(&self.model);
+                if stream {
+                    format!(
+                        "{base}/projects/{project}/locations/{location}/publishers/google/models/{model}:streamGenerateContent?alt=sse"
+                    )
+                } else {
+                    format!(
+                        "{base}/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent"
+                    )
+                }
+            }
+            (_, EndpointStyle::Default) => {
+                format!("{}/{}", normalize_base_url(&self.base_url), self.protocol.path())
+            }
+            (_, EndpointStyle::Azure { api_version }) => format!(
+                "{}/openai/deployments/{}/{}?api-version={api_version}",
+                self.base_url.trim_end_matches('/'),
                 self.model,
                 self.protocol.path()
             ),
@@ -424,10 +494,39 @@ impl LlmConfig {
     }
 }
 
+fn strip_models_prefix(model: &str) -> &str {
+    model.strip_prefix("models/").unwrap_or(model)
+}
+
 fn normalize_base_url(raw: &str) -> String {
     let skip_version = raw.ends_with('#');
     let base = raw.trim_end_matches('#').trim_end_matches('/');
     if skip_version || base.ends_with("/v1") {
+        base.to_owned()
+    } else {
+        format!("{base}/v1")
+    }
+}
+
+fn normalize_gemini_base_url(raw: &str) -> String {
+    let skip_version = raw.ends_with('#');
+    let base = raw.trim_end_matches('#').trim_end_matches('/');
+    if skip_version
+        || base.ends_with("/v1beta")
+        || base.ends_with("/v1")
+        || base.ends_with("/v1alpha")
+        || base.ends_with("/v1beta1")
+    {
+        base.to_owned()
+    } else {
+        format!("{base}/v1beta")
+    }
+}
+
+fn normalize_vertex_base_url(raw: &str) -> String {
+    let skip_version = raw.ends_with('#');
+    let base = raw.trim_end_matches('#').trim_end_matches('/');
+    if skip_version || base.ends_with("/v1") || base.ends_with("/v1beta1") {
         base.to_owned()
     } else {
         format!("{base}/v1")

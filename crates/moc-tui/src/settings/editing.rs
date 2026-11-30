@@ -196,6 +196,7 @@ impl SettingsPanel {
                 });
             }
             PickAction::Azure => self.begin_azure(path),
+            PickAction::VertexAi => self.begin_vertex(path),
             PickAction::Custom => self.begin_custom_value(path, &field_label),
         }
         true
@@ -238,6 +239,26 @@ impl SettingsPanel {
             EditTarget::Azure(path),
             &t!("tui.form.azure_title"),
             &t!("tui.form.azure_hint"),
+            &current,
+        );
+    }
+
+    /// 选中 Google Vertex AI 端点后填写 `project/location`；已是 Vertex AI 时带出原值。
+    pub(super) fn begin_vertex(&mut self, path: Vec<String>) {
+        let current = self
+            .value(&path)
+            .and_then(|value| {
+                let project = value.pointer("/VertexAi/project").and_then(Value::as_str)?;
+                let location = value
+                    .pointer("/VertexAi/location")
+                    .and_then(Value::as_str)?;
+                Some(format!("{project}/{location}"))
+            })
+            .unwrap_or_default();
+        self.begin_named(
+            EditTarget::VertexAi(path),
+            &t!("tui.form.vertex_title"),
+            &t!("tui.form.vertex_hint"),
             &current,
         );
     }
@@ -326,9 +347,10 @@ impl SettingsPanel {
         }
     }
 
-    /// 登记可选模型并按已知模型家族补全初始能力；会话模型仍由用户在模型选择器中选择。
+    /// 登记可选模型并按已知模型家族与供应商协议补全初始能力；会话模型仍由用户在模型选择器中选择。
     pub(super) fn insert_model(&mut self, provider: &str, id: &str) -> anyhow::Result<()> {
-        let entry = moc_core::config::presets::model_entry_for_id(id);
+        let api = self.effective["providers"][provider]["api"].as_str();
+        let entry = moc_core::config::presets::model_entry_for_id_and_api(id, api);
         self.insert_model_entry(provider, id, entry)
     }
 

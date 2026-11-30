@@ -7,6 +7,7 @@ fn inspection_matches_wire_and_preserves_injection_coordinates() {
         Protocol::OpenAiChat,
         Protocol::OpenAiResponses,
         Protocol::AnthropicMessages,
+        Protocol::GeminiGenerateContent,
     ] {
         let cfg = LlmConfig {
             protocol,

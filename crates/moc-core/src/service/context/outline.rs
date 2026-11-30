@@ -76,6 +76,24 @@ pub(super) fn build(
     }
     if let Some(tools) = inspection.body.get("tools").and_then(Value::as_array) {
         for tool in tools {
+            if let Some(declarations) = tool.get("functionDeclarations").and_then(Value::as_array) {
+                for decl in declarations {
+                    let name = decl
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| t!("core.outline.tool_def").into_owned());
+                    add_text(
+                        &mut view,
+                        "tools",
+                        name,
+                        Some(t!("core.outline.tool_def_schema").into_owned()),
+                        "json",
+                        serde_json::to_string_pretty(decl).expect("JSON 值总能序列化"),
+                    );
+                }
+                continue;
+            }
             let name = tool
                 .pointer("/function/name")
                 .or_else(|| tool.get("name"))
@@ -294,6 +312,7 @@ fn render_content(value: &Value, out: &mut String) {
             let mut readable = false;
             for key in [
                 "content",
+                "parts",
                 "text",
                 "thinking",
                 "reasoning_content",
@@ -321,24 +340,28 @@ fn render_content(value: &Value, out: &mut String) {
     }
 }
 
-/// 三种协议的工具调用（Chat `tool_calls[]`、Responses `function_call`、Anthropic `tool_use`）
-/// 统一写成 `tool-call` 代码块：`{name, id, arguments}`，字符串参数先按 JSON 解析，前端据此渲染卡片。
+/// 四种协议的工具调用（Chat `tool_calls[]`、Responses `function_call`、Anthropic `tool_use`、
+/// Gemini `functionCall`）统一写成 `tool-call` 代码块：`{name, id, arguments}`，字符串参数先按 JSON 解析，前端据此渲染卡片。
 fn render_tool_call(object: &serde_json::Map<String, Value>, out: &mut String) -> bool {
-    let (id, name, arguments) = match object.get("type").and_then(Value::as_str) {
-        Some("function_call") => (
-            object.get("call_id"),
-            object.get("name"),
-            object.get("arguments"),
-        ),
-        Some("tool_use") => (object.get("id"), object.get("name"), object.get("input")),
-        _ => match object.get("function") {
-            Some(function) => (
-                object.get("id"),
-                function.get("name"),
-                function.get("arguments"),
+    let (id, name, arguments) = if let Some(fc) = object.get("functionCall").and_then(Value::as_object) {
+        (fc.get("id"), fc.get("name"), fc.get("args"))
+    } else {
+        match object.get("type").and_then(Value::as_str) {
+            Some("function_call") => (
+                object.get("call_id"),
+                object.get("name"),
+                object.get("arguments"),
             ),
-            None => return false,
-        },
+            Some("tool_use") => (object.get("id"), object.get("name"), object.get("input")),
+            _ => match object.get("function") {
+                Some(function) => (
+                    object.get("id"),
+                    function.get("name"),
+                    function.get("arguments"),
+                ),
+                None => return false,
+            },
+        }
     };
     let Some(name) = name.and_then(Value::as_str) else {
         return false;
@@ -384,6 +407,7 @@ mod tests {
             serde_json::json!({"type": "function_call", "call_id": "call_1", "name": "read", "arguments": "{\"path\":\"a.rs\"}"}),
             serde_json::json!({"type": "tool_use", "id": "call_1", "name": "read", "input": {"path": "a.rs"}}),
             serde_json::json!({"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.rs\"}"}}]}),
+            serde_json::json!({"role": "model", "parts": [{"functionCall": {"id": "call_1", "name": "read", "args": {"path": "a.rs"}}}]}),
         ] {
             let mut out = String::new();
             render_content(&wire, &mut out);

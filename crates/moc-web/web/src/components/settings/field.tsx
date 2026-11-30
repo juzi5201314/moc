@@ -720,9 +720,12 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
     );
   } else if (isProviderEndpoint) {
     wide = false;
+    const rawApi = getPath(doc.effective, ["providers", field.path[1], "api"]);
+    const providerApi = typeof rawApi === "string" ? rawApi : undefined;
     editor = (
       <EndpointEditor
         path={field.path}
+        api={providerApi}
         explicit={explicit}
         fallback={fallback}
         onError={setError}

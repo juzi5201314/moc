@@ -438,6 +438,10 @@ pub(crate) fn cache_options(
     session_id: &str,
 ) -> Option<CacheConfig> {
     use crate::config::model::CachePolicy;
+    if model.llm.protocol == moc_llm::Protocol::GeminiGenerateContent {
+        // Gemini 使用服务端隐式前缀缓存与显式 `cachedContent`，无需客户端缓存键或断点。
+        return None;
+    }
     let anthropic = model.llm.protocol == moc_llm::Protocol::AnthropicMessages;
     if model.cache == CachePolicy::Off || (!model.supports_prompt_cache_key && !anthropic) {
         return None;
@@ -562,6 +566,12 @@ mod tests {
                 json!({"seed":-42,"stop":["END"],"parallel_tool_calls":false}),
                 json!({"frequency_penalty":-0.5,"seed":-42,"stop":["END"],"tool_choice":"none","stream_options":{"include_usage":false}}),
             ),
+            (
+                "gemini_generate_content",
+                json!({"generationConfig":{"thinkingConfig":{"thinkingLevel":"medium","includeThoughts":false},"temperature":0.4}}),
+                json!({"generationConfig":{"topK":32}}),
+                json!({"generationConfig":{"temperature":0.4,"topK":32,"maxOutputTokens":32000,"thinkingConfig":{"thinkingLevel":"high","includeThoughts":false}}}),
+            ),
         ] {
             let directory = tempfile::tempdir().expect("临时目录");
             let boot = crate::CoreConfig {
@@ -614,7 +624,7 @@ mod tests {
                 assert_eq!(body["text"]["verbosity"], "low");
                 assert_eq!(body["prompt_cache_key"], "shared");
             }
-            if api != "anthropic_messages" {
+            if api != "anthropic_messages" && api != "gemini_generate_content" {
                 assert_eq!(body["parallel_tool_calls"], false);
             }
             let off_model = config.resolve_model("p/m:off").expect("关闭思考");
@@ -642,9 +652,68 @@ mod tests {
                             .is_none()
                     );
                 }
+                "gemini_generate_content" => {
+                    assert!(off.pointer("/generationConfig/thinkingConfig").is_none());
+                }
                 _ => assert_eq!(off["reasoning_effort"], "none"),
             }
         }
+    }
+
+    #[test]
+    fn gemini_budget_zero_switches_to_dynamic_budget_when_session_enables_thinking() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let boot = crate::CoreConfig {
+            home: dir.path().join("home"),
+            cwd: dir.path().join("repo"),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&boot.home).expect("创建 home");
+        std::fs::create_dir_all(&boot.cwd).expect("创建工作区");
+        std::fs::write(
+            boot.home.join("config.toml"),
+            r#"
+[providers.g]
+api = "gemini_generate_content"
+base_url = "https://generativelanguage.googleapis.com"
+api_key = "test-key"
+
+[providers.g.models."gemini-2.5-flash"]
+reasoning = true
+
+[providers.g.models."gemini-2.5-flash".compat.extra_body.generationConfig.thinkingConfig]
+thinkingBudget = 0
+"#,
+        )
+        .expect("写入配置");
+        let config = crate::ResolvedConfig::load(&boot).expect("加载配置");
+        // 未指定等级时沿用默认关闭（thinkingBudget = 0）。
+        let default_model = config.resolve_model("g/gemini-2.5-flash").expect("解析默认");
+        assert_eq!(default_model.thinking_level, crate::ThinkingLevel::Off);
+
+        // 会话显式开启思考时，必须切到 thinkingBudget = -1 而非发送 Gemini 2.5 不支持的 thinkingLevel。
+        let high_model = config
+            .resolve_model("g/gemini-2.5-flash:high")
+            .expect("解析开启思考");
+        let req = build_request(
+            &high_model,
+            &config,
+            vec![Message::user_text("hi")],
+            Vec::new(),
+            "session",
+            CacheAnchors::default(),
+        );
+        let body = moc_llm::inspect_request(&high_model.llm, &req, true)
+            .expect("编码成功")
+            .body;
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            -1
+        );
+        assert!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+                .is_none()
+        );
     }
     /// project_input 所需的 anchors 与解析配置；返回临时目录保活。
     fn attach_fixture() -> (

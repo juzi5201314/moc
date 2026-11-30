@@ -21,6 +21,7 @@ fn path_of(protocol: Protocol) -> &'static str {
         Protocol::OpenAiChat => "/v1/chat/completions",
         Protocol::OpenAiResponses => "/v1/responses",
         Protocol::AnthropicMessages => "/v1/messages",
+        Protocol::GeminiGenerateContent => "/v1/models/test-model:generateContent",
     }
 }
 
@@ -37,6 +38,12 @@ fn ok_response(protocol: Protocol) -> Value {
         Protocol::AnthropicMessages => json!({
             "content": [{"type": "text", "text": "ok"}],
             "stop_reason": "end_turn",
+        }),
+        Protocol::GeminiGenerateContent => json!({
+            "candidates": [{
+                "content": {"role": "model", "parts": [{"text": "ok"}]},
+                "finishReason": "STOP"
+            }]
         }),
     }
 }
