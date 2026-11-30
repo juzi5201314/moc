@@ -1017,4 +1017,76 @@ describe("applyUpdate", () => {
     expect(view.blocks.filter((b) => b.kind === "status")).toHaveLength(0);
     expect(view.blocks.filter((b) => b.kind === "footer")).toHaveLength(0);
   });
+
+  it("纯空白正文在历史回放与直播中均不生成文本块且保持 text_spans 对齐", () => {
+    const restored = entriesToBlocks([
+      {
+        id: "a1",
+        at_ms: 5000,
+        message: {
+          role: "Assistant",
+          content: [
+            { Text: "\n\n\n\n" },
+            { ToolCall: { id: "c1", name: "read", arguments: "{}" } },
+            { Text: "实际说明" },
+          ],
+        },
+        response: {
+          model: "m",
+          text_spans: [
+            { start_ms: 1000, end_ms: 1100 },
+            { start_ms: 4000, end_ms: 4500 },
+          ],
+        },
+      },
+    ]);
+    const restoredTexts = restored.filter((block) => block.kind === "text");
+    expect(restoredTexts).toMatchObject([{ text: "实际说明", startMs: 4000, endMs: 4500 }]);
+
+    const view = createView(INFO);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p1", model: "m", at_ms: 100 }, 100);
+    applyUpdate(
+      view,
+      { type: "assistant_delta", prompt_id: "p1", delta: { type: "text", delta: "\n\n" } },
+      200,
+    );
+    applyUpdate(
+      view,
+      {
+        type: "tool_started",
+        prompt_id: "p1",
+        tool_call_id: "c1",
+        name: "read",
+        arguments: "{}",
+      },
+      300,
+    );
+    expect(view.blocks.filter((block) => block.kind === "text")).toHaveLength(0);
+
+    applyUpdate(view, { type: "generation_started", prompt_id: "p1" }, 400);
+    applyUpdate(
+      view,
+      { type: "assistant_delta", prompt_id: "p1", delta: { type: "text", delta: "\n\n" } },
+      500,
+    );
+    applyUpdate(
+      view,
+      { type: "assistant_delta", prompt_id: "p1", delta: { type: "text", delta: "完成" } },
+      600,
+    );
+    applyUpdate(
+      view,
+      {
+        type: "prompt_finished",
+        prompt_id: "p1",
+        message: { role: "Assistant", content: [{ Text: "\n\n完成" }] },
+        finish_reason: "Stop",
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      700,
+    );
+    expect(view.blocks.filter((block) => block.kind === "text")).toMatchObject([
+      { text: "\n\n完成", startMs: 600, endMs: 600 },
+    ]);
+  });
 });

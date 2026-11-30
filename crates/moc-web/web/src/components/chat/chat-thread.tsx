@@ -433,7 +433,7 @@ const TurnView = memo(function TurnView({
         ) : (
           <UserMessage block={turn.user} context={context} />
         ))}
-      {(turn.segments.length > 0 || live) && (
+      {(turn.segments.length > 0 || turn.texts.length > 0 || live) && (
         <AssistantTurn
           turn={turn}
           last={last}

@@ -36,6 +36,7 @@ export type Turn = {
 
 function pushSegment(turn: Turn, block: Block): void {
   if (block.kind === "text") {
+    if (!block.text.trim()) return;
     turn.segments.push({ kind: "text", id: block.id, block });
     return;
   }
@@ -322,12 +323,14 @@ export function turnDurationMs(turn: Turn): number | undefined {
 
 /**
  * 外层「工作了」的时长：与内层同一口径，算到最终回复的首个增量；
- * 没有最终回复或缺时间窗（旧会话）时取整轮耗时。
+ * 没有最终回复或缺首字时间窗时止于 footer 时刻（与 workParts 末段一致，避免同轮重试、
+ * 续跑或重连后 footer.durationMs 只计入最后一次提示而比内层段更短）；缺起始时刻时退回整轮耗时。
  */
 export function workDurationMs(turn: Turn, final: TextBlock | undefined): number | undefined {
   const startedAt = turnStartMs(turn);
-  if (final?.startMs === undefined || startedAt === undefined) return turnDurationMs(turn);
-  return Math.max(1000, final.startMs - startedAt);
+  const endMs = final?.startMs ?? turn.footer?.atMs;
+  if (endMs !== undefined && startedAt !== undefined) return Math.max(1000, endMs - startedAt);
+  return turnDurationMs(turn);
 }
 
 /** 常显片段：计划卡、告警、交付结果与任务通知不进任何折叠，按原位显示。 */

@@ -174,6 +174,8 @@ export type LiveTurn = {
   /** 本轮生成最近创建的思考块 id；不受 `tool_preview` 清空，供末尾 `usage` 回填思考 token。 */
   lastReasoningId?: string;
   textId?: string;
+  /** 尚未见到非空白字符的前导文本缓冲；只有真正落出可见字符才建正文块，避免纯空白切碎工作段。 */
+  pendingText?: string;
   /** 活动块的位置提示；历史前插/回退后用 id 校验并重新定位。 */
   reasoningIndex?: number;
   textIndex?: number;
@@ -515,7 +517,9 @@ export function entriesToBlocks(
           } else if ("Text" in part) {
             if (!part.Text) continue;
             hasText = true;
+            // text_spans 与响应里每个非空 Text 部分按序一一对应，跳过纯空白前必须先推进下标。
             const span = entry.response?.text_spans?.[textIndex++];
+            if (!part.Text.trim()) continue;
             blocks.push({
               kind: "text",
               id: nextId(),
@@ -635,7 +639,9 @@ export function attachEntryIds(blocks: Block[], entries: TranscriptEntry[]): voi
   );
   backfill(
     blocks,
-    entries.filter((entry) => entry.message.role === "Assistant" && messageText(entry.message)),
+    entries.filter(
+      (entry) => entry.message.role === "Assistant" && messageText(entry.message).trim(),
+    ),
     "text",
   );
 }
@@ -650,6 +656,7 @@ function backfill(blocks: Block[], entries: TranscriptEntry[], kind: "user" | "t
   for (let index = blocks.length - 1; index >= 0 && cursor >= 0; index--) {
     const block = blocks[index];
     if (block.kind !== kind || (block.kind !== "user" && block.kind !== "text")) continue;
+    if (kind === "text" && !block.text.trim()) continue;
     if (block.entryId) {
       while (cursor >= 0 && entries[cursor].id !== block.entryId) cursor--;
       cursor--;
@@ -912,6 +919,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       live.lastReasoningId = undefined;
       live.textId = undefined;
       live.textIndex = undefined;
+      live.pendingText = undefined;
       live.generationBlockIds = [];
       live.generationCommitted = false;
       break;
@@ -928,6 +936,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         );
         live.textId = undefined;
         live.textIndex = undefined;
+        live.pendingText = undefined;
         live.reasoningId = undefined;
         live.reasoningIndex = undefined;
         live.lastReasoningId = undefined;
@@ -988,21 +997,26 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
         if (block?.kind === "reasoning") block.text += delta.delta;
       } else if (delta.type === "text") {
+        if (!delta.delta) break;
         clearTransientNotice(view, update.prompt_id);
         closeReasoning(view, now);
-        let block = live.textId ? liveBlock(view, "text") : undefined;
+        const block = live.textId ? liveBlock(view, "text") : undefined;
         if (block?.kind !== "text") {
+          const combined = (live.pendingText ?? "") + delta.delta;
+          if (!combined.trim()) {
+            live.pendingText = combined;
+            break;
+          }
+          live.pendingText = undefined;
           const id = nextId(view);
-          view.blocks.push({ kind: "text", id, text: "", startMs: now, endMs: now });
+          view.blocks.push({ kind: "text", id, text: combined, startMs: now, endMs: now });
           live.textId = id;
           live.textIndex = view.blocks.length - 1;
           trackLiveBlock(view, id);
-          block = view.blocks.at(-1);
+          break;
         }
-        if (block?.kind === "text") {
-          block.text += delta.delta;
-          block.endMs = now;
-        }
+        block.text += delta.delta;
+        block.endMs = now;
       }
       break;
     }
@@ -1014,6 +1028,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         closeReasoning(view, now);
         live.textId = undefined;
         live.textIndex = undefined;
+        live.pendingText = undefined;
         live.reasoningId = undefined;
         live.reasoningIndex = undefined;
         block = newTool(nextId(view), update.preview_id, update.name ?? t("tm.tool"), "", now);
@@ -1040,7 +1055,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "tool_started": {
       clearTransientNotice(view, update.prompt_id);
       closeReasoning(view, now);
-      if (view.live) view.live.generationCommitted = true;
+      if (view.live) {
+        view.live.generationCommitted = true;
+        if (!update.parent_tool_call_id) view.live.pendingText = undefined;
+      }
       const existing = findTool(view.blocks, update.tool_call_id);
       if (existing) {
         existing.name = update.name;
@@ -1147,8 +1165,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       resolveToolPreviews(view);
       closeReasoning(view, now);
       const live = view.live;
-      // 最后一轮的正文与思考以权威 message 为准。
-      const text = messageText(update.message);
+      // 最后一轮的正文与思考以权威 message 为准；纯空白（如工具前换行）不作为正文块落入对话流。
+      const rawText = messageText(update.message);
+      const text = rawText.trim() ? rawText : "";
       const reasoning = update.message.content.map(reasoningText).join("");
       if (live) {
         if (!reconcileGenerationText(view, "text", text) && text) {

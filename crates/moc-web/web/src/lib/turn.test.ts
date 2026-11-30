@@ -8,6 +8,8 @@ import {
   groupTurns,
   summarizeActivity,
   turnDurationMs,
+  workDurationMs,
+  workParts,
 } from "@/lib/turn";
 
 function tool(name: string, extra: Partial<ToolBlock> = {}): Block {
@@ -270,5 +272,34 @@ describe("turnDurationMs", () => {
       { kind: "footer", id: "f1", atMs: 40_000 },
     ]);
     expect(turnDurationMs(turn)).toBe(30_000);
+  });
+
+  it("纯空白正文不切分工作段，无最终正文时外层时长与内层同口径", () => {
+    const flatTurn = firstTurn([
+      { ...userBlock("u1"), atMs: 0 },
+      tool("read", { id: "t1", atMs: 1000 }),
+      { kind: "text", id: "blank", text: "\n\n\n\n", startMs: 5000, endMs: 5100 },
+      tool("grep", { id: "t2", atMs: 6000 }),
+      { kind: "footer", id: "f1", atMs: 60_000, durationMs: 10_000 },
+    ]);
+    expect(workParts(flatTurn)).toHaveLength(1);
+    expect(workDurationMs(flatTurn, undefined)).toBe(60_000);
+
+    // 同轮有中间正文但最终重试以失败收尾（无最终正文，footer.durationMs 只计最后一次重试）：
+    // 外层时长仍应从轮次起点算到 footer.atMs，不能短于内层段。
+    const retriedTurn = firstTurn([
+      { ...userBlock("u2"), atMs: 0 },
+      tool("read", { id: "t1", atMs: 1000 }),
+      { kind: "text", id: "mid", text: "继续排查", startMs: 300_000, endMs: 301_000 },
+      tool("grep", { id: "t2", atMs: 302_000 }),
+      { kind: "footer", id: "f2", atMs: 1_800_000, durationMs: 479_000 },
+    ]);
+    const parts = workParts(retriedTurn);
+    expect(parts.map((part) => (part.kind === "work" ? part.durationMs : "text"))).toEqual([
+      300_000,
+      "text",
+      1_499_000,
+    ]);
+    expect(workDurationMs(retriedTurn, undefined)).toBe(1_800_000);
   });
 });
