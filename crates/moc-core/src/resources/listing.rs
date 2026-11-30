@@ -26,9 +26,10 @@ pub fn list(context: &ResourceContext<'_>, input: &str) -> Result<ResourceListin
             uri: input.to_owned(),
             entries: [
                 "local://",
-                "artifact://jobs",
                 "artifact://artifacts",
                 "artifact://widgets",
+                "artifact://outputs",
+                "artifact://jobs",
                 "artifact://browser",
                 "history://",
                 "skill://",
@@ -89,9 +90,10 @@ pub(super) fn list_artifact(
 ) -> Result<Vec<ListedEntry>, ResourceError> {
     if input == "artifact://" {
         return Ok(vec![
-            ListedEntry::namespace("artifact://jobs"),
             ListedEntry::namespace("artifact://artifacts"),
             ListedEntry::namespace("artifact://widgets"),
+            ListedEntry::namespace("artifact://outputs"),
+            ListedEntry::namespace("artifact://jobs"),
             ListedEntry::namespace("artifact://browser"),
         ]);
     }
@@ -99,6 +101,7 @@ pub(super) fn list_artifact(
         .map_err(|error| ResourceError::new("E_ARTIFACT_URI", error.message))?;
     let (prefix, root) = match uri.authority() {
         "jobs" => ("artifact://jobs/", context.paths.jobs()),
+        "outputs" => ("artifact://outputs/", context.paths.outputs()),
         "artifacts" => ("artifact://artifacts/", context.paths.artifacts()),
         "widgets" => ("artifact://widgets/", context.paths.widgets()),
         "browser" => ("artifact://browser/", context.paths.browser()),

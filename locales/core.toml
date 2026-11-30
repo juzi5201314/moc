@@ -1594,6 +1594,7 @@ footer = { zh = "文件大小合计不含临时缓存，且不跟随符号链接
 [core.inspect.group]
 plans = { zh = "Plans · local://", en = "Plans · local://" }
 artifacts = { zh = "Artifacts · artifact://artifacts/", en = "Artifacts · artifact://artifacts/" }
+outputs = { zh = "Outputs · artifact://outputs/", en = "Outputs · artifact://outputs/" }
 browser = { zh = "Browser · artifact://browser/", en = "Browser · artifact://browser/" }
 jobs = { zh = "Jobs · artifact://jobs/", en = "Jobs · artifact://jobs/" }
 compaction = { zh = "Compaction", en = "Compaction" }

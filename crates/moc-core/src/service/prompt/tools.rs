@@ -207,6 +207,22 @@ fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
     })
 }
 
+/// 只读模式（Ask / Plan）下仅放行针对 `artifact://artifacts/...` 的 `write` / `edit` 调用；
+/// `edit` 禁止附带 `move`（防止经 `target_path` 旁路改写工作区）。
+fn is_user_artifact_mutation(name: &str, raw_arguments: &str) -> bool {
+    let Ok(args) = serde_json::from_str::<Value>(raw_arguments) else {
+        return false;
+    };
+    match name {
+        "write" => crate::tools::write::parse_args(args)
+            .is_ok_and(|parsed| crate::resources::is_user_artifact_uri(&parsed.path)),
+        "edit" => crate::tools::edit::parse_requests(args).is_ok_and(|request| {
+            request.move_lines.is_none() && crate::resources::is_user_artifact_uri(&request.path)
+        }),
+        _ => false,
+    }
+}
+
 async fn execute_tool(
     inner: &CoreInner,
     ctx: &ToolCtx,
@@ -257,10 +273,19 @@ async fn execute_tool(
         ));
     }
     if !tool.permitted_in(ctx.execution_engine(), ctx.mode) {
-        return Ok(ToolOutcome::failure(
-            "E_MODE",
-            "This tool is not allowed in the current mode",
-        ));
+        let allow_user_artifact = matches!(
+            ctx.mode,
+            crate::service::mode::Mode::Ask | crate::service::mode::Mode::Plan
+        ) && matches!(name, "write" | "edit")
+            && tool.permitted_in(ctx.execution_engine(), crate::service::mode::Mode::Default);
+        if !(allow_user_artifact && is_user_artifact_mutation(name, arguments)) {
+            let message = if allow_user_artifact {
+                "In read-only mode, write/edit is only allowed for session user artifacts (artifact://artifacts/<name>); workspace files cannot be modified"
+            } else {
+                "This tool is not allowed in the current mode"
+            };
+            return Ok(ToolOutcome::failure("E_MODE", message));
+        }
     }
     if !crate::service::mode::tool_enabled(
         name,

@@ -91,8 +91,14 @@ impl SessionPaths {
         self.sidecar.join("jobs")
     }
 
+    /// 面向用户的会话工件目录：`<sidecar>/artifacts/<name>`，允许模型经 `write`/`edit` 主动写入 `artifact://artifacts/<name>`。
     pub fn artifacts(&self) -> PathBuf {
         self.sidecar.join("artifacts")
+    }
+
+    /// 工具截断输出与 `web_fetch` 网页快照目录：`<sidecar>/outputs/`，只读暴露为 `artifact://outputs/<file>`。
+    pub fn outputs(&self) -> PathBuf {
+        self.sidecar.join("outputs")
     }
 
     /// 会话私有交互组件目录：`<sidecar>/widgets/<name>.html`，仅允许 `artifact://widgets/*.html` 读写。

@@ -207,6 +207,10 @@ fn ensure_farm(paths: &SessionPaths, skills: &SkillIndex) -> std::io::Result<Pat
     let sidecar = if compressed { "../../../.." } else { "../.." };
     link(&artifact.join("jobs"), &Path::new(sidecar).join("jobs"))?;
     link(
+        &artifact.join("outputs"),
+        &Path::new(sidecar).join("outputs"),
+    )?;
+    link(
         &artifact.join("artifacts"),
         &Path::new(sidecar).join("artifacts"),
     )?;
@@ -361,6 +365,7 @@ fn direct_target(
             let (kind, rest) = remainder.split_once('/').unwrap_or((remainder, ""));
             match kind {
                 "jobs" => Ok(paths.jobs().join(rest)),
+                "outputs" => Ok(paths.outputs().join(rest)),
                 "artifacts" => Ok(paths.artifacts().join(rest)),
                 "browser" => Ok(paths.browser().join(rest)),
                 _ => Ok(unsupported_path(paths, scheme, remainder)),
@@ -643,12 +648,14 @@ mod windows_tests {
         let root = tempfile::tempdir().expect("临时目录");
         let paths = paths(root.path());
         fs::create_dir_all(paths.jobs()).expect("jobs");
+        fs::create_dir_all(paths.outputs()).expect("outputs");
         fs::create_dir_all(paths.artifacts()).expect("artifacts");
         fs::create_dir_all(paths.browser()).expect("browser");
         fs::create_dir_all(paths.plans()).expect("plans");
         fs::create_dir_all(paths.compaction()).expect("compaction");
         fs::write(paths.jobs().join("job_1.log"), "job").expect("job");
-        fs::write(paths.artifacts().join("out.txt"), "out").expect("artifact");
+        fs::write(paths.outputs().join("out.txt"), "output").expect("output");
+        fs::write(paths.artifacts().join("report.md"), "report").expect("artifact");
         fs::write(paths.browser().join("shot.png"), "shot").expect("browser");
         fs::write(paths.plans().join("plan_1.md"), "plan").expect("plan");
         fs::write(paths.compaction().join("INDEX.md"), "index").expect("index");
@@ -659,7 +666,8 @@ mod windows_tests {
             fs::read_to_string(path).expect("读取")
         };
         assert_eq!(read("artifact", "jobs/job_1.log"), "job");
-        assert_eq!(read("artifact", "artifacts/out.txt"), "out");
+        assert_eq!(read("artifact", "outputs/out.txt"), "output");
+        assert_eq!(read("artifact", "artifacts/report.md"), "report");
         assert_eq!(read("artifact", "browser/shot.png"), "shot");
         assert_eq!(read("local", "plan_1.md"), "plan");
         assert_eq!(read("history", "transcript"), "{}\n");

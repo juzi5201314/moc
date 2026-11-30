@@ -549,8 +549,12 @@ export async function reloadFromDisk(sessionId: string, key: string): Promise<vo
 export function noteExternalChange(sessionId: string): void {
   for (const tab of session(useFiles.getState(), sessionId).tabs) {
     if (tab.target.kind === "resource") {
-      // 可写会话交互组件（artifact://widgets/*.html）支持在右侧预览中跟随 write/edit 热刷新。
-      if (!tab.target.uri.startsWith("artifact://widgets/")) continue;
+      // 可写会话工件（artifact://artifacts/* 与 artifact://widgets/*.html）支持在右侧预览中跟随 write/edit 热刷新。
+      if (
+        !tab.target.uri.startsWith("artifact://widgets/") &&
+        !tab.target.uri.startsWith("artifact://artifacts/")
+      )
+        continue;
       const uri = tab.target.uri;
       const key = targetKey(tab.target);
       void rpc
@@ -917,7 +921,11 @@ rpc.on("session/update", ({ session_id: sessionId, update }: SessionUpdateParams
     (update.type === "tool_finished" &&
       update.status === "completed" &&
       (update.name === "write" || update.name === "edit") &&
-      (update.diff?.files ?? []).some((file) => file.path.startsWith("artifact://widgets/")))
+      (update.diff?.files ?? []).some(
+        (file) =>
+          file.path.startsWith("artifact://widgets/") ||
+          file.path.startsWith("artifact://artifacts/"),
+      ))
   ) {
     noteRefresh(sessionId);
   }

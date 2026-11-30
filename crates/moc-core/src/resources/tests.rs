@@ -72,14 +72,15 @@ fn artifact_namespaces_list_files_and_expose_scan_entries() {
     };
     assert_eq!(
         listing,
-        "artifact://jobs  1 files\nartifact://artifacts  1 files\nartifact://widgets  0 files\nartifact://browser  0 files"
+        "artifact://artifacts  1 files\nartifact://widgets  0 files\nartifact://outputs  0 files\nartifact://jobs  1 files\nartifact://browser  0 files"
     );
     assert_eq!(
         entries,
         &vec![
-            ("artifact://jobs/".to_owned(), paths.jobs()),
             ("artifact://artifacts/".to_owned(), paths.artifacts()),
             ("artifact://widgets/".to_owned(), paths.widgets()),
+            ("artifact://outputs/".to_owned(), paths.outputs()),
+            ("artifact://jobs/".to_owned(), paths.jobs()),
             ("artifact://browser/".to_owned(), paths.browser()),
         ]
     );
@@ -360,9 +361,10 @@ fn list_exposes_namespaces_as_structured_entries() {
         uris,
         [
             ("local://", true),
-            ("artifact://jobs", true),
             ("artifact://artifacts", true),
             ("artifact://widgets", true),
+            ("artifact://outputs", true),
+            ("artifact://jobs", true),
             ("artifact://browser", true),
             ("history://", true),
             ("skill://", true),
@@ -419,7 +421,31 @@ fn widget_artifact_write_enforces_safe_filename_and_preserves_read_only_uris() {
         ResourceBacking::File(resolved.path.clone())
     );
 
-    // 非法文件名、非 .html、子目录与路径穿越一律拒绝。
+    // 面向用户的 artifact://artifacts/<name> 同样可写/可编辑，支持任意单层安全 ASCII 文本文件名。
+    let report =
+        ResourceRouter::resolve_write(&paths, "artifact://artifacts/research-report.md", true)
+            .expect("合法用户工件 URI")
+            .expect("属于内部资源");
+    assert_eq!(report.uri, "artifact://artifacts/research-report.md");
+    assert!(
+        report
+            .path
+            .starts_with(paths.artifacts().canonicalize().unwrap())
+    );
+    fs::write(&report.path, "# Report\n").unwrap();
+    let existing_report =
+        ResourceRouter::resolve_write(&paths, "artifact://artifacts/research-report.md", false)
+            .expect("已存在用户工件")
+            .expect("内部资源");
+    assert_eq!(existing_report.path, report.path);
+    assert!(is_user_artifact_uri(
+        "artifact://artifacts/research-report.md"
+    ));
+    assert!(!is_user_artifact_uri("artifact://outputs/out.txt"));
+    assert!(!is_user_artifact_uri("artifact://widgets/logo-lab.html"));
+    assert!(!is_user_artifact_uri("src/report.md"));
+
+    // 非法文件名、子目录与路径穿越一律拒绝。
     for bad in [
         "artifact://widgets/.hidden.html",
         "artifact://widgets/demo.js",
@@ -427,17 +453,23 @@ fn widget_artifact_write_enforces_safe_filename_and_preserves_read_only_uris() {
         "artifact://widgets/sub/demo.html",
         "artifact://widgets/space name.html",
         "artifact://widgets/.html",
+        "artifact://artifacts/.hidden.md",
+        "artifact://artifacts/-lead.md",
+        "artifact://artifacts/report.",
+        "artifact://artifacts/a..b.md",
+        "artifact://artifacts/sub/report.md",
+        "artifact://artifacts/space name.md",
     ] {
         assert!(
             ResourceRouter::resolve_write(&paths, bad, true).is_err(),
-            "应拒绝非法 widget URI: {bad}"
+            "应拒绝非法可写 URI: {bad}"
         );
     }
 
     // 其余内部 URI 继续严格保持只读。
     for readonly in [
         "artifact://jobs/job_1.log",
-        "artifact://artifacts/out.txt",
+        "artifact://outputs/out.txt",
         "artifact://browser/shot.png",
         "local://plan_1.md",
         "skill://demo/SKILL.md",

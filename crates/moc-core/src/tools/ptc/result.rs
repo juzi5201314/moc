@@ -103,7 +103,7 @@ pub(super) async fn script_result(
 pub(super) async fn recover_children(ctx: &ToolCtx, outcome: &mut ToolOutcome) {
     let path = ctx
         .paths
-        .artifacts()
+        .outputs()
         .join(format!("{}-execute-results.txt", crate::ids::entry_id()));
     let target = path.clone();
     let transcript = ctx.paths.transcript.clone();

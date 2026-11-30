@@ -383,7 +383,7 @@ mod tests {
         let mut response = ExtractResponse {
             results: (0..20)
                 .map(|index| ExtractResult {
-                    artifact: Some(format!("artifact://artifacts/web-{index}.md")),
+                    artifact: Some(format!("artifact://outputs/web-{index}.md")),
                     ..page.clone()
                 })
                 .collect(),

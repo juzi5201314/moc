@@ -259,3 +259,193 @@ async fn tool_documents_preserve_visibility_and_read_only_boundaries() {
     assert!(read_only.is_ok(), "plan 仍可读取目标");
     harness.close().await;
 }
+
+/// Ask 与 Plan 只读模式下仅放行对 `artifact://artifacts/<name>` 的 write/edit，
+/// 工作区文件、widgets/outputs 与 edit move 仍严格返回 E_MODE。
+#[tokio::test]
+async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
+    use moc_protocol::{InputPart, PromptMode, PromptParams, SessionEngine, SessionPrompt};
+    use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    for (label, plan_active, mode) in [("ask", false, Some(PromptMode::Ask)), ("plan", true, None)]
+    {
+        let upstream = MockServer::builder().start().await;
+        let harness = support::Harness::new(&upstream.uri(), "openai_chat", "").await;
+        let session = if plan_active {
+            harness.session_plan(SessionEngine::Standard).await
+        } else {
+            harness.session(SessionEngine::Standard).await
+        };
+        let cwd = harness.root.path().join("work");
+        let counter = Arc::new(AtomicUsize::new(0));
+        let req_counter = Arc::clone(&counter);
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(move |request: &wiremock::Request| {
+                let step = req_counter.fetch_add(1, Ordering::SeqCst);
+                let body = match step {
+                    0 => support::tool_stream(vec![
+                        (
+                            "write_artifact",
+                            "write",
+                            json!({
+                                "path": "artifact://artifacts/research-report.md",
+                                "content": "# Research\ndraft\n"
+                            }),
+                        ),
+                        (
+                            "write_workspace",
+                            "write",
+                            json!({
+                                "path": "forbidden.txt",
+                                "content": "nope\n"
+                            }),
+                        ),
+                        (
+                            "write_widget",
+                            "write",
+                            json!({
+                                "path": "artifact://widgets/demo.html",
+                                "content": "<div>nope</div>\n"
+                            }),
+                        ),
+                        (
+                            "write_output",
+                            "write",
+                            json!({
+                                "path": "artifact://outputs/out.txt",
+                                "content": "nope\n"
+                            }),
+                        ),
+                    ]),
+                    1 => support::tool_stream(vec![(
+                        "read_artifact",
+                        "read",
+                        json!({"path": "artifact://artifacts/research-report.md"}),
+                    )]),
+                    2 => {
+                        // 从上一步 read 结果头部提取 `[artifact://artifacts/research-report.md#TAG]` 锚点。
+                        let req_text = String::from_utf8_lossy(&request.body);
+                        let marker = "[artifact://artifacts/research-report.md#";
+                        let start = req_text
+                            .find(marker)
+                            .expect("read artifact://artifacts/ 必须附带可编辑锚点")
+                            + marker.len();
+                        let tag = &req_text[start..start + 4];
+                        support::tool_stream(vec![
+                            (
+                                "edit_artifact",
+                                "edit",
+                                json!({
+                                    "path": "artifact://artifacts/research-report.md",
+                                    "tag": tag,
+                                    "edits": [{"op": "replace", "from": 2, "to": 2, "text": "refined"}]
+                                }),
+                            ),
+                            (
+                                "edit_move_escape",
+                                "edit",
+                                json!({
+                                    "path": "artifact://artifacts/research-report.md",
+                                    "tag": tag,
+                                    "move": {
+                                        "from": 1,
+                                        "to": 1,
+                                        "target_path": "forbidden.txt",
+                                        "target_tag": "0000"
+                                    }
+                                }),
+                            ),
+                        ])
+                    }
+                    _ => support::text_stream("done"),
+                };
+                ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+            })
+            .mount(&upstream)
+            .await;
+
+        harness
+            .client
+            .call::<SessionPrompt>(PromptParams {
+                session_id: session.clone(),
+                input: vec![InputPart::Text {
+                    text: "写一份调研报告".into(),
+                }],
+                mode,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+            .expect("提示执行");
+
+        let loaded = harness.load(&session).await;
+        let results: Vec<_> = loaded
+            .entries
+            .iter()
+            .flat_map(|entry| entry.message.tool_results())
+            .collect();
+        let find = |id: &str| {
+            results
+                .iter()
+                .find(|result| result.tool_call_id == id)
+                .unwrap_or_else(|| panic!("{label}: 缺少工具结果 {id}"))
+        };
+        assert!(
+            !find("write_artifact").is_error,
+            "{label}: {:?}",
+            find("write_artifact")
+        );
+        assert!(
+            !find("read_artifact").is_error,
+            "{label}: {:?}",
+            find("read_artifact")
+        );
+        assert!(
+            !find("edit_artifact").is_error,
+            "{label}: {:?}",
+            find("edit_artifact")
+        );
+        for blocked in [
+            "write_workspace",
+            "write_widget",
+            "write_output",
+            "edit_move_escape",
+        ] {
+            let res = find(blocked);
+            assert!(
+                res.is_error && res.content.contains("E_MODE"),
+                "{label}/{blocked}: {:?}",
+                res
+            );
+        }
+        assert!(
+            !cwd.join("forbidden.txt").exists(),
+            "{label}: 工作区不得被写入"
+        );
+
+        let workspace_dir = harness
+            .root
+            .path()
+            .join("sessions")
+            .join(moc_core::session::store::encode_cwd(
+                &cwd.canonicalize().unwrap(),
+            ));
+        let written = std::fs::read_to_string(
+            workspace_dir
+                .join(&session)
+                .join("artifacts")
+                .join("research-report.md"),
+        )
+        .expect("用户工件已落盘");
+        assert_eq!(written, "# Research\nrefined\n");
+        harness.close().await;
+    }
+}

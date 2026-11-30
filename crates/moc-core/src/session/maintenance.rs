@@ -49,7 +49,8 @@ impl SessionTable {
                 continue;
             };
             for (directory, days) in [
-                (paths.artifacts(), policy.artifacts_days),
+                // 仅清理临时过程产物（`outputs/`、`browser/`、`jobs/`）；面向用户的 `artifacts/`、`plans/`、`widgets/` 不自动删除。
+                (paths.outputs(), policy.artifacts_days),
                 // `browser/` 归顶层根会话持有，这里只按本会话自身 sidecar 扫描，避免子会话重复扫描或绕过根锁。
                 (paths.sidecar.join("browser"), policy.artifacts_days),
                 (paths.jobs(), policy.logs_days),
@@ -171,7 +172,7 @@ mod tests {
         let parent = "ses_parent000001";
         let child = "ses_child0000001";
         let paths = store.paths_for(root.path(), parent, 1);
-        fs::create_dir_all(paths.artifacts()).await.unwrap();
+        fs::create_dir_all(paths.outputs()).await.unwrap();
         let mut kept = Vec::new();
         let mut transcripts = Vec::new();
         for (id, parent_id, depth, compressed, agent) in [
@@ -195,9 +196,9 @@ mod tests {
                     .await
                     .unwrap();
                 let artifact = if compressed {
-                    session_paths.artifacts()
+                    session_paths.outputs()
                 } else {
-                    paths.artifacts()
+                    paths.outputs()
                 }
                 .join(format!("{id}.txt"));
                 fs::create_dir_all(artifact.parent().unwrap())
@@ -259,7 +260,7 @@ mod tests {
                 transcript.transcript.with_extension("jsonl.recovery.bak"),
             ] {
                 let artifact = transcript
-                    .artifacts()
+                    .outputs()
                     .join(format!("archive-{}.txt", kept.len()));
                 fs::create_dir_all(artifact.parent().unwrap())
                     .await
@@ -285,7 +286,7 @@ mod tests {
         // 子会话位于嵌套的 ses_ 目录中；用真实 zstd 帧覆盖仅在压缩恢复备份中的引用，
         // 同时验证根会话 browser/ 下由子会话引用的截图受保护、未引用的截图会被清理一次。
         let child_paths = &transcripts[1];
-        let artifact = child_paths.artifacts().join("compressed-backup.txt");
+        let artifact = child_paths.outputs().join("compressed-backup.txt");
         fs::write(&artifact, "压缩备份仍引用").await.unwrap();
         let reference = crate::resources::ArtifactStore::new(child_paths.clone())
             .uri_for_path(&artifact)
@@ -309,7 +310,12 @@ mod tests {
         .unwrap();
         kept.push(artifact);
         kept.push(browser_kept);
-        let garbage = paths.artifacts().join("unused.txt");
+        // 面向用户的 artifacts/ 目录不受临时产物过期清理影响，即便没有引用也必须保留。
+        fs::create_dir_all(paths.artifacts()).await.unwrap();
+        let user_artifact = paths.artifacts().join("research-report.md");
+        fs::write(&user_artifact, "# User report\n").await.unwrap();
+        kept.push(user_artifact);
+        let garbage = paths.outputs().join("unused.txt");
         fs::write(&garbage, "未被引用").await.unwrap();
         let browser_garbage = paths.browser().join("unused.png");
         fs::write(&browser_garbage, b"old").await.unwrap();
@@ -364,14 +370,14 @@ mod tests {
         let file = SessionFile::create_with_header(&paths.transcript, &header)
             .await
             .unwrap();
-        std::fs::create_dir_all(paths.artifacts()).unwrap();
+        std::fs::create_dir_all(paths.outputs()).unwrap();
         // Unix 文件名允许反斜杠和双引号，可在当前平台覆盖 JSON 转义路径的匹配。
-        let kept = paths.artifacts().join(if cfg!(windows) {
+        let kept = paths.outputs().join(if cfg!(windows) {
             "kept.txt"
         } else {
             r#"kept\"kept.txt"#
         });
-        let garbage = paths.artifacts().join("unused.txt");
+        let garbage = paths.outputs().join("unused.txt");
         fs::write(&kept, "仍被引用").await.unwrap();
         fs::write(&garbage, "未被引用").await.unwrap();
         let entry = Entry::from_payload(

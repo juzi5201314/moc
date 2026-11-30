@@ -254,7 +254,8 @@ mod tests {
                 .expect("生成输出"),
             at_limit
         );
-        assert!(!paths.artifacts().exists(), "没超预算时不应归档");
+        assert!(!paths.outputs().exists(), "没超预算时不应归档");
+        assert!(!paths.artifacts().exists(), "工具输出不应写入 artifacts/");
         let text = "前中后尾外后前中";
         let result = prepare(text.into(), &config, &ArtifactStore::new(paths.clone()))
             .await
@@ -263,17 +264,18 @@ mod tests {
         assert!(result.ends_with("前中"));
         assert!(!result.contains('\u{fffd}'));
         assert!(
-            result.contains("full output: artifact://"),
-            "省略提示应给出归档 URI"
+            result.contains("full output: artifact://outputs/"),
+            "省略提示应给出 outputs 归档 URI"
         );
         assert!(
             result.contains("read, grep, and bash accept this URI"),
             "省略提示应说明 URI 可直接用于 read/grep/bash"
         );
-        let mut artifacts = tokio::fs::read_dir(paths.artifacts())
+        assert!(!paths.artifacts().exists(), "工具输出不应写入 artifacts/");
+        let mut outputs = tokio::fs::read_dir(paths.outputs())
             .await
             .expect("归档目录");
-        let path = artifacts
+        let path = outputs
             .next_entry()
             .await
             .expect("枚举")
@@ -325,7 +327,8 @@ mod tests {
         .await
         .expect("片段交付");
         assert!(excerpt.contains("artifact://jobs/job.log"));
-        assert!(!paths.artifacts().exists(), "已有输出不再复制归档");
+        assert!(!paths.outputs().exists(), "已有输出不再复制归档");
+        assert!(!paths.artifacts().exists(), "已有输出不应写入 artifacts/");
         assert_eq!(tokio::fs::read_to_string(path).await.expect("原日志"), text);
     }
 }

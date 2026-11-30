@@ -67,7 +67,7 @@ fn render(info: &SessionInfo, paths: &SessionPaths) -> Result<String, crate::Cor
     let sidecar = std::path::absolute(&paths.sidecar)?;
     let mut inventory = Inventory::default();
     sidecar_inventory(&sidecar, false, &mut inventory);
-    for name in ["plans", "artifacts", "jobs"] {
+    for name in ["plans", "artifacts", "outputs", "jobs"] {
         let path = sidecar.join(name);
         if !inventory.groups.iter().any(|group| group.path == path) {
             inventory.groups.push(Group {
@@ -293,6 +293,7 @@ fn group_label(name: &str) -> String {
     match name {
         "plans" => t!("core.inspect.group.plans"),
         "artifacts" => t!("core.inspect.group.artifacts"),
+        "outputs" => t!("core.inspect.group.outputs"),
         "browser" => t!("core.inspect.group.browser"),
         "jobs" => t!("core.inspect.group.jobs"),
         "compaction" => t!("core.inspect.group.compaction"),

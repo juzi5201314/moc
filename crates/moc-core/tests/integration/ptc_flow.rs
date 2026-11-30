@@ -375,7 +375,7 @@ async fn fetch_documents_are_reused_and_readable_through_execute() {
         value["first"]["artifact"]
             .as_str()
             .unwrap()
-            .starts_with("artifact://artifacts/web-")
+            .starts_with("artifact://outputs/web-")
     );
     assert_eq!(value["first"]["artifact"], value["repeated"]["artifact"]);
     assert!(

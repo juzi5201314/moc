@@ -7,7 +7,11 @@ use std::fs;
 
 pub(super) fn scheme_candidates(_context: &ResourceContext<'_>) -> Vec<ResourceCandidate> {
     vec![
-        namespace("artifact://", "current session tool output", "artifact"),
+        namespace(
+            "artifact://",
+            "current session artifacts and outputs",
+            "artifact",
+        ),
         namespace("history://", "current session transcript", "history"),
         namespace("local://", "current session plan files", "local"),
         namespace("skill://", "discovered agent skill", "skill"),
@@ -85,18 +89,23 @@ pub(super) fn context_artifact_candidates(
     let mut values = Vec::new();
     if prefix == "artifact://" {
         values.push(namespace(
-            "artifact://jobs/",
-            "current session job logs",
-            "namespace",
-        ));
-        values.push(namespace(
             "artifact://artifacts/",
-            "current session archived tool output",
+            "user-facing deliverables authored for the user",
             "namespace",
         ));
         values.push(namespace(
             "artifact://widgets/",
             "current session interactive HTML widgets",
+            "namespace",
+        ));
+        values.push(namespace(
+            "artifact://outputs/",
+            "current session archived tool & web outputs",
+            "namespace",
+        ));
+        values.push(namespace(
+            "artifact://jobs/",
+            "current session job logs",
             "namespace",
         ));
         values.push(namespace(

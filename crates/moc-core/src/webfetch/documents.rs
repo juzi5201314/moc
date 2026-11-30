@@ -64,24 +64,33 @@ impl DocumentStore {
         if page.url != url && page.final_url != url {
             return Err(WebFetchFailure::message("web document index URL mismatch"));
         }
-        let file = page
+        let (dir, file) = page
             .artifact
             .as_deref()
-            .and_then(|uri| uri.strip_prefix("artifact://artifacts/"))
-            .filter(|name| Path::new(name).components().count() == 1 && name.starts_with("web-"))
+            .and_then(|uri| {
+                uri.strip_prefix("artifact://outputs/")
+                    .map(|name| ("outputs", name))
+                    // 向下兼容旧会话 web-cache 索引中遗留的 artifact://artifacts/web-*.md。
+                    .or_else(|| {
+                        uri.strip_prefix("artifact://artifacts/")
+                            .map(|name| ("artifacts", name))
+                    })
+            })
+            .filter(|(_, name)| {
+                Path::new(name).components().count() == 1 && name.starts_with("web-")
+            })
             .ok_or_else(|| WebFetchFailure::message("invalid web document artifact"))?;
-        page.raw_content =
-            tokio::fs::read_to_string(self.root.join("artifacts").join(file)).await?;
+        page.raw_content = tokio::fs::read_to_string(self.root.join(dir).join(file)).await?;
         page.cached = true;
         Ok(Some(page))
     }
 
     pub async fn save(&self, page: &mut ExtractResult) -> Result<(), WebFetchFailure> {
-        let directory = self.root.join("artifacts");
+        let directory = self.root.join("outputs");
         tokio::fs::create_dir_all(&directory).await?;
         let name = format!("web-{}.md", crate::ids::entry_id());
         tokio::fs::write(directory.join(&name), page.raw_content.as_bytes()).await?;
-        page.artifact = Some(format!("artifact://artifacts/{name}"));
+        page.artifact = Some(format!("artifact://outputs/{name}"));
         let mut indexes = vec![self.index.clone()];
         if page.final_url != page.url {
             indexes.push(Self::new(&self.root, &page.final_url).index);
@@ -101,5 +110,63 @@ impl DocumentStore {
         })
         .await??;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn save_writes_to_outputs_and_load_reads_legacy_artifacts_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://example.test/docs";
+        let store = DocumentStore::new(dir.path(), url);
+        let mut page = ExtractResult {
+            url: url.into(),
+            final_url: url.into(),
+            title: Some("Docs".into()),
+            status: Some(200),
+            content_type: Some("text/markdown".into()),
+            method: "generic".into(),
+            notes: Vec::new(),
+            truncated: false,
+            artifact: None,
+            cached: false,
+            view_repeated: false,
+            raw_content: "# Hello\n".into(),
+        };
+        store.save(&mut page).await.unwrap();
+        let uri = page.artifact.as_deref().unwrap();
+        assert!(uri.starts_with("artifact://outputs/web-"), "{uri}");
+        assert!(!dir.path().join("artifacts").exists());
+        let loaded = store.load(url).await.unwrap().unwrap();
+        assert_eq!(loaded.raw_content, "# Hello\n");
+        assert_eq!(loaded.artifact.as_deref(), Some(uri));
+
+        // 兼容旧会话索引：web-cache 指向 artifact://artifacts/web-*.md 时仍可回读。
+        let legacy_url = "https://example.test/legacy";
+        let legacy_store = DocumentStore::new(dir.path(), legacy_url);
+        tokio::fs::create_dir_all(dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        tokio::fs::write(dir.path().join("artifacts/web-old.md"), "legacy body\n")
+            .await
+            .unwrap();
+        let legacy_page = ExtractResult {
+            url: legacy_url.into(),
+            final_url: legacy_url.into(),
+            artifact: Some("artifact://artifacts/web-old.md".into()),
+            raw_content: String::new(),
+            ..page
+        };
+        tokio::fs::write(
+            &legacy_store.index,
+            serde_json::to_vec(&legacy_page).unwrap(),
+        )
+        .await
+        .unwrap();
+        let legacy_loaded = legacy_store.load(legacy_url).await.unwrap().unwrap();
+        assert_eq!(legacy_loaded.raw_content, "legacy body\n");
     }
 }
