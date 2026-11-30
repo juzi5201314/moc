@@ -39,9 +39,6 @@ pub enum Frontend {
     Acp,
 }
 
-/// 单个 Web 日志文件的启动轮转上限（8 MiB，与 `moc-tui` 的 `tui.log` 对齐）。
-const MAX_WEB_LOG_BYTES: u64 = 8 * 1024 * 1024;
-
 pub async fn run(config: CliArgs, frontend: Frontend) -> anyhow::Result<()> {
     // 进程级资源采样（`/monitor` 的数据源）：所有前端形态共用同一个环形缓冲，
     // worker 子进程走独立入口不经过这里。
@@ -66,12 +63,12 @@ pub async fn run(config: CliArgs, frontend: Frontend) -> anyhow::Result<()> {
 /// 保证告警与错误不丢失。
 fn init_web_logging() -> Option<std::path::PathBuf> {
     let path = web_log_path();
-    let Ok(file) = open_rotated_log_file(&path, MAX_WEB_LOG_BYTES) else {
+    let Ok(log) = moc_core::logging::RollingLog::open(&path) else {
         init_logging();
         return None;
     };
     let _ = tracing_subscriber::fmt()
-        .with_writer(std::sync::Arc::new(file))
+        .with_writer(move || log.clone())
         .with_ansi(false)
         .with_target(true)
         .with_max_level(log_level())
@@ -91,30 +88,6 @@ fn web_log_path() -> std::path::PathBuf {
         })
         .unwrap_or_else(std::env::temp_dir);
     dir.join("web.log")
-}
-
-/// 打开追加写入的日志文件：父目录不存在时自动创建；现有文件达到上限时先清理轮转。
-/// Unix 下以 `0600` 权限创建，避免诊断信息对同机其他用户可读。
-fn open_rotated_log_file(path: &std::path::Path, max_bytes: u64) -> std::io::Result<std::fs::File> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    if std::fs::metadata(path)
-        .ok()
-        .is_some_and(|metadata| metadata.len() >= max_bytes)
-    {
-        let _ = std::fs::remove_file(path);
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    opts.open(path)
 }
 
 /// 给行式前端装 stderr 订阅者；已经装过（库被其它前端嵌入）就沿用。
@@ -170,21 +143,30 @@ mod tests {
     }
 
     #[test]
-    fn rotates_web_log_file_when_reaching_limit() {
-        use std::io::Write as _;
-
+    fn web_logging_writer_rotates_while_subscriber_is_running() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join("web.log");
-
-        let mut file = open_rotated_log_file(&path, 16).unwrap();
-        file.write_all(b"0123456789abcdef").unwrap();
-        drop(file);
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), 16);
-
-        // 达到上限后再次打开会先轮转清空，再以追加方式写入新记录。
-        let mut rotated = open_rotated_log_file(&path, 16).unwrap();
-        rotated.write_all(b"fresh").unwrap();
-        drop(rotated);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh");
+        let path = dir.path().join("web.log");
+        let log = moc_core::logging::RollingLog::open(&path).unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || log.clone())
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        // 先填满当前文件，真实 tracing 事件应触发运行期滚动。
+        std::fs::write(&path, vec![b'x'; 8 * 1024 * 1024]).unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("日志滚动后继续记录");
+        });
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("日志滚动后继续记录")
+        );
+        assert_eq!(
+            std::fs::metadata(dir.path().join("web.log.1"))
+                .unwrap()
+                .len(),
+            8 * 1024 * 1024
+        );
     }
 }

@@ -20,6 +20,7 @@ pub mod hashline;
 pub mod i18n;
 pub mod ids;
 pub mod limits;
+pub mod logging;
 pub mod memory;
 mod paths;
 pub mod procstats;

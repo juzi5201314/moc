@@ -24,26 +24,15 @@ use moc_protocol::SessionNewParams;
 
 /// TUI 独占 stdout / stderr，日志只能落文件；初始化失败时静默（日志非关键路径）。
 pub(super) fn init_logging() {
-    const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
     let home = std::env::var("MOC_HOME")
         .or_else(|_| std::env::var("HOME").map(|home| format!("{home}/.moc")))
         .unwrap_or_else(|_| "/tmp".into());
     let path = std::path::Path::new(&home).join("tui.log");
-    if std::fs::metadata(&path)
-        .ok()
-        .is_some_and(|metadata| metadata.len() >= MAX_LOG_BYTES)
-    {
-        let _ = std::fs::remove_file(&path);
-    }
-    let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    else {
+    let Ok(log) = moc_core::logging::RollingLog::open(&path) else {
         return;
     };
     let _ = tracing_subscriber::fmt()
-        .with_writer(std::sync::Arc::new(file))
+        .with_writer(move || log.clone())
         .with_ansi(false)
         .with_target(true)
         .with_max_level(tracing::Level::DEBUG)
