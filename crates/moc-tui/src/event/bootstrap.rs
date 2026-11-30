@@ -63,6 +63,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
         app.models = config.models;
         app.recent_models =
             crate::model_history::RecentModels::from_selectors(&config.recent_models);
+        app.model_levels = config.model_levels;
         app.fusion_defaults = config.fusion.clone();
         app.features = config.features;
         if opts.resume.is_none() && config.default_model.is_none() && opts.model.is_none() {

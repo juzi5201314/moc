@@ -565,6 +565,7 @@ impl AgentService for ScriptedService {
             models,
             default_model: state.default_model.clone(),
             recent_models: Vec::new(),
+            model_levels: Default::default(),
             agents: state.agents.clone(),
             default_agent: state.default_agent.clone(),
             cwd: state.cwd.clone(),

@@ -465,6 +465,10 @@ pub(super) struct ResolvedProvider {
 }
 
 impl ResolvedProvider {
+    pub(super) fn contains_model(&self, model_id: &str) -> bool {
+        self.models.contains_key(model_id)
+    }
+
     pub(super) fn catalog_config(&self) -> LlmConfig {
         LlmConfig {
             protocol: self.api.protocol(),
@@ -823,13 +827,26 @@ pub(super) fn resolve_one(
     selector: &str,
     fallback_level: Option<ThinkingLevel>,
 ) -> Result<ResolvedModel, CoreError> {
-    let parsed = ModelSelector::parse(selector)?;
-    let provider = providers.get(parsed.provider_id).ok_or_else(|| {
+    // 优先匹配已配置的裸模型 ID，避免含冒号的模型名（如 `ollama/qwen3:8b`）在省略 `:off` 时被误拆成非法思考等级。
+    let (provider_id, model_id, explicit_level) = if let Some((provider_id, model_id)) =
+        selector.split_once('/')
+        && !provider_id.is_empty()
+        && !model_id.is_empty()
+        && providers
+            .get(provider_id)
+            .is_some_and(|provider| provider.models.contains_key(model_id))
+    {
+        (provider_id, model_id, None)
+    } else {
+        let parsed = ModelSelector::parse(selector)?;
+        (parsed.provider_id, parsed.model_id, parsed.level)
+    };
+    let provider = providers.get(provider_id).ok_or_else(|| {
         CoreError::Config(
             t!(
                 "core.err.model_unknown_provider",
                 selector = selector,
-                provider = parsed.provider_id
+                provider = provider_id
             )
             .into_owned(),
         )
@@ -839,17 +856,17 @@ pub(super) fn resolve_one(
             t!(
                 "core.err.provider_disabled",
                 selector = selector,
-                provider = parsed.provider_id
+                provider = provider_id
             )
             .into_owned(),
         ));
     }
-    let model = provider.models.get(parsed.model_id).ok_or_else(|| {
+    let model = provider.models.get(model_id).ok_or_else(|| {
         CoreError::Config(
             t!(
                 "core.err.model_unknown_model",
                 selector = selector,
-                model = parsed.model_id
+                model = model_id
             )
             .into_owned(),
         )
@@ -859,7 +876,7 @@ pub(super) fn resolve_one(
             t!(
                 "core.err.model_disabled",
                 selector = selector,
-                model = parsed.model_id
+                model = model_id
             )
             .into_owned(),
         ));
@@ -870,10 +887,10 @@ pub(super) fn resolve_one(
         ));
     }
     let resolved = provider.resolve_model(
-        parsed.provider_id,
-        parsed.model_id,
+        provider_id,
+        model_id,
         model,
-        parsed.level.or(fallback_level),
+        explicit_level.or(fallback_level),
     );
     if model.reasoning
         && resolved.thinking_level != ThinkingLevel::Off

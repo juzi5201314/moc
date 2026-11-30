@@ -298,8 +298,16 @@ pub(super) async fn manage(
             if inner.config().language != resolved.language {
                 crate::i18n::init(&resolved.language);
             }
+            // 先取旧生效配置，仅按差集清理本次保存明确删除的模型，避免误删其他项目专属模型记忆。
+            let previous_effective = inner.project_config(Path::new(&cwd)).ok();
             *inner.config.write() = Arc::new(resolved);
             inner.project_configs.write().clear();
+            if let Some(previous) = previous_effective
+                && let Ok(effective) = inner.project_config(Path::new(&cwd))
+                && let Err(error) = effective.prune_removed_models(&previous)
+            {
+                tracing::warn!(%error, "清理已删除的模型记忆失败");
+            }
             inner.skill_indexes.write().clear();
             // 插件目录没变时指纹察觉不到配置改动（`disable`、超时、内存上限），必须显式丢弃宿主。
             inner.plugin_hosts.lock().await.clear();

@@ -91,13 +91,17 @@ impl App {
         });
 
         // 当前值本身是规范 Fusion selector 时不能 rsplit：末尾的等级分隔符在
-        // sidekick 侧，整体应高亮 Fusion 特殊项而不是某个模型。
-        let current_id = if crate::modal::parse_fusion(&current).is_some() {
-            crate::modal::FUSION_ENTRY_SELECTOR
+        // sidekick 侧，整体应高亮 Fusion 特殊项而不是某个模型；若本身是裸模型 ID（含带冒号模型名）则不拆等级。
+        let (current_id, current_level) = if crate::modal::parse_fusion(&current).is_some() {
+            (crate::modal::FUSION_ENTRY_SELECTOR, None)
+        } else if entries.iter().any(|entry| entry.selector == current) {
+            (current.as_str(), None)
         } else {
             current
                 .rsplit_once(':')
-                .map_or(current.as_str(), |(id, _)| id)
+                .map_or((current.as_str(), None), |(id, level_text)| {
+                    (id, Some(level_text))
+                })
         };
         let selected = entries
             .iter()
@@ -107,13 +111,32 @@ impl App {
             prefer_off,
             ..Default::default()
         };
-        // 当前值已经写明等级、且该条目仍支持它时沿用；否则用默认策略（标题角色为 off，其余为最高等级）。
+        // 非标题角色预填按模型持久化的思考等级，切到任意候选模型都能恢复上次选择。
+        if !prefer_off {
+            for entry in &entries {
+                if let Some(saved) = self.model_levels.get(&entry.selector)
+                    && entry.levels.iter().any(|candidate| candidate == saved)
+                {
+                    level
+                        .remembered
+                        .insert(entry.selector.clone(), saved.clone());
+                }
+            }
+        }
+        // 当前值已经写明等级、且该条目仍支持它时沿用；否则非标题角色优先用该模型记忆等级，
+        // 再退回默认策略（标题角色为 off，其余为最高等级）。
         if crate::modal::parse_fusion(&current).is_none()
-            && let Some((_, level_text)) = current.rsplit_once(':')
             && let Some(entry) = entries.get(selected)
-            && entry.levels.iter().any(|candidate| candidate == level_text)
         {
-            level.manual = Some(level_text.to_owned());
+            if let Some(level_text) = current_level
+                && entry.levels.iter().any(|candidate| candidate == level_text)
+            {
+                level.manual = Some(level_text.to_owned());
+            } else if !prefer_off
+                && let Some(saved) = level.remembered.get(&entry.selector).cloned()
+            {
+                level.manual = Some(saved);
+            }
         }
         let picker = crate::modal::PickerState {
             selected,

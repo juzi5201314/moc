@@ -23,23 +23,29 @@ pub(crate) struct SwitchOutcome {
 ///
 /// 目标模型装不下当前上下文时按 `action` 处理：`Ask` 不切换，只返回缺口；
 /// `Switch` 直接切换；`Compact` 先切换，再用新模型压缩。
+/// `remember` 为真时在广播 `ModelChanged` 之前落盘 `model-selection.toml`，
+/// 避免前端收到通知立即重读 `config/get` 时读到旧记忆。
 pub(crate) async fn switch(
     inner: &CoreInner,
     ctx: &RequestContext,
     session_id: &str,
     model: &ResolvedModel,
     action: SessionModelOverflowAction,
+    remember: bool,
 ) -> Result<SwitchOutcome, CoreError> {
     let record = inner.sessions.get(session_id).await?;
     let state = record.state.lock().await.clone();
+    let config = inner.project_config(Path::new(&state.session.cwd))?;
     if state.model == model.selector {
+        if remember {
+            config.remember_model(model)?;
+        }
         return Ok(SwitchOutcome {
             session: record.state.lock().await.session_info(),
             overflow: None,
             compaction_error: None,
         });
     }
-    let config = inner.project_config(Path::new(&state.session.cwd))?;
     let overflow = if config.compaction.enabled && state.engine != SessionEngine::ClmExperimental {
         let tokens = compact::model_context(inner, ctx, &state, &config, model)
             .await?
@@ -68,6 +74,9 @@ pub(crate) async fn switch(
         .sessions
         .set_model(session_id, model.selector.clone())
         .await?;
+    if remember {
+        config.remember_model(model)?;
+    }
     ctx.updates()
         .emit(
             session_id.to_owned(),

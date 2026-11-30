@@ -1467,6 +1467,13 @@
             "null"
           ]
         },
+        "model_levels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "按模型 ID 记忆的最近一次主动选择的思考等级；仅包含当前配置可用且受该模型支持的等级，\n不受 `[models] recent` 条数截断影响。",
+          "type": "object"
+        },
         "models": {
           "description": "可用模型。",
           "items": {

@@ -39,6 +39,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
             app.models = config.models;
             app.recent_models =
                 crate::model_history::RecentModels::from_selectors(&config.recent_models);
+            app.model_levels = config.model_levels;
             app.fusion_defaults = config.fusion;
             if app.session.is_none() && config.default_model.is_some() {
                 if app.settings.is_some() && !app.saving_config() {

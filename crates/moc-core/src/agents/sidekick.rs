@@ -158,6 +158,7 @@ async fn switch_to_desired(
         &child.id,
         sidekick,
         SessionModelOverflowAction::Compact,
+        false,
     )
     .await?;
     let note = outcome.compaction_error.map(|error| {

@@ -73,6 +73,7 @@ pub(super) async fn config_get(
             .into_iter()
             .map(|model| model.selector)
             .collect(),
+        model_levels: config.model_levels().map_err(to_rpc)?,
         agents: vec![AgentProfile {
             id: "moc".into(),
             display_name: "moc".into(),

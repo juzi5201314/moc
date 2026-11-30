@@ -166,6 +166,8 @@ pub struct App {
     /// 可选模型集合（`config/get` 拉取，/model 菜单与 statusline 用）。
     pub models: Vec<ModelInfo>,
     pub recent_models: crate::model_history::RecentModels,
+    /// `config/get` 下发的按模型思考等级记忆，供模型选择器在非当前模型上恢复上次等级。
+    pub model_levels: std::collections::BTreeMap<String, String>,
     /// `config/get` 下发的 `[models.fusion]` 默认组合；双侧都配置时才有值。
     pub fusion_defaults: Option<moc_protocol::methods::FusionPair>,
     /// 转写条目（用户消息、回复、工具调用、todo……）。
@@ -581,6 +583,7 @@ impl App {
             sandbox_modes: vec![SessionPermission::Full],
             models: Vec::new(),
             recent_models: crate::model_history::RecentModels::default(),
+            model_levels: std::collections::BTreeMap::new(),
             blocks: Vec::new(),
             generation_start: None,
             history_has_more: false,

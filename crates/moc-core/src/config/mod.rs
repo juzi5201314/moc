@@ -189,9 +189,10 @@ impl ResolvedConfig {
         Ok(selection::load(&self.home)?.and_then(|selector| self.resolve_model(&selector).ok()))
     }
 
-    /// 记一次用户主动选择：更新新会话默认模型，并按 `recent_limit` 维护最近使用列表。
+    /// 记一次用户主动选择：更新新会话默认模型、最近使用列表与按模型思考等级记忆。
     pub fn remember_model(&self, model: &ResolvedModel) -> Result<(), CoreError> {
-        selection::save(
+        let level_updates = self.resolved_reasoning_levels(model);
+        selection::save_with_levels(
             &self.home,
             &model.selector,
             self.recent_limit,
@@ -199,6 +200,8 @@ impl ResolvedConfig {
                 Ok(resolved) if resolved.fusion.is_none() => resolved.id,
                 _ => selector.to_owned(),
             },
+            &level_updates,
+            |selector| self.selector_reasoning_levels(selector),
         )
     }
 
@@ -209,6 +212,90 @@ impl ResolvedConfig {
             .filter_map(|selector| self.resolve_model(selector).ok())
             .take(self.recent_limit)
             .collect())
+    }
+
+    /// 按模型 ID 记忆的思考等级（仅返回当前启用、支持推理且等级仍合法的模型）。
+    pub fn model_levels(&self) -> Result<BTreeMap<String, String>, CoreError> {
+        let snapshot = selection::load_snapshot(&self.home)?;
+        let mut raw = snapshot.levels;
+        // 兼容尚未生成 `[levels]` 的旧版记忆文件：按新到旧从 `model` / `recent` 补齐缺失项。
+        for selector in snapshot.model.iter().chain(snapshot.recent.iter()) {
+            for (model_id, level) in self.selector_reasoning_levels(selector) {
+                raw.entry(model_id).or_insert(level);
+            }
+        }
+        let mut valid = BTreeMap::new();
+        for (model_id, level) in raw {
+            if let Ok(resolved) = self.resolve_model(&format!("{model_id}:{level}"))
+                && resolved.capabilities.reasoning
+            {
+                valid.insert(resolved.id, resolved.thinking_level.as_str().to_owned());
+            }
+        }
+        Ok(valid)
+    }
+
+    /// 仅清理本次配置保存中由 `previous` 明确移除的模型记忆，避免误删其他项目专属模型的记忆。
+    pub fn prune_removed_models(&self, previous: &Self) -> Result<(), CoreError> {
+        let was_removed =
+            |id: &str| previous.has_configured_model(id) && !self.has_configured_model(id);
+        let single_removed = |selector: &str| {
+            if previous.has_configured_model(selector) {
+                return !self.has_configured_model(selector);
+            }
+            let Some((base, level)) = selector.rsplit_once(':') else {
+                return false;
+            };
+            level.parse::<ThinkingLevel>().is_ok() && was_removed(base)
+        };
+        let selector_removed = |selector: &str| {
+            if let Some(rest) = selector.strip_prefix(model::FUSION_PREFIX) {
+                let Some((lead, sidekick)) = rest.split_once('+') else {
+                    return false;
+                };
+                return single_removed(lead) || single_removed(sidekick);
+            }
+            single_removed(selector)
+        };
+        selection::prune(
+            &self.home,
+            |id| !was_removed(id),
+            |selector| !selector_removed(selector),
+        )
+    }
+
+    fn has_configured_model(&self, id: &str) -> bool {
+        let Some((provider_id, model_id)) = id.split_once('/') else {
+            return false;
+        };
+        self.providers
+            .get(provider_id)
+            .is_some_and(|provider| provider.contains_model(model_id))
+    }
+
+    fn resolved_reasoning_levels(&self, model: &ResolvedModel) -> Vec<(String, String)> {
+        if let Some(fusion) = &model.fusion {
+            let mut updates = Vec::with_capacity(2);
+            for side in [&fusion.lead, &fusion.sidekick] {
+                if let Ok(resolved) = self.resolve_model(side)
+                    && resolved.capabilities.reasoning
+                {
+                    updates.push((resolved.id, resolved.thinking_level.as_str().to_owned()));
+                }
+            }
+            return updates;
+        }
+        if model.capabilities.reasoning {
+            vec![(model.id.clone(), model.thinking_level.as_str().to_owned())]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn selector_reasoning_levels(&self, selector: &str) -> Vec<(String, String)> {
+        self.resolve_model(selector)
+            .map(|resolved| self.resolved_reasoning_levels(&resolved))
+            .unwrap_or_default()
     }
 
     pub fn require_last_model(&self) -> Result<ResolvedModel, CoreError> {

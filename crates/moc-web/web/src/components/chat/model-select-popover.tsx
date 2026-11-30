@@ -38,7 +38,12 @@ import {
 } from "@/lib/models";
 import { cn } from "@/lib/utils";
 import type { ModelInfo, ModelPricing } from "@/protocol/types";
-import { selectModels, selectRecentModels, useConnection } from "@/store/connection";
+import {
+  selectModelLevels,
+  selectModels,
+  selectRecentModels,
+  useConnection,
+} from "@/store/connection";
 import { setSessionFastMode, setSessionModel } from "@/store/lifecycle";
 import { useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
@@ -116,7 +121,7 @@ function LevelSelect({
 }) {
   const t = useT();
   return (
-    <Select value={value} onValueChange={onChange}>
+    <Select value={value ?? ""} onValueChange={onChange}>
       <SelectTrigger
         size="sm"
         aria-label={t("mp.level")}
@@ -235,16 +240,19 @@ function FusionSlotRow({
   label,
   value,
   models,
+  rememberedLevels,
   onChange,
 }: {
   label: string;
   value: string;
   models: ModelInfo[];
+  rememberedLevels: Record<string, string>;
   onChange: (selector: string) => void;
 }) {
   const t = useT();
   const parsed = parseSelector(value, models);
-  const efforts = reasoningLevels(parsed.model);
+  const levels = parsed.model?.thinking_levels ?? [];
+  const hasReasoning = reasoningLevels(parsed.model).length > 0;
   return (
     <div className="flex items-center gap-2">
       <span className="w-16 shrink-0 text-ui text-muted-foreground">{label}</span>
@@ -252,10 +260,13 @@ function FusionSlotRow({
         value={parsed.id || undefined}
         onValueChange={(id) => {
           const next = models.find((model) => model.id === id);
+          const remembered = rememberedLevels[id];
           const level =
-            parsed.level && next?.thinking_levels?.includes(parsed.level)
-              ? parsed.level
-              : undefined;
+            remembered && next?.thinking_levels?.includes(remembered)
+              ? remembered
+              : parsed.level && next?.thinking_levels?.includes(parsed.level)
+                ? parsed.level
+                : undefined;
           onChange(level ? `${id}:${level}` : id);
         }}
       >
@@ -275,9 +286,9 @@ function FusionSlotRow({
           ))}
         </SelectContent>
       </Select>
-      {efforts.length > 0 && (
+      {hasReasoning && (
         <Select
-          value={parsed.level === "off" ? undefined : parsed.level}
+          value={parsed.level ?? ""}
           onValueChange={(level) => onChange(`${parsed.id}:${level}`)}
         >
           <SelectTrigger
@@ -288,7 +299,7 @@ function FusionSlotRow({
             <SelectValue placeholder={t("mp.level_short")} />
           </SelectTrigger>
           <SelectContent>
-            {efforts.map((level) => (
+            {levels.map((level) => (
               <SelectItem key={level} value={level}>
                 {level}
               </SelectItem>
@@ -303,6 +314,7 @@ function FusionSlotRow({
 function FusionCard({
   draft,
   models,
+  rememberedLevels,
   current,
   fast,
   onDraft,
@@ -311,6 +323,7 @@ function FusionCard({
 }: {
   draft: FusionDraft;
   models: ModelInfo[];
+  rememberedLevels: Record<string, string>;
   current: string;
   fast: boolean;
   onDraft: (draft: FusionDraft) => void;
@@ -331,12 +344,14 @@ function FusionCard({
           label="Lead"
           value={draft.lead}
           models={models}
+          rememberedLevels={rememberedLevels}
           onChange={(selector) => onDraft({ ...draft, lead: selector })}
         />
         <FusionSlotRow
           label="Sidekick"
           value={draft.sidekick}
           models={models}
+          rememberedLevels={rememberedLevels}
           onChange={(selector) => onDraft({ ...draft, sidekick: selector })}
         />
         {lead?.fast_mode && onFast && <FastModeRow enabled={fast} onChange={onFast} />}
@@ -385,15 +400,21 @@ function PickerPanel({
   const t = useT();
   const models = useConnection(selectModels);
   const recents = useConnection(selectRecentModels);
+  const rememberedLevels = useConnection(selectModelLevels);
   const fusionDefaults = useConnection((state) => state.config?.fusion);
   const info = useTranscript((state) => (sessionId ? state.bySession[sessionId]?.info : undefined));
   const fast = Boolean(info?.fast_mode);
 
-  const fusion = allowFusion ? parseFusion(selector) : null;
-  const parsed = parseSelector(selector, models);
-  const isSpecialSelected = Boolean(specials?.some((option) => option.value === selector));
+  // 详情卡改思考强度不关闭弹层：在异步保存返回前先反映本次选择，
+  // 防止用户紧接着点列表行时读到旧 selector 把刚选的等级覆盖回默认/off。
+  const [picked, setPicked] = useState<{ base: string; next: string } | null>(null);
+  const effectiveSelector = picked && picked.base === selector ? picked.next : selector;
+
+  const fusion = allowFusion ? parseFusion(effectiveSelector) : null;
+  const parsed = parseSelector(effectiveSelector, models);
+  const isSpecialSelected = Boolean(specials?.some((option) => option.value === effectiveSelector));
   const [active, setActive] = useState(
-    isSpecialSelected ? `${SPECIAL_PREFIX}${selector}` : fusion ? FUSION_VALUE : parsed.id,
+    isSpecialSelected ? `${SPECIAL_PREFIX}${effectiveSelector}` : fusion ? FUSION_VALUE : parsed.id,
   );
   const [search, setSearch] = useState("");
   // 只有高亮项挂这个 ref；换高亮时换成新的锚对象，Popper 据此重新定位。
@@ -418,7 +439,7 @@ function PickerPanel({
   const anchorFor = (value: string) => (value === active ? setAnchor : undefined);
   // 初始草稿：当前就是 Fusion 沿用两侧；否则取 models.fusion 默认；都没有就把当前值放进 lead。
   const [draft, setDraft] = useState<FusionDraft>(
-    () => fusion ?? fusionDefaults ?? { lead: selector, sidekick: "" },
+    () => fusion ?? fusionDefaults ?? { lead: effectiveSelector, sidekick: "" },
   );
 
   // 非 Fusion 场景过滤掉最近使用里的 Fusion；preferOff 角色去掉会话最近记录的思考等级并去重，避免误带高思考等级。
@@ -437,7 +458,24 @@ function PickerPanel({
     return bare;
   }, [allowFusion, models, preferOff, recents]);
 
-  /** 该模型被选中时实际生效的思考等级：`preferOff` 未显式指定时落到 `off`，其余沿用能保留的等级。 */
+  /** 按模型 ID 查找持久化的上次思考等级（兼容旧后端未下发 model_levels 时回退查 recents）。 */
+  const rememberedLevelFor = (model: ModelInfo): string | undefined => {
+    const allowed = model.thinking_levels;
+    if (!allowed?.length) return undefined;
+    const saved = rememberedLevels[model.id];
+    if (saved && allowed.includes(saved)) return saved;
+    for (const item of recents) {
+      if (parseFusion(item)) continue;
+      const entry = parseSelector(item, models);
+      if (entry.id === model.id && entry.level && allowed.includes(entry.level)) {
+        return entry.level;
+      }
+    }
+    return undefined;
+  };
+
+  /** 该模型被选中时实际生效的思考等级：当前模型沿用其等级；`preferOff` 默认 `off`；
+   * 其余优先恢复该模型上次记忆等级，再回落到当前会话兼容等级。 */
   const levelFor = (model: ModelInfo): string | undefined => {
     const hasReasoning = reasoningLevels(model).length > 0;
     if (!fusion && model.id === parsed.id) {
@@ -445,12 +483,17 @@ function PickerPanel({
       return preferOff && hasReasoning ? "off" : undefined;
     }
     if (preferOff) return hasReasoning ? "off" : undefined;
+    const remembered = rememberedLevelFor(model);
+    if (remembered) return remembered;
     return parsed.level && model.thinking_levels?.includes(parsed.level) ? parsed.level : undefined;
   };
 
   const pick = (next: string) => {
     onClose();
-    if (next !== selector) onPick(next);
+    if (next !== effectiveSelector) {
+      setPicked({ base: selector, next });
+      onPick(next);
+    }
   };
 
   const pickModel = (model: ModelInfo) => {
@@ -462,9 +505,24 @@ function PickerPanel({
     pick(level ? `${model.id}:${level}` : model.id);
   };
 
+  const pickRecent = (
+    item: string,
+    entry: ReturnType<typeof parseSelector>,
+    useCurrentLevel: boolean,
+  ) => {
+    if (entry.model && (preferOff || useCurrentLevel)) {
+      pickModel(entry.model);
+      return;
+    }
+    pick(item);
+  };
+
   const pickLevel = (model: ModelInfo, level: string) => {
     const next = preferOff && level === "off" ? model.id : `${model.id}:${level}`;
-    if (next !== selector) onPick(next);
+    if (next !== effectiveSelector) {
+      setPicked({ base: selector, next });
+      onPick(next);
+    }
   };
 
   const applyFusion = () => {
@@ -478,18 +536,27 @@ function PickerPanel({
     );
   };
 
+  // 单模型 Recent 条目按模型 ID 固定 cmdk value，避免详情卡改等级刷新 recents 时高亮失配、详情卡关闭。
+  const recentItemValue = (item: string): string => {
+    if (allowFusion && parseFusion(item)) return `${RECENT_PREFIX}${item}`;
+    return `${RECENT_PREFIX}${parseSelector(item, models).id}`;
+  };
+
   /** 高亮到最近使用的 Fusion 组合时，详情卡的草稿换成该组合。 */
   const highlight = (value: string) => {
     setActive(value);
-    const pair =
+    const matched =
       allowFusion && value.startsWith(RECENT_PREFIX)
-        ? parseFusion(value.slice(RECENT_PREFIX.length))
-        : null;
+        ? visibleRecents.find((item) => recentItemValue(item) === value)
+        : undefined;
+    const pair = matched ? parseFusion(matched) : null;
     if (pair) setDraft(pair);
   };
 
   const specialActive = active.startsWith(SPECIAL_PREFIX);
-  const recent = active.startsWith(RECENT_PREFIX) ? active.slice(RECENT_PREFIX.length) : null;
+  const recent = active.startsWith(RECENT_PREFIX)
+    ? (visibleRecents.find((item) => recentItemValue(item) === active) ?? null)
+    : null;
   const fusionActive =
     allowFusion && (active === FUSION_VALUE || Boolean(recent && parseFusion(recent)));
   const recentParsed = recent && !fusionActive ? parseSelector(recent, models) : null;
@@ -497,6 +564,13 @@ function PickerPanel({
     specialActive || fusionActive
       ? undefined
       : models.find((model) => model.id === (recentParsed?.id ?? active));
+  const activeLevel = activeModel
+    ? recentParsed
+      ? !fusion && !isSpecialSelected && activeModel.id === parsed.id && parsed.level !== undefined
+        ? levelFor(activeModel)
+        : (recentParsed.level ?? levelFor(activeModel))
+      : levelFor(activeModel)
+    : undefined;
 
   return (
     <Popover open={Boolean(anchorRef && (fusionActive || activeModel))} onOpenChange={onClose}>
@@ -528,7 +602,7 @@ function PickerPanel({
             <CommandGroup heading={t("mp.group_options")} className="p-0 pb-1">
               {specials.map((option) => {
                 const value = `${SPECIAL_PREFIX}${option.value}`;
-                const selected = selector === option.value;
+                const selected = effectiveSelector === option.value;
                 return (
                   <CommandItem
                     key={value}
@@ -552,15 +626,30 @@ function PickerPanel({
           {!search && visibleRecents.length > 0 && (
             <CommandGroup heading={t("mp.group_recent")} className="p-0 pb-1">
               {visibleRecents.map((item) => {
-                const value = `${RECENT_PREFIX}${item}`;
                 const pair = allowFusion ? parseFusion(item) : null;
                 const entry = parseSelector(item, models);
+                const value = recentItemValue(item);
+                const isCurrentModel =
+                  !pair && !fusion && !isSpecialSelected && entry.id === parsed.id;
+                const useCurrentLevel = isCurrentModel && parsed.level !== undefined;
+                const levelLabel = preferOff
+                  ? isCurrentModel
+                    ? parsed.level
+                    : undefined
+                  : useCurrentLevel
+                    ? parsed.level
+                    : entry.level;
+                const selected = pair
+                  ? item === effectiveSelector
+                  : preferOff
+                    ? isCurrentModel
+                    : useCurrentLevel || item === effectiveSelector;
                 return (
                   <CommandItem
                     key={value}
                     ref={anchorFor(value)}
                     value={value}
-                    onSelect={() => pick(item)}
+                    onSelect={() => (pair ? pick(item) : pickRecent(item, entry, useCurrentLevel))}
                     className="gap-3 rounded-lg px-2 py-1.5"
                   >
                     <span className="min-w-0 flex-1 truncate text-ui text-foreground">
@@ -568,7 +657,7 @@ function PickerPanel({
                       <span className="text-text-tertiary">
                         {pair
                           ? ` ${shortName(pair.lead, models)} + ${shortName(pair.sidekick, models)}`
-                          : entry.level && entry.level !== "off" && ` ${entry.level}`}
+                          : levelLabel && levelLabel !== "off" && ` ${levelLabel}`}
                       </span>
                     </span>
                     {!pair && (
@@ -577,10 +666,7 @@ function PickerPanel({
                       </span>
                     )}
                     <CheckIcon
-                      className={cn(
-                        "size-3.5 text-muted-foreground",
-                        item !== selector && "invisible",
-                      )}
+                      className={cn("size-3.5 text-muted-foreground", !selected && "invisible")}
                     />
                   </CommandItem>
                 );
@@ -668,10 +754,9 @@ function PickerPanel({
       >
         {activeModel ? (
           <ModelCard
+            key={activeModel.id}
             model={activeModel}
-            level={
-              recentParsed ? (recentParsed.level ?? levelFor(activeModel)) : levelFor(activeModel)
-            }
+            level={activeLevel}
             preferOff={preferOff}
             fast={fast}
             onLevel={(level) => pickLevel(activeModel, level)}
@@ -681,7 +766,8 @@ function PickerPanel({
           <FusionCard
             draft={draft}
             models={models}
-            current={selector}
+            rememberedLevels={rememberedLevels}
+            current={effectiveSelector}
             fast={fast}
             onDraft={setDraft}
             onApply={applyFusion}

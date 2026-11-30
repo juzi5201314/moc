@@ -227,9 +227,46 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     );
     let restarted = Core::new(boot()).unwrap();
     let (fresh, fresh_connection) = connect(&restarted, "tui").await;
+    let fresh_config = fresh.call::<ConfigGet>(ConfigGetParams {}).await.unwrap();
     assert_eq!(
-        remembered(&fresh).await.as_deref(),
+        fresh_config.default_model.as_deref(),
         Some(latest.model.as_str())
+    );
+    assert_eq!(
+        fresh_config.model_levels.get("p/a").map(String::as_str),
+        Some("high"),
+        "跨重启应保留模型上次主动选择的思考等级"
+    );
+
+    // 通过配置保存接口删除模型 p/a，model-selection.toml 应自动移除该已删除模型 ID。
+    let ConfigReply::Settings(view) = fresh
+        .call::<ConfigManage>(ConfigAction::Read {
+            scope: ConfigScope::Global,
+            cwd: cwd.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("预期返回设置视图");
+    };
+    let mut edited = view.document.clone();
+    edited["providers"]["p"]["models"]
+        .as_object_mut()
+        .unwrap()
+        .remove("a");
+    fresh
+        .call::<ConfigManage>(ConfigAction::Save {
+            scope: ConfigScope::Global,
+            cwd: cwd.to_string_lossy().into_owned(),
+            document: edited,
+            revision: view.revision,
+        })
+        .await
+        .unwrap();
+    let raw_selection = std::fs::read_to_string(home.join("model-selection.toml")).unwrap();
+    assert!(
+        !raw_selection.contains("p/a"),
+        "保存配置删除模型后应自动清理 model-selection.toml 中的残留 ID：{raw_selection}"
     );
 
     drop((web, tui, print, fresh));

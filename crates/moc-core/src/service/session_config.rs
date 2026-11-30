@@ -253,9 +253,13 @@ pub(super) async fn session_set_model(
         .await
         .map_err(to_rpc)?;
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
-    let (cwd, model_before) = {
+    let (cwd, model_before, is_subagent) = {
         let state = record.state.lock().await;
-        (state.session.cwd.clone(), state.model.clone())
+        (
+            state.session.cwd.clone(),
+            state.model.clone(),
+            state.session.is_subagent(),
+        )
     };
     let config = core
         .inner
@@ -267,12 +271,15 @@ pub(super) async fn session_set_model(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let remember =
+        !is_subagent && matches!(ctx.client().frontend.as_str(), "tui" | "webui" | "acp");
     let outcome = model::switch(
         &core.inner,
         &ctx,
         &params.session_id,
         &model,
         params.overflow,
+        remember,
     )
     .await
     .map_err(to_rpc)?;
@@ -281,12 +288,6 @@ pub(super) async fn session_set_model(
     session.permission = core.inner.effective_permission(session.permission);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(&core.inner, &state, "model", &model_before, &session.model).await;
-    if session.model == model.selector
-        && !session.is_subagent()
-        && matches!(ctx.client().frontend.as_str(), "tui" | "webui" | "acp")
-    {
-        config.remember_model(&model).map_err(to_rpc)?;
-    }
     Ok(SessionSetModelResult {
         session,
         overflow: outcome.overflow,

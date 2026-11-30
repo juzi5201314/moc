@@ -4,6 +4,8 @@
 //! [`super::session::SessionSetModel`]。`config/get` 是唯一在 `initialize` 之后、
 //! 任何会话之前就允许调用的方法。
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +43,10 @@ pub struct ConfigGetResult {
     /// 同一模型只保留最近一次的思考等级，Fusion 组合整体算一条。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_models: Vec<String>,
+    /// 按模型 ID 记忆的最近一次主动选择的思考等级；仅包含当前配置可用且受该模型支持的等级，
+    /// 不受 `[models] recent` 条数截断影响。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_levels: BTreeMap<String, String>,
     /// 可用 agent。
     pub agents: Vec<AgentProfile>,
     /// 默认 agent ID。
@@ -167,6 +173,7 @@ mod tests {
             }],
             default_model: Some("deepseek-flash".into()),
             recent_models: vec!["deepseek-flash:max".into()],
+            model_levels: BTreeMap::from([("deepseek-flash".into(), "max".into())]),
             agents: vec![AgentProfile {
                 id: "build".into(),
                 display_name: "Build".into(),
@@ -187,6 +194,7 @@ mod tests {
                 "models": [{ "id": "deepseek-flash", "display_name": "DeepSeek Flash", "context_window": 128000, "pricing": { "input": 0.27, "output": 1.1, "cache_read": 0.07 }, "inputs": ["text", "image"], "fast_mode": true }],
                 "default_model": "deepseek-flash",
                 "recent_models": ["deepseek-flash:max"],
+                "model_levels": {"deepseek-flash": "max"},
                 "agents": [{ "id": "build", "display_name": "Build" }],
                 "default_agent": "build",
                 "cwd": "/home/soeur/project/moc",

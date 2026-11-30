@@ -7,17 +7,25 @@ import { useUi } from "@/store/ui";
 const state = vi.hoisted(() => ({
   models: [] as ModelInfo[],
   recent: [] as string[],
+  levels: {} as Record<string, string>,
   selector: "provider/first",
 }));
 
 vi.mock("@/store/connection", () => ({
   useConnection: (select: (value: unknown) => unknown) =>
     select({
-      config: { models: state.models, recent_models: state.recent, default_model: state.selector },
+      config: {
+        models: state.models,
+        recent_models: state.recent,
+        model_levels: state.levels,
+        default_model: state.selector,
+      },
     }),
   selectModels: (value: { config: { models: ModelInfo[] } }) => value.config.models,
   selectRecentModels: (value: { config: { recent_models: string[] } }) =>
     value.config.recent_models,
+  selectModelLevels: (value: { config: { model_levels: Record<string, string> } }) =>
+    value.config.model_levels,
 }));
 
 vi.mock("@/store/lifecycle", () => ({
@@ -48,6 +56,7 @@ beforeEach(() => {
   useUi.setState({ modelPicker: "mobile-picker" });
   state.models = [{ id: "provider/first", display_name: "First", thinking_levels: [] }];
   state.recent = [];
+  state.levels = {};
   state.selector = "provider/first";
 });
 
@@ -116,4 +125,67 @@ it("RoleModelPicker 支持角色特殊项、隐藏 Fusion 且 preferOff 选中�
   // 最近使用条目去掉了会话的 :high 后缀，点选后写回裸模型 ID（默认关闭思考）。
   fireEvent.click(options[2]);
   expect(onChange).toHaveBeenCalledWith("provider/first");
+});
+
+it("RoleModelPicker 已配置 low 时在 Recent 中保留 low，点选不会覆盖回 off", () => {
+  state.models = [
+    { id: "provider/first", display_name: "First", thinking_levels: ["off", "low", "high"] },
+  ];
+  state.recent = ["provider/first:max"];
+  state.levels = { "provider/first": "max" };
+  const onChange = vi.fn();
+  const view = render(
+    <RoleModelPicker
+      value="provider/first:low"
+      displayLabel="first"
+      displayLevel="low"
+      specials={[{ value: "inherit", label: "沿用主模型" }]}
+      preferOff
+      ariaLabel="Session Title"
+      onChange={onChange}
+    />,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Session Title" }));
+  const options = view.getAllByRole("option");
+  // options[0] 为特殊项 inherit，options[1] 为 Recent 中的 provider/first
+  expect(options[1].textContent).toContain("low");
+  fireEvent.click(options[1]);
+  expect(onChange).not.toHaveBeenCalled();
+  // 非 preferOff 角色：Recent 条目显示角色自身当前等级，而不是会话 recent 的旧等级。
+  view.rerender(
+    <RoleModelPicker
+      value="provider/first:low"
+      displayLabel="first"
+      displayLevel="low"
+      ariaLabel="Explore"
+      onChange={onChange}
+    />,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Explore" }));
+  expect(view.getAllByRole("option")[0].textContent).toContain("low");
+});
+
+it("ModelPicker 在供应商列表与搜索结果中优先使用按模型记忆的思考等级而非当前会话等级", async () => {
+  const { setSessionModel } = await import("@/store/lifecycle");
+  state.models = [
+    {
+      id: "provider/current",
+      display_name: "Current",
+      thinking_levels: ["off", "low", "high", "xhigh"],
+    },
+    {
+      id: "provider/remembered",
+      display_name: "Remembered",
+      thinking_levels: ["off", "low", "high", "xhigh"],
+    },
+  ];
+  state.recent = ["provider/current:xhigh"];
+  state.levels = { "provider/current": "xhigh", "provider/remembered": "high" };
+  state.selector = "provider/current:xhigh";
+  const view = render(<ModelPicker sessionId="mobile-picker" />);
+  // 搜索会隐藏 Recent 分组，确保命中供应商列表条目。
+  fireEvent.change(view.getByPlaceholderText(/model/i), { target: { value: "remembered" } });
+  const option = await waitFor(() => view.getByRole("option", { name: /remembered/i }));
+  fireEvent.click(option);
+  expect(setSessionModel).toHaveBeenCalledWith("mobile-picker", "provider/remembered:high");
 });

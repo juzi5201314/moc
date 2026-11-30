@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: a613f1bb6ed923df
+// schema sha256: a5f6d5a9ba38225f
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2201,6 +2201,13 @@ export interface ConfigGetResult {
    * （Web 按 navigator.language，TUI 按进程环境）。旧报文没有时按 `auto` 处理。
    */
   language?: string | null;
+  /**
+   * 按模型 ID 记忆的最近一次主动选择的思考等级；仅包含当前配置可用且受该模型支持的等级，
+   * 不受 `[models] recent` 条数截断影响。
+   */
+  model_levels?: {
+    [k: string]: string;
+  };
   /**
    * 可用模型。
    */

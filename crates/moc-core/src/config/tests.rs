@@ -547,6 +547,122 @@ fn recent_models_deduplicate_by_model_and_skip_unavailable() {
 }
 
 #[test]
+fn model_levels_survive_recent_eviction_prune_deleted_and_preserve_disabled() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let cfg_text = |extra_a: &str, include_c: bool| {
+        let model_c = if include_c {
+            "[providers.p.models.c]\nreasoning=true\nthinking_levels=['low','high','xhigh']\n"
+        } else {
+            ""
+        };
+        format!(
+            "[models]\nrecent=1\n\
+[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+[providers.p.models.a]\nreasoning=true\nthinking_levels=['low','high','xhigh']\n{extra_a}\
+[providers.p.models.b]\nreasoning=true\nthinking_levels=['low','high','xhigh']\n\
+{model_c}\
+[providers.p.models.\"qwen3:8b\"]\nreasoning=true\nthinking_levels=['low','high']\n"
+        )
+    };
+    fs::write(home.join("config.toml"), cfg_text("", true)).unwrap();
+    let boot = core_config(&home, dir.path(), Vec::new());
+    let config = ResolvedConfig::load(&boot).unwrap();
+
+    // 超过 recent=1 上限后，更早模型的思考等级仍应保留在 model_levels 中。
+    for selector in ["p/a:high", "p/c:low", "p/b:xhigh"] {
+        config
+            .remember_model(&config.resolve_model(selector).unwrap())
+            .unwrap();
+    }
+    let levels = config.model_levels().unwrap();
+    assert_eq!(levels.get("p/a").map(String::as_str), Some("high"));
+    assert_eq!(levels.get("p/b").map(String::as_str), Some("xhigh"));
+    assert_eq!(levels.get("p/c").map(String::as_str), Some("low"));
+
+    // 仅清理差集时，其他项目专属模型的持久化记忆不应被误删。
+    let other_project_cfg_text = format!(
+        "{}\n[providers.other]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+[providers.other.models.custom]\nreasoning=true\nthinking_levels=['low','high']\n",
+        cfg_text("", true)
+    );
+    let project_b = dir.path().join("project_b");
+    fs::create_dir_all(project_b.join(".moc")).unwrap();
+    fs::write(project_b.join(".moc/config.toml"), other_project_cfg_text).unwrap();
+    let cfg_b = config.for_project(&project_b).unwrap();
+    cfg_b
+        .remember_model(&cfg_b.resolve_model("other/custom:high").unwrap())
+        .unwrap();
+    // 在无 project_b 配置的上下文中切模型或按差集清理，other/custom 必须保留。
+    config
+        .remember_model(&config.resolve_model("p/b:xhigh").unwrap())
+        .unwrap();
+
+    // 暂存停用（enabled=false）时对前端隐藏，但 prune 不清除其持久化记忆。
+    fs::write(home.join("config.toml"), cfg_text("enabled=false\n", true)).unwrap();
+    let disabled_cfg = ResolvedConfig::load(&boot).unwrap();
+    disabled_cfg.prune_removed_models(&config).unwrap();
+    assert!(!disabled_cfg.model_levels().unwrap().contains_key("p/a"));
+    // 删除 p/c 后执行差集 prune，p/c 必须自动移除，而停用的 p/a 与跨项目的 other/custom 仍保留。
+    fs::write(home.join("config.toml"), cfg_text("enabled=false\n", false)).unwrap();
+    let deleted_cfg = ResolvedConfig::load(&boot).unwrap();
+    deleted_cfg.prune_removed_models(&disabled_cfg).unwrap();
+    let raw = fs::read_to_string(home.join("model-selection.toml")).unwrap();
+    assert!(!raw.contains("p/c"), "已删除的模型应从记忆文件清理：{raw}");
+    assert!(raw.contains("p/a"), "仅停用的模型应保留等级记忆：{raw}");
+    assert!(
+        raw.contains("other/custom"),
+        "其他项目专属模型的记忆不应被误删：{raw}"
+    );
+
+    // 重新启用 p/a 后应立刻恢复之前记住的 high。
+    fs::write(home.join("config.toml"), cfg_text("", false)).unwrap();
+    let restored = ResolvedConfig::load(&boot).unwrap();
+    assert_eq!(
+        restored
+            .model_levels()
+            .unwrap()
+            .get("p/a")
+            .map(String::as_str),
+        Some("high")
+    );
+
+    // 含冒号的裸模型 ID 在标题角色下不带等级时应解析为 off，显式 :low 时保留 low。
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[models.roles]\ntitle='p/qwen3:8b'\n{}",
+            cfg_text("", false)
+        ),
+    )
+    .unwrap();
+    let bare_title = ResolvedConfig::load(&boot)
+        .unwrap()
+        .resolve_title_model("p/b:xhigh")
+        .unwrap()
+        .unwrap();
+    assert_eq!(bare_title.id, "p/qwen3:8b");
+    assert_eq!(bare_title.thinking_level, ThinkingLevel::Off);
+
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[models.roles]\ntitle='p/qwen3:8b:low'\n{}",
+            cfg_text("", false)
+        ),
+    )
+    .unwrap();
+    let low_title = ResolvedConfig::load(&boot)
+        .unwrap()
+        .resolve_title_model("p/b:xhigh")
+        .unwrap()
+        .unwrap();
+    assert_eq!(low_title.id, "p/qwen3:8b");
+    assert_eq!(low_title.thinking_level, ThinkingLevel::Low);
+}
+
+#[test]
 fn web_fetch_follows_its_own_switch() {
     let dir = tempfile::tempdir().expect("临时目录");
     let home = dir.path().join("home");

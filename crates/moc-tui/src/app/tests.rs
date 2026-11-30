@@ -656,3 +656,121 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
     // 会话行 0.6M*2 + 0.4M*0.2 + 0.1M*10 = 2.28；sidekick 行 0.5M*2 + 0.05M*10 = 1.5。
     assert!((app.cost_usd - 3.78).abs() < 1e-9, "{}", app.cost_usd);
 }
+
+/// 会话选择器应按 `app.model_levels` 恢复非当前模型上次选择的思考等级，而不是回落到最高等级；
+/// 标题角色（`prefer_off`）则保留自身配置等级、对其余模型默认回落到 `off`。
+#[test]
+fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
+    use super::App;
+    use crate::modal::Modal;
+    use moc_protocol::methods::{ModelInfo, SessionInfo};
+
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(crate::theme::Theme::global(), events);
+    let levels = Some(vec![
+        "off".into(),
+        "low".into(),
+        "high".into(),
+        "xhigh".into(),
+    ]);
+    app.models = vec![
+        ModelInfo {
+            id: "p/alpha".into(),
+            display_name: "Alpha".into(),
+            thinking_levels: levels.clone(),
+            context_window: None,
+            max_output_tokens: None,
+            pricing: None,
+            inputs: Vec::new(),
+            fast_mode: false,
+        },
+        ModelInfo {
+            id: "p/beta".into(),
+            display_name: "Beta".into(),
+            thinking_levels: levels,
+            context_window: None,
+            max_output_tokens: None,
+            pricing: None,
+            inputs: Vec::new(),
+            fast_mode: false,
+        },
+    ];
+    app.model_levels.insert("p/alpha".into(), "high".into());
+    app.model_levels.insert("p/beta".into(), "xhigh".into());
+    app.session = Some(SessionInfo {
+        id: "ses_1".into(),
+        title: "New".into(),
+        model: "p/beta:xhigh".into(),
+        permission: moc_protocol::SessionPermission::Full,
+        engine: SessionEngine::Standard,
+        autonomy: moc_protocol::SessionAutonomy::Default,
+        plan_active: false,
+        fast_mode: false,
+        engine_locked: false,
+        parent_session_id: None,
+        forked_from: None,
+        agent_preset: None,
+        delegation_depth: 0,
+        cwd: "/tmp".into(),
+        created_at_ms: 0,
+        updated_at_ms: 0,
+        lock: None,
+    });
+
+    app.open_model_picker();
+    let Some(Modal::Model {
+        entries,
+        picker,
+        level,
+        ..
+    }) = app.modal.as_mut()
+    else {
+        panic!("预期打开会话模型选择器");
+    };
+    let alpha_index = entries
+        .iter()
+        .position(|entry| entry.selector == "p/alpha")
+        .unwrap();
+    level.change_entry(entries.get(picker.selected), entries.get(alpha_index));
+    picker.selected = alpha_index;
+    assert_eq!(
+        level.resolved_selector(&entries[alpha_index]),
+        "p/alpha:high",
+        "切到记忆过 high 的非当前模型时不应回落到 xhigh"
+    );
+
+    app.open_config_model_picker(
+        vec!["models".into(), "roles".into(), "title".into()],
+        "Title".into(),
+        "p/alpha:low".into(),
+        &[
+            ("inherit", "沿用主模型".into()),
+            ("local", "本地规则".into()),
+        ],
+    );
+    let Some(Modal::Model {
+        entries,
+        picker,
+        level,
+        ..
+    }) = app.modal.as_mut()
+    else {
+        panic!("预期打开标题角色模型选择器");
+    };
+    assert_eq!(
+        level.resolved_selector(&entries[picker.selected]),
+        "p/alpha:low",
+        "标题角色应保留已配置的 low 等级"
+    );
+    let beta_index = entries
+        .iter()
+        .position(|entry| entry.selector == "p/beta")
+        .unwrap();
+    level.change_entry(entries.get(picker.selected), entries.get(beta_index));
+    picker.selected = beta_index;
+    assert_eq!(
+        level.resolved_selector(&entries[beta_index]),
+        "p/beta",
+        "标题角色切到其他模型时应回落裸 ID（off），不继承会话 xhigh"
+    );
+}

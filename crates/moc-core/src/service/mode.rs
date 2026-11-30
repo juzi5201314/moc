@@ -259,6 +259,11 @@ pub async fn approve_plan(
             )
             .await
             .map_err(to_rpc)?;
+        if params.execution_model.is_some()
+            && matches!(ctx.client().frontend.as_str(), "tui" | "webui" | "acp")
+        {
+            config.remember_model(&execution_model).map_err(to_rpc)?;
+        }
         let fork_record = inner.sessions.get(&fork.id).await.map_err(to_rpc)?;
         let fork_path = fork_record
             .paths
