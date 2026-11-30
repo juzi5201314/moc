@@ -2,7 +2,7 @@
 //!
 //! 方案采用两阶段：首条用户消息落盘瞬间先用增强本地规则落一个干净标题（含纯图片
 //! 的 `[image]` 占位），再按 `[models.roles].title` 在后台异步调用模型生成更精炼的
-//! 标题；写回前校验标题未被用户手动修改，失败或超时自动保留本地标题。
+//! 标题；写回前校验标题未被用户手动修改，可恢复失败按模型配置重试，超时保留本地标题。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use std::time::Duration;
 use moc_llm::{ContentPart, FinishReason, ImageSource, Message, Role};
 use moc_protocol::methods::{InputPart, SessionRenameParams, SessionUpdate};
 use moc_protocol::{RequestContext, RpcError};
+use tracing::Instrument;
 
 use super::request::{CacheAnchors, build_request};
 use crate::config::ThinkingLevel;
@@ -191,22 +192,28 @@ pub(super) async fn apply_and_spawn(
 
     // 非交互前端不发起后台标题请求，避免一次性 CLI 产生额外延迟与费用。
     if matches!(ctx.client().frontend.as_str(), "print" | "compaction-lab") {
+        tracing::info!(session_id, "当前前端不启用模型标题，保留本地标题");
         return Ok(());
     }
 
     let title_model = match project_config.resolve_title_model(session_model) {
         Ok(Some(model)) => model,
-        Ok(None) => return Ok(()),
+        Ok(None) => {
+            tracing::info!(session_id, "配置使用本地标题，跳过模型生成");
+            return Ok(());
+        }
         Err(error) => {
-            tracing::debug!(%error, "解析标题生成模型失败，保留本地标题");
+            tracing::warn!(session_id, %error, "解析标题生成模型失败，保留本地标题");
             return Ok(());
         }
     };
     if !title_model.capabilities.text {
+        tracing::warn!(session_id, model = %title_model.selector, "标题模型不支持文本输出，保留本地标题");
         return Ok(());
     }
 
     let Some(user_message) = build_model_input(&input, title_model.capabilities.image) else {
+        tracing::info!(session_id, model = %title_model.selector, "没有适用于标题模型的正文或图片，保留本地标题");
         return Ok(());
     };
     let has_text = !extract_cleaned_text(&input.user_text).is_empty();
@@ -222,11 +229,17 @@ pub(super) async fn apply_and_spawn(
     let primary_conn = ctx.connection_id();
     let primary_sink = ctx.updates();
 
+    let span = tracing::info_span!("会话标题生成", %session_id, model = %title_model.selector);
     tokio::spawn(async move {
+        let started = std::time::Instant::now();
         let cancel = inner.shutdown.child_token();
+        // 取消与总时限覆盖并发排队、全部请求和退避等待，不随重试重置。
         let generated = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return,
+            _ = cancel.cancelled() => {
+                tracing::info!("标题生成已取消，保留本地标题");
+                return;
+            },
             result = tokio::time::timeout(
                 TITLE_TIMEOUT,
                 request_model_title(&inner, &config, &title_model, system_prompt, user_message, &cancel),
@@ -234,11 +247,11 @@ pub(super) async fn apply_and_spawn(
                 Ok(Ok(Some(title))) => title,
                 Ok(Ok(None)) => return,
                 Ok(Err(error)) => {
-                    tracing::debug!(%error, "模型标题生成失败，保留本地标题");
+                    tracing::warn!(%error, elapsed_ms = started.elapsed().as_millis(), "模型标题生成失败，保留本地标题");
                     return;
                 }
                 Err(_) => {
-                    tracing::debug!("模型标题生成超时，保留本地标题");
+                    tracing::warn!(timeout_secs = TITLE_TIMEOUT.as_secs(), "模型标题生成超过总时限，不再重试，保留本地标题");
                     return;
                 }
             }
@@ -250,6 +263,7 @@ pub(super) async fn apply_and_spawn(
             .await
         {
             Ok(Some(info)) => {
+                tracing::info!(elapsed_ms = started.elapsed().as_millis(), "模型标题已回写");
                 inner
                     .broadcast_session_update(
                         primary_conn,
@@ -261,10 +275,10 @@ pub(super) async fn apply_and_spawn(
             }
             Ok(None) => {}
             Err(error) => {
-                tracing::debug!(%error, "写回模型生成的会话标题失败");
+                tracing::warn!(%error, "写回模型标题失败，不重新生成标题");
             }
         }
-    });
+    }.instrument(span));
 
     Ok(())
 }
@@ -379,7 +393,7 @@ async fn request_model_title(
     request.max_output_tokens = Some(model.max_output_tokens.min(token_cap));
 
     let mut llm = model.llm.clone();
-    // 清理可能通过 extra_body 注入的工具与服务端动作，且标题生成只跑单次快速尝试。
+    // 清理 extra_body 中的工具与服务端动作；连接、流中和响应校验失败统一由外层计数重试。
     for key in [
         "tools",
         "tool_choice",
@@ -394,36 +408,99 @@ async fn request_model_title(
     llm.retry.max_attempts = 1;
     llm.timeout_secs = Some(llm.timeout_secs.map_or(30.0, |secs| secs.min(30.0)));
 
-    let _permit = inner.provider_permit(model, cancel).await?;
-    // 走流式接口以兼容仅支持 `stream: true` 的上游网关（如部分 Responses/Codex 代理）。
-    let mut stream = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Ok(None),
-        stream = inner.client.stream(&llm, &request) => stream?,
-    };
+    let mut attempt = 0;
     loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Ok(None),
-            event = stream.next_event() => match event {
-                Some(Ok(_)) => {}
-                Some(Err(error)) => return Err(error.into()),
-                None => break,
+        let permit = inner.provider_permit(model, cancel).await?;
+        attempt += 1;
+        tracing::info!(
+            attempt,
+            max_attempts = model.llm.retry.max_attempts,
+            "开始请求模型标题"
+        );
+        // 每次建流仅发一次请求，避免内外重试叠加，并允许标题任务排除超时重试。
+        let result = async {
+            let mut stream = inner.client.stream(&llm, &request).await?;
+            while let Some(event) = stream.next_event().await {
+                event?;
             }
+            let response = stream.finish().await?;
+            validate_model_title(&response)
         }
+        .await;
+        // 退避期间释放供应商并发名额，让主会话正常请求。
+        drop(permit);
+        let error = match result {
+            Ok(title) => return Ok(title),
+            Err(error) => error,
+        };
+        let delay = match title_retry_delay(&model.llm.retry, attempt, &error) {
+            Ok(delay) => delay,
+            Err(reason) => {
+                tracing::warn!(attempt, reason, %error, "停止标题生成重试");
+                return Err(error.into());
+            }
+        };
+        tracing::warn!(attempt, delay_ms = delay.as_millis(), %error, "标题生成失败，按模型退避规则重试");
+        tokio::time::sleep(delay).await;
     }
-    let response = stream.finish().await?;
-    if !matches!(
+}
+
+/// 沿用主循环的错误分类、次数与退避，标题任务额外排除超时。
+fn title_retry_delay(
+    policy: &moc_llm::RetryPolicy,
+    attempt: u32,
+    error: &moc_llm::LlmError,
+) -> Result<Duration, &'static str> {
+    if matches!(error, moc_llm::LlmError::Transport(error) if error.kind() == moc_llm::TransportKind::Timeout)
+        || error
+            .api_error()
+            .is_some_and(|api| api.kind == moc_llm::ApiErrorKind::Timeout)
+    {
+        return Err("超时不重试");
+    }
+    if !error.is_retryable() {
+        return Err("错误不可重试");
+    }
+    policy
+        .delay(attempt, error.api_error().and_then(|api| api.retry_after))
+        .ok_or("重试次数耗尽")
+}
+
+fn validate_model_title(
+    response: &moc_llm::ChatResponse,
+) -> Result<Option<String>, moc_llm::LlmError> {
+    if matches!(
         response.finish_reason,
-        FinishReason::Stop | FinishReason::StopSequence | FinishReason::Length
+        FinishReason::ContentFilter
+            | FinishReason::Refusal
+            | FinishReason::Cancelled
+            | FinishReason::Interrupted
+            | FinishReason::LoopDetected
+            | FinishReason::MaxTurns
     ) {
+        tracing::info!(finish_reason = %response.finish_reason, "标题响应明确终止，不再重试，保留本地标题");
         return Ok(None);
     }
     let cleaned = clean_model_title(&response.message.text());
-    if cleaned.is_empty() || is_default_title(&cleaned) {
-        return Ok(None);
-    }
-    Ok(Some(cleaned))
+    let reason = if !matches!(
+        response.finish_reason,
+        FinishReason::Stop | FinishReason::StopSequence | FinishReason::Length
+    ) {
+        "结束原因不适用于标题"
+    } else if cleaned.is_empty() {
+        "清理后的标题正文为空"
+    } else if is_default_title(&cleaned) {
+        "模型返回默认占位标题"
+    } else {
+        return Ok(Some(cleaned));
+    };
+    Err(moc_llm::LlmError::Decode {
+        message: format!(
+            "标题响应不可用：{reason}（结束原因：{}，输出 token：{}，思考 token：{:?}）",
+            response.finish_reason, response.usage.output_tokens, response.usage.reasoning_tokens,
+        ),
+        body: None,
+    })
 }
 
 /// 清理模型返回的原始标题：取首个非空行，剥除前缀标签、引号、Markdown 标记与尾句号。
@@ -1095,5 +1172,173 @@ mod tests {
             language_instruction("粤语", "zh", true),
             "Write the title in 粤语."
         );
+    }
+
+    #[tokio::test]
+    async fn title_generation_retries_recoverable_failures_with_one_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        fn response(text: &str, finish: &str) -> ResponseTemplate {
+            let chunk = serde_json::json!({
+                "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}]
+            });
+            ResponseTemplate::new(200).set_body_raw(
+                format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                "text/event-stream",
+            )
+        }
+
+        let upstream = MockServer::start().await;
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                "[providers.test]\napi='openai_chat'\nbase_url='{}/v1'\nmax_concurrency=1\n\
+                 retry={{max_attempts=3,initial_backoff_secs=0.001,max_backoff_secs=0.001,jitter=false}}\n\
+                 [providers.test.models.model]\ncontext_window=100000\nmax_output_tokens=8192\n",
+                upstream.uri()
+            ),
+        )
+        .unwrap();
+        let core = crate::Core::new_with_sandbox_support(
+            crate::CoreConfig {
+                home,
+                cwd: root.path().to_owned(),
+                session_dir: Some(root.path().join("sessions")),
+                ..Default::default()
+            },
+            crate::sandbox::SandboxSupport::full_only(),
+        )
+        .unwrap();
+        let config = core.inner.config();
+        let mut model = config.resolve_model("test/model:off").unwrap();
+        let success = response("记住面板展开状态", "stop");
+        let partial_error = ResponseTemplate::new(200).set_body_raw(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"失败草稿\"}}]}\n\ndata: {\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"token rate limit\"}}\n\n",
+            "text/event-stream",
+        );
+        for (name, responses, max_attempts, expected_calls, expected) in [
+            (
+                "连接与空正文共享预算",
+                vec![
+                    ResponseTemplate::new(503),
+                    response("", "stop"),
+                    success.clone(),
+                ],
+                3,
+                3,
+                Ok(Some("记住面板展开状态")),
+            ),
+            (
+                "丢弃失败流的部分正文",
+                vec![partial_error, success.clone()],
+                3,
+                2,
+                Ok(Some("记住面板展开状态")),
+            ),
+            (
+                "占位标题重试",
+                vec![response("New session", "stop"), success.clone()],
+                3,
+                2,
+                Ok(Some("记住面板展开状态")),
+            ),
+            (
+                "长度耗尽且无正文重试",
+                vec![response("", "length"), success.clone()],
+                3,
+                2,
+                Ok(Some("记住面板展开状态")),
+            ),
+            (
+                "未知结束原因重试",
+                vec![response("草稿", "unexpected"), success.clone()],
+                3,
+                2,
+                Ok(Some("记住面板展开状态")),
+            ),
+            ("空正文耗尽预算", vec![response("", "stop")], 3, 3, Err(())),
+            ("明确禁用重试", vec![response("", "stop")], 1, 1, Err(())),
+            (
+                "认证失败不重试",
+                vec![ResponseTemplate::new(401)],
+                3,
+                1,
+                Err(()),
+            ),
+            (
+                "网关超时不重试",
+                vec![ResponseTemplate::new(504)],
+                3,
+                1,
+                Err(()),
+            ),
+            (
+                "内容过滤不重试",
+                vec![response("", "content_filter")],
+                3,
+                1,
+                Ok(None),
+            ),
+        ] {
+            upstream.reset().await;
+            let count = Arc::new(AtomicUsize::new(0));
+            let received = Arc::clone(&count);
+            Mock::given(method("POST"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let index = received.fetch_add(1, Ordering::SeqCst);
+                    responses[index.min(responses.len() - 1)].clone()
+                })
+                .mount(&upstream)
+                .await;
+            model.llm.retry.max_attempts = max_attempts;
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let result = tokio::time::timeout(
+                Duration::from_secs(3),
+                request_model_title(
+                    &core.inner,
+                    &config,
+                    &model,
+                    build_system_prompt("auto", "zh", true),
+                    Message::user_text("请记住面板展开状态"),
+                    &cancel,
+                ),
+            )
+            .await
+            .expect("标题请求应及时结束");
+            assert_eq!(
+                result
+                    .as_ref()
+                    .map(|title| title.as_deref())
+                    .map_err(|_| ()),
+                expected,
+                "{name}: {result:?}"
+            );
+            assert_eq!(count.load(Ordering::SeqCst), expected_calls, "{name}");
+        }
+        core.shutdown().await;
+    }
+
+    #[test]
+    fn title_retry_respects_retry_after_and_permanent_failures() {
+        let policy = moc_llm::RetryPolicy {
+            max_attempts: 3,
+            jitter: false,
+            ..Default::default()
+        };
+        let mut api =
+            moc_llm::ApiError::new(Some(429), moc_llm::ApiErrorKind::RateLimit, "限流", "");
+        api.retry_after = Some(Duration::from_secs(2));
+        let error = moc_llm::LlmError::Api(Box::new(api));
+        assert_eq!(
+            title_retry_delay(&policy, 1, &error),
+            Ok(Duration::from_secs(2))
+        );
+        assert_eq!(title_retry_delay(&policy, 3, &error), Err("重试次数耗尽"));
+        let error = moc_llm::LlmError::Encode("无效请求".into());
+        assert_eq!(title_retry_delay(&policy, 1, &error), Err("错误不可重试"));
     }
 }

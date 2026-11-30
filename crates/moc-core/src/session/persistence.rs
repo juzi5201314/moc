@@ -61,7 +61,12 @@ impl SessionTable {
         new_title: &str,
     ) -> Result<Option<moc_protocol::methods::SessionInfo>, CoreError> {
         let title = super::sanitize_title(new_title);
-        if title.is_empty() || title == expected {
+        if title.is_empty() {
+            tracing::warn!(session_id, "模型标题清理后为空，跳过回写");
+            return Ok(None);
+        }
+        if title == expected {
+            tracing::info!(session_id, "模型标题与本地标题相同，无需回写");
             return Ok(None);
         }
         let record = self.get(session_id).await?;
@@ -82,11 +87,13 @@ impl SessionTable {
                 None
             };
             if !record.active.load(Ordering::Acquire) {
+                tracing::info!(session_id = %sid, "会话已卸载或删除，跳过模型标题回写");
                 return Ok(None);
             }
             let entry = {
                 let state = record.state.lock().await;
                 if state.session.title != expected {
+                    tracing::info!(session_id = %sid, "会话标题已改变，跳过模型标题回写以保留现有标题");
                     return Ok(None);
                 }
                 Entry::from_payload(

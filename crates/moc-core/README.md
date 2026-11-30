@@ -56,6 +56,8 @@ deny_write_paths = []
 
 `[models.roles]` 保留 `explore` 与 `title`，默认均为 `inherit`：`explore` 沿用父会话当前模型（`none` 禁用），`title` 沿用当前会话主模型并默认关闭思考（`local` 改为无模型参与的本地规则，显式指定 `:level` 时尊重该等级）；`[session].title_language` 控制标题生成语言（默认 `auto` 跟随首条消息，可填预设或自定义语言）。用户主动选择的完整模型 selector（含思考等级、Fusion 组合）由 core 保存到 `~/.moc/model-selection.toml`，Web、TUI 和交互式 CLI 共用。新会话使用最近选择，恢复会话使用其自身模型；子代理、后台任务与 `--print --model` 不更新这份记忆。首次使用或记住的模型已不可用时，需要主动选择，非交互调用传入 `--model`。
 
+会话模型标题生成沿用标题模型的重试次数、错误分类与退避（含 `Retry-After`）；连接、流中及无效标题响应共享总尝试次数。空正文、默认占位标题或非明确终止的异常结束原因可重试，超时、明确拒绝／取消及不可恢复错误不重试；并发排队、请求和退避合计仍限 30 秒。生成失败、重试和未回写原因在默认 `info` 日志级别可见，后台日志包含会话 ID 与模型；用户改名后的标题不会被覆盖，写回失败也不会重新请求模型。
+
 计划模式的进入、退出和批准执行均不改变模型。计划期间手动切换的模型会继续保留。旧全局 `models.roles.default` 只在尚无模型记忆时迁移一次；旧 `default`、`plan` 配置读取时移除，保存设置时清除，项目配置不再覆盖日常模型选择。
 
 `base_url` 对 OpenAI 兼容协议自动补齐 `/v1`，对 `gemini_generate_content`（默认 Developer API）自动补齐 `/v1beta`；末尾加 `#` 可跳过该处理。`api` 支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`；其中 Gemini 还支持 `endpoint = { VertexAi = { project = "...", location = "..." } }` 接入 Google Cloud Vertex AI（自动使用 Bearer 鉴权与区域/全局 publisher 路径）。启用推理后，未配置 `thinking_levels` 时默认可选 `low`、`medium`、`high`、`xhigh`、`max`；未指定 API 默认强度时使用列表第一项，`off` 始终可用，会话显式选择优先。自定义等级使用小写字母、数字和 `-_.`，最长 32 个字符，可经 `compat.thinking.effort_map` 改写。Anthropic 默认使用 adaptive thinking，也可显式配置 enabled + budget_tokens；Gemini 默认发送 `thinkingLevel`（Gemini 3+），显式配置 `generationConfig.thinkingConfig.thinkingBudget` 时自动切换预算模式（Gemini 2.5）。四协议参数入口与覆盖规则见 [API 请求参数配置](../../docs/api-parameters.md)。
