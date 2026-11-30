@@ -614,6 +614,16 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::PromptRewound { replayed_tools } => {
             app.rewind_failed_turn(replayed_tools);
         }
+        SessionUpdate::BrowserStateChanged { state } => {
+            if state.control_mode == moc_protocol::BrowserControlMode::WaitingForUser {
+                let reason = state.pause_reason.as_deref().unwrap_or("");
+                app.push_note(
+                    t!("tui.event.browser_pause_fmt", reason = reason).into_owned(),
+                    NoteTone::Info,
+                );
+            }
+        }
+        SessionUpdate::BrowserActionHint { .. } => {}
     }
 }
 

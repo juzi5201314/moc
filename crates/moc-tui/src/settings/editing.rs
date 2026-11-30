@@ -33,6 +33,11 @@ pub(super) fn is_bash_shell(path: &[String]) -> bool {
     path == ["tools", "bash", "shell"]
 }
 
+/// 判断字段路径是否为 `[tools.browser].executable`。
+pub(super) fn is_browser_executable(path: &[String]) -> bool {
+    path == ["tools", "browser", "executable"]
+}
+
 impl SettingsPanel {
     /// 在配置里写入一项；`tui` 开头的路径写界面偏好。
     pub(super) fn set_value(&mut self, path: &[String], value: Value) {
@@ -183,6 +188,21 @@ impl SettingsPanel {
                     );
                     return true;
                 }
+                if is_browser_executable(&path)
+                    && let Some(executable) = value.as_str().filter(|text| {
+                        !text.trim().is_empty() && !text.eq_ignore_ascii_case("auto")
+                    })
+                {
+                    self.test_and_apply_browser(
+                        path,
+                        label,
+                        executable.to_owned(),
+                        false,
+                        app,
+                        connection,
+                    );
+                    return true;
+                }
                 let value = Some(value.clone());
                 let _ = self.commit(&label, app, connection, |panel| {
                     panel.put(&path, value);
@@ -292,9 +312,50 @@ impl SettingsPanel {
         );
     }
 
+    /// 当场检测浏览器可执行路径可用性；通过后在回执中写入配置，失败则提示错误并保留自定义输入。
+    pub(super) fn test_and_apply_browser(
+        &mut self,
+        path: Vec<String>,
+        label: String,
+        executable: String,
+        from_custom: bool,
+        app: &mut App,
+        connection: &EmbeddedConnection,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.message =
+            Some(t!("tui.form.browser_testing", path = executable.as_str()).into_owned());
+        let client = connection.client.clone();
+        let events = app.events.clone();
+        let panel = self.id;
+        let target = executable.clone();
+        let task = tokio::spawn(async move {
+            let result = client
+                .call::<moc_protocol::BrowserTest>(moc_protocol::BrowserTestParams {
+                    executable: Some(target),
+                    cdp_url: None,
+                })
+                .await
+                .map_err(anyhow::Error::from);
+            let _ = events.send(AppEvent::BrowserTested {
+                panel,
+                path,
+                label,
+                executable,
+                from_custom,
+                result,
+            });
+        });
+        self.pending = Some(task.abort_handle());
+    }
+
     /// 单选列表选「自定义…」后填写自由文本；当前已是自定义值时带出原值。
     pub(super) fn begin_custom_value(&mut self, path: Vec<String>, label: &str) {
-        let (hint, current) = if is_bash_shell(&path) {
+        let (hint, current) = if is_bash_shell(&path) || is_browser_executable(&path) {
             let presets: Vec<String> = self
                 .fields
                 .iter()
@@ -317,7 +378,12 @@ impl SettingsPanel {
                 })
                 .unwrap_or_default()
                 .to_owned();
-            (t!("tui.form.shell_custom_hint").into_owned(), current)
+            let hint_key = if is_browser_executable(&path) {
+                "tui.form.browser_custom_hint"
+            } else {
+                "tui.form.shell_custom_hint"
+            };
+            (t!(hint_key).into_owned(), current)
         } else {
             let current = self
                 .value(&path)

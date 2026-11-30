@@ -101,6 +101,12 @@ export function ptyWsUrl(id: number): string {
   return `${protocol}://${window.location.host}/pty/${id}/ws?token=${encodeURIComponent(accessToken ?? "")}`;
 }
 
+/** `/browser/{sessionId}/ws` 的 ws(s) 地址。 */
+export function browserWsUrl(sessionId: string): string {
+  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${protocol}://${window.location.host}/browser/${encodeURIComponent(sessionId)}/ws?token=${encodeURIComponent(accessToken ?? "")}`;
+}
+
 /** `PUT /fs/raw` 流式上传；409 返回 false，其余错误抛出。 */
 export async function uploadFile(path: string, file: Blob, overwrite = false): Promise<boolean> {
   const response = await fetch(

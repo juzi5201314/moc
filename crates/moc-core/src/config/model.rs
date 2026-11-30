@@ -117,6 +117,7 @@ pub struct FusionModels {
 pub struct ModelRoles {
     pub explore: String,
     pub title: String,
+    pub browser: String,
 }
 
 impl Default for ModelRoles {
@@ -124,6 +125,7 @@ impl Default for ModelRoles {
         Self {
             explore: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
+            browser: ROLE_INHERIT.into(),
         }
     }
 }
@@ -1137,6 +1139,13 @@ pub(super) fn validate_models(
         resolve_selector(providers, &catalog.fusion, &catalog.roles.title).map_err(|error| {
             CoreError::Config(
                 t!("core.err.title_model_unparsable", detail = error.detail()).into_owned(),
+            )
+        })?;
+    }
+    if !matches!(catalog.roles.browser.as_str(), ROLE_INHERIT | "none") {
+        resolve_selector(providers, &catalog.fusion, &catalog.roles.browser).map_err(|error| {
+            CoreError::Config(
+                t!("core.err.browser_agent_unparsable", detail = error.detail()).into_owned(),
             )
         })?;
     }

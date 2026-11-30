@@ -9,6 +9,7 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
+moc-browser = { path = "../moc-browser" }
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }
 moc-mcp = { path = "../moc-mcp" }

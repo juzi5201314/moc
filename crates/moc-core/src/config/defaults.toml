@@ -19,6 +19,7 @@ recent = 5
 [models.roles]
 explore = "inherit"
 title = "inherit"
+browser = "inherit"
 
 # Fusion 组合：lead 负责规划与对话，sidekick 负责执行；两侧都为空表示未配置，
 # 此时选择器 `fusion` 会报错。格式同为 供应商/模型[:等级]。
@@ -170,6 +171,25 @@ enabled = true
 max_running = 8
 max_wait_secs = 600
 overflow = "error"
+
+[tools.browser]
+# 总开关；关闭后隐藏内置 browser 子代理与浏览器工具
+enabled = true
+# 浏览器可执行文件路径；"auto" 自动探测系统已安装的 Chromium 系浏览器
+executable = "auto"
+# 可选：连接已有调试浏览器（如 http://127.0.0.1:9222 或 ws://...），留空则由 moc 自动托管启动
+cdp_url = ""
+# 默认无头模式运行（WebUI 仍通过 CDP Screencast 实时推流画面并支持鼠标/键盘接管）
+# TUI / 行式 CLI 需要人工登录时设为 false；操作完成后通过终端确认框交还控制权。
+headless = true
+# persistent = 跨会话保留登录态（$MOC_HOME/browser-profile）；ephemeral = 每次隔离隐身
+profile_mode = "persistent"
+viewport_width = 1280
+viewport_height = 800
+# 无活动自动关闭受管浏览器超时（秒）
+idle_timeout_secs = 300
+# 禁止浏览器访问的域名黑名单（支持精确域名与 *.domain）
+deny_domains = []
 
 [compaction]
 enabled = true

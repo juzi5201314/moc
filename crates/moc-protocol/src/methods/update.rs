@@ -429,6 +429,14 @@ pub enum SessionUpdate {
     /// 同样看不到。`replayed_tools` 表示那批工具调用被留下了、正在原样重放——此时
     /// assistant 消息仍在会话里，前端不能把它的正文当成失败内容撤掉。
     PromptRewound { replayed_tools: bool },
+    /// 浏览器会话状态变化（启动、导航、控制权切换、人工介入暂停、关闭）。
+    BrowserStateChanged {
+        state: super::browser::BrowserStateSnapshot,
+    },
+    /// 浏览器原子动作视觉提示（点击/输入/滚动/导航），驱动前端 AI 光标与步骤胶囊。
+    BrowserActionHint {
+        hint: super::browser::BrowserActionHint,
+    },
 }
 
 /// 一处「本地请求值 ≠ 上游回显值」。
@@ -918,6 +926,69 @@ mod tests {
                     replayed_tools: false,
                 },
                 json!({ "type": "prompt_rewound", "replayed_tools": false }),
+            ),
+            (
+                SessionUpdate::BrowserStateChanged {
+                    state: crate::methods::browser::BrowserStateSnapshot {
+                        session_id: "ses_1".into(),
+                        active: true,
+                        url: "https://example.com".into(),
+                        title: "Example".into(),
+                        viewport_width: 1280,
+                        viewport_height: 800,
+                        tab_count: 1,
+                        control_mode: crate::methods::browser::BrowserControlMode::Agent,
+                        pause_reason: None,
+                        cursor_state: crate::methods::browser::BrowserCursorState::Browsing,
+                        last_action_label: Some("Navigate".into()),
+                        headless: true,
+                    },
+                },
+                json!({
+                    "type": "browser_state_changed",
+                    "state": {
+                        "session_id": "ses_1",
+                        "active": true,
+                        "url": "https://example.com",
+                        "title": "Example",
+                        "viewport_width": 1280,
+                        "viewport_height": 800,
+                        "tab_count": 1,
+                        "control_mode": "agent",
+                        "cursor_state": "browsing",
+                        "last_action_label": "Navigate",
+                        "headless": true
+                    }
+                }),
+            ),
+            (
+                SessionUpdate::BrowserActionHint {
+                    hint: crate::methods::browser::BrowserActionHint {
+                        session_id: "ses_1".into(),
+                        action: "click".into(),
+                        label: "Click Sign in".into(),
+                        x: Some(120.5),
+                        y: Some(64.0),
+                        width: Some(80.0),
+                        height: Some(32.0),
+                        cursor_state: crate::methods::browser::BrowserCursorState::Clicking,
+                        timestamp_ms: 42,
+                    },
+                },
+                json!({
+                    "type": "browser_action_hint",
+                    "hint": {
+                        "session_id": "ses_1",
+                        "action": "click",
+                        "label": "Click Sign in",
+                        "x": 120.5,
+                        "y": 64.0,
+                        "width": 80.0,
+                        "height": 32.0,
+                        "cursor_state": "clicking",
+                        "timestamp_ms": 42
+                    }
+                }),
             ),
         ];
         for (update, expected) in cases {

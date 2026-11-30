@@ -2793,6 +2793,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "moc-browser"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "http",
+ "image",
+ "libc",
+ "moc-i18n",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "moc-cli"
 version = "0.1.0"
 dependencies = [
@@ -2845,6 +2870,7 @@ dependencies = [
  "libc",
  "memchr",
  "memmap2",
+ "moc-browser",
  "moc-i18n",
  "moc-llm",
  "moc-mcp",
@@ -3031,6 +3057,7 @@ dependencies = [
  "gif",
  "image",
  "libc",
+ "moc-browser",
  "moc-core",
  "moc-i18n",
  "moc-llm",

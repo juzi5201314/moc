@@ -93,6 +93,7 @@ impl Drop for Host {
 fn start(code: &str) -> StartRequest {
     StartRequest {
         code: code.into(),
+        setup: None,
         memory_limit_bytes: 64 * 1024 * 1024,
         max_output_bytes: 4 * 1024 * 1024,
         max_message_bytes: 16 * 1024 * 1024,
@@ -378,4 +379,25 @@ fn output_and_pending_limits_remain_enforced() {
     let mut request = start("await Promise.all([tools.a(), tools.b()]);");
     request.max_pending_calls = 1;
     failed_with(&run_with(request, &[])[0], "E_QUEUE_LIMIT");
+}
+#[test]
+fn setup_prelude_can_expose_custom_facade_and_hide_tools() {
+    let mut request = start("const res = await page.ping(); return { ok: res.pong, hasTools: typeof tools };");
+    request.setup = Some(
+        "(() => { const op = globalThis.tools.__browser_op; delete globalThis.tools; globalThis.page = Object.freeze({ ping: () => op({ op: 'ping' }) }); })();".into(),
+    );
+    let steps = run_with(
+        request,
+        &[vec![HostCompletion {
+            id: 0,
+            result: Ok(json!({ "pong": true })),
+        }]],
+    );
+    assert_eq!(steps[0].requests.len(), 1);
+    assert!(matches!(
+        &steps[0].requests[0].operation,
+        Operation::Tool { name, arguments }
+            if name == "__browser_op" && arguments == &json!({ "op": "ping" })
+    ));
+    done(&steps[1], json!({ "ok": true, "hasTools": "undefined" }));
 }

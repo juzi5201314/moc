@@ -859,6 +859,7 @@ const GROUP_TITLES: Record<string, MsgKey> = {
   limits: "sg.limits",
   "tools.bash": "sg.tools_bash",
   "tools.bash.limits": "sg.tools_bash_limits",
+  "tools.browser": "sg.tools_browser",
   "tools.edit": "sg.tools_edit",
   "tools.find": "sg.tools_find",
   "tools.grep": "sg.tools_grep",

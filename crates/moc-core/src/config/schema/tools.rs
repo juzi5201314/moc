@@ -18,6 +18,7 @@ pub struct ToolsConfig {
     pub todo: TodoConfig,
     pub job: JobConfig,
     pub ptc: PtcConfig,
+    pub browser: BrowserToolConfig,
 }
 
 pub(in super::super) fn validate_tools(
@@ -54,6 +55,7 @@ pub(in super::super) fn validate_tools(
         .limits
         .validate()
         .map_err(crate::error::CoreError::Config)?;
+    validate_browser(&config.browser)?;
     Ok(())
 }
 
@@ -338,4 +340,100 @@ impl Default for TodoConfig {
             reminders_max: 3,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserProfileMode {
+    #[default]
+    Persistent,
+    Ephemeral,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BrowserToolConfig {
+    pub enabled: bool,
+    pub executable: String,
+    pub cdp_url: String,
+    pub headless: bool,
+    pub profile_mode: BrowserProfileMode,
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    pub idle_timeout_secs: u64,
+    pub deny_domains: Vec<String>,
+}
+
+impl Default for BrowserToolConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            executable: "auto".into(),
+            cdp_url: String::new(),
+            headless: true,
+            profile_mode: BrowserProfileMode::Persistent,
+            viewport_width: 1280,
+            viewport_height: 800,
+            idle_timeout_secs: 300,
+            deny_domains: Vec::new(),
+        }
+    }
+}
+
+impl BrowserToolConfig {
+    /// 转换为 `moc-browser` 运行时配置，持久化 Profile 位于 `$MOC_HOME/browser-profile`。
+    pub fn to_runtime_config(&self, home: &std::path::Path) -> moc_browser::BrowserConfig {
+        moc_browser::BrowserConfig {
+            enabled: self.enabled,
+            executable: self.executable.clone(),
+            cdp_url: self.cdp_url.clone(),
+            headless: self.headless,
+            profile_mode: match self.profile_mode {
+                BrowserProfileMode::Persistent => moc_browser::ProfileMode::Persistent,
+                BrowserProfileMode::Ephemeral => moc_browser::ProfileMode::Ephemeral,
+            },
+            profile_dir: home.join("browser-profile"),
+            viewport_width: self.viewport_width,
+            viewport_height: self.viewport_height,
+            idle_timeout_secs: self.idle_timeout_secs,
+            deny_domains: self.deny_domains.clone(),
+        }
+    }
+}
+
+fn validate_browser(config: &BrowserToolConfig) -> Result<(), crate::error::CoreError> {
+    if config.executable.chars().any(char::is_control) {
+        return Err(crate::error::CoreError::Config(
+            t!("core.err.tools_browser_executable_invalid").into_owned(),
+        ));
+    }
+    let cdp = config.cdp_url.trim();
+    if cdp.chars().any(char::is_control) {
+        return Err(crate::error::CoreError::Config(
+            t!("core.err.tools_browser_cdp_url_invalid").into_owned(),
+        ));
+    }
+    if !cdp.is_empty()
+        && !(cdp.starts_with("http://")
+            || cdp.starts_with("https://")
+            || cdp.starts_with("ws://")
+            || cdp.starts_with("wss://"))
+    {
+        return Err(crate::error::CoreError::Config(
+            t!("core.err.tools_browser_cdp_url_invalid").into_owned(),
+        ));
+    }
+    if !(320..=3840).contains(&config.viewport_width)
+        || !(240..=2160).contains(&config.viewport_height)
+    {
+        return Err(crate::error::CoreError::Config(
+            t!("core.err.tools_browser_viewport_invalid").into_owned(),
+        ));
+    }
+    if !(10..=86_400).contains(&config.idle_timeout_secs) {
+        return Err(crate::error::CoreError::Config(
+            t!("core.err.tools_browser_idle_timeout_invalid").into_owned(),
+        ));
+    }
+    Ok(())
 }

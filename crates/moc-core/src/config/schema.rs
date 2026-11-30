@@ -167,6 +167,8 @@ pub use plugins::is_plugin_key;
 pub(super) use plugins::validate_plugins;
 mod tools;
 pub use tools::BashConfig;
+pub use tools::BrowserProfileMode;
+pub use tools::BrowserToolConfig;
 pub use tools::EditConfig;
 pub use tools::FindConfig;
 pub use tools::GrepConfig;

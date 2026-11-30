@@ -10,6 +10,10 @@ pub const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct StartRequest {
     pub code: String,
+    /// 可选宿主注入 prelude（在内置 PRELUDE 之后、用户脚本之前求值），
+    /// 如 browser_run 的 Playwright 风格 page/context Facade。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
     pub memory_limit_bytes: usize,
     pub max_output_bytes: usize,
     pub max_message_bytes: usize,

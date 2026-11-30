@@ -241,6 +241,9 @@ fn execute(
     let context = Context::full(&runtime)?;
     let object = context.with(|ctx| -> rquickjs::Result<Persistent<Object<'static>>> {
         let object: Object = ctx.eval(moc_ptc_protocol::PRELUDE)?;
+        if let Some(setup) = &start.setup {
+            let _: rquickjs::Value = ctx.eval(setup.as_str())?;
+        }
         let start_fn: Function = object.get("start")?;
         start_fn.call::<_, ()>((
             start.code.as_str(),

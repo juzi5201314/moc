@@ -193,12 +193,18 @@ pub(crate) async fn spawn(
         )));
     }
     let (model, agent_meta) = resolve_profile(&inner, &parent, &config, spec.profile).await?;
+    // browser 子代理自身使用 `browser_run` 驱动 Playwright JS 沙盒，固定采用 Standard 引擎避免与 PTC `execute` 双重嵌套。
+    let child_engine = if agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE) {
+        moc_protocol::SessionEngine::Standard
+    } else {
+        parent.engine
+    };
     let session = inner
         .sessions
         .create(
             &parent.session.cwd,
             &model,
-            parent.engine,
+            child_engine,
             parent.permission,
             spec.title.as_deref(),
             SessionOrigin::spawned(session_id.clone(), depth, Some(agent_meta)),

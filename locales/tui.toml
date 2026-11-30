@@ -148,6 +148,7 @@ grep = { zh = "Grep", en = "Grep" }
 find = { zh = "Find", en = "Find" }
 todo = { zh = "Todo", en = "Todo" }
 job = { zh = "Jobs", en = "Jobs" }
+browser = { zh = "Browser", en = "Browser" }
 limits = { zh = "Limits", en = "Limits" }
 
 [tui.mcp]
@@ -197,6 +198,7 @@ custom_level = { zh = "Custom", en = "Custom" }
 title_lang_auto = { zh = "Auto（跟随首条消息语言）", en = "Auto (match first message)" }
 title_lang_custom = { zh = "Custom…", en = "Custom…" }
 shell_custom = { zh = "自定义路径…", en = "Custom path…" }
+browser_custom = { zh = "自定义路径…", en = "Custom path…" }
 unset = { zh = "Unset", en = "Unset" }
 none = { zh = "None", en = "None" }
 default_list = { zh = "Default (%{items})", en = "Default (%{items})" }
@@ -715,6 +717,8 @@ clipboard_fmt = { zh = "Clipboard: %{channel} + OSC52（双通道并写）", en 
 clipboard_osc52 = { zh = "Clipboard: 仅 OSC52（未找到 powershell.exe / wl-copy / xclip / pbcopy；建议安装 wl-clipboard 或 xclip）", en = "Clipboard: OSC52 only (powershell.exe / wl-copy / xclip / pbcopy not found; install wl-clipboard or xclip)" }
 notify = { zh = "Notifications: OSC 9（终端不支持时静默忽略）", en = "Notifications: OSC 9 (silently ignored if unsupported)" }
 sandbox_fmt = { zh = "Sandbox: %{modes}", en = "Sandbox: %{modes}" }
+browser_ok = { zh = "Browser: %{browser}（%{path}）", en = "Browser: %{browser} (%{path})" }
+browser_none = { zh = "Browser: 未检测到可用的 Chromium 系浏览器", en = "Browser: no usable Chromium-based browser detected" }
 
 [tui.form]
 bad_signed_int = { zh = "请输入有效整数（支持负数、200k、1m 或千分位）。", en = "Enter a valid integer (negatives, 200k, 1m, or thousands separators allowed)." }
@@ -746,6 +750,10 @@ title_lang_custom_invalid = { zh = "语言不能为空，且不能包含控制�
 shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }
 shell_custom_invalid = { zh = "Shell 路径不能为空，且不能包含控制字符或换行。", en = "Shell path must be a non-empty single line without control characters." }
 shell_testing = { zh = "正在检测 shell 可用性：%{shell}…", en = "Checking shell availability: %{shell}…" }
+browser_custom_hint = { zh = "输入 Chromium 系浏览器可执行文件路径，确认后将当场检测可用性", en = "Enter a Chromium-based browser executable path; availability is verified on submit" }
+browser_custom_invalid = { zh = "浏览器路径不能为空，且不能包含控制字符或换行。", en = "Browser path must be a non-empty single line without control characters." }
+browser_testing = { zh = "正在检测浏览器可用性：%{path}…", en = "Checking browser availability: %{path}…" }
+browser_test_failed = { zh = "浏览器可执行文件不可用或不是受支持的 Chromium 浏览器。", en = "Browser executable is unavailable or not a supported Chromium browser." }
 add_mcp_title = { zh = "Add MCP Server", en = "Add MCP Server" }
 add_mcp_hint = { zh = "输入 MCP server ID，例如 filesystem", en = "Enter an MCP server ID, e.g. filesystem" }
 add_hint_wrong_tab = { zh = "请切换到 Providers 或 MCP 页后再添加条目。", en = "Switch to the Providers or MCP tab to add entries." }
@@ -1083,6 +1091,7 @@ error_fmt = { zh = "错误：%{message}%{retryable}", en = "Error: %{message}%{r
 retryable = { zh = "（可重试）", en = " (retryable)" }
 session_unloaded = { zh = "session 已关闭，编辑占用已释放，旁路记录已清空。", en = "Session closed; edit lock released and aside memory cleared." }
 image_attached = { zh = "已附加剪贴板图片。", en = "Clipboard image attached." }
+browser_pause_fmt = { zh = "浏览器等待人工操作：%{reason}（完成后请在 WebUI 或恢复控制继续）", en = "Browser waiting for user: %{reason} (complete the step and resume control to continue)" }
 clipboard_empty = { zh = "剪贴板中没有可粘贴的图片或文本。", en = "No image or text to paste in the clipboard." }
 notify_permission = { zh = "有操作正在等待你的确认。", en = "An action is waiting for your confirmation." }
 notify_ask = { zh = "有问题正在等待你的回答。", en = "A question is waiting for your answer." }

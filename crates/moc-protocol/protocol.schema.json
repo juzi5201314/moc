@@ -719,6 +719,387 @@
       ],
       "type": "object"
     },
+    "BrowserActionHint": {
+      "additionalProperties": false,
+      "description": "浏览器动作视觉提示（用于 WebUI Canvas 光标与意图胶囊动画）。",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "cursor_state": {
+          "$ref": "#/$defs/BrowserCursorState"
+        },
+        "height": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "timestamp_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "x": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "y": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "action",
+        "label",
+        "cursor_state",
+        "timestamp_ms"
+      ],
+      "type": "object"
+    },
+    "BrowserCandidateInfo": {
+      "additionalProperties": false,
+      "description": "单个探测到的 Chromium 候选。",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/BrowserOrigin"
+        },
+        "path": {
+          "type": "string"
+        },
+        "usable": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "origin",
+        "usable"
+      ],
+      "type": "object"
+    },
+    "BrowserControlAction": {
+      "description": "`browser/control` 支持的操作类型。",
+      "enum": [
+        "takeover",
+        "release",
+        "resume_user_pause",
+        "close",
+        "get_state"
+      ],
+      "type": "string"
+    },
+    "BrowserControlMode": {
+      "description": "浏览器控制权状态。",
+      "enum": [
+        "agent",
+        "human",
+        "waiting_for_user"
+      ],
+      "type": "string"
+    },
+    "BrowserControlParams": {
+      "additionalProperties": false,
+      "description": "`browser/control` 参数。",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/BrowserControlAction"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "action"
+      ],
+      "type": "object"
+    },
+    "BrowserControlResult": {
+      "additionalProperties": false,
+      "description": "`browser/control` 响应。",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/BrowserStateSnapshot"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "BrowserCursorState": {
+      "description": "浏览器 AI 光标动画状态。",
+      "enum": [
+        "idle",
+        "browsing",
+        "clicking",
+        "typing",
+        "scrolling",
+        "thinking",
+        "done"
+      ],
+      "type": "string"
+    },
+    "BrowserOrigin": {
+      "description": "浏览器候选来源。",
+      "enum": [
+        "local",
+        "windows_host"
+      ],
+      "type": "string"
+    },
+    "BrowserProbeParams": {
+      "additionalProperties": false,
+      "description": "`browser/probe` 参数（空对象）。",
+      "type": "object"
+    },
+    "BrowserProbeResult": {
+      "additionalProperties": false,
+      "description": "`browser/probe` 响应。",
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/BrowserCandidateInfo"
+          },
+          "type": "array"
+        },
+        "guidance": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": "string"
+        },
+        "resolved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserCandidateInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wsl_mode": {
+          "$ref": "#/$defs/BrowserWslMode"
+        }
+      },
+      "required": [
+        "platform",
+        "wsl_mode",
+        "candidates"
+      ],
+      "type": "object"
+    },
+    "BrowserResetProfileParams": {
+      "additionalProperties": false,
+      "description": "`browser/reset_profile` 参数。",
+      "properties": {
+        "force": {
+          "default": false,
+          "description": "浏览器运行中是否先强制关闭再清空目录。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "BrowserResetProfileResult": {
+      "additionalProperties": false,
+      "description": "`browser/reset_profile` 响应。",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "removed_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "BrowserStateSnapshot": {
+      "additionalProperties": false,
+      "description": "单个会话的浏览器状态快照（供 `browser/control` 与 `SessionUpdate::BrowserStateChanged` 共用）。",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "control_mode": {
+          "$ref": "#/$defs/BrowserControlMode"
+        },
+        "cursor_state": {
+          "$ref": "#/$defs/BrowserCursorState"
+        },
+        "headless": {
+          "type": "boolean"
+        },
+        "last_action_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pause_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "tab_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "viewport_height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "viewport_width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "active",
+        "url",
+        "title",
+        "viewport_width",
+        "viewport_height",
+        "tab_count",
+        "control_mode",
+        "cursor_state",
+        "headless"
+      ],
+      "type": "object"
+    },
+    "BrowserTestParams": {
+      "additionalProperties": false,
+      "description": "`browser/test` 参数。",
+      "properties": {
+        "cdp_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "executable": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BrowserTestResult": {
+      "additionalProperties": false,
+      "description": "`browser/test` 响应。",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "BrowserWslMode": {
+      "description": "WSL 环境网络模式（非 WSL 平台固定为 `not_wsl`）。",
+      "enum": [
+        "not_wsl",
+        "mirrored",
+        "nat"
+      ],
+      "type": "string"
+    },
     "BtwCancelParams": {
       "additionalProperties": false,
       "description": "`session/btw_cancel` 的参数。",
@@ -7970,6 +8351,40 @@
             "replayed_tools"
           ],
           "type": "object"
+        },
+        {
+          "description": "浏览器会话状态变化（启动、导航、控制权切换、人工介入暂停、关闭）。",
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/BrowserStateSnapshot"
+            },
+            "type": {
+              "const": "browser_state_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "浏览器原子动作视觉提示（点击/输入/滚动/导航），驱动前端 AI 光标与步骤胶囊。",
+          "properties": {
+            "hint": {
+              "$ref": "#/$defs/BrowserActionHint"
+            },
+            "type": {
+              "const": "browser_action_hint",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "hint"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -10279,6 +10694,42 @@
           "$ref": "#/$defs/AgentWaitResult"
         },
         "type": "AgentWait"
+      },
+      "browser/control": {
+        "params": {
+          "$ref": "#/$defs/BrowserControlParams"
+        },
+        "result": {
+          "$ref": "#/$defs/BrowserControlResult"
+        },
+        "type": "BrowserControl"
+      },
+      "browser/probe": {
+        "params": {
+          "$ref": "#/$defs/BrowserProbeParams"
+        },
+        "result": {
+          "$ref": "#/$defs/BrowserProbeResult"
+        },
+        "type": "BrowserProbe"
+      },
+      "browser/reset_profile": {
+        "params": {
+          "$ref": "#/$defs/BrowserResetProfileParams"
+        },
+        "result": {
+          "$ref": "#/$defs/BrowserResetProfileResult"
+        },
+        "type": "BrowserResetProfile"
+      },
+      "browser/test": {
+        "params": {
+          "$ref": "#/$defs/BrowserTestParams"
+        },
+        "result": {
+          "$ref": "#/$defs/BrowserTestResult"
+        },
+        "type": "BrowserTest"
       },
       "chart/analyze": {
         "params": {

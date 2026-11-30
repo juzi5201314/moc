@@ -113,6 +113,11 @@ const BUILTIN_TOOL_NAMES: Record<string, string> = {
   save_workflow: "SaveWorkflow",
   list_saved_workflows: "ListSavedWorkflows",
   workflow_status: "WorkflowStatus",
+  browser_run: "BrowserRun",
+  browser_snapshot: "BrowserSnapshot",
+  browser_screenshot: "BrowserScreenshot",
+  browser_pause_for_user: "BrowserPause",
+  browser_close: "BrowserClose",
   eval_workflow_snippet: "EvalWorkflowSnippet",
 };
 
@@ -457,6 +462,15 @@ export function toolHeadline(tool: ToolBlock): Headline {
         stat: urls.length > 1 ? count(urls.length, "page", "pages") : undefined,
       };
     }
+    case "browser_run":
+      return { target: str(args, "description") };
+    case "browser_snapshot":
+    case "browser_screenshot":
+      return { target: str(args, "selector") };
+    case "browser_pause_for_user":
+      return { target: str(args, "reason") };
+    case "browser_close":
+      return { target: "" };
     case "spawn_agent":
       return {
         target: Array.isArray(args.tasks)

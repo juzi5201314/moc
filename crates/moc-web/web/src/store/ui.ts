@@ -10,6 +10,7 @@ export type SettingsSection =
   | "instructions"
   | "skills"
   | "tools"
+  | "browser"
   | "sandbox"
   | "context"
   | "session"

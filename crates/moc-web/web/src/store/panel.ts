@@ -13,6 +13,7 @@ export type TabRef =
   | { kind: "diff"; path: string }
   | { kind: "changes" }
   | { kind: "terminal"; ptyId: number }
+  | { kind: "browser" }
   | { kind: "btw" }
   | { kind: "jobs" }
   | { kind: "workflows" }
@@ -72,6 +73,8 @@ export function tabKey(ref: TabRef): string {
       return "changes";
     case "terminal":
       return `terminal:${ref.ptyId}`;
+    case "browser":
+      return "browser";
     case "btw":
       return "btw";
     case "jobs":
@@ -271,6 +274,7 @@ function isValidRef(value: unknown): value is TabRef {
     case "agent":
       return typeof raw.agentId === "string" && raw.agentId.length > 0;
     case "changes":
+    case "browser":
     case "btw":
     case "jobs":
     case "workflows":

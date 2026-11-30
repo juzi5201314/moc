@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod ask;
 pub mod bash;
+pub mod browser;
 pub mod catalog;
 pub mod declarations;
 pub mod documentation;
@@ -407,6 +408,11 @@ impl ToolScope {
             "yield" => self.subagent,
             name if ToolRegistry::is_goal_tool(name) => !self.subagent,
             name if crate::workflow::runtime::WORKFLOW_TOOLS.contains(&name) => self.workflows,
+            name if browser::BROWSER_TOOLS.contains(&name) => {
+                // 浏览器工具仅对显式白名单包含它们的角色（如内置 browser 子代理）开放，
+                // 避免向主编码会话和其它子代理注入 schema token。
+                matches!(&self.policy, Some(crate::agents::ToolPolicy::Allow(names)) if names.contains(name))
+            }
             _ => true,
         };
         visible
@@ -482,6 +488,11 @@ impl ToolRegistry {
                 Arc::new(goal::GetGoalTool),
                 Arc::new(goal::CreateGoalTool),
                 Arc::new(goal::UpdateGoalTool),
+                Arc::new(browser::BrowserRunTool),
+                Arc::new(browser::BrowserSnapshotTool),
+                Arc::new(browser::BrowserScreenshotTool),
+                Arc::new(browser::BrowserPauseForUserTool),
+                Arc::new(browser::BrowserCloseTool),
             ],
         }
     }

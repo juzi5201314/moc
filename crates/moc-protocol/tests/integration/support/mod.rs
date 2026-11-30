@@ -1093,6 +1093,8 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::Workflow { .. } => "workflow",
         SessionUpdate::GoalChanged { .. } => "goal_changed",
         SessionUpdate::GoalRoundMessage { .. } => "goal_round_message",
+        SessionUpdate::BrowserStateChanged { .. } => "browser_state_changed",
+        SessionUpdate::BrowserActionHint { .. } => "browser_action_hint",
     }
 }
 

@@ -1,0 +1,658 @@
+// 浏览器设置分区：可用性探测与 WSL/平台安装引导、Chromium 引擎与外部 CDP 校验、
+// 无头模式、Profile 持久化与一键重置、视口/空闲超时与域名黑名单。
+
+import {
+  AlertTriangleIcon,
+  CheckCircle2Icon,
+  CheckIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+import { rpc } from "@/protocol/client";
+import type {
+  BrowserCandidateInfo,
+  BrowserProbeResult,
+  BrowserResetProfileResult,
+  BrowserTestResult,
+  SettingsDocument,
+} from "@/protocol/types";
+import { FieldRow, fieldValues, SettingRow } from "./field";
+import { Card } from "./sections";
+import { writeField } from "./settings-store";
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function testSummary(res: BrowserTestResult, fallback: string): string {
+  if (res.name && res.version) return `${res.name} ${res.version}`;
+  if (res.name) return res.name;
+  if (res.version) return res.version;
+  return res.path ?? fallback;
+}
+
+export function BrowserSection({ doc }: { doc: SettingsDocument }) {
+  const t = useT();
+  const [probe, setProbe] = useState<BrowserProbeResult | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+
+  // 自定义可执行路径与外部 CDP URL 草稿态
+  const enabledVal = fieldValues(doc, ["tools", "browser", "enabled"]);
+  const execVal = fieldValues(doc, ["tools", "browser", "executable"]);
+  const cdpVal = fieldValues(doc, ["tools", "browser", "cdp_url"]);
+  const headlessVal = fieldValues(doc, ["tools", "browser", "headless"]);
+  const profileVal = fieldValues(doc, ["tools", "browser", "profile_mode"]);
+  const widthVal = fieldValues(doc, ["tools", "browser", "viewport_width"]);
+  const heightVal = fieldValues(doc, ["tools", "browser", "viewport_height"]);
+  const idleVal = fieldValues(doc, ["tools", "browser", "idle_timeout_secs"]);
+  const denyDomainsField = doc.fields.find(
+    (f) => f.path.join(".") === "tools.browser.deny_domains",
+  );
+
+  const enabled = Boolean(enabledVal.explicit ?? enabledVal.fallback ?? true);
+  const executable = String(execVal.explicit ?? execVal.fallback ?? "auto") || "auto";
+  const cdpUrl = String(cdpVal.explicit ?? cdpVal.fallback ?? "");
+  const headless = Boolean(headlessVal.explicit ?? headlessVal.fallback ?? true);
+  const profileMode =
+    String(profileVal.explicit ?? profileVal.fallback ?? "persistent") === "ephemeral"
+      ? "ephemeral"
+      : "persistent";
+  const viewportWidth = Number(widthVal.explicit ?? widthVal.fallback ?? 1280);
+  const viewportHeight = Number(heightVal.explicit ?? heightVal.fallback ?? 800);
+  const idleTimeout = Number(idleVal.explicit ?? idleVal.fallback ?? 300);
+
+  const [customPath, setCustomPath] = useState(executable === "auto" ? "" : executable);
+  const [cdpDraft, setCdpDraft] = useState(cdpUrl);
+  const [widthDraft, setWidthDraft] = useState(String(viewportWidth));
+  const [heightDraft, setHeightDraft] = useState(String(viewportHeight));
+  const [idleDraft, setIdleDraft] = useState(String(idleTimeout));
+
+  const [testingExec, setTestingExec] = useState(false);
+  const [execFeedback, setExecFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingCdp, setTestingCdp] = useState(false);
+  const [cdpFeedback, setCdpFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Profile 重置确认对话（分常规确认与运行中强制关闭二次确认）
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetBusyWarning, setResetBusyWarning] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
+
+  useEffect(() => {
+    setCustomPath(executable === "auto" ? "" : executable);
+  }, [executable]);
+
+  useEffect(() => {
+    setCdpDraft(cdpUrl);
+  }, [cdpUrl]);
+
+  useEffect(() => {
+    setWidthDraft(String(viewportWidth));
+    setHeightDraft(String(viewportHeight));
+    setIdleDraft(String(idleTimeout));
+  }, [viewportWidth, viewportHeight, idleTimeout]);
+
+  const runProbe = useCallback(async () => {
+    setProbing(true);
+    setProbeError(null);
+    try {
+      const result = await rpc.call<BrowserProbeResult>("browser/probe", {});
+      setProbe(result);
+    } catch (error) {
+      setProbeError(t("brs.probe_failed", { error: errorText(error) }));
+    } finally {
+      setProbing(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    void runProbe();
+  }, [runProbe]);
+
+  const handleSelectExecutable = async (value: string) => {
+    setExecFeedback(null);
+    await writeField(["tools", "browser", "executable"], value === "auto" ? undefined : value);
+  };
+
+  const handleTestExecutable = async (target: string, applyAfter: boolean) => {
+    const trimmed = target.trim();
+    if (!trimmed) return;
+    setTestingExec(true);
+    setExecFeedback(null);
+    try {
+      const res = await rpc.call<BrowserTestResult>("browser/test", { executable: trimmed });
+      if (res.ok) {
+        const text = t("brs.test_ok", { summary: testSummary(res, trimmed) });
+        setExecFeedback({ ok: true, text });
+        if (applyAfter) {
+          await writeField(["tools", "browser", "executable"], trimmed);
+        }
+      } else {
+        setExecFeedback({
+          ok: false,
+          text: t("brs.test_failed", { error: res.error ?? "unknown error" }),
+        });
+      }
+    } catch (error) {
+      setExecFeedback({ ok: false, text: t("brs.test_failed", { error: errorText(error) }) });
+    } finally {
+      setTestingExec(false);
+    }
+  };
+
+  const handleTestCdp = async () => {
+    const trimmed = cdpDraft.trim();
+    if (!trimmed) return;
+    setTestingCdp(true);
+    setCdpFeedback(null);
+    try {
+      const res = await rpc.call<BrowserTestResult>("browser/test", { cdp_url: trimmed });
+      if (res.ok) {
+        setCdpFeedback({
+          ok: true,
+          text: t("brs.test_ok", { summary: testSummary(res, trimmed) }),
+        });
+      } else {
+        setCdpFeedback({
+          ok: false,
+          text: t("brs.test_failed", { error: res.error ?? "unknown error" }),
+        });
+      }
+    } catch (error) {
+      setCdpFeedback({ ok: false, text: t("brs.test_failed", { error: errorText(error) }) });
+    } finally {
+      setTestingCdp(false);
+    }
+  };
+
+  const commitCdp = () => {
+    const trimmed = cdpDraft.trim();
+    if (trimmed === cdpUrl) return;
+    void writeField(["tools", "browser", "cdp_url"], trimmed ? trimmed : undefined);
+  };
+
+  const commitViewport = () => {
+    const w = Math.round(Number(widthDraft));
+    const h = Math.round(Number(heightDraft));
+    if (Number.isFinite(w) && w >= 320 && w <= 3840 && w !== viewportWidth) {
+      void writeField(["tools", "browser", "viewport_width"], w);
+    } else {
+      setWidthDraft(String(viewportWidth));
+    }
+    if (Number.isFinite(h) && h >= 240 && h <= 2160 && h !== viewportHeight) {
+      void writeField(["tools", "browser", "viewport_height"], h);
+    } else {
+      setHeightDraft(String(viewportHeight));
+    }
+  };
+
+  const commitIdleTimeout = () => {
+    const secs = Math.round(Number(idleDraft));
+    if (Number.isFinite(secs) && secs >= 10 && secs <= 86400 && secs !== idleTimeout) {
+      void writeField(["tools", "browser", "idle_timeout_secs"], secs);
+    } else {
+      setIdleDraft(String(idleTimeout));
+    }
+  };
+
+  const runResetProfile = async (force: boolean) => {
+    setResetting(true);
+    try {
+      const res = await rpc.call<BrowserResetProfileResult>("browser/reset_profile", { force });
+      if (res.ok) {
+        setResetOpen(false);
+        setResetBusyWarning(null);
+        toast.success(t("brs.reset_done"));
+      } else if (res.warning && !force) {
+        setResetBusyWarning(res.warning);
+      } else {
+        toast.error(t("brs.reset_failed", { error: res.warning ?? "unknown error" }));
+      }
+    } catch (error) {
+      toast.error(t("brs.reset_failed", { error: errorText(error) }));
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const candidates: BrowserCandidateInfo[] = probe?.candidates ?? [];
+  const resolved = probe?.resolved ?? null;
+
+  return (
+    <div className="space-y-6">
+      {/* 1. 可用性状态与诊断卡 */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <h3 className="text-xs font-medium text-text-tertiary">{t("brs.status_heading")}</h3>
+            {probe && probe.wsl_mode !== "not_wsl" && (
+              <Badge variant="outline" className="text-2xs">
+                {probe.wsl_mode === "mirrored" ? t("brs.wsl_mirrored") : t("brs.wsl_nat")}
+              </Badge>
+            )}
+          </div>
+          <Button size="xs" variant="outline" disabled={probing} onClick={() => void runProbe()}>
+            {probing ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+            {t("brs.rescan")}
+          </Button>
+        </div>
+
+        <Card>
+          <div className="py-3.5">
+            {probing && !probe ? (
+              <div className="flex items-center gap-2 text-ui text-muted-foreground">
+                <Loader2Icon className="size-3.5 animate-spin" />
+                <span>{t("brs.scanning")}</span>
+              </div>
+            ) : probeError ? (
+              <p className="text-ui text-destructive">{probeError}</p>
+            ) : resolved ? (
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CheckCircle2Icon className="size-4 shrink-0 text-success" />
+                  <span className="text-sm font-medium text-foreground">
+                    {resolved.name}
+                    {resolved.version ? ` ${resolved.version}` : ""}
+                  </span>
+                  <span className="rounded-md bg-success/10 px-1.5 py-0.5 text-2xs font-medium text-success">
+                    {t("brs.detected_ok")}
+                  </span>
+                  <Badge variant="outline" className="text-2xs">
+                    {resolved.origin === "windows_host"
+                      ? t("brs.origin_windows")
+                      : t("brs.origin_local")}
+                  </Badge>
+                </div>
+                <p className="truncate font-mono text-xs text-text-tertiary" title={resolved.path}>
+                  {resolved.path}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <AlertTriangleIcon className="size-4 shrink-0 text-warn" />
+                  <span className="text-sm font-medium text-warn">{t("brs.detected_none")}</span>
+                </div>
+                {probe?.guidance && (
+                  <p className="rounded-lg bg-warn/10 px-3 py-2 text-xs leading-5 whitespace-pre-wrap text-muted-foreground">
+                    {probe.guidance}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </Card>
+      </section>
+
+      {/* 2. 引擎与连接配置 */}
+      <section className="space-y-2">
+        <h3 className="text-xs font-medium text-text-tertiary">{t("brs.engine_heading")}</h3>
+        <Card>
+          <SettingRow
+            label={t("brs.enabled_label")}
+            description={t("brs.enabled_desc")}
+            overridden={enabledVal.explicit !== undefined}
+            onReset={() => void writeField(["tools", "browser", "enabled"], undefined)}
+          >
+            <div className="flex justify-end">
+              <Switch
+                checked={enabled}
+                onCheckedChange={(checked) =>
+                  void writeField(["tools", "browser", "enabled"], checked)
+                }
+                aria-label={t("brs.enabled_label")}
+              />
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t("brs.executable_label")}
+            description={t("brs.executable_desc")}
+            overridden={execVal.explicit !== undefined}
+            onReset={() => {
+              setExecFeedback(null);
+              void writeField(["tools", "browser", "executable"], undefined);
+            }}
+            wide
+          >
+            <div className="space-y-2.5">
+              {/* Auto + 已探测候选列表 */}
+              <div className="divide-y divide-border-subtle rounded-lg bg-background ring-1 ring-inset ring-border-subtle">
+                <button
+                  type="button"
+                  onClick={() => void handleSelectExecutable("auto")}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors hover:bg-surface-hover",
+                    executable === "auto" && "bg-accent",
+                  )}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-foreground">{t("brs.auto_option")}</div>
+                    {resolved && (
+                      <div className="truncate font-mono text-2xs text-text-tertiary">
+                        {resolved.name}
+                        {resolved.version ? ` ${resolved.version}` : ""} · {resolved.path}
+                      </div>
+                    )}
+                  </div>
+                  {executable === "auto" && (
+                    <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                </button>
+
+                {candidates.map((cand) => {
+                  const selected = executable === cand.path;
+                  return (
+                    <button
+                      key={`${cand.origin}:${cand.path}`}
+                      type="button"
+                      disabled={!cand.usable}
+                      onClick={() => void handleSelectExecutable(cand.path)}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors",
+                        cand.usable ? "hover:bg-surface-hover" : "cursor-not-allowed opacity-60",
+                        selected && "bg-accent",
+                      )}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-foreground">
+                            {cand.name}
+                            {cand.version ? ` ${cand.version}` : ""}
+                          </span>
+                          <Badge variant="outline" className="text-2xs">
+                            {cand.origin === "windows_host"
+                              ? t("brs.origin_windows")
+                              : t("brs.origin_local")}
+                          </Badge>
+                          {!cand.usable && (
+                            <span className="rounded-md bg-warn/10 px-1.5 py-0.5 text-2xs text-warn">
+                              {t("brs.unusable_badge")}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className="truncate font-mono text-2xs text-text-tertiary"
+                          title={cand.path}
+                        >
+                          {cand.path}
+                        </div>
+                        {cand.note && (
+                          <div className="text-2xs text-muted-foreground">{cand.note}</div>
+                        )}
+                      </div>
+                      {selected && (
+                        <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 自定义路径 + Test / Apply */}
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  value={customPath}
+                  onChange={(event) => {
+                    setCustomPath(event.target.value);
+                    setExecFeedback(null);
+                  }}
+                  placeholder={t("brs.custom_path_ph")}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="h-8 min-w-[200px] flex-1 rounded-lg font-mono text-xs shadow-none"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={testingExec || !customPath.trim()}
+                  onClick={() => void handleTestExecutable(customPath, false)}
+                >
+                  {testingExec && <Loader2Icon className="animate-spin" />}
+                  {t("brs.test")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={testingExec || !customPath.trim()}
+                  onClick={() => void handleTestExecutable(customPath, true)}
+                >
+                  {t("brs.apply")}
+                </Button>
+              </div>
+              {execFeedback && (
+                <p className={cn("text-xs", execFeedback.ok ? "text-success" : "text-destructive")}>
+                  {execFeedback.text}
+                </p>
+              )}
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t("brs.cdp_url_label")}
+            description={t("brs.cdp_url_desc")}
+            overridden={cdpVal.explicit !== undefined}
+            onReset={() => {
+              setCdpFeedback(null);
+              void writeField(["tools", "browser", "cdp_url"], undefined);
+            }}
+            wide
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Input
+                  value={cdpDraft}
+                  onChange={(event) => {
+                    setCdpDraft(event.target.value);
+                    setCdpFeedback(null);
+                  }}
+                  onBlur={commitCdp}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                  placeholder={t("brs.cdp_url_ph")}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="h-8 flex-1 rounded-lg font-mono text-xs shadow-none"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={testingCdp || !cdpDraft.trim()}
+                  onClick={() => void handleTestCdp()}
+                >
+                  {testingCdp && <Loader2Icon className="animate-spin" />}
+                  {t("brs.test")}
+                </Button>
+              </div>
+              {cdpFeedback && (
+                <p className={cn("text-xs", cdpFeedback.ok ? "text-success" : "text-destructive")}>
+                  {cdpFeedback.text}
+                </p>
+              )}
+            </div>
+          </SettingRow>
+        </Card>
+      </section>
+
+      {/* 3. 运行时与隐私策略 */}
+      <section className="space-y-2">
+        <h3 className="text-xs font-medium text-text-tertiary">{t("brs.runtime_heading")}</h3>
+        <Card>
+          <SettingRow
+            label={t("brs.headless_label")}
+            description={t("brs.headless_desc")}
+            overridden={headlessVal.explicit !== undefined}
+            onReset={() => void writeField(["tools", "browser", "headless"], undefined)}
+          >
+            <div className="flex justify-end">
+              <Switch
+                checked={headless}
+                onCheckedChange={(checked) =>
+                  void writeField(["tools", "browser", "headless"], checked)
+                }
+                aria-label={t("brs.headless_label")}
+              />
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t("brs.profile_label")}
+            description={t("brs.profile_desc")}
+            overridden={profileVal.explicit !== undefined}
+            onReset={() => void writeField(["tools", "browser", "profile_mode"], undefined)}
+          >
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex gap-0.5">
+                {(["persistent", "ephemeral"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      if (mode !== profileMode) {
+                        void writeField(["tools", "browser", "profile_mode"], mode);
+                      }
+                    }}
+                    className={cn(
+                      "inline-flex h-7 items-center rounded-md px-2.5 text-xs transition-colors",
+                      profileMode === mode
+                        ? "bg-accent text-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {mode === "persistent"
+                      ? t("brs.profile_persistent")
+                      : t("brs.profile_ephemeral")}
+                  </button>
+                ))}
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  setResetBusyWarning(null);
+                  setResetOpen(true);
+                }}
+              >
+                <Trash2Icon className="size-3.5" />
+                {t("brs.reset_profile")}
+              </Button>
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t("brs.viewport_label")}
+            description={t("brs.viewport_desc")}
+            overridden={widthVal.explicit !== undefined || heightVal.explicit !== undefined}
+            onReset={() => {
+              void writeField(["tools", "browser", "viewport_width"], undefined);
+              void writeField(["tools", "browser", "viewport_height"], undefined);
+            }}
+          >
+            <div className="flex items-center justify-end gap-1.5">
+              <Input
+                value={widthDraft}
+                onChange={(event) => setWidthDraft(event.target.value)}
+                onBlur={commitViewport}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+                aria-label="Viewport Width"
+                className="h-8 w-20 rounded-lg text-center font-mono text-ui tabular-nums shadow-none"
+              />
+              <span className="text-xs text-text-tertiary">×</span>
+              <Input
+                value={heightDraft}
+                onChange={(event) => setHeightDraft(event.target.value)}
+                onBlur={commitViewport}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+                aria-label="Viewport Height"
+                className="h-8 w-20 rounded-lg text-center font-mono text-ui tabular-nums shadow-none"
+              />
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t("brs.idle_label")}
+            description={t("brs.idle_desc")}
+            overridden={idleVal.explicit !== undefined}
+            onReset={() => void writeField(["tools", "browser", "idle_timeout_secs"], undefined)}
+          >
+            <div className="flex justify-end">
+              <Input
+                value={idleDraft}
+                onChange={(event) => setIdleDraft(event.target.value)}
+                onBlur={commitIdleTimeout}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+                aria-label={t("brs.idle_label")}
+                className="h-8 w-24 rounded-lg text-right font-mono text-ui tabular-nums shadow-none"
+              />
+            </div>
+          </SettingRow>
+
+          {denyDomainsField && <FieldRow field={denyDomainsField} doc={doc} />}
+        </Card>
+      </section>
+
+      <AlertDialog
+        open={resetOpen}
+        onOpenChange={(open) => {
+          if (!resetting) {
+            setResetOpen(open);
+            if (!open) setResetBusyWarning(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {resetBusyWarning ? t("brs.reset_busy_title") : t("brs.reset_title")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {resetBusyWarning
+                ? t("brs.reset_busy_desc", { warning: resetBusyWarning })
+                : t("brs.reset_desc")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={resetting}>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={resetting}
+              onClick={(event) => {
+                event.preventDefault();
+                void runResetProfile(Boolean(resetBusyWarning));
+              }}
+            >
+              {resetting && <Loader2Icon className="animate-spin" />}
+              {resetBusyWarning ? t("brs.reset_force") : t("brs.reset_confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

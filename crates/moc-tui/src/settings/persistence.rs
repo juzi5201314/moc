@@ -196,3 +196,73 @@ pub fn apply_model_role(
     });
     app.settings = Some(panel);
 }
+
+#[allow(clippy::too_many_arguments)]
+pub fn browser_test_response(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    id: u64,
+    path: Vec<String>,
+    label: String,
+    executable: String,
+    from_custom: bool,
+    result: anyhow::Result<moc_protocol::BrowserTestResult>,
+) {
+    if !app.settings.as_ref().is_some_and(|panel| panel.id == id) {
+        return;
+    }
+    let mut panel = app.settings.take().expect("回执属于当前设置页");
+    panel.pending = None;
+    panel.busy = false;
+    match result {
+        Ok(report) if report.ok => {
+            let target = path.clone();
+            let value = executable.clone();
+            if panel
+                .commit(&label, app, connection, |panel| {
+                    panel.set_value(&target, json!(value));
+                    Ok(Store::of(&target))
+                })
+                .is_ok()
+            {
+                let summary = match (report.name.as_deref(), report.version.as_deref()) {
+                    (Some(name), Some(ver)) => format!("{name} {ver}"),
+                    (Some(name), None) => name.to_owned(),
+                    _ => executable,
+                };
+                let notice = format!("✓ {summary}");
+                panel.outcome = Some(notice.clone());
+                panel.message = Some(notice);
+            }
+        }
+        Ok(report) => {
+            panel.message = None;
+            panel.error = Some(
+                report
+                    .error
+                    .unwrap_or_else(|| t!("tui.form.browser_test_failed").into_owned()),
+            );
+            if from_custom {
+                panel.begin_named(
+                    super::EditTarget::CustomValue(path),
+                    &label,
+                    &t!("tui.form.browser_custom_hint"),
+                    &executable,
+                );
+            }
+        }
+        Err(error) => {
+            panel.message = None;
+            panel.error = Some(error.to_string());
+            if from_custom {
+                panel.begin_named(
+                    super::EditTarget::CustomValue(path),
+                    &label,
+                    &t!("tui.form.browser_custom_hint"),
+                    &executable,
+                );
+            }
+        }
+    }
+    app.settings = Some(panel);
+}

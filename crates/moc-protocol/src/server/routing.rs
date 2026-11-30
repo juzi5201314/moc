@@ -10,6 +10,10 @@ use crate::methods::AgentMessage;
 use crate::methods::AgentSpawn;
 use crate::methods::AgentStop;
 use crate::methods::AgentWait;
+use crate::methods::BrowserControl;
+use crate::methods::BrowserProbe;
+use crate::methods::BrowserResetProfile;
+use crate::methods::BrowserTest;
 use crate::methods::BtwUpdate;
 use crate::methods::ChartAnalyze;
 use crate::methods::ClientInfo;
@@ -210,6 +214,42 @@ impl<S: AgentService> ServerDispatch<S> {
                     self.server
                         .service
                         .mcp_reconnect(self.context(client, cancel), params)
+                        .await?,
+                )
+            }
+            <BrowserProbe as Method>::NAME => {
+                let params = params_from_value::<BrowserProbe>(params)?;
+                value_from(
+                    self.server
+                        .service
+                        .browser_probe(self.context(client, cancel), params)
+                        .await?,
+                )
+            }
+            <BrowserTest as Method>::NAME => {
+                let params = params_from_value::<BrowserTest>(params)?;
+                value_from(
+                    self.server
+                        .service
+                        .browser_test(self.context(client, cancel), params)
+                        .await?,
+                )
+            }
+            <BrowserResetProfile as Method>::NAME => {
+                let params = params_from_value::<BrowserResetProfile>(params)?;
+                value_from(
+                    self.server
+                        .service
+                        .browser_reset_profile(self.context(client, cancel), params)
+                        .await?,
+                )
+            }
+            <BrowserControl as Method>::NAME => {
+                let params = params_from_value::<BrowserControl>(params)?;
+                value_from(
+                    self.server
+                        .service
+                        .browser_control(self.context(client, cancel), params)
                         .await?,
                 )
             }

@@ -35,6 +35,23 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
         AppEvent::SettingsResponse { panel, job, result } => {
             crate::settings::response(app, connection, panel, job, result)
         }
+        AppEvent::BrowserTested {
+            panel,
+            path,
+            label,
+            executable,
+            from_custom,
+            result,
+        } => crate::settings::browser_test_response(
+            app,
+            connection,
+            panel,
+            path,
+            label,
+            executable,
+            from_custom,
+            result,
+        ),
         AppEvent::ConfigurationLoaded(config) => {
             app.models = config.models;
             app.recent_models =

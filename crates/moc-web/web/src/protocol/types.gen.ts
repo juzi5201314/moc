@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: a5f6d5a9ba38225f
+// schema sha256: 3f031e8e153890dd
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -187,6 +187,53 @@ export type AssistantDelta =
  * via the `definition` "ToolStatus".
  */
 export type ToolStatus = "completed" | "error" | "denied" | "cancelled";
+/**
+ * 浏览器 AI 光标动画状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserCursorState".
+ */
+export type BrowserCursorState =
+  | "idle"
+  | "browsing"
+  | "clicking"
+  | "typing"
+  | "scrolling"
+  | "thinking"
+  | "done";
+/**
+ * 浏览器候选来源。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserOrigin".
+ */
+export type BrowserOrigin = "local" | "windows_host";
+/**
+ * `browser/control` 支持的操作类型。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserControlAction".
+ */
+export type BrowserControlAction =
+  | "takeover"
+  | "release"
+  | "resume_user_pause"
+  | "close"
+  | "get_state";
+/**
+ * 浏览器控制权状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserControlMode".
+ */
+export type BrowserControlMode = "agent" | "human" | "waiting_for_user";
+/**
+ * WSL 环境网络模式（非 WSL 平台固定为 `not_wsl`）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserWslMode".
+ */
+export type BrowserWslMode = "not_wsl" | "mirrored" | "nat";
 /**
  * 旁路生成的一步。
  *
@@ -1116,6 +1163,14 @@ export type SessionUpdate =
   | {
       replayed_tools: boolean;
       type: "prompt_rewound";
+    }
+  | {
+      state: BrowserStateSnapshot;
+      type: "browser_state_changed";
+    }
+  | {
+      hint: BrowserActionHint;
+      type: "browser_action_hint";
     };
 /**
  * `SessionUpdate::Workflow{run_id, event}` 的事件载荷。
@@ -1782,6 +1837,142 @@ export interface BashResult {
   duration_ms: number;
   result: ToolResult;
   status: ToolStatus;
+}
+/**
+ * 浏览器动作视觉提示（用于 WebUI Canvas 光标与意图胶囊动画）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserActionHint".
+ */
+export interface BrowserActionHint {
+  action: string;
+  cursor_state: BrowserCursorState;
+  height?: number | null;
+  label: string;
+  session_id: string;
+  timestamp_ms: number;
+  width?: number | null;
+  x?: number | null;
+  y?: number | null;
+}
+/**
+ * 单个探测到的 Chromium 候选。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserCandidateInfo".
+ */
+export interface BrowserCandidateInfo {
+  name: string;
+  note?: string | null;
+  origin: BrowserOrigin;
+  path: string;
+  usable: boolean;
+  version?: string | null;
+}
+/**
+ * `browser/control` 参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserControlParams".
+ */
+export interface BrowserControlParams {
+  action: BrowserControlAction;
+  session_id: string;
+}
+/**
+ * `browser/control` 响应。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserControlResult".
+ */
+export interface BrowserControlResult {
+  state: BrowserStateSnapshot;
+}
+/**
+ * 单个会话的浏览器状态快照（供 `browser/control` 与 `SessionUpdate::BrowserStateChanged` 共用）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserStateSnapshot".
+ */
+export interface BrowserStateSnapshot {
+  active: boolean;
+  control_mode: BrowserControlMode;
+  cursor_state: BrowserCursorState;
+  headless: boolean;
+  last_action_label?: string | null;
+  pause_reason?: string | null;
+  session_id: string;
+  tab_count: number;
+  title: string;
+  url: string;
+  viewport_height: number;
+  viewport_width: number;
+}
+/**
+ * `browser/probe` 参数（空对象）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserProbeParams".
+ */
+export interface BrowserProbeParams {}
+/**
+ * `browser/probe` 响应。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserProbeResult".
+ */
+export interface BrowserProbeResult {
+  candidates: BrowserCandidateInfo[];
+  guidance?: string | null;
+  platform: string;
+  resolved?: BrowserCandidateInfo | null;
+  wsl_mode: BrowserWslMode;
+}
+/**
+ * `browser/reset_profile` 参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserResetProfileParams".
+ */
+export interface BrowserResetProfileParams {
+  /**
+   * 浏览器运行中是否先强制关闭再清空目录。
+   */
+  force?: boolean;
+}
+/**
+ * `browser/reset_profile` 响应。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserResetProfileResult".
+ */
+export interface BrowserResetProfileResult {
+  ok: boolean;
+  removed_path?: string | null;
+  warning?: string | null;
+}
+/**
+ * `browser/test` 参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserTestParams".
+ */
+export interface BrowserTestParams {
+  cdp_url?: string | null;
+  executable?: string | null;
+}
+/**
+ * `browser/test` 响应。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserTestResult".
+ */
+export interface BrowserTestResult {
+  error?: string | null;
+  name?: string | null;
+  ok: boolean;
+  path?: string | null;
+  version?: string | null;
 }
 /**
  * `session/btw_cancel` 的参数。
@@ -6021,6 +6212,14 @@ export interface SessionUpdateParams {
     | {
         replayed_tools: boolean;
         type: "prompt_rewound";
+      }
+    | {
+        state: BrowserStateSnapshot;
+        type: "browser_state_changed";
+      }
+    | {
+        hint: BrowserActionHint;
+        type: "browser_action_hint";
       };
 }
 /**

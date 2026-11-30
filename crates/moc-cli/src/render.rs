@@ -548,6 +548,12 @@ impl Renderer {
             SessionUpdate::GoalRoundMessage { meta, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.goal_round", round = meta.round));
             }
+            SessionUpdate::BrowserStateChanged { state } => {
+                if state.control_mode == moc_protocol::BrowserControlMode::WaitingForUser {
+                    let reason = state.pause_reason.as_deref().unwrap_or("");
+                    let _ = writeln!(out, "[browser] waiting for user: {reason}");
+                }
+            }
             SessionUpdate::PermissionResolved { .. }
             | SessionUpdate::PromptStarted { .. }
             | SessionUpdate::SteeringApplied { .. }
@@ -559,7 +565,8 @@ impl Renderer {
             | SessionUpdate::JobUpdated { .. }
             | SessionUpdate::JobOutput { .. }
             | SessionUpdate::ToolPreview { .. }
-            | SessionUpdate::ToolPreviewsResolved { .. } => {}
+            | SessionUpdate::ToolPreviewsResolved { .. }
+            | SessionUpdate::BrowserActionHint { .. } => {}
         }
     }
 }

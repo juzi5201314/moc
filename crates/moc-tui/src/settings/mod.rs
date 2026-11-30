@@ -375,7 +375,7 @@ fn model_role(path: &[String]) -> Option<&str> {
         [root, roles, role]
             if root == "models"
                 && roles == "roles"
-                && matches!(role.as_str(), "explore" | "title") =>
+                && matches!(role.as_str(), "explore" | "title" | "browser") =>
         {
             Some(role)
         }
@@ -386,7 +386,7 @@ fn model_role(path: &[String]) -> Option<&str> {
 /// 角色伪值选项：排在真实模型前面；Fusion 选择不受影响。
 fn role_specials(role: &str) -> Vec<(&'static str, String)> {
     match role {
-        "explore" => vec![
+        "explore" | "browser" => vec![
             ("inherit", t!("tui.settings.role_inherit").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),
         ],
@@ -425,6 +425,7 @@ fn tool_title(key: &str) -> Option<String> {
         "find" => "find",
         "todo" => "todo",
         "job" => "job",
+        "browser" => "browser",
         _ => return None,
     };
     Some(t!(format!("tui.tools.{key}")).into_owned())
@@ -463,6 +464,7 @@ pub use interaction::mouse;
 pub use interaction::paste;
 mod persistence;
 pub use persistence::apply_model_role;
+pub use persistence::browser_test_response;
 pub use persistence::finish_save;
 pub use persistence::response;
 

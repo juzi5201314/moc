@@ -269,6 +269,36 @@ impl CoreInner {
         self.mcp_status_sinks.lock().insert(connection_id, sink);
     }
 
+    /// 惰性启动浏览器事件广播任务（最多启动一次；无 tokio 运行时时静默延后）。
+    pub(crate) fn ensure_browser_fanout(self: &Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        if self
+            .browser_fanout_started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            super::browser_api::spawn_fanout(self);
+        }
+    }
+
+    /// 沿 `parent_session_id` 向上回溯至顶层根会话，让 `browser` 子代理与主会话共享同一浏览器视图。
+    pub(crate) async fn root_session_id(&self, session_id: &str) -> String {
+        let mut current = session_id.to_owned();
+        for _ in 0..16 {
+            let Ok(record) = self.sessions.get(&current).await else {
+                break;
+            };
+            let parent = record.state.lock().await.session.parent_session_id.clone();
+            match parent {
+                Some(pid) if !pid.is_empty() && pid != current => current = pid,
+                _ => break,
+            }
+        }
+        current
+    }
+
     /// 向发起连接与其它在线连接广播一条会话更新（如异步生成的标题），死连接惰性清理。
     pub(crate) async fn broadcast_session_update(
         &self,

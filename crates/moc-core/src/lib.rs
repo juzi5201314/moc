@@ -40,6 +40,10 @@ pub use service::{Core, CoreServer};
 pub use config::model::{ModelCapabilities, ResolvedModel, ThinkingLevel};
 pub use config::{ResolvedConfig, resolve_models};
 pub use error::CoreError;
+pub use service::browser_api::{
+    map_action_hint as browser_action_hint_dto, map_state_snapshot as browser_state_dto,
+    probe_report as browser_probe,
+};
 
 /// [`CoreConfig`] 未显式提供时使用的路径与连接配置。
 #[derive(Clone)]

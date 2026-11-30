@@ -11,6 +11,7 @@ mod api;
 mod assets;
 mod bridge;
 mod browser;
+mod browser_ws;
 mod commands;
 mod fsraw;
 mod image_playground;
@@ -166,6 +167,10 @@ fn routes(state: AppState) -> Router {
         .route(
             "/pty/{id}/ws",
             get(terminal::attach).route_layer(authed.clone()),
+        )
+        .route(
+            "/browser/{session_id}/ws",
+            get(browser_ws::attach).route_layer(authed.clone()),
         )
         .merge(image_playground::router().route_layer(authed))
         .fallback(get(static_handler))

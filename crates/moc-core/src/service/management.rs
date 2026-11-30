@@ -302,6 +302,13 @@ pub(super) async fn manage(
             let previous_effective = inner.project_config(Path::new(&cwd)).ok();
             *inner.config.write() = Arc::new(resolved);
             inner.project_configs.write().clear();
+            {
+                let latest = inner.config();
+                inner
+                    .browser
+                    .update_config(latest.tools.browser.to_runtime_config(&latest.home))
+                    .await;
+            }
             if let Some(previous) = previous_effective
                 && let Ok(effective) = inner.project_config(Path::new(&cwd))
                 && let Err(error) = effective.prune_removed_models(&previous)

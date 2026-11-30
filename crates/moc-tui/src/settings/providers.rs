@@ -46,9 +46,10 @@ pub const APIS: [(&str, &str); 4] = [
 ];
 
 /// 可能引用 `provider/model[:level]` 选择器的配置路径。
-const MODEL_REF_PATHS: [(&str, &[&str]); 4] = [
+const MODEL_REF_PATHS: [(&str, &[&str]); 5] = [
     ("models.roles.explore", &["models", "roles", "explore"]),
     ("models.roles.title", &["models", "roles", "title"]),
+    ("models.roles.browser", &["models", "roles", "browser"]),
     ("models.fusion.lead", &["models", "fusion", "lead"]),
     ("models.fusion.sidekick", &["models", "fusion", "sidekick"]),
 ];

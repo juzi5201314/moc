@@ -75,6 +75,10 @@ full_unsupported = { zh = "full（当前平台无可用 sandbox）", en = "full 
 ask = { zh = "Ask", en = "Ask" }
 deny = { zh = "Deny", en = "Deny" }
 
+[core.config.opt.browser_profile]
+persistent = { zh = "persistent（持久化保留登录态）", en = "persistent (retain login & cookies)" }
+ephemeral = { zh = "ephemeral（每次隔离无痕）", en = "ephemeral (isolated incognito per session)" }
+
 [core.config.opt.model_input]
 text = { zh = "text（仅文本）", en = "text (text only)" }
 text_image = { zh = "text, image（多模态）", en = "text, image (multimodal)" }
@@ -106,6 +110,10 @@ desc = { zh = "Explore 角色使用的 model；inherit 沿用主 model，none �
 [core.config.fields.models_roles_title]
 label = { zh = "Session Title", en = "Session Title" }
 desc = { zh = "自动生成 session 标题的 model；inherit 沿用主 model（默认关闭思考），local 使用本地规则。", en = "Model for automatic session titles; inherit reuses the main model (thinking off by default), local uses local rules." }
+
+[core.config.fields.models_roles_browser]
+label = { zh = "Browser", en = "Browser" }
+desc = { zh = "Browser subagent 使用的 model；inherit 沿用主 model，none 禁用。", en = "Model for the Browser subagent; inherit reuses the main model, none disables it." }
 
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
@@ -358,6 +366,42 @@ desc = { zh = "PTC session 跨脚本持久化状态的最大字节数。", en = 
 [core.config.fields.tools_bash_shell]
 label = { zh = "Shell", en = "Shell" }
 desc = { zh = "执行 bash 工具与手动 !command 使用的 shell；auto 自动探测，也可选择环境中的可用 shell 或自定义可执行路径。", en = "Shell used by the bash tool and manual !commands; auto detects a platform shell, or pick an available shell or custom executable path." }
+
+[core.config.fields.tools_browser_enabled]
+label = { zh = "Enable Browser", en = "Enable Browser" }
+desc = { zh = "启用内置 browser subagent 与浏览器自动化工具。", en = "Enable the built-in browser subagent and browser automation tools." }
+
+[core.config.fields.tools_browser_executable]
+label = { zh = "Browser Executable", en = "Browser Executable" }
+desc = { zh = "Chromium 系浏览器可执行文件路径；auto 自动探测系统已安装浏览器，也可指定自定义路径。", en = "Chromium-based browser executable path; auto detects an installed browser, or specify a custom path." }
+
+[core.config.fields.tools_browser_cdp_url]
+label = { zh = "External CDP URL", en = "External CDP URL" }
+desc = { zh = "可选：连接已有调试浏览器（http://127.0.0.1:9222 或 ws://...），留空则由 moc 自动托管启动。", en = "Optional: attach to an existing debugging browser (http://127.0.0.1:9222 or ws://...); leave blank for managed launch." }
+
+[core.config.fields.tools_browser_headless]
+label = { zh = "Headless Mode", en = "Headless Mode" }
+desc = { zh = "无头模式运行浏览器；WebUI 仍通过 CDP Screencast 实时推流画面并支持鼠标/键盘接管。", en = "Run the browser headlessly; WebUI still streams live frames via CDP Screencast with mouse/keyboard takeover." }
+
+[core.config.fields.tools_browser_profile_mode]
+label = { zh = "Profile Mode", en = "Profile Mode" }
+desc = { zh = "persistent 跨 session 保留登录态（$MOC_HOME/browser-profile）；ephemeral 每次使用独立无痕上下文。", en = "persistent retains login state across sessions ($MOC_HOME/browser-profile); ephemeral creates an isolated incognito context per session." }
+
+[core.config.fields.tools_browser_viewport_width]
+label = { zh = "Viewport Width", en = "Viewport Width" }
+desc = { zh = "默认浏览器视口宽度（像素，320–3840）。", en = "Default browser viewport width in pixels (320–3840)." }
+
+[core.config.fields.tools_browser_viewport_height]
+label = { zh = "Viewport Height", en = "Viewport Height" }
+desc = { zh = "默认浏览器视口高度（像素，240–2160）。", en = "Default browser viewport height in pixels (240–2160)." }
+
+[core.config.fields.tools_browser_idle_timeout_secs]
+label = { zh = "Idle Timeout (s)", en = "Idle Timeout (s)" }
+desc = { zh = "无活动后自动关闭受管浏览器的空闲超时（秒，10–86400）。", en = "Idle timeout in seconds before automatically shutting down the managed browser (10–86400)." }
+
+[core.config.fields.tools_browser_deny_domains]
+label = { zh = "Denied Domains", en = "Denied Domains" }
+desc = { zh = "禁止浏览器访问的域名列表，支持精确匹配与 *.domain 通配。", en = "Domains blocked from browser navigation; supports exact hostnames and *.domain wildcards." }
 
 [core.config.fields.tools_bash_limits_enabled]
 label = { zh = "Limit Bash Resources", en = "Limit Bash Resources" }
@@ -1300,6 +1344,10 @@ tools_job_positive = { zh = "tools.job 的 max_running 与 max_wait_secs 必须�
 tools_max_concurrent_positive = { zh = "tools.max_concurrent_calls 必须大于 0", en = "tools.max_concurrent_calls must be greater than 0" }
 tools_bash_invalid = { zh = "tools.bash 的 monitored_timeout_secs、stall_after_secs、max_timeout_secs、max_output_bytes、persistent_log_bytes 必须大于 0，且 monitored_timeout_secs 不得超过 max_timeout_secs", en = "tools.bash monitored_timeout_secs, stall_after_secs, max_timeout_secs, max_output_bytes, and persistent_log_bytes must be > 0, and monitored_timeout_secs must not exceed max_timeout_secs" }
 tools_bash_shell_invalid = { zh = "tools.bash.shell 不能包含控制字符或换行", en = "tools.bash.shell must not contain control characters or newlines" }
+tools_browser_executable_invalid = { zh = "tools.browser.executable 不能包含控制字符或换行", en = "tools.browser.executable must not contain control characters or newlines" }
+tools_browser_cdp_url_invalid = { zh = "tools.browser.cdp_url 必须留空或以 http://、https://、ws://、wss:// 开头", en = "tools.browser.cdp_url must be empty or start with http://, https://, ws://, or wss://" }
+tools_browser_viewport_invalid = { zh = "tools.browser 视口尺寸无效：宽度须为 320–3840，高度须为 240–2160", en = "Invalid tools.browser viewport: width must be 320–3840 and height must be 240–2160" }
+tools_browser_idle_timeout_invalid = { zh = "tools.browser.idle_timeout_secs 必须在 10–86400 秒之间", en = "tools.browser.idle_timeout_secs must be between 10 and 86400 seconds" }
 tools_todo_positive = { zh = "tools.todo 的 reminders_after 与 reminders_max 必须大于 0", en = "tools.todo.reminders_after and tools.todo.reminders_max must be greater than 0" }
 ptc_field_err = { zh = "tools.ptc.%{field}：%{reason}", en = "tools.ptc.%{field}: %{reason}" }
 ptc_default_timeout = { zh = "必须大于 0 且不超过 max_timeout_secs", en = "must be > 0 and <= max_timeout_secs" }
@@ -1392,6 +1440,7 @@ parse_empty = { zh = "%{label} 解析结果为空", en = "%{label} resolved to a
 label_unparsable = { zh = "%{label} 无法解析：%{detail}", en = "%{label} cannot be resolved: %{detail}" }
 explore_agent_unparsable = { zh = "Explore subagent model 无法解析：%{detail}", en = "Explore subagent model cannot be resolved: %{detail}" }
 title_model_unparsable = { zh = "Session title model 无法解析：%{detail}", en = "Session title model cannot be resolved: %{detail}" }
+browser_agent_unparsable = { zh = "Browser subagent model 无法解析：%{detail}", en = "Browser subagent model cannot be resolved: %{detail}" }
 selection_invalid = { zh = "model 选择记录无效：%{error}", en = "Model selection record is invalid: %{error}" }
 no_model_list = { zh = "上游服务未返回 model 列表", en = "The upstream service returned no model list" }
 model_entry_no_id = { zh = "model 列表中存在缺少 ID 的条目", en = "An entry in the model list is missing its ID" }
@@ -1655,3 +1704,10 @@ exit_failed = { zh = "Shell 自检失败（%{status}）", en = "Shell check fail
 exit_failed_detail = { zh = "Shell 自检失败（%{status}）：%{detail}", en = "Shell check failed (%{status}): %{detail}" }
 unexpected_output = { zh = "该可执行文件未按预期执行 shell 命令（输出不匹配）", en = "Executable did not behave like a supported shell (unexpected output)" }
 probe_ok = { zh = "可用：%{kind}（%{path}）", en = "Available: %{kind} (%{path})" }
+
+[core.browser]
+auto_detected = { zh = "Auto（%{browser}）", en = "Auto (%{browser})" }
+auto_unavailable = { zh = "Auto（未检测到可用浏览器）", en = "Auto (no usable browser detected)" }
+pause_question = { zh = "请在浏览器窗口完成以下操作：%{reason}\n完成后选择“已完成，交还控制权”；取消不会视为已完成。", en = "Complete this step in the browser window: %{reason}\nThen select 'Done, return control'. Cancelling does not confirm completion." }
+pause_done = { zh = "已完成，交还控制权", en = "Done, return control" }
+pause_cancel = { zh = "取消此次等待", en = "Cancel this wait" }

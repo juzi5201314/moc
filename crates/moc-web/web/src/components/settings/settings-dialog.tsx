@@ -7,6 +7,7 @@ import {
   CommandIcon,
   CpuIcon,
   FileTextIcon,
+  GlobeIcon,
   HardDriveIcon,
   ImageIcon,
   LayersIcon,
@@ -30,6 +31,7 @@ import { useConnection } from "@/store/connection";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { type SettingsSection, useUi } from "@/store/ui";
+import { BrowserSection } from "./browser-section";
 import { FieldList } from "./field";
 import { ProvidersSection } from "./providers";
 import {
@@ -123,7 +125,16 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         label: "sd.tools",
         description: "sd.tools_desc",
         icon: <WrenchIcon />,
-        fields: byPath("tools", "web_fetch"),
+        fields: (field) =>
+          (field.path[0] === "tools" && field.path[1] !== "browser") ||
+          field.path[0] === "web_fetch",
+      },
+      {
+        id: "browser",
+        label: "sd.browser",
+        description: "sd.browser_desc",
+        icon: <GlobeIcon />,
+        fields: (field) => field.path[0] === "tools" && field.path[1] === "browser",
       },
       {
         id: "sandbox",
@@ -412,6 +423,7 @@ export function SettingsDialog() {
     }
     if (section === "providers") return <ProvidersSection doc={doc} />;
     if (section === "roles") return <RolesSection doc={doc} />;
+    if (section === "browser") return <BrowserSection doc={doc} />;
     const fields = meta.fields ? doc.fields.filter(meta.fields) : [];
     return (
       <div className="space-y-6">

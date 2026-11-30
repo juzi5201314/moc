@@ -713,6 +713,12 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "list_saved_workflows",
             "workflow_status",
             "eval_workflow_snippet",
+            // 浏览器工具面（由 ToolScope 进一步限制仅对 browser 子代理可见）。
+            "browser_run",
+            "browser_snapshot",
+            "browser_screenshot",
+            "browser_pause_for_user",
+            "browser_close",
         ],
         SessionEngine::Ptc => &["execute"],
     }
@@ -780,6 +786,7 @@ pub fn tool_enabled(
         "job" => config.tools.job.enabled,
         "skill" => config.skills.enabled,
         "web_fetch" => config.web_fetch.enabled,
+        name if crate::tools::browser::BROWSER_TOOLS.contains(&name) => config.tools.browser.enabled,
         _ => true,
     }
 }

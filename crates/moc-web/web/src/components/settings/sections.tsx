@@ -295,11 +295,14 @@ function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDoc
   const parsed = parseSelector(selector, models);
   const fallbackText = typeof fallback === "string" && fallback ? fallback : "";
   const explorer = field.path[1] === "roles" && field.path[2] === "explore";
+  const browserRole = field.path[1] === "roles" && field.path[2] === "browser";
   const titleRole = field.path[1] === "roles" && field.path[2] === "title";
 
   let fallbackLabel = t("common.default");
-  if (explorer && fallbackText === "inherit") fallbackLabel = t("ss.inherit_parent");
+  if ((explorer || browserRole) && fallbackText === "inherit")
+    fallbackLabel = t("ss.inherit_parent");
   else if (explorer && fallbackText === "none") fallbackLabel = t("ss.inherit_none_explorer");
+  else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.inherit_none_browser");
   else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.inherit_title_main");
   else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.inherit_title_local");
   else if (fallbackText) fallbackLabel = t("ss.default_model", { model: modelName(fallbackText) });
@@ -312,6 +315,11 @@ function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDoc
       { value: "inherit", label: t("ss.use_parent"), keywords: ["inherit", "parent"] },
       { value: "none", label: t("ss.disable_explorer"), keywords: ["none", "disable"] },
     );
+  } else if (browserRole) {
+    specials.push(
+      { value: "inherit", label: t("ss.use_parent"), keywords: ["inherit", "parent"] },
+      { value: "none", label: t("ss.disable_browser"), keywords: ["none", "disable"] },
+    );
   } else if (titleRole) {
     specials.push(
       { value: "inherit", label: t("ss.title_inherit"), keywords: ["inherit", "main"] },
@@ -323,10 +331,12 @@ function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDoc
   let displayLevel: string | undefined;
   if (!selector) {
     displayLabel = fallbackLabel;
-  } else if (explorer && selector === "inherit") {
+  } else if ((explorer || browserRole) && selector === "inherit") {
     displayLabel = t("ss.use_parent");
   } else if (explorer && selector === "none") {
     displayLabel = t("ss.disable_explorer");
+  } else if (browserRole && selector === "none") {
+    displayLabel = t("ss.disable_browser");
   } else if (titleRole && selector === "inherit") {
     displayLabel = t("ss.title_inherit");
   } else if (titleRole && selector === "local") {

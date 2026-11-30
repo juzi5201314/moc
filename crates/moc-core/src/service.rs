@@ -113,6 +113,10 @@ pub(crate) struct CoreInner {
     pub web_state_sinks: parking_lot::Mutex<HashMap<u64, UpdateSink>>,
     /// 串行化 `workspace/git_switch`，避免并发切换/暂存互相踩踏。
     pub git_switch_lock: Mutex<()>,
+    /// 进程级共享浏览器实例管理器（懒启动单 Chromium + 按根会话隔离标签页/上下文）。
+    pub browser: Arc<moc_browser::BrowserManager>,
+    /// 浏览器事件广播任务是否已启动（惰性启动，兼容同步构造测试）。
+    pub browser_fanout_started: AtomicBool,
 }
 
 /// 代理运行时，通过协议层的 [`moc_protocol::AgentService`] 对外提供服务。
@@ -188,6 +192,7 @@ async fn usage_descendants(
     Ok(found)
 }
 
+pub(crate) mod browser_api;
 mod config_api;
 mod debug_info;
 mod export;

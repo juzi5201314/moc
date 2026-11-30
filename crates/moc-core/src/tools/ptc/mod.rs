@@ -101,6 +101,7 @@ impl Tool for ExecuteTool {
                 .saturating_add(4096);
             let request = StartRequest {
                 code: code.to_owned(),
+                setup: None,
                 memory_limit_bytes: ctx.config.tools.ptc.memory_limit_bytes,
                 max_output_bytes: limit,
                 max_message_bytes,

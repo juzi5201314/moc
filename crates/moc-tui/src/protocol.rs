@@ -52,6 +52,15 @@ pub enum AppEvent {
         job: crate::settings::Job,
         result: anyhow::Result<moc_protocol::ConfigReply>,
     },
+    /// `/config` 中校验自定义或所选浏览器可执行路径的回执。
+    BrowserTested {
+        panel: u64,
+        path: Vec<String>,
+        label: String,
+        executable: String,
+        from_custom: bool,
+        result: anyhow::Result<moc_protocol::BrowserTestResult>,
+    },
     ConfigurationLoaded(moc_protocol::ConfigGetResult),
     PromptReturned {
         session: String,

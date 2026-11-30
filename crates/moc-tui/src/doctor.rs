@@ -105,6 +105,31 @@ pub fn report(app: &App) -> String {
         .into_owned(),
     );
 
+    let browser = moc_core::browser_probe();
+    match browser.resolved {
+        Some(resolved) => {
+            let ver = resolved
+                .version
+                .as_deref()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default();
+            lines.push(
+                t!(
+                    "tui.doctor.browser_ok",
+                    browser = format!("{}{ver}", resolved.name),
+                    path = resolved.path
+                )
+                .into_owned(),
+            );
+        }
+        None => {
+            lines.push(t!("tui.doctor.browser_none").into_owned());
+            if let Some(guidance) = browser.guidance {
+                lines.push(format!("  {guidance}"));
+            }
+        }
+    }
+
     lines.join("\n")
 }
 
@@ -136,6 +161,7 @@ mod tests {
             "Clipboard",
             "Notifications",
             "Sandbox",
+            "Browser",
         ] {
             assert!(text.contains(section), "缺少分区「{section}」：{text}");
         }

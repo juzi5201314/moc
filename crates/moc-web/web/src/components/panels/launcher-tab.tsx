@@ -7,6 +7,7 @@ import {
   FlagIcon,
   FolderIcon,
   GitCompareArrowsIcon,
+  GlobeIcon,
   LayersIcon,
   ListTodoIcon,
   type LucideIcon,
@@ -90,6 +91,13 @@ function panelEntries(sessionId: string, groupId: GroupId): StaticEntry[] {
       hint: "nt.terminal_hint",
       icon: SquareTerminalIcon,
       run: () => void openNewTerminalTab(sessionId, undefined, { group: groupId }),
+    },
+    {
+      id: "browser",
+      label: "insp.browser",
+      hint: "nt.browser_hint",
+      icon: GlobeIcon,
+      run: () => panel.openTab(sessionId, { kind: "browser" }, { group: groupId }),
     },
     {
       id: "changes",

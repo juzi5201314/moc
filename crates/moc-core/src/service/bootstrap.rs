@@ -116,6 +116,17 @@ impl Core {
         Ok(self.inner.sessions.get(session_id).await?.paths.uploads())
     }
 
+    /// 进程级共享浏览器实例管理器（供 `moc-web` Screencast WebSocket 订阅使用）。
+    pub fn browser_manager(&self) -> Arc<moc_browser::BrowserManager> {
+        self.inner.ensure_browser_fanout();
+        Arc::clone(&self.inner.browser)
+    }
+
+    /// 将任意子代理会话 ID 追溯至其顶层根会话 ID，用于共享同一浏览器视图与控制权。
+    pub async fn root_session_id(&self, session_id: &str) -> String {
+        self.inner.root_session_id(session_id).await
+    }
+
     /// 特性开关有效状态（`[features]` 覆盖合成后）。
     pub fn features(&self) -> moc_protocol::features::FeatureStates {
         self.inner.config().features
@@ -216,6 +227,8 @@ impl Core {
         let resolved = Arc::new(resolved);
         std::fs::create_dir_all(&resolved.session.dir)?;
         let sessions = Arc::new(SessionTable::new(resolved.session.dir.clone(), true));
+        let browser =
+            moc_browser::BrowserManager::new(resolved.tools.browser.to_runtime_config(&resolved.home));
         Ok(Arc::new(Self {
             inner: Arc::new(CoreInner {
                 config: RwLock::new(resolved),
@@ -246,6 +259,8 @@ impl Core {
                 sandbox_support,
                 web_state_sinks: parking_lot::Mutex::new(HashMap::new()),
                 git_switch_lock: Mutex::new(()),
+                browser,
+                browser_fanout_started: std::sync::atomic::AtomicBool::new(false),
             }),
         }))
     }
@@ -285,6 +300,7 @@ impl Core {
         if let Some(host) = self.inner.ptc_host.lock().await.take() {
             host.shutdown().await;
         }
+        self.inner.browser.shutdown().await;
         self.inner.runtimes.lock().await.clear();
         // 丢掉宿主句柄：插件线程收到退出信号后自己走 deactivate 并释放 Runtime。
         self.inner.plugin_hosts.lock().await.clear();

@@ -85,6 +85,11 @@ fn register_all(
     server_request::<SessionRequestAsk>(generator, server_req);
     // bash.rs
     client::<SessionBash>(generator, client_map);
+    // browser.rs
+    client::<BrowserProbe>(generator, client_map);
+    client::<BrowserTest>(generator, client_map);
+    client::<BrowserResetProfile>(generator, client_map);
+    client::<BrowserControl>(generator, client_map);
     // btw.rs
     client::<SessionBtw>(generator, client_map);
     client::<SessionBtwCancel>(generator, client_map);

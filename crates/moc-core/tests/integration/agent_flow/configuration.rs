@@ -456,7 +456,7 @@ async fn custom_role_uses_configured_model_when_explorer_disabled() {
     std::fs::create_dir_all(&config_dir).unwrap();
     std::fs::write(
         config_dir.join("config.toml"),
-        "[models.roles]\nexplore='none'\n",
+        "[models.roles]\nexplore='none'\nbrowser='none'\n",
     )
     .unwrap();
     crate::plugin_flow::install_plugin(
@@ -468,6 +468,7 @@ async fn custom_role_uses_configured_model_when_explorer_disabled() {
           systemPrompt: '只读调查，完成后交付。', tools: {allow: ['read']} });
         agents.registerPreset({ name: 'disabled', description: '停用的角色', model: 'none', systemPrompt: '停用' });
         agents.registerPreset({ name: 'explorer', description: '不能覆盖内置角色', systemPrompt: '不得生效' });
+        agents.registerPreset({ name: 'browser', description: '不能覆盖内置浏览器角色', systemPrompt: '不得生效' });
         export default {};
     "#,
     );

@@ -147,7 +147,17 @@ fn rank(key: &str) -> usize {
         // 子代理与角色
         "explore" => 0,
         "title" => 1,
+        "browser" => 2,
         "max_depth" => 1,
+        // 浏览器工具
+        "executable" => 1,
+        "cdp_url" => 2,
+        "headless" => 3,
+        "profile_mode" => 4,
+        "viewport_width" => 5,
+        "viewport_height" => 6,
+        "idle_timeout_secs" => 7,
+        "deny_domains" => 8,
         // 上下文指令
         "user" => 1,
         "project" => 2,
@@ -486,8 +496,13 @@ fn walk(
             ("ask", "core.config.opt.on_denied.ask"),
             ("deny", "core.config.opt.on_denied.deny"),
         ],
+        "profile_mode" if path.as_slice() == ["tools", "browser", "profile_mode"] => &[
+            ("persistent", "core.config.opt.browser_profile.persistent"),
+            ("ephemeral", "core.config.opt.browser_profile.ephemeral"),
+        ],
         _ => &[],
     };
+    let mut description = description;
     let kind = if path.as_slice() == ["tools", "bash", "shell"] {
         let auto_label = match crate::shell::detect() {
             Some(shell) => t!("core.shell.auto_detected", shell = shell.display_summary()),
@@ -498,6 +513,41 @@ fn walk(
             let value = shell.program.to_string_lossy().into_owned();
             let label = shell.display_summary();
             choices.push(ChoiceOption { value, label });
+        }
+        FieldKind::Choice(choices)
+    } else if path.as_slice() == ["tools", "browser", "executable"] {
+        let probe = moc_browser::discovery::probe();
+        let auto_label = match &probe.recommended {
+            Some(resolved) => {
+                let ver = resolved
+                    .version
+                    .as_deref()
+                    .map(|v| format!(" {v}"))
+                    .unwrap_or_default();
+                t!(
+                    "core.browser.auto_detected",
+                    browser = format!("{}{ver}", resolved.name)
+                )
+            }
+            None => t!("core.browser.auto_unavailable"),
+        };
+        if probe.recommended.is_none() && !probe.guidance.is_empty() {
+            description = Cow::Owned(format!("{description}\n{}", probe.guidance.join("\n")));
+        }
+        let mut choices = vec![ChoiceOption::new("auto", &auto_label)];
+        for cand in probe.candidates {
+            if !cand.usable {
+                continue;
+            }
+            let ver = cand
+                .version
+                .as_deref()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default();
+            choices.push(ChoiceOption {
+                value: cand.path.clone(),
+                label: format!("{}{ver} ({})", cand.name, cand.path),
+            });
         }
         FieldKind::Choice(choices)
     } else if !options.is_empty() {

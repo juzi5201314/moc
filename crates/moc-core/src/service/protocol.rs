@@ -2,9 +2,9 @@
 
 use super::errors::{invalid_params, job_error, to_rpc, write_lease_error};
 use super::{
-    Core, bash, btw, config_api, context, debug_info, export, git, history, inspect, management,
-    mcp_api, mode, plugin_api, prompt, resource_api, session_api, session_config, usage,
-    workflow_api,
+    Core, bash, browser_api, btw, config_api, context, debug_info, export, git, history, inspect,
+    management, mcp_api, mode, plugin_api, prompt, resource_api, session_api, session_config,
+    usage, workflow_api,
 };
 use crate::compact;
 use moc_protocol::methods::{
@@ -52,6 +52,7 @@ impl AgentService for Core {
         // 登记 MCP 状态扇出并预热启动目录的 MCP；其它目录在新建/打开会话或查询 `mcp/list` 时预热。
         self.inner
             .register_mcp_sink(ctx.connection_id(), ctx.updates());
+        self.inner.ensure_browser_fanout();
         let config = self.inner.config();
         // 先定语言再生成 tips 等握手回执，Web 的 `auto` 与浏览器语言保持一致。
         if let Some(locale) = &params.locale {
@@ -926,5 +927,37 @@ impl AgentService for Core {
             prompt::run_retry(Arc::clone(&self.inner), ctx, params),
         )
         .await
+    }
+
+    async fn browser_probe(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::BrowserProbeParams,
+    ) -> Result<moc_protocol::BrowserProbeResult, RpcError> {
+        browser_api::probe(params).await
+    }
+
+    async fn browser_test(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::BrowserTestParams,
+    ) -> Result<moc_protocol::BrowserTestResult, RpcError> {
+        browser_api::test(params).await
+    }
+
+    async fn browser_reset_profile(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::BrowserResetProfileParams,
+    ) -> Result<moc_protocol::BrowserResetProfileResult, RpcError> {
+        browser_api::reset_profile(&self.inner, params).await
+    }
+
+    async fn browser_control(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::BrowserControlParams,
+    ) -> Result<moc_protocol::BrowserControlResult, RpcError> {
+        browser_api::control(&self.inner, params).await
     }
 }

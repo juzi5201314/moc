@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-tui", "crates/moc-web"]
+members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-tui", "crates/moc-web"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -66,6 +66,8 @@ gif = "0.14.2"
 webpx = { version = "0.4", features = ["animation"] }
 # 回收站：5.3.0 发布未满 7 天，钉在 5.2.9。
 trash = "=5.2.9"
+# 复用 Cargo.lock 已有版本供 moc-browser 的 CDP WebSocket 传输使用。
+tokio-tungstenite = "0.29.0"
 
 # 测试/开发构建只需要行号，不需要完整 DWARF：
 # 完整调试信息会让单个集成测试二进制达到 0.4–0.65GB，

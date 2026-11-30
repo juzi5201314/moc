@@ -102,6 +102,8 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   workflow: true,
   error: true,
   prompt_rewound: true,
+  browser_state_changed: true,
+  browser_action_hint: true,
 };
 
 export const BTW_UPDATE_TYPES: Record<BtwUpdate["type"], true> = {

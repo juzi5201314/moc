@@ -33,11 +33,12 @@ pub mod web;
 
 pub use model::{ModelCapabilities, ROLE_INHERIT, ROLE_LOCAL, ThinkingLevel};
 pub use schema::{
-    BashConfig, CompactionConfig, CompactionMethod, CompactionThreshold, ContextFilesConfig,
-    EditConfig, FeaturesConfig, FindConfig, GitConfig, GrepConfig, HOST_PLUGIN_KEYS, JobConfig,
-    JobOverflow, LimitsConfig, OnDenied, OutputConfig, PluginsConfig, PtcConfig, ReadConfig,
-    RetentionConfig, ShakeConfig, SkillsConfig, SystemPromptConfig, TodoConfig, ToolsConfig,
-    WebFetchConfig, WorkflowConfig, WorkspaceConfig, WriteConfig, is_plugin_key,
+    BashConfig, BrowserProfileMode, BrowserToolConfig, CompactionConfig, CompactionMethod,
+    CompactionThreshold, ContextFilesConfig, EditConfig, FeaturesConfig, FindConfig, GitConfig,
+    GrepConfig, HOST_PLUGIN_KEYS, JobConfig, JobOverflow, LimitsConfig, OnDenied, OutputConfig,
+    PluginsConfig, PtcConfig, ReadConfig, RetentionConfig, ShakeConfig, SkillsConfig,
+    SystemPromptConfig, TodoConfig, ToolsConfig, WebFetchConfig, WorkflowConfig, WorkspaceConfig,
+    WriteConfig, is_plugin_key,
 };
 
 /// 会话文件与保留策略；跨进程锁始终启用。

@@ -31,6 +31,8 @@ use crate::method::Method;
 use crate::methods::{
     AgentListParams, AgentListResult, AgentMessageParams, AgentMessageResult, AgentSpawnParams,
     AgentSpawnResult, AgentStopParams, AgentStopResult, AgentWaitParams, AgentWaitResult,
+    BrowserControlParams, BrowserControlResult, BrowserProbeParams, BrowserProbeResult,
+    BrowserResetProfileParams, BrowserResetProfileResult, BrowserTestParams, BrowserTestResult,
     BtwParams, BtwResult, BtwUpdate, BtwUpdateMethod, BtwUpdateParams, ChartAnalyzeParams,
     ChartAnalyzeResult, CompactResult, ConfigGetParams, ConfigGetResult, ContextContentResult,
     ContextUsageResult, Empty, FsCreateDirParams, FsCreateDirResult, FsCreateFileParams,
@@ -193,6 +195,40 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: JobTarget,
     ) -> impl Future<Output = Result<JobResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    // —— browser：探测、校验、Profile 重置与实时控制 ——
+
+    fn browser_probe(
+        &self,
+        _ctx: RequestContext,
+        _params: BrowserProbeParams,
+    ) -> impl Future<Output = Result<BrowserProbeResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    fn browser_test(
+        &self,
+        _ctx: RequestContext,
+        _params: BrowserTestParams,
+    ) -> impl Future<Output = Result<BrowserTestResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    fn browser_reset_profile(
+        &self,
+        _ctx: RequestContext,
+        _params: BrowserResetProfileParams,
+    ) -> impl Future<Output = Result<BrowserResetProfileResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    fn browser_control(
+        &self,
+        _ctx: RequestContext,
+        _params: BrowserControlParams,
+    ) -> impl Future<Output = Result<BrowserControlResult, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 

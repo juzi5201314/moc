@@ -296,7 +296,7 @@ async fn event_loop(
                     Some(AppEvent::SessionClosed { session_id }) => {
                         apply_session_closed(app, &session_id);
                     }
-                    Some(event @ (AppEvent::SettingsResponse {..} | AppEvent::ConfigurationLoaded(_)
+                    Some(event @ (AppEvent::SettingsResponse {..} | AppEvent::BrowserTested {..} | AppEvent::ConfigurationLoaded(_)
                         | AppEvent::PromptReturned {..} | AppEvent::SteerReturned {..}
                         | AppEvent::UnsteerReturned { .. }
                         | AppEvent::PlanApproval(_) | AppEvent::PlanExecutionLoaded { .. }

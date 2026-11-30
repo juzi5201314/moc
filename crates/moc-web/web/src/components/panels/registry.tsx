@@ -5,6 +5,7 @@ import {
   BotIcon,
   FileDiffIcon,
   GitCompareArrowsIcon,
+  GlobeIcon,
   ListTodoIcon,
   MessagesSquareIcon,
   NetworkIcon,
@@ -13,6 +14,7 @@ import {
 import { lazy, type ReactNode, Suspense } from "react";
 import { FileTabView } from "@/components/files/editor-area";
 import { AgentTabView } from "@/components/panels/agent-panel";
+import { BrowserPanel } from "@/components/panels/browser-panel";
 import { relativeToCwd } from "@/components/panels/diff-file";
 import { ChangesTabView, DiffTabView } from "@/components/panels/diff-panel";
 import { BtwTab } from "@/components/panels/inspector-tabs";
@@ -20,6 +22,7 @@ import { JobsPanel } from "@/components/panels/jobs-panel";
 import { WorkflowRunsPanel, WorkflowRunTabView } from "@/components/workflow/workflow-run-panel";
 import { FileTypeIcon } from "@/lib/file-icon";
 import { useT } from "@/lib/i18n";
+import { useBrowser } from "@/store/browser";
 import { useBtw } from "@/store/btw";
 import { targetKey, useFiles } from "@/store/files";
 import type { PanelTab, TabRef } from "@/store/panel";
@@ -92,6 +95,11 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
   // btw 运行态
   const btwBusy = useBtw((state) =>
     ref.kind === "btw" ? state.threads[sessionId]?.inflight != null : false,
+  );
+
+  // browser 运行态
+  const browserState = useBrowser((state) =>
+    ref.kind === "browser" ? state.bySession[sessionId]?.state : undefined,
   );
 
   // jobs 运行中计数
@@ -178,6 +186,25 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
             {pty.exit_code !== null ? pty.exit_code : "×"}
           </span>
         ) : undefined,
+      };
+    }
+    case "browser": {
+      const mode = browserState?.control_mode;
+      const dot =
+        browserState?.active && mode === "waiting_for_user"
+          ? "bg-warn animate-pulse"
+          : browserState?.active && mode === "human"
+            ? "bg-success"
+            : browserState?.active
+              ? "bg-brand animate-pulse"
+              : null;
+      return {
+        icon: <GlobeIcon className="size-3.5 shrink-0" />,
+        title: t("insp.browser"),
+        tooltip: browserState?.url
+          ? `${t("insp.browser")} · ${browserState.url}`
+          : t("insp.browser"),
+        badge: dot ? <span className={`size-1.5 shrink-0 rounded-full ${dot}`} /> : undefined,
       };
     }
     case "btw":
@@ -277,6 +304,8 @@ export function TabContent({ sessionId, tab }: { sessionId: string; tab: PanelTa
           />
         </Suspense>
       );
+    case "browser":
+      return <BrowserPanel key={sessionId} sessionId={sessionId} />;
     case "btw":
       return <BtwTab key={sessionId} sessionId={sessionId} />;
     case "jobs":

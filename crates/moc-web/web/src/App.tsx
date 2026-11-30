@@ -35,6 +35,7 @@ import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
 import { useWorkflow } from "@/store/workflow";
+import "@/store/browser";
 import "@/store/connection";
 import "@/store/dispatch";
 

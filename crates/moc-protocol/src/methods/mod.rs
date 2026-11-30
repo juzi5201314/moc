@@ -37,6 +37,7 @@
 pub mod agent;
 pub mod ask;
 pub mod bash;
+pub mod browser;
 pub mod btw;
 pub mod chart;
 pub mod config;
@@ -75,6 +76,13 @@ pub use agent::{
 };
 pub use ask::{AskAnswer, AskOption, AskParams, AskQuestion, AskResult, SessionRequestAsk};
 pub use bash::{BashCommand, BashParams, BashResult, SessionBash};
+pub use browser::{
+    BrowserActionHint, BrowserCandidateInfo, BrowserControl, BrowserControlAction,
+    BrowserControlMode, BrowserControlParams, BrowserControlResult, BrowserCursorState,
+    BrowserOrigin, BrowserProbe, BrowserProbeParams, BrowserProbeResult, BrowserResetProfile,
+    BrowserResetProfileParams, BrowserResetProfileResult, BrowserStateSnapshot, BrowserTest,
+    BrowserTestParams, BrowserTestResult, BrowserWslMode,
+};
 pub use btw::{
     BtwCancelParams, BtwCancelResult, BtwExchange, BtwParams, BtwResult, BtwUpdate,
     BtwUpdateMethod, BtwUpdateParams, MAX_BTW_HISTORY_TURNS, SessionBtw, SessionBtwCancel,
@@ -295,6 +303,13 @@ mod tests {
             (<JobReadOutput as Method>::NAME, "job/output"),
             (<JobKill as Method>::NAME, "job/kill"),
             (<JobBackground as Method>::NAME, "job/background"),
+            (<BrowserProbe as Method>::NAME, "browser/probe"),
+            (<BrowserTest as Method>::NAME, "browser/test"),
+            (
+                <BrowserResetProfile as Method>::NAME,
+                "browser/reset_profile",
+            ),
+            (<BrowserControl as Method>::NAME, "browser/control"),
         ];
         for (actual, expected) in client_methods {
             assert_eq!(actual, expected);
@@ -362,6 +377,10 @@ mod tests {
         client::<WorkspaceGitBranch>();
         client::<WorkspaceGitBranches>();
         client::<WorkspaceGitSwitch>();
+        client::<BrowserProbe>();
+        client::<BrowserTest>();
+        client::<BrowserResetProfile>();
+        client::<BrowserControl>();
         assert_eq!(Empty {}, Empty::default());
     }
 }

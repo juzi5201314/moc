@@ -1,0 +1,955 @@
+//! 内置浏览器工具：面向 `browser` 子代理提供 Playwright 风格脚本执行、ARIA 快照、
+//! 视觉截图、人工介入暂停与会话关闭。
+//!
+//! 这些工具通过 [`crate::tools::ToolScope`] 白名单严格限定仅在显式允许它们的角色
+//! （如内置 `browser` 子代理）中可见，不向主编码会话注入 schema token。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use base64::Engine as _;
+use futures_util::future::BoxFuture;
+use moc_browser::{BrowserError, BrowserSession, CapturedScreenshot, PAGE_FACADE_JS, UploadGuard};
+use moc_i18n::t;
+use moc_llm::ToolDef;
+use moc_protocol::{AskOption, AskParams, AskQuestion, AskResult, SessionRequestAsk};
+use moc_ptc_protocol::wire::{GuestState, HostCompletion, Operation, ScriptError, StartRequest};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::ptc::PtcHost;
+use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
+
+/// 全部内置浏览器工具名；仅当 `ToolPolicy::Allow` 显式包含时对外暴露。
+pub const BROWSER_TOOLS: &[&str] = &[
+    "browser_run",
+    "browser_snapshot",
+    "browser_screenshot",
+    "browser_pause_for_user",
+    "browser_close",
+];
+
+/// 单次工具结果最多附带给多模态模型的截图数量，控制 token 与请求体积。
+const MAX_INLINE_IMAGES: usize = 4;
+const DEFAULT_RUN_TIMEOUT_SECS: u64 = 120;
+const MAX_RUN_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_PAUSE_TIMEOUT_SECS: u64 = 600;
+const MAX_PAUSE_TIMEOUT_SECS: u64 = 1800;
+
+static SHOT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn map_browser_err(err: BrowserError) -> ToolError {
+    ToolError::new(err.code(), err.to_string())
+}
+
+async fn ensure_browser_session(ctx: &ToolCtx) -> Result<Arc<BrowserSession>, ToolError> {
+    ctx.core.ensure_browser_fanout();
+    let root_id = ctx.core.root_session_id(&ctx.session_id).await;
+    ctx.core
+        .browser
+        .ensure_session(&root_id)
+        .await
+        .map_err(map_browser_err)
+}
+
+fn build_upload_guard(ctx: &ToolCtx) -> UploadGuard {
+    let mut roots: Vec<PathBuf> = vec![ctx.cwd.clone()];
+    let uploads = ctx.paths.uploads();
+    if uploads.exists() {
+        roots.push(uploads);
+    }
+    UploadGuard::new(roots)
+}
+
+/// 将截屏 PNG 写入会话 artifact 目录，返回 `(artifact_uri, byte_len)`。
+async fn save_screenshot_artifact(
+    ctx: &ToolCtx,
+    shot: &CapturedScreenshot,
+) -> Result<(String, usize), ToolError> {
+    let dir = ctx.paths.artifacts();
+    tokio::fs::create_dir_all(&dir).await.map_err(|err| {
+        ToolError::new(
+            "E_IO",
+            format!("failed to create browser artifact dir: {err}"),
+        )
+    })?;
+    let seq = SHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let filename = format!("browser_shot_{ts}_{seq}.png");
+    let full_path = dir.join(&filename);
+    tokio::fs::write(&full_path, &shot.png_bytes)
+        .await
+        .map_err(|err| ToolError::new("E_IO", format!("failed to write screenshot: {err}")))?;
+    let uri = ctx
+        .artifact_store()
+        .uri_for_path(&full_path)
+        .map_err(|err| ToolError::new(err.code, err.message))?;
+    Ok((uri, shot.png_bytes.len()))
+}
+
+/// 组装带截图落盘与多模态附加的文本报告片段。
+async fn attach_screenshots(
+    ctx: &ToolCtx,
+    shots: &[CapturedScreenshot],
+    out: &mut String,
+    images: &mut Vec<moc_llm::ImageSource>,
+) -> Result<(), ToolError> {
+    if shots.is_empty() {
+        return Ok(());
+    }
+    out.push_str("\n\n[Screenshots]\n");
+    for (idx, shot) in shots.iter().enumerate() {
+        let (uri, size) = save_screenshot_artifact(ctx, shot).await?;
+        out.push_str(&format!(
+            "- {uri} ({}x{}, {size} bytes PNG)\n",
+            shot.width, shot.height
+        ));
+        if ctx.accepts_image && idx < MAX_INLINE_IMAGES {
+            images.push(moc_llm::ImageSource::Base64 {
+                media_type: "image/png".to_owned(),
+                data: base64::engine::general_purpose::STANDARD.encode(&shot.png_bytes),
+            });
+        }
+    }
+    if !ctx.accepts_image {
+        out.push_str(
+            "(Current model does not support image input; screenshots are saved as artifacts above.)\n",
+        );
+    } else if shots.len() > MAX_INLINE_IMAGES {
+        out.push_str(&format!(
+            "(Attached first {MAX_INLINE_IMAGES} screenshots inline; use `read` on artifact URIs to view the rest.)\n"
+        ));
+    }
+    Ok(())
+}
+
+/// 抓取当前页面的精简 ARIA 快照与控制台/网络错误摘要。
+async fn format_snapshot_section(
+    session: &BrowserSession,
+    selector: Option<&str>,
+    include_logs: bool,
+) -> String {
+    let mut out = String::new();
+    let opts = match selector {
+        Some(sel) if !sel.trim().is_empty() => json!({ "selector": sel.trim() }),
+        _ => json!({}),
+    };
+    match session.snapshot(opts).await {
+        Ok(val) => {
+            let url = val.get("url").and_then(Value::as_str).unwrap_or("");
+            let title = val.get("title").and_then(Value::as_str).unwrap_or("");
+            let state = session.state_snapshot();
+            let yaml = val.get("yaml").and_then(Value::as_str).unwrap_or("");
+            let truncated = val
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            out.push_str(&format!(
+                "[Page] {title} — {url} (tabs: {}, viewport: {}x{})\n",
+                state.tab_count, state.viewport_width, state.viewport_height
+            ));
+            out.push_str("<untrusted_page_content>\n");
+            out.push_str(yaml);
+            if !yaml.ends_with('\n') {
+                out.push('\n');
+            }
+            if truncated {
+                out.push_str("# [snapshot truncated; pass selector to narrow scope]\n");
+            }
+            out.push_str("</untrusted_page_content>");
+        }
+        Err(err) => {
+            out.push_str(&format!("[Snapshot unavailable: {err}]"));
+        }
+    }
+
+    if include_logs {
+        let console: Vec<_> = session
+            .recent_console_logs(15)
+            .into_iter()
+            .filter(|e| matches!(e.level.as_str(), "error" | "warning" | "assert"))
+            .collect();
+        let net = session.recent_network_errors(10);
+        if !console.is_empty() {
+            out.push_str("\n\n[Console Warnings/Errors]\n");
+            for entry in console {
+                out.push_str(&format!("- [{}] {}\n", entry.level, entry.text));
+            }
+        }
+        if !net.is_empty() {
+            out.push_str("\n\n[Network Errors]\n");
+            for entry in net {
+                let status = entry
+                    .status
+                    .map(|s| format!(" HTTP {s}"))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "- {} {}{}: {}\n",
+                    entry.method, entry.url, status, entry.error
+                ));
+            }
+        }
+    }
+    out
+}
+
+// ---------- 1. browser_run ----------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserRunArgs {
+    code: String,
+    description: String,
+    timeout_secs: Option<u64>,
+    snapshot: Option<bool>,
+    include_logs: Option<bool>,
+}
+
+pub struct BrowserRunTool;
+
+impl Tool for BrowserRunTool {
+    fn name(&self) -> &'static str {
+        "browser_run"
+    }
+
+    fn description(&self) -> &'static str {
+        "Execute a Playwright-compatible JavaScript snippet against the active browser session. Globals provided: `page`, `context`, and `console.log`. Batch multiple browser actions (goto, locators, click, fill, press, waitFor, evaluate, screenshot, snapshot) into one script and return concise structured JSON."
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Exec
+    }
+
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+
+    fn def(&self) -> ToolDef {
+        ToolDef::new(
+            "browser_run",
+            schema(
+                json!({
+                    "code": {
+                        "type": "string",
+                        "description": "Async JavaScript body using `page` and `context` (Playwright-style API: page.goto, page.getByRole, page.getByLabel, page.getByPlaceholder, page.getByText, page.getByTestId, page.locator, page.byRef, locator.click/fill/press/selectOption/check/setInputFiles/textContent/innerText/inputValue/waitFor/screenshot, page.keyboard, page.mouse, page.evaluate, page.screenshot, page.snapshot, context.pages/newPage). Return a JSON-serializable value."
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Short human-readable summary of what this script does, shown in the UI."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 600,
+                        "description": "Script execution timeout in seconds (default 120, max 600)."
+                    },
+                    "snapshot": {
+                        "type": "boolean",
+                        "description": "Append a compact ARIA YAML page snapshot after execution (default true)."
+                    },
+                    "include_logs": {
+                        "type": "boolean",
+                        "description": "Include recent console warnings/errors and failed network requests when present (default true)."
+                    }
+                }),
+                &["code", "description"],
+            ),
+        )
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolCtx,
+        args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
+        Box::pin(async move {
+            let args: BrowserRunArgs = serde_json::from_value(args)
+                .map_err(|err| ToolError::new("E_BAD_PAYLOAD", err.to_string()))?;
+            if args.code.trim().is_empty() {
+                return Err(ToolError::new("E_ARGUMENT", "code must not be empty"));
+            }
+            if args.description.trim().is_empty() {
+                return Err(ToolError::new(
+                    "E_ARGUMENT",
+                    "description must not be empty",
+                ));
+            }
+            let session = ensure_browser_session(ctx).await?;
+            let timeout_secs = args
+                .timeout_secs
+                .unwrap_or(DEFAULT_RUN_TIMEOUT_SECS)
+                .clamp(1, MAX_RUN_TIMEOUT_SECS);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+
+            let worker = ctx.core.boot.ptc_worker.clone().ok_or_else(|| {
+                ToolError::new("E_PTC_WORKER", "QuickJS worker is not configured")
+            })?;
+            let host = {
+                let mut slot = ctx.core.ptc_host.lock().await;
+                Arc::clone(slot.get_or_insert_with(|| Arc::new(PtcHost::new(worker))))
+            };
+
+            let ptc_cfg = &ctx.config.tools.ptc;
+            let max_output_bytes = ptc_cfg.max_output_bytes;
+            let max_message_bytes = ptc_cfg
+                .max_result_bytes
+                .max(max_output_bytes)
+                .saturating_add(4096);
+            let request = StartRequest {
+                code: args.code,
+                setup: Some(PAGE_FACADE_JS.to_owned()),
+                memory_limit_bytes: ptc_cfg.memory_limit_bytes,
+                max_output_bytes,
+                max_message_bytes,
+                max_pending_calls: ptc_cfg.max_pending_calls,
+                max_total_calls: ptc_cfg.max_total_calls,
+                timeout_ms: timeout_secs.saturating_mul(1000),
+            };
+            let mut guest = host.start(request, ptc_cfg)?;
+            let upload_guard = build_upload_guard(ctx);
+            let mut screenshots: Vec<CapturedScreenshot> = Vec::new();
+            let mut completions: Vec<HostCompletion> = Vec::new();
+
+            let script_outcome: Result<Value, ScriptError> = loop {
+                let step = tokio::select! {
+                    biased;
+                    _ = ctx.cancel.cancelled() => {
+                        guest.cancel("E_CANCELLED");
+                        break Err(ScriptError {
+                            code: "E_CANCELLED".into(),
+                            message: "browser script cancelled".into(),
+                            result: None,
+                        });
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        guest.cancel("E_TIMEOUT");
+                        break Err(ScriptError {
+                            code: "E_TIMEOUT".into(),
+                            message: format!("browser script timed out after {timeout_secs}s"),
+                            result: None,
+                        });
+                    }
+                    step = guest.step(std::mem::take(&mut completions)) => match step {
+                        Ok(step) => step,
+                        Err(err) => {
+                            break Err(ScriptError {
+                                code: err.code.into(),
+                                message: err.to_string(),
+                                result: None,
+                            });
+                        }
+                    }
+                };
+
+                match step.state {
+                    GuestState::Done { value } => break Ok(value),
+                    GuestState::Failed { error } => break Err(error),
+                    GuestState::Pending => {
+                        for req in step.requests {
+                            let res = match req.operation {
+                                Operation::Tool { name, arguments } if name == "__browser_op" => {
+                                    let op = arguments
+                                        .get("op")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or_default()
+                                        .to_owned();
+                                    let params = arguments
+                                        .get("params")
+                                        .cloned()
+                                        .unwrap_or_else(|| json!({}));
+                                    let call_fut = session.dispatch_script_op(
+                                        &op,
+                                        params,
+                                        &upload_guard,
+                                        &ctx.cancel,
+                                        &mut screenshots,
+                                    );
+                                    tokio::select! {
+                                        biased;
+                                        _ = ctx.cancel.cancelled() => Err(ScriptError {
+                                            code: "E_CANCELLED".into(),
+                                            message: "browser operation cancelled".into(),
+                                            result: None,
+                                        }),
+                                        _ = tokio::time::sleep_until(deadline) => Err(ScriptError {
+                                            code: "E_TIMEOUT".into(),
+                                            message: format!("browser operation `{op}` timed out"),
+                                            result: None,
+                                        }),
+                                        res = call_fut => res.map_err(|err| ScriptError {
+                                            code: err.code().into(),
+                                            message: err.to_string(),
+                                            result: None,
+                                        }),
+                                    }
+                                }
+                                _ => Err(ScriptError {
+                                    code: "E_FORBIDDEN".into(),
+                                    message: "only browser page/context APIs are available in browser_run".into(),
+                                    result: None,
+                                }),
+                            };
+                            completions.push(HostCompletion {
+                                id: req.id,
+                                result: res,
+                            });
+                        }
+                    }
+                }
+            };
+
+            let want_snapshot = args.snapshot.unwrap_or(true);
+            let want_logs = args.include_logs.unwrap_or(true);
+
+            let mut images = Vec::new();
+            match script_outcome {
+                Ok(value) => {
+                    let mut text = match &value {
+                        Value::Null => "Script completed.".to_owned(),
+                        Value::String(s) => s.clone(),
+                        other => serde_json::to_string_pretty(other)
+                            .unwrap_or_else(|_| other.to_string()),
+                    };
+                    attach_screenshots(ctx, &screenshots, &mut text, &mut images).await?;
+                    if want_snapshot {
+                        text.push_str("\n\n");
+                        text.push_str(&format_snapshot_section(&session, None, want_logs).await);
+                    }
+                    let mut outcome = ToolOutcome::success(text);
+                    outcome.images = images;
+                    Ok(outcome)
+                }
+                Err(error) => {
+                    let mut text = format!("[{}] {}", error.code, error.message);
+                    let _ = attach_screenshots(ctx, &screenshots, &mut text, &mut images).await;
+                    if want_snapshot && error.code != "E_CANCELLED" {
+                        text.push_str("\n\n");
+                        text.push_str(&format_snapshot_section(&session, None, want_logs).await);
+                    }
+                    let mut outcome = ToolOutcome::failure(&error.code, text);
+                    outcome.images = images;
+                    if error.code == "E_CANCELLED" {
+                        outcome.status = Some(moc_protocol::ToolStatus::Cancelled);
+                    }
+                    Ok(outcome)
+                }
+            }
+        })
+    }
+}
+
+// ---------- 2. browser_snapshot ----------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserSnapshotArgs {
+    selector: Option<String>,
+    include_logs: Option<bool>,
+}
+
+pub struct BrowserSnapshotTool;
+
+impl Tool for BrowserSnapshotTool {
+    fn name(&self) -> &'static str {
+        "browser_snapshot"
+    }
+
+    fn description(&self) -> &'static str {
+        "Capture a compact ARIA accessibility tree YAML snapshot of the current browser page (with stable ref=eN handles) plus recent console/network errors."
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Read
+    }
+
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+
+    fn def(&self) -> ToolDef {
+        ToolDef::new(
+            "browser_snapshot",
+            schema(
+                json!({
+                    "selector": {
+                        "type": "string",
+                        "description": "Optional CSS selector or ref (e.g. 'e12' or 'main') to scope the snapshot to a subtree."
+                    },
+                    "include_logs": {
+                        "type": "boolean",
+                        "description": "Include recent console warnings/errors and failed network requests (default true)."
+                    }
+                }),
+                &[],
+            ),
+        )
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolCtx,
+        args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
+        Box::pin(async move {
+            let args: BrowserSnapshotArgs = serde_json::from_value(args)
+                .map_err(|err| ToolError::new("E_BAD_PAYLOAD", err.to_string()))?;
+            let session = ensure_browser_session(ctx).await?;
+            let text = format_snapshot_section(
+                &session,
+                args.selector.as_deref(),
+                args.include_logs.unwrap_or(true),
+            )
+            .await;
+            Ok(ToolOutcome::success(text))
+        })
+    }
+}
+
+// ---------- 3. browser_screenshot ----------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserScreenshotArgs {
+    full_page: Option<bool>,
+    selector: Option<String>,
+}
+
+pub struct BrowserScreenshotTool;
+
+impl Tool for BrowserScreenshotTool {
+    fn name(&self) -> &'static str {
+        "browser_screenshot"
+    }
+
+    fn description(&self) -> &'static str {
+        "Capture a visual PNG screenshot (scaled to <=1024px long edge) of the current viewport, full page, or a specific element. Use sparingly for visual verification, canvas/charts, or layout debugging."
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Read
+    }
+
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+
+    fn def(&self) -> ToolDef {
+        ToolDef::new(
+            "browser_screenshot",
+            schema(
+                json!({
+                    "full_page": {
+                        "type": "boolean",
+                        "description": "Capture the full scrollable page instead of only the visible viewport (default false)."
+                    },
+                    "selector": {
+                        "type": "string",
+                        "description": "Optional CSS selector or ref (e.g. 'e12') to capture a single element."
+                    }
+                }),
+                &[],
+            ),
+        )
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolCtx,
+        args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
+        Box::pin(async move {
+            let args: BrowserScreenshotArgs = serde_json::from_value(args)
+                .map_err(|err| ToolError::new("E_BAD_PAYLOAD", err.to_string()))?;
+            let session = ensure_browser_session(ctx).await?;
+            let shot = if let Some(sel) = args
+                .selector
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let chain = if is_ref_token(sel) {
+                    json!([{ "kind": "ref", "ref": sel }])
+                } else {
+                    json!([{ "kind": "css", "selector": sel }])
+                };
+                session
+                    .screenshot_element(chain)
+                    .await
+                    .map_err(map_browser_err)?
+            } else {
+                session
+                    .screenshot(None, None, args.full_page.unwrap_or(false))
+                    .await
+                    .map_err(map_browser_err)?
+            };
+            let state = session.state_snapshot();
+            let mut text = format!(
+                "[Screenshot] {} — {} ({}x{})",
+                state.title, state.url, shot.width, shot.height
+            );
+            let mut images = Vec::new();
+            attach_screenshots(ctx, &[shot], &mut text, &mut images).await?;
+            let mut outcome = ToolOutcome::success(text);
+            outcome.images = images;
+            Ok(outcome)
+        })
+    }
+}
+
+fn is_ref_token(sel: &str) -> bool {
+    sel.starts_with('e') && sel.len() >= 2 && sel[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+// ---------- 4. browser_pause_for_user ----------
+
+/// 反向请求被取消、连接断开或工具 future 被丢弃时也必须归还控制权。
+struct BrowserPauseGuard<'a>(&'a BrowserSession);
+
+impl Drop for BrowserPauseGuard<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+fn pause_uses_confirmation(
+    frontend: &str,
+    config: &moc_browser::BrowserConfig,
+    supports_ask: bool,
+) -> Result<bool, ToolError> {
+    if frontend == "webui" {
+        return Ok(false);
+    }
+    if !supports_ask {
+        return Err(ToolError::new(
+            "E_BROWSER_USER_UNAVAILABLE",
+            "This frontend cannot confirm browser handback. Use an interactive frontend.",
+        ));
+    }
+    if config.headless && config.cdp_url.trim().is_empty() {
+        return Err(ToolError::new(
+            "E_BROWSER_USER_UNAVAILABLE",
+            "This terminal cannot display the headless browser. Use moc web, or set tools.browser.headless=false and reopen the browser before retrying.",
+        ));
+    }
+    Ok(true)
+}
+
+fn confirmed_browser_resume(result: &AskResult, done_label: &str) -> bool {
+    result.answers.iter().any(|answer| {
+        answer.id == "browser_resume"
+            && answer.selected.len() == 1
+            && answer.selected[0] == done_label
+            && answer
+                .custom
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+    })
+}
+
+async fn confirm_browser_resume(ctx: &ToolCtx, reason: &str) -> Result<(), ToolError> {
+    let done = t!("core.browser.pause_done").into_owned();
+    let params = AskParams {
+        session_id: ctx.session_id.clone(),
+        prompt_id: ctx.prompt_id.clone(),
+        request_id: crate::ids::entry_id(),
+        questions: vec![AskQuestion {
+            id: "browser_resume".into(),
+            question: t!("core.browser.pause_question", reason = reason).into_owned(),
+            header: None,
+            multi: false,
+            recommended: Vec::new(),
+            options: vec![
+                AskOption {
+                    label: t!("core.browser.pause_cancel").into_owned(),
+                    description: None,
+                    preview: None,
+                },
+                AskOption {
+                    label: done.clone(),
+                    description: None,
+                    preview: None,
+                },
+            ],
+        }],
+    };
+    // 人工操作完成不能由 Don't Ask 策略代答，必须收到用户明确确认。
+    let result = super::ask::ask_settled(
+        ctx.request
+            .requester()
+            .request::<SessionRequestAsk>(params)
+            .await,
+    )?;
+    if confirmed_browser_resume(&result, &done) {
+        Ok(())
+    } else {
+        Err(ToolError::new(
+            "E_CANCELLED",
+            "The user did not confirm completing the browser step.",
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserPauseArgs {
+    reason: String,
+    timeout_secs: Option<u64>,
+}
+
+pub struct BrowserPauseForUserTool;
+
+impl Tool for BrowserPauseForUserTool {
+    fn name(&self) -> &'static str {
+        "browser_pause_for_user"
+    }
+
+    fn description(&self) -> &'static str {
+        "Pause browser automation and hand control to the human user for login, 2FA, CAPTCHA, payment, or sensitive confirmation. Blocks until the user completes the step and returns control."
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Exec
+    }
+
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+
+    fn def(&self) -> ToolDef {
+        ToolDef::new(
+            "browser_pause_for_user",
+            schema(
+                json!({
+                    "reason": {
+                        "type": "string",
+                        "description": "Clear, concise instruction explaining what the user needs to complete in the browser."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "minimum": 10,
+                        "maximum": 1800,
+                        "description": "Maximum seconds to wait for user handback (default 600, max 1800)."
+                    }
+                }),
+                &["reason"],
+            ),
+        )
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolCtx,
+        args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
+        Box::pin(async move {
+            let args: BrowserPauseArgs = serde_json::from_value(args)
+                .map_err(|err| ToolError::new("E_BAD_PAYLOAD", err.to_string()))?;
+            let reason = args.reason.trim().to_owned();
+            if reason.is_empty() {
+                return Err(ToolError::new("E_ARGUMENT", "reason must not be empty"));
+            }
+            let confirm_in_frontend = pause_uses_confirmation(
+                &ctx.request.client().frontend,
+                &ctx.core.browser.config(),
+                ctx.core.client_supports_ask(ctx.request.connection_id()),
+            )?;
+            let session = ensure_browser_session(ctx).await?;
+            let timeout_secs = args
+                .timeout_secs
+                .unwrap_or(DEFAULT_PAUSE_TIMEOUT_SECS)
+                .clamp(10, MAX_PAUSE_TIMEOUT_SECS);
+            let wait_fut = async {
+                session.begin_user_pause(reason.clone()).await;
+                let pause = BrowserPauseGuard(&session);
+                tokio::select! {
+                    biased;
+                    result = session.wait_for_agent_control(&ctx.cancel) => result.map_err(map_browser_err),
+                    result = confirm_browser_resume(ctx, &reason), if confirm_in_frontend => result,
+                }?;
+                drop(pause);
+                Ok::<_, ToolError>(session.state_snapshot())
+            };
+            let resumed = tokio::select! {
+                biased;
+                _ = ctx.cancel.cancelled() => return Err(ToolError::new("E_CANCELLED", "Browser pause cancelled.")),
+                result = tokio::time::timeout(Duration::from_secs(timeout_secs), wait_fut) => result,
+            };
+            match resumed {
+                Ok(Ok(state)) => {
+                    let snapshot = format_snapshot_section(&session, None, false).await;
+                    Ok(ToolOutcome::success(format!(
+                        "User returned browser control (current page: {} — {}).\n\n{snapshot}",
+                        state.title, state.url
+                    )))
+                }
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err(ToolError::new(
+                    "E_TIMEOUT",
+                    format!("timed out waiting {timeout_secs}s for user to return browser control"),
+                )),
+            }
+        })
+    }
+}
+
+// ---------- 5. browser_close ----------
+
+pub struct BrowserCloseTool;
+
+impl Tool for BrowserCloseTool {
+    fn name(&self) -> &'static str {
+        "browser_close"
+    }
+
+    fn description(&self) -> &'static str {
+        "Close the active browser tabs and context for this session."
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Exec
+    }
+
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+
+    fn def(&self) -> ToolDef {
+        ToolDef::new("browser_close", schema(json!({}), &[]))
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolCtx,
+        _args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
+        Box::pin(async move {
+            let root_id = ctx.core.root_session_id(&ctx.session_id).await;
+            ctx.core.browser.close_session(&root_id).await;
+            Ok(ToolOutcome::success("Browser session closed."))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::preset::{BROWSER_ROLE, PresetRegistry};
+    use crate::tools::{ToolRegistry, ToolScope};
+    use moc_protocol::SessionEngine;
+
+    #[test]
+    fn browser_pause_requires_accessible_browser_and_explicit_confirmation() {
+        let mut config = moc_browser::BrowserConfig::default();
+        assert!(!pause_uses_confirmation("webui", &config, false).unwrap());
+        assert!(pause_uses_confirmation("tui", &config, true).is_err());
+        config.headless = false;
+        assert!(pause_uses_confirmation("tui", &config, true).unwrap());
+        assert!(pause_uses_confirmation("print", &config, false).is_err());
+        config.headless = true;
+        config.cdp_url = "http://localhost:9222".into();
+        assert!(pause_uses_confirmation("tui", &config, true).unwrap());
+
+        let done = "已完成，交还控制权";
+        assert!(!confirmed_browser_resume(
+            &AskResult { answers: vec![] },
+            done
+        ));
+        for (selected, custom, expected) in [
+            (vec![done.to_owned()], None, true),
+            (vec!["取消此次等待".to_owned()], None, false),
+            (vec![], Some(done.to_owned()), false),
+            (vec![done.to_owned()], Some("尚未完成".to_owned()), false),
+        ] {
+            let result = AskResult {
+                answers: vec![moc_protocol::AskAnswer {
+                    id: "browser_resume".into(),
+                    selected,
+                    custom,
+                }],
+            };
+            assert_eq!(confirmed_browser_resume(&result, done), expected);
+        }
+    }
+
+    #[test]
+    fn browser_tools_are_hidden_from_top_session_and_visible_to_browser_preset() {
+        let registry = ToolRegistry::new();
+        let config = crate::ResolvedConfig::load(&crate::CoreConfig {
+            home: tempfile::tempdir().unwrap().path().to_owned(),
+            ..Default::default()
+        })
+        .expect("默认配置可加载");
+
+        let top_defs = registry.definitions(
+            SessionEngine::Standard,
+            true,
+            &config,
+            ToolScope::top(),
+            &[],
+        );
+        for name in BROWSER_TOOLS {
+            assert!(
+                !top_defs.iter().any(|d| d.name == *name),
+                "顶层会话不应暴露 {name}"
+            );
+        }
+
+        let presets = PresetRegistry::with_builtins();
+        let browser = presets.get(BROWSER_ROLE).expect("内置 browser 角色存在");
+        let mut scope = ToolScope::top();
+        scope.subagent = true;
+        scope.control_agents = false;
+        scope.policy = Some(browser.tools.clone());
+
+        let browser_defs = registry.definitions(SessionEngine::Standard, true, &config, scope, &[]);
+        let names: std::collections::BTreeSet<_> =
+            browser_defs.iter().map(|d| d.name.as_str()).collect();
+        for name in BROWSER_TOOLS {
+            assert!(names.contains(*name), "browser 角色应包含 {name}");
+        }
+        assert!(names.contains("read"));
+        assert!(names.contains("yield"));
+        assert!(!names.contains("bash"), "browser 角色不应暴露 bash");
+        assert!(!names.contains("edit"), "browser 角色不应暴露 edit");
+    }
+
+    #[test]
+    fn browser_config_rejects_invalid_cdp_url_and_viewport() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        std::fs::write(
+            home.join("config.toml"),
+            "[tools.browser]\ncdp_url = \"ftp://127.0.0.1:9222\"\n",
+        )
+        .unwrap();
+        assert!(
+            crate::ResolvedConfig::load(&crate::CoreConfig {
+                home: home.clone(),
+                ..Default::default()
+            })
+            .is_err(),
+            "非法 cdp_url scheme 必须拒绝"
+        );
+
+        std::fs::write(
+            home.join("config.toml"),
+            "[tools.browser]\nviewport_width = 100\n",
+        )
+        .unwrap();
+        assert!(
+            crate::ResolvedConfig::load(&crate::CoreConfig {
+                home,
+                ..Default::default()
+            })
+            .is_err(),
+            "过小视口宽度必须拒绝"
+        );
+    }
+}

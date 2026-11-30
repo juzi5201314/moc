@@ -226,6 +226,22 @@ fn apply_value(
         );
         return Ok(());
     }
+    if super::editing::is_browser_executable(path)
+        && let Some(executable) = value
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty() && !text.eq_ignore_ascii_case("auto"))
+    {
+        panel.test_and_apply_browser(
+            path.clone(),
+            edit.title.clone(),
+            executable.to_owned(),
+            false,
+            app,
+            connection,
+        );
+        return Ok(());
+    }
     panel.commit(&edit.title, app, connection, |panel| {
         panel.put(path, value);
         Ok(Store::of(path))
@@ -608,6 +624,22 @@ fn apply_edit(
                     t!("tui.form.shell_custom_invalid")
                 );
                 panel.test_and_apply_shell(
+                    path.clone(),
+                    label.to_owned(),
+                    value.to_owned(),
+                    true,
+                    app,
+                    connection,
+                );
+                return Ok(());
+            }
+            if super::editing::is_browser_executable(path) {
+                anyhow::ensure!(
+                    !value.is_empty() && !value.chars().any(char::is_control),
+                    "{}",
+                    t!("tui.form.browser_custom_invalid")
+                );
+                panel.test_and_apply_browser(
                     path.clone(),
                     label.to_owned(),
                     value.to_owned(),

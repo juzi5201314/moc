@@ -538,7 +538,7 @@ async fn disabled_explorer_has_no_spawnable_roles() {
     std::fs::create_dir_all(&config_dir).unwrap();
     std::fs::write(
         config_dir.join("config.toml"),
-        "[models.roles]\nexplore='none'\n",
+        "[models.roles]\nexplore='none'\nbrowser='none'\n",
     )
     .unwrap();
     for engine in [
@@ -562,7 +562,7 @@ async fn disabled_explorer_has_no_spawnable_roles() {
             .await
             .unwrap();
         assert!(!tools.iter().any(|tool| tool.name == "spawn_agent"));
-        for role in ["explorer", "sidekick", "default"] {
+        for role in ["explorer", "browser", "sidekick", "default"] {
             let error = harness
                 .client
                 .call::<AgentSpawn>(AgentSpawnParams {

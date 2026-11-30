@@ -215,7 +215,7 @@ async fn tool_documents_preserve_visibility_and_read_only_boundaries() {
     let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
     assert_eq!(
         schema["inputSchema"]["properties"]["role"]["enum"],
-        serde_json::json!(["explorer"])
+        serde_json::json!(["browser", "explorer"])
     );
     let truncated = harness
         .client
