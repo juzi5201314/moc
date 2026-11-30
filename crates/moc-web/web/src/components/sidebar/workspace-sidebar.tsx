@@ -42,6 +42,7 @@ import { ErrorCode, type RpcError } from "@/protocol/errors";
 import type { ConnectionStatus } from "@/protocol/rpc";
 import { type InitializeResult, PROTOCOL_VERSION, type SessionInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
+import { useLayout } from "@/store/layout";
 import { createQuickSession, openSession, renameSession } from "@/store/lifecycle";
 import { openWorkflowRunsTab } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
@@ -199,12 +200,12 @@ export function WorkspaceSidebar() {
   const extra = useSessions((state) => state.extra);
   const workspaces = usePrefs((state) => state.workspaces);
   const orderByCwd = useSessionMeta((state) => state.orderByCwd);
+  const expandedWorkspaces = useLayout((state) => state.expandedWorkspaces);
   const active = useTabs((state) => state.active);
 
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const searchTrigger = useRef<HTMLButtonElement>(null);
-  const [folded, setFolded] = useState<Record<string, boolean>>({});
   const [extraShown, setExtraShown] = useState<Record<string, number>>({});
   const groupHeaders = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -367,7 +368,7 @@ export function WorkspaceSidebar() {
               </div>
             )}
             {groups.map((group) => {
-              const isFolded = Boolean(folded[group.cwd]);
+              const isFolded = expandedWorkspaces[group.cwd] !== true;
               const base = query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS;
               const extraCount = extraShown[group.cwd] ?? 0;
               const visible = group.sessions.slice(0, base + extraCount);
@@ -391,7 +392,8 @@ export function WorkspaceSidebar() {
                       <button
                         type="button"
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                        onClick={() => setFolded((state) => ({ ...state, [group.cwd]: !isFolded }))}
+                        aria-expanded={!isFolded}
+                        onClick={() => useLayout.getState().toggleWorkspace(group.cwd)}
                       >
                         <ChevronRightIcon
                           className={cn(

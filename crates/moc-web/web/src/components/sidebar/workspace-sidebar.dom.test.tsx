@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { PlaygroundSidebar } from "@/components/image-playground/playground-sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { PlaygroundSessionSummary } from "@/lib/image-playground-api";
 import type { SessionInfo } from "@/protocol/types";
 import { useImagePlayground } from "@/store/image-playground";
+import { useLayout } from "@/store/layout";
+import { usePrefs } from "@/store/prefs";
 import { SESSION_ORDER_KEY, SESSION_UNREAD_KEY, useSessionMeta } from "@/store/session-meta";
 import { useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
@@ -19,10 +21,15 @@ const initialSessions = useSessions.getState();
 const initialTabs = useTabs.getState();
 const initialTranscript = useTranscript.getState();
 const initialPlayground = useImagePlayground.getState();
+const initialLayout = useLayout.getState();
+const initialPrefs = usePrefs.getState();
 afterEach(() => {
   cleanup();
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(SESSION_UNREAD_KEY);
+  localStorage.removeItem("moc-web-layout-v4");
+  useLayout.setState(initialLayout, true);
+  usePrefs.setState(initialPrefs, true);
   useSessionMeta.setState({ orderByCwd: {}, unread: {} });
   useWorkflow.setState(initial, true);
   useSessions.setState(initialSessions, true);
@@ -30,6 +37,43 @@ afterEach(() => {
   useTranscript.setState(initialTranscript, true);
   useImagePlayground.setState(initialPlayground, true);
   useUi.setState({ settings: initialSettings });
+});
+
+it("工作区默认收起，展开与收起按目录持久化并在刷新后恢复", async () => {
+  usePrefs.setState({ workspaces: ["/repo/moc", "/repo/other"] });
+  const mount = () =>
+    render(
+      <TooltipProvider>
+        <WorkspaceSidebar />
+      </TooltipProvider>,
+    );
+  let sidebar = mount();
+  const expanded = (name: string) =>
+    sidebar.getByRole("button", { name }).getAttribute("aria-expanded");
+  expect(expanded("moc")).toBe("false");
+  expect(expanded("other")).toBe("false");
+
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
+  expect(expanded("moc")).toBe("true");
+  expect(expanded("other")).toBe("false");
+
+  // 重新初始化 store，确保恢复来源是 localStorage 而非旧组件或内存状态。
+  const reload = async () => {
+    sidebar.unmount();
+    vi.resetModules();
+    const { useLayout: restored } = await import("@/store/layout");
+    useLayout.setState({ expandedWorkspaces: restored.getState().expandedWorkspaces });
+    sidebar = mount();
+  };
+  await reload();
+  expect(expanded("moc")).toBe("true");
+  expect(expanded("other")).toBe("false");
+
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
+  fireEvent.click(sidebar.getByRole("button", { name: "other" }));
+  await reload();
+  expect(expanded("moc")).toBe("false");
+  expect(expanded("other")).toBe("true");
 });
 
 it("会话栏内可打开搜索，并在退出搜索后恢复焦点", () => {
@@ -115,6 +159,7 @@ it("新建草稿会话不在左侧工作区列表占位，真正创建会话后�
       <WorkspaceSidebar />
     </TooltipProvider>,
   );
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
 
   // 仅顶部导航保留一个 New session 按钮，工作区列表内不出现临时草稿占位项。
   const newButtons = sidebar.getAllByRole("button", { name: "New session" });
@@ -165,6 +210,7 @@ it("超长会话列表按段增量展开，展开多次后可从吸顶头或底�
       <WorkspaceSidebar />
     </TooltipProvider>,
   );
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
 
   // 初始 6 条，剩余 54 条按 +20 分段
   expect(sidebar.getAllByRole("button", { name: /^会话 \d+$/ })).toHaveLength(6);
@@ -248,6 +294,7 @@ it("支持同工作区拖拽排序、新会话自动置顶、重置顺序与自�
       <WorkspaceSidebar />
     </TooltipProvider>,
   );
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
 
   // 右上角「…」按钮不带矩形背景与焦点外框。
   const actionBtn = sidebar.getAllByRole("button", { name: "Session actions" })[0];
@@ -358,6 +405,7 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
       <WorkspaceSidebar />
     </TooltipProvider>,
   );
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
 
   const indicator = () =>
     sidebar

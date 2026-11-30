@@ -1,4 +1,4 @@
-// 窗口级布局尺寸与文件树显示偏好，持久化到 localStorage。
+// 窗口级布局尺寸、工作区展开状态与文件树显示偏好，持久化到 localStorage。
 // 右侧检查面板的开关、标签与分屏已按会话迁入 store/panel.ts。
 
 import { create } from "zustand";
@@ -18,6 +18,8 @@ type LegacyInspectorTab = "files" | "terminal" | "changes" | "btw" | "launcher";
 type Persisted = {
   sidebarCollapsed: boolean;
   sidebarWidth: number;
+  /** 按完整目录路径记住展开的工作区；未记录的默认收起。 */
+  expandedWorkspaces: Record<string, true>;
   rightbarWidth: number;
   /** 文件树显示隐藏文件开关。 */
   filesShowHidden: boolean;
@@ -54,6 +56,7 @@ function load(): Persisted {
   const fallback: Persisted = {
     sidebarCollapsed: false,
     sidebarWidth: SIDEBAR_DEFAULT,
+    expandedWorkspaces: {},
     rightbarWidth: RIGHTBAR_DEFAULT,
     filesShowHidden: false,
     filesTreeWidth: 240,
@@ -84,6 +87,9 @@ function load(): Persisted {
         SIDEBAR_MIN,
         SIDEBAR_MAX,
       ),
+      expandedWorkspaces: Object.fromEntries(
+        Object.entries(raw.expandedWorkspaces ?? {}).filter(([, expanded]) => expanded === true),
+      ),
       rightbarWidth: Math.max(RIGHTBAR_MIN, raw.rightbarWidth ?? RIGHTBAR_DEFAULT),
       filesShowHidden: Boolean(raw.filesShowHidden),
       filesTreeWidth: Math.min(360, Math.max(200, raw.filesTreeWidth ?? 240)),
@@ -99,6 +105,7 @@ export type LayoutState = Persisted & {
   toggleSidebar: () => void;
   setSidebarOverlay: (open: boolean) => void;
   setSidebarWidth: (width: number) => void;
+  toggleWorkspace: (cwd: string) => void;
   setRightbarWidth: (width: number) => void;
   setFilesShowHidden: (show: boolean) => void;
   setFilesTreeWidth: (width: number) => void;
@@ -106,14 +113,21 @@ export type LayoutState = Persisted & {
 
 export const useLayout = create<LayoutState>()((set, get) => {
   const persist = () => {
-    const { sidebarCollapsed, sidebarWidth, rightbarWidth, filesShowHidden, filesTreeWidth } =
-      get();
+    const {
+      sidebarCollapsed,
+      sidebarWidth,
+      expandedWorkspaces,
+      rightbarWidth,
+      filesShowHidden,
+      filesTreeWidth,
+    } = get();
     try {
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
           sidebarCollapsed,
           sidebarWidth,
+          expandedWorkspaces,
           rightbarWidth,
           filesShowHidden,
           filesTreeWidth,
@@ -137,6 +151,13 @@ export const useLayout = create<LayoutState>()((set, get) => {
     setSidebarOverlay: (open) => set({ sidebarOverlay: open }),
     setSidebarWidth: (width) => {
       set({ sidebarWidth: clamp(width, SIDEBAR_MIN, SIDEBAR_MAX) });
+      persist();
+    },
+    toggleWorkspace: (cwd) => {
+      const expandedWorkspaces = { ...get().expandedWorkspaces };
+      if (expandedWorkspaces[cwd]) delete expandedWorkspaces[cwd];
+      else expandedWorkspaces[cwd] = true;
+      set({ expandedWorkspaces });
       persist();
     },
     setRightbarWidth: (width) => {
