@@ -458,3 +458,160 @@ async fn failed_execute_preserves_completed_reads_in_readable_artifact() {
     assert!(recovered.content.contains("unknown field `bogus`"));
     harness.close().await;
 }
+
+#[tokio::test]
+async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
+    if !support::require_moc_bin("PTC 截断锚点撤销") {
+        return;
+    }
+    use moc_core::hashline::{content_hash, tag_of, tag_text};
+    use moc_protocol::methods::{SessionEngine, SessionUnload, SessionUnloadParams};
+
+    let kept_lines: Vec<String> = ["kept-1", "kept-2", "kept-3"].map(str::to_owned).into();
+    let fresh_lines: Vec<String> = ["fresh-1", "fresh-2"].map(str::to_owned).into();
+    let kept_tag = tag_text(tag_of(content_hash(&kept_lines)));
+    let fresh_tag = tag_text(tag_of(content_hash(&fresh_lines)));
+
+    let upstream = MockServer::builder().start().await;
+    let calls = AtomicUsize::new(0);
+    let kept_for_mock = kept_tag.clone();
+    let fresh_for_mock = fresh_tag.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |_request: &Request| {
+            let response = match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => support::tool_stream(vec![(
+                    "direct_read",
+                    "read",
+                    json!({"path":"kept.txt", "offset":1, "limit":1}),
+                )]),
+                1 => support::tool_stream(vec![(
+                    "truncated_exec",
+                    "execute",
+                    json!({
+                        "description": "读取两个文件并触发输出截断",
+                        "code": "const a = await tools.read({path:'kept.txt'}); const b = await tools.read({path:'fresh.txt'}); return a.content + '\\n' + 'X'.repeat(1200) + '\\n' + b.content;"
+                    }),
+                )]),
+                2 => support::text_stream("第一轮结束"),
+                3 => support::tool_stream(vec![
+                    (
+                        "edit_fresh_revoked",
+                        "edit",
+                        json!({
+                            "path":"fresh.txt", "tag":fresh_for_mock,
+                            "edits":[{"op":"replace", "from":1, "to":1, "text":"should-fail"}]
+                        }),
+                    ),
+                    (
+                        "edit_kept_revoked_line",
+                        "edit",
+                        json!({
+                            "path":"kept.txt", "tag":kept_for_mock,
+                            "edits":[{"op":"replace", "from":2, "to":2, "text":"should-fail"}]
+                        }),
+                    ),
+                    (
+                        "edit_kept_prior_line",
+                        "edit",
+                        json!({
+                            "path":"kept.txt", "tag":kept_for_mock,
+                            "edits":[{"op":"replace", "from":1, "to":1, "text":"kept-1-updated"}]
+                        }),
+                    ),
+                ]),
+                _ => support::text_stream("完成"),
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false\n[tools.output]\nhead_bytes=256\ntail_bytes=256\n",
+    )
+    .await;
+    std::fs::write(
+        harness.root.path().join("work/kept.txt"),
+        format!("{}\n", kept_lines.join("\n")),
+    )
+    .unwrap();
+    std::fs::write(
+        harness.root.path().join("work/fresh.txt"),
+        format!("{}\n", fresh_lines.join("\n")),
+    )
+    .unwrap();
+
+    let session = harness.session(SessionEngine::Standard).await;
+    harness.prompt(&session, "先直读再触发 execute 截断").await;
+
+    let loaded = harness.load(&session).await;
+    let exec_result = loaded
+        .entries
+        .iter()
+        .flat_map(|entry| entry.message.tool_results())
+        .find(|result| result.tool_call_id == "truncated_exec")
+        .expect("execute 结果");
+    assert!(!exec_result.is_error, "{}", exec_result.content);
+    assert!(
+        exec_result
+            .content
+            .contains("[Output truncated; edit anchors from reads/greps in this execute call were revoked."),
+        "{}",
+        exec_result.content
+    );
+
+    // 卸载会话后重新加载，确认撤销结果已落盘持久化。
+    harness
+        .client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: session.clone(),
+        })
+        .await
+        .unwrap();
+    harness.prompt(&session, "校验撤销与既有锚点").await;
+
+    let loaded = harness.load(&session).await;
+    let results: Vec<_> = loaded
+        .entries
+        .iter()
+        .flat_map(|entry| entry.message.tool_results())
+        .collect();
+    let fresh_edit = results
+        .iter()
+        .find(|result| result.tool_call_id == "edit_fresh_revoked")
+        .unwrap();
+    assert!(
+        fresh_edit.is_error && fresh_edit.content.contains("E_STALE_TAG"),
+        "截断撤销的新文件锚点不得可编辑：{}",
+        fresh_edit.content
+    );
+    let kept_line2 = results
+        .iter()
+        .find(|result| result.tool_call_id == "edit_kept_revoked_line")
+        .unwrap();
+    assert!(
+        kept_line2.is_error && kept_line2.content.contains("E_UNSEEN"),
+        "截断撤销的新增行不得可编辑：{}",
+        kept_line2.content
+    );
+    let kept_line1 = results
+        .iter()
+        .find(|result| result.tool_call_id == "edit_kept_prior_line")
+        .unwrap();
+    assert!(
+        !kept_line1.is_error,
+        "execute 之前直读建立的锚点必须保留：{}",
+        kept_line1.content
+    );
+    assert_eq!(
+        std::fs::read_to_string(harness.root.path().join("work/kept.txt")).unwrap(),
+        "kept-1-updated\nkept-2\nkept-3\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(harness.root.path().join("work/fresh.txt")).unwrap(),
+        "fresh-1\nfresh-2\n"
+    );
+    harness.close().await;
+}

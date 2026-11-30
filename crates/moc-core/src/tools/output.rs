@@ -45,32 +45,52 @@ impl From<&str> for ToolOutput {
     }
 }
 
+/// 整理后的模型可见文本及是否发生过输出预算截断。
+pub(crate) struct PreparedOutput {
+    pub content: String,
+    pub truncated: bool,
+}
+
 /// 只在交给模型展示时格式化结构化数据；工具执行和 JS 读到的仍是原始值。
 pub(crate) async fn prepare_outcome(
     outcome: &crate::tools::ToolOutcome,
     config: &OutputConfig,
     artifacts: &ArtifactStore,
 ) -> Result<String, OutputError> {
+    Ok(prepare_outcome_with_meta(outcome, config, artifacts)
+        .await?
+        .content)
+}
+
+/// 同 [`prepare_outcome`]，同时精确报告输出是否被共享预算截断，供 `execute` 撤销未送达锚点。
+pub(crate) async fn prepare_outcome_with_meta(
+    outcome: &crate::tools::ToolOutcome,
+    config: &OutputConfig,
+    artifacts: &ArtifactStore,
+) -> Result<PreparedOutput, OutputError> {
     if let ToolOutput::Verbatim(text) = &outcome.content {
-        return Ok(text.clone());
+        return Ok(PreparedOutput {
+            content: text.clone(),
+            truncated: false,
+        });
     }
     if matches!(outcome.content, ToolOutput::Excerpt { .. }) {
         // 工具已挑选展示片段；结构化值只供程序读取，不能再拼回大段元数据。
-        return prepare(outcome.content.clone(), config, artifacts).await;
+        return prepare_with_meta(outcome.content.clone(), config, artifacts).await;
     }
     let Some(structured) = &outcome.structured_content else {
-        return prepare(outcome.content.clone(), config, artifacts).await;
+        return prepare_with_meta(outcome.content.clone(), config, artifacts).await;
     };
     let json = serde_json::to_string_pretty(structured).expect("JSON Value 可序列化");
-    let mut text = match &outcome.content {
-        ToolOutput::Text(text) | ToolOutput::Verbatim(text) => text.clone(),
+    let (mut text, file_truncated) = match &outcome.content {
+        ToolOutput::Text(text) | ToolOutput::Verbatim(text) => (text.clone(), false),
         ToolOutput::File { path, suffix } => {
             let uri = artifacts.uri_for_path(path)?;
-            let mut text = preview_file(path, config, &uri).await?;
-            text.push_str(suffix);
-            text
+            let mut prepared = preview_file(path, config, &uri).await?;
+            prepared.content.push_str(suffix);
+            (prepared.content, prepared.truncated)
         }
-        ToolOutput::Excerpt { text, .. } => text.clone(),
+        ToolOutput::Excerpt { text, .. } => (text.clone(), false),
     };
     if !text.is_empty() {
         text.push('\n');
@@ -78,7 +98,9 @@ pub(crate) async fn prepare_outcome(
     text.push_str("[structured result]\n```json\n");
     text.push_str(&json);
     text.push_str("\n```");
-    prepare(ToolOutput::Text(text), config, artifacts).await
+    let mut prepared = prepare_with_meta(ToolOutput::Text(text), config, artifacts).await?;
+    prepared.truncated |= file_truncated;
+    Ok(prepared)
 }
 
 /// 在持久化和发给模型之前调用；只处理文本，不改动错误、图片、diff 和提示控制。
@@ -87,30 +109,53 @@ pub(crate) async fn prepare(
     config: &OutputConfig,
     artifacts: &ArtifactStore,
 ) -> Result<String, OutputError> {
+    Ok(prepare_with_meta(output, config, artifacts).await?.content)
+}
+
+async fn prepare_with_meta(
+    output: ToolOutput,
+    config: &OutputConfig,
+    artifacts: &ArtifactStore,
+) -> Result<PreparedOutput, OutputError> {
     match output {
         ToolOutput::Text(text) => {
             if text.len() <= budget(config) {
-                return Ok(text);
+                return Ok(PreparedOutput {
+                    content: text,
+                    truncated: false,
+                });
             }
             let uri = artifacts.archive_text(&text).await?;
-            Ok(preview(&text, config, &uri))
+            Ok(PreparedOutput {
+                content: preview(&text, config, &uri),
+                truncated: true,
+            })
         }
-        ToolOutput::Verbatim(text) => Ok(text),
+        ToolOutput::Verbatim(text) => Ok(PreparedOutput {
+            content: text,
+            truncated: false,
+        }),
         ToolOutput::File { path, suffix } => {
             let uri = artifacts.uri_for_path(&path)?;
-            let mut text = preview_file(&path, config, &uri).await?;
-            if text.is_empty() {
-                text.push_str("(no output)");
+            let mut prepared = preview_file(&path, config, &uri).await?;
+            if prepared.content.is_empty() {
+                prepared.content.push_str("(no output)");
             }
-            text.push_str(&suffix);
-            Ok(text)
+            prepared.content.push_str(&suffix);
+            Ok(prepared)
         }
         ToolOutput::Excerpt { text, path } => {
             if text.len() <= budget(config) {
-                Ok(text)
+                Ok(PreparedOutput {
+                    content: text,
+                    truncated: false,
+                })
             } else {
                 let uri = artifacts.uri_for_path(&path)?;
-                Ok(preview(&text, config, &uri))
+                Ok(PreparedOutput {
+                    content: preview(&text, config, &uri),
+                    truncated: true,
+                })
             }
         }
     }
@@ -138,13 +183,20 @@ fn preview(text: &str, config: &OutputConfig, uri: &str) -> String {
     )
 }
 
-async fn preview_file(path: &Path, config: &OutputConfig, uri: &str) -> std::io::Result<String> {
+async fn preview_file(
+    path: &Path,
+    config: &OutputConfig,
+    uri: &str,
+) -> std::io::Result<PreparedOutput> {
     let mut file = tokio::fs::File::open(path).await?;
     let length = file.metadata().await?.len();
     if length <= budget(config) as u64 {
         let mut bytes = Vec::with_capacity(length as usize);
         file.take(length).read_to_end(&mut bytes).await?;
-        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+        return Ok(PreparedOutput {
+            content: String::from_utf8_lossy(&bytes).into_owned(),
+            truncated: false,
+        });
     }
     let mut head = vec![0; config.head_bytes];
     file.read_exact(&mut head).await?;
@@ -160,12 +212,15 @@ async fn preview_file(path: &Path, config: &OutputConfig, uri: &str) -> std::io:
     file.read_exact(&mut tail).await?;
     let skipped = tail.iter().take_while(|byte| **byte & 0xc0 == 0x80).count();
     let tail = &tail[skipped..];
-    Ok(render_preview(
-        &String::from_utf8_lossy(&head),
-        &String::from_utf8_lossy(tail),
-        length - head.len() as u64 - tail.len() as u64,
-        uri,
-    ))
+    Ok(PreparedOutput {
+        content: render_preview(
+            &String::from_utf8_lossy(&head),
+            &String::from_utf8_lossy(tail),
+            length - head.len() as u64 - tail.len() as u64,
+            uri,
+        ),
+        truncated: true,
+    })
 }
 
 fn render_preview(head: &str, tail: &str, omitted: impl std::fmt::Display, uri: &str) -> String {

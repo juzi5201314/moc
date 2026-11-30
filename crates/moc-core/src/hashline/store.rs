@@ -308,10 +308,36 @@ pub struct AnchorStore {
     files: RwLock<HashMap<PathBuf, ServedFile>>,
     undo: RwLock<UndoHistory>,
     noop: Mutex<Option<(String, usize)>>,
+    /// `execute` 执行期间记录被触碰路径的原有状态，供输出截断时精确回滚。
+    /// 锁序：`files` → `rollback` → `dirty` → `removed`，避免与其它写入路径死锁。
+    rollback: Mutex<Option<HashMap<PathBuf, Option<ServedFile>>>>,
     dirty: Mutex<HashSet<PathBuf>>,
     removed: Mutex<HashSet<PathBuf>>,
     restored: tokio::sync::OnceCell<PathBuf>,
     persistence: tokio::sync::Mutex<()>,
+}
+
+/// 一次 `execute` 调用的锚点回滚守卫；未显式回滚时在 Drop 自动提交并清空记录。
+pub struct AnchorRollbackGuard<'a> {
+    store: &'a AnchorStore,
+    active: bool,
+}
+
+impl AnchorRollbackGuard<'_> {
+    /// 撤销本次作用域内新增或更新的锚点，保留进入前已合法建立的锚点；
+    /// 返回受影响的路径数量。
+    pub fn rollback(mut self) -> usize {
+        self.active = false;
+        self.store.rollback_scope()
+    }
+}
+
+impl Drop for AnchorRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            *self.store.rollback.lock() = None;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -369,10 +395,63 @@ impl AnchorStore {
             files: RwLock::new(HashMap::new()),
             undo: RwLock::new(UndoHistory::default()),
             noop: Mutex::new(None),
+            rollback: Mutex::new(None),
             dirty: Mutex::new(HashSet::new()),
             removed: Mutex::new(HashSet::new()),
             restored: tokio::sync::OnceCell::new(),
             persistence: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// 开启一次锚点变更追踪，用于 `execute` 输出被截断时撤回未完整送达模型的锚点。
+    /// 调用方保证同一会话内不会并发开启多个作用域（`execute` 非并行安全且禁止嵌套）。
+    pub fn begin_rollback_scope(&self) -> AnchorRollbackGuard<'_> {
+        let mut rollback = self.rollback.lock();
+        debug_assert!(rollback.is_none(), "同一会话不应嵌套开启锚点回滚作用域");
+        *rollback = Some(HashMap::new());
+        AnchorRollbackGuard {
+            store: self,
+            active: true,
+        }
+    }
+
+    fn rollback_scope(&self) -> usize {
+        let mut files = self.files.write();
+        let Some(saved) = self.rollback.lock().take() else {
+            return 0;
+        };
+        if saved.is_empty() {
+            return 0;
+        }
+        let mut dirty = self.dirty.lock();
+        let mut removed = self.removed.lock();
+        let count = saved.len();
+        for (path, previous) in saved {
+            match previous {
+                Some(served) => {
+                    files.insert(path.clone(), served);
+                    removed.remove(&path);
+                    dirty.insert(path);
+                }
+                None => {
+                    files.remove(&path);
+                    dirty.remove(&path);
+                    removed.insert(path);
+                }
+            }
+        }
+        count
+    }
+
+    fn capture_before_mutation(
+        rollback: &mut Option<HashMap<PathBuf, Option<ServedFile>>>,
+        files: &HashMap<PathBuf, ServedFile>,
+        path: &Path,
+    ) {
+        if let Some(saved) = rollback.as_mut() {
+            saved
+                .entry(path.to_path_buf())
+                .or_insert_with(|| files.get(path).cloned());
         }
     }
 
@@ -388,14 +467,17 @@ impl AnchorStore {
         windows: &[std::ops::Range<usize>],
     ) -> u16 {
         let mut files = self.files.write();
+        let mut rollback = self.rollback.lock();
         if !files.contains_key(&path) && files.len() >= MAX_FILES {
             // 锚点无顺序语义，任意淘汰即可；删除记录会在 flush 时清理旧 JSON。
             if let Some(evicted) = files.keys().next().cloned() {
+                Self::capture_before_mutation(&mut rollback, &files, &evicted);
                 files.remove(&evicted);
                 self.dirty.lock().remove(&evicted);
                 self.removed.lock().insert(evicted);
             }
         }
+        Self::capture_before_mutation(&mut rollback, &files, &path);
         let tag =
             files
                 .entry(path.clone())
@@ -408,14 +490,17 @@ impl AnchorStore {
 
     pub fn commit_edit(&self, path: PathBuf, served: ServedFile) {
         let mut files = self.files.write();
+        let mut rollback = self.rollback.lock();
         if !files.contains_key(&path) && files.len() >= MAX_FILES {
             // 编辑写入也可能首次登记路径，继续遵守会话锚点上限。
             if let Some(evicted) = files.keys().next().cloned() {
+                Self::capture_before_mutation(&mut rollback, &files, &evicted);
                 files.remove(&evicted);
                 self.dirty.lock().remove(&evicted);
                 self.removed.lock().insert(evicted);
             }
         }
+        Self::capture_before_mutation(&mut rollback, &files, &path);
         files.insert(path.clone(), served);
         self.removed.lock().remove(&path);
         self.dirty.lock().insert(path);
@@ -436,7 +521,14 @@ impl AnchorStore {
     }
 
     pub fn invalidate(&self, path: &Path) {
-        if let Some(served) = self.files.write().get_mut(path) {
+        let mut files = self.files.write();
+        if let Some(saved) = self.rollback.lock().as_mut()
+            && let Some(entry) = saved.get_mut(path)
+        {
+            // 物理文件变化或超限导致的失效不可被回滚复活。
+            *entry = None;
+        }
+        if let Some(served) = files.get_mut(path) {
             served.invalidate();
             self.dirty.lock().insert(path.to_path_buf());
         }
@@ -445,6 +537,11 @@ impl AnchorStore {
     /// 批量失效所有已缓存文件锚点并清空撤销栈（用于切换 Git 分支等整树变化）。
     pub fn invalidate_all(&self) {
         let mut files = self.files.write();
+        if let Some(saved) = self.rollback.lock().as_mut() {
+            for entry in saved.values_mut() {
+                *entry = None;
+            }
+        }
         let mut dirty = self.dirty.lock();
         for (path, served) in files.iter_mut() {
             served.invalidate();
@@ -630,5 +727,39 @@ mod tests {
         let served = store.served(&path).expect("served record");
         assert_eq!(served.current_tag(), None);
         assert!(!served.is_seen(0));
+    }
+
+    #[test]
+    fn rollback_scope_restores_prior_anchors_without_reviving_invalidated() {
+        let existing = PathBuf::from("existing.rs");
+        let fresh = PathBuf::from("fresh.rs");
+        let overwritten = PathBuf::from("overwritten.rs");
+        let snapshot = FileSnapshot {
+            bytes: b"one\ntwo\n".to_vec(),
+            lines: rows(&["one", "two"]),
+            epoch: id(1),
+            bom: false,
+            line_ending: LineEnding::Lf,
+        };
+        let store = AnchorStore::new();
+        store.record_served(existing.clone(), &snapshot, std::slice::from_ref(&(0..1)));
+        store.record_served(overwritten.clone(), &snapshot, std::slice::from_ref(&(0..1)));
+
+        let guard = store.begin_rollback_scope();
+        // 作用域内为 existing 追加第 2 行、首次读取 fresh，并改写/失效 overwritten。
+        store.record_served(existing.clone(), &snapshot, std::slice::from_ref(&(1..2)));
+        store.record_served(fresh.clone(), &snapshot, std::slice::from_ref(&(0..2)));
+        store.record_served(overwritten.clone(), &snapshot, std::slice::from_ref(&(1..2)));
+        store.invalidate(&overwritten);
+        assert_eq!(guard.rollback(), 3);
+
+        let existing_served = store.served(&existing).expect("作用域前的既有锚点应保留");
+        assert!(existing_served.is_seen(0), "原有已见行不得误删");
+        assert!(!existing_served.is_seen(1), "作用域内新增行必须撤销");
+        assert!(store.served(&fresh).is_none(), "作用域内新登记文件必须移除");
+        assert!(
+            store.served(&overwritten).is_none(),
+            "作用域内失效的文件不得因回滚复活"
+        );
     }
 }

@@ -41,6 +41,17 @@ async fn run_step(
     call: &moc_llm::ToolCall,
     start: Instant,
 ) -> Result<CommittedTool, CoreError> {
+    let anchor_scope = if call.name == "execute" {
+        ctx.anchors
+            .restore(&ctx.paths.sidecar)
+            .await
+            .map_err(|error| {
+                CoreError::Tool(format!("Could not restore editable snapshots: {error}"))
+            })?;
+        Some(ctx.anchors.begin_rollback_scope())
+    } else {
+        None
+    };
     let (outcome, protocol_fault) = match execute_tool(inner, ctx, call, true).await {
         Ok(outcome) => (outcome, None),
         Err(CoreError::Protocol(message)) => (
@@ -50,7 +61,8 @@ async fn run_step(
         Err(error) => (ToolOutcome::failure("E_TOOL", error.to_string()), None),
     };
     let duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    let mut committed = commit_outcome(inner, ctx, call, outcome, duration_ms).await?;
+    let mut committed =
+        commit_outcome_with_scope(inner, ctx, call, outcome, duration_ms, anchor_scope).await?;
     committed.protocol_fault = protocol_fault;
     Ok(committed)
 }
@@ -63,12 +75,23 @@ async fn commit_outcome(
     outcome: ToolOutcome,
     duration_ms: u64,
 ) -> Result<CommittedTool, CoreError> {
+    commit_outcome_with_scope(inner, ctx, call, outcome, duration_ms, None).await
+}
+
+async fn commit_outcome_with_scope(
+    inner: &CoreInner,
+    ctx: &ToolCtx,
+    call: &moc_llm::ToolCall,
+    outcome: ToolOutcome,
+    duration_ms: u64,
+    anchor_scope: Option<crate::hashline::store::AnchorRollbackGuard<'_>>,
+) -> Result<CommittedTool, CoreError> {
     let observation = if ctx.config.limits.loop_detection {
         Some(super::guard::observe_tool(ctx, call, &outcome).await?)
     } else {
         None
     };
-    commit_prepared(inner, ctx, call, outcome, duration_ms, observation).await
+    commit_prepared(inner, ctx, call, outcome, duration_ms, observation, anchor_scope).await
 }
 
 async fn commit_prepared(
@@ -78,21 +101,46 @@ async fn commit_prepared(
     mut outcome: ToolOutcome,
     duration_ms: u64,
     observation: Option<(u128, bool, bool)>,
+    anchor_scope: Option<crate::hashline::store::AnchorRollbackGuard<'_>>,
 ) -> Result<CommittedTool, CoreError> {
-    let content = match crate::tools::output::prepare_outcome(
+    let (mut content, revoked_anchors) = match crate::tools::output::prepare_outcome_with_meta(
         &outcome,
         &ctx.config.tools.output,
         &ctx.artifact_store(),
     )
     .await
     {
-        Ok(content) => content,
+        Ok(prepared) => {
+            // execute 输出被预算截断时，中段可能裁掉了嵌套 read/grep 展示的行；
+            // 撤回本次 execute 新增的编辑锚点，保证未完整送达模型的行不可被编辑。
+            let revoked = if prepared.truncated {
+                anchor_scope.map_or(0, crate::hashline::store::AnchorRollbackGuard::rollback)
+            } else {
+                0
+            };
+            (prepared.content, revoked)
+        }
         Err(error) => {
+            let revoked =
+                anchor_scope.map_or(0, crate::hashline::store::AnchorRollbackGuard::rollback);
             outcome.is_error = true;
             outcome.error_code = Some("E_ARTIFACT".into());
-            format!("[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}")
+            (
+                format!("[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}"),
+                revoked,
+            )
         }
     };
+    if revoked_anchors > 0 {
+        ctx.anchors.flush().await.map_err(|error| {
+            CoreError::Tool(format!(
+                "Tool output was truncated, and revoked edit anchors could not be saved: {error}"
+            ))
+        })?;
+        if outcome.error_code.as_deref() != Some("E_ARTIFACT") {
+            content.push_str("\n[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]");
+        }
+    }
     let status = outcome.status.unwrap_or(if outcome.is_error {
         ToolStatus::Error
     } else {
