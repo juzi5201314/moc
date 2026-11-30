@@ -71,16 +71,28 @@ pub(super) fn format_count(count: usize, singular: &str, plural: &str) -> String
 
 /// grep 结果里的匹配行与文件数。
 ///
-/// 行格式由 core 固定，每个文件是两种形态之一：单行文件写成 `路径:行号:文本`
-/// （匹配）或 `路径-行号-文本`（上下文）；多行文件写成 `路径` 标题行加若干
-/// 「两个空格 + 行号 + 分隔符 + 文本」的行。缩进行只从行首解析，正文里的
-/// `12:34:56` 不会参与判断；`[` 开头的提示行跳过。
+/// 行格式由 core 固定，每个文件是两种形态之一：单行文件写成 `路径:行号:文本` /
+/// `[路径#TAG]:行号:文本`（匹配）或 `-` 分隔的上下文；多行文件写成 `路径` 或
+/// `[路径#TAG]` 标题行加若干「两个空格 + 行号 + 分隔符 + 文本」的行。缩进行只从
+/// 行首解析，正文里的 `12:34:56` 不会参与判断；非锚点标题的 `[` 开头提示行跳过。
 pub(super) fn grep_counts(result: &str) -> (usize, usize) {
     let mut matches = 0usize;
     let mut files = std::collections::BTreeSet::new();
     let mut current: Option<&str> = None;
     for line in result.lines() {
-        if line.starts_with('[') {
+        if line.is_empty() || line == "No matches found" || line == "No more matching files" {
+            continue;
+        }
+        if let Some(path) = strip_anchor_header(line) {
+            current = Some(path);
+            continue;
+        }
+        if let Some((path, marker)) = anchored_grep_row_prefix(line) {
+            current = Some(path);
+            if marker == b':' {
+                matches += 1;
+                files.insert(path);
+            }
             continue;
         }
         if let Some(marker) = grouped_row_marker(line) {
@@ -90,6 +102,9 @@ pub(super) fn grep_counts(result: &str) -> (usize, usize) {
                     files.insert(path);
                 }
             }
+            continue;
+        }
+        if line.starts_with('[') {
             continue;
         }
         if let Some((path, marker)) = grep_row_prefix(line) {
@@ -103,6 +118,51 @@ pub(super) fn grep_counts(result: &str) -> (usize, usize) {
         current = Some(line);
     }
     (matches, files.len())
+}
+
+fn is_upper_hex4(bytes: &[u8]) -> bool {
+    bytes.len() == 4
+        && bytes
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F'))
+}
+
+/// 剥离 `[path#TAG]` 多行分组标题；`TAG` 为固定 4 位大写十六进制。
+fn strip_anchor_header(line: &str) -> Option<&str> {
+    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
+    let (path, tag) = inner.rsplit_once('#')?;
+    (!path.is_empty() && is_upper_hex4(tag.as_bytes())).then_some(path)
+}
+
+/// 匹配带锚点的单行 grep 结果：`[path#TAG]:12:text` 或 `[path#TAG]-12-text`。
+fn anchored_grep_row_prefix(line: &str) -> Option<(&str, u8)> {
+    if !line.starts_with('[') {
+        return None;
+    }
+    let bytes = line.as_bytes();
+    for (close, &byte) in bytes.iter().enumerate() {
+        if byte != b']' || close < 7 {
+            continue;
+        }
+        // 最少需要 `[` + 1 字节路径 + `#` + 4 字节 hex + `]`。
+        if bytes[close - 5] != b'#' || !is_upper_hex4(&bytes[close - 4..close]) {
+            continue;
+        }
+        let Some(&marker) = bytes.get(close + 1) else {
+            continue;
+        };
+        if !matches!(marker, b':' | b'-') {
+            continue;
+        }
+        let mut end = close + 2;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end > close + 2 && bytes.get(end) == Some(&marker) {
+            return Some((&line[1..close - 5], marker));
+        }
+    }
+    None
 }
 
 /// 分组结果行的「行号 + 分隔符」前缀：`  12: 文本` 与 `  12- 文本`。

@@ -12,7 +12,7 @@ use ratatui::{
 use super::super::wrap::wrap_text;
 use crate::{
     app::App,
-    transcript::{DetailLevel, ToolCallBlock, tool_notices},
+    transcript::{DetailLevel, NoticeTone, ToolCallBlock, notice_tone, tool_notices},
 };
 
 fn long_line(notice: &str) -> bool {
@@ -43,12 +43,17 @@ pub(super) fn rows(
         .collect();
     let count = notices.iter().filter(|notice| long_line(notice)).count();
     let mut rows = Vec::new();
-    let mut push =
-        |text: &str| {
-            rows.extend(wrap_text(text, width).into_iter().map(|row| {
-                Line::from(Span::styled(row, Style::new().fg(app.theme.accent_warning)))
-            }));
+    let mut push = |text: &str, tone: NoticeTone| {
+        let color = match tone {
+            NoticeTone::Info => app.theme.gray,
+            NoticeTone::Warn => app.theme.accent_warning,
         };
+        rows.extend(
+            wrap_text(text, width)
+                .into_iter()
+                .map(|row| Line::from(Span::styled(row, Style::new().fg(color)))),
+        );
+    };
     if count > 0 {
         let hint = if level == DetailLevel::Full {
             String::new()
@@ -62,6 +67,7 @@ pub(super) fn rows(
                 hint = hint.as_str()
             )
             .into_owned(),
+            NoticeTone::Warn,
         );
         if level == DetailLevel::Full {
             for notice in &notices {
@@ -72,10 +78,11 @@ pub(super) fn rows(
                             .next()
                             .unwrap_or(notice)
                             .trim_start_matches('['),
+                        NoticeTone::Warn,
                     );
                 }
             }
-            push(t!("tui.scroll.read_hint").as_ref());
+            push(t!("tui.scroll.read_hint").as_ref(), NoticeTone::Warn);
         }
     }
     for notice in notices {
@@ -85,7 +92,7 @@ pub(super) fn rows(
         {
             continue;
         }
-        push(notice);
+        push(notice, notice_tone(notice));
     }
     rows
 }

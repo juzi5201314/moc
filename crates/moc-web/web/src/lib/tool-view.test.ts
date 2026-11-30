@@ -4,6 +4,7 @@ import {
   findFiles,
   grepCountText,
   groupActivity,
+  noticeTone,
   parseAskAnswers,
   parseGrep,
   parseSidekickResult,
@@ -36,25 +37,40 @@ function tool(name: string, extra: Partial<ToolBlock> = {}): ToolBlock {
 }
 
 it("省略与扫描警告保留，带行号源码和匹配正文不会被误识别", () => {
-  const warnings = [
+  const notices = [
     "[Line 12 is 9 KB and exceeds the limit; content omitted; use bash to inspect it]",
     "[2 files, 3 matches shown; output capped at 1024 bytes. Continue with skip=2]",
+    "[More matching files; continue with skip=6]",
+    '[Match budget reached in src/a.ts; continue with {"path":"src/a.ts","offset":253,"skip":0}, keeping the same pattern and options]',
+    "[namespace scan stopped after 200 files]",
     "[1 files exceeded the 1024-byte limit and were not searched]",
+    "[3 more unreadable files skipped]",
     "[Scan incomplete (time limit)]",
     "  [… 10 more; read the subdirectory to continue]",
     "[… 2048 bytes omitted; full output: artifact://large; read, grep, and bash accept this URI]",
+    "[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]",
   ];
   expect(
     toolNotices(
-      ["12│[limit 10 reached]", "a.rs:1:[Scan incomplete]", "ordinary body", ...warnings].join(
-        "\n",
-      ),
+      ["12│[limit 10 reached]", "a.rs:1:[Scan incomplete]", "ordinary body", ...notices].join("\n"),
     ),
-  ).toEqual(warnings);
+  ).toEqual(notices);
+  expect(noticeTone("[Showing lines 1-300 of 869. Use offset=301 to continue.]")).toBe("info");
+  expect(noticeTone("[… 10 more; use offset=201 to continue]")).toBe("info");
+  expect(
+    noticeTone('[Continue with read {"path":"a.ts","offset":1,"limit":1,"byte_offset":512}]'),
+  ).toBe("info");
+  expect(
+    noticeTone(
+      "[Showing lines 1-120 of 869; byte budget truncated the 300-line page. Use offset=121 to continue.]",
+    ),
+  ).toBe("warn");
+  expect(noticeTone(notices[3])).toBe("warn");
+  expect(noticeTone(notices[10])).toBe("warn");
 });
 
 describe("grep", () => {
-  it("单行与分组两种形态都只把 `:` 行计为匹配，上下文与提示行不计", () => {
+  it("单行与分组两种形态（含 [path#TAG] 锚点）都只把 `:` 行计为匹配，上下文与提示行不计", () => {
     const result = [
       "src/a.rs:1:alpha",
       "src/a.rs-2-2026-10-19 12:34:56",
@@ -63,20 +79,31 @@ describe("grep", () => {
       "  4-ctx 12:34:56",
       "  9:gamma",
       "src/c.rs-7-only context",
-      "[3 files, 3 matches shown; limit reached. Continue with skip=3]",
+      "[crates/store/layout.ts#1B7E]",
+      "  10:localStorage.getItem(k)",
+      "  11-context 12:34:56",
+      "  20:localStorage.setItem(k, v)",
+      '[app/[id]/page.tsx#C74B]:5:const s = "[fake#FFFF]:9:y";',
+      "[crates/store/ctx.ts#018E]-8-only context",
+      "[5 files, 6 matches shown; limit reached. Continue with skip=5]",
+      '[Match budget reached in crates/store/layout.ts; continue with {"path":"crates/store/layout.ts","offset":21,"skip":0}, keeping the same pattern and options]',
     ].join("\n");
-    expect(grepCountText(result)).toBe("3 matches · 2 files");
+    expect(grepCountText(result)).toBe("6 matches · 4 files");
     const parsed = parseGrep(result);
     expect(parsed.groups.map((group) => [group.path, group.rows.length])).toEqual([
       ["src/a.rs", 2],
       ["src/b.rs", 3],
       ["src/c.rs", 1],
+      ["crates/store/layout.ts", 3],
+      ["app/[id]/page.tsx", 1],
+      ["crates/store/ctx.ts", 1],
     ]);
-    expect(parsed.notes).toHaveLength(1);
+    expect(parsed.notes).toHaveLength(2);
   });
 
   it("没有结果时单复数正确", () => {
     expect(grepCountText("No matches found")).toBe("0 matches · 0 files");
+    expect(grepCountText("No more matching files")).toBe("0 matches · 0 files");
     expect(grepCountText("x.ts:1:hit")).toBe("1 match · 1 file");
   });
 });
@@ -89,12 +116,18 @@ it("find 跳过空结果提示与扫描提示", () => {
 });
 
 describe("read", () => {
-  it("标题的行号范围以真实交付的分页为准，否则按 offset/limit", () => {
+  it("标题的行号范围以真实交付的分页为准（含字节预算截断），否则按 offset/limit", () => {
     const paged = tool("read", {
       arguments: '{"path":"a.ts","offset":5,"limit":100}',
       result: "[a.ts#0000]\n5│x\n[Showing lines 5-60 of 60. Use offset=61 to continue.]",
     });
     expect(toolHeadline(paged).target).toBe("a.ts:5-60");
+    const byteCapped = tool("read", {
+      arguments: '{"path":"a.ts","offset":1,"limit":300}',
+      result:
+        "[a.ts#0000]\n1│x\n[Showing lines 1-120 of 869; byte budget truncated the 300-line page. Use offset=121 to continue.]",
+    });
+    expect(toolHeadline(byteCapped).target).toBe("a.ts:1-120");
     expect(
       toolHeadline(tool("read", { arguments: '{"path":"a.ts","offset":5,"limit":10}' })).target,
     ).toBe("a.ts:5-14");

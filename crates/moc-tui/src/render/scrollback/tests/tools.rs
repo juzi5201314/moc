@@ -494,17 +494,30 @@ fn bash_brief_uses_description_and_single_line_command() {
     assert_eq!(estimate_entry_height_at(&app, 0, width), full.len());
 }
 
-/// grep 结果计数：上下文行与提示行都不算匹配，旧的一行式与新的分组式都要认。
+/// grep 结果计数：上下文行与提示行都不算匹配，旧的一行式、分组式与带 `[path#TAG]` 锚点格式都要认。
 #[test]
 fn grep_counts_match_rows_and_ignore_context() {
     // 一行式（历史会话回放仍然是这个形态）。
     let legacy = "src/a.rs:1:alpha\nsrc/a.rs-2-2026-10-19 12:34:56\nsrc/b.rs:3:beta\n[1 files, 2 matches shown; limit reached]";
     assert_eq!(grep_counts(legacy), (2, 2));
     assert_eq!(grep_counts("No matches found"), (0, 0));
+    assert_eq!(grep_counts("No more matching files"), (0, 0));
     assert_eq!(grep_counts("src/a.rs:1:only"), (1, 1));
     // 分组式：标题行加缩进行，正文里的 12:34:56 不能被当成命中。
     let grouped = "src/a.rs\n  1:alpha\n  2-2026-10-19 12:34:56\n  3:beta\nsrc/b.rs:4:gamma\n[1 files, 3 matches shown; limit reached]";
     assert_eq!(grep_counts(grouped), (3, 2));
+    // 带编辑快照 tag 的本地文件：分组标题与单行前缀都以 `[` 开头，不能被当成通知跳过。
+    let anchored = concat!(
+        "[crates/store/a.ts#C74B]\n",
+        "  10:localStorage.getItem(k)\n",
+        "  11-context 12:34:56\n",
+        "  20:localStorage.setItem(k, v)\n",
+        "[app/[id]/page.tsx#1B7E]:5:const x = \"[fake#FFFF]:9:y\";\n",
+        "[crates/store/only-ctx.ts#018E]-8-ctx only\n",
+        "[2 files, 3 matches shown; file-page or total-match budget reached. More matching files: continue with skip=2]\n",
+        "[Match budget reached in crates/store/a.ts; continue with {\"path\":\"crates/store/a.ts\",\"offset\":21,\"skip\":0}, keeping the same pattern and options]",
+    );
+    assert_eq!(grep_counts(anchored), (3, 2));
 }
 
 /// find 计数跳过 core 追加的提示行，但不误伤 `[` 开头的真实路径。

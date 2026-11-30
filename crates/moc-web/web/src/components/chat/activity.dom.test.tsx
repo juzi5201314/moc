@@ -286,6 +286,43 @@ it("bash 中段归档提示在隐藏和简略档都可见，且不会被重复�
   }
 });
 
+it("分页续读提示用中性灰阶，截断与锚点撤销仍用警告色", () => {
+  usePrefs.setState({ toolDetail: "brief" });
+  const paging = "[Showing lines 1-300 of 869. Use offset=301 to continue.]";
+  const budgetCut =
+    "[Showing lines 1-120 of 869; byte budget truncated the 300-line page. Use offset=121 to continue.]";
+  const revoked =
+    "[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]";
+  const view = render(
+    <ActivityGroup
+      blocks={[
+        tool("read", {
+          id: "r-page",
+          arguments: '{"path":"a.ts"}',
+          result: `[a.ts#1A2B]\n1│x\n${paging}`,
+        }),
+        tool("read", {
+          id: "r-cut",
+          arguments: '{"path":"b.ts"}',
+          result: `[b.ts#1A2B]\n1│x\n${budgetCut}`,
+        }),
+        tool("execute", {
+          id: "e-cut",
+          arguments: '{"description":"batch"}',
+          result: `out\n${revoked}`,
+        }),
+      ]}
+      live={false}
+      sessionId="notice-tones"
+    />,
+  );
+  expect(view.getByText(paging).className).toContain("text-text-tertiary");
+  expect(view.getByText(paging).className).not.toContain("text-warn");
+  expect(view.getByText(budgetCut).className).toContain("text-warn");
+  expect(view.getByText(revoked).className).toContain("text-warn");
+  view.unmount();
+});
+
 it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 TUI 对齐", async () => {
   usePrefs.setState({ toolDetail: "brief", thinkingDetail: "hidden" });
   const view = render(

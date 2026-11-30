@@ -21,6 +21,7 @@ import {
   fetchedPages,
   headLines,
   languageOf,
+  noticeTone,
   PREFER_BUILTIN_TAG,
   parseArgs,
   parseAskAnswers,
@@ -186,7 +187,7 @@ function Notes({ notes }: { notes: string[] }) {
   return (
     <div
       role="status"
-      className="mt-1 flex flex-col gap-0.5 px-1 text-xs whitespace-pre-wrap text-warn [overflow-wrap:anywhere]"
+      className="mt-1 flex flex-col gap-0.5 px-1 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]"
     >
       {omitted.length > 0 && (
         <>
@@ -194,7 +195,7 @@ function Notes({ notes }: { notes: string[] }) {
           <button
             type="button"
             aria-expanded={expanded}
-            className="text-left"
+            className="text-left text-warn"
             onClick={() => setExpanded((open) => !open)}
           >
             {expanded
@@ -204,15 +205,22 @@ function Notes({ notes }: { notes: string[] }) {
           {expanded && (
             <>
               {omitted.map((note) => (
-                <div key={note}>{note.split(";", 1)[0].replace(/^\[/, "")}</div>
+                <div key={note} className="text-warn">
+                  {note.split(";", 1)[0].replace(/^\[/, "")}
+                </div>
               ))}
-              <div>{t("tv.read_hint")}</div>
+              <div className="text-warn">{t("tv.read_hint")}</div>
             </>
           )}
         </>
       )}
       {ordinary.map((note) => (
-        <div key={note}>{note}</div>
+        <div
+          key={note}
+          className={noticeTone(note) === "info" ? "text-text-tertiary" : "text-warn"}
+        >
+          {note}
+        </div>
       ))}
     </div>
   );

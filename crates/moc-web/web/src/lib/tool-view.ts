@@ -192,6 +192,21 @@ export function toolExpandable(tool: ToolBlock): boolean {
   );
 }
 
+export type NoticeTone = "info" | "warn";
+
+/** 区分常规分页续读提示与真正需要留意的截断/异常警告；与 TUI `notice_tone` 一致。 */
+export function noticeTone(notice: string): NoticeTone {
+  const line = notice.trimStart();
+  if (
+    (line.startsWith("[Showing lines ") && !line.includes("byte budget truncated")) ||
+    (line.startsWith("[… ") && line.includes(" more; ")) ||
+    line.startsWith("[Continue with read ")
+  ) {
+    return "info";
+  }
+  return "warn";
+}
+
 /** 只识别工具生成的通知，带行号的源码与匹配结果不在这里解包。 */
 export function toolNotices(result: string): string[] {
   return result.split("\n").filter((raw) => {
@@ -199,7 +214,7 @@ export function toolNotices(result: string): string[] {
     return (
       (line.startsWith("[… ") &&
         (line.includes(" bytes omitted; full output: ") || line.includes(" more; "))) ||
-      /^\[(Showing lines |File exceeds |Invalid UTF-8 |limit |Scan incomplete|skipped )/.test(
+      /^\[(Showing lines |File exceeds |Invalid UTF-8 |limit |Scan incomplete|skipped |More matching files; continue with skip=|Match budget reached in |namespace scan stopped after |The previous file exceeded the |Output truncated; edit anchors )/.test(
         line,
       ) ||
       (line.startsWith("[Line ") && line.includes("content omitted;")) ||
@@ -208,7 +223,9 @@ export function toolNotices(result: string): string[] {
       line.startsWith("[Continue with read ") ||
       (line.startsWith("[") &&
         (line.includes(" matches shown; ") ||
-          (line.includes(" files exceeded the ") && line.endsWith("were not searched]"))))
+          (line.includes(" files exceeded the ") && line.endsWith("were not searched]")) ||
+          line.endsWith(" more unreadable files skipped]") ||
+          line.endsWith(" more unreadable entries skipped]")))
     );
   });
 }
@@ -535,7 +552,7 @@ function displayUrl(url: string): string {
 
 /** read 标题的行号范围：结果分页 footer 优先（真实交付的行），否则按 offset/limit。 */
 function readRange(args: Record<string, unknown>, result: string | undefined): string {
-  const shown = result ? /\[Showing lines (\d+)-(\d+) of \d+\./.exec(result) : null;
+  const shown = result ? /\[Showing lines (\d+)-(\d+) of \d+[.;]/.exec(result) : null;
   if (shown) return `:${shown[1]}-${shown[2]}`;
   const offset = typeof args.offset === "number" ? args.offset : undefined;
   const limit = typeof args.limit === "number" ? args.limit : undefined;
@@ -550,6 +567,10 @@ export type GrepRow = { line: number; matched: boolean; text: string };
 export type GrepGroup = { path: string; rows: GrepRow[] };
 export type GrepResult = { groups: GrepGroup[]; notes: string[] };
 
+/** 带锚点的多行分组标题：`[路径#TAG]`（TAG 为固定 4 位大写十六进制）。 */
+const ANCHORED_HEADER = /^\[(.+)#[0-9A-F]{4}\]$/;
+/** 带锚点的单行结果：`[路径#TAG]:12:文本` 或 `[路径#TAG]-12-文本`。 */
+const ANCHORED_INLINE_ROW = /^\[(.+?)#[0-9A-F]{4}\]([:-])(\d+)\2(.*)$/;
 /** 分组结果行：`  12: 文本` 或 `  12- 文本`（行首两个空格）。 */
 const GROUPED_ROW = /^ {2}(\d+)([:-])(.*)$/;
 /** 单行结果：`路径:12:文本` 或 `路径-12-文本`，分隔符前后一致。 */
@@ -557,8 +578,9 @@ const INLINE_ROW = /^(.+?)([:-])(\d+)\2(.*)$/;
 
 /**
  * grep 结果的分组。格式由 core 固定（crates/moc-core/src/tools/grep.rs）：
- * 单行文件写成 `路径:行号:正文`（匹配）或 `路径-行号-正文`（上下文）；多行文件
- * 写成路径标题行加若干缩进行；`[` 开头的是提示行。与 TUI 的 `grep_counts` 同一套判定。
+ * 单行文件写成 `路径:行号:正文` / `[路径#TAG]:行号:正文`（匹配）或 `-` 分隔的上下文；
+ * 多行文件写成路径（或 `[路径#TAG]`）标题行加若干缩进行；其余 `[` 开头的是提示行。
+ * 与 TUI 的 `grep_counts` 同一套判定。
  */
 export function parseGrep(result: string): GrepResult {
   const groups: GrepGroup[] = [];
@@ -566,11 +588,23 @@ export function parseGrep(result: string): GrepResult {
   // 当前分组就是最后一组：分组行只续接它。
   for (const line of result.split("\n")) {
     if (!line) continue;
-    if (line.startsWith("[") || line === "No matches found") {
-      notes.push(line);
+    const anchoredHeader = ANCHORED_HEADER.exec(line);
+    if (anchoredHeader) {
+      groups.push({ path: anchoredHeader[1], rows: [] });
       continue;
     }
     const current = groups.at(-1);
+    const anchoredInline = ANCHORED_INLINE_ROW.exec(line);
+    if (anchoredInline) {
+      const row = {
+        line: Number(anchoredInline[3]),
+        matched: anchoredInline[2] === ":",
+        text: anchoredInline[4],
+      };
+      if (current?.path === anchoredInline[1]) current.rows.push(row);
+      else groups.push({ path: anchoredInline[1], rows: [row] });
+      continue;
+    }
     const grouped = GROUPED_ROW.exec(line);
     if (grouped && current) {
       current.rows.push({
@@ -578,6 +612,10 @@ export function parseGrep(result: string): GrepResult {
         matched: grouped[2] === ":",
         text: grouped[3],
       });
+      continue;
+    }
+    if (line.startsWith("[") || line === "No matches found" || line === "No more matching files") {
+      notes.push(line);
       continue;
     }
     const inline = INLINE_ROW.exec(line);

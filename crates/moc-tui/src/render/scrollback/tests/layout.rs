@@ -1000,3 +1000,57 @@ fn long_line_notices_group_expand_and_deduplicate_after_parent_finishes() {
         "父结果落地后不能沿用子块的旧通知缓存"
     );
 }
+
+#[test]
+fn notice_tones_separate_paging_info_from_warnings() {
+    use moc_protocol::methods::ToolStatus;
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(crate::theme::Theme::global(), events);
+    let result = concat!(
+        "[a.rs#0F00]\n1│code\n",
+        "[Showing lines 1-300 of 869. Use offset=301 to continue.]\n",
+        "[Showing lines 1-120 of 869; byte budget truncated the 300-line page. Use offset=121 to continue.]\n",
+        "[Match budget reached in a.rs; continue with {\"path\":\"a.rs\",\"offset\":201,\"skip\":0}, keeping the same pattern and options]\n",
+        "[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]",
+    );
+    app.start_tool_block(ToolCallStart {
+        id: "t1".into(),
+        name: "read".into(),
+        parent_id: None,
+        arguments: "{}".into(),
+    });
+    app.finish_tool_block(ToolCallFinish {
+        id: "t1".into(),
+        name: "read".into(),
+        parent_id: None,
+        arguments: "{}".into(),
+        status: ToolStatus::Completed,
+        result: moc_protocol::ToolResult {
+            tool_call_id: "t1".into(),
+            content: result.into(),
+            is_error: false,
+            images: Vec::new(),
+        },
+        duration_ms: Some(1),
+        diff: None,
+    });
+    let rows = super::super::notices::rows(
+        app.tool_block("t1").unwrap(),
+        &app,
+        200,
+        DetailLevel::Brief,
+    );
+    assert_eq!(rows.len(), 4, "四条通知都应被识别：{rows:?}");
+    assert_eq!(
+        rows[0].spans[0].style.fg,
+        Some(app.theme.gray),
+        "普通分页续读提示用中性灰"
+    );
+    for row in &rows[1..] {
+        assert_eq!(
+            row.spans[0].style.fg,
+            Some(app.theme.accent_warning),
+            "截断、预算触顶与锚点撤销用警告色：{row:?}"
+        );
+    }
+}

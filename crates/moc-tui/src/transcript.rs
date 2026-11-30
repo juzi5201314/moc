@@ -574,6 +574,26 @@ pub(crate) fn tool_body_policy(name: &str) -> ToolBody {
     }
 }
 
+/// 工具通知的严重级别：常规分页续读提示按信息降噪，截断、超限与不完整扫描按警告强调。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeTone {
+    Info,
+    Warn,
+}
+
+/// 区分常规分页续读提示与真正需要留意的截断/异常警告。
+pub(crate) fn notice_tone(notice: &str) -> NoticeTone {
+    let line = notice.trim_start();
+    if (line.starts_with("[Showing lines ") && !line.contains("byte budget truncated"))
+        || (line.starts_with("[… ") && line.contains(" more; "))
+        || line.starts_with("[Continue with read ")
+    {
+        NoticeTone::Info
+    } else {
+        NoticeTone::Warn
+    }
+}
+
 /// 只提取工具生成的通知形状，不把带行号的源码或普通匹配行当成警告。
 pub(crate) fn tool_notices(result: &str) -> impl Iterator<Item = &str> {
     result.lines().filter(|line| {
@@ -590,10 +610,17 @@ pub(crate) fn tool_notices(result: &str) -> impl Iterator<Item = &str> {
             || line.starts_with("[limit ")
             || line.starts_with("[Scan incomplete")
             || line.starts_with("[skipped ")
+            || line.starts_with("[More matching files; continue with skip=")
+            || line.starts_with("[Match budget reached in ")
+            || line.starts_with("[namespace scan stopped after ")
+            || line.starts_with("[The previous file exceeded the ")
+            || line.starts_with("[Output truncated; edit anchors ")
             || (line.starts_with('[')
                 && (line.contains(" matches shown; ")
                     || (line.contains(" files exceeded the ")
-                        && line.ends_with("were not searched]"))))
+                        && line.ends_with("were not searched]"))
+                    || line.ends_with(" more unreadable files skipped]")
+                    || line.ends_with(" more unreadable entries skipped]")))
     })
 }
 
