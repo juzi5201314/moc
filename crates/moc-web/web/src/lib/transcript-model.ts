@@ -253,7 +253,20 @@ export function createView(info: SessionInfo): SessionView {
 
 export function messageText(message: Message): string {
   return message.content
-    .flatMap((part) => ("Text" in part && !isAttachmentPart(part.Text) ? [part.Text] : []))
+    .flatMap((part, index) => {
+      if (!("Text" in part) || isAttachmentPart(part.Text)) return [];
+      const previous = message.content[index - 1];
+      // 历史摘要把图片替换成占位文本；它属于前面的图片附件，不是用户正文。
+      if (
+        part.Text === "[image omitted]" &&
+        previous &&
+        "Text" in previous &&
+        isAttachmentPart(previous.Text) &&
+        previous.Text.startsWith('<moc-attachment kind="image" ')
+      )
+        return [];
+      return [part.Text];
+    })
     .join("");
 }
 

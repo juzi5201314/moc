@@ -614,7 +614,12 @@ pub(super) fn apply_cache(
         // 顶层 system 因此只升级一次。
         let mut system_breakpoint = false;
         for &index in &cache.breakpoints {
-            match normalized.placements.get(index).copied().flatten() {
+            let prefix = normalized.placements.get(..=index).ok_or_else(|| {
+                LlmError::Encode(t!("llm.err.cache_no_block", index = index).into_owned())
+            })?;
+            // 断点表示此前的整个前缀。空响应或被剔除的思考不产生线上块，
+            // 因此沿前缀取最后一个保留的落点，不能越过边界缓存本轮提醒。
+            match prefix.iter().rev().find_map(|placement| *placement) {
                 Some(Placement::Block {
                     message,
                     first_block,
@@ -627,11 +632,7 @@ pub(super) fn apply_cache(
                     )?;
                 }
                 Some(Placement::System { .. }) => system_breakpoint = true,
-                None => {
-                    return Err(LlmError::Encode(
-                        t!("llm.err.cache_no_block", index = index).into_owned(),
-                    ));
-                }
+                None => {}
             }
         }
         if system_breakpoint {

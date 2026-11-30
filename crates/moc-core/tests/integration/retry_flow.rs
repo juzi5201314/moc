@@ -13,6 +13,62 @@ use wiremock::{
     matchers::{method, path},
 };
 
+/// 上游 HTTP 200 但空内容拒绝：显式重试应剪掉拒绝消息并真正请求上游。
+#[tokio::test]
+async fn retry_recovers_from_empty_anthropic_refusal() {
+    let upstream = MockServer::builder().start().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&requests);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |_: &Request| {
+            let body = if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                concat!(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"refused\",\"model\":\"gpt-test\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+                    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"},\"usage\":{\"output_tokens\":1}}\n\n",
+                    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                ).to_owned()
+            } else {
+                crate::support::anthropic_text_stream("重试完成")
+            };
+            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "anthropic_messages",
+        "[compaction]\nenabled=false",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    let refused = h.prompt(&id, "开始").await;
+    assert_eq!(refused.finish_reason, FinishReason::Refusal);
+    assert!(refused.message.content.is_empty());
+    let result = h
+        .client
+        .call::<SessionRetry>(SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .expect("空拒绝后的重试必须发出请求");
+    assert_eq!(result.message.text(), "重试完成");
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    let entries = h.load(&id).await.entries;
+    let assistants: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.message.role == Role::Assistant)
+        .collect();
+    assert_eq!(assistants.len(), 1);
+    assert_eq!(assistants[0].message.text(), "重试完成");
+    assert!(h.updates.lock().iter().any(|update| matches!(
+        update,
+        SessionUpdate::PromptRewound {
+            replayed_tools: false
+        }
+    )));
+    h.close().await;
+}
 /// 一个「先吐一半、再挂住」的上游：客户端取消后接受下一条连接并正常应答。
 ///
 /// 挂住是为了让取消发生在半截响应上——只有这样 core 才会把这一轮落库成待剪的

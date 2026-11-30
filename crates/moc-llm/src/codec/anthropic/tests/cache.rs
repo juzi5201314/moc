@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn cache_breakpoints_follow_retained_prefix_when_tail_is_omitted() {
+    for tail in [
+        Message {
+            role: Role::Assistant,
+            content: Default::default(),
+        },
+        Message {
+            role: Role::Assistant,
+            content: crate::message_content![ContentPart::Reasoning(ReasoningBlock::Text {
+                text: "未签名的思考".into(),
+                signature: None,
+            })],
+        },
+    ] {
+        let req = ChatRequest {
+            messages: vec![
+                Message::system("系统提示"),
+                Message::user_text("问题"),
+                tail,
+                Message::custom("本轮提醒"),
+            ],
+            options: RequestOptions {
+                cache: Some(CacheConfig {
+                    breakpoints: vec![0, 2],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            max_output_tokens: Some(1024),
+            ..Default::default()
+        };
+        let body = encode_body(&config(), &req, false);
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(content[0]["text"], "问题");
+        assert!(content[0].get("cache_control").is_some());
+        assert_eq!(content[1]["text"], "本轮提醒");
+        assert!(content[1].get("cache_control").is_none());
+    }
+}
+#[test]
 fn static_system_block_takes_its_own_cache_breakpoint() {
     moc_i18n::set_locale("zh");
     let system = Message {

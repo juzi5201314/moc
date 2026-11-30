@@ -767,6 +767,11 @@ export async function rewind(
   entryId: string,
   restoreText?: string,
 ): Promise<string | undefined> {
+  const original = useTranscript
+    .getState()
+    .bySession[sessionId]?.blocks.find(
+      (block) => block.kind === "user" && block.entryId === entryId,
+    );
   const result = await rpc.call<SessionLoadResult>("session/rewind", {
     session_id: sessionId,
     entry_id: entryId,
@@ -775,7 +780,32 @@ export async function rewind(
   });
   await reopenWith(sessionId, result);
   if (restoreText !== undefined) {
-    useComposer.getState().restore(sessionId, { text: restoreText, images: [], files: [] });
+    useComposer.getState().restore(sessionId, {
+      text: restoreText,
+      images:
+        original?.kind === "user"
+          ? original.images.map((source, index) => ({
+              id: `${original.id}:image:${index}`,
+              name: `Image ${index + 1}`,
+              source,
+            }))
+          : [],
+      files:
+        original?.kind === "user"
+          ? (original.attachments ?? []).flatMap((attachment, index) =>
+              attachment.kind === "file" && attachment.ref
+                ? [
+                    {
+                      id: `${original.id}:file:${index}`,
+                      name: attachment.ref.slice(1),
+                      path: attachment.path,
+                      size: 0,
+                    },
+                  ]
+                : [],
+            )
+          : [],
+    });
   }
   // 回退结果不带可前滚的尾部，只有 load_page 返回；取一条就够拿到栈顶 id。
   const page = await loadHistoryPage(rpc, {

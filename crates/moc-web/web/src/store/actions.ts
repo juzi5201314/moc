@@ -85,6 +85,8 @@ async function ownPrompt(
       transcript.failPrompt(sessionId);
     });
   } finally {
+    // 请求失败时用户消息仍可能已经落库，回退入口也必须补齐持久化 ID。
+    afterPrompt(sessionId);
     ownPrompts.delete(sessionId);
     const planId = autoApprovals.get(sessionId);
     autoApprovals.delete(sessionId);
@@ -164,7 +166,7 @@ async function materialize(sessionId: string): Promise<string> {
   return info.id;
 }
 
-async function afterPrompt(sessionId: string): Promise<void> {
+function afterPrompt(sessionId: string): void {
   void syncEntryIds(sessionId).catch(() => undefined);
   void useSessions
     .getState()
@@ -235,9 +237,7 @@ export async function sendPrompt(
       });
     } catch (error) {
       reportError(t("act.send_failed", { error: errorText(error) }));
-      return;
     }
-    await afterPrompt(target);
   });
 }
 
@@ -252,9 +252,7 @@ export async function retrySession(sessionId: string): Promise<void> {
       await rpc.call<PromptResult>("session/retry", { session_id: sessionId });
     } catch (error) {
       reportError(t("act.retry_failed", { error: errorText(error) }));
-      return;
     }
-    await afterPrompt(sessionId);
   });
 }
 
@@ -276,9 +274,7 @@ export async function reanswerAsk(sessionId: string, toolCallId: string): Promis
       await rpc.call<PromptResult>("session/retry", { session_id: sessionId });
     } catch (error) {
       reportError(t("act.reask_failed", { error: errorText(error) }));
-      return;
     }
-    await afterPrompt(sessionId);
   });
 }
 

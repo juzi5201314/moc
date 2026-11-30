@@ -222,6 +222,10 @@ pub(super) async fn trim_failed_tail(
 pub(super) fn failed_turn_reason(reason: &FinishReason) -> bool {
     matches!(
         reason,
-        FinishReason::Cancelled | FinishReason::Interrupted | FinishReason::LoopDetected
+        FinishReason::Cancelled
+            | FinishReason::Interrupted
+            | FinishReason::LoopDetected
+            | FinishReason::Refusal
+            | FinishReason::ContentFilter
     )
 }

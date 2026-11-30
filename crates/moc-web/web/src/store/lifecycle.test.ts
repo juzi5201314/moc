@@ -44,10 +44,12 @@ vi.mock("./prefs", () => ({
 }));
 
 import { rpc } from "@/protocol/client";
+import { toInput, useComposer } from "./composer";
 import { useConnection } from "./connection";
 import {
   compactSkills,
   createQuickSession,
+  rewind,
   setSessionModel,
   setSessionPermission,
 } from "./lifecycle";
@@ -82,12 +84,41 @@ afterEach(() => {
   useSessions.getState().setDraftSession(null);
   useTabs.setState({ active: null, open: [] });
   useTranscript.setState({ bySession: {} });
+  useComposer.setState({ drafts: {}, pending: {} });
   useConnection.setState({ config: null, status: "offline" });
   useUi.setState({ skillsWorking: null });
   prefsMock.state.workspaces = [];
   prefsMock.state.permission = "full";
   vi.clearAllMocks();
   vi.mocked(prefsMock.state.set).mockImplementation(prefsMock.update);
+});
+
+it("回退编辑保留图片及文件引用，重发时仍包含附件", async () => {
+  useTranscript.getState().ensureView(previous);
+  const source = { Base64: { media_type: "image/png", data: "aW1hZ2U=" } };
+  useTranscript.getState().mutate(previous.id, (view) => {
+    view.blocks.push({
+      kind: "user",
+      id: "local-user",
+      entryId: "saved-user",
+      atMs: 1,
+      text: "看看 #1 和 #notes.txt",
+      images: [source],
+      attachments: [{ path: "/tmp/notes.txt", kind: "file", ref: "#notes.txt" }],
+    });
+  });
+  vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/rewind") return { session: previous };
+    if (method === "session/history") return { type: "page", page: { redo_tip_entry_id: "tip" } };
+    throw new Error(`未预期的请求 ${method}`);
+  });
+  await rewind(previous.id, "saved-user", "看看 #1 和 #notes.txt");
+  const draft = useComposer.getState().drafts[previous.id];
+  expect(toInput(draft.text, draft.images, draft.files)).toEqual([
+    { type: "text", text: "看看 #1 和 #notes.txt" },
+    { type: "image", source },
+    { type: "file", path: "/tmp/notes.txt", name: "notes.txt" },
+  ]);
 });
 
 it("打开旧会话后新建草稿仍使用 core 的最近模型", () => {

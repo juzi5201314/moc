@@ -85,10 +85,56 @@ describe("提示失败收尾", () => {
 
   afterEach(() => vi.mocked(rpc.call).mockReset());
 
+  it.each(["send", "retry"])("%s 失败后仍回填用户消息 ID，允许编辑回退", async (action) => {
+    useTranscript.getState().ensureView(info);
+    startViewReads(info.id);
+    if (action === "retry") useTranscript.getState().localUser(info.id, "你好 #1", []);
+    vi.mocked(rpc.call).mockImplementation(async (method) => {
+      if (method === "session/context") return CONTEXT;
+      if (method === "session/list") return { sessions: [] };
+      if (method === "session/history")
+        return {
+          type: "page",
+          page: {
+            entries: [
+              {
+                id: "saved-user",
+                at_ms: 1,
+                message: {
+                  role: "User",
+                  content: [
+                    { Text: "你好 #1" },
+                    {
+                      Text: '<moc-attachment kind="image" ref="#1">\n[Image #1]\n</moc-attachment>',
+                    },
+                    { Text: "[image omitted]" },
+                  ],
+                },
+              },
+            ],
+            has_more: false,
+          },
+        };
+      throw new Error(authenticationError);
+    });
+    if (action === "send") await sendPrompt(info.id, [{ type: "text", text: "你好 #1" }]);
+    else await retrySession(info.id);
+    await vi.waitFor(() =>
+      expect(
+        useTranscript.getState().bySession[info.id].blocks.find((block) => block.kind === "user"),
+      ).toMatchObject({ entryId: "saved-user" }),
+    );
+    expectIdle();
+    cancelViewReads(info.id);
+  });
+
   it.each([true, false])("认证失败只显示一个错误，兼容缺少结束事件：%s", async (emitFinished) => {
     useTranscript.getState().ensureView(info);
     vi.mocked(rpc.call).mockImplementation(async (method) => {
       if (method === "session/context") return CONTEXT;
+      if (method === "session/list") return { sessions: [] };
+      if (method === "session/history")
+        return { type: "page", page: { entries: [], has_more: false } };
       send({ type: "prompt_started", prompt_id: "p", model: "m", at_ms: Date.now() });
       send({ type: "error", prompt_id: "p", message: authenticationError, retryable: false });
       if (emitFinished) send(finished());
@@ -107,7 +153,14 @@ describe("提示失败收尾", () => {
         .mocked(rpc.call)
         .mock.calls.map(([method]) => method)
         .filter((method) => method !== "session/context"),
-    ).toEqual(["session/prompt", "session/retry"]);
+    ).toEqual([
+      "session/prompt",
+      "session/history",
+      "session/list",
+      "session/retry",
+      "session/history",
+      "session/list",
+    ]);
     expect(
       useTranscript.getState().bySession[info.id].blocks.filter((block) => block.kind === "footer"),
     ).toHaveLength(1);
@@ -120,6 +173,9 @@ describe("提示失败收尾", () => {
       useTranscript.getState().localStatus(info.id, "error", "上次错误");
       vi.mocked(rpc.call).mockImplementation(async (method) => {
         if (method === "session/context") return CONTEXT;
+        if (method === "session/list") return { sessions: [] };
+        if (method === "session/history")
+          return { type: "page", page: { entries: [], has_more: false } };
         send({ type: "prompt_started", prompt_id: "p", model: "m", at_ms: Date.now() });
         throw new Error(authenticationError);
       });
@@ -160,6 +216,7 @@ describe("提示失败收尾", () => {
 });
 
 afterEach(() => {
+  cancelViewReads(info.id);
   useTranscript.getState().interruptAll();
   useTranscript.setState({ bySession: {}, activity: {}, permissions: {}, asks: {} });
   localStorage.removeItem(SESSION_UNREAD_KEY);
