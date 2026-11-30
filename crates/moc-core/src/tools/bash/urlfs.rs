@@ -210,6 +210,14 @@ fn ensure_farm(paths: &SessionPaths, skills: &SkillIndex) -> std::io::Result<Pat
         &artifact.join("artifacts"),
         &Path::new(sidecar).join("artifacts"),
     )?;
+    let mut browser_target = PathBuf::from(sidecar);
+    if let Ok(rel) = paths.sidecar.strip_prefix(paths.root_sidecar()) {
+        for _ in rel.components() {
+            browser_target.push("..");
+        }
+    }
+    browser_target.push("browser");
+    link(&artifact.join("browser"), &browser_target)?;
     link(
         &farm.join("local"),
         &Path::new(if compressed { "../../.." } else { ".." }).join("plans"),
@@ -354,6 +362,7 @@ fn direct_target(
             match kind {
                 "jobs" => Ok(paths.jobs().join(rest)),
                 "artifacts" => Ok(paths.artifacts().join(rest)),
+                "browser" => Ok(paths.browser().join(rest)),
                 _ => Ok(unsupported_path(paths, scheme, remainder)),
             }
         }
@@ -522,6 +531,41 @@ mod tests {
             assert_eq!(rewritten.command, expected, "{command}");
         }
     }
+
+    #[test]
+    fn browser_symlink_targets_root_sidecar_for_root_and_child_sessions() {
+        let root = tempfile::tempdir().expect("临时目录");
+        let bucket = root.path().join("-workspace");
+        let root_sidecar = bucket.join("ses_root000001");
+        let child_sidecar = root_sidecar.join("ses_child00001");
+        let root_paths =
+            SessionPaths::new(bucket.join("1_ses_root000001.jsonl"), root_sidecar.clone());
+        let child_plain = SessionPaths::new(
+            root_sidecar.join("2_ses_child00001.jsonl"),
+            child_sidecar.clone(),
+        );
+        let child_zst = SessionPaths::new(
+            root_sidecar.join("2_ses_child00001.jsonl.zst"),
+            child_sidecar,
+        );
+        fs::create_dir_all(root_paths.browser()).expect("browser 目录");
+        fs::write(root_paths.browser().join("shot.png"), b"png").expect("写入截图");
+        let skills = SkillIndex::empty();
+
+        for (label, session_paths) in [
+            ("root", &root_paths),
+            ("child_plain", &child_plain),
+            ("child_zst", &child_zst),
+        ] {
+            let farm = ensure_farm(session_paths, &skills).expect("创建 urlfs");
+            let linked = farm.join("artifact/browser/shot.png");
+            assert_eq!(
+                fs::read(&linked).unwrap_or_else(|e| panic!("{label}: {e}")),
+                b"png",
+                "{label} 的 artifact/browser 符号链接必须命中根会话目录"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -600,10 +644,12 @@ mod windows_tests {
         let paths = paths(root.path());
         fs::create_dir_all(paths.jobs()).expect("jobs");
         fs::create_dir_all(paths.artifacts()).expect("artifacts");
+        fs::create_dir_all(paths.browser()).expect("browser");
         fs::create_dir_all(paths.plans()).expect("plans");
         fs::create_dir_all(paths.compaction()).expect("compaction");
         fs::write(paths.jobs().join("job_1.log"), "job").expect("job");
         fs::write(paths.artifacts().join("out.txt"), "out").expect("artifact");
+        fs::write(paths.browser().join("shot.png"), "shot").expect("browser");
         fs::write(paths.plans().join("plan_1.md"), "plan").expect("plan");
         fs::write(paths.compaction().join("INDEX.md"), "index").expect("index");
         fs::write(&paths.transcript, "{}\n").expect("transcript");
@@ -614,6 +660,7 @@ mod windows_tests {
         };
         assert_eq!(read("artifact", "jobs/job_1.log"), "job");
         assert_eq!(read("artifact", "artifacts/out.txt"), "out");
+        assert_eq!(read("artifact", "browser/shot.png"), "shot");
         assert_eq!(read("local", "plan_1.md"), "plan");
         assert_eq!(read("history", "transcript"), "{}\n");
         assert_eq!(read("history", "compaction/INDEX.md"), "index");

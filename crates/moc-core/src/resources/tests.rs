@@ -72,7 +72,7 @@ fn artifact_namespaces_list_files_and_expose_scan_entries() {
     };
     assert_eq!(
         listing,
-        "artifact://jobs  1 files\nartifact://artifacts  1 files\nartifact://widgets  0 files"
+        "artifact://jobs  1 files\nartifact://artifacts  1 files\nartifact://widgets  0 files\nartifact://browser  0 files"
     );
     assert_eq!(
         entries,
@@ -80,6 +80,7 @@ fn artifact_namespaces_list_files_and_expose_scan_entries() {
             ("artifact://jobs/".to_owned(), paths.jobs()),
             ("artifact://artifacts/".to_owned(), paths.artifacts()),
             ("artifact://widgets/".to_owned(), paths.widgets()),
+            ("artifact://browser/".to_owned(), paths.browser()),
         ]
     );
 
@@ -362,6 +363,7 @@ fn list_exposes_namespaces_as_structured_entries() {
             ("artifact://jobs", true),
             ("artifact://artifacts", true),
             ("artifact://widgets", true),
+            ("artifact://browser", true),
             ("history://", true),
             ("skill://", true),
             ("tool://", true),
@@ -436,6 +438,7 @@ fn widget_artifact_write_enforces_safe_filename_and_preserves_read_only_uris() {
     for readonly in [
         "artifact://jobs/job_1.log",
         "artifact://artifacts/out.txt",
+        "artifact://browser/shot.png",
         "local://plan_1.md",
         "skill://demo/SKILL.md",
         "history://transcript",
@@ -449,6 +452,74 @@ fn widget_artifact_write_enforces_safe_filename_and_preserves_read_only_uris() {
         ResourceRouter::resolve_write(&paths, "src/index.html", true)
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn browser_artifact_is_shared_between_root_and_descendant_sessions() {
+    let root = tempfile::tempdir().expect("临时目录");
+    let bucket = root.path().join("-workspace");
+    let root_sidecar = bucket.join("ses_root000001");
+    let child_sidecar = root_sidecar.join("ses_browser001");
+    let grandchild_sidecar = child_sidecar.join("ses_nested0001");
+
+    let root_paths = SessionPaths::new(bucket.join("1_ses_root000001.jsonl"), root_sidecar.clone());
+    let child_paths = SessionPaths::new(
+        root_sidecar.join("2_ses_browser001.jsonl"),
+        child_sidecar.clone(),
+    );
+    let grandchild_paths = SessionPaths::new(
+        child_sidecar.join("3_ses_nested0001.jsonl"),
+        grandchild_sidecar,
+    );
+
+    assert_eq!(root_paths.browser(), root_sidecar.join("browser"));
+    assert_eq!(child_paths.browser(), root_paths.browser());
+    assert_eq!(grandchild_paths.browser(), root_paths.browser());
+
+    fs::create_dir_all(child_paths.browser()).expect("browser 目录");
+    let shot = child_paths.browser().join("shot_1_1.png");
+    fs::write(&shot, b"\x89PNG\r\n\x1a\n").expect("写入截图");
+    let canonical = shot.canonicalize().unwrap();
+
+    let child_store = ArtifactStore::new(child_paths.clone());
+    let root_store = ArtifactStore::new(root_paths.clone());
+    let uri = child_store.uri_for_path(&shot).expect("生成 URI");
+    assert_eq!(uri, "artifact://browser/shot_1_1.png");
+    assert_eq!(
+        child_store.resolve_uri(&uri).unwrap().backing,
+        ResourceBacking::File(canonical.clone())
+    );
+    assert_eq!(
+        root_store.resolve_uri(&uri).unwrap().backing,
+        ResourceBacking::File(canonical)
+    );
+
+    let sessions = SessionTable::new(root.path().join("sessions"), false);
+    let skills = SkillIndex::empty();
+    let root_ctx = context_of(&root_paths, root.path(), &skills, &sessions);
+    let child_ctx = context_of(&child_paths, root.path(), &skills, &sessions);
+    assert_eq!(
+        list(&root_ctx, "artifact://browser").unwrap().entries[0].uri,
+        uri
+    );
+    assert_eq!(
+        ResourceRouter::inspect(&root_ctx, &uri)
+            .expect("父会话可检验截图 URI")
+            .label,
+        "shot_1_1.png"
+    );
+    assert_eq!(
+        ResourceRouter::inspect(&child_ctx, &uri)
+            .expect("子会话可检验截图 URI")
+            .label,
+        "shot_1_1.png"
+    );
+    assert!(
+        ResourceRouter::complete(&root_ctx, "artifact://", None)
+            .unwrap()
+            .iter()
+            .any(|candidate| candidate.uri == "artifact://browser/")
     );
 }
 

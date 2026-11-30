@@ -50,6 +50,8 @@ impl SessionTable {
             };
             for (directory, days) in [
                 (paths.artifacts(), policy.artifacts_days),
+                // `browser/` 归顶层根会话持有，这里只按本会话自身 sidecar 扫描，避免子会话重复扫描或绕过根锁。
+                (paths.sidecar.join("browser"), policy.artifacts_days),
                 (paths.jobs(), policy.logs_days),
             ] {
                 let mut entries = match fs::read_dir(directory).await {
@@ -280,14 +282,25 @@ mod tests {
                 kept.push(artifact);
             }
         }
-        // 子会话位于嵌套的 ses_ 目录中；用真实 zstd 帧覆盖仅在压缩恢复备份中的引用。
+        // 子会话位于嵌套的 ses_ 目录中；用真实 zstd 帧覆盖仅在压缩恢复备份中的引用，
+        // 同时验证根会话 browser/ 下由子会话引用的截图受保护、未引用的截图会被清理一次。
         let child_paths = &transcripts[1];
         let artifact = child_paths.artifacts().join("compressed-backup.txt");
         fs::write(&artifact, "压缩备份仍引用").await.unwrap();
         let reference = crate::resources::ArtifactStore::new(child_paths.clone())
             .uri_for_path(&artifact)
             .unwrap();
-        let line = format!("{}\n", serde_json::json!({ "text": reference }));
+        fs::create_dir_all(paths.browser()).await.unwrap();
+        let browser_kept = paths.browser().join("kept.png");
+        fs::write(&browser_kept, b"png").await.unwrap();
+        let browser_ref = crate::resources::ArtifactStore::new(child_paths.clone())
+            .uri_for_path(&browser_kept)
+            .unwrap();
+        assert_eq!(browser_ref, "artifact://browser/kept.png");
+        let line = format!(
+            "{}\n",
+            serde_json::json!({ "text": format!("{reference} {browser_ref}") })
+        );
         fs::write(
             child_paths.transcript.with_extension("zst.1234567890.bak"),
             log::compress_frame(line.as_bytes()).unwrap(),
@@ -295,14 +308,22 @@ mod tests {
         .await
         .unwrap();
         kept.push(artifact);
+        kept.push(browser_kept);
         let garbage = paths.artifacts().join("unused.txt");
         fs::write(&garbage, "未被引用").await.unwrap();
+        let browser_garbage = paths.browser().join("unused.png");
+        fs::write(&browser_garbage, b"old").await.unwrap();
         let table = SessionTable::new(store.root(), true);
         let policy = RetentionConfig {
             artifacts_days: 0,
             logs_days: 0,
             ..Default::default()
         };
+        let mut expected_removed = vec![
+            garbage.to_string_lossy().into_owned(),
+            browser_garbage.to_string_lossy().into_owned(),
+        ];
+        expected_removed.sort();
         for apply in [false, true] {
             let report = table.maintenance(&policy, apply).await.unwrap();
             for artifact in &kept {
@@ -315,8 +336,11 @@ mod tests {
                 );
                 assert!(artifact.exists());
             }
-            assert_eq!(report.removed, vec![garbage.to_string_lossy().into_owned()]);
+            let mut removed = report.removed.clone();
+            removed.sort();
+            assert_eq!(removed, expected_removed);
             assert_eq!(garbage.exists(), !apply);
+            assert_eq!(browser_garbage.exists(), !apply);
             assert_eq!(store.list().await.unwrap().len(), transcripts.len());
         }
     }

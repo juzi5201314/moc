@@ -868,6 +868,7 @@ export const zh = {
   "ft.new_file": "New file",
   "ft.no_cwd": "workspace 路径尚未就绪。",
   "ft.ns_artifacts": "archive",
+  "ft.ns_browser": "browser",
   "ft.ns_history": "history",
   "ft.ns_jobs": "jobs",
   "ft.ns_plan": "plans",

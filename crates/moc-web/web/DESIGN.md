@@ -145,7 +145,7 @@
 - 标签条末尾 `+` 切换组内「New tab」（Launcher）视图：不在标签条中占位（高亮 `+` 按钮并取消已有标签选中态），仅在点选并打开实际面板后才出现对应标签；居中搜索框（同 composer 柔影，Esc 清空或退回原标签）+「Panels（打开面板标签）/ Tools（打开独立弹窗）」两组 32px 行。
 - 文件工具栏左侧是根目录下拉（工作区显示目录名 / `Session`），不用分段控件；工具栏下与树右侧各一条 `border-border-subtle`。
 - 树行高 26px、`text-ui` 正文色、每级缩进 12px，行左右各缩 6px 并带 `rounded-md`：悬停 `surface-hover`、选中 `bg-accent`；目录只留 chevron，不放文件夹图标，文件复用 `file-icon.tsx` 按扩展名映射低饱和类型图标；agent 改过的文件行尾一个 brand 小圆点。
-- 会话空间命名空间（`plans` / `jobs` / `archive` / `widgets` / `history` / `skills`）显示英文标签，行尾用 tertiary 等宽字回显原始 URI；`artifact://widgets/*.html` 在编辑区默认以沙盒实时预览呈现（支持一键切源码、重置与导出），其余只读文本保持源码查看。
+- 会话空间命名空间（`plans` / `jobs` / `archive` / `widgets` / `browser` / `history` / `skills`）显示英文标签，行尾用 tertiary 等宽字回显原始 URI；`artifact://widgets/*.html` 在编辑区默认以沙盒实时预览呈现（支持一键切源码、重置与导出），其余只读文本保持源码查看。
 - 文件头部的路径是 sans 面包屑：细箭头分隔，前段 muted、末段正文色。
 - CodeMirror 主题从令牌派生（系统等宽字体、tertiary 行号、gutter 无描边、当前行极淡底色、选区 `--selection`、光标 brand）；Markdown 默认渲染 `.moc-prose` 预览，可切源码。
 

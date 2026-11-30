@@ -100,6 +100,24 @@ impl SessionPaths {
         self.sidecar.join("widgets")
     }
 
+    /// 沿 `ses_` 目录链向上回溯至顶层根会话的 sidecar 目录（代理树与目录树同构）。
+    pub fn root_sidecar(&self) -> &Path {
+        let mut current = self.sidecar.as_path();
+        while is_session_directory(current)
+            && let Some(parent) = current.parent()
+            && is_session_directory(parent)
+        {
+            current = parent;
+        }
+        current
+    }
+
+    /// 会话共享的浏览器产物目录：`<root_sidecar>/browser/`，对应 `artifact://browser/<file>`。
+    /// 浏览器实例由根会话持有并与 `browser` 子代理共享，落到根 sidecar 确保父子会话都能解析同一 URI。
+    pub fn browser(&self) -> PathBuf {
+        self.root_sidecar().join("browser")
+    }
+
     /// WebUI 上传的文件：`<sidecar>/uploads/<sha256>/<文件名>`，按内容寻址去重。
     pub fn uploads(&self) -> PathBuf {
         self.sidecar.join("uploads")

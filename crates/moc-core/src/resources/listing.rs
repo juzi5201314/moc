@@ -29,6 +29,7 @@ pub fn list(context: &ResourceContext<'_>, input: &str) -> Result<ResourceListin
                 "artifact://jobs",
                 "artifact://artifacts",
                 "artifact://widgets",
+                "artifact://browser",
                 "history://",
                 "skill://",
                 "tool://",
@@ -91,6 +92,7 @@ pub(super) fn list_artifact(
             ListedEntry::namespace("artifact://jobs"),
             ListedEntry::namespace("artifact://artifacts"),
             ListedEntry::namespace("artifact://widgets"),
+            ListedEntry::namespace("artifact://browser"),
         ]);
     }
     let uri = InternalUri::parse(input)
@@ -99,6 +101,7 @@ pub(super) fn list_artifact(
         "jobs" => ("artifact://jobs/", context.paths.jobs()),
         "artifacts" => ("artifact://artifacts/", context.paths.artifacts()),
         "widgets" => ("artifact://widgets/", context.paths.widgets()),
+        "browser" => ("artifact://browser/", context.paths.browser()),
         _ => return Err(ResourceError::new("E_ARTIFACT_URI", artifact_shape())),
     };
     if !uri.segments().is_empty() {

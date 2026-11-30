@@ -99,6 +99,11 @@ pub(super) fn context_artifact_candidates(
             "current session interactive HTML widgets",
             "namespace",
         ));
+        values.push(namespace(
+            "artifact://browser/",
+            "current session browser screenshots",
+            "namespace",
+        ));
     }
     let store = ArtifactStore::new(context.paths.clone());
     values.extend(

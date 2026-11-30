@@ -63,12 +63,12 @@ fn build_upload_guard(ctx: &ToolCtx) -> UploadGuard {
     UploadGuard::new(roots)
 }
 
-/// 将截屏 PNG 写入会话 artifact 目录，返回 `(artifact_uri, byte_len)`。
-async fn save_screenshot_artifact(
-    ctx: &ToolCtx,
-    shot: &CapturedScreenshot,
+/// 将截屏 PNG 写入会话共享的浏览器产物目录，返回 `(artifact_uri, byte_len)`。
+async fn write_screenshot_artifact(
+    paths: &crate::session::store::SessionPaths,
+    png_bytes: &[u8],
 ) -> Result<(String, usize), ToolError> {
-    let dir = ctx.paths.artifacts();
+    let dir = paths.browser();
     tokio::fs::create_dir_all(&dir).await.map_err(|err| {
         ToolError::new(
             "E_IO",
@@ -80,16 +80,22 @@ async fn save_screenshot_artifact(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or_default();
-    let filename = format!("browser_shot_{ts}_{seq}.png");
+    let filename = format!("shot_{ts}_{seq}.png");
     let full_path = dir.join(&filename);
-    tokio::fs::write(&full_path, &shot.png_bytes)
+    tokio::fs::write(&full_path, png_bytes)
         .await
         .map_err(|err| ToolError::new("E_IO", format!("failed to write screenshot: {err}")))?;
-    let uri = ctx
-        .artifact_store()
+    let uri = crate::resources::ArtifactStore::new(paths.clone())
         .uri_for_path(&full_path)
         .map_err(|err| ToolError::new(err.code, err.message))?;
-    Ok((uri, shot.png_bytes.len()))
+    Ok((uri, png_bytes.len()))
+}
+
+async fn save_screenshot_artifact(
+    ctx: &ToolCtx,
+    shot: &CapturedScreenshot,
+) -> Result<(String, usize), ToolError> {
+    write_screenshot_artifact(&ctx.paths, &shot.png_bytes).await
 }
 
 /// 组装带截图落盘与多模态附加的文本报告片段。
@@ -951,5 +957,48 @@ mod tests {
             .is_err(),
             "过小视口宽度必须拒绝"
         );
+    }
+
+    #[tokio::test]
+    async fn write_screenshot_artifact_uses_root_browser_namespace_for_child_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bucket = tmp.path().join("-workspace");
+        let root_sidecar = bucket.join("ses_root000001");
+        let child_sidecar = root_sidecar.join("ses_browser001");
+        let root_paths = crate::session::store::SessionPaths::new(
+            bucket.join("1_ses_root000001.jsonl"),
+            root_sidecar.clone(),
+        );
+        let child_paths = crate::session::store::SessionPaths::new(
+            root_sidecar.join("2_ses_browser001.jsonl"),
+            child_sidecar,
+        );
+
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        let (uri, len) = write_screenshot_artifact(&child_paths, png)
+            .await
+            .expect("截图落盘成功");
+        assert_eq!(len, png.len());
+        assert!(
+            uri.starts_with("artifact://browser/shot_") && uri.ends_with(".png"),
+            "unexpected uri: {uri}"
+        );
+        assert!(!root_paths.artifacts().exists(), "不应落入 artifacts/ 目录");
+        assert!(
+            !child_paths.artifacts().exists(),
+            "不应落入子会话 artifacts/ 目录"
+        );
+
+        let child_resolved = crate::resources::ArtifactStore::new(child_paths)
+            .resolve_uri(&uri)
+            .expect("子会话可解析");
+        let root_resolved = crate::resources::ArtifactStore::new(root_paths)
+            .resolve_uri(&uri)
+            .expect("父会话可解析");
+        assert_eq!(child_resolved.backing, root_resolved.backing);
+        let crate::resources::ResourceBacking::File(path) = root_resolved.backing else {
+            panic!("必须解析为普通文件");
+        };
+        assert_eq!(std::fs::read(path).unwrap(), png);
     }
 }

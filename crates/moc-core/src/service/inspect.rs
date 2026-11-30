@@ -293,6 +293,7 @@ fn group_label(name: &str) -> String {
     match name {
         "plans" => t!("core.inspect.group.plans"),
         "artifacts" => t!("core.inspect.group.artifacts"),
+        "browser" => t!("core.inspect.group.browser"),
         "jobs" => t!("core.inspect.group.jobs"),
         "compaction" => t!("core.inspect.group.compaction"),
         "workflows" => t!("core.inspect.group.workflows"),

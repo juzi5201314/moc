@@ -112,6 +112,7 @@ impl ArtifactStore {
             ("jobs", self.paths.jobs()),
             ("artifacts", self.paths.artifacts()),
             ("widgets", self.paths.widgets()),
+            ("browser", self.paths.browser()),
         ] {
             let Ok(root) = fs::canonicalize(&root) else {
                 continue;
@@ -138,6 +139,7 @@ impl ArtifactStore {
                 ("artifact://jobs", self.paths.jobs()),
                 ("artifact://artifacts", self.paths.artifacts()),
                 ("artifact://widgets", self.paths.widgets()),
+                ("artifact://browser", self.paths.browser()),
             ]
             .into_iter()
             .map(|(uri, directory)| format!("{uri}  {} files", file_count(&directory)))
@@ -151,6 +153,7 @@ impl ArtifactStore {
                         ("artifact://jobs/".to_owned(), self.paths.jobs()),
                         ("artifact://artifacts/".to_owned(), self.paths.artifacts()),
                         ("artifact://widgets/".to_owned(), self.paths.widgets()),
+                        ("artifact://browser/".to_owned(), self.paths.browser()),
                     ],
                 },
             });
@@ -161,6 +164,7 @@ impl ArtifactStore {
             "jobs" => ("jobs", self.paths.jobs()),
             "artifacts" => ("artifacts", self.paths.artifacts()),
             "widgets" => ("widgets", self.paths.widgets()),
+            "browser" => ("browser", self.paths.browser()),
             _ => return Err(ResourceError::new("E_ARTIFACT_URI", artifact_shape())),
         };
         let prefix = format!("artifact://{kind}/");
@@ -278,6 +282,7 @@ impl ArtifactStore {
             ("jobs", self.paths.jobs()),
             ("artifacts", self.paths.artifacts()),
             ("widgets", self.paths.widgets()),
+            ("browser", self.paths.browser()),
         ] {
             let Ok(entries) = fs::read_dir(root) else {
                 continue;
@@ -304,10 +309,10 @@ impl ArtifactStore {
             .map(|(_, uri, kind)| ResourceCandidate {
                 label: uri.clone(),
                 uri,
-                description: if kind == "widgets" {
-                    "interactive widget HTML for the current session".into()
-                } else {
-                    "read-only artifact for the current session".into()
+                description: match kind {
+                    "widgets" => "interactive widget HTML for the current session".into(),
+                    "browser" => "read-only browser artifact for the current session".into(),
+                    _ => "read-only artifact for the current session".into(),
                 },
                 kind: "file".into(),
                 append_space: true,
@@ -583,7 +588,7 @@ pub(crate) fn is_valid_widget_filename(name: &str) -> bool {
 
 /// artifact URI 的合法形状；错误信息直接带上它，模型据此一次改对。
 fn artifact_shape() -> String {
-    "artifact URI must be artifact://jobs/<file>, artifact://artifacts/<file>, or artifact://widgets/<name>.html; copy artifact URIs from notices or `job` op=list".to_owned()
+    "artifact URI must be artifact://jobs/<file>, artifact://artifacts/<file>, artifact://widgets/<name>.html, or artifact://browser/<file>; copy artifact URIs from notices or `job` op=list".to_owned()
 }
 
 /// 目录里的文件条目（非隐藏普通文件）：mtime 降序、同名按 URI 升序。
