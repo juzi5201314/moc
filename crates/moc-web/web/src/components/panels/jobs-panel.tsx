@@ -15,26 +15,13 @@ import { IconButton } from "@/components/common/icon-button";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { Button } from "@/components/ui/button";
 import { formatDuration } from "@/lib/format";
-import { t, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
+import { jobStatusClass, jobStatusLabel } from "@/lib/job-view";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { JobInfo, JobOutputResult, JobResult } from "@/protocol/types";
 import { openFile } from "@/store/files";
 import { refreshJobs, useTranscript } from "@/store/transcript";
-
-function statusLabel(job: JobInfo): string {
-  if (job.status === "running") return job.stalled ? t("job.stalled") : t("ag.running");
-  if (job.status === "killing") return t("job.killing");
-  if (job.status === "timed_out") return t("job.timed_out");
-  if (job.status === "killed") return t("job.killed");
-  return job.exit_code === 0 ? t("ag.completed") : t("job.exited", { code: job.exit_code ?? "?" });
-}
-
-function statusClass(job: JobInfo): string {
-  if (job.status === "running") return job.stalled ? "text-warn" : "text-brand";
-  if (job.status === "exited" && job.exit_code === 0) return "text-success";
-  return "text-destructive";
-}
 
 function elapsed(job: JobInfo, now: number): string {
   return formatDuration(job.duration_ms ?? Math.max(0, now - job.started_at_ms));
@@ -140,11 +127,13 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
                   onClick={() => loadOutput(job)}
                   className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left"
                 >
-                  <TerminalIcon className={cn("size-4 shrink-0", statusClass(job))} />
+                  <TerminalIcon className={cn("size-4 shrink-0", jobStatusClass(job, true))} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2 text-ui">
                       <span className="font-mono text-xs text-text-tertiary">{job.job_id}</span>
-                      <span className={cn("text-xs", statusClass(job))}>{statusLabel(job)}</span>
+                      <span className={cn("text-xs", jobStatusClass(job, true))}>
+                        {jobStatusLabel(job)}
+                      </span>
                       <span className="text-xs tabular-nums text-text-tertiary">
                         {elapsed(job, now)}
                       </span>

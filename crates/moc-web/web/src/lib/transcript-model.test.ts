@@ -14,6 +14,8 @@ import {
   entriesToBlocks,
   historyDiffs,
   interruptLive,
+  reconcileJobBlocks,
+  syncJobsSnapshot,
   type ToolBlock,
 } from "./transcript-model";
 
@@ -508,7 +510,7 @@ describe("applyUpdate", () => {
     expect(view.blocks.some((block) => block.kind === "status")).toBe(false);
   });
 
-  it("后台任务结束推状态条", () => {
+  it("后台完成与模型通知合并，内部原文不进入展示模型", () => {
     const view = createView(INFO);
     const job: JobInfo = {
       job_id: "job_1",
@@ -532,10 +534,134 @@ describe("applyUpdate", () => {
       type: "job_finished",
       job: { ...job, status: "exited", exit_code: 0, duration_ms: 2_500 },
     });
-    const status = view.blocks.find((block) => block.kind === "status");
-    expect(status?.kind === "status" && status.text).toBe(
-      "后台任务已结束：cargo build（退出码 0）",
-    );
+    applyUpdate(view, {
+      type: "job_notified",
+      entry_id: "notice-1",
+      at_ms: 3_500,
+      job: { ...job, status: "exited", exit_code: 0, duration_ms: 2_500 },
+      body: "<system-reminder>内部通知原文与 ANSI 日志</system-reminder>",
+    });
+    expect(view.blocks.filter((block) => block.kind === "job-notice")).toHaveLength(1);
+    expect(view.blocks.some((block) => block.kind === "status")).toBe(false);
+    expect(JSON.stringify(view.blocks)).not.toContain("内部通知原文");
+    expect(view.blocks[0]).toMatchObject({ job: { status: "exited" }, isError: false });
+  });
+
+  it("停滞通知送达不会覆盖已完成任务，停止不标成失败", () => {
+    const view = createView(INFO);
+    const job: JobInfo = {
+      job_id: "job_1",
+      command: "pnpm dev",
+      description: "启动预览",
+      tool_call_id: "bash_1",
+      status: "running",
+      lifecycle: "persistent",
+      origin: "explicit",
+      stalled: true,
+      output_elided: false,
+      started_at_ms: 1_000,
+      log_uri: "artifact://jobs/job_1.log",
+    };
+    applyUpdate(view, {
+      type: "bash_started",
+      tool_call_id: "bash_1",
+      command: { command: job.command, exclude_from_context: false },
+    });
+    applyUpdate(view, { type: "job_updated", job });
+    applyUpdate(view, { type: "job_finished", job: { ...job, stalled: false, status: "killed" } });
+    // 迟到的 tool_finished 不能把已停止的任务覆写回 error。
+    applyUpdate(view, {
+      type: "tool_finished",
+      prompt_id: "p1",
+      tool_call_id: "bash_1",
+      name: "bash",
+      arguments: JSON.stringify({ command: job.command }),
+      status: "error",
+      result: { tool_call_id: "bash_1", content: "killed", is_error: true, images: [] },
+      duration_ms: 50,
+    });
+    applyUpdate(view, {
+      type: "job_notified",
+      entry_id: "stalled",
+      at_ms: 2_000,
+      job,
+      body: "旧通知",
+    });
+    expect(view.blocks.filter((block) => block.kind === "job-notice")).toMatchObject([
+      { job: { status: "killed", stalled: false } },
+    ]);
+    expect(view.blocks[0]).toMatchObject({ isError: false, job: { status: "killed" } });
+    // 分页外早已结束的历史失败任务经 syncJobsSnapshot 回填时，不尾插进当前页最新轮次。
+    syncJobsSnapshot(view, [
+      { ...job, stalled: false, status: "killed" },
+      { ...job, job_id: "job_older", tool_call_id: "bash_older", status: "timed_out" },
+    ]);
+    expect(
+      view.blocks.some((block) => block.kind === "job-notice" && block.job.job_id === "job_older"),
+    ).toBe(false);
+    expect(view.jobs.job_older?.status).toBe("timed_out");
+  });
+
+  it("历史通知按任务合并并回填原工具状态，跨页仍保持一致", () => {
+    const job: JobInfo = {
+      job_id: "job_1",
+      command: "pnpm test",
+      tool_call_id: "bash_1",
+      status: "running",
+      lifecycle: "monitored",
+      origin: "auto_background",
+      stalled: true,
+      output_elided: false,
+      started_at_ms: 1_000,
+      log_uri: "artifact://jobs/job_1.log",
+    };
+    const entries: TranscriptEntry[] = [
+      {
+        id: "call",
+        at_ms: 1_000,
+        message: {
+          role: "Assistant",
+          content: [{ ToolCall: { id: "bash_1", name: "bash", arguments: "{}" } }],
+        },
+      },
+      {
+        id: "stalled",
+        at_ms: 2_000,
+        job_notice: job,
+        message: { role: "Custom", content: [{ Text: "内部停滞通知" }] },
+      },
+      { id: "followup", at_ms: 2_500, message: { role: "User", content: [{ Text: "继续检查" }] } },
+      {
+        id: "done",
+        at_ms: 3_000,
+        job_notice: { ...job, status: "exited", exit_code: 0, stalled: false },
+        message: { role: "Custom", content: [{ Text: "内部完成通知" }] },
+      },
+    ];
+    const blocks = entriesToBlocks(entries);
+    expect(blocks.filter((block) => block.kind === "job-notice")).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({ status: "completed", isError: false, job: { exit_code: 0 } });
+    expect(blocks.map((block) => block.kind)).toEqual(["tool", "job-notice", "user"]);
+    expect(blocks[1]).toMatchObject({ entryId: "done", atMs: 2_000 });
+    expect(JSON.stringify(blocks)).not.toContain("内部");
+    const paged = reconcileJobBlocks([
+      ...entriesToBlocks(entries.slice(0, 2), [], "older-"),
+      ...entriesToBlocks(entries.slice(2), [], "newer-"),
+    ]);
+    expect(paged.filter((block) => block.kind === "job-notice")).toHaveLength(1);
+    expect(paged[0]).toMatchObject({ status: "completed", job: { stalled: false } });
+    expect(paged.map((block) => block.kind)).toEqual(["tool", "job-notice", "user"]);
+    const manual = entriesToBlocks([
+      {
+        id: "manual",
+        at_ms: 1_000,
+        bash: { command: "pnpm test", exclude_from_context: false },
+        tool: { tool_call_id: "bash_1", status: "completed" },
+        message: { role: "User", content: [{ Text: "已转入后台" }] },
+      },
+      ...entries.slice(1),
+    ]);
+    expect(manual[0]).toMatchObject({ kind: "bash", toolCallId: "bash_1", job: { exit_code: 0 } });
   });
 
   it("流式两段生成，最后一段以 message 为准", () => {

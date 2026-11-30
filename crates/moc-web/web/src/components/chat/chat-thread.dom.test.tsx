@@ -4,7 +4,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { BRIEF_BODY_ROWS } from "@/lib/tool-view";
 import { applyUpdate, createView, entriesToBlocks } from "@/lib/transcript-model";
-import type { SessionInfo } from "@/protocol/types";
+import type { JobInfo, SessionInfo, TranscriptEntry } from "@/protocol/types";
+import * as fileActions from "@/store/files";
 import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
 import { ChatThread } from "./chat-thread";
@@ -29,6 +30,85 @@ const toolDetail = usePrefs.getState().toolDetail;
 const widgets = usePrefs.getState().widgets;
 const locale = useI18n.getState().locale;
 
+it.each([false, true])("后台异常聚合且成功与停止不刷屏，历史回放=%s", async (history) => {
+  useI18n.setState({ locale: "zh" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const openLog = vi.spyOn(fileActions, "openFile").mockImplementation(() => {});
+  const view = createView(info);
+  const entries: TranscriptEntry[] = [
+    { id: "user", at_ms: 0, message: { role: "User", content: [{ Text: "检查项目" }] } },
+  ];
+  view.blocks = entriesToBlocks(entries);
+  for (const [index, status, code, description] of [
+    [1, "exited", 127, "启动浏览器"],
+    [2, "timed_out", null, "检查构建"],
+    [3, "exited", 0, "运行测试"],
+    [4, "killed", null, "启动开发服务"],
+  ] as const) {
+    const job: JobInfo = {
+      job_id: `job_${index}`,
+      tool_call_id: `bash_${index}`,
+      command: "/private/internal/command --secret",
+      description,
+      status,
+      exit_code: code,
+      lifecycle: "monitored",
+      origin: "explicit",
+      stalled: false,
+      output_elided: false,
+      started_at_ms: 1,
+      duration_ms: 27,
+      log_uri: `artifact://jobs/job_${index}.log`,
+    };
+    const body =
+      "<system-reminder>Background job: Output tail: \\u001b[1m INTERNAL Full output</system-reminder>";
+    entries.push({
+      id: `entry_${index}`,
+      at_ms: 28,
+      job_notice: job,
+      message: { role: "Custom", content: [{ Text: body }] },
+    });
+    applyUpdate(view, { type: "job_finished", job });
+    applyUpdate(view, { type: "job_notified", entry_id: `entry_${index}`, at_ms: 28, job, body });
+  }
+  if (history) view.blocks = entriesToBlocks(entries);
+  view.blocks.push(
+    { kind: "text", id: "answer", text: "检查完成" },
+    { kind: "footer", id: "footer", finishReason: "Stop", atMs: 30 },
+  );
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(thread.getByText("2 issues")).toBeTruthy();
+  expect(thread.queryByText("启动浏览器")).toBeNull();
+  const groupButton = thread.getByRole("button", { name: /Background tasks.*2 issues/ });
+  // 聚合头只应保留一个左侧 chevron，避免与 RowHeader 内置箭头重复。
+  expect(groupButton.querySelectorAll("svg")).toHaveLength(1);
+  fireEvent.click(groupButton);
+  expect(thread.getByText("启动浏览器")).toBeTruthy();
+  expect(thread.getByText("timed out")).toBeTruthy();
+  expect(thread.getAllByText("View log")).toHaveLength(2);
+  expect(thread.container.textContent).not.toMatch(
+    /INTERNAL|Output tail|Full output|private|job_1|运行测试|启动开发服务|unknown/,
+  );
+  fireEvent.click(thread.getByRole("button", { name: "查看 启动浏览器 的日志" }));
+  expect(openLog).toHaveBeenCalledWith(info.id, {
+    kind: "resource",
+    uri: "artifact://jobs/job_1.log",
+  });
+  thread.unmount();
+});
 it("已完成的回复以静态 Markdown 渲染并保留语义内容", async () => {
   vi.stubGlobal(
     "ResizeObserver",

@@ -4,6 +4,7 @@
 // edit/write 给最多 6 行 diff。全部是纯函数，组件只负责画。
 
 import { type MsgKey, t } from "@/lib/i18n";
+import { jobFailed } from "@/lib/job-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { activitySnippet } from "@/lib/turn";
 import type {
@@ -177,7 +178,7 @@ export function preferBuiltinHint(tool: ToolBlock): PreferBuiltinHint | null {
 }
 
 export function toolFailed(tool: ToolBlock): boolean {
-  return tool.isError || tool.status === "error";
+  return tool.job ? jobFailed(tool.job) : tool.isError || tool.status === "error";
 }
 
 export function toolExpandable(tool: ToolBlock): boolean {

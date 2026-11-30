@@ -2,11 +2,19 @@
 // 正文按显示档位（隐藏 / 简略 / 完整，见 lib/tool-view.ts）露出；点标题在「完整 ↔
 // 当前档位的收起形态」之间切换。全局档位一变，行按新档位重建，手动展开随之收回。
 
-import { ChevronRightIcon, CircleAlertIcon, ForwardIcon, Loader2Icon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  ChevronRightIcon,
+  CircleAlertIcon,
+  CircleXIcon,
+  ForwardIcon,
+  Loader2Icon,
+} from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import { FOLD_HEIGHT_LIMIT, FoldPanel } from "@/components/chat/live-focus-label";
 import { NoticeScope, toolBody } from "@/components/chat/tool-views";
 import { PlainLines } from "@/components/common/plain-lines";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
@@ -21,6 +29,14 @@ import {
 import { parseLinkTarget } from "@/lib/file-target";
 import { clockTime, formatDuration } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
+import {
+  jobActive,
+  jobFailed,
+  jobLabel,
+  jobRunState,
+  jobStatusClass,
+  jobStatusLabel,
+} from "@/lib/job-view";
 import { openSessionSketch } from "@/lib/sketch-actions";
 import {
   BRIEF_BODY_ROWS,
@@ -46,7 +62,7 @@ import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { activitySnippet } from "@/lib/turn";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type { ImageSource, JobInfo, JobResult } from "@/protocol/types";
+import type { ImageSource, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
 import { openFile } from "@/store/files";
 import { openAgentTab } from "@/store/panel-actions";
@@ -181,14 +197,12 @@ function RowHeader({
         {verb}
       </span>
       {(target || scope || !inlineSuffix) && (
-        <span
-          className={cn("flex min-w-0 items-baseline gap-2 truncate", !inlineSuffix && "flex-1")}
-        >
+        <span className={cn("flex min-w-0 items-baseline gap-2", !inlineSuffix && "flex-1")}>
           {target &&
             (onTargetClick ? (
               <button
                 type="button"
-                className={cn("relative min-w-0 truncate text-left hover:text-foreground")}
+                className="relative min-w-0 truncate text-left hover:text-foreground"
                 title={targetTitle ?? target}
                 onClick={onTargetClick}
               >
@@ -202,8 +216,14 @@ function RowHeader({
                 {target}
               </span>
             ))}
+          {/* 次级说明按更高权重收缩，避免长描述压没主体，同时不锁死主体而把短附注挤到零宽。 */}
           {scope && (
-            <span className="shrink-0 truncate text-xs text-text-tertiary/70">{scope}</span>
+            <span
+              className="min-w-0 shrink-[3] truncate text-xs text-text-tertiary/70"
+              title={scope}
+            >
+              {scope}
+            </span>
           )}
         </span>
       )}
@@ -391,25 +411,57 @@ function toolSuffix(
       </span>
     );
   }
-  const bgBadge =
-    tool.job &&
-    tool.job.origin !== "foreground" &&
-    (tool.job.status === "running" || tool.job.status === "killing") ? (
-      <span className="font-mono text-2xs text-text-tertiary">
-        {t("act.bg_job", { id: tool.job.job_id })}
-      </span>
-    ) : null;
+  if (tool.job && !forwardHint) {
+    const job = tool.job;
+    const isBackground = job.origin !== "foreground";
+    if (jobActive(job)) {
+      const elapsed = Math.max(0, now - job.started_at_ms);
+      return (
+        <>
+          {tool.awaitingPermission ? (
+            <span className="text-2xs text-warn">{t("act.wait_auth")}</span>
+          ) : job.status === "killing" ? (
+            <>
+              <Loader2Icon className="size-3 animate-spin text-text-tertiary" />
+              <span className="text-2xs text-text-tertiary">{jobStatusLabel(job)}</span>
+            </>
+          ) : job.stalled ? (
+            <span className="text-2xs text-warn">{jobStatusLabel(job)}</span>
+          ) : (
+            <>
+              <Loader2Icon
+                className={cn(
+                  "size-3 animate-spin",
+                  isBackground ? "text-brand" : "text-text-tertiary",
+                )}
+              />
+              {isBackground && (
+                <span className="text-2xs text-text-tertiary">{jobStatusLabel(job)}</span>
+              )}
+            </>
+          )}
+          <Duration ms={elapsed} />
+        </>
+      );
+    }
+    // 前台正常完成不额外贴 `finished`，与历史回放及普通工具保持一致。
+    if (isBackground || job.status !== "exited" || job.exit_code !== 0) {
+      return (
+        <>
+          <span className={cn("text-2xs", jobStatusClass(job))}>{jobStatusLabel(job)}</span>
+          <Duration ms={job.duration_ms ?? tool.durationMs} />
+        </>
+      );
+    }
+  }
   if (tool.status === "running") {
-    const elapsed = tool.job?.started_at_ms ? Math.max(0, now - tool.job.started_at_ms) : undefined;
     return (
       <>
-        {bgBadge}
         {tool.awaitingPermission ? (
           <span className="text-2xs text-warn">{t("act.wait_auth")}</span>
         ) : (
           <Loader2Icon className="size-3 animate-spin text-text-tertiary" />
         )}
-        <Duration ms={elapsed} />
       </>
     );
   }
@@ -420,7 +472,6 @@ function toolSuffix(
   const total = addDiffTotals([tool], { added: 0, removed: 0 });
   return (
     <>
-      {bgBadge}
       {forwardHint && <PreferBuiltinBadge hint={forwardHint} />}
       {stat && (
         <span
@@ -453,9 +504,11 @@ function ToolRow({
 }) {
   const t = useT();
   const [level, setLevel] = useState(axis);
-  const now = useNow(tool.status === "running" && Boolean(tool.job));
+  const now = useNow(Boolean(tool.job && jobActive(tool.job)));
   const args = parseArgs(tool.arguments);
   const headline = toolHeadline(tool);
+  const target =
+    tool.job && tool.job.origin !== "foreground" ? jobLabel(tool.job) : headline.target;
   const forwardHint = preferBuiltinHint(tool);
   const redirect = forwardHint !== null;
   const failed = toolFailed(tool) && !redirect;
@@ -588,7 +641,7 @@ function ToolRow({
                 .replace(/[\\/]+$/, "")
                 .split(/[\\/]/)
                 .pop() || headline.target
-            : headline.target
+            : target
         }
         targetTitle={targetClick ? headline.target : undefined}
         scope={headline.scope}
@@ -817,6 +870,9 @@ function ToolGroupRow({
 
 /** `!cmd` 手动命令与 bash 工具同一套呈现。 */
 function bashAsTool(block: Extract<Block, { kind: "bash" }>): ToolBlock {
+  let status: ToolBlock["status"] = block.isError ? "error" : "completed";
+  if (block.job) status = jobRunState(block.job);
+  else if (block.output === undefined) status = "running";
   return {
     kind: "tool",
     id: block.id,
@@ -826,12 +882,7 @@ function bashAsTool(block: Extract<Block, { kind: "bash" }>): ToolBlock {
       command: block.command,
       exclude_from_context: Boolean(block.excludeFromContext),
     }),
-    status:
-      block.output === undefined && !block.job?.status?.includes("exited")
-        ? "running"
-        : block.isError
-          ? "error"
-          : "completed",
+    status,
     result: block.output ?? block.liveOutput,
     isError: Boolean(block.isError),
     images: [],
@@ -858,80 +909,85 @@ export function AgentResultCard({
   );
 }
 
-/** 任务通知的状态尾注：停滞优先（通知发出时任务仍在运行）。 */
-function jobNoticeStatus(job: JobInfo): string {
-  if (job.stalled) return t("act.job_stalled");
-  switch (job.status) {
-    case "exited":
-      return job.exit_code === null || job.exit_code === undefined
-        ? t("act.job_finished")
-        : t("act.job_exit", { code: job.exit_code });
-    case "killed":
-      return t("act.job_killed");
-    case "timed_out":
-      return t("act.job_timed_out");
-    default:
-      return t("act.job_running");
-  }
-}
-
-/** 任务通知卡片独立于处理过程；全局工具档位改变时收回手动展开。 */
-export function JobNoticeCard({ block }: { block: Extract<Block, { kind: "job-notice" }> }) {
-  const axis = usePrefs((state) => state.toolDetail);
-  return <JobNoticeRow key={`${block.id}:${axis}`} block={block} axis={axis} />;
-}
-
-function JobNoticeRow({
-  block,
-  axis,
+/** 后台异常只留摘要和日志入口；单条对齐 NoticeRow，多条对齐 WorkFold 发丝收纳。 */
+export function JobNoticeGroup({
+  blocks,
+  sessionId,
 }: {
-  block: Extract<Block, { kind: "job-notice" }>;
-  axis: DetailLevel;
+  blocks: Extract<Block, { kind: "job-notice" }>[];
+  sessionId: string;
 }) {
   const t = useT();
-  const [level, setLevel] = useState(axis);
-  const head = headLines(block.body, BRIEF_BODY_ROWS);
-  const lines = level === "full" ? block.body : head.lines.join("\n");
-  const job = block.job;
-  const failed =
-    job.status === "killed" ||
-    job.status === "timed_out" ||
-    (job.status === "exited" && job.exit_code !== 0);
+  const [open, setOpen] = useState(false);
+  const renderRow = ({ id, job }: Extract<Block, { kind: "job-notice" }>, standalone: boolean) => {
+    const label = jobLabel(job);
+    const failed = jobFailed(job);
+    return (
+      <div
+        key={id}
+        className={cn(
+          "flex min-w-0 items-center gap-2 text-ui text-muted-foreground",
+          standalone ? "min-h-7" : "min-h-6.5",
+        )}
+      >
+        {standalone &&
+          (failed ? (
+            <CircleXIcon className="size-3.5 shrink-0 text-destructive" />
+          ) : (
+            <AlertTriangleIcon className="size-3.5 shrink-0 text-warn" />
+          ))}
+        <span className="min-w-0 truncate" title={label}>
+          {label}
+        </span>
+        <span className={cn("shrink-0 text-xs", jobStatusClass(job))}>{jobStatusLabel(job)}</span>
+        <Duration ms={job.duration_ms ?? undefined} />
+        <button
+          type="button"
+          aria-label={t("act.job_view_log", { name: label })}
+          onClick={() => openFile(sessionId, { kind: "resource", uri: job.log_uri })}
+          className="-my-1 ml-auto shrink-0 py-1 text-xs text-brand transition-colors hover:text-brand/80"
+        >
+          {t("act.job_log")}
+        </button>
+      </div>
+    );
+  };
+  if (blocks.length === 1) return renderRow(blocks[0], true);
+  const anyFailed = blocks.some(({ job }) => jobFailed(job));
+  const atMs = blocks[0]?.atMs;
   return (
     <div>
-      <RowHeader
-        atMs={block.atMs}
-        verb={t("act.job_notice")}
-        target={job.job_id}
-        failed={failed}
-        emphasized
-        suffix={
-          <>
-            <span className="text-xs">{jobNoticeStatus(job)}</span>
-            <Duration ms={job.duration_ms ?? undefined} />
-          </>
-        }
-        interactive
-        open={level === "full"}
-        sticky
-        onToggle={() => setLevel(toggledLevel(axis, level))}
-      />
-      {level !== "hidden" && (
-        <Body>
-          <div className="rounded-lg bg-code px-3.5 py-2.5 text-sm text-muted-foreground">
-            <PlainLines text={lines} />
-            {level === "brief" && head.hidden > 0 && (
-              <button
-                type="button"
-                onClick={() => setLevel("full")}
-                className="mt-1 block text-2xs text-text-tertiary hover:text-foreground"
-              >
-                {t("act.more_lines", { n: head.hidden })}
-              </button>
+      <div className="group/row relative">
+        {atMs !== undefined && (
+          <span className="pointer-events-none absolute top-1.5 right-full mr-[calc(var(--moc-row-indent,0px)+0.75rem)] hidden whitespace-nowrap text-2xs tabular-nums text-text-tertiary opacity-0 transition-opacity group-hover/row:opacity-100 @min-[56rem]:block">
+            {clockTime(atMs)}
+          </span>
+        )}
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="flex h-7 max-w-full items-center gap-1.5 rounded-md text-left text-ui text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ChevronRightIcon
+            className={cn(
+              "size-3.5 shrink-0 text-text-tertiary motion-safe:transition-transform",
+              open && "rotate-90",
             )}
-          </div>
-        </Body>
-      )}
+          />
+          <span className="shrink-0">{t("act.background_tasks")}</span>
+          <span className={cn("shrink-0 text-xs", anyFailed ? "text-destructive" : "text-warn")}>
+            {t("act.job_issues", { n: blocks.length })}
+          </span>
+        </button>
+      </div>
+      <FoldPanel
+        open={open}
+        longList={blocks.length > FOLD_HEIGHT_LIMIT}
+        className="mt-1 ml-[7px] flex flex-col gap-0.5 border-l border-border-subtle pl-3"
+      >
+        {blocks.map((block) => renderRow(block, false))}
+      </FoldPanel>
     </div>
   );
 }

@@ -6,7 +6,12 @@
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
 import { routeOf } from "@/lib/route";
-import { attachEntryIds, entriesToBlocks, historyDiffs } from "@/lib/transcript-model";
+import {
+  attachEntryIds,
+  entriesToBlocks,
+  historyDiffs,
+  reconcileJobBlocks,
+} from "@/lib/transcript-model";
 import { clientListeners, rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
 import { type HistoryPageParams, loadHistoryPage } from "@/protocol/history";
@@ -277,7 +282,7 @@ export async function loadOlder(sessionId: string): Promise<void> {
     mutate(sessionId, (draft) => {
       const prefix = `p${page.entries[0]?.id ?? draft.seq}-`;
       const older = entriesToBlocks(page.entries, page.child_calls ?? [], prefix);
-      draft.blocks = [...older, ...draft.blocks];
+      draft.blocks = reconcileJobBlocks([...older, ...draft.blocks], Object.values(draft.jobs));
       draft.diffs = [...historyDiffs(older), ...draft.diffs];
       draft.hasMore = page.has_more;
       draft.beforeEntryId = page.entries[0]?.id;

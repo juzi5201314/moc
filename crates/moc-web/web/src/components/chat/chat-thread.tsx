@@ -34,7 +34,7 @@ import {
   ActivityGroup,
   AgentResultCard,
   imageSrc,
-  JobNoticeCard,
+  JobNoticeGroup,
   toggleKeepingHeader,
   turnDiffTotal,
 } from "@/components/chat/activity";
@@ -919,7 +919,9 @@ function AssistantTurn({
           <AgentResultCard key={segment.id} sessionId={context.sessionId} block={segment.block} />
         );
       case "job-notice":
-        return <JobNoticeCard key={segment.id} block={segment.block} />;
+        return (
+          <JobNoticeGroup key={segment.id} sessionId={context.sessionId} blocks={segment.blocks} />
+        );
       case "notice":
         return (
           <NoticeRow

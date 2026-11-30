@@ -2,6 +2,7 @@
 // 全部是纯函数（配合 immer 的 draft 直接修改），不碰网络与 DOM，便于单测。
 
 import { type MsgKey, t } from "@/lib/i18n";
+import { jobActive, jobFailed, jobNeedsAttention, jobRunState } from "@/lib/job-view";
 import type {
   AgentInfo,
   AgentMessageOutcome,
@@ -99,9 +100,8 @@ export type Block =
   | {
       kind: "job-notice";
       id: string;
-      entryId: string;
+      entryId?: string;
       job: JobInfo;
-      body: string;
       atMs: number;
     }
   | { kind: "goal-round"; id: string; round: number; body: string; atMs: number }
@@ -295,14 +295,6 @@ export function messageAttachments(message: Message): UserAttachment[] {
   });
 }
 
-/** 剥掉投递外壳：卡片自身已经表达「送达模型的提醒」，正文只留模型可见的部分。 */
-function stripReminderWrap(text: string): string {
-  if (text.startsWith("<system-reminder>") && text.endsWith("</system-reminder>")) {
-    return text.slice("<system-reminder>".length, -"</system-reminder>".length);
-  }
-  return text;
-}
-
 export function reasoningText(part: ContentPart): string {
   if (!("Reasoning" in part)) return "";
   const block = part.Reasoning;
@@ -373,12 +365,109 @@ function findBash(
   return undefined;
 }
 
-function applyJob(view: SessionView, job: JobInfo): void {
+/** 进程状态回填到原调用；工具调用返回不等于后台进程结束。 */
+function attachJob(block: ToolBlock | Extract<Block, { kind: "bash" }>, job: JobInfo): void {
+  block.job = job;
+  if (!jobActive(job)) {
+    block.isError = jobFailed(job);
+    block.durationMs = job.duration_ms ?? undefined;
+    if (block.kind === "tool") block.status = jobRunState(job);
+  }
+}
+
+function applyJob(
+  view: SessionView,
+  job: JobInfo,
+  notice?: { entryId: string; atMs: number },
+): void {
   view.jobs[job.job_id] = job;
   const tool = findTool(view.blocks, job.tool_call_id);
-  if (tool) tool.job = job;
+  if (tool) attachJob(tool, job);
   const bash = findBash(view, job.tool_call_id);
-  if (bash) bash.job = job;
+  if (bash) attachJob(bash, job);
+  const existing = view.blocks.find(
+    (block) => block.kind === "job-notice" && block.job.job_id === job.job_id,
+  );
+  if (existing?.kind === "job-notice") {
+    existing.job = job;
+    if (notice) existing.entryId = notice.entryId;
+  } else if (job.origin !== "foreground" && (notice || !jobActive(job) || jobNeedsAttention(job))) {
+    view.blocks.push({
+      kind: "job-notice",
+      id: nextId(view),
+      job,
+      entryId: notice?.entryId,
+      atMs: notice?.atMs ?? job.started_at_ms + (job.duration_ms ?? 0),
+    });
+  }
+}
+
+/** 全量任务快照回填（`job/list`）：更新 `view.jobs` 与已加载块状态，不把分页外历史终态任务尾插到最新轮次。 */
+export function syncJobsSnapshot(
+  view: SessionView,
+  jobs: JobInfo[],
+  outputs?: Record<string, string>,
+): void {
+  view.jobs = Object.fromEntries(jobs.map((job) => [job.job_id, job]));
+  for (const job of jobs) {
+    const tool = findTool(view.blocks, job.tool_call_id);
+    if (tool) attachJob(tool, job);
+    const bash = findBash(view, job.tool_call_id);
+    if (bash) attachJob(bash, job);
+    const existing = view.blocks.find(
+      (block) => block.kind === "job-notice" && block.job.job_id === job.job_id,
+    );
+    if (existing?.kind === "job-notice") {
+      existing.job = job;
+    } else if (
+      job.origin !== "foreground" &&
+      jobNeedsAttention(job) &&
+      (jobActive(job) || tool || bash)
+    ) {
+      view.blocks.push({
+        kind: "job-notice",
+        id: nextId(view),
+        job,
+        atMs: job.started_at_ms + (job.duration_ms ?? 0),
+      });
+    }
+    const tail = outputs?.[job.job_id];
+    if (tail !== undefined) {
+      if (tool) tool.liveOutput = tail;
+      if (bash) bash.liveOutput = tail;
+    }
+  }
+}
+
+/** 历史及跨页合并：首次出现的位置承载最新快照，并线性回填包含子调用的原工具。 */
+export function reconcileJobBlocks(blocks: Block[], current: Iterable<JobInfo> = []): Block[] {
+  const notices = new Map<string, Extract<Block, { kind: "job-notice" }>>();
+  const byCall = new Map<string, JobInfo>();
+  for (const block of blocks) {
+    if (block.kind !== "job-notice") continue;
+    const existing = notices.get(block.job.job_id);
+    if (existing) {
+      existing.job = block.job;
+      existing.entryId = block.entryId;
+    } else notices.set(block.job.job_id, block);
+    byCall.set(block.job.tool_call_id, block.job);
+  }
+  for (const job of current) {
+    byCall.set(job.tool_call_id, job);
+    const notice = notices.get(job.job_id);
+    if (notice) notice.job = job;
+  }
+  const visit = (block: Block) => {
+    if (block.kind !== "tool" && block.kind !== "bash") return;
+    const job = block.toolCallId ? byCall.get(block.toolCallId) : undefined;
+    if (job) attachJob(block, job);
+    if (block.kind === "tool") block.children.forEach(visit);
+  };
+  return blocks.filter((block) => {
+    if (block.kind === "job-notice") return notices.get(block.job.job_id) === block;
+    visit(block);
+    return true;
+  });
 }
 
 // ---------- 历史 → 块 ----------
@@ -423,6 +512,7 @@ export function entriesToBlocks(
       blocks.push({
         kind: "bash",
         id: nextId(),
+        toolCallId: entry.tool?.tool_call_id,
         command: entry.bash.command,
         excludeFromContext: entry.bash.exclude_from_context || undefined,
         output: messageText(message) || toolResultText(message),
@@ -455,14 +545,13 @@ export function entriesToBlocks(
       });
       continue;
     }
-    // 任务通知是送达模型的实质内容（Role::Custom），必须排在 Custom 过滤之前。
+    // 只读取结构化任务快照；给模型的提醒原文不进入对话展示模型。
     if (entry.job_notice) {
       blocks.push({
         kind: "job-notice",
         id: nextId(),
         entryId: entry.id,
         job: entry.job_notice,
-        body: stripReminderWrap(messageText(message)),
         atMs: entry.at_ms,
       });
       continue;
@@ -612,7 +701,7 @@ export function entriesToBlocks(
   for (const block of tools.values()) {
     if (block.status === "running") block.status = "cancelled";
   }
-  return blocks;
+  return reconcileJobBlocks(blocks);
 }
 
 /** `crates/moc-core/src/tools/plan.rs` 中 exit_plan 的成功结果：`Plan {id} (v{n}) is ready for review at {path}.` */
@@ -1095,8 +1184,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
         if (bash?.kind === "bash") {
           bash.output = update.result.content;
-          bash.isError = update.result.is_error;
-          if (update.duration_ms != null) bash.durationMs = update.duration_ms;
+          if (!bash.job || jobActive(bash.job)) {
+            bash.isError = update.result.is_error;
+            if (update.duration_ms != null) bash.durationMs = update.duration_ms;
+          }
           break;
         }
         block = newTool(nextId(view), update.tool_call_id, update.name, update.arguments, now);
@@ -1110,12 +1201,17 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       block.name = update.name;
       block.arguments = update.arguments;
       block.preview = undefined;
-      block.status = update.status;
       block.result = update.result.content;
-      block.isError = update.result.is_error;
       block.images = update.result.images ?? [];
-      block.durationMs = update.duration_ms ?? undefined;
       block.awaitingPermission = false;
+      // 后台/前台进程若已先落终态，迟到的 tool_finished 不能把已停止或异常状态覆写回去。
+      if (block.job && !jobActive(block.job)) {
+        attachJob(block, block.job);
+      } else {
+        block.status = update.status;
+        block.isError = update.result.is_error;
+        block.durationMs = update.duration_ms ?? undefined;
+      }
       if (update.diff) {
         block.diff = update.diff;
         view.diffs.push({
@@ -1340,43 +1436,16 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       if (bash) bash.liveOutput = update.tail;
       break;
     }
-    case "job_finished": {
-      const job = update.job;
-      applyJob(view, job);
-      const tool = findTool(view.blocks, job.tool_call_id);
-      if (tool) {
-        tool.status = job.exit_code === 0 ? "completed" : "error";
-        tool.isError = job.exit_code !== 0;
-        tool.durationMs = job.duration_ms ?? undefined;
-      }
-      const bash = findBash(view, job.tool_call_id);
-      if (bash) bash.durationMs = job.duration_ms ?? undefined;
-      // 前台命令的结果已随工具卡片落地，只有后台任务结束才推状态条。
-      if (job.origin !== "foreground") {
-        pushStatus(
-          view,
-          job.exit_code === 0 ? "info" : "warn",
-          t("tm.job_done", {
-            cmd: job.command,
-            code: job.exit_code ?? t("tm.code_unknown"),
-          }),
-        );
-      }
+    case "job_finished":
+      applyJob(view, update.job);
       break;
-    }
-    // 通知真正写进历史、随本轮提示送达模型时才落卡片；job_finished 的状态条
-    // 只管「进程结束了」，这张卡留痕的是投递内容本身。
-    case "job_notified": {
-      view.blocks.push({
-        kind: "job-notice",
-        id: nextId(view),
+    case "job_notified":
+      // 通知可能是较早的停滞快照；投递不能让实时任务状态倒退。
+      applyJob(view, view.jobs[update.job.job_id] ?? update.job, {
         entryId: update.entry_id,
-        job: update.job,
-        body: stripReminderWrap(update.body),
         atMs: update.at_ms,
       });
       break;
-    }
     case "steering_applied":
       view.blocks.push({
         kind: "user",

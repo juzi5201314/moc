@@ -15,6 +15,7 @@ import {
   createView,
   interruptLive,
   type SessionView,
+  syncJobsSnapshot,
   type UserAttachment,
 } from "@/lib/transcript-model";
 import { invalidateGitBranch } from "@/lib/use-git-branch";
@@ -420,19 +421,7 @@ export async function refreshJobs(sessionId: string): Promise<void> {
     withBlockChanges((state: TranscriptState) => {
       const view = state.bySession[sessionId];
       if (!view) return;
-      view.jobs = Object.fromEntries(result.jobs.map((job) => [job.job_id, job]));
-      for (const job of result.jobs) {
-        applyUpdate(view, { type: "job_updated", job });
-        const tail = result.outputs?.[job.job_id];
-        if (tail !== undefined) {
-          applyUpdate(view, {
-            type: "job_output",
-            job_id: job.job_id,
-            tool_call_id: job.tool_call_id,
-            tail,
-          });
-        }
-      }
+      syncJobsSnapshot(view, result.jobs, result.outputs);
     }),
   );
 }

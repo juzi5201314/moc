@@ -5,6 +5,7 @@
 
 import { firstChangedBlock } from "@/lib/block-changes";
 import { type MsgKey, t } from "@/lib/i18n";
+import { jobNeedsAttention } from "@/lib/job-view";
 import type { Block } from "@/lib/transcript-model";
 
 type UserBlock = Extract<Block, { kind: "user" }>;
@@ -20,7 +21,7 @@ export type Segment =
   | { kind: "plan"; id: string; block: PlanBlock }
   | { kind: "notice"; id: string; block: StatusBlock }
   | { kind: "agent-result"; id: string; block: Extract<Block, { kind: "agent-result" }> }
-  | { kind: "job-notice"; id: string; block: Extract<Block, { kind: "job-notice" }> };
+  | { kind: "job-notice"; id: string; blocks: Extract<Block, { kind: "job-notice" }>[] };
 
 export type Turn = {
   /** 轮次 id：优先用用户块，续接轮（开头没有用户块）退回首个块的 id。 */
@@ -49,9 +50,12 @@ function pushSegment(turn: Turn, block: Block): void {
     turn.segments.push({ kind: "agent-result", id: block.id, block });
     return;
   }
-  // 送达模型的任务通知同理：它是模型行动的依据，不是过程噪音。
+  // 成功与停止只更新原工具；每轮异常合成一个紧凑入口，不展示模型通知原文。
   if (block.kind === "job-notice") {
-    turn.segments.push({ kind: "job-notice", id: block.id, block });
+    if (!jobNeedsAttention(block.job)) return;
+    const group = turn.segments.find((segment) => segment.kind === "job-notice");
+    if (group?.kind === "job-notice") group.blocks.push(block);
+    else turn.segments.push({ kind: "job-notice", id: block.id, blocks: [block] });
     return;
   }
   // 告警与错误不藏进折叠组：用户必须一眼看到。
@@ -82,6 +86,7 @@ export function groupTurns(blocks: Block[]): Turn[] {
       current.footer = block;
       continue;
     }
+    if (block.kind === "job-notice" && !jobNeedsAttention(block.job)) continue;
     if (block.kind === "text") current.texts.push(block);
     else current.activity.push(block);
     pushSegment(current, block);
