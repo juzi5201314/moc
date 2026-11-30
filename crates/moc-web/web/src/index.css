@@ -434,12 +434,18 @@
   overflow-wrap: anywhere;
 }
 
-.moc-prose > * + * {
-  margin-top: 0.8em;
+/* 归零浏览器默认 p 与 Streamdown space-y-4 的外边距；用 :where 保持低特异性，
+   避免压过下方 > * + * 的段落间距。 */
+:where(.moc-prose) p {
+  margin: 0;
 }
 
-.moc-prose p {
-  margin: 0;
+.moc-prose > * {
+  margin-block: 0;
+}
+
+.moc-prose > * + * {
+  margin-top: 0.8em;
 }
 
 .moc-prose :is(blockquote, li) > p + p {
@@ -474,6 +480,18 @@
   line-height: 1.4;
   letter-spacing: -0.005em;
   color: var(--foreground);
+}
+.moc-prose
+  :is(
+    [data-streamdown="heading-1"],
+    [data-streamdown="heading-2"],
+    [data-streamdown="heading-3"],
+    [data-streamdown="heading-4"],
+    [data-streamdown="heading-5"],
+    [data-streamdown="heading-6"]
+  )
+  + * {
+  margin-top: 0.45em;
 }
 
 .moc-prose [data-streamdown="heading-1"] {
