@@ -152,7 +152,6 @@ export function ChatThread({
             running: view.running,
             hasMore: view.hasMore,
             loadingOlder: view.loadingOlder,
-            mismatch: view.mismatch,
             liveStartedAt: view.live?.startedAt,
           }
         : undefined;
@@ -201,7 +200,6 @@ export function ChatThread({
 type Row =
   | { kind: "older"; estimate: number }
   | { kind: "turn"; turnId: string; index: number; estimate: number }
-  | { kind: "mismatch"; estimate: number }
   | { kind: "perm"; request: PermissionRequestParams; estimate: number }
   | { kind: "ask"; request: AskParams; estimate: number };
 
@@ -211,8 +209,6 @@ function rowKey(row: Row): string {
       return "older";
     case "turn":
       return `turn:${row.turnId}`;
-    case "mismatch":
-      return "mismatch";
     case "perm":
       return `perm:${row.request.request_id}`;
     case "ask":
@@ -220,13 +216,10 @@ function rowKey(row: Row): string {
   }
 }
 
-type TranscriptView = NonNullable<ReturnType<typeof useTranscript.getState>["bySession"][string]>;
-
 /** ChatThread 选择器取出的视图子集；只含渲染行需要的字段。 */
 type RowsView = {
   hasMore: boolean;
   loadingOlder: boolean;
-  mismatch: TranscriptView["mismatch"];
   liveStartedAt?: number;
 };
 
@@ -252,7 +245,6 @@ function TranscriptRows({
   asks: readonly AskParams[];
   compact: boolean;
 }) {
-  const t = useT();
   const { scrollRef, stopScroll } = useStickToBottomContext();
   // 点开折叠的那一刻暂停虚拟器的末尾锚定，见 keepViewOnExpand。
   const [anchorEnd, setAnchorEnd] = useState(true);
@@ -263,11 +255,10 @@ function TranscriptRows({
     turnIds.forEach((turnId, index) => {
       rows.push({ kind: "turn", turnId, index, estimate: 240 });
     });
-    if (view.mismatch) rows.push({ kind: "mismatch", estimate: 36 });
     for (const request of permissions) rows.push({ kind: "perm", request, estimate: 160 });
     for (const request of asks) rows.push({ kind: "ask", request, estimate: 160 });
     return rows;
-  }, [view.hasMore, view.mismatch, turnIds, permissions, asks]);
+  }, [view.hasMore, turnIds, permissions, asks]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -301,16 +292,6 @@ function TranscriptRows({
             context={context}
           />
         );
-      case "mismatch":
-        return view.mismatch ? (
-          <div className="flex items-center gap-2 text-xs text-warn">
-            <AlertTriangleIcon className="size-3.5" />
-            {t("th.mismatch")}
-            {view.mismatch.fields
-              .map((field) => `${field.field} ${field.requested} → ${field.reported}`)
-              .join(t("act.sep"))}
-          </div>
-        ) : null;
       case "perm":
         return <PermissionCard sessionId={sessionId} request={row.request} />;
       case "ask":

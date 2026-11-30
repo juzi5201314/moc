@@ -26,7 +26,6 @@ import type {
   ToolStatus,
   TranscriptChildCall,
   TranscriptEntry,
-  UpstreamFieldMismatch,
   Usage,
 } from "@/protocol/types";
 
@@ -213,7 +212,6 @@ export type SessionView = {
   plans: PlanInfo[];
   agents: Record<string, AgentInfo>;
   diffs: ToolDiffRecord[];
-  mismatch: { fields: UpstreamFieldMismatch[]; atMs: number } | null;
   pluginNotice: { plugin: string; code: string; message: string } | null;
   /** 最近一次 plugin/list 结果；失败或未拉到为 null。composer 斜杠命令读它。 */
   plugins: PluginInfo[] | null;
@@ -241,7 +239,6 @@ export function createView(info: SessionInfo): SessionView {
     plans: [],
     agents: {},
     diffs: [],
-    mismatch: null,
     pluginNotice: null,
     plugins: null,
     context: null,
@@ -900,7 +897,6 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       };
       view.rewindable = null;
       view.running = true;
-      view.mismatch = null;
       break;
     case "mcp_connecting":
       ensureLive(view, update.prompt_id, now).mcpConnecting = update.servers.length
@@ -1381,9 +1377,6 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       });
       break;
     }
-    case "upstream_mismatch":
-      view.mismatch = { fields: update.fields, atMs: now };
-      break;
     case "steering_applied":
       view.blocks.push({
         kind: "user",

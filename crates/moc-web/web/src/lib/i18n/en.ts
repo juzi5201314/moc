@@ -147,7 +147,6 @@ export const en: Record<MsgKey, string> = {
   "th.undo": "Undo",
   "th.undo_failed": "Undo failed: {error}",
   "th.restored": "Rewound content restored.",
-  "th.mismatch": "Session content changed; rendering may lag the latest state.",
   "th.image_preview": "Preview",
   "th.image_attachment": "Image",
   "th.replying": "Replying",

@@ -144,7 +144,6 @@ export const zh = {
   "th.undo": "Undo",
   "th.undo_failed": "撤销失败：{error}",
   "th.restored": "已恢复回退的内容。",
-  "th.mismatch": "session 内容已更新，当前视图可能滞后于最新状态。",
   "th.image_preview": "Preview",
   "th.image_attachment": "Image",
   "th.replying": "Replying",
