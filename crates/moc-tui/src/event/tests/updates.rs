@@ -45,6 +45,9 @@ fn next_request_connection_retry_preserves_committed_text_and_thinking() {
                 prompt_id: "p".into(),
                 message: format!("连接失败 {attempt}/3"),
                 retry_in_ms: 1000,
+                attempt: Some(attempt),
+                max_attempts: Some(3),
+                reason: Some("连接失败".into()),
             },
         );
     }
@@ -137,6 +140,9 @@ fn tool_preview_promotes_in_place_and_cleans_only_unstarted_calls() {
             prompt_id: "p".into(),
             message: "重试".into(),
             retry_in_ms: 0,
+            attempt: None,
+            max_attempts: None,
+            reason: None,
         },
     );
     assert!(app.tool_block("a").is_some());
@@ -252,6 +258,7 @@ fn guard_notice_tone_follows_terminal() {
             prompt_id: "prompt_1".into(),
             message: "上游拒绝历史加密思考内容（thinking_signature_invalid），已自动剥离旧思考块并原地重试".into(),
             terminal: false,
+            transient: false,
         },
     );
     let Some(Block::Note { tone, .. }) = app.blocks.last().map(|entry| &entry.block) else {
@@ -265,6 +272,7 @@ fn guard_notice_tone_follows_terminal() {
             prompt_id: "prompt_1".into(),
             message: "已停止本次提示：检测到工具循环".into(),
             terminal: true,
+            transient: false,
         },
     );
     let Some(Block::Note { tone, .. }) = app.blocks.last().map(|entry| &entry.block) else {
@@ -707,13 +715,16 @@ fn automatic_retry_discards_only_current_preview() {
     app.push_block(Block::Assistant {
         text: "失败正文".into(),
     });
-    let message = "生成失败，2.5s 后重试（第 2/10 次），已丢弃之前的预览。\n上游超时";
+    let message = "2.5s 后重试（2/10），已丢弃未完成输出 · 上游超时";
     apply_update(
         &mut app,
         SessionUpdate::GenerationRetry {
             prompt_id: "p".into(),
             message: message.into(),
             retry_in_ms: 2500,
+            attempt: Some(2),
+            max_attempts: Some(10),
+            reason: Some("上游超时".into()),
         },
     );
     assert!(app.prompt_running);
@@ -739,7 +750,7 @@ fn automatic_retry_discards_only_current_preview() {
     assert!(app.tick_retry_wait());
     let (text, tone) = note(&app);
     assert_eq!(tone, NoteTone::Warn);
-    assert!(text.contains("1.4s 后重试（第 2/10 次）"), "{text}");
+    assert!(text.contains("1.4s 后重试（2/10）"), "{text}");
     assert_eq!(app.blocks.len(), 2, "倒数刷新不应追加新块");
 
     // 新一轮生成开始：便签定稿回 core 原文，倒数状态清掉。
@@ -758,13 +769,16 @@ fn connection_retry_before_generation_uses_existing_countdown() {
     use crate::transcript::{Block, NoteTone};
     let mut app = app_with_completion();
     app.prompt_running = true;
-    let message = "连接或请求失败，60.0s 后重试（第 2/10 次）。\n网络传输失败";
+    let message = "60.0s 后重试（2/10）· 网络传输失败";
     apply_update(
         &mut app,
         SessionUpdate::GenerationRetry {
             prompt_id: "p".into(),
             message: message.into(),
             retry_in_ms: 60000,
+            attempt: Some(2),
+            max_attempts: Some(10),
+            reason: Some("网络传输失败".into()),
         },
     );
     assert!(app.prompt_running);
@@ -773,7 +787,7 @@ fn connection_retry_before_generation_uses_existing_countdown() {
         std::time::Instant::now() + std::time::Duration::from_millis(1400);
     assert!(app.tick_retry_wait());
     assert!(
-        matches!(&app.blocks.last().unwrap().block, Block::Note { text, tone: NoteTone::Warn } if text.contains("1.4s 后重试（第 2/10 次）"))
+        matches!(&app.blocks.last().unwrap().block, Block::Note { text, tone: NoteTone::Warn } if text.contains("1.4s 后重试（2/10）"))
     );
     apply_update(
         &mut app,

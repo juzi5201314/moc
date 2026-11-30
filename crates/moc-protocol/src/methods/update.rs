@@ -175,14 +175,23 @@ pub enum SessionUpdate {
     GenerationStarted { prompt_id: String },
     /// 丢弃当前生成的未提交预览，等待自动重试；已完成的工具和会话内容不受影响。
     ///
-    /// `message` 是面向人的完整说明（含尝试次数与失败原因）；`retry_in_ms` 是距下次
-    /// 尝试的等待毫秒数，需要倒数展示的前端按它本地计时，不必解析 `message`。
+    /// `message` 是面向人的精简说明（供不解析结构化字段的前端直接展示）；`retry_in_ms`、
+    /// `attempt`、`max_attempts` 与 `reason` 供需要本地倒计时与自定义排版的前端直接使用。
     GenerationRetry {
         prompt_id: String,
         message: String,
         /// 距下次重试的等待毫秒数；缺省视为 0（旧 core 未提供时立即倒数到零）。
         #[serde(default)]
         retry_in_ms: u64,
+        /// 即将执行的尝试序号（含首次）；缺省表示旧 core 未提供。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u32>,
+        /// 本次重试预算允许的最大尝试次数。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_attempts: Option<u32>,
+        /// 单行精简失败原因（不含倒计时与多行诊断）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// 用户手动执行的命令开始；后续仍以 `ToolFinished` 回填结果。
     BashStarted {
@@ -265,6 +274,9 @@ pub enum SessionUpdate {
         prompt_id: String,
         message: String,
         terminal: bool,
+        /// 瞬态过程提醒（如等待首字节超时）；一旦开始输出、重试或结束应由前端自动移除。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        transient: bool,
     },
     /// 插件失败：加载或调用出错，且插件因此在本进程内停用。
     ///
@@ -862,10 +874,36 @@ mod tests {
             (
                 SessionUpdate::GenerationRetry {
                     prompt_id: "prompt_1".into(),
-                    message: "本次生成失败，2.5 秒后自动重试".into(),
+                    message: "2.5s 后重试（2/10）· HTTP 502 网关收到无效上游响应".into(),
                     retry_in_ms: 2500,
+                    attempt: Some(2),
+                    max_attempts: Some(10),
+                    reason: Some("HTTP 502 网关收到无效上游响应".into()),
                 },
-                json!({ "type": "generation_retry", "prompt_id": "prompt_1", "message": "本次生成失败，2.5 秒后自动重试", "retry_in_ms": 2500 }),
+                json!({
+                    "type": "generation_retry",
+                    "prompt_id": "prompt_1",
+                    "message": "2.5s 后重试（2/10）· HTTP 502 网关收到无效上游响应",
+                    "retry_in_ms": 2500,
+                    "attempt": 2,
+                    "max_attempts": 10,
+                    "reason": "HTTP 502 网关收到无效上游响应"
+                }),
+            ),
+            (
+                SessionUpdate::GuardNotice {
+                    prompt_id: "prompt_1".into(),
+                    message: "等待响应".into(),
+                    terminal: false,
+                    transient: true,
+                },
+                json!({
+                    "type": "guard_notice",
+                    "prompt_id": "prompt_1",
+                    "message": "等待响应",
+                    "terminal": false,
+                    "transient": true
+                }),
             ),
             (
                 SessionUpdate::Error {

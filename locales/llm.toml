@@ -332,12 +332,11 @@ hint = { zh = "此状态码不属于标准 HTTP 状态范围；请检查代理�
 encode = { zh = "构建请求失败：%{detail}", en = "Failed to build request: %{detail}" }
 transport = { zh = "网络传输失败：%{detail}", en = "Transport failed: %{detail}" }
 decode = { zh = "响应体解析失败：%{detail}", en = "Failed to decode response body: %{detail}" }
-api = { zh = "上游返回错误：%{detail}", en = "Upstream error: %{detail}" }
 stream = { zh = "流式响应异常：%{detail}", en = "Stream error: %{detail}" }
-retries_exhausted = { zh = "共尝试 %{attempts} 次（含首次）后仍失败：%{last}", en = "Failed after %{attempts} attempts (including the first): %{last}" }
-diagnostics_fmt = { zh = "\n请求诊断：%{stats}。", en = "\nRequest diagnostics: %{stats}." }
-upstream_msg = { zh = "\n上游消息：%{message}", en = "\nUpstream message: %{message}" }
-retry_after_fmt = { zh = "\n上游建议等待：%{secs} 秒（Retry-After）", en = "\nUpstream suggests waiting %{secs}s (Retry-After)" }
+retries_exhausted = { zh = "%{last}（共尝试 %{attempts} 次）", en = "%{last} (%{attempts} attempts)" }
+diagnostics_fmt = { zh = "\n请求诊断：%{stats}", en = "\nRequest: %{stats}" }
+upstream_msg = { zh = "\n上游消息：%{message}", en = "\nUpstream: %{message}" }
+retry_after_fmt = { zh = "\n建议等待：%{secs}s（Retry-After）", en = "\nRetry-After: %{secs}s" }
 hint_fmt = { zh = "\n排查建议：%{hint}", en = "\nHint: %{hint}" }
 loop_detected = { zh = "检测到%{channel}循环：%{detail}", en = "%{channel} loop detected: %{detail}" }
 channel_text = { zh = "正文", en = "text" }
@@ -422,8 +421,11 @@ body_too_large = { zh = "图片响应体超过大小上限（%{mib} MiB）", en 
 gemini_no_image = { zh = "Gemini 响应未包含生成图片（%{detail}）", en = "Gemini response contained no generated image (%{detail})" }
 
 [llm.img]
-diagnostics = { zh = "请求体 %{bytes} 字节（%{kib} KiB），图片 %{images} 张（历史 %{history} 张），图片 Base64 %{b64_before} → %{b64_after} 字节，非图片部分 %{other} 字节，本地请求上限 %{limit} 字节，等待 %{wait} 秒", en = "request body %{bytes} bytes (%{kib} KiB), %{images} images (%{history} from history), image Base64 %{b64_before} → %{b64_after} bytes, %{other} bytes outside images, local cap %{limit} bytes, waited %{wait}s" }
-remote_note = { zh = "；其中 %{count} 张是远端 URL，其下载体积无法从请求体判断", en = "; %{count} of them are remote URLs whose download size can't be inferred from the request body" }
+diag_body = { zh = "请求体 %{body}（上限 %{limit}）", en = "body %{body} (limit %{limit})" }
+diag_images = { zh = "，图片 %{images} 张", en = ", %{images} images" }
+diag_images_history = { zh = "，图片 %{images} 张（历史 %{history} 张）", en = ", %{images} images (%{history} from history)" }
+diag_wait = { zh = "，等待 %{wait}s", en = ", waited %{wait}s" }
+remote_note = { zh = "，含 %{count} 张远端 URL", en = ", %{count} remote URLs" }
 budget_short = { zh = "图片请求体预算不足，未发送：%{count} 张图片（历史 %{history} 张）共享 %{budget} 字节 Base64 预算，文本/工具/封套约 %{other} 字节；第 %{index} 张无法在保留细节的策略下压入预算。请分批处理、裁剪关注区域、压缩历史，或按网关实际限制调整模型 max_request_bytes。%{error}", en = "Image request budget too small, not sent: %{count} images (%{history} from history) share a %{budget}-byte Base64 budget, text/tools/envelope ~%{other} bytes; image #%{index} can't fit without dropping detail. Batch images, crop regions of interest, compact history, or set the model's max_request_bytes per the gateway's real limit. %{error}" }
 over_limit = { zh = "请求体超限，未发送：%{diagnostics}；图片 Base64 总预算 %{budget} 字节。请分批处理图片、压缩历史或按网关限制调整模型 max_request_bytes。", en = "Request body over the limit, not sent: %{diagnostics}; total image Base64 budget %{budget} bytes. Batch images, compact history, or set the model's max_request_bytes per the gateway limit." }
 data_url_base64 = { zh = "data URL 必须使用 Base64", en = "data URLs must use Base64" }

@@ -961,4 +961,60 @@ describe("applyUpdate", () => {
     expect(restored[1]).toMatchObject({ kind: "agent-message", from: "Scout", delivery: "woken" });
     expect(restored[2]).toMatchObject({ kind: "reasoning", durationMs: 2400, tokens: 512 });
   });
+
+  it("瞬态慢请求提醒原地更新并在输出/重试时自动清除，同回合重试清理旧终态错误", () => {
+    const view = createView(INFO);
+    view.blocks = [{ kind: "user", id: "u1", text: "你好", images: [], atMs: 0 }];
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p1", model: "m", at_ms: 1 }, 1);
+    applyUpdate(
+      view,
+      {
+        type: "guard_notice",
+        prompt_id: "p1",
+        message: "已等待 30s",
+        terminal: false,
+        transient: true,
+      },
+      2,
+    );
+    applyUpdate(
+      view,
+      {
+        type: "guard_notice",
+        prompt_id: "p1",
+        message: "已等待 60s",
+        terminal: false,
+        transient: true,
+      },
+      3,
+    );
+    expect(view.blocks.filter((b) => b.kind === "status")).toMatchObject([
+      { tone: "warn", text: "已等待 60s" },
+    ]);
+    // 收到模型输出即清除瞬态提醒
+    applyUpdate(
+      view,
+      { type: "assistant_delta", prompt_id: "p1", delta: { type: "text", delta: "hi" } },
+      4,
+    );
+    expect(view.blocks.some((b) => b.kind === "status")).toBe(false);
+
+    // 本回合失败后，再发起同回合重试（无新 user 块），应清掉旧错误块与错误 footer
+    applyUpdate(view, { type: "error", prompt_id: "p1", message: "HTTP 502", retryable: false }, 5);
+    applyUpdate(
+      view,
+      {
+        type: "prompt_finished",
+        prompt_id: "p1",
+        message: { role: "Assistant", content: [] },
+        finish_reason: { Other: "error" },
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+      6,
+    );
+    expect(view.blocks.filter((b) => b.kind === "status" && b.tone === "error")).toHaveLength(1);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p2", model: "m", at_ms: 7 }, 7);
+    expect(view.blocks.filter((b) => b.kind === "status")).toHaveLength(0);
+    expect(view.blocks.filter((b) => b.kind === "footer")).toHaveLength(0);
+  });
 });

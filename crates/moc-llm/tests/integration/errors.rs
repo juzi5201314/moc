@@ -416,7 +416,7 @@ async fn gateway_status_display_preserves_metadata_and_raw_response() {
         assert!(!display.contains("<html>"));
         assert!(display.contains("request_id=gateway-request"));
         assert!(display.contains("cf-ray=gateway-ray"));
-        assert!(display.contains("3 秒（Retry-After）"));
+        assert!(display.contains("3s（Retry-After）"));
         assert_eq!(api.raw_body.as_ref(), html);
         assert_eq!(request_count(&server).await, 1);
     }

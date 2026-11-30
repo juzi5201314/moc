@@ -1441,9 +1441,9 @@ cwd_invalid = { zh = "工作目录无效：%{error}", en = "Invalid working dire
 artifact_save_failed = { zh = "[E_ARTIFACT] 命令已执行，但保存输出失败：%{error}", en = "[E_ARTIFACT] Command ran, but saving its output failed: %{error}" }
 history_transfer = { zh = "历史传输失败：%{error}", en = "History transfer failed: %{error}" }
 plugin_prefix = { zh = "插件 `%{plugin}`：", en = "Plugin `%{plugin}`: " }
-# 会话工作区运行态通知：双语全英文，且保留 `%{secs}s (attempt %{attempt}/%{max})` 兼容 TUI 与 Web 倒计时解析
-retry_notice = { zh = "生成失败，%{secs}s 后重试（第 %{attempt}/%{max} 次），已丢弃之前的预览。\n%{message}", en = "Generation failed; retrying in %{secs}s (attempt %{attempt}/%{max}). Previous preview discarded.\n%{message}" }
-request_retry_notice = { zh = "连接或请求失败，%{secs}s 后重试（第 %{attempt}/%{max} 次）。\n%{message}", en = "Connection or request failed; retrying in %{secs}s (attempt %{attempt}/%{max}).\n%{message}" }
+# 会话工作区运行态通知：单行精简格式，且保留 `%{secs}s 后重试` / `%{secs}s (` 锚点兼容 TUI 倒计时解析
+retry_notice = { zh = "%{secs}s 后重试（%{attempt}/%{max}），已丢弃未完成输出 · %{message}", en = "Retrying in %{secs}s (%{attempt}/%{max}), partial output discarded · %{message}" }
+request_retry_notice = { zh = "%{secs}s 后重试（%{attempt}/%{max}）· %{message}", en = "Retrying in %{secs}s (%{attempt}/%{max}) · %{message}" }
 slow_request_warn = { zh = "已等待 model 响应 %{secs}s，请求仍在进行", en = "Waiting %{secs}s for model response; request continues" }
 tool_loop_redirect = { zh = "检测到无进展的工具循环，已引导 model 一次：%{detail}", en = "No-progress tool loop detected; redirected model once: %{detail}" }
 thinking_sig_stripped = { zh = "上游拒绝了历史 thinking 签名（thinking_signature_invalid），已移除旧 thinking 块并重试", en = "Upstream rejected historical thinking signature (thinking_signature_invalid); stripped old thinking blocks and retried" }

@@ -12,7 +12,7 @@ pub(super) async fn emit_request_retry(
     attempt: u32,
     max: u32,
     delay: Duration,
-    message: &str,
+    reason: &str,
 ) -> Result<(), RpcError> {
     update
         .emit(
@@ -24,10 +24,13 @@ pub(super) async fn emit_request_retry(
                     secs = format!("{:.1}", delay.as_secs_f64()),
                     attempt = attempt,
                     max = max,
-                    message = message,
+                    message = reason,
                 )
                 .into_owned(),
                 retry_in_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                attempt: Some(attempt),
+                max_attempts: Some(max),
+                reason: Some(reason.to_owned()),
             },
         )
         .await
@@ -72,6 +75,7 @@ impl RequestWarning {
                         prompt_id,
                         message: t!("core.err.slow_request_warn", secs = warn_secs).into_owned(),
                         terminal: false,
+                        transient: true,
                     },
                 )
                 .await;

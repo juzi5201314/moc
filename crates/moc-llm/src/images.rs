@@ -37,29 +37,76 @@ pub struct RequestDiagnostics {
     pub elapsed_ms: u64,
 }
 
+fn format_bytes(bytes: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB {
+        if bytes.is_multiple_of(MIB) {
+            format!("{} MiB", bytes / MIB)
+        } else {
+            format!("{:.1} MiB", bytes as f64 / MIB as f64)
+        }
+    } else if bytes >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 impl std::fmt::Display for RequestDiagnostics {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "{}",
             t!(
-                "llm.img.diagnostics",
-                bytes = self.body_bytes,
-                kib = format!("{:.1}", self.body_bytes as f64 / 1024.0),
-                images = self.images,
-                history = self.history_images,
-                b64_before = self.original_image_bytes,
-                b64_after = self.image_bytes,
-                other = self.body_bytes.saturating_sub(self.image_bytes),
-                limit = self.max_request_bytes,
-                wait = format!("{:.1}", self.elapsed_ms as f64 / 1000.0)
+                "llm.img.diag_body",
+                body = format_bytes(self.body_bytes),
+                limit = format_bytes(self.max_request_bytes),
             )
         )?;
+        // 仅在请求确实含图片时输出图片维度，避免无图请求刷屏零值诊断。
+        if self.images > 0 {
+            if self.history_images > 0 {
+                write!(
+                    f,
+                    "{}",
+                    t!(
+                        "llm.img.diag_images_history",
+                        images = self.images,
+                        history = self.history_images,
+                    )
+                )?;
+            } else {
+                write!(f, "{}", t!("llm.img.diag_images", images = self.images))?;
+            }
+            if self.image_bytes > 0 {
+                if self.original_image_bytes != self.image_bytes {
+                    write!(
+                        f,
+                        " (Base64 {} → {})",
+                        format_bytes(self.original_image_bytes),
+                        format_bytes(self.image_bytes),
+                    )?;
+                } else {
+                    write!(f, " (Base64 {})", format_bytes(self.image_bytes))?;
+                }
+            }
+        }
         if self.remote_images > 0 {
             write!(
                 f,
                 "{}",
                 t!("llm.img.remote_note", count = self.remote_images)
+            )?;
+        }
+        if self.elapsed_ms > 0 {
+            write!(
+                f,
+                "{}",
+                t!(
+                    "llm.img.diag_wait",
+                    wait = format!("{:.1}", self.elapsed_ms as f64 / 1000.0)
+                )
             )?;
         }
         Ok(())

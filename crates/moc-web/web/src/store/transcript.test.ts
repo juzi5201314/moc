@@ -98,9 +98,10 @@ describe("提示失败收尾", () => {
     expectIdle();
     expect(errors()).toHaveLength(1);
     expect(errors()[0]).toMatchObject({ text: authenticationError });
+    // 同回合重试应替换掉上一次的终态错误与失败尾注，不再叠加多张错误提示。
     await retrySession(info.id);
     expectIdle();
-    expect(errors()).toHaveLength(2);
+    expect(errors()).toHaveLength(1);
     expect(
       vi
         .mocked(rpc.call)
@@ -109,7 +110,7 @@ describe("提示失败收尾", () => {
     ).toEqual(["session/prompt", "session/retry"]);
     expect(
       useTranscript.getState().bySession[info.id].blocks.filter((block) => block.kind === "footer"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
   });
 
   it.each(["send", "retry", "reask"])(
@@ -126,8 +127,10 @@ describe("提示失败收尾", () => {
       else if (action === "retry") await retrySession(info.id);
       else await reanswerAsk(info.id, "ask_1");
       expectIdle();
-      expect(errors()).toHaveLength(2);
-      expect(errors()[1]).toMatchObject({ text: expect.stringContaining(authenticationError) });
+      // 新回合（send）保留上一回合的历史错误；同回合（retry / reask）清掉旧错误后只显示本次失败。
+      const expectedCount = action === "send" ? 2 : 1;
+      expect(errors()).toHaveLength(expectedCount);
+      expect(errors().at(-1)).toMatchObject({ text: expect.stringContaining(authenticationError) });
     },
   );
 

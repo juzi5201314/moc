@@ -133,7 +133,16 @@ export type Block =
       tone: StatusTone;
       text: string;
       retryable?: boolean;
-      retryWait?: { promptId: string; startedAt: number; deadline: number };
+      retryWait?: {
+        promptId: string;
+        startedAt: number;
+        deadline: number;
+        attempt?: number;
+        maxAttempts?: number;
+        reason?: string;
+      };
+      /** 瞬态过程提醒（如慢请求等待中）；恢复输出、重试或结束时自动移除。 */
+      transient?: { promptId: string };
       /** 前端命令的临时行内状态：始终可见，不折叠、不提供模型重试。 */
       localCommand?: boolean;
     }
@@ -687,12 +696,56 @@ function pushPromptStatus(
 }
 
 function clearRetryNotice(view: SessionView, promptId?: string): void {
-  view.blocks = view.blocks.filter(
-    (block) =>
-      block.kind !== "status" ||
-      !block.retryWait ||
-      (promptId !== undefined && block.retryWait.promptId !== promptId),
+  const matches = (block: Block): boolean =>
+    block.kind === "status" &&
+    Boolean(block.retryWait) &&
+    (promptId === undefined || block.retryWait?.promptId === promptId);
+  if (!view.blocks.some(matches)) return;
+  view.blocks = view.blocks.filter((block) => !matches(block));
+}
+
+function clearTransientNotice(view: SessionView, promptId?: string): void {
+  const matches = (block: Block): boolean =>
+    block.kind === "status" &&
+    Boolean(block.transient) &&
+    (promptId === undefined || block.transient?.promptId === promptId);
+  if (!view.blocks.some(matches)) return;
+  view.blocks = view.blocks.filter((block) => !matches(block));
+}
+
+function isErrorFooter(block: Block): boolean {
+  if (block.kind !== "footer") return false;
+  const finish = block.finishReason;
+  return Boolean(
+    finish && typeof finish === "object" && "Other" in finish && finish.Other === "error",
   );
+}
+
+/** 同一回合发起重试时，清除上一回失败残留的终态错误和错误尾注，避免新旧告警叠在一起。 */
+function clearTrailingTurnErrors(view: SessionView): void {
+  let turnStart = 0;
+  for (let index = view.blocks.length - 1; index >= 0; index--) {
+    const kind = view.blocks[index].kind;
+    if (kind === "user" || kind === "bash") {
+      turnStart = index + 1;
+      break;
+    }
+  }
+  if (turnStart >= view.blocks.length) return;
+  let changed = false;
+  const tail: Block[] = [];
+  for (let index = turnStart; index < view.blocks.length; index++) {
+    const block = view.blocks[index];
+    if (
+      (block.kind === "status" && block.tone === "error" && !block.localCommand) ||
+      isErrorFooter(block)
+    ) {
+      changed = true;
+      continue;
+    }
+    tail.push(block);
+  }
+  if (changed) view.blocks = [...view.blocks.slice(0, turnStart), ...tail];
 }
 
 function liveBlock(view: SessionView, kind: "text" | "reasoning"): Block | undefined {
@@ -742,6 +795,7 @@ function ensureLive(view: SessionView, promptId: string, now: number): LiveTurn 
 
 function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
   clearRetryNotice(view);
+  clearTransientNotice(view);
   const rewind = view.rewindable;
   const ids = new Set(rewind?.blockIds ?? view.live?.generationBlockIds ?? []);
   if (rewind) ids.add(rewind.footerId);
@@ -828,6 +882,8 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
   switch (update.type) {
     case "prompt_started":
       clearRetryNotice(view);
+      clearTransientNotice(view);
+      clearTrailingTurnErrors(view);
       view.live = {
         promptId: update.prompt_id,
         model: update.model,
@@ -846,6 +902,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "generation_started": {
       clearRetryNotice(view, update.prompt_id);
+      clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       closeReasoning(view, now);
       const live = ensureLive(view, update.prompt_id, now);
@@ -860,6 +917,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "generation_retry": {
+      clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       const live = ensureLive(view, update.prompt_id, now);
       if (!live.generationCommitted) {
@@ -883,6 +941,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         promptId: update.prompt_id,
         startedAt: now,
         deadline: now + (update.retry_in_ms ?? 0),
+        attempt: update.attempt ?? undefined,
+        maxAttempts: update.max_attempts ?? undefined,
+        reason: update.reason ?? undefined,
       };
       if (notice?.kind === "status") {
         notice.text = update.message;
@@ -914,6 +975,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           reasoning.tokens = delta.usage.reasoning_tokens;
         }
       } else if (delta.type === "reasoning") {
+        clearTransientNotice(view, update.prompt_id);
         let block = liveBlock(view, "reasoning");
         if (block?.kind !== "reasoning") {
           const id = nextId(view);
@@ -926,6 +988,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
         if (block?.kind === "reasoning") block.text += delta.delta;
       } else if (delta.type === "text") {
+        clearTransientNotice(view, update.prompt_id);
         closeReasoning(view, now);
         let block = live.textId ? liveBlock(view, "text") : undefined;
         if (block?.kind !== "text") {
@@ -944,6 +1007,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "tool_preview": {
+      clearTransientNotice(view, update.prompt_id);
       const live = ensureLive(view, update.prompt_id, now);
       let block = findTool(view.blocks, update.preview_id);
       if (!block) {
@@ -974,6 +1038,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "tool_started": {
+      clearTransientNotice(view, update.prompt_id);
       closeReasoning(view, now);
       if (view.live) view.live.generationCommitted = true;
       const existing = findTool(view.blocks, update.tool_call_id);
@@ -1078,6 +1143,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "prompt_finished": {
       clearRetryNotice(view, update.prompt_id);
+      clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       closeReasoning(view, now);
       const live = view.live;
@@ -1121,12 +1187,38 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "guard_notice":
-      if (update.terminal) clearRetryNotice(view, update.prompt_id);
-      if (update.terminal) resolveToolPreviews(view);
-      pushPromptStatus(view, update.prompt_id, update.terminal ? "error" : "warn", update.message);
+      if (update.terminal) {
+        clearRetryNotice(view, update.prompt_id);
+        clearTransientNotice(view, update.prompt_id);
+        resolveToolPreviews(view);
+      }
+      if (update.transient && !update.terminal) {
+        const existing = view.blocks.find(
+          (block) => block.kind === "status" && block.transient?.promptId === update.prompt_id,
+        );
+        if (existing?.kind === "status") {
+          existing.text = update.message;
+        } else {
+          view.blocks.push({
+            kind: "status",
+            id: nextId(view),
+            tone: "warn",
+            text: update.message,
+            transient: { promptId: update.prompt_id },
+          });
+        }
+      } else {
+        pushPromptStatus(
+          view,
+          update.prompt_id,
+          update.terminal ? "error" : "warn",
+          update.message,
+        );
+      }
       break;
     case "error":
       clearRetryNotice(view, update.prompt_id);
+      clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       pushPromptStatus(view, update.prompt_id, "error", update.message, update.retryable);
       break;
@@ -1335,6 +1427,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
 /** 断线时收尾：core 已经随连接取消了提示。 */
 export function interruptLive(view: SessionView): void {
   clearRetryNotice(view);
+  clearTransientNotice(view);
   resolveToolPreviews(view);
   if (!view.live && !view.running) return;
   for (const block of view.blocks) {

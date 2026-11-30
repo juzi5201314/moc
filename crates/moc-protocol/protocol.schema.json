@@ -4717,6 +4717,28 @@
             "Item"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Gemini 的 part 级思维签名（`thoughtSignature`），紧随宿主内容块（`Text` / `ToolCall`）之后保存。",
+          "properties": {
+            "ThoughtSignature": {
+              "properties": {
+                "signature": {
+                  "description": "上游返回的不透明签名。",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "signature"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ThoughtSignature"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7050,13 +7072,38 @@
           "type": "object"
         },
         {
-          "description": "丢弃当前生成的未提交预览，等待自动重试；已完成的工具和会话内容不受影响。\n\n`message` 是面向人的完整说明（含尝试次数与失败原因）；`retry_in_ms` 是距下次\n尝试的等待毫秒数，需要倒数展示的前端按它本地计时，不必解析 `message`。",
+          "description": "丢弃当前生成的未提交预览，等待自动重试；已完成的工具和会话内容不受影响。\n\n`message` 是面向人的精简说明（供不解析结构化字段的前端直接展示）；`retry_in_ms`、\n`attempt`、`max_attempts` 与 `reason` 供需要本地倒计时与自定义排版的前端直接使用。",
           "properties": {
+            "attempt": {
+              "description": "即将执行的尝试序号（含首次）；缺省表示旧 core 未提供。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "max_attempts": {
+              "description": "本次重试预算允许的最大尝试次数。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "message": {
               "type": "string"
             },
             "prompt_id": {
               "type": "string"
+            },
+            "reason": {
+              "description": "单行精简失败原因（不含倒计时与多行诊断）。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "retry_in_ms": {
               "default": 0,
@@ -7309,6 +7356,10 @@
               "type": "string"
             },
             "terminal": {
+              "type": "boolean"
+            },
+            "transient": {
+              "description": "瞬态过程提醒（如等待首字节超时）；一旦开始输出、重试或结束应由前端自动移除。",
               "type": "boolean"
             },
             "type": {
@@ -8947,7 +8998,7 @@
       "type": "object"
     },
     "Usage": {
-      "description": "token 用量。\n\n`input_tokens` 已做跨协议归一化，恒为完整输入量（含缓存命中与缓存写入部分）；\n其余字段保持上游原始语义：\n\n| 字段 | Chat 来源 | Anthropic 来源 | Responses 来源 |\n|---|---|---|---|\n| `input_tokens` | `prompt_tokens` | `input_tokens` + 缓存字段折入 | `input_tokens` |\n| `output_tokens` | `completion_tokens` | `output_tokens` | `output_tokens` |\n| `total_tokens` | `total_tokens` | 无对应字段 | `total_tokens` |\n| `cached_input_tokens` | `prompt_tokens_details.cached_tokens` | `cache_read_input_tokens` | `input_tokens_details.cached_tokens` |\n| `cache_creation_input_tokens` | 无 | `cache_creation_input_tokens` | 无 |\n| `reasoning_tokens` | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` |",
+      "description": "token 用量。\n\n`input_tokens` 已做跨协议归一化，恒为完整输入量（含缓存命中与缓存写入部分）；\n其余字段保持上游原始语义：\n\n| 字段 | Chat 来源 | Anthropic 来源 | Responses 来源 | Gemini 来源 |\n|---|---|---|---|---|\n| `input_tokens` | `prompt_tokens` | `input_tokens` + 缓存字段折入 | `input_tokens` | `promptTokenCount` + `toolUsePromptTokenCount` |\n| `output_tokens` | `completion_tokens` | `output_tokens` | `output_tokens` | `candidatesTokenCount` + `thoughtsTokenCount` |\n| `total_tokens` | `total_tokens` | 无对应字段 | `total_tokens` | `totalTokenCount` |\n| `cached_input_tokens` | `prompt_tokens_details.cached_tokens` | `cache_read_input_tokens` | `input_tokens_details.cached_tokens` | `cachedContentTokenCount` |\n| `cache_creation_input_tokens` | 无 | `cache_creation_input_tokens` | 无 | 无 |\n| `reasoning_tokens` | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` | `thoughtsTokenCount` |",
       "properties": {
         "cache_creation_input_tokens": {
           "description": "写入提示缓存的输入 token 数（Anthropic 专有）。",

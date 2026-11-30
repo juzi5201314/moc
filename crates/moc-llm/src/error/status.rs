@@ -124,16 +124,20 @@ pub(super) fn explanation(
     }
 }
 
-/// 显示层收敛长消息和控制字符；ApiError 的 message/raw_body 始终保留原值。
-pub(super) fn message_preview(message: &str) -> String {
+/// 判断上游错误体是否为 HTML 错误页（不适合塞入单行摘要）。
+pub(super) fn is_html_page(message: &str) -> bool {
     let trimmed = message.trim_start();
-    if trimmed
+    trimmed
         .get(..15)
         .is_some_and(|s| s.eq_ignore_ascii_case("<!doctype html>"))
         || trimmed
             .get(..5)
             .is_some_and(|s| s.eq_ignore_ascii_case("<html"))
-    {
+}
+
+/// 显示层收敛长消息和控制字符；ApiError 的 message/raw_body 始终保留原值。
+pub(super) fn message_preview(message: &str) -> String {
+    if is_html_page(message) {
         return t!("llm.status.html_page").into_owned();
     }
     let mut out = String::new();

@@ -62,7 +62,7 @@ it("已完成的回复以静态 Markdown 渲染并保留语义内容", async () 
   });
   thread.unmount();
 });
-it("连接退避在首个生成块之前显示重试原因及等待时长", async () => {
+it("连接退避在首个生成块之前显示单行重试倒计时及原因，多行详情默认折叠", async () => {
   vi.spyOn(Date, "now").mockReturnValue(1000);
   vi.stubGlobal(
     "ResizeObserver",
@@ -75,9 +75,15 @@ it("连接退避在首个生成块之前显示重试原因及等待时长", asyn
   const view = createView(info);
   view.blocks = [{ kind: "user", id: "question", text: "你好", images: [], atMs: 0 }];
   applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
-  const message =
-    "连接或请求失败，60.0 秒后自动重试（第 2/10 次尝试）。\n网络传输失败: http://127.0.0.1:1";
-  applyUpdate(view, { type: "generation_retry", prompt_id: "p", message, retry_in_ms: 60000 });
+  applyUpdate(view, {
+    type: "generation_retry",
+    prompt_id: "p",
+    message: "60.0s 后重试（2/10）· 网络传输失败: http://127.0.0.1:1",
+    retry_in_ms: 60000,
+    attempt: 2,
+    max_attempts: 10,
+    reason: "网络传输失败: http://127.0.0.1:1",
+  });
   useTranscript.setState({ bySession: { [info.id]: view } });
   const thread = render(
     <TooltipProvider>
@@ -85,8 +91,9 @@ it("连接退避在首个生成块之前显示重试原因及等待时长", asyn
     </TooltipProvider>,
   );
   await act(async () => {});
-  expect(thread.getByText(message.replace(/\s+/g, " "))).toBeTruthy();
-  expect(thread.container.textContent).toContain("2/10");
+  expect(thread.getByText("Retry in 60.0s (2/10)")).toBeTruthy();
+  expect(thread.container.textContent).toContain("网络传输失败: http://127.0.0.1:1");
+  expect(thread.queryByRole("button", { name: "Details" })).toBeNull();
   expect(view.running).toBe(true);
   expect(view.blocks.filter((block) => block.kind === "status")).toMatchObject([{ tone: "warn" }]);
   thread.unmount();
@@ -103,7 +110,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("连续重试复用同一卡片，中英文倒计时更新并在恢复生成后移除", async () => {
+it("连续重试复用同一行，结构化与旧文案倒计时均准确更新并在恢复生成后移除", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.stubGlobal(
     "ResizeObserver",
@@ -120,10 +127,10 @@ it("连续重试复用同一卡片，中英文倒计时更新并在恢复生成�
     applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
     const message = (attempt: number) =>
       language === "zh"
-        ? `连接或请求失败，99.0 秒后自动重试（第 ${attempt}/10 次尝试）。\n原因 ${attempt}`
-        : `Connection or request failed; retrying in 99.0s (attempt ${attempt}/10).\nReason ${attempt}`;
+        ? `99.0s 后重试（${attempt}/10）· 原因 ${attempt}`
+        : `Retrying in 99.0s (${attempt}/10) · Reason ${attempt}`;
     const expected = (attempt: number, seconds: string) =>
-      message(attempt).replace("99.0", seconds).replace(/\s+/g, " ");
+      message(attempt).replace("99.0", seconds);
     applyUpdate(view, {
       type: "generation_retry",
       prompt_id: "p",
@@ -138,6 +145,8 @@ it("连续重试复用同一卡片，中英文倒计时更新并在恢复生成�
     );
     await act(async () => {});
     const notice = thread.getByText(expected(2, "2.5"));
+    // 确认不再出现与原倒计时矛盾的额外 "Retry in ..." 追加行。
+    expect(thread.queryByText(/^Retry in/)).toBeNull();
     await act(async () => {
       vi.advanceTimersByTime(1000);
     });
@@ -172,6 +181,41 @@ it("连续重试复用同一卡片，中英文倒计时更新并在恢复生成�
     expect(notice.isConnected).toBe(false);
     thread.unmount();
   }
+});
+
+it("多行终态错误默认只显示摘要行，点击 Details 后展开完整诊断与建议", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "question", text: "你好", images: [], atMs: 0 },
+    {
+      kind: "status",
+      id: "err-1",
+      tone: "error",
+      text: "HTTP 502 网关收到无效上游响应（共尝试 10 次）\n上游消息：error code: 502 (code=internal_server_error)\n排查建议：检查网关状态。",
+    },
+  ];
+  view.running = false;
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(thread.getByText("HTTP 502 网关收到无效上游响应（共尝试 10 次）")).toBeTruthy();
+  expect(thread.queryByText(/error code: 502/)).toBeNull();
+  fireEvent.click(thread.getByRole("button", { name: "Details" }));
+  expect(thread.getByText(/error code: 502/)).toBeTruthy();
+  expect(thread.getByText(/排查建议：检查网关状态。/)).toBeTruthy();
+  thread.unmount();
 });
 
 it("空原因及零等待也显示倒计时，取消或 RPC 失败会移除重试卡片", async () => {

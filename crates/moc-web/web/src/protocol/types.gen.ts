@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 83fe443426fbb4e9
+// schema sha256: a613f1bb6ed923df
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -124,6 +124,14 @@ export type ReasoningBlock =
     }
   | {
       Item: ReasoningItem;
+    }
+  | {
+      ThoughtSignature: {
+        /**
+         * 上游返回的不透明签名。
+         */
+        signature: string;
+      };
     };
 /**
  * 图片来源。
@@ -772,8 +780,20 @@ export type SessionUpdate =
       type: "generation_started";
     }
   | {
+      /**
+       * 即将执行的尝试序号（含首次）；缺省表示旧 core 未提供。
+       */
+      attempt?: number | null;
+      /**
+       * 本次重试预算允许的最大尝试次数。
+       */
+      max_attempts?: number | null;
       message: string;
       prompt_id: string;
+      /**
+       * 单行精简失败原因（不含倒计时与多行诊断）。
+       */
+      reason?: string | null;
       /**
        * 距下次重试的等待毫秒数；缺省视为 0（旧 core 未提供时立即倒数到零）。
        */
@@ -906,6 +926,10 @@ export type SessionUpdate =
       message: string;
       prompt_id: string;
       terminal: boolean;
+      /**
+       * 瞬态过程提醒（如等待首字节超时）；一旦开始输出、重试或结束应由前端自动移除。
+       */
+      transient?: boolean;
       type: "guard_notice";
     }
   | {
@@ -5654,8 +5678,20 @@ export interface SessionUpdateParams {
         type: "generation_started";
       }
     | {
+        /**
+         * 即将执行的尝试序号（含首次）；缺省表示旧 core 未提供。
+         */
+        attempt?: number | null;
+        /**
+         * 本次重试预算允许的最大尝试次数。
+         */
+        max_attempts?: number | null;
         message: string;
         prompt_id: string;
+        /**
+         * 单行精简失败原因（不含倒计时与多行诊断）。
+         */
+        reason?: string | null;
         /**
          * 距下次重试的等待毫秒数；缺省视为 0（旧 core 未提供时立即倒数到零）。
          */
@@ -5788,6 +5824,10 @@ export interface SessionUpdateParams {
         message: string;
         prompt_id: string;
         terminal: boolean;
+        /**
+         * 瞬态过程提醒（如等待首字节超时）；一旦开始输出、重试或结束应由前端自动移除。
+         */
+        transient?: boolean;
         type: "guard_notice";
       }
     | {
@@ -6256,14 +6296,14 @@ export interface UnsteerResult {
  * `input_tokens` 已做跨协议归一化，恒为完整输入量（含缓存命中与缓存写入部分）；
  * 其余字段保持上游原始语义：
  *
- * | 字段 | Chat 来源 | Anthropic 来源 | Responses 来源 |
- * |---|---|---|---|
- * | `input_tokens` | `prompt_tokens` | `input_tokens` + 缓存字段折入 | `input_tokens` |
- * | `output_tokens` | `completion_tokens` | `output_tokens` | `output_tokens` |
- * | `total_tokens` | `total_tokens` | 无对应字段 | `total_tokens` |
- * | `cached_input_tokens` | `prompt_tokens_details.cached_tokens` | `cache_read_input_tokens` | `input_tokens_details.cached_tokens` |
- * | `cache_creation_input_tokens` | 无 | `cache_creation_input_tokens` | 无 |
- * | `reasoning_tokens` | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` |
+ * | 字段 | Chat 来源 | Anthropic 来源 | Responses 来源 | Gemini 来源 |
+ * |---|---|---|---|---|
+ * | `input_tokens` | `prompt_tokens` | `input_tokens` + 缓存字段折入 | `input_tokens` | `promptTokenCount` + `toolUsePromptTokenCount` |
+ * | `output_tokens` | `completion_tokens` | `output_tokens` | `output_tokens` | `candidatesTokenCount` + `thoughtsTokenCount` |
+ * | `total_tokens` | `total_tokens` | 无对应字段 | `total_tokens` | `totalTokenCount` |
+ * | `cached_input_tokens` | `prompt_tokens_details.cached_tokens` | `cache_read_input_tokens` | `input_tokens_details.cached_tokens` | `cachedContentTokenCount` |
+ * | `cache_creation_input_tokens` | 无 | `cache_creation_input_tokens` | 无 | 无 |
+ * | `reasoning_tokens` | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` | `thoughtsTokenCount` |
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Usage".

@@ -941,7 +941,7 @@ function AssistantTurn({
         return <JobNoticeCard key={segment.id} block={segment.block} />;
       case "notice":
         return (
-          <NoticeCard
+          <NoticeRow
             key={segment.id}
             block={segment.block}
             onRetry={
@@ -1058,7 +1058,19 @@ function AssistantTurn({
   );
 }
 
-function NoticeCard({
+const RETRY_SECONDS = /\d+(?:\.\d+)?(?= 秒后自动重试|s 后重试|s \((?:attempt )?\d+\/\d+\))/;
+
+/** 将多行通知拆成默认展示的单行摘要与可折叠详情；单行时 detail 为 undefined。 */
+function splitNoticeText(text: string): { summary: string; detail?: string } {
+  const trimmed = text.trim();
+  const newline = trimmed.indexOf("\n");
+  if (newline < 0) return { summary: trimmed };
+  const summary = trimmed.slice(0, newline).trim();
+  const detail = trimmed.slice(newline + 1).trim();
+  return detail ? { summary, detail } : { summary };
+}
+
+function NoticeRow({
   block,
   onRetry,
 }: {
@@ -1066,16 +1078,9 @@ function NoticeCard({
   onRetry?: () => void;
 }) {
   const t = useT();
+  const [open, setOpen] = useState(false);
   const now = useNow(Boolean(block.retryWait));
-  let text = block.text;
-  if (block.retryWait) {
-    const { deadline, startedAt } = block.retryWait;
-    const seconds = (Math.max(0, deadline - Math.max(now, startedAt)) / 1000).toFixed(1);
-    const duration = /\d+(?:\.\d+)?(?= 秒后自动重试|s \(attempt )/;
-    text = duration.test(text)
-      ? text.replace(duration, seconds)
-      : `${text}\n${t("th.retry_in", { n: seconds })}`;
-  }
+
   if (block.localCommand) {
     return (
       <div
@@ -1085,36 +1090,93 @@ function NoticeCard({
           block.tone === "error" ? "text-destructive" : "text-text-secondary",
         )}
       >
-        {text}
+        {block.text}
       </div>
     );
   }
+
   const error = block.tone === "error";
+  const parsed = splitNoticeText(block.text);
+  let lead = parsed.summary;
+  let secondary: string | undefined;
+  const detail = parsed.detail;
+
+  if (block.retryWait) {
+    const { deadline, startedAt, attempt, maxAttempts, reason } = block.retryWait;
+    const seconds = (Math.max(0, deadline - Math.max(now, startedAt)) / 1000).toFixed(1);
+    if (attempt !== undefined && maxAttempts !== undefined) {
+      lead = t("th.retry_attempt", { n: seconds, attempt, max: maxAttempts });
+      secondary = reason?.trim() || undefined;
+    } else if (!parsed.summary) {
+      lead = t("th.retry_in", { n: seconds });
+    } else if (RETRY_SECONDS.test(parsed.summary)) {
+      lead = parsed.summary.replace(RETRY_SECONDS, seconds);
+    } else {
+      lead = t("th.retry_in", { n: seconds });
+      secondary = parsed.summary;
+    }
+  }
+
   return (
-    <div
-      className={cn(
-        "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm leading-5",
-        error
-          ? "border-destructive/25 bg-destructive/6 text-destructive"
-          : "border-warn/25 bg-warn/8 text-warn",
-      )}
-    >
-      {error ? (
-        <CircleXIcon className="mt-0.5 size-4 shrink-0" />
-      ) : (
-        <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
-      )}
-      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{text}</span>
-      {onRetry && (
-        <Button
-          size="sm"
-          variant="outline"
-          className="-my-0.5 h-7 shrink-0 bg-card text-xs"
-          onClick={onRetry}
-        >
-          <RotateCcwIcon className="size-3.5" />
-          {t("th.retry_short")}
-        </Button>
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-start gap-2 text-ui leading-5">
+        {error ? (
+          <CircleXIcon className="mt-[3px] size-3.5 shrink-0 text-destructive" />
+        ) : (
+          <AlertTriangleIcon className="mt-[3px] size-3.5 shrink-0 text-warn" />
+        )}
+        <div className="min-w-0 flex-1 break-words">
+          <span
+            className={cn(
+              error
+                ? "text-destructive"
+                : block.retryWait
+                  ? "tabular-nums text-warn"
+                  : "text-muted-foreground",
+            )}
+          >
+            {lead}
+          </span>
+          {secondary && (
+            <span className="text-text-tertiary">
+              {" · "}
+              {secondary}
+            </span>
+          )}
+        </div>
+        {(detail || onRetry) && (
+          <div className="flex shrink-0 items-center gap-2">
+            {detail && (
+              <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => setOpen((value) => !value)}
+                className="inline-flex h-5 items-center gap-0.5 text-xs text-text-tertiary transition-colors hover:text-foreground"
+              >
+                <span>{t("th.details")}</span>
+                <ChevronRightIcon
+                  className={cn("size-3.5 motion-safe:transition-transform", open && "rotate-90")}
+                />
+              </button>
+            )}
+            {onRetry && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="-my-1 h-7 shrink-0 text-xs"
+                onClick={onRetry}
+              >
+                <RotateCcwIcon className="size-3.5" />
+                {t("th.retry_short")}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+      {detail && open && (
+        <div className="ml-[22px] whitespace-pre-wrap break-words rounded-xl bg-code px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">
+          {detail}
+        </div>
       )}
     </div>
   );

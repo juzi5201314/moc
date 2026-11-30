@@ -183,6 +183,7 @@ pub(crate) async fn run_prompt_with_lock(
                         prompt_id: prompt_id.clone(),
                         message: message.text(),
                         terminal: true,
+                        transient: false,
                     },
                 )
                 .await

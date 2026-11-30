@@ -257,6 +257,7 @@ pub(super) async fn run_prompt_locked(
                     prompt_id: prompt_id.clone(),
                     message,
                     terminal: false,
+                    transient: false,
                 },
             )
             .await
@@ -487,6 +488,7 @@ pub(super) async fn run_prompt_locked(
                         let prompt_id = &prompt_id;
                         let max = model.llm.retry.max_attempts;
                         async move {
+                            let summary = error.summary();
                             let _ = emit_request_retry(
                                 update,
                                 session_id,
@@ -494,7 +496,7 @@ pub(super) async fn run_prompt_locked(
                                 attempt,
                                 max,
                                 delay,
-                                &error.to_string(),
+                                &summary,
                             )
                             .await;
                         }
@@ -832,7 +834,7 @@ pub(super) async fn run_prompt_locked(
                             Some(&error.to_string()),
                         )
                         .await;
-                        let message = error.to_string();
+                        let reason = error.summary();
                         let delay = match retry_budget.next_delay(&model.llm.retry, error) {
                             Ok(delay) => delay,
                             Err(error) => {
@@ -849,6 +851,8 @@ pub(super) async fn run_prompt_locked(
                                 ));
                             }
                         };
+                        let next_attempt = retry_budget.attempts() + 1;
+                        let max_attempts = model.llm.retry.max_attempts;
                         update
                             .emit(
                                 params.session_id.clone(),
@@ -858,13 +862,16 @@ pub(super) async fn run_prompt_locked(
                                     message: t!(
                                         "core.err.retry_notice",
                                         secs = format!("{:.1}", delay.as_secs_f64()),
-                                        attempt = retry_budget.attempts() + 1,
-                                        max = model.llm.retry.max_attempts,
-                                        message = message
+                                        attempt = next_attempt,
+                                        max = max_attempts,
+                                        message = reason
                                     )
                                     .into_owned(),
                                     retry_in_ms: u64::try_from(delay.as_millis())
                                         .unwrap_or(u64::MAX),
+                                    attempt: Some(next_attempt),
+                                    max_attempts: Some(max_attempts),
+                                    reason: Some(reason),
                                 },
                             )
                             .await
@@ -1188,6 +1195,7 @@ pub(super) async fn run_prompt_locked(
                                 )
                                 .into_owned(),
                                 terminal: false,
+                                transient: false,
                             },
                         )
                         .await
@@ -1263,6 +1271,7 @@ async fn try_strip_old_reasoning(
                 prompt_id: prompt_id.to_owned(),
                 message: moc_i18n::t!("core.err.thinking_sig_stripped").into_owned(),
                 terminal: false,
+                transient: false,
             },
         )
         .await

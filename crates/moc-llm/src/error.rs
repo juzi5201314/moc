@@ -54,20 +54,32 @@ impl fmt::Display for LlmError {
             Self::Decode { message, .. } => {
                 write!(f, "{}", t!("llm.err.decode", detail = message))
             }
-            Self::Api(error) => {
-                write!(f, "{}", t!("llm.err.api", detail = error.to_string()))
-            }
+            Self::Api(error) => error.fmt(f),
             Self::Stream(detail) => write!(f, "{}", t!("llm.err.stream", detail = detail)),
             Self::Guard(violation) => violation.fmt(f),
-            Self::RetriesExhausted { attempts, last } => write!(
-                f,
-                "{}",
-                t!(
-                    "llm.err.retries_exhausted",
-                    attempts = *attempts,
-                    last = last.to_string()
-                )
-            ),
+            Self::RetriesExhausted { attempts, last } => {
+                let full = last.to_string();
+                match full.split_once('\n') {
+                    Some((head, tail)) => write!(
+                        f,
+                        "{}\n{tail}",
+                        t!(
+                            "llm.err.retries_exhausted",
+                            attempts = *attempts,
+                            last = head
+                        )
+                    ),
+                    None => write!(
+                        f,
+                        "{}",
+                        t!(
+                            "llm.err.retries_exhausted",
+                            attempts = *attempts,
+                            last = full
+                        )
+                    ),
+                }
+            }
         }
     }
 }
@@ -119,6 +131,32 @@ impl LlmError {
             _ => {}
         }
         self
+    }
+
+    /// 面向 UI 首行与自动重试通知的单行简洁摘要（不含多行诊断与排查建议）。
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Encode(detail) => {
+                t!("llm.err.encode", detail = first_line(detail)).into_owned()
+            }
+            Self::Transport(error) => {
+                t!("llm.err.transport", detail = first_line(error.message())).into_owned()
+            }
+            Self::Decode { message, .. } => {
+                t!("llm.err.decode", detail = first_line(message)).into_owned()
+            }
+            Self::Api(error) => error.summary(),
+            Self::Stream(detail) => {
+                t!("llm.err.stream", detail = first_line(detail)).into_owned()
+            }
+            Self::Guard(violation) => violation.to_string(),
+            Self::RetriesExhausted { attempts, last } => t!(
+                "llm.err.retries_exhausted",
+                attempts = *attempts,
+                last = last.summary()
+            )
+            .into_owned(),
+        }
     }
 
     /// 展开重试包装后的上游错误。
@@ -265,31 +303,105 @@ impl ApiError {
     }
 }
 
+const SUMMARY_MSG_CHARS: usize = 120;
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or(text).trim()
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> std::borrow::Cow<'_, str> {
+    match text.char_indices().nth(max_chars) {
+        Some((idx, _)) => {
+            let mut out = String::with_capacity(idx + '…'.len_utf8());
+            out.push_str(&text[..idx]);
+            out.push('…');
+            std::borrow::Cow::Owned(out)
+        }
+        None => std::borrow::Cow::Borrowed(text),
+    }
+}
+
+/// 上游消息仅重复 HTTP 状态码（如 `error code: 502`、`status 502`）时对首行摘要无增量。
+fn is_redundant_message(status: Option<u16>, preview: &str) -> bool {
+    let Some(status) = status else {
+        return false;
+    };
+    let lower = preview.trim().to_ascii_lowercase();
+    let code = status.to_string();
+    lower == code
+        || lower.strip_prefix("http ") == Some(code.as_str())
+        || lower.strip_prefix("status ") == Some(code.as_str())
+        || lower.strip_prefix("status: ") == Some(code.as_str())
+        || lower.strip_prefix("error ") == Some(code.as_str())
+        || lower.strip_prefix("error: ") == Some(code.as_str())
+        || lower.strip_prefix("error code: ") == Some(code.as_str())
+        || lower.strip_prefix("error code ") == Some(code.as_str())
+        || lower.strip_prefix("http error ") == Some(code.as_str())
+        || lower.strip_prefix("http status ") == Some(code.as_str())
+}
+
+impl ApiError {
+    /// 面向 UI 首行与自动重试通知的单行简洁摘要。
+    pub fn summary(&self) -> String {
+        let (title, _) = status::explanation(self.status, self.kind);
+        self.build_summary(&title).0
+    }
+
+    /// 返回 `(单行摘要, 上游消息预览, 摘要是否已完整包含上游消息)`。
+    fn build_summary(&self, title: &str) -> (String, Option<String>, bool) {
+        let mut out = match self.status {
+            Some(status) => format!("HTTP {status} {title}"),
+            None => title.to_owned(),
+        };
+        if self.message.is_empty() {
+            return (out, None, false);
+        }
+        let preview = status::message_preview(&self.message);
+        if status::is_html_page(&self.message) {
+            return (out, Some(preview), false);
+        }
+        let trimmed = preview.trim();
+        if trimmed.is_empty() || is_redundant_message(self.status, trimmed) {
+            return (out, Some(preview), false);
+        }
+        let short = truncate_chars(trimmed, SUMMARY_MSG_CHARS);
+        let included_full = short.len() == trimmed.len();
+        out.push_str(" · ");
+        out.push_str(&short);
+        (out, Some(preview), included_full)
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (title, hint) = status::explanation(self.status, self.kind);
-        match self.status {
-            Some(status) => write!(f, "HTTP {status} {title} [{}]", self.kind),
-            None => write!(f, "{title} [{}]", self.kind),
-        }?;
-        if !self.message.is_empty() {
+        let (summary, preview, included_full) = self.build_summary(&title);
+        f.write_str(&summary)?;
+
+        let mut meta = Vec::new();
+        if let Some(code) = &self.code {
+            meta.push(format!("code={code}"));
+        }
+        if let Some(request_id) = &self.request_id {
+            meta.push(format!("request_id={request_id}"));
+        }
+        if let Some(ray) = &self.gateway_id {
+            meta.push(format!("cf-ray={ray}"));
+        }
+
+        if let Some(preview) = preview {
+            if !included_full || !meta.is_empty() {
+                write!(f, "{}", t!("llm.err.upstream_msg", message = preview))?;
+                if !meta.is_empty() {
+                    write!(f, " ({})", meta.join(", "))?;
+                }
+            }
+        } else if !meta.is_empty() {
             write!(
                 f,
                 "{}",
-                t!(
-                    "llm.err.upstream_msg",
-                    message = status::message_preview(&self.message)
-                )
+                t!("llm.err.upstream_msg", message = meta.join(", "))
             )?;
-        }
-        if let Some(code) = &self.code {
-            write!(f, " (code={code})")?;
-        }
-        if let Some(request_id) = &self.request_id {
-            write!(f, " (request_id={request_id})")?;
-        }
-        if let Some(ray) = &self.gateway_id {
-            write!(f, " (cf-ray={ray})")?;
         }
         if let Some(delay) = self.retry_after {
             write!(
@@ -730,16 +842,35 @@ mod tests {
         err.code = Some("insufficient_quota".into());
         err.request_id = Some("req_1".into());
         let display = err.to_string();
-        assert!(display.starts_with("HTTP 429 额度耗尽 [QuotaExceeded]"));
-        assert!(display.contains("You exceeded your current quota"));
+        assert!(display.starts_with("HTTP 429 额度耗尽 · You exceeded your current quota\n"));
         assert!(display.contains("code=insufficient_quota"));
         assert!(display.contains("request_id=req_1"));
         assert!(display.contains("检查供应商账户余额"));
 
+        let mut redundant = ApiError::new(
+            Some(502),
+            ApiErrorKind::ServerError,
+            "error code: 502",
+            "",
+        );
+        redundant.code = Some("internal_server_error".into());
+        redundant.request_diagnostics = Some(crate::RequestDiagnostics {
+            body_bytes: 304_285,
+            max_request_bytes: 50 * 1024 * 1024,
+            elapsed_ms: 17_200,
+            ..Default::default()
+        });
+        assert_eq!(redundant.summary(), "HTTP 502 网关收到无效上游响应");
+        let redundant_display = redundant.to_string();
+        assert!(redundant_display.starts_with("HTTP 502 网关收到无效上游响应\n"));
+        assert!(redundant_display.contains("error code: 502 (code=internal_server_error)"));
+        assert!(redundant_display.contains("请求体 297.2 KiB（上限 50 MiB），等待 17.2s"));
+        assert!(!redundant_display.contains("图片 0 张"));
+
         let streamed = ApiError::new(None, ApiErrorKind::Overloaded, "overloaded_error", "");
         let display = streamed.to_string();
-        assert!(display.starts_with("服务过载 [Overloaded]"));
-        assert!(display.contains("overloaded_error"));
+        assert!(display.starts_with("服务过载 · overloaded_error\n"));
+        assert!(!display.contains("上游消息："));
     }
 
     #[test]
@@ -768,12 +899,11 @@ mod tests {
             exhausted.api_error().map(|err| err.kind),
             Some(ApiErrorKind::ServerError)
         );
-        assert!(exhausted.to_string().contains("unavailable"));
-        assert!(
-            exhausted
-                .to_string()
-                .contains("共尝试 3 次（含首次）后仍失败"),
-            "{exhausted}"
+        let text = exhausted.to_string();
+        assert!(text.starts_with("HTTP 503 服务暂不可用 · unavailable（共尝试 3 次）\n"), "{text}");
+        assert_eq!(
+            exhausted.summary(),
+            "HTTP 503 服务暂不可用 · unavailable（共尝试 3 次）"
         );
 
         let encode = LlmError::Encode("缺少 max_tokens".into());
