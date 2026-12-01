@@ -388,6 +388,9 @@ pub(super) async fn session_unload(
         workflows.shutdown().await;
     }
     runtime.jobs.kill_all().await;
+    if !state.session.is_subagent() {
+        core.inner.browser.close_session(&params.session_id).await;
+    }
     core.inner
         .sessions
         .unload_locked(&params.session_id, &record);
@@ -469,6 +472,9 @@ pub(super) async fn session_delete(
         workflows.shutdown().await;
     }
     runtime.jobs.kill_all().await;
+    if !state.session.is_subagent() {
+        core.inner.browser.close_session(&params.session_id).await;
+    }
     core.inner
         .sessions
         .delete_locked(&params.session_id, &record)

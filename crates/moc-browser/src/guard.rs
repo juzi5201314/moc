@@ -1,7 +1,15 @@
-//! 安全守卫：导航 URL 协议/云元数据 IP/域名黑名单拦截，以及上传文件路径边界校验。
+//! 安全守卫：导航 URL 协议/云元数据 IP（含 DNS 解析与运行时连接目标兜底）/域名黑名单拦截，
+//! 以及结合调用方文件读取沙盒策略的上传文件路径边界校验。
 
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::{Mutex, RwLock};
 
 use crate::BrowserError;
 
@@ -14,27 +22,161 @@ const METADATA_HOSTS: &[&str] = &[
     "instance-data.ec2.internal",
 ];
 
-/// URL 导航守卫：放行 `http(s)://` 与 `about:blank`，硬拒危险 scheme、云元数据 IP 与黑名单域名。
+/// DNS 解析结果短 TTL 缓存时长（兼顾性能与降低 DNS Rebinding 窗口）。
+const DNS_CACHE_TTL: Duration = Duration::from_secs(10);
+/// DNS 缓存容量上限，防止长期运行内存无限增长。
+const DNS_CACHE_CAPACITY: usize = 512;
+/// 单次 DNS 校验超时，防止异常解析拖垮请求拦截。
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+type DnsCacheMap = HashMap<String, (Instant, Vec<IpAddr>)>;
+
+/// URL 导航守卫：放行 `http(s)://` 与 `about:blank`，硬拒危险 scheme、云元数据 IP/DNS 别名与黑名单域名。
 #[derive(Debug, Clone, Default)]
 pub struct UrlGuard {
     /// 规范化后的域名规则（小写；`*.example.com` 表示匹配该域及所有子域）。
     deny_domains: Vec<String>,
+    /// 运行时通过 DNS 校验或实际连接 `remoteIPAddress` 发现指向云元数据 IP 的主机名。
+    runtime_metadata_hosts: Arc<RwLock<HashSet<String>>>,
+    /// 短 TTL DNS 解析结果缓存（host -> (expires_at, ips)）。
+    dns_cache: Arc<Mutex<DnsCacheMap>>,
 }
 
 impl UrlGuard {
     pub fn new(deny_domains: &[String]) -> Self {
-        let normalized = deny_domains
-            .iter()
-            .map(|raw| raw.trim().trim_end_matches('.').to_ascii_lowercase())
-            .filter(|entry| !entry.is_empty())
-            .collect();
+        let normalized = Self::normalize_domains(deny_domains);
         Self {
             deny_domains: normalized,
+            runtime_metadata_hosts: Arc::new(RwLock::new(HashSet::new())),
+            dns_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// 按浏览器 URL 规则规范化后校验，并返回同一规范化 URL，避免校验与导航解释不一致。
+    fn normalize_domains(deny_domains: &[String]) -> Vec<String> {
+        deny_domains
+            .iter()
+            .map(|raw| raw.trim().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|entry| !entry.is_empty())
+            .collect()
+    }
+
+    /// 就地更新 `deny_domains`，保留运行时已学习的元数据域名动态封禁表与 DNS 缓存。
+    pub fn update_deny_domains(&mut self, deny_domains: &[String]) {
+        let normalized = Self::normalize_domains(deny_domains);
+        if self.deny_domains != normalized {
+            self.deny_domains = normalized;
+        }
+    }
+
+    /// 动态将已确认指向云元数据 IP 的主机名加入封禁集合（防 DNS Rebinding 后续复发）。
+    pub fn block_metadata_host(&self, host: &str) {
+        let norm = host.trim().trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+        if !norm.is_empty() {
+            self.runtime_metadata_hosts.write().insert(norm.clone());
+            self.dns_cache.lock().remove(&norm);
+        }
+    }
+
+    /// 同步校验：按浏览器 URL 规则规范化并拦截危险 scheme、字面元数据 IP、已知元数据主机名与 `deny_domains`。
     pub fn check(&self, raw: &str) -> Result<String, BrowserError> {
+        let (normalized, _) = self.check_static_parts(raw)?;
+        Ok(normalized)
+    }
+
+    /// 异步校验：在静态检查之外对非字面 IP 主机名执行 DNS 解析，阻断解析至云元数据 IP 的域名别名。
+    pub async fn check_async(&self, raw: &str) -> Result<String, BrowserError> {
+        self.check_with_resolver(raw, |host, port| async move {
+            match tokio::time::timeout(DNS_LOOKUP_TIMEOUT, tokio::net::lookup_host((host, port)))
+                .await
+            {
+                Ok(Ok(addrs)) => Ok(addrs.map(|addr| addr.ip()).collect()),
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "DNS lookup timed out",
+                )),
+            }
+        })
+        .await
+    }
+
+    /// 带可注入解析器的异步 URL 校验（便于单测确定性验证 DNS 别名指向云元数据 IP）。
+    pub async fn check_with_resolver<F, Fut>(
+        &self,
+        raw: &str,
+        resolver: F,
+    ) -> Result<String, BrowserError>
+    where
+        F: FnOnce(String, u16) -> Fut,
+        Fut: Future<Output = std::io::Result<Vec<IpAddr>>>,
+    {
+        let (normalized, host_port) = self.check_static_parts(raw)?;
+        let Some((host, port)) = host_port else {
+            return Ok(normalized);
+        };
+        // 字面 IP 已在静态阶段校验完毕，无需 DNS 查询。
+        if host.parse::<IpAddr>().is_ok() {
+            return Ok(normalized);
+        }
+
+        let now = Instant::now();
+        let cached = {
+            let mut cache = self.dns_cache.lock();
+            match cache.get(&host) {
+                Some((expires, ips)) if *expires > now => Some(ips.clone()),
+                Some(_) => {
+                    cache.remove(&host);
+                    None
+                }
+                None => None,
+            }
+        };
+
+        let ips = if let Some(ips) = cached {
+            ips
+        } else {
+            match resolver(host.clone(), port).await {
+                Ok(ips) => {
+                    let mut cache = self.dns_cache.lock();
+                    if cache.len() >= DNS_CACHE_CAPACITY {
+                        cache.retain(|_, (exp, _)| *exp > now);
+                        if cache.len() >= DNS_CACHE_CAPACITY {
+                            cache.clear();
+                        }
+                    }
+                    cache.insert(host.clone(), (now + DNS_CACHE_TTL, ips.clone()));
+                    ips
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                    // DNS 超时采取 fail-closed，防止攻击者用慢速权威 DNS 绕过元数据校验。
+                    return Err(BrowserError::BlockedUrl {
+                        url: raw.to_owned(),
+                        reason: format!(
+                            "DNS lookup for `{host}` timed out while verifying cloud metadata policy"
+                        ),
+                    });
+                }
+                Err(_) => {
+                    // 明确无法解析的域名在浏览器侧同样无法连通；不误杀离线 mock 域名。
+                    return Ok(normalized);
+                }
+            }
+        };
+
+        if let Some(meta_ip) = ips.into_iter().find(|&ip| is_cloud_metadata_ip(ip)) {
+            self.block_metadata_host(&host);
+            return Err(BrowserError::BlockedUrl {
+                url: raw.to_owned(),
+                reason: format!(
+                    "domain `{host}` resolves to cloud metadata IP `{meta_ip}` and is blocked"
+                ),
+            });
+        }
+
+        Ok(normalized)
+    }
+
+    fn check_static_parts(&self, raw: &str) -> Result<(String, Option<(String, u16)>), BrowserError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err(BrowserError::BlockedUrl {
@@ -49,7 +191,7 @@ impl UrlGuard {
             });
         }
         if trimmed.eq_ignore_ascii_case("about:blank") {
-            return Ok("about:blank".to_owned());
+            return Ok(("about:blank".to_owned(), None));
         }
 
         let url = reqwest::Url::parse(trimmed).map_err(|err| BrowserError::BlockedUrl {
@@ -69,7 +211,9 @@ impl UrlGuard {
         // URL 已完成百分号解码、IDNA 与变形 IPv4 规范化；IPv6 host_str 仍带方括号。
         let host_lower = host.trim_matches(['[', ']']).trim_end_matches('.');
 
-        if is_cloud_metadata_host(host_lower) {
+        if is_cloud_metadata_host(host_lower)
+            || self.runtime_metadata_hosts.read().contains(host_lower)
+        {
             return Err(BrowserError::BlockedUrl {
                 url: raw.to_owned(),
                 reason: format!("cloud metadata endpoint `{host_lower}` is blocked"),
@@ -85,7 +229,8 @@ impl UrlGuard {
             });
         }
 
-        Ok(url.to_string())
+        let port = url.port_or_known_default().unwrap_or(80);
+        Ok((url.to_string(), Some((host_lower.to_owned(), port))))
     }
 
     fn matched_deny_domain(&self, host: &str) -> Option<&str> {
@@ -116,7 +261,8 @@ fn is_cloud_metadata_host(host: &str) -> bool {
     false
 }
 
-fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+/// 判断 IP 是否命中云厂商实例元数据端点（AWS / GCP / Azure / 阿里云及 IPv6 映射地址）。
+pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_metadata_v4(v4),
         IpAddr::V6(v6) => {
@@ -138,19 +284,47 @@ fn is_metadata_v4(v4: Ipv4Addr) -> bool {
     )
 }
 
-/// 文件上传边界守卫：`setInputFiles` 只允许位于当前工作区或会话上传目录内的普通文件。
-#[derive(Debug, Clone)]
+type ReadPolicyFn = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
+/// 文件上传边界守卫：`setInputFiles` 只允许位于允许根目录（工作区 / 当前或根会话上传目录）
+/// 内的普通文件，并可选叠加调用方的文件读取沙盒策略（如 `sandbox.deny_read_paths`）。
+#[derive(Clone)]
 pub struct UploadGuard {
     allowed_roots: Vec<PathBuf>,
+    read_policy: Option<ReadPolicyFn>,
+}
+
+impl fmt::Debug for UploadGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UploadGuard")
+            .field("allowed_roots", &self.allowed_roots)
+            .field("has_read_policy", &self.read_policy.is_some())
+            .finish()
+    }
 }
 
 impl UploadGuard {
     pub fn new(roots: impl IntoIterator<Item = PathBuf>) -> Self {
-        let allowed_roots = roots
-            .into_iter()
-            .filter_map(|root| std::fs::canonicalize(&root).ok().or(Some(root)))
-            .collect();
-        Self { allowed_roots }
+        let mut allowed_roots = Vec::new();
+        for root in roots {
+            let normalized = std::fs::canonicalize(&root).unwrap_or(root);
+            if !allowed_roots.iter().any(|existing| existing == &normalized) {
+                allowed_roots.push(normalized);
+            }
+        }
+        Self {
+            allowed_roots,
+            read_policy: None,
+        }
+    }
+
+    /// 挂载额外的文件读取策略回调（传入已规范化后的真实路径），复用宿主的沙盒拒读校验。
+    pub fn with_read_policy<F>(mut self, policy: F) -> Self
+    where
+        F: Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
+    {
+        self.read_policy = Some(Arc::new(policy));
+        self
     }
 
     /// 规范化并校验一批待上传文件路径。
@@ -191,13 +365,22 @@ impl UploadGuard {
                 });
             }
             let inside = self.allowed_roots.iter().any(|root| {
-                let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-                canonical.starts_with(&root)
+                std::fs::canonicalize(root)
+                    .ok()
+                    .is_some_and(|canon_root| canonical.starts_with(&canon_root))
             });
             if !inside {
                 return Err(BrowserError::BlockedUpload {
                     path: raw.clone(),
                     reason: "file is outside the workspace and session upload directories".into(),
+                });
+            }
+            if let Some(policy) = &self.read_policy
+                && let Err(reason) = policy(&canonical)
+            {
+                return Err(BrowserError::BlockedUpload {
+                    path: raw.clone(),
+                    reason,
                 });
             }
             resolved.push(canonical);
@@ -317,5 +500,79 @@ mod tests {
                 "指向工作区外的符号链接必须被拦截"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn url_guard_blocks_dns_alias_resolving_to_metadata_ip() {
+        let guard = UrlGuard::new(&[]);
+        let err = guard
+            .check_with_resolver("http://imds-alias.example.test/latest/", |_host, _port| async {
+                Ok(vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))])
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BrowserError::BlockedUrl { .. }));
+        // 一旦命中元数据 IP，动态封禁表立即拦截后续同步 check
+        assert!(guard.check("http://imds-alias.example.test/other").is_err());
+
+        let err_v6 = guard
+            .check_with_resolver("http://imds-v6.example.test/", |_host, _port| async {
+                Ok(vec![IpAddr::V6(Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254))])
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err_v6, BrowserError::BlockedUrl { .. }));
+
+        let ok = guard
+            .check_with_resolver("https://safe.example.test/path", |_host, _port| async {
+                Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+            })
+            .await
+            .unwrap();
+        assert_eq!(ok, "https://safe.example.test/path");
+
+        // DNS 解析超时必须 fail-closed，防止慢速权威 DNS 绕过元数据校验
+        let err_timeout = guard
+            .check_with_resolver("http://slow-dns.example.test/", |_host, _port| async {
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "dns timed out"))
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err_timeout, BrowserError::BlockedUrl { .. }));
+
+        // 就地热更新 deny_domains 必须保留此前运行期已封禁的元数据域名
+        let mut mutable_guard = guard;
+        mutable_guard.update_deny_domains(&["evil.example".into()]);
+        assert!(mutable_guard.check("https://evil.example/").is_err());
+        assert!(
+            mutable_guard
+                .check("http://imds-alias.example.test/still-blocked")
+                .is_err(),
+            "热更新 deny_domains 后必须保留已学习的动态元数据封禁表"
+        );
+    }
+
+    #[test]
+    fn upload_guard_enforces_custom_read_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let secret = workspace.join("secret.env");
+        let public = workspace.join("readme.md");
+        std::fs::write(&secret, "TOKEN=123").unwrap();
+        std::fs::write(&public, "hello").unwrap();
+
+        let secret_canon = std::fs::canonicalize(&secret).unwrap();
+        let guard = UploadGuard::new([workspace.clone()]).with_read_policy(move |path| {
+            if path == secret_canon {
+                Err("denied by sandbox.deny_read_paths".into())
+            } else {
+                Ok(())
+            }
+        });
+
+        assert!(guard.validate(&["readme.md".into()]).is_ok());
+        let err = guard.validate(&["secret.env".into()]).unwrap_err();
+        assert!(matches!(err, BrowserError::BlockedUpload { .. }));
     }
 }

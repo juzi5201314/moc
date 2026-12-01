@@ -595,19 +595,28 @@ pub fn wsl_to_windows_path(path: &Path) -> Option<String> {
 }
 
 /// 查找 WSL2 下默认的 Windows 宿主机 Profile 目录（返回 Linux 挂载路径与 Windows 路径）。
+/// 非 Linux 平台恒返回 `None`。
 pub fn wsl_windows_profile_dir(profile_name: &str) -> Option<(PathBuf, String)> {
-    let win_user_dir = find_windows_user_dirs().into_iter().next()?;
-    let linux_dir = win_user_dir
-        .join("AppData")
-        .join("Local")
-        .join("moc")
-        .join("browser-profiles")
-        .join(profile_name);
-    let win_str = wsl_to_windows_path(&linux_dir)?;
-    Some((linux_dir, win_str))
+    #[cfg(target_os = "linux")]
+    {
+        let win_user_dir = find_windows_user_dirs().into_iter().next()?;
+        let linux_dir = win_user_dir
+            .join("AppData")
+            .join("Local")
+            .join("moc")
+            .join("browser-profiles")
+            .join(profile_name);
+        let win_str = wsl_to_windows_path(&linux_dir)?;
+        Some((linux_dir, win_str))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = profile_name;
+        None
+    }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn find_windows_user_dirs() -> Vec<PathBuf> {
     let users_root = Path::new("/mnt/c/Users");
     let Ok(entries) = std::fs::read_dir(users_root) else {

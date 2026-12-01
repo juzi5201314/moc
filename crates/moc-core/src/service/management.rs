@@ -308,6 +308,25 @@ pub(super) async fn manage(
                     .browser
                     .update_config(latest.tools.browser.to_runtime_config(&latest.home))
                     .await;
+                // 同步热更新所有活跃根会话的项目级浏览器策略（如项目级 deny_domains / idle_timeout_secs）。
+                let active_ids = inner.browser.active_session_ids().await;
+                for sid in active_ids {
+                    let effective = if let Ok(record) = inner.sessions.get(&sid).await {
+                        let session_cwd = record.state.lock().await.session.cwd.clone();
+                        inner
+                            .project_config(Path::new(&session_cwd))
+                            .unwrap_or_else(|_| Arc::clone(&latest))
+                    } else {
+                        Arc::clone(&latest)
+                    };
+                    inner
+                        .browser
+                        .update_session_config(
+                            &sid,
+                            effective.tools.browser.to_runtime_config(&effective.home),
+                        )
+                        .await;
+                }
             }
             if let Some(previous) = previous_effective
                 && let Ok(effective) = inner.project_config(Path::new(&cwd))

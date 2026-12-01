@@ -338,6 +338,11 @@ impl ToolCatalog {
         self.scope.define(tool)
     }
 
+    /// 校验当前会话角色与工具范围是否允许调用指定工具（发现与执行共用同一判定）。
+    pub(crate) fn scope_permits(&self, name: &str) -> bool {
+        self.scope.permits(name)
+    }
+
     pub(crate) fn role_instructions(&self) -> String {
         if !self.scope.control_agents
             || self

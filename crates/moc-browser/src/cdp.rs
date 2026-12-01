@@ -1,8 +1,8 @@
 //! 多路复用 CDP 1.3 客户端：请求/响应关联、`sessionId` 路由与异步事件广播。
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -24,6 +24,29 @@ pub struct CdpEvent {
 }
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>>;
+type ReliableSubList = Mutex<Vec<(u64, mpsc::UnboundedSender<CdpEvent>)>>;
+
+/// 可靠无界 CDP 事件订阅：面向 `Fetch.requestPaused`、`Target.attachedToTarget` 等
+/// 关键控制事件，永不因广播队列溢出（Lagged）丢失；Drop 时自动反注册。
+pub struct ReliableEventSubscription {
+    id: u64,
+    rx: mpsc::UnboundedReceiver<CdpEvent>,
+    subs: Weak<ReliableSubList>,
+}
+
+impl ReliableEventSubscription {
+    pub async fn recv(&mut self) -> Option<CdpEvent> {
+        self.rx.recv().await
+    }
+}
+
+impl Drop for ReliableEventSubscription {
+    fn drop(&mut self) {
+        if let Some(subs) = self.subs.upgrade() {
+            subs.lock().retain(|(id, _)| *id != self.id);
+        }
+    }
+}
 
 /// 共享 CDP 1.3 客户端句柄；线程安全、可廉价克隆。
 #[derive(Clone)]
@@ -33,10 +56,12 @@ pub struct CdpClient {
 
 struct CdpClientInner {
     next_id: AtomicU64,
+    next_sub_id: AtomicU64,
     alive: AtomicBool,
     tx: mpsc::UnboundedSender<String>,
     pending: Arc<PendingMap>,
     events: broadcast::Sender<CdpEvent>,
+    reliable_subs: Arc<ReliableSubList>,
     _transport_guard: Mutex<Option<CdpTransportGuard>>,
 }
 
@@ -56,20 +81,24 @@ impl CdpClient {
     pub fn new(transport: CdpTransport) -> Self {
         let (tx, mut rx, transport_tasks) = transport.into_parts();
         let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
-        let (events, _) = broadcast::channel::<CdpEvent>(512);
+        let (events, _) = broadcast::channel::<CdpEvent>(2048);
+        let reliable_subs: Arc<ReliableSubList> = Arc::new(Mutex::new(Vec::new()));
 
         let inner = Arc::new(CdpClientInner {
             next_id: AtomicU64::new(1),
+            next_sub_id: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             tx,
             pending: Arc::clone(&pending),
             events: events.clone(),
+            reliable_subs: Arc::clone(&reliable_subs),
             _transport_guard: Mutex::new(None),
         });
 
         let weak = Arc::downgrade(&inner);
         let reader_pending = Arc::clone(&pending);
         let reader_events = events;
+        let reader_reliable = Arc::clone(&reliable_subs);
 
         let reader_task = tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
@@ -106,11 +135,17 @@ impl CdpClient {
                                 .map(str::to_owned);
                             let params =
                                 msg.get_mut("params").map(Value::take).unwrap_or(json!({}));
-                            let _ = reader_events.send(CdpEvent {
+                            let event = CdpEvent {
                                 session_id,
                                 method,
                                 params,
-                            });
+                            };
+                            // 先投递给可靠无界订阅者，保证控制类事件永不因队列溢出丢失。
+                            {
+                                let mut subs = reader_reliable.lock();
+                                subs.retain(|(_, tx)| tx.send(event.clone()).is_ok());
+                            }
+                            let _ = reader_events.send(event);
                         }
                     }
                     Err(err) => {
@@ -122,6 +157,8 @@ impl CdpClient {
             if let Some(inner) = weak.upgrade() {
                 inner.alive.store(false, Ordering::Release);
             }
+            // 先置 alive=false 再持 reliable_subs 锁清空，与 subscribe_reliable 保持严格同步消除 TOCTOU。
+            reader_reliable.lock().clear();
             let mut map = reader_pending.lock();
             for (_, sender) in map.drain() {
                 let _ = sender.send(Err(BrowserError::Transport(
@@ -142,15 +179,43 @@ impl CdpClient {
         self.inner.alive.load(Ordering::Acquire)
     }
 
-    /// 订阅所有 CDP 异步事件。
+    /// 订阅所有 CDP 异步事件（广播语义，适用于短命状态等待）。
     pub fn subscribe(&self) -> broadcast::Receiver<CdpEvent> {
         self.inner.events.subscribe()
+    }
+
+    /// 建立可靠无界 CDP 事件订阅（永不 Lag 丢事件；供会话安全守卫与 Target 路由使用）。
+    pub fn subscribe_reliable(&self) -> ReliableEventSubscription {
+        let id = self.inner.next_sub_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::unbounded_channel();
+        {
+            // 持锁期间再检查 alive，避免与连接关闭清空 reliable_subs 竞态导致泄漏未关闭通道。
+            let mut subs = self.inner.reliable_subs.lock();
+            if self.is_alive() {
+                subs.push((id, tx));
+            }
+        }
+        ReliableEventSubscription {
+            id,
+            rx,
+            subs: Arc::downgrade(&self.inner.reliable_subs),
+        }
     }
 
     /// 浏览器级 CDP 调用（不带 `sessionId`）。
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, BrowserError> {
         self.call_inner(None, method, params, DEFAULT_CDP_TIMEOUT)
             .await
+    }
+
+    /// 带显式超时的浏览器级 CDP 调用（不带 `sessionId`）。
+    pub async fn call_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, BrowserError> {
+        self.call_inner(None, method, params, timeout).await
     }
 
     /// Target 级扁平化 CDP 调用（携带 `sessionId`）。
@@ -199,7 +264,14 @@ impl CdpClient {
             .map_err(|err| BrowserError::Transport(err.to_string()))?;
 
         let (tx, rx) = oneshot::channel();
-        self.inner.pending.lock().insert(id, tx);
+        {
+            // 持 pending 锁复检 alive，与 reader_task / disconnect 的清理严格线性化，消除断连 TOCTOU。
+            let mut pending = self.inner.pending.lock();
+            if !self.is_alive() {
+                return Err(BrowserError::Transport("CDP connection is closed".into()));
+            }
+            pending.insert(id, tx);
+        }
         if self.inner.tx.send(encoded).is_err() {
             self.inner.pending.lock().remove(&id);
             self.inner.alive.store(false, Ordering::Release);
@@ -221,15 +293,27 @@ impl CdpClient {
         }
     }
 
-    /// 优雅通知浏览器关闭并停止本地读写任务。
+    /// 仅断开本地 CDP 传输与全部订阅/挂起请求，不向外部浏览器发送 `Browser.close`。
+    pub fn disconnect(&self) {
+        self.inner.alive.store(false, Ordering::Release);
+        *self.inner._transport_guard.lock() = None;
+        self.inner.reliable_subs.lock().clear();
+        let mut pending = self.inner.pending.lock();
+        for (_, sender) in pending.drain() {
+            let _ = sender.send(Err(BrowserError::Transport(
+                "CDP connection closed".into(),
+            )));
+        }
+    }
+
+    /// 优雅通知托管浏览器关闭并停止本地读写任务。
     pub async fn close(&self) {
         if self.is_alive() {
             let _ = self
                 .call_inner(None, "Browser.close", json!({}), Duration::from_secs(2))
                 .await;
         }
-        self.inner.alive.store(false, Ordering::Release);
-        *self.inner._transport_guard.lock() = None;
+        self.disconnect();
     }
 }
 

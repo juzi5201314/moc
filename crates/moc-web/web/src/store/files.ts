@@ -940,6 +940,7 @@ window.addEventListener("focus", () => {
 
 // Ctrl/Cmd+S 全局保存：只在检查面板当前聚焦组激活的是可写且有未保存修改的 fs 文件时接管。
 window.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented) return;
   if (!(event.ctrlKey || event.metaKey) || event.key !== "s") return;
   const sessionId = useTabs.getState().active ?? "draft-session";
   const panel = selectSessionPanel(usePanel.getState(), sessionId);

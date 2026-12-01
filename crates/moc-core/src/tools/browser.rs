@@ -44,23 +44,68 @@ fn map_browser_err(err: BrowserError) -> ToolError {
     ToolError::new(err.code(), err.to_string())
 }
 
+fn effective_browser_config(ctx: &ToolCtx) -> moc_browser::BrowserConfig {
+    ctx.config.tools.browser.to_runtime_config(&ctx.config.home)
+}
+
 async fn ensure_browser_session(ctx: &ToolCtx) -> Result<Arc<BrowserSession>, ToolError> {
     ctx.core.ensure_browser_fanout();
     let root_id = ctx.core.root_session_id(&ctx.session_id).await;
+    let cfg = effective_browser_config(ctx);
     ctx.core
         .browser
-        .ensure_session(&root_id)
+        .ensure_session(&root_id, cfg)
         .await
         .map_err(map_browser_err)
 }
 
 fn build_upload_guard(ctx: &ToolCtx) -> UploadGuard {
-    let mut roots: Vec<PathBuf> = vec![ctx.cwd.clone()];
-    let uploads = ctx.paths.uploads();
-    if uploads.exists() {
-        roots.push(uploads);
+    build_upload_guard_for_policy(&ctx.cwd, &ctx.paths, ctx.sandbox_policy())
+}
+
+fn build_upload_guard_for_policy(
+    cwd: &std::path::Path,
+    paths: &crate::session::store::SessionPaths,
+    policy: crate::sandbox::SandboxPolicy,
+) -> UploadGuard {
+    let own_uploads = paths.uploads();
+    let root_uploads = paths.root_sidecar().join("uploads");
+    let mut roots: Vec<PathBuf> = vec![cwd.to_path_buf(), own_uploads.clone()];
+    if root_uploads != own_uploads {
+        roots.push(root_uploads.clone());
     }
-    UploadGuard::new(roots)
+    UploadGuard::new(roots).with_read_policy(move |canonical| {
+        // 1. 显式拒读黑名单（sandbox.deny_read_paths）永远优先，覆盖工作区与上传目录。
+        if policy.denies_read(canonical) {
+            return Err(format!(
+                "read access to {} is denied by sandbox policy",
+                canonical.display()
+            ));
+        }
+        // 2. 当前会话或所属根会话的 uploads/ 附件由用户显式上传，未命中拒读名单时直接放行
+        //    （避免 workspace-only + sandbox.on_denied = "deny" 误拒会话附件）。
+        let in_uploads = [&own_uploads, &root_uploads].iter().any(|dir| {
+            std::fs::canonicalize(dir)
+                .ok()
+                .is_some_and(|canon| canonical.starts_with(&canon))
+        });
+        if in_uploads {
+            return Ok(());
+        }
+        // 3. 其余路径严格复用沙盒读取决策。
+        match policy.check(canonical, crate::sandbox::Access::Read) {
+            crate::sandbox::Decision::Allow => Ok(()),
+            crate::sandbox::Decision::Deny => Err(format!(
+                "read access to {} is denied by sandbox policy",
+                canonical.display()
+            )),
+            crate::sandbox::Decision::Ask => Err(format!(
+                "read access to {} is not approved under {} mode",
+                canonical.display(),
+                policy.mode.as_str()
+            )),
+        }
+    })
 }
 
 /// 将截屏 PNG 写入会话共享的浏览器产物目录，返回 `(artifact_uri, byte_len)`。
@@ -134,6 +179,22 @@ async fn attach_screenshots(
     Ok(())
 }
 
+fn snapshot_options_for_selector(selector: Option<&str>) -> Value {
+    match selector.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sel) if is_ref_token(sel) => json!({ "ref": sel }),
+        Some(sel) => json!({ "selector": sel }),
+        None => json!({}),
+    }
+}
+
+fn locator_chain_for_selector(sel: &str) -> Value {
+    if is_ref_token(sel) {
+        json!([{ "kind": "ref", "value": sel }])
+    } else {
+        json!([{ "kind": "css", "selector": sel }])
+    }
+}
+
 /// 抓取当前页面的精简 ARIA 快照与控制台/网络错误摘要。
 async fn format_snapshot_section(
     session: &BrowserSession,
@@ -141,10 +202,7 @@ async fn format_snapshot_section(
     include_logs: bool,
 ) -> String {
     let mut out = String::new();
-    let opts = match selector {
-        Some(sel) if !sel.trim().is_empty() => json!({ "selector": sel.trim() }),
-        _ => json!({}),
-    };
+    let opts = snapshot_options_for_selector(selector);
     match session.snapshot(opts).await {
         Ok(val) => {
             let url = val.get("url").and_then(Value::as_str).unwrap_or("");
@@ -356,6 +414,7 @@ impl Tool for BrowserRunTool {
                     GuestState::Done { value } => break Ok(value),
                     GuestState::Failed { error } => break Err(error),
                     GuestState::Pending => {
+                        let mut aborted: Option<ScriptError> = None;
                         for req in step.requests {
                             let res = match req.operation {
                                 Operation::Tool { name, arguments } if name == "__browser_op" => {
@@ -368,26 +427,39 @@ impl Tool for BrowserRunTool {
                                         .get("params")
                                         .cloned()
                                         .unwrap_or_else(|| json!({}));
-                                    let call_fut = session.dispatch_script_op(
-                                        &op,
-                                        params,
-                                        &upload_guard,
-                                        &ctx.cancel,
-                                        &mut screenshots,
-                                    );
-                                    tokio::select! {
-                                        biased;
-                                        _ = ctx.cancel.cancelled() => Err(ScriptError {
-                                            code: "E_CANCELLED".into(),
-                                            message: "browser operation cancelled".into(),
-                                            result: None,
-                                        }),
-                                        _ = tokio::time::sleep_until(deadline) => Err(ScriptError {
-                                            code: "E_TIMEOUT".into(),
-                                            message: format!("browser operation `{op}` timed out"),
-                                            result: None,
-                                        }),
-                                        res = call_fut => res.map_err(|err| ScriptError {
+                                    // 将取消令牌与总截止时间传入浏览器层，由引擎在取消/超时时
+                                    // 完整执行浏览器端终止与清理收尾后再返回。
+                                    let op_res = session
+                                        .dispatch_script_op(
+                                            &op,
+                                            params,
+                                            &upload_guard,
+                                            &ctx.cancel,
+                                            deadline,
+                                            &mut screenshots,
+                                        )
+                                        .await;
+                                    match op_res {
+                                        Ok(val) => Ok(val),
+                                        Err(BrowserError::Cancelled) => {
+                                            let err = ScriptError {
+                                                code: "E_CANCELLED".into(),
+                                                message: "browser operation cancelled".into(),
+                                                result: None,
+                                            };
+                                            aborted = Some(err.clone());
+                                            Err(err)
+                                        }
+                                        Err(err) if tokio::time::Instant::now() >= deadline => {
+                                            let script_err = ScriptError {
+                                                code: "E_TIMEOUT".into(),
+                                                message: err.to_string(),
+                                                result: None,
+                                            };
+                                            aborted = Some(script_err.clone());
+                                            Err(script_err)
+                                        }
+                                        Err(err) => Err(ScriptError {
                                             code: err.code().into(),
                                             message: err.to_string(),
                                             result: None,
@@ -404,6 +476,13 @@ impl Tool for BrowserRunTool {
                                 id: req.id,
                                 result: res,
                             });
+                            if aborted.is_some() {
+                                break;
+                            }
+                        }
+                        if let Some(err) = aborted {
+                            guest.cancel(&err.code);
+                            break Err(err);
                         }
                     }
                 }
@@ -578,11 +657,7 @@ impl Tool for BrowserScreenshotTool {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let chain = if is_ref_token(sel) {
-                    json!([{ "kind": "ref", "ref": sel }])
-                } else {
-                    json!([{ "kind": "css", "selector": sel }])
-                };
+                let chain = locator_chain_for_selector(sel);
                 session
                     .screenshot_element(chain)
                     .await
@@ -759,9 +834,10 @@ impl Tool for BrowserPauseForUserTool {
             if reason.is_empty() {
                 return Err(ToolError::new("E_ARGUMENT", "reason must not be empty"));
             }
+            let effective_cfg = effective_browser_config(ctx);
             let confirm_in_frontend = pause_uses_confirmation(
                 &ctx.request.client().frontend,
-                &ctx.core.browser.config(),
+                &effective_cfg,
                 ctx.core.client_supports_ask(ctx.request.connection_id()),
             )?;
             let session = ensure_browser_session(ctx).await?;
@@ -1000,5 +1076,117 @@ mod tests {
             panic!("必须解析为普通文件");
         };
         assert_eq!(std::fs::read(path).unwrap(), png);
+    }
+
+    #[test]
+    fn upload_guard_enforces_sandbox_deny_read_and_allows_root_uploads_for_child() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        let secret_dir = workspace.join("secrets");
+        std::fs::create_dir_all(&secret_dir).unwrap();
+        let secret_file = secret_dir.join("token.txt");
+        let normal_file = workspace.join("public.txt");
+        std::fs::write(&secret_file, "secret").unwrap();
+        std::fs::write(&normal_file, "public").unwrap();
+
+        let bucket = tmp.path().join("sessions").join("-workspace");
+        let root_sidecar = bucket.join("ses_root000001");
+        let child_sidecar = root_sidecar.join("ses_browser001");
+        let root_upload_dir = root_sidecar.join("uploads").join("abc");
+        std::fs::create_dir_all(&root_upload_dir).unwrap();
+        let root_attachment = root_upload_dir.join("invoice.pdf");
+        std::fs::write(&root_attachment, "%PDF").unwrap();
+
+        let child_paths = crate::session::store::SessionPaths::new(
+            root_sidecar.join("2_ses_browser001.jsonl"),
+            child_sidecar,
+        );
+
+        let sandbox_cfg = crate::config::ResolvedSandboxConfig {
+            default_mode: moc_protocol::SessionPermission::WorkspaceOnly,
+            network: false,
+            on_denied: crate::config::OnDenied::Ask,
+            allow_unsandboxed: false,
+            overlay_home: false,
+            extra_read_paths: Vec::new(),
+            extra_write_paths: Vec::new(),
+            deny_read_paths: vec![std::fs::canonicalize(&secret_dir).unwrap()],
+            deny_write_paths: Vec::new(),
+        };
+        let grants = crate::sandbox::SandboxGrants::default();
+        let policy = crate::sandbox::SandboxPolicy::new(
+            moc_protocol::SessionPermission::WorkspaceOnly,
+            std::fs::canonicalize(&workspace).unwrap(),
+            &sandbox_cfg,
+            &grants,
+            &grants,
+            None,
+        );
+
+        let guard = build_upload_guard_for_policy(&workspace, &child_paths, policy);
+        assert!(guard.validate(&["public.txt".into()]).is_ok());
+        assert!(
+            guard.validate(&["secrets/token.txt".into()]).is_err(),
+            "命中 sandbox.deny_read_paths 的工作区文件必须被拒绝上传"
+        );
+        assert!(
+            guard
+                .validate(&[root_attachment.to_string_lossy().into_owned()])
+                .is_ok(),
+            "浏览器子代理必须能上传所属根会话 uploads 目录下的附件"
+        );
+
+        // workspace-only + on_denied = Deny 时，根会话附件仍应放行，但显式 deny_read_paths 仍须硬拒
+        let strict_cfg = crate::config::ResolvedSandboxConfig {
+            on_denied: crate::config::OnDenied::Deny,
+            deny_read_paths: vec![
+                std::fs::canonicalize(&secret_dir).unwrap(),
+                std::fs::canonicalize(&root_attachment).unwrap(),
+            ],
+            ..sandbox_cfg
+        };
+        let strict_policy = crate::sandbox::SandboxPolicy::new(
+            moc_protocol::SessionPermission::WorkspaceOnly,
+            std::fs::canonicalize(&workspace).unwrap(),
+            &strict_cfg,
+            &grants,
+            &grants,
+            None,
+        );
+        let other_attachment = root_upload_dir.join("notes.txt");
+        std::fs::write(&other_attachment, "hello").unwrap();
+        let strict_guard = build_upload_guard_for_policy(&workspace, &child_paths, strict_policy);
+        assert!(
+            strict_guard
+                .validate(&[other_attachment.to_string_lossy().into_owned()])
+                .is_ok(),
+            "on_denied=deny 下未命中拒读名单的根会话附件也应允许上传"
+        );
+        assert!(
+            strict_guard
+                .validate(&[root_attachment.to_string_lossy().into_owned()])
+                .is_err(),
+            "即便是 uploads 目录内的文件，只要命中 sandbox.deny_read_paths 也必须拒绝"
+        );
+        assert!(strict_guard.validate(&["secrets/token.txt".into()]).is_err());
+    }
+
+    #[test]
+    fn snapshot_and_screenshot_selectors_distinguish_ref_tokens() {
+        assert_eq!(snapshot_options_for_selector(Some("e12")), json!({"ref": "e12"}));
+        assert_eq!(
+            snapshot_options_for_selector(Some("main > form")),
+            json!({"selector": "main > form"})
+        );
+        assert_eq!(snapshot_options_for_selector(None), json!({}));
+
+        assert_eq!(
+            locator_chain_for_selector("e12"),
+            json!([{"kind": "ref", "value": "e12"}])
+        );
+        assert_eq!(
+            locator_chain_for_selector("#submit"),
+            json!([{"kind": "css", "selector": "#submit"}])
+        );
     }
 }

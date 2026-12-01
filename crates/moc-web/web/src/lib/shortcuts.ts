@@ -214,7 +214,7 @@ function handleCtrl(code: string): boolean {
 export function useGlobalShortcuts(): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.repeat) return;
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
       const ctrl = event.ctrlKey || event.metaKey;
       let handled = false;
       if (event.altKey && event.shiftKey && !ctrl) handled = handleAltShift(event.code);

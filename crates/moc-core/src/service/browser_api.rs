@@ -178,21 +178,47 @@ pub(super) async fn control(
 ) -> Result<BrowserControlResult, RpcError> {
     inner.ensure_browser_fanout();
     let root_id = inner.root_session_id(&params.session_id).await;
-    let headless = inner.browser.config().headless;
+    let project_cfg = inner.session_browser_config(&root_id).await;
     let state = match params.action {
-        BrowserControlAction::GetState => inner.browser.session_state(&root_id).await,
-        BrowserControlAction::Close => inner.browser.close_session(&root_id).await,
+        BrowserControlAction::GetState => {
+            inner
+                .browser
+                .session_state_with_defaults(&root_id, &project_cfg)
+                .await
+        }
+        BrowserControlAction::Close => {
+            let _ = inner.browser.close_session(&root_id).await;
+            inner
+                .browser
+                .session_state_with_defaults(&root_id, &project_cfg)
+                .await
+        }
         BrowserControlAction::Takeover => match inner.browser.get_session(&root_id).await {
             Some(session) => session.takeover().await,
-            None => inner.browser.session_state(&root_id).await,
+            None => {
+                inner
+                    .browser
+                    .session_state_with_defaults(&root_id, &project_cfg)
+                    .await
+            }
         },
         BrowserControlAction::Release | BrowserControlAction::ResumeUserPause => {
             match inner.browser.get_session(&root_id).await {
                 Some(session) => session.release(),
-                None => inner.browser.session_state(&root_id).await,
+                None => {
+                    inner
+                        .browser
+                        .session_state_with_defaults(&root_id, &project_cfg)
+                        .await
+                }
             }
         }
     };
+    let headless = inner
+        .browser
+        .session_headless(&root_id)
+        .await
+        .unwrap_or(project_cfg.headless);
     Ok(BrowserControlResult {
         state: map_state_snapshot(root_id, state, headless),
     })
@@ -220,9 +246,14 @@ pub(super) fn spawn_fanout(inner: &Arc<CoreInner>) {
             let Some(inner) = weak.upgrade() else {
                 break;
             };
-            let headless = inner.browser.config().headless;
             match ev {
                 ManagerEvent::StateChanged { session_id, state } => {
+                    let project_cfg = inner.session_browser_config(&session_id).await;
+                    let headless = inner
+                        .browser
+                        .session_headless(&session_id)
+                        .await
+                        .unwrap_or(project_cfg.headless);
                     let dto = map_state_snapshot(session_id.clone(), state, headless);
                     inner
                         .broadcast_session_update_others(

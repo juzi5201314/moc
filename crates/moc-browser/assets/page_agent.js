@@ -439,12 +439,23 @@
     const maxChars = typeof opts.maxChars === "number" ? opts.maxChars : 24000;
     const maxSiblings = 60;
     let root = document.body || document.documentElement;
-    if (opts.ref) {
-      const found = resolveRef(opts.ref);
-      if (found) root = found;
+    const refToken =
+      opts.ref ||
+      (typeof opts.selector === "string" && /^e\d+$/.test(opts.selector.trim())
+        ? opts.selector.trim()
+        : null);
+    if (refToken) {
+      const found = resolveRef(refToken);
+      if (!found) {
+        throw new Error(`Snapshot ref "${refToken}" not found or detached`);
+      }
+      root = found;
     } else if (opts.selector) {
       const found = document.querySelector(opts.selector);
-      if (found) root = found;
+      if (!found) {
+        throw new Error(`Snapshot selector "${opts.selector}" matched 0 elements`);
+      }
+      root = found;
     }
 
     const lines = [];
@@ -891,10 +902,148 @@
     };
   }
 
+  function isElementDisabled(el) {
+    if (!el) return true;
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") return true;
+    if (typeof el.closest === "function") {
+      const fieldset = el.closest("fieldset:disabled");
+      if (fieldset && !el.closest("legend")) return true;
+    }
+    return false;
+  }
+
+  function describeHitNode(node) {
+    if (!(node instanceof Element)) return String(node);
+    const tag = node.tagName.toLowerCase();
+    const id = node.id ? `#${node.id}` : "";
+    const cls =
+      typeof node.className === "string" && node.className.trim()
+        ? "." + node.className.trim().split(/\s+/).slice(0, 2).join(".")
+        : "";
+    return `<${tag}${id}${cls}>`;
+  }
+
+  function topHitElementAt(el, px, py) {
+    let root = document;
+    let top = null;
+    for (let depth = 0; depth < 12; depth++) {
+      if (!root || typeof root.elementsFromPoint !== "function") break;
+      const stack = root.elementsFromPoint(px, py);
+      const hit = stack && stack.find((node) => !node.hasAttribute || !node.hasAttribute("data-moc-ignore"));
+      if (!hit) break;
+      top = hit;
+      if (hit === el || el.contains(hit)) return hit;
+      if (hit.shadowRoot && hit.shadowRoot !== root) {
+        root = hit.shadowRoot;
+        continue;
+      }
+      break;
+    }
+    return top;
+  }
+
+  function hitBelongsToTarget(top, el) {
+    if (!top) return false;
+    if (top === el || el.contains(top)) return true;
+    // 关联 <label> 接收点击会转发到目标控件
+    if (top.tagName === "LABEL" && top.control === el) return true;
+    if (typeof top.closest === "function") {
+      const lbl = top.closest("label");
+      if (lbl && lbl.control === el) return true;
+    }
+    return false;
+  }
+
+  function checkActionability(el, opts = {}) {
+    if (!el || !el.isConnected) {
+      return { ok: false, retryable: true, code: "E_NOT_FOUND", message: "Element is detached from DOM" };
+    }
+    if (opts.scroll !== false) {
+      try {
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      } catch {
+        // ignore
+      }
+    }
+    const target = describeElement(el);
+    if (opts.force) {
+      return { ok: true, target };
+    }
+
+    const checkVisible = opts.checkVisible !== false;
+    const checkEnabled = opts.checkEnabled === true;
+    const checkHitTarget = opts.checkHitTarget === true;
+
+    if (checkEnabled && isElementDisabled(el)) {
+      return {
+        ok: false,
+        retryable: true,
+        code: "E_DISABLED",
+        message: `Element ${target.role} ${yamlQuote(target.name)} is disabled`,
+      };
+    }
+
+    if (checkVisible) {
+      if (!isElementVisible(el)) {
+        return {
+          ok: false,
+          retryable: true,
+          code: "E_NOT_VISIBLE",
+          message: `Element ${target.role} ${yamlQuote(target.name)} is not visible`,
+        };
+      }
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+      const ix1 = Math.max(0, rect.left);
+      const iy1 = Math.max(0, rect.top);
+      const ix2 = Math.min(vw, rect.right);
+      const iy2 = Math.min(vh, rect.bottom);
+      if (ix2 <= ix1 || iy2 <= iy1) {
+        return {
+          ok: false,
+          retryable: true,
+          code: "E_NOT_VISIBLE",
+          message: `Element ${target.role} ${yamlQuote(target.name)} is outside the viewport`,
+        };
+      }
+      const px = Math.round(((ix1 + ix2) / 2) * 10) / 10;
+      const py = Math.round(((iy1 + iy2) / 2) * 10) / 10;
+      target.center = { x: px, y: py };
+
+      if (checkHitTarget) {
+        try {
+          const style = getComputedStyle(el);
+          if (style && style.pointerEvents === "none") {
+            return {
+              ok: false,
+              retryable: true,
+              code: "E_OCCLUDED",
+              message: `Element ${target.role} ${yamlQuote(target.name)} has pointer-events: none`,
+            };
+          }
+          const top = topHitElementAt(el, px, py);
+          if (top && !hitBelongsToTarget(top, el)) {
+            return {
+              ok: false,
+              retryable: true,
+              code: "E_OCCLUDED",
+              message: `Element ${target.role} ${yamlQuote(target.name)} is obscured by ${describeHitNode(top)}`,
+            };
+          }
+        } catch {
+          // 忽略跨 frame 命中查询异常
+        }
+      }
+    }
+
+    return { ok: true, target };
+  }
+
   function resolveTarget(chain, opts = {}) {
     const els = evalChain(chain);
     if (els.length === 0) {
-      return { ok: false, code: "E_NOT_FOUND", message: "Locator matched 0 elements" };
+      return { ok: false, retryable: true, code: "E_NOT_FOUND", message: "Locator matched 0 elements" };
     }
     if (els.length > 1 && !opts.allowMultiple) {
       const preview = els
@@ -906,19 +1055,75 @@
         .join(", ");
       return {
         ok: false,
+        retryable: false,
         code: "E_STRICT_MODE",
         message: `Strict mode violation: locator matched ${els.length} elements (${preview}). Narrow the locator or call .first() / .nth(i).`,
       };
     }
-    const el = els[0];
-    if (opts.scroll !== false) {
-      try {
-        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-      } catch {
-        // ignore
-      }
+    return checkActionability(els[0], opts);
+  }
+
+  // —— 活跃等待注册表（支持 Rust 侧取消/超时立即停止页面内定时器和观察器） ——
+
+  const activeWaits = new Map();
+
+  function cancelWait(waitId) {
+    if (!waitId) return false;
+    const stop = activeWaits.get(waitId);
+    if (!stop) return false;
+    activeWaits.delete(waitId);
+    try {
+      stop();
+    } catch {
+      // ignore
     }
-    return { ok: true, target: describeElement(el) };
+    return true;
+  }
+
+  function resolveActionable(chain, opts = {}) {
+    const timeoutMs = typeof opts.timeout === "number" ? Math.max(0, opts.timeout) : 5000;
+    const waitId = typeof opts.waitId === "string" ? opts.waitId : null;
+    const immediate = resolveTarget(chain, opts);
+    if (immediate.ok || immediate.retryable === false || timeoutMs === 0) {
+      return Promise.resolve(immediate);
+    }
+
+    return new Promise((resolve) => {
+      const started = Date.now();
+      let lastResult = immediate;
+      let done = false;
+      let timer = null;
+
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        if (timer) clearInterval(timer);
+        if (waitId) activeWaits.delete(waitId);
+        resolve(res);
+      };
+
+      if (waitId) {
+        activeWaits.set(waitId, () =>
+          finish({ ok: false, code: "E_CANCELLED", message: "Actionability wait cancelled" }),
+        );
+      }
+
+      timer = setInterval(() => {
+        const res = resolveTarget(chain, opts);
+        if (res.ok || res.retryable === false) {
+          finish(res);
+          return;
+        }
+        lastResult = res;
+        if (Date.now() - started >= timeoutMs) {
+          finish({
+            ok: false,
+            code: lastResult.code || "E_TIMEOUT",
+            message: `${lastResult.message} (timed out after ${timeoutMs}ms)`,
+          });
+        }
+      }, 60);
+    });
   }
 
   function readValue(ref) {
@@ -935,14 +1140,24 @@
   }
 
   function readAttr(chain, attr) {
-    const r = resolveTarget(chain, { scroll: false });
+    const r = resolveTarget(chain, {
+      scroll: false,
+      checkVisible: false,
+      checkEnabled: false,
+      checkHitTarget: false,
+    });
     if (!r.ok) return r;
     const el = resolveRef(r.target.ref);
     return { ok: true, value: el ? el.getAttribute(attr) : null };
   }
 
   function readText(chain, kind) {
-    const r = resolveTarget(chain, { scroll: false });
+    const r = resolveTarget(chain, {
+      scroll: false,
+      checkVisible: false,
+      checkEnabled: false,
+      checkHitTarget: false,
+    });
     if (!r.ok) return r;
     const el = resolveRef(r.target.ref);
     if (!el) return { ok: false, code: "E_NOT_FOUND", message: "Element detached" };
@@ -1025,10 +1240,21 @@
   function waitForDomSettle(opts = {}) {
     const quietMs = typeof opts.quietMs === "number" ? Math.max(20, opts.quietMs) : 100;
     const timeoutMs = typeof opts.timeoutMs === "number" ? Math.max(quietMs, opts.timeoutMs) : 3000;
+    const waitId = typeof opts.waitId === "string" ? opts.waitId : null;
     return new Promise((resolve) => {
       const root = document.documentElement || document.body;
       if (!root || typeof MutationObserver !== "function") {
-        setTimeout(() => resolve({ settled: true, elapsedMs: 0 }), quietMs);
+        let timer = null;
+        let done = false;
+        const finishSimple = (didSettle) => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          if (waitId) activeWaits.delete(waitId);
+          resolve({ settled: didSettle, elapsedMs: 0 });
+        };
+        if (waitId) activeWaits.set(waitId, () => finishSimple(false));
+        timer = setTimeout(() => finishSimple(true), quietMs);
         return;
       }
       const started = Date.now();
@@ -1042,6 +1268,7 @@
         settled = true;
         if (quietTimer) clearTimeout(quietTimer);
         if (maxTimer) clearTimeout(maxTimer);
+        if (waitId) activeWaits.delete(waitId);
         observer.disconnect();
         resolve({ settled: didSettle, mutations, elapsedMs: Date.now() - started });
       };
@@ -1059,6 +1286,9 @@
           break;
         }
       });
+      if (waitId) {
+        activeWaits.set(waitId, () => finish(false));
+      }
       observer.observe(root, {
         subtree: true,
         childList: true,
@@ -1073,6 +1303,7 @@
   function waitForSelector(chain, opts = {}) {
     const state = opts.state || "visible";
     const timeoutMs = typeof opts.timeout === "number" ? opts.timeout : 10000;
+    const waitId = typeof opts.waitId === "string" ? opts.waitId : null;
     return new Promise((resolve) => {
       const started = Date.now();
       const check = () => {
@@ -1087,14 +1318,28 @@
       const immediate = check();
       if (immediate) return resolve(immediate);
 
-      const timer = setInterval(() => {
+      let done = false;
+      let timer = null;
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        if (timer) clearInterval(timer);
+        if (waitId) activeWaits.delete(waitId);
+        resolve(res);
+      };
+
+      if (waitId) {
+        activeWaits.set(waitId, () =>
+          finish({ ok: false, code: "E_CANCELLED", message: "waitForSelector cancelled" }),
+        );
+      }
+
+      timer = setInterval(() => {
         const hit = check();
         if (hit) {
-          clearInterval(timer);
-          resolve(hit);
+          finish(hit);
         } else if (Date.now() - started >= timeoutMs) {
-          clearInterval(timer);
-          resolve({
+          finish({
             ok: false,
             code: "E_TIMEOUT",
             message: `Timed out after ${timeoutMs}ms waiting for selector to become ${state}`,
@@ -1109,6 +1354,8 @@
     snapshot,
     queryLocator,
     resolveTarget,
+    resolveActionable,
+    cancelWait,
     readValue,
     readAttr,
     readText,

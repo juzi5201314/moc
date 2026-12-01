@@ -1,10 +1,11 @@
 //! 单会话浏览器控制器：Isolated World 注入、Playwright 动作派发、CDP 键鼠输入 + DOM 回退、
 //! 有界控制台/网络观测缓冲、≤1024px 截图缩放、Screencast 推流背压与人工接管协调。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
-use std::sync::Arc;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cdp::{CdpClient, CdpEvent};
 use crate::discovery::wsl_to_windows_path;
-use crate::guard::{UploadGuard, UrlGuard};
+use crate::guard::{UploadGuard, UrlGuard, is_cloud_metadata_ip};
 use crate::{
     ActionHint, BrowserError, BrowserStateSnapshot, CapturedScreenshot, ConsoleEntry, ControlMode,
     CursorState, ManagerEvent, NetworkErrorEntry, PAGE_AGENT_JS, now_ms,
@@ -28,6 +29,12 @@ use crate::{
 const LOG_RING_CAPACITY: usize = 100;
 /// 截图长边上限（像素）。
 const MAX_SCREENSHOT_EDGE: u32 = 1024;
+/// 单个页签进行中网络请求追踪上限（供 `waitForLoadState("networkidle")` 使用）。
+const MAX_INFLIGHT_REQUESTS: usize = 2048;
+/// 陈旧进行中请求自动过期时长（防止异常断流导致 `networkidle` 永久卡住）。
+const STALE_INFLIGHT_SECS: u64 = 60;
+/// `networkidle` 要求无活跃连接的静默时长（与 Playwright 契约一致）。
+const NETWORK_IDLE_QUIET_MS: u64 = 500;
 
 /// 推送给 `/browser/{session_id}/ws` 订阅者的事件。
 #[derive(Debug, Clone)]
@@ -104,9 +111,18 @@ pub struct BrowserSession {
     browser_context_id: Option<String>,
     url_guard: Arc<RwLock<UrlGuard>>,
     is_windows_host: bool,
+    headless: bool,
     manager_events: broadcast::Sender<ManagerEvent>,
 
+    /// 页签表。锁序不变量：任何同时访问 `tabs` 与 `active_target` 的代码必须严格按
+    /// `tabs -> active_target` 顺序加锁，禁止反向加锁。
     tabs: Mutex<Vec<TabState>>,
+    /// 属于本会话的非 page 子 target（OOPIF iframe / worker / service_worker）的 CDP sessionId。
+    sub_targets: Mutex<HashSet<String>>,
+    /// 按 CDP sessionId 跟踪进行中的网络请求，用于 `waitForLoadState("networkidle")`。
+    inflight_requests: Mutex<HashMap<String, HashMap<String, tokio::time::Instant>>>,
+    /// 由 `TargetRouter` 提供的原子 `createTarget + auto-attach` 协调回调（消除竞态窗口）。
+    tab_creator: Option<crate::manager::TabCreateFn>,
     active_target: Mutex<String>,
     viewport: Mutex<(u32, u32)>,
 
@@ -124,6 +140,7 @@ pub struct BrowserSession {
     screencast_max_w: AtomicU32,
     screencast_max_h: AtomicU32,
     next_frame_id: AtomicU64,
+    next_wait_id: AtomicU64,
     pending_acks: Mutex<HashMap<u64, PendingAck>>,
 
     event_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -148,17 +165,20 @@ impl Drop for ScreencastSubscription {
 }
 
 impl BrowserSession {
-    /// 创建新会话并打开首个初始页签。
-    pub(crate) async fn create(
+    /// 构造未打开初始页签的会话并启动事件循环（供 `BrowserManager` 先完成路由器登记再打开首页签）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_unopened(
         session_id: String,
         cdp: CdpClient,
         browser_context_id: Option<String>,
         url_guard: Arc<RwLock<UrlGuard>>,
         is_windows_host: bool,
+        headless: bool,
         viewport_width: u32,
         viewport_height: u32,
         manager_events: broadcast::Sender<ManagerEvent>,
-    ) -> Result<Arc<Self>, BrowserError> {
+        tab_creator: Option<crate::manager::TabCreateFn>,
+    ) -> Arc<Self> {
         let (screencast_tx, _) = broadcast::channel(64);
         let session = Arc::new(Self {
             session_id,
@@ -166,8 +186,12 @@ impl BrowserSession {
             browser_context_id,
             url_guard,
             is_windows_host,
+            headless,
             manager_events,
             tabs: Mutex::new(Vec::new()),
+            sub_targets: Mutex::new(HashSet::new()),
+            inflight_requests: Mutex::new(HashMap::new()),
+            tab_creator,
             active_target: Mutex::new(String::new()),
             viewport: Mutex::new((viewport_width, viewport_height)),
             control_mode: RwLock::new(ControlMode::Agent),
@@ -181,11 +205,41 @@ impl BrowserSession {
             screencast_max_w: AtomicU32::new(viewport_width.min(1280)),
             screencast_max_h: AtomicU32::new(viewport_height.min(800)),
             next_frame_id: AtomicU64::new(1),
+            next_wait_id: AtomicU64::new(1),
             pending_acks: Mutex::new(HashMap::new()),
             event_task: Mutex::new(None),
         });
-
         session.start_event_loop();
+        session
+    }
+
+    /// 创建新会话并打开首个初始页签（供独立测试直接构造）。
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn create(
+        session_id: String,
+        cdp: CdpClient,
+        browser_context_id: Option<String>,
+        url_guard: Arc<RwLock<UrlGuard>>,
+        is_windows_host: bool,
+        headless: bool,
+        viewport_width: u32,
+        viewport_height: u32,
+        manager_events: broadcast::Sender<ManagerEvent>,
+        tab_creator: Option<crate::manager::TabCreateFn>,
+    ) -> Result<Arc<Self>, BrowserError> {
+        let session = Self::new_unopened(
+            session_id,
+            cdp,
+            browser_context_id,
+            url_guard,
+            is_windows_host,
+            headless,
+            viewport_width,
+            viewport_height,
+            manager_events,
+            tab_creator,
+        );
         session.open_new_tab().await?;
         session.broadcast_state();
         Ok(session)
@@ -193,6 +247,42 @@ impl BrowserSession {
 
     pub fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    pub fn is_headless(&self) -> bool {
+        self.headless
+    }
+
+    /// 就地热更新本会话的 `deny_domains`，保留已学习的动态元数据封禁表与 DNS 缓存。
+    pub fn update_url_guard(&self, deny_domains: &[String]) {
+        self.url_guard.write().update_deny_domains(deny_domains);
+    }
+
+    /// 返回本会话 `UrlGuard` 共享句柄（供 `TargetRouter` 对多会话共享子 Target 联合校验）。
+    pub(crate) fn url_guard_handle(&self) -> Arc<RwLock<UrlGuard>> {
+        Arc::clone(&self.url_guard)
+    }
+
+    /// 判断指定 `target_id` 是否归本会话管理（供 `TargetRouter` 归属 popup 与去重）。
+    pub(crate) fn owns_target(&self, target_id: &str) -> bool {
+        self.tabs.lock().iter().any(|t| t.target_id == target_id)
+    }
+
+    /// 判断指定主框架 `frame_id` 是否归本会话管理（辅助匹配 `openerFrameId`）。
+    pub(crate) fn owns_frame(&self, frame_id: &str) -> bool {
+        self.tabs
+            .lock()
+            .iter()
+            .any(|t| t.main_frame_id.as_deref() == Some(frame_id))
+    }
+
+    /// 判断指定 `cdp_session_id` 是否归本会话管理（页签或子 target）。
+    pub(crate) fn owns_cdp_session(&self, cdp_session_id: &str) -> bool {
+        self.tabs
+            .lock()
+            .iter()
+            .any(|t| t.cdp_session_id == cdp_session_id)
+            || self.sub_targets.lock().contains(cdp_session_id)
     }
 
     pub fn screencast_subscriber_count(&self) -> usize {
@@ -264,45 +354,90 @@ impl BrowserSession {
 
     fn start_event_loop(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        let mut rx = self.cdp.subscribe();
+        // 使用可靠无界订阅接收所有控制类 CDP 事件，绝不因广播队列溢出而退出或丢失 Fetch.requestPaused。
+        let mut rx = self.cdp.subscribe_reliable();
         let task = tokio::spawn(async move {
-            while let Ok(ev) = rx.recv().await {
+            while let Some(ev) = rx.recv().await {
                 let Some(session) = weak.upgrade() else {
                     break;
                 };
-                session.handle_cdp_event(ev).await;
+                session.handle_cdp_event(ev);
+            }
+            // CDP 传输层断开时主动清理状态、释放暂停等待并通知前端，避免会话假活跃或永久卡住。
+            if let Some(session) = weak.upgrade() {
+                let had_tabs = {
+                    let mut tabs = session.tabs.lock();
+                    let had = !tabs.is_empty();
+                    tabs.clear();
+                    // 严格遵循 tabs -> active_target 锁序
+                    *session.active_target.lock() = String::new();
+                    had
+                };
+                session.sub_targets.lock().clear();
+                session.inflight_requests.lock().clear();
+                *session.control_mode.write() = ControlMode::Agent;
+                *session.pause_reason.write() = None;
+                session.control_notify.notify_waiters();
+                if had_tabs {
+                    session.broadcast_state();
+                }
             }
         });
         *self.event_task.lock() = Some(task);
     }
 
-    async fn handle_cdp_event(self: &Arc<Self>, ev: CdpEvent) {
-        // 浏览器级弹窗 targetCreated 拦截
-        if ev.method == "Target.targetCreated" {
-            if let Some(info) = ev.params.get("targetInfo") {
-                let target_type = info.get("type").and_then(Value::as_str).unwrap_or_default();
-                let ctx_id = info.get("browserContextId").and_then(Value::as_str);
-                let url = info.get("url").and_then(Value::as_str).unwrap_or_default();
-                let target_id = info
-                    .get("targetId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let same_ctx = match (&self.browser_context_id, ctx_id) {
-                    (Some(mine), Some(other)) => mine == other,
-                    (None, _) => true,
-                    _ => false,
-                };
-                if target_type == "page"
-                    && same_ctx
-                    && !url.is_empty()
-                    && !target_id.is_empty()
-                    && self.url_guard.read().check(url).is_err()
-                {
-                    let _ = self
-                        .cdp
-                        .call("Target.closeTarget", json!({"targetId": target_id}))
-                        .await;
+    /// 处理单条 CDP 事件；所有需要等待 CDP 往返或 DNS I/O 的动作均派发到独立任务，绝不阻塞事件泵。
+    fn handle_cdp_event(self: &Arc<Self>, ev: CdpEvent) {
+        if ev.session_id.is_none() {
+            match ev.method.as_str() {
+                "Target.targetCreated" => {
+                    // 仅对明确归属本会话（匹配 openerId / openerFrameId / 独立 browserContextId）的
+                    // target 兜底检查初始 URL，绝不越权误杀同进程其他项目或外部 Chrome 用户标签页。
+                    if let Some(info) = ev.params.get("targetInfo") {
+                        let target_type =
+                            info.get("type").and_then(Value::as_str).unwrap_or_default();
+                        let ctx_id = info.get("browserContextId").and_then(Value::as_str);
+                        let opener_id = info.get("openerId").and_then(Value::as_str);
+                        let opener_frame = info.get("openerFrameId").and_then(Value::as_str);
+                        let url = info.get("url").and_then(Value::as_str).unwrap_or_default();
+                        let target_id = info
+                            .get("targetId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let belongs = opener_id.is_some_and(|op| self.owns_target(op))
+                            || opener_frame.is_some_and(|f| self.owns_frame(f))
+                            || matches!(
+                                (&self.browser_context_id, ctx_id),
+                                (Some(mine), Some(other)) if mine == other
+                            );
+                        if target_type == "page"
+                            && belongs
+                            && !url.is_empty()
+                            && !target_id.is_empty()
+                            && self.url_guard.read().check(url).is_err()
+                        {
+                            let cdp = self.cdp.clone();
+                            let tid = target_id.to_owned();
+                            tokio::spawn(async move {
+                                let _ = cdp
+                                    .call("Target.closeTarget", json!({"targetId": tid}))
+                                    .await;
+                            });
+                        }
+                    }
                 }
+                "Target.targetDestroyed" => {
+                    if let Some(target_id) = ev.params.get("targetId").and_then(Value::as_str) {
+                        self.remove_closed_tab_state(target_id);
+                    }
+                }
+                "Target.detachedFromTarget" => {
+                    if let Some(sid) = ev.params.get("sessionId").and_then(Value::as_str) {
+                        self.sub_targets.lock().remove(sid);
+                        self.inflight_requests.lock().remove(sid);
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -310,39 +445,113 @@ impl BrowserSession {
         let Some(sid) = ev.session_id.as_deref() else {
             return;
         };
-        let owns_tab = self.tabs.lock().iter().any(|tab| tab.cdp_session_id == sid);
-        if !owns_tab {
+        let is_tab = self.tabs.lock().iter().any(|tab| tab.cdp_session_id == sid);
+        let is_sub = !is_tab && self.sub_targets.lock().contains(sid);
+        if !is_tab && !is_sub {
             return;
         }
 
         match ev.method.as_str() {
+            "Target.attachedToTarget" => {
+                // 受管页签或子 iframe 通过 page-level `Target.setAutoAttach` 暂停并附加的新 target。
+                let Some(child_sid) = ev
+                    .params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    return;
+                };
+                let target_info = ev.params.get("targetInfo").cloned().unwrap_or(Value::Null);
+                let waiting = ev
+                    .params
+                    .get("waitingForDebugger")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let session = Arc::clone(self);
+                tokio::spawn(async move {
+                    session
+                        .handle_attached_child(child_sid, target_info, waiting)
+                        .await;
+                });
+            }
+            "Target.detachedFromTarget" => {
+                if let Some(child_sid) = ev.params.get("sessionId").and_then(Value::as_str) {
+                    self.sub_targets.lock().remove(child_sid);
+                    self.inflight_requests.lock().remove(child_sid);
+                    let removed_tab = {
+                        let tabs = self.tabs.lock();
+                        tabs.iter()
+                            .find(|t| t.cdp_session_id == child_sid)
+                            .map(|t| t.target_id.clone())
+                    };
+                    if let Some(tid) = removed_tab {
+                        self.remove_closed_tab_state(&tid);
+                    }
+                }
+            }
             "Fetch.requestPaused" => {
-                let Some(request_id) = ev.params.get("requestId").and_then(Value::as_str) else {
+                let Some(request_id) = ev
+                    .params
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
                     return;
                 };
                 let url = ev
                     .params
                     .pointer("/request/url")
                     .and_then(Value::as_str)
-                    .unwrap_or_default();
-                // Request 阶段会对重定向的每一跳重新暂停，覆盖导航、iframe 与子资源。
-                let blocked = self.url_guard.read().check(url).is_err();
-                let (method, params) = if blocked {
-                    (
-                        "Fetch.failRequest",
-                        json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
-                    )
-                } else {
-                    ("Fetch.continueRequest", json!({"requestId": request_id}))
-                };
-                if let Err(err) = self.cdp.call_session(sid, method, params).await {
-                    tracing::warn!(%err, "浏览器请求拦截响应失败");
+                    .unwrap_or_default()
+                    .to_owned();
+                let guard = self.url_guard.read().clone();
+                let cdp = self.cdp.clone();
+                let sid_owned = sid.to_owned();
+                // Request 阶段会对重定向的每一跳重新暂停，覆盖导航、popup、iframe、worker 与子资源。
+                // 在独立任务中异步执行 DNS/URL 校验并回复，避免阻塞事件循环处理并发请求。
+                tokio::spawn(async move {
+                    let blocked = guard.check_async(&url).await.is_err();
+                    let (method, params) = if blocked {
+                        (
+                            "Fetch.failRequest",
+                            json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
+                        )
+                    } else {
+                        ("Fetch.continueRequest", json!({"requestId": request_id}))
+                    };
+                    if let Err(err) = cdp.call_session(&sid_owned, method, params).await {
+                        tracing::debug!(%err, "浏览器请求拦截响应失败");
+                    }
+                });
+            }
+            "Network.requestWillBeSent" if is_tab => {
+                if let Some(request_id) = ev.params.get("requestId").and_then(Value::as_str) {
+                    let now = tokio::time::Instant::now();
+                    let mut all = self.inflight_requests.lock();
+                    let map = all.entry(sid.to_owned()).or_default();
+                    if map.len() >= MAX_INFLIGHT_REQUESTS {
+                        let stale_cutoff = Duration::from_secs(STALE_INFLIGHT_SECS);
+                        map.retain(|_, started| now.saturating_duration_since(*started) < stale_cutoff);
+                        if map.len() >= MAX_INFLIGHT_REQUESTS {
+                            map.clear();
+                        }
+                    }
+                    map.insert(request_id.to_owned(), now);
                 }
             }
-            "Page.frameNavigated" => {
+            "Network.loadingFinished" if is_tab => {
+                if let Some(request_id) = ev.params.get("requestId").and_then(Value::as_str)
+                    && let Some(map) = self.inflight_requests.lock().get_mut(sid)
+                {
+                    map.remove(request_id);
+                }
+            }
+            "Page.frameNavigated" if is_tab => {
                 if let Some(frame) = ev.params.get("frame")
                     && frame.get("parentId").is_none()
                 {
+                    self.inflight_requests.lock().remove(sid);
                     let url = frame
                         .get("url")
                         .and_then(Value::as_str)
@@ -351,10 +560,13 @@ impl BrowserSession {
                     let frame_id = frame.get("id").and_then(Value::as_str).map(str::to_owned);
                     let blocked = !url.is_empty() && self.url_guard.read().check(&url).is_err();
                     if blocked {
-                        let _ = self
-                            .cdp
-                            .call_session(sid, "Page.navigate", json!({"url": "about:blank"}))
-                            .await;
+                        let cdp = self.cdp.clone();
+                        let sid_owned = sid.to_owned();
+                        tokio::spawn(async move {
+                            let _ = cdp
+                                .call_session(&sid_owned, "Page.navigate", json!({"url": "about:blank"}))
+                                .await;
+                        });
                         return;
                     }
                     {
@@ -368,7 +580,7 @@ impl BrowserSession {
                     self.broadcast_state();
                 }
             }
-            "Page.navigatedWithinDocument" => {
+            "Page.navigatedWithinDocument" if is_tab => {
                 if let Some(url) = ev.params.get("url").and_then(Value::as_str) {
                     {
                         let mut tabs = self.tabs.lock();
@@ -379,7 +591,7 @@ impl BrowserSession {
                     self.broadcast_state();
                 }
             }
-            "Page.screencastFrame" => {
+            "Page.screencastFrame" if is_tab => {
                 let Some(data_b64) = ev.params.get("data").and_then(Value::as_str) else {
                     return;
                 };
@@ -399,14 +611,17 @@ impl BrowserSession {
                     .and_then(Value::as_u64)
                     .unwrap_or(self.viewport.lock().1 as u64) as u32;
                 let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(data_b64) else {
-                    let _ = self
-                        .cdp
-                        .call_session(
-                            sid,
-                            "Page.screencastFrameAck",
-                            json!({"sessionId": frame_sid}),
-                        )
-                        .await;
+                    let cdp = self.cdp.clone();
+                    let sid_owned = sid.to_owned();
+                    tokio::spawn(async move {
+                        let _ = cdp
+                            .call_session(
+                                &sid_owned,
+                                "Page.screencastFrameAck",
+                                json!({"sessionId": frame_sid}),
+                            )
+                            .await;
+                    });
                     return;
                 };
                 let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
@@ -434,19 +649,22 @@ impl BrowserSession {
                     })
                     .is_ok();
                 if !sent {
-                    // 无订阅者时立刻回 ack 并停止推流
+                    // 无订阅者时立刻回 ack 并释放背压
                     self.pending_acks.lock().remove(&frame_id);
-                    let _ = self
-                        .cdp
-                        .call_session(
-                            sid,
-                            "Page.screencastFrameAck",
-                            json!({"sessionId": frame_sid}),
-                        )
-                        .await;
+                    let cdp = self.cdp.clone();
+                    let sid_owned = sid.to_owned();
+                    tokio::spawn(async move {
+                        let _ = cdp
+                            .call_session(
+                                &sid_owned,
+                                "Page.screencastFrameAck",
+                                json!({"sessionId": frame_sid}),
+                            )
+                            .await;
+                    });
                 }
             }
-            "Runtime.consoleAPICalled" => {
+            "Runtime.consoleAPICalled" if is_tab => {
                 let level = ev
                     .params
                     .get("type")
@@ -488,7 +706,7 @@ impl BrowserSession {
                     });
                 }
             }
-            "Runtime.exceptionThrown" => {
+            "Runtime.exceptionThrown" if is_tab => {
                 let desc = ev
                     .params
                     .pointer("/exceptionDetails/exception/description")
@@ -505,7 +723,12 @@ impl BrowserSession {
                     at_ms: now_ms(),
                 });
             }
-            "Network.loadingFailed" => {
+            "Network.loadingFailed" if is_tab => {
+                if let Some(request_id) = ev.params.get("requestId").and_then(Value::as_str)
+                    && let Some(map) = self.inflight_requests.lock().get_mut(sid)
+                {
+                    map.remove(request_id);
+                }
                 let error = ev
                     .params
                     .get("errorText")
@@ -530,6 +753,74 @@ impl BrowserSession {
                 });
             }
             "Network.responseReceived" => {
+                // 连接目标层兜底（覆盖主文档、fetch/XHR 及子 target）：若因 DNS Rebinding 实际连到云元数据 IP，
+                // 立即动态封禁该域名并中止加载，对页签直接重置到 about:blank 防止脚本读取并外带响应体。
+                let remote_ip = ev
+                    .params
+                    .pointer("/response/remoteIPAddress")
+                    .and_then(Value::as_str)
+                    .map(|raw| raw.trim_matches(['[', ']']));
+                if let Some(ip_str) = remote_ip
+                    && let Ok(ip) = ip_str.parse::<IpAddr>()
+                    && is_cloud_metadata_ip(ip)
+                {
+                    let url = ev
+                        .params
+                        .pointer("/response/url")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if let Ok(parsed) = reqwest::Url::parse(url)
+                        && let Some(host) = parsed.host_str()
+                    {
+                        self.url_guard.read().block_metadata_host(host);
+                    }
+                    let cdp = self.cdp.clone();
+                    let sid_owned = sid.to_owned();
+                    tokio::spawn(async move {
+                        let _ = cdp
+                            .call_session_timeout(
+                                &sid_owned,
+                                "Runtime.terminateExecution",
+                                json!({}),
+                                Duration::from_secs(1),
+                            )
+                            .await;
+                        let _ = cdp
+                            .call_session_timeout(
+                                &sid_owned,
+                                "Page.stopLoading",
+                                json!({}),
+                                Duration::from_secs(1),
+                            )
+                            .await;
+                        if is_tab {
+                            let _ = cdp
+                                .call_session_timeout(
+                                    &sid_owned,
+                                    "Page.navigate",
+                                    json!({"url": "about:blank"}),
+                                    Duration::from_secs(2),
+                                )
+                                .await;
+                        }
+                    });
+                    let mut errs = self.network_errors.lock();
+                    if errs.len() >= LOG_RING_CAPACITY {
+                        errs.pop_front();
+                    }
+                    errs.push_back(NetworkErrorEntry {
+                        url: truncate_chars(url, 240),
+                        method: "HTTP".into(),
+                        status: None,
+                        error: format!("blocked connection to cloud metadata IP {ip}"),
+                        at_ms: now_ms(),
+                    });
+                    return;
+                }
+
+                if !is_tab {
+                    return;
+                }
                 let status = ev
                     .params
                     .pointer("/response/status")
@@ -559,35 +850,47 @@ impl BrowserSession {
                     });
                 }
             }
-            "Page.javascriptDialogOpening" => {
-                // 无人接管时自动关闭同步弹窗防止卡死渲染线程，并记入控制台日志。
+            "Page.javascriptDialogOpening" if is_tab => {
+                // 无人接管时自动关闭同步弹窗防止卡死渲染线程，并记入控制台日志；
+                // 对 beforeunload 放行离开，避免页面劫持取消重置与关闭导航。
                 if *self.control_mode.read() == ControlMode::Agent {
                     let msg = ev
                         .params
                         .get("message")
                         .and_then(Value::as_str)
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .to_owned();
                     let dtype = ev
                         .params
                         .get("type")
                         .and_then(Value::as_str)
-                        .unwrap_or("alert");
-                    let _ = self
-                        .cdp
-                        .call_session(
-                            sid,
-                            "Page.handleJavaScriptDialog",
-                            json!({"accept": dtype == "alert"}),
-                        )
-                        .await;
-                    let mut logs = self.console_logs.lock();
-                    if logs.len() >= LOG_RING_CAPACITY {
-                        logs.pop_front();
+                        .unwrap_or("alert")
+                        .to_owned();
+                    {
+                        let mut logs = self.console_logs.lock();
+                        if logs.len() >= LOG_RING_CAPACITY {
+                            logs.pop_front();
+                        }
+                        logs.push_back(ConsoleEntry {
+                            level: "warn".into(),
+                            text: format!(
+                                "[auto-handled {dtype} dialog] {}",
+                                truncate_chars(&msg, 240)
+                            ),
+                            at_ms: now_ms(),
+                        });
                     }
-                    logs.push_back(ConsoleEntry {
-                        level: "warn".into(),
-                        text: format!("[auto-handled {dtype} dialog] {}", truncate_chars(msg, 240)),
-                        at_ms: now_ms(),
+                    let cdp = self.cdp.clone();
+                    let sid_owned = sid.to_owned();
+                    let accept = matches!(dtype.as_str(), "alert" | "beforeunload");
+                    tokio::spawn(async move {
+                        let _ = cdp
+                            .call_session(
+                                &sid_owned,
+                                "Page.handleJavaScriptDialog",
+                                json!({"accept": accept}),
+                            )
+                            .await;
                     });
                 }
             }
@@ -595,7 +898,184 @@ impl BrowserSession {
         }
     }
 
-    /// 打开新标签页并初始化 CDP 域、视口与 Isolated World 注入。
+    fn remove_closed_tab_state(&self, target_id: &str) {
+        // 严格遵循 tabs -> active_target 锁序，杜绝与 state_snapshot / resolve_tab 的 AB-BA 死锁。
+        let removed = {
+            let mut tabs = self.tabs.lock();
+            let removed = tabs
+                .iter()
+                .position(|t| t.target_id == target_id)
+                .map(|idx| tabs.remove(idx));
+            if let Some(ref tab) = removed {
+                let mut active = self.active_target.lock();
+                if *active == tab.target_id {
+                    *active = tabs
+                        .first()
+                        .map(|t| t.target_id.clone())
+                        .unwrap_or_default();
+                }
+            }
+            removed
+        };
+        if let Some(tab) = removed {
+            self.inflight_requests.lock().remove(&tab.cdp_session_id);
+            self.broadcast_state();
+        }
+    }
+
+    async fn handle_attached_child(
+        self: &Arc<Self>,
+        child_sid: String,
+        target_info: Value,
+        waiting_for_debugger: bool,
+    ) {
+        let target_type = target_info
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let target_id = target_info
+            .get("targetId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let url = target_info
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("about:blank")
+            .to_owned();
+        let title = target_info
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+
+        if target_type == "page" && !target_id.is_empty() {
+            self.adopt_popup_tab(target_id, child_sid, url, title, waiting_for_debugger)
+                .await;
+        } else {
+            self.adopt_sub_target(child_sid, target_type, waiting_for_debugger)
+                .await;
+        }
+    }
+
+    /// 接管页面自行创建的 popup（`window.open` / `target="_blank"`）：
+    /// 在目标执行前先校验 URL、安装 `Fetch.enable` 与全部安全守卫，最后才放行。
+    pub(crate) async fn adopt_popup_tab(
+        &self,
+        target_id: String,
+        cdp_session_id: String,
+        initial_url: String,
+        initial_title: String,
+        waiting_for_debugger: bool,
+    ) {
+        // 已托管的 tab 若收到重复 auto-attach（例如本会话刚主动 createTarget），直接放行并分离重复 session。
+        if self.owns_target(&target_id) {
+            if waiting_for_debugger {
+                let _ = self
+                    .cdp
+                    .call_session(&cdp_session_id, "Runtime.runIfWaitingForDebugger", json!({}))
+                    .await;
+            }
+            let _ = self
+                .cdp
+                .call(
+                    "Target.detachFromTarget",
+                    json!({"sessionId": cdp_session_id}),
+                )
+                .await;
+            return;
+        }
+
+        if !initial_url.is_empty() {
+            let guard = self.url_guard.read().clone();
+            if guard.check_async(&initial_url).await.is_err() {
+                let _ = self
+                    .cdp
+                    .call("Target.closeTarget", json!({"targetId": target_id}))
+                    .await;
+                return;
+            }
+        }
+
+        if let Err(err) = self
+            .initialize_tab_session(
+                target_id.clone(),
+                cdp_session_id,
+                if initial_url.is_empty() {
+                    "about:blank".to_owned()
+                } else {
+                    initial_url
+                },
+                initial_title,
+                waiting_for_debugger,
+                false,
+            )
+            .await
+        {
+            tracing::warn!(%err, target_id, "popup 页签安装请求守卫失败，已强制关闭");
+            let _ = self
+                .cdp
+                .call("Target.closeTarget", json!({"targetId": target_id}))
+                .await;
+        }
+    }
+
+    /// 接管受管页签派生的非 page 子 target（OOPIF iframe / worker / service_worker / shared_worker）：
+    /// 登记 `sub_targets` 并启用 `Fetch.enable` 与 `Network.enable`；守卫安装失败时绝不放行。
+    pub(crate) async fn adopt_sub_target(
+        &self,
+        cdp_session_id: String,
+        target_type: &str,
+        waiting_for_debugger: bool,
+    ) {
+        self.sub_targets.lock().insert(cdp_session_id.clone());
+        let fetch_res = self
+            .cdp
+            .call_session(
+                &cdp_session_id,
+                "Fetch.enable",
+                json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
+            )
+            .await;
+        if let Err(err) = fetch_res {
+            tracing::warn!(%err, target_type, "子 target 启用 Fetch.enable 失败，拒绝放行");
+            self.sub_targets.lock().remove(&cdp_session_id);
+            return;
+        }
+        let _ = self
+            .cdp
+            .call_session(
+                &cdp_session_id,
+                "Network.enable",
+                json!({
+                    "maxTotalBufferSize": 1024 * 1024,
+                    "maxResourceBufferSize": 128 * 1024,
+                }),
+            )
+            .await;
+        if target_type == "iframe" {
+            let _ = self
+                .cdp
+                .call_session(
+                    &cdp_session_id,
+                    "Target.setAutoAttach",
+                    json!({
+                        "autoAttach": true,
+                        "waitForDebuggerOnStart": true,
+                        "flatten": true,
+                    }),
+                )
+                .await;
+        }
+        if waiting_for_debugger {
+            let _ = self
+                .cdp
+                .call_session(&cdp_session_id, "Runtime.runIfWaitingForDebugger", json!({}))
+                .await;
+        }
+    }
+
+    /// 打开新标签页并初始化 CDP 域、视口、请求守卫与 Isolated World 注入。
     pub async fn open_new_tab(&self) -> Result<String, BrowserError> {
         let (vw, vh) = *self.viewport.lock();
         let mut create_params = json!({
@@ -606,33 +1086,116 @@ impl BrowserSession {
         if let Some(ctx_id) = &self.browser_context_id {
             create_params["browserContextId"] = Value::String(ctx_id.clone());
         }
-        let created = self.cdp.call("Target.createTarget", create_params).await?;
-        let target_id = created
-            .get("targetId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| BrowserError::Cdp {
-                code: -32000,
-                message: "Target.createTarget missing targetId".into(),
-            })?
-            .to_owned();
 
-        let attached = self
+        let (target_id, cdp_session_id, waiting_for_debugger) =
+            if let Some(creator) = &self.tab_creator {
+                creator(create_params).await?
+            } else {
+                let created = self.cdp.call("Target.createTarget", create_params).await?;
+                let target_id = created
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrowserError::Cdp {
+                        code: -32000,
+                        message: "Target.createTarget missing targetId".into(),
+                    })?
+                    .to_owned();
+                let attached = self
+                    .cdp
+                    .call(
+                        "Target.attachToTarget",
+                        json!({"targetId": target_id, "flatten": true}),
+                    )
+                    .await?;
+                let sid = attached
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrowserError::Cdp {
+                        code: -32000,
+                        message: "Target.attachToTarget missing sessionId".into(),
+                    })?
+                    .to_owned();
+                (target_id, sid, false)
+            };
+
+        self.initialize_tab_session(
+            target_id.clone(),
+            cdp_session_id,
+            "about:blank".into(),
+            String::new(),
+            waiting_for_debugger,
+            true,
+        )
+        .await?;
+        Ok(target_id)
+    }
+
+    async fn initialize_tab_session(
+        &self,
+        target_id: String,
+        cdp_session_id: String,
+        initial_url: String,
+        initial_title: String,
+        waiting_for_debugger: bool,
+        make_active: bool,
+    ) -> Result<(), BrowserError> {
+        let (vw, vh) = *self.viewport.lock();
+
+        // 先登记页签再启用 Fetch.enable，保证首条 `Fetch.requestPaused` 到达时立即归属本会话；
+        // 若检测到并发重复 attach，务必放行并分离重复 sessionId，避免残留暂停会话冻住 popup。
+        let already_exists = {
+            let mut tabs = self.tabs.lock();
+            if tabs.iter().any(|t| t.target_id == target_id) {
+                true
+            } else {
+                tabs.push(TabState {
+                    target_id: target_id.clone(),
+                    cdp_session_id: cdp_session_id.clone(),
+                    main_frame_id: None,
+                    isolated_world_id: None,
+                    url: initial_url,
+                    title: initial_title,
+                });
+                false
+            }
+        };
+        if already_exists {
+            if waiting_for_debugger {
+                let _ = self
+                    .cdp
+                    .call_session_timeout(
+                        &cdp_session_id,
+                        "Runtime.runIfWaitingForDebugger",
+                        json!({}),
+                        Duration::from_secs(2),
+                    )
+                    .await;
+            }
+            let _ = self
+                .cdp
+                .call(
+                    "Target.detachFromTarget",
+                    json!({"sessionId": cdp_session_id}),
+                )
+                .await;
+            return Ok(());
+        }
+
+        // 在允许任何导航或放行暂停 target 前启用请求拦截；失败时回收页签，绝不带失效守卫继续。
+        if let Err(err) = self
             .cdp
-            .call(
-                "Target.attachToTarget",
-                json!({"targetId": target_id, "flatten": true}),
+            .call_session(
+                &cdp_session_id,
+                "Fetch.enable",
+                json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
             )
-            .await?;
-        let cdp_session_id = attached
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| BrowserError::Cdp {
-                code: -32000,
-                message: "Target.attachToTarget missing sessionId".into(),
-            })?
-            .to_owned();
+            .await
+        {
+            self.close_tab(&target_id).await?;
+            return Err(err);
+        }
 
-        // 启用核心 CDP 域与新文档自动注入 Isolated World
+        // 启用核心 CDP 域、子 target 暂停自动附加（覆盖 OOPIF iframe 与 worker）与 Isolated World 自动注入。
         let _ = self
             .cdp
             .call_session(&cdp_session_id, "Page.enable", json!({}))
@@ -653,6 +1216,18 @@ impl BrowserSession {
                 json!({
                     "maxTotalBufferSize": 4 * 1024 * 1024,
                     "maxResourceBufferSize": 256 * 1024,
+                }),
+            )
+            .await;
+        let _ = self
+            .cdp
+            .call_session(
+                &cdp_session_id,
+                "Target.setAutoAttach",
+                json!({
+                    "autoAttach": true,
+                    "waitForDebuggerOnStart": true,
+                    "flatten": true,
                 }),
             )
             .await;
@@ -702,35 +1277,37 @@ impl BrowserSession {
 
         {
             let mut tabs = self.tabs.lock();
-            tabs.push(TabState {
-                target_id: target_id.clone(),
-                cdp_session_id: cdp_session_id.clone(),
-                main_frame_id,
-                isolated_world_id: None,
-                url: "about:blank".into(),
-                title: String::new(),
-            });
+            if let Some(tab) = tabs.iter_mut().find(|t| t.target_id == target_id) {
+                tab.main_frame_id = main_frame_id;
+            }
         }
-        // 在允许调用方导航前启用请求拦截；启用失败时回收页签，不能带着失效的守卫继续。
-        if let Err(err) = self
-            .cdp
-            .call_session(
-                &cdp_session_id,
-                "Fetch.enable",
-                json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
-            )
-            .await
-        {
-            self.close_tab(&target_id).await?;
-            return Err(err);
-        }
-        *self.active_target.lock() = target_id.clone();
 
-        if self.screencast_subs.load(Ordering::Acquire) > 0 {
+        if waiting_for_debugger {
+            let _ = self
+                .cdp
+                .call_session(&cdp_session_id, "Runtime.runIfWaitingForDebugger", json!({}))
+                .await;
+        }
+
+        let became_active = {
+            let tabs = self.tabs.lock();
+            if tabs.iter().any(|t| t.target_id == target_id) {
+                let mut active = self.active_target.lock();
+                if make_active || active.is_empty() {
+                    *active = target_id.clone();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if became_active && self.screencast_subs.load(Ordering::Acquire) > 0 {
             let _ = self.start_screencast_on_active().await;
         }
         self.broadcast_state();
-        Ok(target_id)
+        Ok(())
     }
 
     fn resolve_tab(&self, target_id: Option<&str>) -> Result<TabState, BrowserError> {
@@ -843,23 +1420,37 @@ impl BrowserSession {
         args_json: Value,
         await_promise: bool,
     ) -> Result<Value, BrowserError> {
+        self.call_page_agent_timeout(target_id, method, args_json, await_promise, None)
+            .await
+    }
+
+    /// 在 Isolated World 内调用 `page_agent.js` 方法，可选指定显式 CDP 超时（避免长等待被默认 30s 截断）。
+    async fn call_page_agent_timeout(
+        &self,
+        target_id: &str,
+        method: &str,
+        args_json: Value,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<Value, BrowserError> {
         let (sid, ctx_id) = self.ensure_isolated_world(target_id).await?;
         let serialized_args = serde_json::to_string(&args_json)
             .map_err(|err| BrowserError::InvalidArgument(err.to_string()))?;
         let expr = format!("globalThis.__mocPageAgent[{method:?}](...{serialized_args})");
-        let resp = self
-            .cdp
-            .call_session(
-                &sid,
-                "Runtime.evaluate",
-                json!({
-                    "expression": expr,
-                    "contextId": ctx_id,
-                    "returnByValue": true,
-                    "awaitPromise": await_promise,
-                }),
-            )
-            .await?;
+        let params = json!({
+            "expression": expr,
+            "contextId": ctx_id,
+            "returnByValue": true,
+            "awaitPromise": await_promise,
+        });
+        let resp = match timeout {
+            Some(dur) => {
+                self.cdp
+                    .call_session_timeout(&sid, "Runtime.evaluate", params, dur)
+                    .await?
+            }
+            None => self.cdp.call_session(&sid, "Runtime.evaluate", params).await?,
+        };
 
         if let Some(exc) = resp.get("exceptionDetails") {
             let msg = exc
@@ -880,20 +1471,33 @@ impl BrowserSession {
 
     /// 同步刷新页签当前 URL 与标题。
     async fn refresh_tab_meta(&self, target_id: &str) -> (String, String) {
+        self.refresh_tab_meta_timeout(target_id, None).await
+    }
+
+    async fn refresh_tab_meta_timeout(
+        &self,
+        target_id: &str,
+        timeout: Option<Duration>,
+    ) -> (String, String) {
         let Ok(tab) = self.resolve_tab(Some(target_id)) else {
             return (String::new(), String::new());
         };
-        let eval = self
-            .cdp
-            .call_session(
-                &tab.cdp_session_id,
-                "Runtime.evaluate",
-                json!({
-                    "expression": "({ url: location.href, title: document.title || '' })",
-                    "returnByValue": true,
-                }),
-            )
-            .await;
+        let params = json!({
+            "expression": "({ url: location.href, title: document.title || '' })",
+            "returnByValue": true,
+        });
+        let eval = match timeout {
+            Some(dur) => {
+                self.cdp
+                    .call_session_timeout(&tab.cdp_session_id, "Runtime.evaluate", params, dur)
+                    .await
+            }
+            None => {
+                self.cdp
+                    .call_session(&tab.cdp_session_id, "Runtime.evaluate", params)
+                    .await
+            }
+        };
         if let Ok(val) = eval
             && let Some(obj) = val.pointer("/result/value")
         {
@@ -1172,7 +1776,8 @@ impl BrowserSession {
                 "take over control before manual navigation".into(),
             ));
         }
-        let checked = self.url_guard.read().check(url)?;
+        let guard = self.url_guard.read().clone();
+        let checked = guard.check_async(url).await?;
         let tab = self.resolve_tab(None)?;
         self.cdp
             .call_session(
@@ -1186,8 +1791,19 @@ impl BrowserSession {
         Ok(self.state_snapshot())
     }
 
+    /// 人工接管下的历史导航入口（仅允许在人工接管或人工暂停状态下执行，避免打断 AI 操作）。
     pub async fn human_history(&self, action: &str) -> Result<(), BrowserError> {
+        if *self.control_mode.read() == ControlMode::Agent {
+            return Err(BrowserError::InvalidArgument(
+                "take over control before manual history navigation".into(),
+            ));
+        }
         let tab = self.resolve_tab(None)?;
+        self.navigate_history(&tab, action).await
+    }
+
+    /// 针对显式目标页签执行历史导航（reload / back / forward），供人工接管与脚本共同复用。
+    async fn navigate_history(&self, tab: &TabState, action: &str) -> Result<(), BrowserError> {
         match action {
             "reload" => {
                 self.cdp
@@ -1217,6 +1833,12 @@ impl BrowserSession {
                     && let Some(entry) = entries.get(next_idx as usize)
                     && let Some(entry_id) = entry.get("id").and_then(Value::as_i64)
                 {
+                    if let Some(target_url) = entry.get("url").and_then(Value::as_str)
+                        && !target_url.is_empty()
+                    {
+                        let guard = self.url_guard.read().clone();
+                        guard.check_async(target_url).await?;
+                    }
                     self.cdp
                         .call_session(
                             &tab.cdp_session_id,
@@ -1325,8 +1947,17 @@ impl BrowserSession {
         params: Value,
         upload_guard: &UploadGuard,
         cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
         screenshots: &mut Vec<CapturedScreenshot>,
     ) -> Result<Value, BrowserError> {
+        if cancel.is_cancelled() {
+            return Err(BrowserError::Cancelled);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(BrowserError::Timeout(format!(
+                "browser operation `{op}` timed out"
+            )));
+        }
         let target_id_opt = params.get("targetId").and_then(Value::as_str);
 
         // 只读查询不抢控制权锁，也不触发光标移动
@@ -1478,7 +2109,8 @@ impl BrowserSession {
                 let raw_url = params.get("url").and_then(Value::as_str).ok_or_else(|| {
                     BrowserError::InvalidArgument("goto requires a url string".into())
                 })?;
-                let checked = self.url_guard.read().check(raw_url)?;
+                let guard = self.url_guard.read().clone();
+                let checked = guard.check_async(raw_url).await?;
                 let tab = self.resolve_tab(target_id_opt)?;
                 self.emit_action_hint(
                     CursorState::Browsing,
@@ -1505,20 +2137,37 @@ impl BrowserSession {
                 let timeout_ms = params
                     .pointer("/options/timeout")
                     .and_then(Value::as_u64)
-                    .unwrap_or(20_000);
-                self.wait_load_event(&tab.cdp_session_id, &mut events, timeout_ms, cancel)
-                    .await?;
+                    .unwrap_or(20_000)
+                    .min(remaining_ms(deadline)?);
+                if let Err(err) = self
+                    .wait_load_event(&tab.cdp_session_id, &mut events, timeout_ms, cancel)
+                    .await
+                {
+                    let _ = self
+                        .cdp
+                        .call_session_timeout(
+                            &tab.cdp_session_id,
+                            "Page.stopLoading",
+                            json!({}),
+                            Duration::from_secs(2),
+                        )
+                        .await;
+                    return Err(err);
+                }
                 let (url, title) = self.refresh_tab_meta(&tab.target_id).await;
-                // 导航后检查重定向落点是否触碰安全守卫
+                // 导航后检查重定向落点是否触碰安全守卫（含 DNS 元数据校验）
                 if !url.is_empty() {
-                    self.url_guard.read().check(&url)?;
+                    let guard = self.url_guard.read().clone();
+                    guard.check_async(&url).await?;
                 }
                 let _ = self
-                    .call_page_agent(
+                    .call_page_agent_wait(
                         &tab.target_id,
                         "waitForDomSettle",
-                        json!([{"quietMs": 100, "timeoutMs": 2000}]),
-                        true,
+                        json!({"quietMs": 100, "timeoutMs": 2000}),
+                        None,
+                        cancel,
+                        deadline,
                     )
                     .await;
                 Ok(json!({"url": url, "title": title}))
@@ -1530,8 +2179,26 @@ impl BrowserSession {
                 self.cdp
                     .call_session(&tab.cdp_session_id, "Page.reload", json!({}))
                     .await?;
-                self.wait_load_event(&tab.cdp_session_id, &mut events, 15_000, cancel)
-                    .await?;
+                let timeout_ms = params
+                    .pointer("/options/timeout")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(15_000)
+                    .min(remaining_ms(deadline)?);
+                if let Err(err) = self
+                    .wait_load_event(&tab.cdp_session_id, &mut events, timeout_ms, cancel)
+                    .await
+                {
+                    let _ = self
+                        .cdp
+                        .call_session_timeout(
+                            &tab.cdp_session_id,
+                            "Page.stopLoading",
+                            json!({}),
+                            Duration::from_secs(2),
+                        )
+                        .await;
+                    return Err(err);
+                }
                 let (url, title) = self.refresh_tab_meta(&tab.target_id).await;
                 Ok(json!({"url": url, "title": title}))
             }
@@ -1547,60 +2214,117 @@ impl BrowserSession {
                     },
                     None,
                 );
-                self.human_history(action).await?;
+                self.navigate_history(&tab, action).await?;
                 let (url, title) = self.refresh_tab_meta(&tab.target_id).await;
                 Ok(json!({"url": url, "title": title}))
             }
             "waitForLoadState" => {
                 let tab = self.resolve_tab(target_id_opt)?;
+                let state = params
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("load");
+                if !matches!(state, "load" | "domcontentloaded" | "networkidle") {
+                    return Err(BrowserError::InvalidArgument(format!(
+                        "unsupported load state `{state}`; expected \"load\", \"domcontentloaded\", or \"networkidle\""
+                    )));
+                }
                 let timeout_ms = params
                     .pointer("/options/timeout")
                     .and_then(Value::as_u64)
-                    .unwrap_or(15_000);
-                let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+                    .unwrap_or(15_000)
+                    .min(remaining_ms(deadline)?);
+                let op_deadline =
+                    (tokio::time::Instant::now() + Duration::from_millis(timeout_ms)).min(deadline);
+                let mut idle_since: Option<tokio::time::Instant> = None;
                 loop {
-                    let ready = self
-                        .cdp
-                        .call_session(
-                            &tab.cdp_session_id,
-                            "Runtime.evaluate",
-                            json!({"expression": "document.readyState", "returnByValue": true}),
-                        )
-                        .await
-                        .ok()
-                        .and_then(|v| {
+                    let now = tokio::time::Instant::now();
+                    if now >= op_deadline {
+                        return Err(BrowserError::Timeout(format!(
+                            "waitForLoadState(\"{state}\") timed out"
+                        )));
+                    }
+                    let rem = op_deadline.saturating_duration_since(now);
+                    let probe_timeout = rem.min(Duration::from_secs(3));
+                    let eval_fut = self.cdp.call_session_timeout(
+                        &tab.cdp_session_id,
+                        "Runtime.evaluate",
+                        json!({"expression": "document.readyState", "returnByValue": true}),
+                        probe_timeout,
+                    );
+                    let ready = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(BrowserError::Cancelled),
+                        _ = tokio::time::sleep_until(op_deadline) => {
+                            return Err(BrowserError::Timeout(format!(
+                                "waitForLoadState(\"{state}\") timed out"
+                            )));
+                        }
+                        res = eval_fut => res.ok().and_then(|v| {
                             v.pointer("/result/value")
                                 .and_then(Value::as_str)
                                 .map(str::to_owned)
-                        });
-                    if matches!(ready.as_deref(), Some("complete" | "interactive")) {
-                        return Ok(json!({"readyState": ready}));
+                        }),
+                    };
+                    let satisfied = match state {
+                        "domcontentloaded" => {
+                            matches!(ready.as_deref(), Some("interactive" | "complete"))
+                        }
+                        "load" => ready.as_deref() == Some("complete"),
+                        "networkidle" => {
+                            let is_complete = ready.as_deref() == Some("complete");
+                            let active_reqs = self.active_inflight_count(&tab.cdp_session_id);
+                            if is_complete && active_reqs == 0 {
+                                let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
+                                since.elapsed() >= Duration::from_millis(NETWORK_IDLE_QUIET_MS)
+                            } else {
+                                idle_since = None;
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    if satisfied {
+                        return Ok(json!({"state": state, "readyState": ready}));
                     }
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err(BrowserError::Timeout("waitForLoadState timed out".into()));
+                    let sleep_rem = op_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if sleep_rem.is_zero() {
+                        return Err(BrowserError::Timeout(format!(
+                            "waitForLoadState(\"{state}\") timed out"
+                        )));
                     }
                     tokio::select! {
+                        biased;
                         _ = cancel.cancelled() => return Err(BrowserError::Cancelled),
-                        _ = tokio::time::sleep(Duration::from_millis(80)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(80).min(sleep_rem)) => {}
                     }
                 }
             }
             "waitForDomSettle" => {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let opts = params.get("options").cloned().unwrap_or(json!({}));
-                self.call_page_agent(&tab.target_id, "waitForDomSettle", json!([opts]), true)
-                    .await
+                self.call_page_agent_wait(
+                    &tab.target_id,
+                    "waitForDomSettle",
+                    opts,
+                    None,
+                    cancel,
+                    deadline,
+                )
+                .await
             }
             "waitForSelector" => {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
                 let opts = params.get("options").cloned().unwrap_or(json!({}));
                 let res = self
-                    .call_page_agent(
+                    .call_page_agent_wait(
                         &tab.target_id,
                         "waitForSelector",
-                        json!([chain, opts]),
-                        true,
+                        opts,
+                        Some(chain),
+                        cancel,
+                        deadline,
                     )
                     .await?;
                 if res.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -1626,21 +2350,46 @@ impl BrowserSession {
                 let timeout_ms = params
                     .pointer("/options/timeout")
                     .and_then(Value::as_u64)
-                    .unwrap_or(10_000);
-                let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+                    .unwrap_or(10_000)
+                    .min(remaining_ms(deadline)?);
+                let op_deadline =
+                    (tokio::time::Instant::now() + Duration::from_millis(timeout_ms)).min(deadline);
+                let mut last_url = String::new();
                 loop {
-                    let (url, _) = self.refresh_tab_meta(&tab.target_id).await;
+                    let now = tokio::time::Instant::now();
+                    if now >= op_deadline {
+                        return Err(BrowserError::Timeout(format!(
+                            "waitForURL timed out (current: {last_url})"
+                        )));
+                    }
+                    let rem = op_deadline.saturating_duration_since(now);
+                    let probe_timeout = rem.min(Duration::from_secs(3));
+                    let meta_fut =
+                        self.refresh_tab_meta_timeout(&tab.target_id, Some(probe_timeout));
+                    let (url, _) = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(BrowserError::Cancelled),
+                        _ = tokio::time::sleep_until(op_deadline) => {
+                            return Err(BrowserError::Timeout(format!(
+                                "waitForURL timed out (current: {last_url})"
+                            )));
+                        }
+                        meta = meta_fut => meta,
+                    };
                     if url_matches_pattern(&url, &pattern) {
                         return Ok(Value::String(url));
                     }
-                    if tokio::time::Instant::now() >= deadline {
+                    last_url = url;
+                    let sleep_rem = op_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if sleep_rem.is_zero() {
                         return Err(BrowserError::Timeout(format!(
-                            "waitForURL timed out (current: {url})"
+                            "waitForURL timed out (current: {last_url})"
                         )));
                     }
                     tokio::select! {
+                        biased;
                         _ = cancel.cancelled() => return Err(BrowserError::Cancelled),
-                        _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(100).min(sleep_rem)) => {}
                     }
                 }
             }
@@ -1650,9 +2399,21 @@ impl BrowserSession {
                     .and_then(Value::as_u64)
                     .unwrap_or(0)
                     .min(30_000);
-                tokio::select! {
-                    _ = cancel.cancelled() => Err(BrowserError::Cancelled),
-                    _ = tokio::time::sleep(Duration::from_millis(ms)) => Ok(Value::Null),
+                let wait_until = tokio::time::Instant::now() + Duration::from_millis(ms);
+                if wait_until > deadline {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(BrowserError::Cancelled),
+                        _ = tokio::time::sleep_until(deadline) => Err(BrowserError::Timeout(
+                            "waitForTimeout exceeded script deadline".into(),
+                        )),
+                    }
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(BrowserError::Cancelled),
+                        _ = tokio::time::sleep_until(wait_until) => Ok(Value::Null),
+                    }
                 }
             }
             "setViewportSize" => {
@@ -1680,7 +2441,21 @@ impl BrowserSession {
             "click" | "dblclick" | "hover" => {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let target = self.resolve_locator_target(&tab.target_id, chain).await?;
+                let target = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        chain,
+                        ActionabilityOptions::from_params(
+                            &params,
+                            true,
+                            op != "hover",
+                            true,
+                            true,
+                        ),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
                 let (cx, cy, rect) = target_center_and_rect(&target);
                 let label = target_label(&target);
                 let (cursor_state, intent) = match op {
@@ -1697,11 +2472,13 @@ impl BrowserSession {
                     self.cdp_mouse_click(&tab.cdp_session_id, cx, cy, 2).await?;
                 }
                 let _ = self
-                    .call_page_agent(
+                    .call_page_agent_wait(
                         &tab.target_id,
                         "waitForDomSettle",
-                        json!([{"quietMs": 80, "timeoutMs": 1500}]),
-                        true,
+                        json!({"quietMs": 80, "timeoutMs": 1500}),
+                        None,
+                        cancel,
+                        deadline,
                     )
                     .await;
                 self.refresh_tab_meta(&tab.target_id).await;
@@ -1714,7 +2491,15 @@ impl BrowserSession {
                     .get("value")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let target = self.resolve_locator_target(&tab.target_id, chain).await?;
+                let target = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        chain,
+                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
                 let (cx, cy, rect) = target_center_and_rect(&target);
                 let ref_id = target
                     .get("ref")
@@ -1757,11 +2542,13 @@ impl BrowserSession {
                         .await;
                 }
                 let _ = self
-                    .call_page_agent(
+                    .call_page_agent_wait(
                         &tab.target_id,
                         "waitForDomSettle",
-                        json!([{"quietMs": 80, "timeoutMs": 1000}]),
-                        true,
+                        json!({"quietMs": 80, "timeoutMs": 1000}),
+                        None,
+                        cancel,
+                        deadline,
                     )
                     .await;
                 Ok(Value::Null)
@@ -1773,7 +2560,15 @@ impl BrowserSession {
                     .get("text")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let target = self.resolve_locator_target(&tab.target_id, chain).await?;
+                let target = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        chain,
+                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
                 let (cx, cy, rect) = target_center_and_rect(&target);
                 let label = target_label(&target);
                 self.emit_action_hint(
@@ -1799,18 +2594,28 @@ impl BrowserSession {
                     .get("key")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let target = self.resolve_locator_target(&tab.target_id, chain).await?;
+                let target = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        chain,
+                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
                 let (cx, cy, rect) = target_center_and_rect(&target);
                 self.emit_action_hint(CursorState::Typing, format!("Pressing {key}"), Some(rect));
                 self.cdp_mouse_move(&tab.cdp_session_id, cx, cy).await?;
                 self.cdp_mouse_click(&tab.cdp_session_id, cx, cy, 1).await?;
                 self.cdp_press_key(&tab.cdp_session_id, key).await?;
                 let _ = self
-                    .call_page_agent(
+                    .call_page_agent_wait(
                         &tab.target_id,
                         "waitForDomSettle",
-                        json!([{"quietMs": 80, "timeoutMs": 1200}]),
-                        true,
+                        json!({"quietMs": 80, "timeoutMs": 1200}),
+                        None,
+                        cancel,
+                        deadline,
                     )
                     .await;
                 Ok(Value::Null)
@@ -1819,7 +2624,15 @@ impl BrowserSession {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
                 let values = params.get("values").cloned().unwrap_or(json!([]));
-                let target = self.resolve_locator_target(&tab.target_id, chain).await?;
+                let target = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        chain,
+                        ActionabilityOptions::from_params(&params, true, true, false, true),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
                 let (_, _, rect) = target_center_and_rect(&target);
                 let ref_id = target
                     .get("ref")
@@ -1849,7 +2662,15 @@ impl BrowserSession {
                     .get("checked")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let target = self.resolve_locator_target(&tab.target_id, chain).await?;
+                let target = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        chain,
+                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
                 let currently_checked = target
                     .get("checked")
                     .and_then(Value::as_bool)
@@ -1912,7 +2733,16 @@ impl BrowserSession {
                     })
                     .collect();
 
-                let target = self.resolve_locator_target(&tab.target_id, chain).await?;
+                // 现代网站常见隐藏 `<input type="file">`，仅校验非 disabled，不要求视觉可见或命中检测。
+                let target = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        chain,
+                        ActionabilityOptions::from_params(&params, false, true, false, false),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
                 let (_, _, rect) = target_center_and_rect(&target);
                 let ref_id = target
                     .get("ref")
@@ -2174,24 +3004,55 @@ impl BrowserSession {
                 } else {
                     expression.to_owned()
                 };
-                let resp = self
-                    .cdp
-                    .call_session(
-                        &tab.cdp_session_id,
-                        "Runtime.evaluate",
-                        json!({
-                            "expression": eval_expr,
-                            "returnByValue": true,
-                            "awaitPromise": true,
-                        }),
-                    )
-                    .await?;
+                let rem_ms = remaining_ms(deadline)?;
+                // 同步 JS 通过 CDP `timeout` 限制期限；异步 Promise 与取消通过显式取消边界在浏览器端收尾。
+                let eval_fut = self.cdp.call_session_timeout(
+                    &tab.cdp_session_id,
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": eval_expr,
+                        "returnByValue": true,
+                        "awaitPromise": true,
+                        "timeout": rem_ms,
+                    }),
+                    Duration::from_millis(rem_ms.saturating_add(1500)),
+                );
+                let resp = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        self.abort_in_flight_evaluate(&tab).await;
+                        return Err(BrowserError::Cancelled);
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        self.abort_in_flight_evaluate(&tab).await;
+                        return Err(BrowserError::Timeout(
+                            "page.evaluate timed out; browser execution was terminated and the tab was reset to about:blank".into(),
+                        ));
+                    }
+                    res = eval_fut => match res {
+                        Ok(val) => val,
+                        Err(BrowserError::Timeout(_)) => {
+                            self.abort_in_flight_evaluate(&tab).await;
+                            return Err(BrowserError::Timeout(
+                                "page.evaluate timed out; browser execution was terminated and the tab was reset to about:blank".into(),
+                            ));
+                        }
+                        Err(err) => return Err(err),
+                    }
+                };
                 if let Some(exc) = resp.get("exceptionDetails") {
                     let msg = exc
                         .pointer("/exception/description")
                         .or_else(|| exc.get("text"))
                         .and_then(Value::as_str)
                         .unwrap_or("page.evaluate threw an exception");
+                    if msg.contains("Execution was terminated") {
+                        self.abort_in_flight_evaluate(&tab).await;
+                        return Err(BrowserError::Timeout(
+                            "page.evaluate execution timed out and was terminated in browser"
+                                .into(),
+                        ));
+                    }
                     return Err(BrowserError::Page {
                         code: "E_EVAL".into(),
                         message: msg.to_owned(),
@@ -2208,6 +3069,202 @@ impl BrowserSession {
         }
     }
 
+    fn active_inflight_count(&self, cdp_session_id: &str) -> usize {
+        let mut all = self.inflight_requests.lock();
+        let Some(map) = all.get_mut(cdp_session_id) else {
+            return 0;
+        };
+        let now = tokio::time::Instant::now();
+        let cutoff = Duration::from_secs(STALE_INFLIGHT_SECS);
+        map.retain(|_, started| now.saturating_duration_since(*started) < cutoff);
+        map.len()
+    }
+
+    /// 浏览器端 `evaluate` 取消/超时边界：
+    /// 1) `Runtime.terminateExecution` 终止同步死循环；
+    /// 2) `Page.stopLoading` 中止进行中的导航与表单提交；
+    /// 3) 卸载文档到 `about:blank` 彻底销毁已排队的定时器/Promise/微任务副作用；
+    ///    若 renderer 仍无响应，关闭卡死页签并重建干净空白页签。
+    async fn abort_in_flight_evaluate(&self, tab: &TabState) {
+        let short = Duration::from_millis(1500);
+        let _ = self
+            .cdp
+            .call_session_timeout(
+                &tab.cdp_session_id,
+                "Runtime.terminateExecution",
+                json!({}),
+                short,
+            )
+            .await;
+        let _ = self
+            .cdp
+            .call_session_timeout(&tab.cdp_session_id, "Page.stopLoading", json!({}), short)
+            .await;
+        let reset = self
+            .cdp
+            .call_session_timeout(
+                &tab.cdp_session_id,
+                "Page.navigate",
+                json!({"url": "about:blank"}),
+                Duration::from_secs(2),
+            )
+            .await;
+        // 若 Page.navigate 失败或因 beforeunload 返回非空 errorText（如 net::ERR_ABORTED），
+        // 必须强制关闭卡住的页签并在会话无剩余页签时重建干净空白页签。
+        let reset_failed = match reset {
+            Err(_) => true,
+            Ok(val) => val
+                .get("errorText")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()),
+        };
+        if reset_failed {
+            let _ = self.close_tab(&tab.target_id).await;
+            if self.tabs.lock().is_empty() {
+                let _ = self.open_new_tab().await;
+            }
+        } else {
+            self.inflight_requests.lock().remove(&tab.cdp_session_id);
+            {
+                let mut tabs = self.tabs.lock();
+                if let Some(entry) = tabs.iter_mut().find(|t| t.target_id == tab.target_id) {
+                    entry.url = "about:blank".into();
+                    entry.title.clear();
+                    entry.isolated_world_id = None;
+                }
+            }
+            self.broadcast_state();
+        }
+    }
+
+    /// 调用可取消的异步 `page_agent.js` 等待操作，并在取消/超时时清理浏览器内定时器与观察器。
+    async fn call_page_agent_wait(
+        &self,
+        target_id: &str,
+        method: &str,
+        mut opts: Value,
+        chain: Option<Value>,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, BrowserError> {
+        let rem_ms = remaining_ms(deadline)?;
+        let wait_id = format!("w{}", self.next_wait_id.fetch_add(1, Ordering::Relaxed));
+        if !opts.is_object() {
+            opts = json!({});
+        }
+        let mut effective_wait_ms = rem_ms;
+        if let Some(obj) = opts.as_object_mut() {
+            obj.insert("waitId".into(), Value::String(wait_id.clone()));
+            let timeout_key = if method == "waitForDomSettle" {
+                "timeoutMs"
+            } else {
+                "timeout"
+            };
+            let requested = obj
+                .get(timeout_key)
+                .and_then(Value::as_u64)
+                .unwrap_or(if method == "waitForDomSettle" { 3000 } else { 10_000 });
+            effective_wait_ms = requested.min(rem_ms);
+            obj.insert(timeout_key.into(), json!(effective_wait_ms));
+        }
+        let args = match chain {
+            Some(c) => json!([c, opts]),
+            None => json!([opts]),
+        };
+
+        let cdp_timeout = Duration::from_millis(effective_wait_ms.saturating_add(2_000));
+        let call_fut =
+            self.call_page_agent_timeout(target_id, method, args, true, Some(cdp_timeout));
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                self.cancel_page_agent_wait(target_id, &wait_id).await;
+                Err(BrowserError::Cancelled)
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                self.cancel_page_agent_wait(target_id, &wait_id).await;
+                Err(BrowserError::Timeout(format!("{method} timed out")))
+            }
+            res = call_fut => match res {
+                Err(BrowserError::Timeout(msg)) => {
+                    self.cancel_page_agent_wait(target_id, &wait_id).await;
+                    Err(BrowserError::Timeout(msg))
+                }
+                other => other,
+            },
+        }
+    }
+
+    async fn cancel_page_agent_wait(&self, target_id: &str, wait_id: &str) {
+        let Ok(tab) = self.resolve_tab(Some(target_id)) else {
+            return;
+        };
+        let Some(ctx_id) = tab.isolated_world_id else {
+            return;
+        };
+        let serialized = serde_json::to_string(wait_id).unwrap_or_else(|_| "\"\"".into());
+        let expr = format!(
+            "globalThis.__mocPageAgent && globalThis.__mocPageAgent.cancelWait({serialized})"
+        );
+        let _ = self
+            .cdp
+            .call_session_timeout(
+                &tab.cdp_session_id,
+                "Runtime.evaluate",
+                json!({
+                    "expression": expr,
+                    "contextId": ctx_id,
+                    "returnByValue": true,
+                }),
+                Duration::from_millis(1500),
+            )
+            .await;
+    }
+
+    async fn resolve_actionable_target(
+        &self,
+        target_id: &str,
+        chain: Value,
+        opts: ActionabilityOptions,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, BrowserError> {
+        let agent_opts = json!({
+            "scroll": opts.scroll,
+            "checkVisible": opts.check_visible,
+            "checkEnabled": opts.check_enabled,
+            "checkHitTarget": opts.check_hit_target,
+            "force": opts.force,
+            "timeout": opts.timeout_ms,
+        });
+        let res = self
+            .call_page_agent_wait(
+                target_id,
+                "resolveActionable",
+                agent_opts,
+                Some(chain),
+                cancel,
+                deadline,
+            )
+            .await?;
+        if res.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(res.get("target").cloned().unwrap_or(Value::Null))
+        } else {
+            Err(BrowserError::Page {
+                code: res
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("E_NOT_FOUND")
+                    .to_owned(),
+                message: res
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("locator resolution failed")
+                    .to_owned(),
+            })
+        }
+    }
+
     async fn resolve_locator_target(
         &self,
         target_id: &str,
@@ -2217,7 +3274,12 @@ impl BrowserSession {
             .call_page_agent(
                 target_id,
                 "resolveTarget",
-                json!([chain, {"scroll": true}]),
+                json!([chain, {
+                    "scroll": true,
+                    "checkVisible": false,
+                    "checkEnabled": false,
+                    "checkHitTarget": false,
+                }]),
                 false,
             )
             .await?;
@@ -2258,7 +3320,27 @@ impl BrowserSession {
                         return Ok(());
                     }
                     Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // 临时广播滞后时主动查一次文档就绪态，避免漏掉 loadEventFired 后空等到超时。
+                        let ready = self
+                            .cdp
+                            .call_session_timeout(
+                                cdp_session_id,
+                                "Runtime.evaluate",
+                                json!({"expression": "document.readyState", "returnByValue": true}),
+                                Duration::from_secs(2),
+                            )
+                            .await
+                            .ok()
+                            .and_then(|v| {
+                                v.pointer("/result/value")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            });
+                        if ready.as_deref() == Some("complete") {
+                            return Ok(());
+                        }
+                    }
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 }
             }
@@ -2370,17 +3452,25 @@ impl BrowserSession {
     async fn close_tab(&self, target_id: &str) -> Result<(), BrowserError> {
         let removed = {
             let mut tabs = self.tabs.lock();
-            tabs.iter()
+            let removed = tabs
+                .iter()
                 .position(|t| t.target_id == target_id)
-                .map(|idx| tabs.remove(idx))
+                .map(|idx| tabs.remove(idx));
+            if removed.is_some() {
+                // 严格遵循 tabs -> active_target 锁序，且仅在关闭的是当前活动页签时切换焦点。
+                let mut active = self.active_target.lock();
+                if *active == target_id {
+                    *active = tabs.first().map(|t| t.target_id.clone()).unwrap_or_default();
+                }
+            }
+            removed
         };
         if let Some(tab) = removed {
+            self.inflight_requests.lock().remove(&tab.cdp_session_id);
             let _ = self
                 .cdp
                 .call("Target.closeTarget", json!({"targetId": tab.target_id}))
                 .await;
-            let next_active = self.tabs.lock().first().map(|t| t.target_id.clone());
-            *self.active_target.lock() = next_active.unwrap_or_default();
             self.broadcast_state();
         }
         Ok(())
@@ -2392,6 +3482,8 @@ impl BrowserSession {
             task.abort();
         }
         let tabs: Vec<TabState> = std::mem::take(&mut *self.tabs.lock());
+        self.sub_targets.lock().clear();
+        self.inflight_requests.lock().clear();
         for tab in tabs {
             let _ = self
                 .cdp
@@ -2413,6 +3505,48 @@ impl BrowserSession {
         self.control_notify.notify_waiters();
         self.broadcast_state();
     }
+}
+
+struct ActionabilityOptions {
+    check_visible: bool,
+    check_enabled: bool,
+    check_hit_target: bool,
+    scroll: bool,
+    force: bool,
+    timeout_ms: u64,
+}
+
+impl ActionabilityOptions {
+    fn from_params(
+        params: &Value,
+        check_visible: bool,
+        check_enabled: bool,
+        check_hit_target: bool,
+        scroll: bool,
+    ) -> Self {
+        Self {
+            check_visible,
+            check_enabled,
+            check_hit_target,
+            scroll,
+            force: params
+                .pointer("/options/force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            timeout_ms: params
+                .pointer("/options/timeout")
+                .and_then(Value::as_u64)
+                .unwrap_or(5_000),
+        }
+    }
+}
+
+fn remaining_ms(deadline: tokio::time::Instant) -> Result<u64, BrowserError> {
+    let now = tokio::time::Instant::now();
+    if now >= deadline {
+        return Err(BrowserError::Timeout("browser operation timed out".into()));
+    }
+    Ok(deadline.duration_since(now).as_millis().clamp(1, u64::MAX as u128) as u64)
 }
 
 /// 将原始 PNG 截图等比缩放至长边 ≤1024px 并重新编码为 PNG。
@@ -2602,15 +3736,31 @@ mod tests {
                 None,
                 Arc::new(RwLock::new(UrlGuard::new(&["blocked.example".into()]))),
                 false,
+                true,
                 1280,
                 800,
                 manager_events,
+                None,
             )
             .await
             .unwrap();
             let enabled = observed.recv().await.unwrap();
             assert_eq!(enabled["method"], "Fetch.enable");
             assert_eq!(enabled["params"]["patterns"][0]["requestStage"], "Request");
+
+            // 模拟突发超过原 512 容量的事件洪峰，验证可靠订阅不会因 Lagged 终止事件循环。
+            for i in 0..700 {
+                events
+                    .send(
+                        json!({
+                            "method": "Runtime.consoleAPICalled",
+                            "sessionId": "cdp-1",
+                            "params": {"type": "log", "args": [{"value": format!("burst-{i}")}]},
+                        })
+                        .to_string(),
+                    )
+                    .unwrap();
+            }
 
             for (id, url, resource, previous, expected) in [
                 (
@@ -2666,6 +3816,412 @@ mod tests {
         })
         .await
         .expect("请求守卫不应阻塞 CDP 事件处理");
+    }
+
+    #[tokio::test]
+    async fn popup_about_blank_is_adopted_with_fetch_guard_before_resuming() {
+        use crate::transport::CdpTransport;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io) = tokio::io::duplex(32 * 1024);
+            let (cr, cw) = tokio::io::split(client_io);
+            let (sr, sw) = tokio::io::split(server_io);
+            let cdp = CdpClient::new(CdpTransport::from_nul_pipe(cr, cw));
+            let mut server = CdpTransport::from_nul_pipe(sr, sw);
+            let events = server.tx.clone();
+            let (observed_tx, mut observed) = tokio::sync::mpsc::unbounded_channel();
+            let mock = tokio::spawn(async move {
+                while let Some(Ok(raw)) = server.rx.recv().await {
+                    let req: Value = serde_json::from_str(&raw).unwrap();
+                    let method = req["method"].as_str().unwrap().to_owned();
+                    let sid = req.get("sessionId").and_then(Value::as_str).map(str::to_owned);
+                    if sid.as_deref() == Some("cdp-popup")
+                        && (method.starts_with("Fetch.") || method == "Runtime.runIfWaitingForDebugger")
+                    {
+                        observed_tx.send(req.clone()).unwrap();
+                    }
+                    let result = match method.as_str() {
+                        "Target.createTarget" => json!({"targetId": "page-1"}),
+                        "Target.attachToTarget" => json!({"sessionId": "cdp-1"}),
+                        "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "frame-1"}}}),
+                        _ => json!({}),
+                    };
+                    server
+                        .tx
+                        .send(json!({"id": req["id"], "result": result}).to_string())
+                        .unwrap();
+                }
+            });
+            let (manager_events, _) = broadcast::channel(16);
+            let session = BrowserSession::create(
+                "root".into(),
+                cdp,
+                None,
+                Arc::new(RwLock::new(UrlGuard::new(&["blocked.example".into()]))),
+                false,
+                true,
+                1280,
+                800,
+                manager_events,
+                None,
+            )
+            .await
+            .unwrap();
+
+            // 模拟受管 tab 弹出初始为 about:blank 且被暂停的 popup
+            events
+                .send(
+                    json!({
+                        "method": "Target.attachedToTarget",
+                        "sessionId": "cdp-1",
+                        "params": {
+                            "sessionId": "cdp-popup",
+                            "targetInfo": {
+                                "targetId": "popup-1",
+                                "type": "page",
+                                "url": "about:blank",
+                                "openerId": "page-1",
+                            },
+                            "waitingForDebugger": true,
+                        }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+
+            // 必须先安装 Fetch.enable，再放行 Runtime.runIfWaitingForDebugger
+            let first = observed.recv().await.unwrap();
+            assert_eq!(first["method"], "Fetch.enable");
+            let second = observed.recv().await.unwrap();
+            assert_eq!(second["method"], "Runtime.runIfWaitingForDebugger");
+
+            // 随后 popup 导航到被禁域名时必须被拦截
+            events
+                .send(
+                    json!({
+                        "method": "Fetch.requestPaused",
+                        "sessionId": "cdp-popup",
+                        "params": {
+                            "requestId": "popup-req-1",
+                            "request": {"url": "https://blocked.example/steal"},
+                            "resourceType": "Document",
+                        }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            let blocked = observed.recv().await.unwrap();
+            assert_eq!(blocked["method"], "Fetch.failRequest");
+            assert_eq!(blocked["params"]["requestId"], "popup-req-1");
+            assert_eq!(blocked["params"]["errorReason"], "BlockedByClient");
+
+            session.close_all().await;
+            drop(session);
+            drop(events);
+            mock.abort();
+        })
+        .await
+        .expect("popup 应在放行前纳入 URL 拦截");
+    }
+
+    #[tokio::test]
+    async fn history_takeover_guard_target_routing_load_state_and_evaluate_cancel() {
+        use crate::transport::CdpTransport;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io) = tokio::io::duplex(32 * 1024);
+            let (cr, cw) = tokio::io::split(client_io);
+            let (sr, sw) = tokio::io::split(server_io);
+            let cdp = CdpClient::new(CdpTransport::from_nul_pipe(cr, cw));
+            let mut server = CdpTransport::from_nul_pipe(sr, sw);
+            let (observed_tx, mut observed) = tokio::sync::mpsc::unbounded_channel::<(Option<String>, String, Value)>();
+            let mock = tokio::spawn(async move {
+                let mut tab_seq = 0u32;
+                let mut ready_polls = 0u32;
+                while let Some(Ok(raw)) = server.rx.recv().await {
+                    let req: Value = serde_json::from_str(&raw).unwrap();
+                    let id = req["id"].clone();
+                    let method = req["method"].as_str().unwrap().to_owned();
+                    let sid = req.get("sessionId").and_then(Value::as_str).map(str::to_owned);
+                    let params = req.get("params").cloned().unwrap_or(json!({}));
+                    observed_tx.send((sid.clone(), method.clone(), params.clone())).unwrap();
+
+                    // 模拟一个永不返回结果的 evaluate，触发外部取消边界
+                    if method == "Runtime.evaluate"
+                        && params.get("expression").and_then(Value::as_str) == Some("hang()")
+                    {
+                        continue;
+                    }
+
+                    let result = match method.as_str() {
+                        "Target.createTarget" => {
+                            tab_seq += 1;
+                            json!({"targetId": format!("page-{tab_seq}")})
+                        }
+                        "Target.attachToTarget" => {
+                            let tid = params["targetId"].as_str().unwrap_or("page-1");
+                            json!({"sessionId": format!("cdp-{tid}")})
+                        }
+                        "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "frame-1"}}}),
+                        "Page.getNavigationHistory" => json!({
+                            "currentIndex": 1,
+                            "entries": [
+                                {"id": 10, "url": "https://example.com/prev"},
+                                {"id": 11, "url": "https://example.com/cur"}
+                            ]
+                        }),
+                        "Runtime.evaluate"
+                            if params.get("expression").and_then(Value::as_str)
+                                == Some("document.readyState") =>
+                        {
+                            ready_polls += 1;
+                            let state = if ready_polls == 1 {
+                                "interactive"
+                            } else {
+                                "complete"
+                            };
+                            json!({"result": {"value": state}})
+                        }
+                        "Runtime.evaluate" => json!({"result": {"value": {"url": "https://example.com/prev", "title": "Prev"}}}),
+                        _ => json!({}),
+                    };
+                    server
+                        .tx
+                        .send(json!({"id": id, "result": result}).to_string())
+                        .unwrap();
+                }
+            });
+
+            let (manager_events, _) = broadcast::channel(16);
+            let session = BrowserSession::create(
+                "root".into(),
+                cdp,
+                None,
+                Arc::new(RwLock::new(UrlGuard::new(&[]))),
+                false,
+                true,
+                1280,
+                800,
+                manager_events,
+                None,
+            )
+            .await
+            .unwrap();
+
+            // 1. Agent 控制期间，人工历史导航必须被拒绝
+            assert!(session.human_history("back").await.is_err());
+
+            // 2. 打开第二个页签（活动页签变为 page-2），对旧句柄 page-1 调 goBack 必须导航 page-1
+            let _tab2 = session.open_new_tab().await.unwrap();
+            let guard = UploadGuard::new([]);
+            let cancel = CancellationToken::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut shots = Vec::new();
+            session
+                .dispatch_script_op(
+                    "goBack",
+                    json!({"targetId": "page-1"}),
+                    &guard,
+                    &cancel,
+                    deadline,
+                    &mut shots,
+                )
+                .await
+                .unwrap();
+
+            let mut nav_sid = None;
+            while let Ok((sid, method, _)) = observed.try_recv() {
+                if method == "Page.navigateToHistoryEntry" {
+                    nav_sid = sid;
+                }
+            }
+            assert_eq!(nav_sid.as_deref(), Some("cdp-page-1"));
+
+            // 3. waitForLoadState("load") 必须等待 readyState === "complete"，不能在 "interactive" 返回
+            let load_res = session
+                .dispatch_script_op(
+                    "waitForLoadState",
+                    json!({"state": "load", "options": {"timeout": 2000}}),
+                    &guard,
+                    &cancel,
+                    deadline,
+                    &mut shots,
+                )
+                .await
+                .unwrap();
+            assert_eq!(load_res["readyState"], "complete");
+
+            // 非法状态必须拒绝
+            assert!(
+                session
+                    .dispatch_script_op(
+                        "waitForLoadState",
+                        json!({"state": "unknown"}),
+                        &guard,
+                        &cancel,
+                        deadline,
+                        &mut shots,
+                    )
+                    .await
+                    .is_err()
+            );
+
+            // 4. 取消挂起的 evaluate 必须在浏览器端调用 terminateExecution + stopLoading + about:blank 重置
+            let eval_cancel = CancellationToken::new();
+            let cancel_trigger = eval_cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                cancel_trigger.cancel();
+            });
+            let eval_err = session
+                .dispatch_script_op(
+                    "evaluate",
+                    json!({"expression": "hang()", "isFunction": false}),
+                    &guard,
+                    &eval_cancel,
+                    tokio::time::Instant::now() + Duration::from_secs(5),
+                    &mut shots,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(eval_err, BrowserError::Cancelled));
+
+            let mut saw_terminate = false;
+            let mut saw_stop_loading = false;
+            let mut saw_blank_reset = false;
+            while let Ok((_, method, params)) = observed.try_recv() {
+                if method == "Runtime.terminateExecution" {
+                    saw_terminate = true;
+                } else if method == "Page.stopLoading" {
+                    saw_stop_loading = true;
+                } else if method == "Page.navigate"
+                    && params.get("url").and_then(Value::as_str) == Some("about:blank")
+                {
+                    saw_blank_reset = true;
+                }
+            }
+            assert!(saw_terminate, "取消 evaluate 必须调用 Runtime.terminateExecution");
+            assert!(saw_stop_loading, "取消 evaluate 必须调用 Page.stopLoading");
+            assert!(saw_blank_reset, "取消 evaluate 必须重置文档到 about:blank 阻断残留定时器副作用");
+
+            session.close_all().await;
+            drop(session);
+            mock.abort();
+        })
+        .await
+        .expect("历史导航、加载态与取消收尾测试超时");
+    }
+
+    #[tokio::test]
+    async fn evaluate_abort_closes_and_recreates_tab_when_beforeunload_aborts_blank_reset() {
+        use crate::transport::CdpTransport;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io) = tokio::io::duplex(32 * 1024);
+            let (cr, cw) = tokio::io::split(client_io);
+            let (sr, sw) = tokio::io::split(server_io);
+            let cdp = CdpClient::new(CdpTransport::from_nul_pipe(cr, cw));
+            let mut server = CdpTransport::from_nul_pipe(sr, sw);
+            let (observed_tx, mut observed) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+
+            let mock = tokio::spawn(async move {
+                let mut tab_seq = 0u32;
+                while let Some(Ok(raw)) = server.rx.recv().await {
+                    let req: Value = serde_json::from_str(&raw).unwrap();
+                    let id = req["id"].clone();
+                    let method = req["method"].as_str().unwrap().to_owned();
+                    let params = req.get("params").cloned().unwrap_or(json!({}));
+                    observed_tx.send((method.clone(), params.clone())).unwrap();
+
+                    if method == "Runtime.evaluate"
+                        && params.get("expression").and_then(Value::as_str) == Some("hang()")
+                    {
+                        continue;
+                    }
+
+                    let result = match method.as_str() {
+                        "Target.createTarget" => {
+                            tab_seq += 1;
+                            json!({"targetId": format!("page-{tab_seq}")})
+                        }
+                        "Target.attachToTarget" => {
+                            let tid = params["targetId"].as_str().unwrap_or("page-1");
+                            json!({"sessionId": format!("cdp-{tid}")})
+                        }
+                        "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "frame-1"}}}),
+                        // 模拟 beforeunload 阻断 about:blank 导航（CDP 返回 Ok 但带 errorText）
+                        "Page.navigate"
+                            if params.get("url").and_then(Value::as_str) == Some("about:blank") =>
+                        {
+                            json!({"frameId": "frame-1", "errorText": "net::ERR_ABORTED"})
+                        }
+                        _ => json!({}),
+                    };
+                    server
+                        .tx
+                        .send(json!({"id": id, "result": result}).to_string())
+                        .unwrap();
+                }
+            });
+
+            let (manager_events, _) = broadcast::channel(16);
+            let session = BrowserSession::create(
+                "root".into(),
+                cdp,
+                None,
+                Arc::new(RwLock::new(UrlGuard::new(&[]))),
+                false,
+                true,
+                1280,
+                800,
+                manager_events,
+                None,
+            )
+            .await
+            .unwrap();
+
+            let guard = UploadGuard::new([]);
+            let eval_cancel = CancellationToken::new();
+            let trigger = eval_cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                trigger.cancel();
+            });
+            let mut shots = Vec::new();
+            let err = session
+                .dispatch_script_op(
+                    "evaluate",
+                    json!({"expression": "hang()", "isFunction": false}),
+                    &guard,
+                    &eval_cancel,
+                    tokio::time::Instant::now() + Duration::from_secs(5),
+                    &mut shots,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, BrowserError::Cancelled));
+
+            let mut closed_page_1 = false;
+            let mut created_count = 0usize;
+            while let Ok((method, params)) = observed.try_recv() {
+                if method == "Target.closeTarget"
+                    && params.get("targetId").and_then(Value::as_str) == Some("page-1")
+                {
+                    closed_page_1 = true;
+                } else if method == "Target.createTarget" {
+                    created_count += 1;
+                }
+            }
+            assert!(closed_page_1, "beforeunload 返回 errorText 时必须强制关闭卡死页签");
+            assert_eq!(created_count, 2, "关闭唯一页签后必须自动重建干净空白页签");
+            assert!(session.owns_target("page-2"));
+
+            session.close_all().await;
+            drop(session);
+            mock.abort();
+        })
+        .await
+        .expect("beforeunload 阻断 about:blank 回退关闭测试超时");
     }
 
     #[test]

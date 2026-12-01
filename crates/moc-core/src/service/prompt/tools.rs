@@ -196,10 +196,11 @@ mod batch;
 pub(super) use batch::execute_tool_batch;
 
 /// prefer_builtin 建议对应的内置工具在当前上下文是否可用：已注册、引擎/模式
-/// 允许、且未被 preset 策略禁用。
+/// 允许、且通过当前会话 scope 与 preset 策略。
 fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
     ctx.catalog.get(name).is_some_and(|tool| {
-        tool.permitted_in(ctx.execution_engine(), ctx.mode)
+        ctx.catalog.scope_permits(name)
+            && tool.permitted_in(ctx.execution_engine(), ctx.mode)
             && ctx
                 .tool_policy
                 .as_ref()
@@ -270,6 +271,20 @@ async fn execute_tool(
         return Ok(ToolOutcome::failure(
             "E_MODE",
             "yield is available only to subagents",
+        ));
+    }
+    // 统一发现与执行授权：原生调用与 execute（PTC）嵌套调用共用同一份 ToolScope 门禁，
+    // 防止主会话或其他角色直接经 execute 绕过展示白名单调用受限工具（如 browser_*）。
+    if !ctx.catalog.scope_permits(name) {
+        if crate::tools::browser::BROWSER_TOOLS.contains(&name) {
+            return Ok(ToolOutcome::failure(
+                "E_TOOL_DISABLED",
+                "Browser tools are only available to the browser subagent",
+            ));
+        }
+        return Ok(ToolOutcome::failure(
+            "E_MODE",
+            format!("Tool `{name}` is not available in the current session scope"),
         ));
     }
     if !tool.permitted_in(ctx.execution_engine(), ctx.mode) {

@@ -121,8 +121,13 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
   const [darkCursor, setDarkCursor] = useState(true);
   const [drawRect, setDrawRect] = useState<DrawRect>({ x: 0, y: 0, w: 0, h: 0 });
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const setStageRef = useCallback((node: HTMLDivElement | null) => {
+    containerRef.current = node;
+    setStageEl(node);
+  }, []);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const lastMoveSentRef = useRef(0);
@@ -283,37 +288,40 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
     };
   }, [sessionId, isDraft, recomputeDrawRect]);
 
-  // 监听面板容器尺寸变化，同步重算 letterbox 区域并节流上报 viewport_hint
+  // 监听实际舞台节点尺寸变化：绑定到 state 化的舞台元素，确保从空态激活后可靠安装观察器
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!stageEl || typeof ResizeObserver === "undefined") return;
     let timer: number | undefined;
+    const reportViewportHint = () => {
+      if (stageEl.clientWidth > 0 && stageEl.clientHeight > 0) {
+        sendWs({
+          type: "viewport_hint",
+          max_width: Math.min(
+            1920,
+            Math.max(320, Math.round(stageEl.clientWidth * window.devicePixelRatio)),
+          ),
+          max_height: Math.min(
+            1200,
+            Math.max(240, Math.round(stageEl.clientHeight * window.devicePixelRatio)),
+          ),
+        });
+      }
+    };
     const observer = new ResizeObserver(() => {
       recomputeDrawRect();
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (el.clientWidth > 0 && el.clientHeight > 0) {
-          sendWs({
-            type: "viewport_hint",
-            max_width: Math.min(
-              1920,
-              Math.max(320, Math.round(el.clientWidth * window.devicePixelRatio)),
-            ),
-            max_height: Math.min(
-              1200,
-              Math.max(240, Math.round(el.clientHeight * window.devicePixelRatio)),
-            ),
-          });
-        }
-      }, 200);
+      timer = window.setTimeout(reportViewportHint, 200);
     });
-    observer.observe(el);
+    observer.observe(stageEl);
     recomputeDrawRect();
+    if (wsConnected) {
+      reportViewportHint();
+    }
     return () => {
       window.clearTimeout(timer);
       observer.disconnect();
     };
-  }, [recomputeDrawRect, sendWs]);
+  }, [stageEl, wsConnected, recomputeDrawRect, sendWs]);
 
   // 光标位置更新时采样局部亮度，自动切换深/浅描边
   useEffect(() => {
@@ -389,6 +397,8 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
     // 放行系统复制/粘贴快捷键（粘贴由 onPaste 走 insert_text）
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") return;
     event.preventDefault();
+    event.stopPropagation();
+    event.nativeEvent.stopPropagation();
     const printable = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
     sendWs({
       type: "key",
@@ -554,7 +564,7 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
         </div>
       ) : (
         <div
-          ref={containerRef}
+          ref={setStageRef}
           className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-panel select-none"
         >
           <canvas

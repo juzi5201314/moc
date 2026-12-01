@@ -273,7 +273,8 @@ pub fn spawn_chromium_pipe(
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
+        // 重定向 stderr 到空设备，避免无人消费管道导致 Chromium 写满缓冲后死锁阻塞。
+        .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
 
     // SAFETY: pre_exec 仅调用 async-signal-safe 的 POSIX dup2/fcntl/close/prctl。
@@ -298,19 +299,15 @@ pub fn spawn_chromium_pipe(
                 w = duped;
             }
 
-            if r != 3 {
-                if libc::dup2(r, 3) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+            if r != 3 && libc::dup2(r, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
             }
             if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
 
-            if w != 4 {
-                if libc::dup2(w, 4) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+            if w != 4 && libc::dup2(w, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
             }
             if libc::fcntl(4, libc::F_SETFD, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
@@ -379,5 +376,24 @@ mod tests {
         let mut oversized = BufReader::new(std::io::Cursor::new(b"1234567890\0".as_slice()));
         let mut buf = Vec::new();
         assert!(read_nul_frame(&mut oversized, &mut buf, 4).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_chromium_pipe_does_not_block_on_heavy_stderr_output() {
+        let script = "head -c 1048576 /dev/zero | tr '\\0' 'E' >&2; printf 'ready\\0' >&4";
+        let (mut child, mut transport) = spawn_chromium_pipe(
+            std::path::Path::new("/bin/sh"),
+            &["-c".to_owned(), script.to_owned()],
+        )
+        .expect("spawn pipe test helper");
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), transport.rx.recv())
+            .await
+            .expect("子进程写 1 MiB stderr 不应阻塞 CDP 帧接收")
+            .expect("应收到 CDP 帧")
+            .expect("CDP 帧应为合法 UTF-8");
+        assert_eq!(frame, "ready");
+        let _ = child.wait().await;
     }
 }

@@ -299,6 +299,21 @@ impl CoreInner {
         current
     }
 
+    /// 按顶层根会话所在项目目录解析当前生效的浏览器运行时配置，找不到会话时回退全局默认配置。
+    pub(crate) async fn session_browser_config(
+        &self,
+        session_id: &str,
+    ) -> moc_browser::BrowserConfig {
+        let root_id = self.root_session_id(session_id).await;
+        if let Ok(record) = self.sessions.get(&root_id).await {
+            let cwd = record.state.lock().await.session.cwd.clone();
+            if let Ok(cfg) = self.project_config(Path::new(&cwd)) {
+                return cfg.tools.browser.to_runtime_config(&cfg.home);
+            }
+        }
+        self.browser.config()
+    }
+
     /// 向发起连接与其它在线连接广播一条会话更新（如异步生成的标题），死连接惰性清理。
     pub(crate) async fn broadcast_session_update(
         &self,

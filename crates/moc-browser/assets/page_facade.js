@@ -217,6 +217,9 @@
       ref(id) {
         return makeLocator(targetId, [{ kind: "ref", value: String(id) }]);
       },
+      byRef(id) {
+        return makeLocator(targetId, [{ kind: "ref", value: String(id) }]);
+      },
       locator(selector) {
         return makeLocator(targetId, [{ kind: "css", selector: String(selector) }]);
       },

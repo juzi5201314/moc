@@ -91,8 +91,8 @@ pub async fn attach(
         return StatusCode::FORBIDDEN.into_response();
     }
     let root_id = state.core.root_session_id(&session_id).await;
-    let manager = state.core.browser_manager();
-    ws.on_upgrade(move |socket| serve(socket, manager, root_id))
+    let core = Arc::clone(&state.core);
+    ws.on_upgrade(move |socket| serve(socket, core, root_id))
 }
 
 async fn send_state(
@@ -148,15 +148,33 @@ async fn next_sub_event(sub: &mut Option<ScreencastSubscription>) -> Option<Scre
     }
 }
 
-async fn serve(socket: WebSocket, manager: Arc<BrowserManager>, root_id: String) {
+async fn effective_headless(
+    core: &moc_core::Core,
+    manager: &BrowserManager,
+    root_id: &str,
+) -> bool {
+    if let Some(headless) = manager.session_headless(root_id).await {
+        return headless;
+    }
+    core.session_browser_config(root_id).await.headless
+}
+
+async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
+    let manager = core.browser_manager();
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut manager_rx = manager.subscribe_events();
     let mut max_width: Option<u32> = None;
     let mut max_height: Option<u32> = None;
 
-    // 连接建立即下发当前会话快照；若会话已活跃则立刻开始 Screencast 推流。
-    let initial = manager.session_state(&root_id).await;
-    let headless = manager.config().headless;
+    // 连接建立即下发当前会话快照（非活跃时使用所属项目的有效视口与 headless 默认值）。
+    let project_cfg = core.session_browser_config(&root_id).await;
+    let initial = manager
+        .session_state_with_defaults(&root_id, &project_cfg)
+        .await;
+    let headless = manager
+        .session_headless(&root_id)
+        .await
+        .unwrap_or(project_cfg.headless);
     if !send_state(&mut ws_tx, &root_id, initial, headless).await {
         return;
     }
@@ -177,7 +195,7 @@ async fn serve(socket: WebSocket, manager: Arc<BrowserManager>, root_id: String)
                     }
                     Some(ScreencastEvent::State(state)) => {
                         let active = state.active;
-                        let headless = manager.config().headless;
+                        let headless = effective_headless(&core, &manager, &root_id).await;
                         if !send_state(&mut ws_tx, &root_id, state, headless).await {
                             break;
                         }
@@ -199,7 +217,7 @@ async fn serve(socket: WebSocket, manager: Arc<BrowserManager>, root_id: String)
                 match mgr_ev {
                     Ok(ManagerEvent::StateChanged { session_id, state }) if session_id == root_id => {
                         let active = state.active;
-                        let headless = manager.config().headless;
+                        let headless = effective_headless(&core, &manager, &root_id).await;
                         if sub.is_none() {
                             if !send_state(&mut ws_tx, &root_id, state, headless).await {
                                 break;
@@ -251,24 +269,46 @@ async fn serve(socket: WebSocket, manager: Arc<BrowserManager>, root_id: String)
                                 }
                             }
                             ClientMessage::Control { action } => {
-                                let headless = manager.config().headless;
+                                let project_cfg = core.session_browser_config(&root_id).await;
                                 let next_state = match action.as_str() {
                                     "takeover" => match manager.get_session(&root_id).await {
                                         Some(s) => s.takeover().await,
-                                        None => manager.session_state(&root_id).await,
+                                        None => {
+                                            manager
+                                                .session_state_with_defaults(&root_id, &project_cfg)
+                                                .await
+                                        }
                                     },
                                     "release" | "resume_user_pause" => {
                                         match manager.get_session(&root_id).await {
                                             Some(s) => s.release(),
-                                            None => manager.session_state(&root_id).await,
+                                            None => {
+                                                manager
+                                                    .session_state_with_defaults(
+                                                        &root_id,
+                                                        &project_cfg,
+                                                    )
+                                                    .await
+                                            }
                                         }
                                     }
                                     "close" => {
                                         sub = None;
-                                        manager.close_session(&root_id).await
+                                        let _ = manager.close_session(&root_id).await;
+                                        manager
+                                            .session_state_with_defaults(&root_id, &project_cfg)
+                                            .await
                                     }
-                                    _ => manager.session_state(&root_id).await,
+                                    _ => {
+                                        manager
+                                            .session_state_with_defaults(&root_id, &project_cfg)
+                                            .await
+                                    }
                                 };
+                                let headless = manager
+                                    .session_headless(&root_id)
+                                    .await
+                                    .unwrap_or(project_cfg.headless);
                                 if !send_state(&mut ws_tx, &root_id, next_state, headless).await {
                                     break;
                                 }

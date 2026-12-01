@@ -127,6 +127,11 @@ impl Core {
         self.inner.root_session_id(session_id).await
     }
 
+    /// 返回指定会话所属项目当前生效的浏览器运行时配置（供 Web/TUI 非活跃态展示与控制一致）。
+    pub async fn session_browser_config(&self, session_id: &str) -> moc_browser::BrowserConfig {
+        self.inner.session_browser_config(session_id).await
+    }
+
     /// 特性开关有效状态（`[features]` 覆盖合成后）。
     pub fn features(&self) -> moc_protocol::features::FeatureStates {
         self.inner.config().features

@@ -75,7 +75,7 @@ impl BrowserError {
 }
 
 /// 浏览器 Profile 模式。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileMode {
     /// 独立持久化 Profile（保留登录态与 Cookie，跨会话复用）。
