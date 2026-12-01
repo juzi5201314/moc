@@ -1237,10 +1237,15 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const placeholder = skillsWorking
     ? t("cb.skills_busy")
     : running
-      ? t(runningEnter === "interrupt" ? "cb.ph_interrupt" : "cb.ph_steer", {
-          send: activeKey,
-          queue: queueKey,
-        })
+      ? t(
+          queueOnEnter
+            ? runningEnter === "interrupt"
+              ? "cb.ph_queue_interrupt"
+              : "cb.ph_queue_steer"
+            : runningEnter === "interrupt"
+              ? "cb.ph_interrupt"
+              : "cb.ph_steer",
+        )
       : inline
         ? t("cb.ph_draft")
         : "";

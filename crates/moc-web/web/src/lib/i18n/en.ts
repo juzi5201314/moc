@@ -185,8 +185,10 @@ export const en: Record<MsgKey, string> = {
   "cb.acquire_failed": "Failed to take over edit lock: {error}",
   "cb.skills_busy":
     "Skill summary maintenance is in progress; send after it finishes or is cancelled.",
-  "cb.ph_interrupt": "{send} interrupts generation and sends; {queue} queues",
-  "cb.ph_steer": "{send} steers the current turn; {queue} queues",
+  "cb.ph_interrupt": "Interrupt and send, or press `Ctrl+Enter` to queue",
+  "cb.ph_steer": "Steer the current turn, or press `Ctrl+Enter` to queue",
+  "cb.ph_queue_interrupt": "Send to the queue, or press `Ctrl+Enter` to interrupt and send",
+  "cb.ph_queue_steer": "Send to the queue, or press `Ctrl+Enter` to steer",
   "cb.ph_draft": "Describe a task, / for commands, ! to run bash",
   "cb.bash_include": "Run command · include in context",
   "cb.bash_exclude": "Run command · exclude from context",

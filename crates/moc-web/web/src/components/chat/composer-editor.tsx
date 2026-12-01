@@ -24,6 +24,7 @@ import {
 } from "@codemirror/view";
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { KBD } from "@/components/common/icon-button";
 import { RefChip, type RefChipData } from "@/components/common/ref-chip";
 import { cn } from "@/lib/utils";
 
@@ -195,6 +196,32 @@ function sizeTheme(minHeight: number, maxHeight: number): Extension {
   });
 }
 
+/** 占位文案：反引号包住的按键组合渲染成键帽（`Ctrl+Enter` → Ctrl ↵）。 */
+function placeholderContent(text: string): Extension {
+  if (!text.includes("`")) return placeholderText(text);
+  const render = () => {
+    const root = document.createElement("span");
+    text.split("`").forEach((part, index) => {
+      if (index % 2 === 0) {
+        root.append(part);
+        return;
+      }
+      part.split("+").forEach((key, keyIndex) => {
+        if (keyIndex > 0) root.append(" ");
+        const kbd = document.createElement("kbd");
+        kbd.className = KBD;
+        kbd.textContent = key === "Enter" ? "↵" : key;
+        root.append(kbd);
+      });
+    });
+    return root;
+  };
+  return [
+    placeholderText(render),
+    EditorView.contentAttributes.of({ "aria-placeholder": text.replaceAll("`", "") }),
+  ];
+}
+
 export function ComposerEditor({
   value,
   chips,
@@ -251,7 +278,7 @@ export function ComposerEditor({
           baseTheme,
           chipField,
           ghostHintField,
-          placeholderConf.of(placeholderText(placeholder)),
+          placeholderConf.of(placeholderContent(placeholder)),
           attributesConf.of(EditorView.contentAttributes.of(attributes)),
           sizeConf.of(sizeTheme(minHeight, maxHeight)),
           Prec.highest(
@@ -348,7 +375,7 @@ export function ComposerEditor({
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: placeholderConf.reconfigure(placeholderText(placeholder)),
+      effects: placeholderConf.reconfigure(placeholderContent(placeholder)),
     });
   }, [placeholder]);
 
