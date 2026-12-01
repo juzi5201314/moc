@@ -203,16 +203,19 @@ function placeholderContent(text: string): Extension {
     const root = document.createElement("span");
     text.split("`").forEach((part, index) => {
       if (index % 2 === 0) {
-        root.append(part);
+        if (part) root.append(part);
         return;
       }
-      part.split("+").forEach((key, keyIndex) => {
-        if (keyIndex > 0) root.append(" ");
+      // 按键组合整体不折行，避免窄宽度下把 Ctrl 和 ↵ 拆到两行。
+      const group = document.createElement("span");
+      group.className = "inline-flex items-center gap-1 whitespace-nowrap";
+      for (const key of part.split("+")) {
         const kbd = document.createElement("kbd");
         kbd.className = KBD;
         kbd.textContent = key === "Enter" ? "↵" : key;
-        root.append(kbd);
-      });
+        group.append(kbd);
+      }
+      root.append(group);
     });
     return root;
   };

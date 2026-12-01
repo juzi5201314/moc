@@ -7,9 +7,17 @@ import { useI18n } from "@/lib/i18n";
 import { commandToken } from "@/lib/slash";
 import { createView } from "@/lib/transcript-model";
 import type { SessionInfo, TodoItem } from "@/protocol/types";
+import type { PendingItem } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { useTranscript } from "@/store/transcript";
-import { ComposerStatus, ShellModeNotice, type Suggestion, SuggestionMenu } from "./composer-parts";
+import { ComposerEditor } from "./composer-editor";
+import {
+  ComposerStatus,
+  PendingList,
+  ShellModeNotice,
+  type Suggestion,
+  SuggestionMenu,
+} from "./composer-parts";
 
 afterEach(() => {
   cleanup();
@@ -377,4 +385,130 @@ it("补全详情在窄视口自动降级为远离输入框一端的内嵌栏，�
     Reflect.deleteProperty(document.documentElement, "clientWidth");
     Reflect.deleteProperty(document.documentElement, "clientHeight");
   }
+});
+
+it("待发队列按单复数计数、区分投递图标，仅多条排队项可拖动且移除固定在最右", () => {
+  const mkItem = (
+    key: string,
+    kind: PendingItem["kind"],
+    extra: Partial<PendingItem> = {},
+  ): PendingItem => ({
+    key,
+    kind,
+    text: key,
+    images: [],
+    files: [],
+    ...extra,
+  });
+
+  const onRemove = vi.fn();
+  const onEdit = vi.fn();
+  const onSendNow = vi.fn();
+  const onMove = vi.fn();
+
+  // 单条排队项：单数计数，不可拖动。
+  const single = [mkItem("q1", "queue")];
+  const view = render(
+    <TooltipProvider>
+      <PendingList
+        items={single}
+        onRemove={onRemove}
+        onEdit={onEdit}
+        onSendNow={onSendNow}
+        onMove={onMove}
+      />
+    </TooltipProvider>,
+  );
+  expect(view.getByText("1 message queued")).toBeTruthy();
+  const singleRow = view.getByRole("listitem");
+  expect(singleRow.draggable).toBe(false);
+  expect(singleRow.querySelector('[role="img"][aria-label="Queue"]')).toBeTruthy();
+
+  // 混排 steer（未分配 id）、ask 与 queue：复数计数，仅多条 queue 可拖动，steer 标品牌色且撤回禁用。
+  const mixed = [
+    mkItem("s1", "steer"),
+    mkItem("a1", "queue", { mode: "ask" }),
+    mkItem("q2", "queue"),
+  ];
+  view.rerender(
+    <TooltipProvider>
+      <PendingList
+        items={mixed}
+        onRemove={onRemove}
+        onEdit={onEdit}
+        onSendNow={onSendNow}
+        onMove={onMove}
+      />
+    </TooltipProvider>,
+  );
+  expect(view.getByText("3 messages queued")).toBeTruthy();
+
+  const rows = view.getAllByRole("listitem");
+  expect(rows[0].draggable).toBe(false);
+  expect(rows[1].draggable).toBe(true);
+  expect(rows[2].draggable).toBe(true);
+
+  const steerIcon = rows[0].querySelector('[role="img"][aria-label="Steer"]');
+  expect(steerIcon?.getAttribute("class")).toContain("text-brand");
+  expect(rows[1].querySelector('[role="img"][aria-label="Ask"]')).toBeTruthy();
+  expect(rows[2].querySelector('[role="img"][aria-label="Queue"]')).toBeTruthy();
+
+  // 按钮顺序：排队项为 Edit / Send now / Dequeue，补充项仅保留最右 Unsteer 且未分配 id 时禁用。
+  const steerButtons = Array.from(rows[0].querySelectorAll("button"));
+  expect(steerButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual(["Unsteer"]);
+  expect(steerButtons[0].disabled).toBe(true);
+
+  const queueButtons = Array.from(rows[1].querySelectorAll("button"));
+  expect(queueButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
+    "Edit",
+    "Send now",
+    "Dequeue",
+  ]);
+
+  // 拖动 q2 经过 steer 不重排，拖到 a1 上半区时移到下标 1。
+  const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
+  fireEvent.dragStart(rows[2], { dataTransfer });
+  fireEvent.dragOver(rows[0], { dataTransfer, clientY: 0 });
+  expect(onMove).not.toHaveBeenCalled();
+
+  vi.spyOn(rows[1], "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 300, 36));
+  fireEvent.dragOver(rows[1], { dataTransfer, clientY: 105 });
+  expect(onMove).toHaveBeenCalledWith("q2", 1);
+  fireEvent.dragEnd(rows[2]);
+});
+
+it("输入框占位文案把反引号按键组合渲染为不拆行键帽，并同步 aria-placeholder", () => {
+  const noop = vi.fn();
+  const baseProps = {
+    value: "",
+    chips: [],
+    minHeight: 64,
+    maxHeight: 200,
+    attributes: { "aria-label": "Send message" },
+    onChange: noop,
+    onCursor: noop,
+    onKeyDown: () => false,
+    onPaste: () => false,
+    onCopy: () => false,
+  };
+
+  const view = render(
+    <ComposerEditor
+      {...baseProps}
+      placeholder="Interrupt and send, or press `Ctrl+Enter` to queue"
+    />,
+  );
+
+  const content = view.container.querySelector(".cm-content");
+  expect(content?.getAttribute("aria-placeholder")).toBe(
+    "Interrupt and send, or press Ctrl+Enter to queue",
+  );
+  const kbds = Array.from(view.container.querySelectorAll(".cm-placeholder kbd"));
+  expect(kbds.map((el) => el.textContent)).toEqual(["Ctrl", "↵"]);
+  expect(kbds[0].parentElement?.className).toContain("whitespace-nowrap");
+
+  // 切回无反引号占位文案后，键帽移除且 aria-placeholder 同步更新。
+  view.rerender(<ComposerEditor {...baseProps} placeholder="Plain placeholder" />);
+  expect(view.container.querySelectorAll(".cm-placeholder kbd")).toHaveLength(0);
+  expect(content?.getAttribute("aria-placeholder")).toBe("Plain placeholder");
 });

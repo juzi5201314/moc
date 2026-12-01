@@ -1232,8 +1232,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     );
   }
 
-  const queueKey = queueOnEnter ? "Enter" : "Ctrl+Enter";
-  const activeKey = queueOnEnter ? "Ctrl+Enter" : "Enter";
+  const altKey = "Ctrl+Enter";
+  const queueKey = queueOnEnter ? "Enter" : altKey;
+  const activeKey = queueOnEnter ? altKey : "Enter";
   const placeholder = skillsWorking
     ? t("cb.skills_busy")
     : running
@@ -1245,6 +1246,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             : runningEnter === "interrupt"
               ? "cb.ph_interrupt"
               : "cb.ph_steer",
+          // 前半句是 Enter 的动作，键帽给另一个动作（Ctrl+Enter）的快捷键
+          { key: altKey },
         )
       : inline
         ? t("cb.ph_draft")

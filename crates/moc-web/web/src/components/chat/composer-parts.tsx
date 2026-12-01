@@ -4,7 +4,9 @@ import {
   CheckCircle2Icon,
   CheckIcon,
   ChevronDownIcon,
+  CircleArrowRightIcon,
   CircleDashedIcon,
+  CircleHelpIcon,
   CircleIcon,
   CornerDownLeftIcon,
   GripVerticalIcon,
@@ -31,6 +33,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { IconButton } from "@/components/common/icon-button";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
 import { Button } from "@/components/ui/button";
 import {
@@ -427,12 +430,15 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
 
 // ---------- 待发队列 ----------
 
-/** 行尾操作按钮：悬停 / 键盘聚焦该行时浮现。 */
-const ROW_ACTION =
-  "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40";
+/** 行首图标区分投递方式：补充当前轮（强调色）、只读提问、普通排队。 */
+const PENDING_KIND = {
+  steer: { icon: CircleArrowRightIcon, label: "q.steer", className: "text-brand" },
+  ask: { icon: CircleHelpIcon, label: "q.ask", className: "" },
+  queue: { icon: CircleDashedIcon, label: "q.queue", className: "" },
+} as const;
 
 /**
- * 待发区：直接铺在灰托盘上，头部计数 + 折叠，行内拖动排序；
+ * 待发区：直接铺在灰托盘上，头部计数 + 折叠，多条排队项支持行内拖动排序；
  * 排队项可编辑回草稿或立即发送（移到队首并中断当前轮），补充项只支持撤回。
  */
 export function PendingList({
@@ -451,10 +457,11 @@ export function PendingList({
   const t = useT();
   const [collapsed, setCollapsed] = useState(false);
   const [dragKey, setDragKey] = useState<string | null>(null);
+  const queueCount = items.reduce((count, item) => count + (item.kind === "queue" ? 1 : 0), 0);
 
-  // 原生 HTML5 拖动：拖到目标行上/下半区即时重排，无第三方依赖。
+  // 原生 HTML5 拖动：仅对多条排队项启用，拖到目标排队项上/下半区即时重排。
   const onDragOver = (event: DragEvent<HTMLLIElement>, item: PendingItem) => {
-    if (!dragKey || dragKey === item.key) return;
+    if (!dragKey || dragKey === item.key || item.kind !== "queue") return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     const from = items.findIndex((entry) => entry.key === dragKey);
@@ -472,7 +479,7 @@ export function PendingList({
         type="button"
         onClick={() => setCollapsed((value) => !value)}
         aria-expanded={!collapsed}
-        className="flex h-8 w-full items-center rounded-lg pr-2 pl-3.5 text-xs text-text-tertiary transition-colors hover:text-foreground"
+        className="flex h-8 w-full items-center rounded-lg pr-2 pl-4 text-xs text-text-tertiary transition-colors hover:text-foreground"
       >
         <span>{t(items.length === 1 ? "q.count_one" : "q.count_many", { n: items.length })}</span>
         <ChevronDownIcon
@@ -480,31 +487,53 @@ export function PendingList({
         />
       </button>
       {!collapsed && (
-        <ul className="space-y-0.5">
+        <ul className="max-h-48 space-y-0.5 overflow-y-auto">
           {items.map((item) => {
             const locked = item.kind === "steer" && item.steerId === undefined;
             const queued = item.kind === "queue";
+            const canDrag = queued && queueCount > 1;
+            const kind =
+              PENDING_KIND[item.kind === "steer" ? "steer" : item.mode === "ask" ? "ask" : "queue"];
             return (
               <li
                 key={item.key}
-                draggable
-                onDragStart={(event) => {
-                  setDragKey(item.key);
-                  event.dataTransfer.setData("text/plain", item.key);
-                  event.dataTransfer.effectAllowed = "move";
-                }}
-                onDragOver={(event) => onDragOver(event, item)}
-                onDragEnd={() => setDragKey(null)}
+                draggable={canDrag}
+                onDragStart={
+                  canDrag
+                    ? (event) => {
+                        setDragKey(item.key);
+                        event.dataTransfer.setData("text/plain", item.key);
+                        event.dataTransfer.effectAllowed = "move";
+                      }
+                    : undefined
+                }
+                onDragOver={canDrag ? (event) => onDragOver(event, item) : undefined}
+                onDragEnd={canDrag ? () => setDragKey(null) : undefined}
                 className={cn(
                   "group flex h-9 min-w-0 items-center gap-3 rounded-lg pr-1.5 pl-4 text-ui text-foreground/75 transition-colors hover:bg-accent hover:text-foreground",
                   dragKey === item.key && "opacity-50",
                 )}
               >
-                <CircleDashedIcon className="size-4 shrink-0 group-hover:hidden" />
-                <GripVerticalIcon
-                  className="hidden size-4 shrink-0 cursor-grab group-hover:block"
-                  aria-label={t("q.drag")}
-                />
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="flex size-4 shrink-0 items-center justify-center">
+                      <kind.icon
+                        className={cn("size-4", kind.className, canDrag && "group-hover:hidden")}
+                        role="img"
+                        aria-label={t(kind.label)}
+                      />
+                      {canDrag && (
+                        <GripVerticalIcon
+                          className="hidden size-4 cursor-grab group-hover:block"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {canDrag ? `${t(kind.label)} · ${t("q.drag")}` : t(kind.label)}
+                  </TooltipContent>
+                </Tooltip>
                 <span className="min-w-0 flex-1 truncate">
                   {item.text || t("q.image")}
                   {item.images.length > 0 && (
@@ -513,39 +542,37 @@ export function PendingList({
                     </span>
                   )}
                 </span>
-                <span className="flex shrink-0 items-center gap-px opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                <span className="flex shrink-0 items-center gap-px opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
                   {queued && (
-                    <button
-                      type="button"
-                      onClick={() => onEdit(item)}
-                      className={ROW_ACTION}
-                      aria-label={t("q.edit")}
-                      title={t("q.edit")}
-                    >
-                      <PencilIcon className="size-4" />
-                    </button>
+                    <>
+                      <IconButton
+                        size="xs"
+                        side="top"
+                        label={t("q.edit")}
+                        onClick={() => onEdit(item)}
+                      >
+                        <PencilIcon className="size-4" />
+                      </IconButton>
+                      <IconButton
+                        size="xs"
+                        side="top"
+                        label={t("q.send_now")}
+                        onClick={() => onSendNow(item)}
+                      >
+                        <CornerDownLeftIcon className="size-4" />
+                      </IconButton>
+                    </>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onRemove(item)}
+                  {/* 移除固定在最右：补充项没有前两个按钮时，同一列不会换成「立即发送」 */}
+                  <IconButton
+                    size="xs"
+                    side="top"
+                    label={item.kind === "steer" ? t("q.unsteer") : t("q.dequeue")}
                     disabled={locked}
-                    className={ROW_ACTION}
-                    aria-label={item.kind === "steer" ? t("q.unsteer") : t("q.dequeue")}
-                    title={item.kind === "steer" ? t("q.unsteer") : t("q.dequeue")}
+                    onClick={() => onRemove(item)}
                   >
                     <XIcon className="size-4" />
-                  </button>
-                  {queued && (
-                    <button
-                      type="button"
-                      onClick={() => onSendNow(item)}
-                      className={ROW_ACTION}
-                      aria-label={t("q.send_now")}
-                      title={t("q.send_now")}
-                    >
-                      <CornerDownLeftIcon className="size-4" />
-                    </button>
-                  )}
+                  </IconButton>
                 </span>
               </li>
             );
