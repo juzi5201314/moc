@@ -8,10 +8,11 @@ function subscribe(onChange: () => void): () => void {
   return () => observer.disconnect();
 }
 
-function snapshot(): boolean {
+/** 非 React 场景（如排队执行的渲染任务）读取此刻的深浅色。 */
+export function isDocumentDark(): boolean {
   return document.documentElement.classList.contains("dark");
 }
 
 export function useIsDark(): boolean {
-  return useSyncExternalStore(subscribe, snapshot);
+  return useSyncExternalStore(subscribe, isDocumentDark);
 }

@@ -172,6 +172,8 @@
 - 行内引用胶囊（对话正文、思考块、`/btw`、子代理报告、Markdown 预览、计划正文共用）：本地文件/目录、会话空间资源 URI 与外部链接统一渲染为 `bg-accent` 灰底小胶囊（`font-sans`、前置类型图标、可选 muted 行号范围如 `L532-725`、Tooltip 展示干净路径或完整 URL，长句外链允许 `box-decoration-break: clone` 折行，嵌套行内代码去除双重灰底，允许正文拖选复制）。裸正文与单 token 行内代码中的内部 URI（`local://` / `artifact://` / `history://` / `skill://` / `tool://`）必须经 `resource/inspect` 确认为真实存在才转胶囊，无效或示例写法保持原文。
 - 行内代码：半透明底、4px 圆角、0.88em 等宽，跨行时 `box-decoration-break: clone`。
 - 代码块：灰底大圆角，无语言头、无行号、无边框；复制按钮悬停才出现。
+- Mermaid 图：内联为静态图（居中，宽度不超过原图，高度不超过 70dvh，不拦截滚轮与拖拽），流式输出、渲染中与解析失败都显示源码代码块。点图或悬停出现的放大钮（代码块复制钮同款）打开全屏预览：主题底色 `rounded-2xl` 画板 + `--elevation-dialog`，右上角圆钮为 Copy source / Copy as PNG / 关闭。主题由 `mermaid-theme.ts` 从当前浅深色令牌生成，切换主题时内联图与已打开的预览一起重绘；PNG 按当前主题导出，带不透明底色与留白。
+- 大图预览（图片、Mermaid）共用 `components/common/zoom-preview.tsx`：全视口透明舞台，滚轮按滚动量以指针为锚连续缩放（触控板捏合同样平滑），拖拽平移且不出界，双击放大或复位，点空白处或 Esc 关闭。
 - 表格：只留水平发丝线，表头透明底、中等字重、次级色，首末列贴边。
 - 命令面板底部一条 36px 提示栏：`↑↓ Navigate / ↵ Select / Esc Close`，`Kbd` + tertiary 文字。
 - 文件分页并排布局未打开文件时，编辑区居中列几条常用快捷键（tertiary 文字），代替空状态文案。

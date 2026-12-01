@@ -11,7 +11,6 @@ import {
   defaultRemarkPlugins,
   Streamdown,
   type Components,
-  type MermaidErrorComponentProps,
   type StreamdownTranslations,
 } from "streamdown";
 
@@ -27,10 +26,10 @@ import { Button } from "@/components/ui/button";
 import { ButtonGroup, ButtonGroupText } from "@/components/ui/button-group";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Locale, t, useI18n, useT } from "@/lib/i18n";
-import { codePlugin, mermaidPlugin } from "@/lib/streamdown-plugins";
+import { codePlugin } from "@/lib/streamdown-plugins";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
-import { mermaidConfig } from "./mermaid-theme";
+import { MermaidBlock } from "./mermaid-block";
 import { SVG_ALLOWED_TAGS, liftSvgFences, readFigureTokens } from "./svg-figure";
 import { WidgetCard } from "./widget-card";
 import { splitWidgetParts } from "./widget-fence";
@@ -292,18 +291,18 @@ export const MessageBranchPage = ({ className, ...props }: MessageBranchPageProp
 };
 
 // 模型常用 `$…$` 写行内公式；代码高亮用 GitHub 同款浅/深主题，深色由 `.dark` 祖先切换。
+// mermaid 走自定义渲染器（内联静态图 + 全屏预览），不用 streamdown 内置的交互图。
 export const streamdownPlugins = {
   cjk,
   code: codePlugin,
   math: createMathPlugin({ singleDollarTextMath: true }),
-  mermaid: mermaidPlugin,
+  renderers: [{ language: "mermaid", component: MermaidBlock }],
 };
 
-// GitHub 观感：代码块只留复制按钮，表格和 mermaid 不带复制/下载/全屏工具条。
+// GitHub 观感：代码块只留复制按钮，表格不带复制/下载工具条。
 export const streamdownControls = {
   code: { copy: true, download: false },
   table: false,
-  mermaid: { download: false, copy: false, fullscreen: false, panZoom: false },
 } as const;
 
 // 每种语言一份稳定对象：Streamdown 把文案放进 context，引用不变才不触发子块重渲染。
@@ -319,19 +318,10 @@ export function useStreamdownTranslations(): Partial<StreamdownTranslations> {
       copied: t("th.copied"),
       downloadImage: t("msg.download_image"),
       imageNotAvailable: t("msg.image_unavailable"),
-      mermaidAriaLabel: t("mermaid"),
     };
     streamdownTranslations.set(locale, translations);
   }
   return translations;
-}
-
-function MermaidFallback({ chart }: MermaidErrorComponentProps) {
-  return (
-    <pre className="moc-mermaid-fallback">
-      <code>{chart}</code>
-    </pre>
-  );
 }
 
 export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
@@ -374,10 +364,6 @@ export const MessageResponse = memo(
     const dark = useIsDark();
     const translations = useStreamdownTranslations();
     const tokens = useMemo(() => readFigureTokens(dark), [dark]);
-    const mermaid = useMemo(
-      () => ({ config: mermaidConfig(tokens, dark), errorComponent: MermaidFallback }),
-      [tokens, dark],
-    );
     const parts = useMemo(
       () => (allowWidgets && typeof children === "string" ? splitWidgetParts(children) : null),
       [allowWidgets, children],
@@ -399,7 +385,6 @@ export const MessageResponse = memo(
           controls={streamdownControls}
           isAnimating={animating}
           lineNumbers={false}
-          mermaid={mermaid}
           plugins={streamdownPlugins}
           remarkPlugins={messageRemarkPlugins}
           translations={translations}

@@ -16,32 +16,6 @@ vi.mock("@/store/files", () => ({
   revealDir: (...args: unknown[]) => revealDir(...args),
 }));
 
-class ImmediateIntersectionObserver {
-  readonly callback: IntersectionObserverCallback;
-  constructor(callback: IntersectionObserverCallback) {
-    this.callback = callback;
-  }
-  observe() {
-    this.callback(
-      [{ isIntersecting: true } as IntersectionObserverEntry],
-      this as unknown as IntersectionObserver,
-    );
-  }
-  unobserve() {}
-  disconnect() {}
-  takeRecords() {
-    return [];
-  }
-  root = null;
-  rootMargin = "";
-  thresholds = [];
-}
-
-if (!("IntersectionObserver" in globalThis)) {
-  globalThis.IntersectionObserver =
-    ImmediateIntersectionObserver as unknown as typeof IntersectionObserver;
-}
-
 const MD = `# 标题一
 
 段落里有 \`inline\` 代码。

@@ -22,12 +22,19 @@ function defineSizes(el: HTMLElement, sizes: Record<string, number>) {
   }
 }
 
+function scaleOf(el: HTMLElement): number {
+  return Number(/scale\(([^)]+)\)/.exec(el.getAttribute("style") ?? "")?.[1]);
+}
+
 it("zooms with the wheel, clamps at the minimum, and resets when the image changes", () => {
   const view = render(<PreviewHarness src="first.png" />);
   const image = view.getByAltText("Preview");
 
+  // 缩放量与滚动量成比例：100px 一档是 2^0.2，触控板捏合的小增量不会整档跳。
   fireEvent.wheel(image, { deltaY: -100 });
-  expect(image.getAttribute("style")).toContain("scale(1.2)");
+  expect(scaleOf(image)).toBeCloseTo(2 ** 0.2, 6);
+  fireEvent.wheel(image, { deltaY: -5, ctrlKey: true });
+  expect(scaleOf(image)).toBeCloseTo(2 ** 0.3, 6);
 
   fireEvent.wheel(image, { deltaY: 100 });
   fireEvent.wheel(image, { deltaY: 100 });
