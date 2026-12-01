@@ -185,7 +185,6 @@ export type SessionMetaState = {
     targetId: string,
     edge: DropEdge,
   ) => void;
-  resetOrder: (cwd: string) => void;
   reorderWorkspaces: (
     currentCwds: readonly string[],
     fromCwd: string,
@@ -210,14 +209,6 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     const moved = moveSessionId(currentIds, fromId, targetId, edge);
     if (!moved || moved.length <= 1) return;
     const orderByCwd = { ...get().orderByCwd, [cwd]: moved };
-    persistOrder(orderByCwd);
-    set({ orderByCwd });
-  },
-
-  resetOrder: (cwd) => {
-    const current = get().orderByCwd;
-    if (!(cwd in current)) return;
-    const { [cwd]: _removed, ...orderByCwd } = current;
     persistOrder(orderByCwd);
     set({ orderByCwd });
   },

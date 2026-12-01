@@ -1006,7 +1006,6 @@ export const zh = {
   "sb.path_copied": "已复制路径。",
   "sb.reconnecting": "连接已断开，正在重连…",
   "sb.remove_ws": "Remove",
-  "sb.reset_order": "Reset order",
   "sb.reset_ws_order": "Reset workspace order",
   "sb.running": "Working",
   "sb.open": "Open",

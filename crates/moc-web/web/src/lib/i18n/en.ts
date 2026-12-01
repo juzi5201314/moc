@@ -1027,7 +1027,6 @@ export const en: Record<MsgKey, string> = {
   "sb.path_copied": "Path copied.",
   "sb.reconnecting": "Disconnected; reconnecting…",
   "sb.remove_ws": "Remove",
-  "sb.reset_order": "Reset order",
   "sb.reset_ws_order": "Reset workspace order",
   "sb.running": "Working",
   "sb.open": "Open",

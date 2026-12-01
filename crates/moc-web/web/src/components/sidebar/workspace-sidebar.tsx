@@ -418,7 +418,6 @@ export function WorkspaceSidebar() {
               const canCollapse = !isFolded && extraCount > 0 && visible.length > base;
               const canDrag = !query.trim() && group.sessions.length > 1;
               const groupIds = group.sessions.map((item) => item.id);
-              const hasCustomOrder = Boolean(orderByCwd[group.cwd]?.length);
               return (
                 /* biome-ignore lint/a11y/noStaticElementInteractions: 分组容器仅承接工作区拖动排序的原生落点 */
                 <div
@@ -531,7 +530,6 @@ export function WorkspaceSidebar() {
                             cwd={group.cwd}
                             removable={workspaces.includes(group.cwd)}
                             sessionCount={group.sessions.length}
-                            hasCustomOrder={hasCustomOrder}
                           />
                         </div>
                         {canCollapse && (
@@ -672,12 +670,10 @@ function WorkspaceMenu({
   cwd,
   removable,
   sessionCount,
-  hasCustomOrder,
 }: {
   cwd: string;
   removable: boolean;
   sessionCount: number;
-  hasCustomOrder: boolean;
 }) {
   const t = useT();
   return (
@@ -701,12 +697,6 @@ function WorkspaceMenu({
           <CopyIcon />
           {t("sb.copy_path")}
         </DropdownMenuItem>
-        {hasCustomOrder && (
-          <DropdownMenuItem onSelect={() => useSessionMeta.getState().resetOrder(cwd)}>
-            <RotateCcwIcon />
-            {t("sb.reset_order")}
-          </DropdownMenuItem>
-        )}
         {sessionCount > 0 ? (
           <DropdownMenuItem
             variant="destructive"

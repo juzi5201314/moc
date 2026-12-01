@@ -275,7 +275,7 @@ it("Image Playground 侧栏会话列表同步支持分段展开与一键全部�
   expect(sidebar.getByRole("button", { name: "More +20 (30)" })).toBeTruthy();
 });
 
-it("支持同工作区拖拽排序、新会话自动置顶、重置顺序与自动 GC 清理，且三点按钮无矩形背景与焦点框", () => {
+it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，且三点按钮无矩形背景与焦点框", () => {
   const make = (id: string, title: string, updatedAt: number): SessionInfo => ({
     id,
     title,
