@@ -452,7 +452,9 @@ it("工作区可整组拖动排序，顺序持久化、新工作区置顶，且�
   const { useSessionMeta: restored } = await import("@/store/session-meta");
   expect(restored.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
 
-  act(() => useSessionMeta.getState().resetWorkspaceOrder());
+  // 重置入口在「Workspaces」标题行，而非单个工作区菜单。
+  fireEvent.click(sidebar.getByRole("button", { name: "Reset workspace order" }));
+  expect(sidebar.queryByRole("button", { name: "Reset workspace order" })).toBeNull();
   expect(names()).toEqual(["a", "b", "c", "d"]);
   expect(localStorage.getItem(WORKSPACE_ORDER_KEY)).toBeNull();
 });

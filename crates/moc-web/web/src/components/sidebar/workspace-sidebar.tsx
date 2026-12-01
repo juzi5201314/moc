@@ -366,9 +366,19 @@ export function WorkspaceSidebar() {
         </div>
         <div className="mt-4 mb-0.5 flex h-8 items-center justify-between pl-2.5">
           <span className="text-xs text-text-tertiary">{t("sb.workspaces")}</span>
-          <IconButton label={t("sb.add_workspace")} onClick={addWorkspace}>
-            <FolderPlusIcon />
-          </IconButton>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {workspaceOrder.length > 0 && !query.trim() && (
+              <IconButton
+                label={t("sb.reset_ws_order")}
+                onClick={() => useSessionMeta.getState().resetWorkspaceOrder()}
+              >
+                <RotateCcwIcon />
+              </IconButton>
+            )}
+            <IconButton label={t("sb.add_workspace")} onClick={addWorkspace}>
+              <FolderPlusIcon />
+            </IconButton>
+          </div>
         </div>
         {groups.length === 0 && shownContent.length === 0 ? (
           <div className="px-2 py-8 text-center text-xs leading-5 text-text-tertiary">
@@ -522,7 +532,6 @@ export function WorkspaceSidebar() {
                             removable={workspaces.includes(group.cwd)}
                             sessionCount={group.sessions.length}
                             hasCustomOrder={hasCustomOrder}
-                            hasCustomWorkspaceOrder={workspaceOrder.length > 0}
                           />
                         </div>
                         {canCollapse && (
@@ -664,13 +673,11 @@ function WorkspaceMenu({
   removable,
   sessionCount,
   hasCustomOrder,
-  hasCustomWorkspaceOrder,
 }: {
   cwd: string;
   removable: boolean;
   sessionCount: number;
   hasCustomOrder: boolean;
-  hasCustomWorkspaceOrder: boolean;
 }) {
   const t = useT();
   return (
@@ -698,12 +705,6 @@ function WorkspaceMenu({
           <DropdownMenuItem onSelect={() => useSessionMeta.getState().resetOrder(cwd)}>
             <RotateCcwIcon />
             {t("sb.reset_order")}
-          </DropdownMenuItem>
-        )}
-        {hasCustomWorkspaceOrder && (
-          <DropdownMenuItem onSelect={() => useSessionMeta.getState().resetWorkspaceOrder()}>
-            <RotateCcwIcon />
-            {t("sb.reset_ws_order")}
           </DropdownMenuItem>
         )}
         {sessionCount > 0 ? (
