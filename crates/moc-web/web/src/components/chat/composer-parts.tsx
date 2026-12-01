@@ -4,8 +4,9 @@ import {
   CheckCircle2Icon,
   CheckIcon,
   ChevronDownIcon,
+  CircleDashedIcon,
   CircleIcon,
-  CornerUpLeftIcon,
+  CornerDownLeftIcon,
   GripVerticalIcon,
   ListChecksIcon,
   Loader2Icon,
@@ -428,10 +429,10 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
 
 /** 行尾操作按钮：悬停 / 键盘聚焦该行时浮现。 */
 const ROW_ACTION =
-  "flex size-5 shrink-0 items-center justify-center rounded text-text-tertiary hover:bg-accent hover:text-foreground disabled:opacity-40";
+  "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40";
 
 /**
- * 待发区卡片：头部计数 + 折叠，行内拖动排序；
+ * 待发区：直接铺在灰托盘上，头部计数 + 折叠，行内拖动排序；
  * 排队项可编辑回草稿或立即发送（移到队首并中断当前轮），补充项只支持撤回。
  */
 export function PendingList({
@@ -466,20 +467,20 @@ export function PendingList({
   };
 
   return (
-    <div className="rounded-[16px] bg-card shadow-[var(--elevation-composer-inset)]">
+    <>
       <button
         type="button"
         onClick={() => setCollapsed((value) => !value)}
         aria-expanded={!collapsed}
-        className="flex h-8 w-full items-center gap-1.5 rounded-[16px] px-3 text-xs text-muted-foreground transition-colors hover:text-foreground"
+        className="flex h-8 w-full items-center rounded-lg pr-2 pl-3.5 text-xs text-text-tertiary transition-colors hover:text-foreground"
       >
-        <span className="font-medium">{t("q.count", { n: items.length })}</span>
+        <span>{t(items.length === 1 ? "q.count_one" : "q.count_many", { n: items.length })}</span>
         <ChevronDownIcon
-          className={cn("ml-auto size-3.5 transition-transform", collapsed && "rotate-180")}
+          className={cn("ml-auto size-4 transition-transform", collapsed && "rotate-180")}
         />
       </button>
       {!collapsed && (
-        <ul className="space-y-0.5 px-1.5 pb-1.5">
+        <ul className="space-y-0.5">
           {items.map((item) => {
             const locked = item.kind === "steer" && item.steerId === undefined;
             const queued = item.kind === "queue";
@@ -495,29 +496,16 @@ export function PendingList({
                 onDragOver={(event) => onDragOver(event, item)}
                 onDragEnd={() => setDragKey(null)}
                 className={cn(
-                  "group flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs hover:bg-accent/60",
+                  "group flex h-9 min-w-0 items-center gap-3 rounded-lg pr-1.5 pl-4 text-ui text-foreground/75 transition-colors hover:bg-accent hover:text-foreground",
                   dragKey === item.key && "opacity-50",
                 )}
               >
+                <CircleDashedIcon className="size-4 shrink-0 group-hover:hidden" />
                 <GripVerticalIcon
-                  className="size-3.5 shrink-0 cursor-grab text-text-tertiary"
+                  className="hidden size-4 shrink-0 cursor-grab group-hover:block"
                   aria-label={t("q.drag")}
                 />
-                <span
-                  className={cn(
-                    "shrink-0 rounded px-1.5 py-px text-2xs font-medium",
-                    item.kind === "steer"
-                      ? "bg-brand/10 text-brand"
-                      : "bg-card text-muted-foreground",
-                  )}
-                >
-                  {item.kind === "steer"
-                    ? t("q.steer")
-                    : item.mode === "ask"
-                      ? t("q.ask")
-                      : t("q.queue")}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-foreground/90">
+                <span className="min-w-0 flex-1 truncate">
                   {item.text || t("q.image")}
                   {item.images.length > 0 && (
                     <span className="text-text-tertiary">
@@ -525,28 +513,17 @@ export function PendingList({
                     </span>
                   )}
                 </span>
-                <span className="flex shrink-0 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                <span className="flex shrink-0 items-center gap-px opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
                   {queued && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => onEdit(item)}
-                        className={ROW_ACTION}
-                        aria-label={t("q.edit")}
-                        title={t("q.edit")}
-                      >
-                        <PencilIcon className="size-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSendNow(item)}
-                        className={ROW_ACTION}
-                        aria-label={t("q.send_now")}
-                        title={t("q.send_now")}
-                      >
-                        <CornerUpLeftIcon className="size-3.5" />
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => onEdit(item)}
+                      className={ROW_ACTION}
+                      aria-label={t("q.edit")}
+                      title={t("q.edit")}
+                    >
+                      <PencilIcon className="size-4" />
+                    </button>
                   )}
                   <button
                     type="button"
@@ -556,15 +533,26 @@ export function PendingList({
                     aria-label={item.kind === "steer" ? t("q.unsteer") : t("q.dequeue")}
                     title={item.kind === "steer" ? t("q.unsteer") : t("q.dequeue")}
                   >
-                    <XIcon className="size-3.5" />
+                    <XIcon className="size-4" />
                   </button>
+                  {queued && (
+                    <button
+                      type="button"
+                      onClick={() => onSendNow(item)}
+                      className={ROW_ACTION}
+                      aria-label={t("q.send_now")}
+                      title={t("q.send_now")}
+                    >
+                      <CornerDownLeftIcon className="size-4" />
+                    </button>
+                  )}
                 </span>
               </li>
             );
           })}
         </ul>
       )}
-    </div>
+    </>
   );
 }
 
