@@ -7,7 +7,12 @@ import type { SessionInfo } from "@/protocol/types";
 import { useImagePlayground } from "@/store/image-playground";
 import { useLayout } from "@/store/layout";
 import { usePrefs } from "@/store/prefs";
-import { SESSION_ORDER_KEY, SESSION_UNREAD_KEY, useSessionMeta } from "@/store/session-meta";
+import {
+  SESSION_ORDER_KEY,
+  SESSION_UNREAD_KEY,
+  useSessionMeta,
+  WORKSPACE_ORDER_KEY,
+} from "@/store/session-meta";
 import { useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
@@ -27,10 +32,11 @@ afterEach(() => {
   cleanup();
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(SESSION_UNREAD_KEY);
+  localStorage.removeItem(WORKSPACE_ORDER_KEY);
   localStorage.removeItem("moc-web-layout-v4");
   useLayout.setState(initialLayout, true);
   usePrefs.setState(initialPrefs, true);
-  useSessionMeta.setState({ orderByCwd: {}, unread: {} });
+  useSessionMeta.setState({ orderByCwd: {}, unread: {}, workspaceOrder: [] });
   useWorkflow.setState(initial, true);
   useSessions.setState(initialSessions, true);
   useTabs.setState(initialTabs, true);
@@ -381,6 +387,74 @@ it("支持同工作区拖拽排序、新会话自动置顶、重置顺序与自�
   });
   expect(localStorage.getItem(SESSION_ORDER_KEY)).toBeNull();
   expect(useSessionMeta.getState().orderByCwd).toEqual({});
+});
+
+it("工作区可整组拖动排序，顺序持久化、新工作区置顶，且可重置", async () => {
+  usePrefs.setState({ workspaces: ["/repo/a", "/repo/b", "/repo/c"] });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const names = () =>
+    sidebar
+      .getAllByRole("button", { expanded: false })
+      .map((el) => el.textContent)
+      .filter((name) => name && /^[a-d]$/.test(name));
+  expect(names()).toEqual(["a", "b", "c"]);
+
+  const groupOf = (name: string) => {
+    const group = sidebar.getByRole("button", { name }).closest("[title]")
+      ?.parentElement?.parentElement;
+    if (!group) throw new Error(`工作区 ${name} 缺失`);
+    group.getBoundingClientRect = () =>
+      ({
+        top: 100,
+        height: 40,
+        bottom: 140,
+        left: 0,
+        right: 200,
+        width: 200,
+        x: 0,
+        y: 100,
+      }) as DOMRect;
+    return group;
+  };
+  const header = (name: string) => {
+    const row = sidebar.getByRole("button", { name }).closest("[title]");
+    if (!row) throw new Error(`工作区 ${name} 缺失`);
+    return row;
+  };
+
+  // 把 c 拖到 a 的上半区。
+  fireEvent.dragStart(header("c"));
+  const targetA = groupOf("a");
+  fireEvent(targetA, new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }));
+  fireEvent.drop(targetA);
+  expect(names()).toEqual(["c", "a", "b"]);
+  expect(JSON.parse(localStorage.getItem(WORKSPACE_ORDER_KEY) ?? "[]")).toEqual([
+    "/repo/c",
+    "/repo/a",
+    "/repo/b",
+  ]);
+
+  // 从操作按钮区起拖不触发工作区拖动。
+  const plus = header("a").querySelector("[data-ws-actions] button");
+  if (!plus) throw new Error("操作按钮缺失");
+  expect(fireEvent.dragStart(plus)).toBe(false);
+
+  // 未记录的新工作区置顶，已排序的保持手动位置。
+  act(() => usePrefs.setState({ workspaces: ["/repo/a", "/repo/b", "/repo/c", "/repo/d"] }));
+  expect(names()).toEqual(["d", "c", "a", "b"]);
+
+  // 刷新后从 localStorage 恢复。
+  vi.resetModules();
+  const { useSessionMeta: restored } = await import("@/store/session-meta");
+  expect(restored.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
+
+  act(() => useSessionMeta.getState().resetWorkspaceOrder());
+  expect(names()).toEqual(["a", "b", "c", "d"]);
+  expect(localStorage.getItem(WORKSPACE_ORDER_KEY)).toBeNull();
 });
 
 it("会话卡按 running > attention > unread > idle 显示指示点，未读状态持久化并可随打开或清理清除", () => {

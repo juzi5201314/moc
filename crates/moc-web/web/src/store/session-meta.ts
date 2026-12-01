@@ -1,4 +1,4 @@
-// 会话侧栏视图元数据：按工作区保存的手动排序与未读会话标记。
+// 会话侧栏视图元数据：按工作区保存的手动排序、工作区之间的手动排序与未读会话标记。
 // 属于浏览器本地视图态（与 tabs / layout 同层），持久化在 localStorage，不写 config.toml / web.toml
 // 与工作目录；随 session/list 刷新与删除会话自动 GC 裁剪，空态直接移除 key 不留垃圾数据。
 
@@ -7,6 +7,7 @@ import type { SessionInfo } from "@/protocol/types";
 
 export const SESSION_ORDER_KEY = "moc-web-session-order";
 export const SESSION_UNREAD_KEY = "moc-web-session-unread";
+export const WORKSPACE_ORDER_KEY = "moc-web-workspace-order";
 
 export type DropEdge = "before" | "after";
 
@@ -39,6 +40,28 @@ function loadOrder(): OrderByCwd {
     return out;
   } catch {
     return {};
+  }
+}
+
+function loadWorkspaceOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_ORDER_KEY);
+    const cwds = sanitizeIds(raw ? JSON.parse(raw) : null);
+    return cwds.length > 1 ? cwds : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistWorkspaceOrder(cwds: readonly string[]): void {
+  try {
+    if (cwds.length <= 1) {
+      localStorage.removeItem(WORKSPACE_ORDER_KEY);
+    } else {
+      localStorage.setItem(WORKSPACE_ORDER_KEY, JSON.stringify(cwds));
+    }
+  } catch {
+    // 隐私模式或配额受限时忽略持久化失败，仅影响刷新后的恢复
   }
 }
 
@@ -81,6 +104,30 @@ function persistUnread(unread: UnreadMap): void {
 }
 
 /**
+ * 按自定义顺序排布条目：
+ * 未记录的新条目自动置顶（保持传入顺序），已记录条目严格保持用户手动位置。
+ */
+export function applyManualOrder<T>(
+  items: T[],
+  order: readonly string[] | undefined,
+  keyOf: (item: T) => string,
+): T[] {
+  if (!order || order.length === 0 || items.length <= 1) return items;
+  const rank = new Map<string, number>();
+  for (let i = 0; i < order.length; i++) rank.set(order[i], i);
+
+  const unranked: T[] = [];
+  const ranked: T[] = [];
+  for (const item of items) {
+    if (rank.has(keyOf(item))) ranked.push(item);
+    else unranked.push(item);
+  }
+  if (ranked.length === 0) return items;
+  ranked.sort((a, b) => (rank.get(keyOf(a)) ?? 0) - (rank.get(keyOf(b)) ?? 0));
+  return unranked.length === 0 ? ranked : [...unranked, ...ranked];
+}
+
+/**
  * 按工作区自定义顺序排布会话：
  * 未记录的新会话自动置顶（保持原有按更新时间降序），已记录会话严格保持用户手动位置。
  */
@@ -88,19 +135,7 @@ export function applySessionOrder(
   sessions: SessionInfo[],
   order: readonly string[] | undefined,
 ): SessionInfo[] {
-  if (!order || order.length === 0 || sessions.length <= 1) return sessions;
-  const rank = new Map<string, number>();
-  for (let i = 0; i < order.length; i++) rank.set(order[i], i);
-
-  const unranked: SessionInfo[] = [];
-  const ranked: SessionInfo[] = [];
-  for (const session of sessions) {
-    if (rank.has(session.id)) ranked.push(session);
-    else unranked.push(session);
-  }
-  if (ranked.length === 0) return sessions;
-  ranked.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
-  return unranked.length === 0 ? ranked : [...unranked, ...ranked];
+  return applyManualOrder(sessions, order, (session) => session.id);
 }
 
 /**
@@ -140,6 +175,8 @@ export type SessionMetaState = {
   orderByCwd: OrderByCwd;
   /** 工作停止后用户尚未查看过的会话 ID 集合（对象形态便于按单条做 O(1) 订阅）。 */
   unread: UnreadMap;
+  /** 用户手动排过序的工作区 cwd 顺序；未记录的工作区置顶并按最近活动排列。 */
+  workspaceOrder: string[];
 
   reorder: (
     cwd: string,
@@ -149,6 +186,13 @@ export type SessionMetaState = {
     edge: DropEdge,
   ) => void;
   resetOrder: (cwd: string) => void;
+  reorderWorkspaces: (
+    currentCwds: readonly string[],
+    fromCwd: string,
+    targetCwd: string,
+    edge: DropEdge,
+  ) => void;
+  resetWorkspaceOrder: () => void;
   markUnread: (sessionId: string) => void;
   markRead: (sessionId: string) => void;
   removeSession: (sessionId: string) => void;
@@ -159,6 +203,7 @@ export type SessionMetaState = {
 export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   orderByCwd: loadOrder(),
   unread: loadUnread(),
+  workspaceOrder: loadWorkspaceOrder(),
 
   reorder: (cwd, currentIds, fromId, targetId, edge) => {
     if (!cwd) return;
@@ -175,6 +220,20 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     const { [cwd]: _removed, ...orderByCwd } = current;
     persistOrder(orderByCwd);
     set({ orderByCwd });
+  },
+
+  reorderWorkspaces: (currentCwds, fromCwd, targetCwd, edge) => {
+    // 记录当前完整顺序，已移除的工作区随下次拖动自然淘汰。
+    const moved = moveSessionId(currentCwds, fromCwd, targetCwd, edge);
+    if (!moved || moved.length <= 1) return;
+    persistWorkspaceOrder(moved);
+    set({ workspaceOrder: moved });
+  },
+
+  resetWorkspaceOrder: () => {
+    if (get().workspaceOrder.length === 0) return;
+    persistWorkspaceOrder([]);
+    set({ workspaceOrder: [] });
   },
 
   markUnread: (sessionId) => {
@@ -265,6 +324,8 @@ if (typeof window !== "undefined") {
       useSessionMeta.setState({ orderByCwd: loadOrder() });
     } else if (event.key === SESSION_UNREAD_KEY) {
       useSessionMeta.setState({ unread: loadUnread() });
+    } else if (event.key === WORKSPACE_ORDER_KEY) {
+      useSessionMeta.setState({ workspaceOrder: loadWorkspaceOrder() });
     }
   });
 }

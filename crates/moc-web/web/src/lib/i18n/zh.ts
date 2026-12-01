@@ -1007,6 +1007,7 @@ export const zh = {
   "sb.reconnecting": "连接已断开，正在重连…",
   "sb.remove_ws": "Remove",
   "sb.reset_order": "Reset order",
+  "sb.reset_ws_order": "Reset workspace order",
   "sb.running": "Working",
   "sb.open": "Open",
   "sb.session_actions": "Session actions",

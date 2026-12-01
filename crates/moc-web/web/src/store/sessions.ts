@@ -10,7 +10,7 @@ import type {
   SessionListResult,
   SessionPermission,
 } from "@/protocol/types";
-import { applySessionOrder, useSessionMeta } from "./session-meta";
+import { applyManualOrder, applySessionOrder, useSessionMeta } from "./session-meta";
 
 /** 本地草稿会话的参数；权限默认沿用上次记忆（初始 `full`），不存在 Default 态。 */
 export type DraftSession = {
@@ -108,13 +108,15 @@ export function allSessions(state: Pick<SessionsState, "list" | "extra">): Sessi
 
 /**
  * 按 cwd 分组。手动添加的目录即使还没有会话也列出；
- * 搜索时只保留标题或路径命中的会话。工作区按最近活动降序。
+ * 搜索时只保留标题或路径命中的会话。工作区按最近活动降序，
+ * 用户手动拖过的顺序（`workspaceOrder`）优先，未记录的新工作区置顶。
  */
 export function groupWorkspaces(
   sessions: SessionInfo[],
   extraDirs: string[],
   query = "",
   orderByCwd: Record<string, string[]> = {},
+  workspaceOrder: readonly string[] = [],
 ): Workspace[] {
   const needle = query.trim().toLowerCase();
   const groups = new Map<string, Workspace>();
@@ -149,11 +151,12 @@ export function groupWorkspaces(
     }
   }
 
-  return [...groups.values()]
+  const sorted = [...groups.values()]
     .filter(
       (group) => !needle || group.sessions.length > 0 || group.cwd.toLowerCase().includes(needle),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
+  return applyManualOrder(sorted, workspaceOrder, (group) => group.cwd);
 }
 
 export function workspaceName(cwd: string): string {

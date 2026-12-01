@@ -200,6 +200,7 @@ export function WorkspaceSidebar() {
   const extra = useSessions((state) => state.extra);
   const workspaces = usePrefs((state) => state.workspaces);
   const orderByCwd = useSessionMeta((state) => state.orderByCwd);
+  const workspaceOrder = useSessionMeta((state) => state.workspaceOrder);
   const expandedWorkspaces = useLayout((state) => state.expandedWorkspaces);
   const active = useTabs((state) => state.active);
 
@@ -237,10 +238,41 @@ export function WorkspaceSidebar() {
     useSessionMeta.getState().reorder(cwd, groupIds, source.id, target.id, target.edge);
   };
 
+  // 工作区整组拖动排序：与会话行拖动分开记录来源，两者互不响应。
+  type WorkspaceDrop = { cwd: string; edge: DropEdge };
+  const wsDragRef = useRef<string | null>(null);
+  const wsDropRef = useRef<WorkspaceDrop | null>(null);
+  const [draggingWs, setDraggingWs] = useState<string | null>(null);
+  const [wsDrop, setWsDrop] = useState<WorkspaceDrop | null>(null);
+
+  const updateWsDrop = (next: WorkspaceDrop | null) => {
+    const prev = wsDropRef.current;
+    if (prev?.cwd === next?.cwd && prev?.edge === next?.edge) return;
+    wsDropRef.current = next;
+    setWsDrop(next);
+  };
+
+  const clearWsDrag = () => {
+    wsDragRef.current = null;
+    setDraggingWs(null);
+    updateWsDrop(null);
+  };
+
+  const commitWsDrop = (cwds: readonly string[]) => {
+    const source = wsDragRef.current;
+    const target = wsDropRef.current;
+    clearWsDrag();
+    if (!source || !target) return;
+    useSessionMeta.getState().reorderWorkspaces(cwds, source, target.cwd, target.edge);
+  };
+
   const groups = useMemo(
-    () => groupWorkspaces(allSessions({ list, extra }), workspaces, query, orderByCwd),
-    [list, extra, workspaces, query, orderByCwd],
+    () =>
+      groupWorkspaces(allSessions({ list, extra }), workspaces, query, orderByCwd, workspaceOrder),
+    [list, extra, workspaces, query, orderByCwd, workspaceOrder],
   );
+  const groupCwds = groups.map((group) => group.cwd);
+  const canDragWorkspaces = !query.trim() && groups.length > 1;
 
   // 正文搜索补充标题/目录匹配不到的会话；标题已命中的不重复展示。
   const { hits: contentHits } = useSessionSearch(query, SEARCH_CONTENT_ITEMS);
@@ -378,19 +410,90 @@ export function WorkspaceSidebar() {
               const groupIds = group.sessions.map((item) => item.id);
               const hasCustomOrder = Boolean(orderByCwd[group.cwd]?.length);
               return (
-                <div key={group.cwd} className="mb-2">
+                /* biome-ignore lint/a11y/noStaticElementInteractions: 分组容器仅承接工作区拖动排序的原生落点 */
+                <div
+                  key={group.cwd}
+                  className={cn("relative mb-2", draggingWs === group.cwd && "opacity-45")}
+                  onDragOver={(event) => {
+                    const source = wsDragRef.current;
+                    if (!source) return;
+                    event.preventDefault();
+                    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+                    if (source === group.cwd) {
+                      updateWsDrop(null);
+                      return;
+                    }
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const edge: DropEdge =
+                      event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                    updateWsDrop(
+                      moveSessionId(groupCwds, source, group.cwd, edge)
+                        ? { cwd: group.cwd, edge }
+                        : null,
+                    );
+                  }}
+                  onDragLeave={(event) => {
+                    if (
+                      wsDragRef.current &&
+                      !event.currentTarget.contains(event.relatedTarget as Node | null) &&
+                      wsDropRef.current?.cwd === group.cwd
+                    ) {
+                      updateWsDrop(null);
+                    }
+                  }}
+                  onDrop={(event) => {
+                    if (!wsDragRef.current) return;
+                    event.preventDefault();
+                    commitWsDrop(groupCwds);
+                  }}
+                >
+                  {wsDrop?.cwd === group.cwd && (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "pointer-events-none absolute inset-x-2 z-20 h-0.5 rounded-full bg-brand",
+                        wsDrop.edge === "before" ? "-top-1" : "-bottom-1",
+                      )}
+                    />
+                  )}
                   <div
                     ref={(node) => {
                       groupHeaders.current[group.cwd] = node;
                     }}
                     className="sticky top-0 z-10 bg-sidebar"
                   >
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions: 行内按钮负责点击与键盘焦点，外层仅承接原生拖放排序 */}
                     <div
                       className={cn(ROW, "group/ws cursor-pointer pr-1 hover:bg-sidebar-accent")}
                       title={group.cwd}
+                      draggable={canDragWorkspaces}
+                      onDragStart={(event) => {
+                        if (
+                          !canDragWorkspaces ||
+                          (event.target instanceof Element &&
+                            event.target.closest("[data-ws-actions]"))
+                        ) {
+                          event.preventDefault();
+                          return;
+                        }
+                        wsDragRef.current = group.cwd;
+                        setDraggingWs(group.cwd);
+                        if (event.dataTransfer) {
+                          event.dataTransfer.effectAllowed = "move";
+                          event.dataTransfer.setData("application/x-moc-workspace", group.cwd);
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          event.dataTransfer.setDragImage?.(
+                            event.currentTarget,
+                            event.clientX - rect.left,
+                            event.clientY - rect.top,
+                          );
+                        }
+                      }}
+                      onDragEnd={clearWsDrag}
                     >
                       <button
                         type="button"
+                        draggable={canDragWorkspaces}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                         aria-expanded={!isFolded}
                         onClick={() => useLayout.getState().toggleWorkspace(group.cwd)}
@@ -405,7 +508,7 @@ export function WorkspaceSidebar() {
                           {group.name}
                         </span>
                       </button>
-                      <div className="flex shrink-0 items-center">
+                      <div data-ws-actions className="flex shrink-0 items-center">
                         <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100">
                           <IconButton
                             label={t("sb.new_here")}
@@ -419,6 +522,7 @@ export function WorkspaceSidebar() {
                             removable={workspaces.includes(group.cwd)}
                             sessionCount={group.sessions.length}
                             hasCustomOrder={hasCustomOrder}
+                            hasCustomWorkspaceOrder={workspaceOrder.length > 0}
                           />
                         </div>
                         {canCollapse && (
@@ -560,11 +664,13 @@ function WorkspaceMenu({
   removable,
   sessionCount,
   hasCustomOrder,
+  hasCustomWorkspaceOrder,
 }: {
   cwd: string;
   removable: boolean;
   sessionCount: number;
   hasCustomOrder: boolean;
+  hasCustomWorkspaceOrder: boolean;
 }) {
   const t = useT();
   return (
@@ -592,6 +698,12 @@ function WorkspaceMenu({
           <DropdownMenuItem onSelect={() => useSessionMeta.getState().resetOrder(cwd)}>
             <RotateCcwIcon />
             {t("sb.reset_order")}
+          </DropdownMenuItem>
+        )}
+        {hasCustomWorkspaceOrder && (
+          <DropdownMenuItem onSelect={() => useSessionMeta.getState().resetWorkspaceOrder()}>
+            <RotateCcwIcon />
+            {t("sb.reset_ws_order")}
           </DropdownMenuItem>
         )}
         {sessionCount > 0 ? (
