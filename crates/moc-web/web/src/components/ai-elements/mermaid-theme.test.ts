@@ -28,7 +28,16 @@ describe("mermaid 主题", () => {
     expect(theme?.primaryTextColor).toBe(tokens.fg);
     expect(theme?.primaryBorderColor).toBe(tokens.border);
     expect(theme?.lineColor).toBe(tokens.muted);
+    expect(theme?.arrowheadColor).toBe(tokens.muted);
     expect(theme?.actorBorder).toBe(tokens.accent);
+    expect(theme?.sequenceNumberColor).toBe(colors.background);
+    // 嵌套对象颜色字段显式给全，防止 mermaid Theme.calculate 二次覆盖后由浅色默认主题补缺。
+    expect(theme?.radar?.axisColor).toBe(tokens.muted);
+    expect(theme?.radar?.graticuleColor).toBe(tokens.border);
+    expect(theme?.cynefin?.textColor).toBe(tokens.fg);
+    expect(theme?.cynefin?.labelColor).toBe(tokens.fg);
+    expect(theme?.cynefin?.boundaryColor).toBe(tokens.muted);
+    expect(theme?.cynefin?.arrowColor).toBe(tokens.muted);
   });
 
   it("分类色循环取调色板，填充面是混进底色的淡色", () => {

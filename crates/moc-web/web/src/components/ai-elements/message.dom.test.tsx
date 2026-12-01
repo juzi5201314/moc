@@ -220,19 +220,18 @@ describe("MessageResponse GitHub 风格渲染", () => {
     expect(openFile).toHaveBeenLastCalledWith("s1", { kind: "resource", uri: "local://计划.md" }, {});
   });
 
-  it("mermaid 解析失败时显示源码，不画红框", async () => {
+  it("mermaid 解析失败时显示无行号源码，不画红框", async () => {
     const { container } = render(
-      <MessageResponse>{"```mermaid\nflowchart TD\n  A-->B\n```"}</MessageResponse>,
+      <MessageResponse>{"```mermaid\nnot-a-valid-mermaid-diagram\n  A-->B\n```"}</MessageResponse>,
     );
     await waitFor(
       () => {
-        expect(
-          container.querySelector('[data-streamdown="mermaid"], .moc-mermaid-fallback'),
-        ).not.toBeNull();
+        expect(container.querySelector(".moc-mermaid-fallback")).not.toBeNull();
       },
       { timeout: 8000 },
     );
     expect(container.querySelector(".bg-red-50")).toBeNull();
+    expect(container.querySelector('[class*="counter(line)"]')).toBeNull();
   }, 15000);
 
   it("仅在 allowWidgets 时渲染无 allow-same-origin 的交互组件卡片", async () => {

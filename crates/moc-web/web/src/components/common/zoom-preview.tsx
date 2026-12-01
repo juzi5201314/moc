@@ -28,7 +28,7 @@ const ZERO_OFFSET: Offset = { x: 0, y: 0 };
 const INITIAL_TRANSFORM: ViewTransform = { zoom: MIN_ZOOM, offset: ZERO_OFFSET };
 
 const ACTION_CLASS =
-  "flex size-9 items-center justify-center rounded-full bg-popover/90 text-foreground shadow-[var(--elevation-popover)] transition-colors hover:bg-popover focus-visible:outline-2 [&_svg]:size-4";
+  "flex size-9 items-center justify-center rounded-full bg-popover/90 text-foreground shadow-[var(--elevation-popover)] transition-colors hover:bg-popover focus-visible:outline-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4";
 
 /** 缩放内容元素需要挂上的属性：位移缩放、拖拽与双击都作用在它身上。 */
 export type ZoomContentProps = {

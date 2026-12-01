@@ -17,7 +17,16 @@ export type SettledMermaid = { ok: true; diagram: MermaidDiagram } | { ok: false
 type CacheEntry = { task: Promise<MermaidDiagram | null>; settled?: SettledMermaid };
 
 let mermaidModule: Promise<Mermaid> | null = null;
-const loadMermaid = () => (mermaidModule ??= import("mermaid").then((module) => module.default));
+function loadMermaid(): Promise<Mermaid> {
+  if (!mermaidModule) {
+    mermaidModule = import("mermaid").then((module) => module.default);
+    // 加载失败不缓存，避免网络瞬断后永久无法出图。
+    mermaidModule.catch(() => {
+      mermaidModule = null;
+    });
+  }
+  return mermaidModule;
+}
 
 let queue: Promise<unknown> = Promise.resolve();
 // 上次 initialize 用的「深浅色 + 用途」，相同就不重复初始化。
@@ -44,7 +53,11 @@ const VIEW_BOX = /<svg\b[^>]*?\sviewBox="([^"]+)"/;
 
 function measure(id: string, svg: string): MermaidDiagram {
   const box = VIEW_BOX.exec(svg)?.[1].trim().split(/[\s,]+/).map(Number);
-  if (!box || box.length !== 4 || !(box[2] > 0 && box[3] > 0)) {
+  if (
+    !box ||
+    box.length !== 4 ||
+    !(Number.isFinite(box[2]) && box[2] > 0 && Number.isFinite(box[3]) && box[3] > 0)
+  ) {
     throw new Error("mermaid output has no usable viewBox");
   }
   return { id, svg, width: box[2], height: box[3] };
@@ -56,15 +69,22 @@ function enqueue<T>(job: (mermaid: Mermaid) => Promise<T>): Promise<T> {
   return task;
 }
 
-/** 只能在队列任务里调用。`htmlLabels` 关掉时标签画成 SVG 文本，供导出 PNG 用。 */
+/** 标签尺寸在渲染时按当前字体测量，字体没就绪就会按回退字体量出偏窄的框。 */
+async function loadMermaidFont(text: string): Promise<void> {
+  await document.fonts?.load(`16px "${MERMAID_FONT}"`, text).catch(() => undefined);
+}
+
+/**
+ * 只能在队列任务里调用。`htmlLabels` 关掉时标签画成 SVG 文本，供导出 PNG 用。
+ * 调用前必须已完成字体等待与主题核对：读取 CSS 令牌与 initialize 之间不经过 await，
+ * 避免切换主题时把新配色写到旧 initializedKey 下。
+ */
 async function renderNow(
   mermaid: Mermaid,
   code: string,
   dark: boolean,
   htmlLabels: boolean,
 ): Promise<MermaidDiagram> {
-  // 标签尺寸在渲染时按当前字体测量，字体没就绪就会按回退字体量出偏窄的框。
-  await document.fonts.load(`16px "${MERMAID_FONT}"`, code);
   const key = `${dark}:${htmlLabels}`;
   if (initializedKey !== key) {
     const config = mermaidConfig(readFigureTokens(dark), readDiagramColors(dark), dark);
@@ -78,7 +98,7 @@ async function renderNow(
 
 /**
  * 按「主题 + 源码」渲染，命中缓存时复用同一个任务；解析失败同样缓存，避免反复重试。
- * 结果为 null 表示排队期间主题已切走：配色读自当前文档，硬渲染会把另一套主题写进这个键，
+ * 结果为 null 表示排队或等待字体期间主题已切走：配色读自当前文档，硬渲染会把另一套主题写进这个键，
  * 调用方此时已按新主题重新请求，丢弃即可。
  */
 export function renderMermaid(code: string, dark: boolean): Promise<MermaidDiagram | null> {
@@ -90,9 +110,12 @@ export function renderMermaid(code: string, dark: boolean): Promise<MermaidDiagr
     return hit.task;
   }
   const entry: CacheEntry = {
-    task: enqueue((mermaid) =>
-      isDocumentDark() === dark ? renderNow(mermaid, code, dark, true) : Promise.resolve(null),
-    ),
+    task: enqueue(async (mermaid) => {
+      if (isDocumentDark() !== dark) return null;
+      await loadMermaidFont(code);
+      if (isDocumentDark() !== dark) return null;
+      return renderNow(mermaid, code, dark, true);
+    }),
   };
   entry.task.then(
     (diagram) => {
@@ -181,8 +204,14 @@ async function embeddedFontCss(text: string): Promise<string> {
   for (const sheet of document.styleSheets) {
     // 跨源样式表读不到 cssRules；字体只来自本站样式。
     if (sheet.href && new URL(sheet.href).origin !== location.origin) continue;
+    let rules: CSSRuleList;
+    try {
+      rules = sheet.cssRules;
+    } catch {
+      continue;
+    }
     const base = sheet.href ?? document.baseURI;
-    for (const rule of sheet.cssRules) {
+    for (const rule of rules) {
       if (!(rule instanceof CSSFontFaceRule)) continue;
       const style = rule.style;
       if (style.getPropertyValue("font-family").replace(/["']/g, "").trim() !== MERMAID_FONT) {
@@ -217,7 +246,7 @@ async function rasterize(diagram: MermaidDiagram, fonts: string, background: str
   const outerWidth = diagram.width + EXPORT_PADDING * 2;
   const outerHeight = diagram.height + EXPORT_PADDING * 2;
   const scale = Math.min(
-    Math.max(2, window.devicePixelRatio),
+    Math.max(2, window.devicePixelRatio || 1),
     MAX_EXPORT_SIDE / Math.max(outerWidth, outerHeight),
     Math.sqrt(MAX_EXPORT_PIXELS / (outerWidth * outerHeight)),
   );
@@ -228,17 +257,19 @@ async function rasterize(diagram: MermaidDiagram, fonts: string, background: str
   svg.removeAttribute("style");
   svg.setAttribute("width", String(diagram.width * scale));
   svg.setAttribute("height", String(diagram.height * scale));
-  const style = document.createElementNS(SVG_NS, "style");
-  style.textContent = fonts;
-  svg.prepend(style);
+  if (fonts) {
+    const style = document.createElementNS(SVG_NS, "style");
+    style.textContent = fonts;
+    svg.prepend(style);
+  }
 
   const image = new Image();
   image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
   await image.decode();
 
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(outerWidth * scale);
-  canvas.height = Math.round(outerHeight * scale);
+  canvas.width = Math.max(1, Math.floor(outerWidth * scale));
+  canvas.height = Math.max(1, Math.floor(outerHeight * scale));
   const context = canvas.getContext("2d");
   if (!context) throw new Error("canvas 2d context unavailable");
   context.fillStyle = background;
@@ -269,10 +300,13 @@ export async function mermaidToPng(code: string): Promise<Blob> {
   const [fonts, { diagram, background }] = await Promise.all([
     embeddedFontCss(code),
     enqueue(async (mermaid) => {
+      await loadMermaidFont(code);
+      // 字体就绪后同步读取深浅色与底色，并立即在 renderNow 里完成初始化，避免中途切换导致图色与底色错配。
       const dark = isDocumentDark();
+      const background = readDiagramColors(dark).background;
       return {
         diagram: await renderNow(mermaid, code, dark, false),
-        background: readDiagramColors(dark).background,
+        background,
       };
     }),
   ]);

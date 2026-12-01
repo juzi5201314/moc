@@ -1,23 +1,31 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { MessageResponse } from "./message";
-import type { MermaidDiagram } from "./mermaid-render";
+import { peekMermaid, renderMermaid } from "./mermaid-render";
 
 const SOURCE = "flowchart TD\n  A-->B";
-const RENDERED: MermaidDiagram = {
-  id: "rendered",
-  svg: '<svg id="rendered" viewBox="0 0 200 100"><style>#rendered .node{fill:red}</style><g class="node"><text>A</text></g></svg>',
-  width: 200,
-  height: 100,
-};
-
-// jsdom 没有布局，mermaid 画不出图；只替换渲染入口，id 改写等逻辑走真实实现。
-vi.mock("./mermaid-render", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./mermaid-render")>()),
-  peekMermaid: () => undefined,
-  renderMermaid: () => Promise.resolve(RENDERED),
+const initializeMock = vi.fn();
+const renderMock = vi.fn(async (id: string, _code: string) => ({
+  svg: `<svg id="${id}" viewBox="0 0 200 100"><style>#${id} .node{fill:red}</style><g class="node"><text>A</text></g></svg>`,
 }));
+
+// jsdom 没有布局，mermaid 画不出图；只替换底层 mermaid 模块，完整走过渲染队列、缓存与 id 改写。
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: (...args: unknown[]) => initializeMock(...args),
+    render: (id: string, code: string) => renderMock(id, code),
+  },
+}));
+
+beforeEach(() => {
+  document.documentElement.classList.remove("dark");
+  initializeMock.mockClear();
+  renderMock.mockReset();
+  renderMock.mockImplementation(async (id: string) => ({
+    svg: `<svg id="${id}" viewBox="0 0 200 100"><style>#${id} .node{fill:red}</style><g class="node"><text>A</text></g></svg>`,
+  }));
+});
 
 it("mermaid 内联出静态图，点击打开全屏预览，预览可复制源码", async () => {
   const writeText = vi.fn(() => Promise.resolve());
@@ -34,7 +42,9 @@ it("mermaid 内联出静态图，点击打开全屏预览，预览可复制源�
     return svg as SVGSVGElement;
   });
   // 内联图换成独立 id，内嵌样式的选择器跟着改写。
-  expect(inline.id).not.toBe(RENDERED.id);
+  const renderedId = renderMock.mock.calls[0]?.[0];
+  expect(inline.id).toBeTruthy();
+  expect(inline.id).not.toBe(renderedId);
   expect(inline.querySelector("style")?.textContent).toBe(`#${inline.id} .node{fill:red}`);
 
   fireEvent.click(inline);
@@ -47,4 +57,66 @@ it("mermaid 内联出静态图，点击打开全屏预览，预览可复制源�
   fireEvent.click(within(dialog).getByRole("button", { name: "Copy source" }));
   expect(writeText).toHaveBeenCalledTimes(1);
   expect(String(writeText.mock.calls[0]?.at(0)).trim()).toBe(SOURCE);
+});
+
+it("mermaid 渲染失败与流式输出回退为无行号源码块，不画红框", async () => {
+  // 流式未闭合期间不调用 mermaid，直接显示无行号源码块。
+  const streaming = render(
+    <MessageResponse isAnimating>{"```mermaid\nflowchart TD\n  A-->"}</MessageResponse>,
+  );
+  await waitFor(() => {
+    expect(streaming.container.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
+  });
+  expect(streaming.container.querySelector('[class*="counter(line)"]')).toBeNull();
+  expect(renderMock).not.toHaveBeenCalled();
+  streaming.unmount();
+
+  // 解析/渲染报错时回退为带 moc-mermaid-fallback 标记的无行号源码块。
+  renderMock.mockRejectedValueOnce(new Error("syntax error"));
+  const failed = render(<MessageResponse>{"```mermaid\nbroken diagram\n```"}</MessageResponse>);
+  await waitFor(() => {
+    expect(failed.container.querySelector(".moc-mermaid-fallback")).not.toBeNull();
+  });
+  expect(failed.container.querySelector('[class*="counter(line)"]')).toBeNull();
+  expect(failed.container.querySelector(".bg-red-50")).toBeNull();
+  expect(failed.container.textContent).toContain("broken diagram");
+  failed.unmount();
+});
+
+it("等待字体加载期间切主题时丢弃旧主题任务，不把错色写入缓存", async () => {
+  let resolveFonts!: () => void;
+  let markLoadStarted!: () => void;
+  const fontsReady = new Promise<void>((resolve) => {
+    resolveFonts = resolve;
+  });
+  const loadStarted = new Promise<void>((resolve) => {
+    markLoadStarted = resolve;
+  });
+  const loadFonts = vi.fn(() => {
+    markLoadStarted();
+    return fontsReady;
+  });
+  const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { load: loadFonts },
+  });
+
+  try {
+    const code = "flowchart LR\n  Race-->Theme";
+    const task = renderMermaid(code, false);
+    // 确认已通过首轮主题检查并停在 fonts.load，再切换深浅色触发竞态窗口。
+    await loadStarted;
+    expect(loadFonts).toHaveBeenCalledTimes(1);
+    document.documentElement.classList.add("dark");
+    resolveFonts();
+
+    expect(await task).toBeNull();
+    expect(initializeMock).not.toHaveBeenCalled();
+    expect(renderMock).not.toHaveBeenCalled();
+    expect(peekMermaid(code, false)).toBeUndefined();
+  } finally {
+    if (originalFonts) Object.defineProperty(document, "fonts", originalFonts);
+    else delete (document as { fonts?: unknown }).fonts;
+  }
 });

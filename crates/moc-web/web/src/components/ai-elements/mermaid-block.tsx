@@ -3,9 +3,14 @@
 // 缩放时 will-change 还会让矢量图发糊。
 
 import { CodeIcon, ImageIcon, Maximize2Icon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { CodeBlock, CodeBlockCopyButton, type CustomRendererProps } from "streamdown";
+import {
+  CodeBlock,
+  CodeBlockCopyButton,
+  type CustomRendererProps,
+  StreamdownContext,
+} from "streamdown";
 import {
   DEFAULT_MAX_ZOOM,
   PreviewAction,
@@ -36,10 +41,13 @@ const MIN_NATURAL_ZOOM = 3;
 
 /** 预览初始视图相对原始尺寸的比例，只用于推算缩放上限；画板尺寸本身由 CSS 随视口变化。 */
 function previewFit(diagram: MermaidDiagram): number {
-  return Math.min(
-    1,
-    (window.innerWidth * PREVIEW_VIEWPORT_WIDTH - PREVIEW_PADDING * 2) / diagram.width,
-    (window.innerHeight * PREVIEW_VIEWPORT_HEIGHT - PREVIEW_PADDING * 2) / diagram.height,
+  return Math.max(
+    0.05,
+    Math.min(
+      1,
+      (window.innerWidth * PREVIEW_VIEWPORT_WIDTH - PREVIEW_PADDING * 2) / diagram.width,
+      (window.innerHeight * PREVIEW_VIEWPORT_HEIGHT - PREVIEW_PADDING * 2) / diagram.height,
+    ),
   );
 }
 
@@ -72,11 +80,12 @@ function useMermaidDiagram(code: string, enabled: boolean): DiagramState {
       cancelled = true;
     };
   }, [code, dark, enabled]);
-  return state;
+  return enabled ? state : null;
 }
 
 export function MermaidBlock({ code, language, isIncomplete }: CustomRendererProps) {
   const t = useT();
+  const { lineNumbers } = useContext(StreamdownContext);
   const state = useMermaidDiagram(code, !isIncomplete);
   const diagram = state === "error" ? null : state;
   const [open, setOpen] = useState(false);
@@ -90,6 +99,7 @@ export function MermaidBlock({ code, language, isIncomplete }: CustomRendererPro
         code={code}
         language={language}
         isIncomplete={isIncomplete}
+        lineNumbers={lineNumbers}
         className={state === "error" ? "moc-mermaid-fallback" : undefined}
       >
         <CodeBlockCopyButton />
@@ -158,7 +168,12 @@ function MermaidPreview({
       .write([new ClipboardItem({ "image/png": mermaidToPng(code) })])
       .then(
         () => toast.success(t("common.copied")),
-        (error: unknown) => toast.error(t("mermaid.copy_png_failed", { error: String(error) })),
+        (error: unknown) =>
+          toast.error(
+            t("mermaid.copy_png_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          ),
       )
       .finally(() => setCopying(false));
   };

@@ -119,6 +119,7 @@ export function mermaidConfig(
       tertiaryTextColor: tokens.muted,
       tertiaryBorderColor: tokens.border,
       lineColor: tokens.muted,
+      arrowheadColor: tokens.muted,
       textColor: tokens.fg,
       mainBkg: tokens.surface,
       nodeBorder: tokens.border,
@@ -131,6 +132,7 @@ export function mermaidConfig(
       actorTextColor: tokens.fg,
       signalColor: tokens.fg,
       signalTextColor: tokens.fg,
+      sequenceNumberColor: background,
       noteBkgColor: tokens.surface,
       noteTextColor: tokens.fg,
       noteBorderColor: tokens.border,
@@ -187,8 +189,16 @@ export function mermaidConfig(
       archEdgeColor: tokens.muted,
       archEdgeArrowColor: tokens.muted,
       archGroupBorderColor: tokens.border,
+      // mermaid 的 Theme.calculate 在 updateColors 后会再次浅覆盖顶层 overrides，
+      // 嵌套对象只传部分字段时，缺的颜色字段会被各图样式用浅色默认主题补齐，深色下看不清；
+      // 数值类字段与默认主题一致，颜色类字段必须全部显式给出。
       // radar 的网格默认写死浅灰，深色下会刺眼；曲线取 cScale 淡色，提高不透明度保证可辨。
-      radar: { graticuleColor: tokens.border, graticuleOpacity: 0.5, curveOpacity: 0.7 },
+      radar: {
+        axisColor: tokens.muted,
+        graticuleColor: tokens.border,
+        graticuleOpacity: 0.5,
+        curveOpacity: 0.7,
+      },
       // cynefin 的五个域默认是写死的浅色粉彩，深色下正文色文字落在上面看不清。
       cynefin: {
         complexBg: wash(pick(palette, 1)),
@@ -196,7 +206,11 @@ export function mermaidConfig(
         chaoticBg: wash(tokens.error),
         clearBg: wash(pick(palette, 2)),
         confusionBg: wash(pick(palette, 3)),
+        boundaryColor: tokens.muted,
+        arrowColor: tokens.muted,
         cliffColor: tokens.error,
+        textColor: tokens.fg,
+        labelColor: tokens.fg,
       },
       quadrantPointFill: tokens.accent,
       // xychart 默认轴线、刻度全用正文色，偏重；轴线退到描边色，系列色用调色板。
