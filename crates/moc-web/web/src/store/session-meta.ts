@@ -195,6 +195,8 @@ export type SessionMetaState = {
   markUnread: (sessionId: string) => void;
   markRead: (sessionId: string) => void;
   removeSession: (sessionId: string) => void;
+  /** 用户在会话里发消息时把它移到所在工作区手动顺序的最前面。 */
+  bumpSession: (sessionId: string) => void;
   /** 用服务端权威存活会话集做 GC 裁剪，清理已删除或迁移目录的陈旧记录。 */
   prune: (liveIds: ReadonlySet<string>, liveCwdById: ReadonlyMap<string, string>) => void;
 };
@@ -209,6 +211,17 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     const moved = moveSessionId(currentIds, fromId, targetId, edge);
     if (!moved || moved.length <= 1) return;
     const orderByCwd = { ...get().orderByCwd, [cwd]: moved };
+    persistOrder(orderByCwd);
+    set({ orderByCwd });
+  },
+
+  bumpSession: (sessionId) => {
+    // 未记录在手动顺序里的会话属于置顶的未排序段，按更新时间自然上升，无需处理。
+    const current = get().orderByCwd;
+    const cwd = Object.keys(current).find((key) => current[key].includes(sessionId));
+    if (!cwd || current[cwd][0] === sessionId) return;
+    const ids = [sessionId, ...current[cwd].filter((id) => id !== sessionId)];
+    const orderByCwd = { ...current, [cwd]: ids };
     persistOrder(orderByCwd);
     set({ orderByCwd });
   },

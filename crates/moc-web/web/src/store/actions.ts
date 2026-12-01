@@ -28,6 +28,7 @@ import {
   syncEntryIds,
 } from "./lifecycle";
 import { usePanel } from "./panel";
+import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
@@ -228,6 +229,8 @@ export async function sendPrompt(
     );
     useTranscript.getState().localUser(target, text, images, attachments);
   }
+  // 自己发消息才上提；后台输出与标题生成不动手动顺序，避免列表自己跳。
+  useSessionMeta.getState().bumpSession(target);
   await ownPrompt(target, async (reportError) => {
     try {
       await rpc.call<PromptResult>("session/prompt", {
