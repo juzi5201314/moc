@@ -44,16 +44,18 @@ vi.mock("./prefs", () => ({
 }));
 
 import { rpc } from "@/protocol/client";
+import { sendPrompt } from "./actions";
 import { toInput, useComposer } from "./composer";
 import { useConnection } from "./connection";
 import {
   compactSkills,
   createQuickSession,
+  redo,
   rewind,
   setSessionModel,
   setSessionPermission,
 } from "./lifecycle";
-import { useSessions } from "./sessions";
+import { allSessions, useSessions } from "./sessions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 import { useUi } from "./ui";
@@ -81,7 +83,7 @@ const previous: SessionInfo = {
 };
 
 afterEach(() => {
-  useSessions.getState().setDraftSession(null);
+  useSessions.setState({ list: [], extra: {}, draftSession: null });
   useTabs.setState({ active: null, open: [] });
   useTranscript.setState({ bySession: {} });
   useComposer.setState({ drafts: {}, pending: {} });
@@ -242,4 +244,131 @@ it("新草稿权限默认 full，记住上次切换，且未改动草稿会同�
   const next = createQuickSession();
   expect(next.permission).toBe("workspace");
   expect(useSessions.getState().draftSession?.permission).toBe("workspace");
+});
+
+it("回退首条消息隐藏空会话，重发后立即重新出现在侧栏且不受旧刷新覆盖", async () => {
+  const rewoundInfo: SessionInfo = { ...previous, title: "New session", updated_at_ms: 10 };
+  useSessions.setState({ list: [previous], extra: {}, draftSession: null });
+  useTabs.setState({ open: [previous.id], active: previous.id });
+  useTranscript.getState().ensureView(previous);
+  useTranscript.getState().mutate(previous.id, (view) => {
+    view.blocks.push({
+      kind: "user",
+      id: "local-user",
+      entryId: "first-user",
+      atMs: 1,
+      text: "第一条",
+      images: [],
+    });
+  });
+
+  const staleRefresh = Promise.withResolvers<{ sessions: SessionInfo[] }>();
+  const promptDeferred = Promise.withResolvers<Record<string, never>>();
+  const afterRefresh = Promise.withResolvers<{ sessions: SessionInfo[] }>();
+  let listCalls = 0;
+
+  vi.mocked(rpc.call).mockImplementation((method) => {
+    if (method === "session/rewind") return Promise.resolve({ session: rewoundInfo });
+    if (method === "session/load") {
+      return Promise.resolve({ session: rewoundInfo, entries: [], truncated: false });
+    }
+    if (method === "session/history") {
+      return Promise.resolve({
+        type: "page",
+        page: { session: rewoundInfo, entries: [], has_more: false, redo_tip_entry_id: "tip" },
+      });
+    }
+    if (method === "session/list") {
+      listCalls += 1;
+      return listCalls === 1 ? staleRefresh.promise : afterRefresh.promise;
+    }
+    if (method === "session/set_permission") {
+      return Promise.resolve({ ...rewoundInfo, permission: "workspace" });
+    }
+    if (method === "session/prompt") return promptDeferred.promise;
+    return Promise.resolve({ jobs: [], plugins: [], agents: [], servers: [] });
+  });
+
+  const redoId = await rewind(previous.id, "first-user", "第一条");
+  expect(redoId).toBe("tip");
+  // 首条消息回退后会话为空：立即从侧栏隐藏。
+  expect(allSessions(useSessions.getState())).toEqual([]);
+
+  // 空会话上切换权限只更新视图配置，不把空会话重新插进侧栏。
+  await setSessionPermission(previous.id, "workspace");
+  expect(allSessions(useSessions.getState())).toEqual([]);
+  expect(useTranscript.getState().bySession[previous.id].info.permission).toBe("workspace");
+
+  // 点击发送后：即便 prompt 仍在执行且回退触发的旧 session/list 尚未返回，会话立即出现在侧栏。
+  const sending = sendPrompt(previous.id, [{ type: "text", text: "改后的第一条" }]);
+  await vi.waitFor(() =>
+    expect(allSessions(useSessions.getState()).map((s) => s.id)).toEqual([previous.id]),
+  );
+  expect(useSessions.getState().extra[previous.id]?.updated_at_ms).toBeGreaterThan(10);
+
+  // 旧的空列表刷新迟到，也不应抹掉刚重发的会话；运行期间收到的标题变更正常生效。
+  staleRefresh.resolve({ sessions: [] });
+  await Promise.resolve();
+  useSessions.getState().patchTitle(previous.id, "改后的第一条");
+  expect(allSessions(useSessions.getState())).toMatchObject([
+    { id: previous.id, title: "改后的第一条" },
+  ]);
+
+  // 提示结束后的刷新把会话从 extra 平滑并入 list，不重复且不丢失。
+  const persisted: SessionInfo = {
+    ...rewoundInfo,
+    permission: "workspace",
+    title: "改后的第一条",
+    updated_at_ms: Date.now() + 100,
+  };
+  promptDeferred.resolve({});
+  afterRefresh.resolve({ sessions: [persisted] });
+  await sending;
+  await vi.waitFor(() => expect(useSessions.getState().list).toEqual([persisted]));
+  expect(useSessions.getState().extra).toEqual({});
+});
+
+it("回退首条消息后撤销前滚会立即把会话恢复到侧栏，且旧列表刷新不覆盖新刷新", async () => {
+  const restoredEntry = {
+    id: "first-user",
+    at_ms: 1,
+    message: { role: "User" as const, content: [{ Text: "第一条" }] },
+  };
+  useSessions.setState({ list: [], extra: {}, draftSession: null });
+  useTabs.setState({ open: [previous.id], active: previous.id });
+
+  const firstList = Promise.withResolvers<{ sessions: SessionInfo[] }>();
+  const secondList = Promise.withResolvers<{ sessions: SessionInfo[] }>();
+  let listCalls = 0;
+
+  vi.mocked(rpc.call).mockImplementation((method) => {
+    if (method === "session/redo") return Promise.resolve({ session: previous });
+    if (method === "session/load") {
+      return Promise.resolve({ session: previous, entries: [], truncated: false });
+    }
+    if (method === "session/history") {
+      return Promise.resolve({
+        type: "page",
+        page: { session: previous, entries: [restoredEntry], has_more: false },
+      });
+    }
+    if (method === "session/list") {
+      listCalls += 1;
+      return listCalls === 1 ? firstList.promise : secondList.promise;
+    }
+    return Promise.resolve({ jobs: [], plugins: [], agents: [], servers: [] });
+  });
+
+  await redo(previous.id, "first-user");
+  expect(allSessions(useSessions.getState()).map((s) => s.id)).toEqual([previous.id]);
+
+  // 较新的刷新先返回后，较旧的刷新再返回必须被丢弃。
+  const newer = useSessions.getState().refresh();
+  secondList.resolve({ sessions: [previous] });
+  await newer;
+  expect(useSessions.getState().list).toEqual([previous]);
+
+  firstList.resolve({ sessions: [] });
+  await Promise.resolve();
+  expect(useSessions.getState().list).toEqual([previous]);
 });

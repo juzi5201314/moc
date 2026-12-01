@@ -175,6 +175,19 @@ function afterPrompt(sessionId: string): void {
     .catch(() => undefined);
 }
 
+/** 确保发送消息的顶层会话立即进入侧栏并刷新时间（例如回退首条消息后重新发送）。 */
+function ensureListed(sessionId: string): void {
+  const info = useTranscript.getState().bySession[sessionId]?.info;
+  if (!info || info.parent_session_id) return;
+  const updatedAt = Math.max(info.updated_at_ms, Date.now());
+  if (updatedAt !== info.updated_at_ms) {
+    useTranscript.getState().mutate(sessionId, (view) => {
+      view.info.updated_at_ms = updatedAt;
+    });
+  }
+  useSessions.getState().upsert({ ...info, updated_at_ms: updatedAt });
+}
+
 /**
  * 发送一条提示。本地先插入用户块（`echo` 默认 true），流式内容走 session/update；
  * 返回时提示已结束，再补 entry id 并刷新侧栏。
@@ -229,6 +242,7 @@ export async function sendPrompt(
     );
     useTranscript.getState().localUser(target, text, images, attachments);
   }
+  ensureListed(target);
   // 自己发消息才上提；后台输出与标题生成不动手动顺序，避免列表自己跳。
   useSessionMeta.getState().bumpSession(target);
   await ownPrompt(target, async (reportError) => {
@@ -267,13 +281,13 @@ export async function retrySession(sessionId: string): Promise<void> {
 export async function reanswerAsk(sessionId: string, toolCallId: string): Promise<void> {
   await ownPrompt(sessionId, async (reportError) => {
     try {
-      const result = await rpc.call<SessionLoadResult>("session/reask", {
+      await rpc.call<SessionLoadResult>("session/reask", {
         session_id: sessionId,
         tool_call_id: toolCallId,
         max_entries: 0,
         omit_auxiliary: true,
       });
-      await reopenWith(sessionId, result);
+      await reopenWith(sessionId);
       await rpc.call<PromptResult>("session/retry", { session_id: sessionId });
     } catch (error) {
       reportError(t("act.reask_failed", { error: errorText(error) }));
@@ -299,6 +313,7 @@ export async function runBash(
       .localStatus(sessionId, "error", t("act.create_failed", { error: errorText(error) }));
     return;
   }
+  ensureListed(target);
   try {
     await rpc.call<BashResult>("session/bash", {
       session_id: target,

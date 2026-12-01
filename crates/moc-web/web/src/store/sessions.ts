@@ -42,10 +42,15 @@ export type SessionsState = {
 
   refresh: () => Promise<void>;
   upsert: (info: SessionInfo) => void;
+  /** 仅更新列表或 extra 中已存在的会话，不把空会话重新插进侧栏。 */
+  patch: (info: SessionInfo) => void;
   patchTitle: (id: string, title: string) => void;
   remove: (id: string) => void;
   setDraftSession: (draft: DraftSession | null) => void;
 };
+
+/** 刷新序号：丢弃晚到的旧 `session/list` 响应，避免覆盖新发送后的列表状态。 */
+let refreshSeq = 0;
 
 export const useSessions = create<SessionsState>()((set, get) => ({
   list: [],
@@ -53,7 +58,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   draftSession: null,
 
   refresh: async () => {
+    const seq = ++refreshSeq;
     const result = await rpc.call<SessionListResult>("session/list", {});
+    if (seq !== refreshSeq) return;
     const listed = new Set(result.sessions.map((session) => session.id));
     const extra = Object.fromEntries(Object.entries(get().extra).filter(([id]) => !listed.has(id)));
     set({ list: result.sessions, extra });
@@ -78,6 +85,16 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     }
   },
 
+  patch: (info) => {
+    if (info.parent_session_id) return;
+    const { list, extra } = get();
+    if (list.some((session) => session.id === info.id)) {
+      set({ list: list.map((session) => (session.id === info.id ? info : session)) });
+    } else if (extra[info.id]) {
+      set({ extra: { ...extra, [info.id]: info } });
+    }
+  },
+
   patchTitle: (id, title) => {
     const { list, extra } = get();
     if (list.some((session) => session.id === id)) {
@@ -91,8 +108,12 @@ export const useSessions = create<SessionsState>()((set, get) => ({
 
   remove: (id) => {
     const { list, extra } = get();
-    const { [id]: _removed, ...rest } = extra;
-    set({ list: list.filter((session) => session.id !== id), extra: rest });
+    const inList = list.some((session) => session.id === id);
+    const inExtra = id in extra;
+    if (inList || inExtra) {
+      const { [id]: _removed, ...rest } = extra;
+      set({ list: inList ? list.filter((session) => session.id !== id) : list, extra: rest });
+    }
     useSessionMeta.getState().removeSession(id);
   },
 

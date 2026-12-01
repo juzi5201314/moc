@@ -310,6 +310,16 @@ rpc.on("session/update", (params: SessionUpdateParams) => {
     useSessions.getState().patchTitle(sessionId, update.title);
   }
   if (update.type === "prompt_started") {
+    const view = useTranscript.getState().bySession[sessionId];
+    if (view && !view.info.parent_session_id && sessionId !== "draft-session") {
+      const sessions = useSessions.getState();
+      if (!sessions.extra[sessionId] && !sessions.list.some((item) => item.id === sessionId)) {
+        sessions.upsert({
+          ...view.info,
+          updated_at_ms: Math.max(view.info.updated_at_ms, update.at_ms),
+        });
+      }
+    }
     useSessionMeta.getState().markRead(sessionId);
   } else if (update.type === "prompt_finished" && shouldMarkUnread(sessionId)) {
     useSessionMeta.getState().markUnread(sessionId);

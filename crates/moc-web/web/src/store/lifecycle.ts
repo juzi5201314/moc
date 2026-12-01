@@ -186,7 +186,14 @@ async function loadSession(
       view.plans = planPages.reverse().flat();
       view.goal = page.goal ?? null;
     });
-    useSessions.getState().upsert(page.session);
+    if (!page.session.parent_session_id) {
+      if (page.entries.length > 0 || page.has_more) {
+        useSessions.getState().upsert(page.session);
+      } else {
+        // 无消息的空会话（如回退掉首条消息或刷新停留在空会话）不留在侧栏，与 session/list 口径一致。
+        useSessions.getState().remove(sessionId);
+      }
+    }
     committed = true;
     void refreshJobs(sessionId).catch(() => undefined);
     if (!page.session.parent_session_id) void refreshAgents(sessionId).catch(() => undefined);
@@ -489,7 +496,7 @@ function patchDraft(patch: Partial<DraftSession>, info: Partial<SessionInfo>): v
 }
 
 function applyInfo(info: SessionInfo): void {
-  useSessions.getState().upsert(info);
+  useSessions.getState().patch(info);
   useTranscript.getState().mutate(info.id, (view) => {
     view.info = info;
   });
@@ -752,7 +759,7 @@ export async function renameSession(sessionId: string, title: string): Promise<v
     session_id: sessionId,
     title: trimmed,
   });
-  useSessions.getState().upsert(info);
+  useSessions.getState().patch(info);
   useTranscript.getState().mutate(sessionId, (view) => {
     view.info = info;
   });
@@ -772,13 +779,13 @@ export async function rewind(
     .bySession[sessionId]?.blocks.find(
       (block) => block.kind === "user" && block.entryId === entryId,
     );
-  const result = await rpc.call<SessionLoadResult>("session/rewind", {
+  await rpc.call<SessionLoadResult>("session/rewind", {
     session_id: sessionId,
     entry_id: entryId,
     max_entries: 0,
     omit_auxiliary: true,
   });
-  await reopenWith(sessionId, result);
+  await reopenWith(sessionId);
   if (restoreText !== undefined) {
     useComposer.getState().restore(sessionId, {
       text: restoreText,
@@ -820,22 +827,24 @@ export async function rewind(
 
 /** 前滚：把最近一次回退截掉的尾部接回到 `entryId`（含该条目）。 */
 export async function redo(sessionId: string, entryId: string): Promise<void> {
-  const result = await rpc.call<SessionLoadResult>("session/redo", {
+  await rpc.call<SessionLoadResult>("session/redo", {
     session_id: sessionId,
     entry_id: entryId,
     max_entries: 0,
     omit_auxiliary: true,
   });
-  await reopenWith(sessionId, result);
+  await reopenWith(sessionId);
 }
 
-/** 原地截断类操作（rewind/reask）共用：用返回的 load 结果重开转写视图。 */
-export async function reopenWith(sessionId: string, result: SessionLoadResult): Promise<void> {
+/** 原地截断类操作（rewind/reask/redo）共用：重开转写视图并同步会话列表。 */
+export async function reopenWith(sessionId: string): Promise<void> {
   if (!useTabs.getState().open.includes(sessionId)) return;
   useTranscript.getState().drop(sessionId);
-  useSessions.getState().upsert(result.session);
   await openSession(sessionId);
-  void useSessions.getState().refresh();
+  void useSessions
+    .getState()
+    .refresh()
+    .catch(() => undefined);
 }
 
 useConnection.subscribe((state, previous) => {
