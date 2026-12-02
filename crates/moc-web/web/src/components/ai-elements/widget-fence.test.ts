@@ -121,10 +121,19 @@ describe("widget-fence 与文档组装", () => {
       dark: false,
       tokens: readWidgetTokens(false),
       lang: "en",
-      uploadedFaces: [{ id: "a".repeat(32), format: "ttf" }],
+      uploadedFaces: [
+        {
+          id: "a".repeat(32),
+          fileId: "b".repeat(32),
+          format: "ttf",
+          style: "normal",
+          weight: "100 900",
+        },
+      ],
     });
     expect(withUploaded).toContain(`moc-user-font-${"a".repeat(32)}`);
-    expect(withUploaded).toContain(`/fonts/file/${"a".repeat(32)}`);
+    expect(withUploaded).toContain(`/fonts/file/${"b".repeat(32)}`);
+    expect(withUploaded).toContain("font-weight:100 900;");
     expect(withUploaded).toContain('format("truetype")');
 
     const standalone = buildStandaloneHtml("<!doctype html><html><head></head><body>ok</body></html>", {

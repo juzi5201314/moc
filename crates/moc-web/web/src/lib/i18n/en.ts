@@ -1368,6 +1368,7 @@ export const en: Record<MsgKey, string> = {
   "ss.font_delete_ok": "Deleted font {name}.",
   "ss.font_desc":
     "Interface and message font; follows system native fonts by default with custom and uploaded font support.",
+  "ss.font_faces_count": "{n} faces",
   "ss.font_group_custom": "Custom",
   "ss.font_group_presets": "Presets",
   "ss.font_group_uploaded": "Uploaded",
@@ -1387,10 +1388,14 @@ export const en: Record<MsgKey, string> = {
   "ss.font_system": "System",
   "ss.font_upload": "Upload",
   "ss.font_upload_failed": "Failed to upload font: {error}",
-  "ss.font_upload_hint": "Supports .ttf / .otf / .woff / .woff2 (up to 32 MB)",
-  "ss.font_upload_invalid_ext": "Only .ttf, .otf, .woff, and .woff2 font files are supported.",
+  "ss.font_upload_hint":
+    "Supports .ttf / .otf / .woff / .woff2 or .zip archives (auto-detects variable fonts & weights)",
+  "ss.font_upload_invalid_ext":
+    "Only .ttf, .otf, .woff, .woff2, or .zip font archives are supported.",
   "ss.font_upload_ok": "Uploaded and applied font {name}.",
   "ss.font_upload_too_large": "Font file exceeds the 32 MB limit.",
+  "ss.font_upload_zip_too_large": "ZIP font archive exceeds the 128 MB limit.",
+  "ss.font_variable": "Variable",
   "ss.inherit_none_explorer": "Default (disable Explorer subagent)",
   "ss.inherit_parent": "Default (inherit parent session model)",
   "ss.inherit_title_local": "Default (local rules, no model)",

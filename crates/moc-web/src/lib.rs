@@ -166,7 +166,7 @@ fn routes(state: AppState) -> Router {
             "/fonts",
             get(fonts::list)
                 .put(fonts::upload)
-                .route_layer(DefaultBodyLimit::max(fonts::FONT_MAX_BYTES as usize))
+                .route_layer(DefaultBodyLimit::max(fonts::FONT_UPLOAD_MAX_BYTES as usize))
                 .route_layer(authed.clone()),
         )
         .route(

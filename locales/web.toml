@@ -110,8 +110,11 @@ body_read = { zh = "读取请求体失败：%{error}", en = "Failed to read requ
 upload_too_large = { zh = "文件超过上传体积上限", en = "File exceeds the upload size limit" }
 upload_digest_invalid = { zh = "上传摘要必须是 64 位小写十六进制 SHA-256", en = "Upload digest must be a 64-character lowercase hex SHA-256" }
 upload_digest_mismatch = { zh = "上传内容与声明的 SHA-256 不符", en = "Uploaded content does not match the declared SHA-256" }
-font_unsupported_format = { zh = "不支持或无法识别的字体格式（仅支持 TTF、OTF、WOFF、WOFF2）", en = "Unsupported or invalid font format (only TTF, OTF, WOFF, and WOFF2 are supported)" }
-font_too_large = { zh = "字体文件超过 32 MiB 上限", en = "Font file exceeds the 32 MiB limit" }
+font_unsupported_format = { zh = "不支持或无法识别的字体格式（仅支持 TTF、OTF、WOFF、WOFF2 或 ZIP 字体包）", en = "Unsupported or invalid font format (only TTF, OTF, WOFF, WOFF2, or ZIP font archives are supported)" }
+font_too_large = { zh = "单个字体文件超过 32 MiB 上限", en = "Font file exceeds the 32 MiB limit" }
+font_zip_too_large = { zh = "ZIP 字体包超过 128 MiB 上限或解压内容过大", en = "ZIP font archive exceeds the 128 MiB upload limit or decompression budget" }
+font_zip_invalid = { zh = "无法解析 ZIP 压缩包，文件可能已损坏", en = "Failed to parse ZIP archive; the file may be corrupted" }
+font_zip_empty = { zh = "ZIP 压缩包内未找到有效的字体文件（TTF/OTF/WOFF/WOFF2）", en = "No valid font files (TTF/OTF/WOFF/WOFF2) were found in the ZIP archive" }
 font_limit_reached = { zh = "已上传字体数量达到上限（最多 %{max} 个），请先删除不需要的字体", en = "Uploaded font limit reached (max %{max}); delete unused fonts first" }
 font_id_invalid = { zh = "非法的字体 ID", en = "Invalid font ID" }
 font_not_found = { zh = "字体文件不存在", en = "Font file not found" }

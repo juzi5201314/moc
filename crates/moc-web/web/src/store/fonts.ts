@@ -2,7 +2,12 @@
 // BroadcastChannel 同步到同浏览器的其他标签页；删除正在使用的字体时自动复位为系统默认。
 
 import { create } from "zustand";
-import { ALLOWED_FONT_EXTENSIONS, MAX_FONT_UPLOAD_BYTES, uploadedFontValue } from "@/lib/fonts";
+import {
+  ALLOWED_FONT_EXTENSIONS,
+  MAX_FONT_UPLOAD_BYTES,
+  MAX_FONT_ZIP_UPLOAD_BYTES,
+  uploadedFontValue,
+} from "@/lib/fonts";
 import { t } from "@/lib/i18n";
 import {
   deleteUploadedFont,
@@ -51,8 +56,9 @@ export const useUploadedFonts = create<FontsStore>()((set, get) => ({
     if (!hasAllowedExtension(file.name)) {
       throw new Error(t("ss.font_upload_invalid_ext"));
     }
-    if (file.size > MAX_FONT_UPLOAD_BYTES) {
-      throw new Error(t("ss.font_upload_too_large"));
+    const isZip = file.name.toLowerCase().endsWith(".zip");
+    if (file.size > (isZip ? MAX_FONT_ZIP_UPLOAD_BYTES : MAX_FONT_UPLOAD_BYTES)) {
+      throw new Error(t(isZip ? "ss.font_upload_zip_too_large" : "ss.font_upload_too_large"));
     }
     set({ uploading: true });
     try {

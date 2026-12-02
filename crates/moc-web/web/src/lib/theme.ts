@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import {
   buildUploadedFontFacesCss,
   collectReferencedUploadedFonts,
+  expandUploadedFontFaces,
   resolveCodeFontStack,
   resolveUiFontStack,
   type UploadedFontFaceRef,
@@ -108,7 +109,7 @@ export function useThemeSync(): void {
   }, [theme]);
 
   useEffect(() => {
-    syncUploadedFontStyles(uploadedFonts);
+    syncUploadedFontStyles(expandUploadedFontFaces(uploadedFonts));
   }, [uploadedFonts]);
 
   useEffect(() => {

@@ -21,11 +21,18 @@ export const DEFAULT_FONT_MONO = SYSTEM_FONT_MONO;
 export const UPLOADED_FONT_PREFIX = "uploaded:";
 export const MAX_FONT_FAMILY_LEN = 256;
 export const MAX_FONT_UPLOAD_BYTES = 32 * 1024 * 1024;
-export const ALLOWED_FONT_EXTENSIONS = [".ttf", ".otf", ".woff", ".woff2"] as const;
+export const MAX_FONT_ZIP_UPLOAD_BYTES = 128 * 1024 * 1024;
+export const ALLOWED_FONT_EXTENSIONS = [".ttf", ".otf", ".woff", ".woff2", ".zip"] as const;
 
 export type UploadedFontFaceRef = {
+  /** 字体族 ID，对应 CSS `font-family: "moc-user-font-<id>"`。 */
   readonly id: string;
+  /** 字面内容哈希 ID，对应 `/fonts/file/<fileId>`。 */
+  readonly fileId: string;
   readonly format: string;
+  readonly style: "normal" | "italic";
+  /** 可变字体如 `"100 900"`；多字重静态族如 `"700"`；单静态字面省略以允许合成粗体。 */
+  readonly weight?: string | null;
 };
 
 const GENERIC_FAMILIES = new Set([
@@ -174,13 +181,42 @@ export function extractPrimaryFontFamily(stack: string): string | null {
   return clean;
 }
 
-/** 生成单条已上传字体的 `@font-face` 规则（不限制单字重，兼容可变字体与常规字体）。 */
+/** 将字体族清单展开为待注入的 `@font-face` 引用列表（兼容无 `faces` 的旧记录）。 */
+export function expandUploadedFontFaces(fonts: readonly UploadedFont[]): UploadedFontFaceRef[] {
+  const result: UploadedFontFaceRef[] = [];
+  for (const font of fonts) {
+    if (font.faces && font.faces.length > 0) {
+      for (const face of font.faces) {
+        result.push({
+          id: font.id,
+          fileId: face.file_id,
+          format: face.format,
+          style: face.style === "italic" ? "italic" : "normal",
+          weight: face.weight ?? null,
+        });
+      }
+    } else {
+      result.push({
+        id: font.id,
+        fileId: font.id,
+        format: font.format,
+        style: "normal",
+        weight: font.variable ? "100 900" : null,
+      });
+    }
+  }
+  return result;
+}
+
+/** 生成单条已上传字面的 `@font-face` 规则（单静态字面省略 `font-weight` 以支持粗体合成）。 */
 export function buildUploadedFontFaceRule(
   face: UploadedFontFaceRef,
   resolveUrl: (path: string) => string = (path) => path,
 ): string {
-  const url = resolveUrl(uploadedFontFileUrl(face.id)).replaceAll('"', "%22");
-  return `@font-face{font-family:"${uploadedFontFamilyName(face.id)}";font-style:normal;font-weight:100 900;font-display:swap;src:url("${url}") format("${cssFontFormat(face.format)}");}`;
+  const url = resolveUrl(uploadedFontFileUrl(face.fileId)).replaceAll('"', "%22");
+  const style = face.style === "italic" ? "italic" : "normal";
+  const weightDecl = face.weight ? `font-weight:${face.weight};` : "";
+  return `@font-face{font-family:"${uploadedFontFamilyName(face.id)}";font-style:${style};${weightDecl}font-display:swap;src:url("${url}") format("${cssFontFormat(face.format)}");}`;
 }
 
 /** 汇总多条已上传字体的 `@font-face` 规则文本。 */
@@ -213,16 +249,16 @@ export function collectReferencedUploadedFonts(
   stacks: readonly string[],
   uploadedFonts: readonly UploadedFont[],
 ): UploadedFontFaceRef[] {
+  const matched: UploadedFont[] = [];
   const seen = new Set<string>();
-  const result: UploadedFontFaceRef[] = [];
   for (const stack of stacks) {
     for (const font of uploadedFonts) {
       if (seen.has(font.id)) continue;
       if (stack.includes(uploadedFontFamilyName(font.id))) {
         seen.add(font.id);
-        result.push({ id: font.id, format: font.format });
+        matched.push(font);
       }
     }
   }
-  return result;
+  return expandUploadedFontFaces(matched);
 }

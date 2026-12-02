@@ -31,7 +31,8 @@ type WindowWithLocalFonts = Window & {
 };
 
 const MAX_VISIBLE_LOCAL_FONTS = 80;
-const FONT_FILE_ACCEPT = ".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2";
+const FONT_FILE_ACCEPT =
+  ".ttf,.otf,.woff,.woff2,.zip,font/ttf,font/otf,font/woff,font/woff2,application/zip,application/x-zip-compressed";
 
 function formatFontBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -310,7 +311,13 @@ export function FontPicker({
                           {font.name}
                         </span>
                         <span className="block text-2xs text-text-tertiary">
-                          {font.format.toUpperCase()} · {formatFontBytes(font.size)}
+                          {font.format.toUpperCase()}
+                          {font.variable
+                            ? ` ${t("ss.font_variable")}`
+                            : (font.faces?.length ?? 1) > 1
+                              ? ` · ${t("ss.font_faces_count", { n: font.faces?.length ?? 1 })}`
+                              : ""}{" "}
+                          · {formatFontBytes(font.size)}
                         </span>
                       </span>
                       {active && <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />}

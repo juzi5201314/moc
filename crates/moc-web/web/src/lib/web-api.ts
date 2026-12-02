@@ -149,6 +149,14 @@ export async function uploadSessionFile(
 
 // ---------- /fonts：用户自定义上传字体 ----------
 
+export type UploadedFontFace = {
+  file_id: string;
+  format: "woff2" | "woff" | "ttf" | "otf";
+  style: "normal" | "italic";
+  weight?: string | null;
+  size: number;
+};
+
 export type UploadedFont = {
   id: string;
   name: string;
@@ -156,6 +164,8 @@ export type UploadedFont = {
   format: "woff2" | "woff" | "ttf" | "otf";
   size: number;
   uploaded_at_ms: number;
+  variable?: boolean;
+  faces?: UploadedFontFace[];
 };
 
 /** `GET /fonts`：列出已上传到 core 配置目录的自定义字体。 */

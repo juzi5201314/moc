@@ -38,6 +38,9 @@ gif.workspace = true
 webpx.workspace = true
 # /fs/raw 的流式下载与取消令牌。
 tokio-util.workspace = true
+# 自定义字体上传：复用 workspace 已有依赖实现 ZIP 字体包解包与 TTF/OTF 字重/可变轴解析。
+flate2.workspace = true
+ttf-parser.workspace = true
 
 [build-dependencies]
 serde_json.workspace = true

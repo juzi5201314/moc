@@ -40,13 +40,19 @@
     }
     if (Array.isArray(raw.uploadedFaces) && raw.uploadedFaces.length > 0) {
       const rules = [];
-      for (const face of raw.uploadedFaces.slice(0, 4)) {
+      for (const face of raw.uploadedFaces.slice(0, 24)) {
         if (!face || typeof face !== "object") continue;
         const id = typeof face.id === "string" ? face.id : "";
+        const fileId = typeof face.fileId === "string" ? face.fileId : id;
         const fmt = cssFormat(face.format);
-        if (!/^[0-9a-f]{32}$/.test(id) || !fmt) continue;
+        if (!/^[0-9a-f]{32}$/.test(id) || !/^[0-9a-f]{32}$/.test(fileId) || !fmt) continue;
+        const style = face.style === "italic" ? "italic" : "normal";
+        const weight =
+          typeof face.weight === "string" && /^\d{1,4}(?:\s+\d{1,4})?$/.test(face.weight.trim())
+            ? `font-weight:${face.weight.trim()};`
+            : "";
         rules.push(
-          `@font-face{font-family:"moc-user-font-${id}";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/file/${id}") format("${fmt}");}`,
+          `@font-face{font-family:"moc-user-font-${id}";font-style:${style};${weight}font-display:swap;src:url("/fonts/file/${fileId}") format("${fmt}");}`,
         );
       }
       if (rules.length > 0 && document.head) {
