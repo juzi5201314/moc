@@ -1,4 +1,4 @@
-// 对话流：用户气泡 + 助手轮次（按时间排列的思考/工具/正文片段）+ 末尾的授权与提问卡片。
+// 对话流：用户气泡 + 助手轮次（按时间排列的思考/工具/正文片段）+ 末尾的授权卡片。
 // 正文把过程切成一个个「工作了」段：进行中的轮次收起已结束的段、当前段默认展开并可点动态标题折叠；
 // 完成的轮次再整体收进外层「工作了」，只露出最后一段正文。
 
@@ -41,7 +41,7 @@ import {
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, LiveFocusLabel } from "@/components/chat/live-focus-label";
 import { RefText } from "@/components/chat/ref-text";
-import { AskCard, PermissionCard } from "@/components/chat/requests";
+import { PermissionCard } from "@/components/chat/requests";
 import { IconButton } from "@/components/common/icon-button";
 import { DiffStat } from "@/components/panels/diff-file";
 import { Button } from "@/components/ui/button";
@@ -62,7 +62,7 @@ import {
   workParts,
 } from "@/lib/turn";
 import { cn } from "@/lib/utils";
-import type { AskParams, ImageSource, PermissionRequestParams } from "@/protocol/types";
+import type { ImageSource, PermissionRequestParams } from "@/protocol/types";
 import { retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { openFile, revealDir } from "@/store/files";
@@ -72,7 +72,6 @@ import { useTranscript } from "@/store/transcript";
 import { useTurn, useTurnIds } from "@/store/turns";
 
 const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
-const EMPTY_ASKS: AskParams[] = [];
 /** 用户消息超过这么多字符或行数时默认折叠。 */
 const CLAMP_CHARS = 700;
 const CLAMP_LINES = 14;
@@ -158,7 +157,6 @@ export function ChatThread({
     }),
   );
   const permissions = useTranscript((state) => state.permissions[sessionId]) ?? EMPTY_PERMISSIONS;
-  const asks = useTranscript((state) => state.asks[sessionId]) ?? EMPTY_ASKS;
   const turnIds = useTurnIds(sessionId);
   const widgets = usePrefs((state) => state.widgets);
   const context: TurnContext = useMemo(
@@ -188,7 +186,6 @@ export function ChatThread({
           context={context}
           turnIds={turnIds}
           permissions={permissions}
-          asks={asks}
           compact={compact}
         />
         <ConversationScrollButton className="bottom-4 z-30 size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
@@ -200,8 +197,7 @@ export function ChatThread({
 type Row =
   | { kind: "older"; estimate: number }
   | { kind: "turn"; turnId: string; index: number; estimate: number }
-  | { kind: "perm"; request: PermissionRequestParams; estimate: number }
-  | { kind: "ask"; request: AskParams; estimate: number };
+  | { kind: "perm"; request: PermissionRequestParams; estimate: number };
 
 function rowKey(row: Row): string {
   switch (row.kind) {
@@ -211,8 +207,6 @@ function rowKey(row: Row): string {
       return `turn:${row.turnId}`;
     case "perm":
       return `perm:${row.request.request_id}`;
-    case "ask":
-      return `ask:${row.request.request_id}`;
   }
 }
 
@@ -234,7 +228,6 @@ function TranscriptRows({
   context,
   turnIds,
   permissions,
-  asks,
   compact,
 }: {
   sessionId: string;
@@ -242,7 +235,6 @@ function TranscriptRows({
   context: TurnContext;
   turnIds: readonly string[];
   permissions: readonly PermissionRequestParams[];
-  asks: readonly AskParams[];
   compact: boolean;
 }) {
   const { scrollRef, stopScroll } = useStickToBottomContext();
@@ -256,9 +248,8 @@ function TranscriptRows({
       rows.push({ kind: "turn", turnId, index, estimate: 240 });
     });
     for (const request of permissions) rows.push({ kind: "perm", request, estimate: 160 });
-    for (const request of asks) rows.push({ kind: "ask", request, estimate: 160 });
     return rows;
-  }, [view.hasMore, turnIds, permissions, asks]);
+  }, [view.hasMore, turnIds, permissions]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -294,8 +285,6 @@ function TranscriptRows({
         );
       case "perm":
         return <PermissionCard sessionId={sessionId} request={row.request} />;
-      case "ask":
-        return <AskCard sessionId={sessionId} request={row.request} />;
     }
   };
 

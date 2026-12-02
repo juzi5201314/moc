@@ -340,5 +340,16 @@ describe("toolDisplayName 与 TUI 对齐摘要", () => {
       result: "User answers:\nq1: Fast",
     });
     expect(parseAskAnswers(ask)).toEqual([{ key: "Mode", answer: "Fast", unanswered: false }]);
+
+    const askRich = tool("ask", {
+      arguments:
+        '{"questions":[{"id":"q1","header":"样式","question":"怎么改？"},{"id":"q2","header":"依赖","question":"同意吗？"}]}',
+      result:
+        'User answers:\nq1: 方案 A (第一行\n第二行 [Image #1])\nq2: 同意\n\nAttached context:\n[q1]\n<moc-attachment path="/tmp/a.txt" kind="file">\nsecret\n</moc-attachment>',
+    });
+    expect(parseAskAnswers(askRich)).toEqual([
+      { key: "样式", answer: "方案 A (第一行\n第二行 [Image #1])", unanswered: false },
+      { key: "依赖", answer: "同意", unanswered: false },
+    ]);
   });
 });

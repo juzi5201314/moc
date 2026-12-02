@@ -56,6 +56,8 @@ export type ComposerState = {
   /** 删除文件并删掉正文里它的 `#name` 引用。 */
   removeFile: (sessionId: string, id: string) => void;
   clearDraft: (sessionId: string) => void;
+  /** 清理一批临时草稿键（如 Ask 提交或跳过后释放按题隔离的草稿）。 */
+  deleteDrafts: (keys: readonly string[]) => void;
   restore: (sessionId: string, draft: Draft) => void;
   pushPending: (sessionId: string, item: PendingItem, front?: boolean) => void;
   updatePending: (sessionId: string, key: string, patch: Partial<PendingItem>) => void;
@@ -148,6 +150,19 @@ export const useComposer = create<ComposerState>()((set) => ({
       };
     }),
   clearDraft: (sessionId) => set((state) => ({ drafts: { ...state.drafts, [sessionId]: EMPTY } })),
+  deleteDrafts: (keys) =>
+    set((state) => {
+      if (keys.length === 0) return {};
+      let changed = false;
+      const drafts = { ...state.drafts };
+      for (const key of keys) {
+        if (key in drafts) {
+          delete drafts[key];
+          changed = true;
+        }
+      }
+      return changed ? { drafts } : {};
+    }),
   restore: (sessionId, draft) =>
     set((state) => ({ drafts: { ...state.drafts, [sessionId]: draft } })),
   pushPending: (sessionId, item, front = false) =>
@@ -184,13 +199,25 @@ export const useComposer = create<ComposerState>()((set) => ({
     }),
 }));
 
+/** Ask 某道题在 composer store 里的隔离草稿键，与普通会话草稿互不干扰。 */
+export function askDraftKey(requestId: string, questionId: string): string {
+  return `ask:${requestId}:${questionId}`;
+}
+
+/** 打包图片与已上传的按路径引用文件；Ask 补充附件与普通消息共用同一协议片段。 */
+export function toAttachments(images: Attachment[], files: ComposerFile[]): InputPart[] {
+  const parts: InputPart[] = [];
+  for (const image of images) parts.push({ type: "image", source: image.source });
+  for (const file of files)
+    if (file.path) parts.push({ type: "file", path: file.path, name: file.name });
+  return parts;
+}
+
 /** 发送输入：正文、全部图片（core 按顺序编号对上 `#N`）、已有路径的引用文件。 */
 export function toInput(text: string, images: Attachment[], files: ComposerFile[]): InputPart[] {
   const parts: InputPart[] = [];
   if (text) parts.push({ type: "text", text });
-  for (const image of images) parts.push({ type: "image", source: image.source });
-  for (const file of files)
-    if (file.path) parts.push({ type: "file", path: file.path, name: file.name });
+  parts.push(...toAttachments(images, files));
   return parts;
 }
 

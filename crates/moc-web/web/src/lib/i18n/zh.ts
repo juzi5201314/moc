@@ -509,18 +509,25 @@ export const zh = {
   "git.stash_hint": "原分支改动已保存至 git stash（{message}），随时可用 git stash pop 恢复。",
   "git.switch_failed": "切换分支失败：{error}",
 
-  // ---------- 反向请求（requests.tsx） ----------
+  // ---------- 反向请求（requests.tsx / ask-panel.tsx） ----------
   "req.tool_perm": "Permission",
   "req.tool": "Tool",
   "req.need_answer": "Ask",
-  "req.count": "{n} questions",
   "req.multi": "Multi-select",
   "req.recommended": "Recommended",
-  "req.other": "其他补充说明（可选）",
-  "req.placeholder": "输入你的回答",
+  "req.other_composer": "补充说明（可选），可粘贴图片或输入 @ 引用文件…",
+  "req.placeholder_composer": "输入你的回答，可粘贴图片或输入 @ 引用文件…",
   "req.notes": "第 {n} 题补充说明",
+  "req.questions_nav": "Questions",
+  "req.prev": "Previous",
+  "req.next": "Next",
+  "req.resume": "Resume",
+  "req.collapse": "Collapse",
+  "req.collapse_hint": "收起以查看对话或发消息 · Esc",
   "req.skip": "Skip",
   "req.submit": "Submit",
+  "req.submit_hint": "Submit · Enter",
+  "req.complete_all": "请先回答全部问题再提交",
 
   // ---------- 模型选择器（model-select-popover.tsx） ----------
   "mp.compact_failed": "model 已切换，但 context 压缩失败：{error}",

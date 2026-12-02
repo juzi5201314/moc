@@ -42,6 +42,7 @@ const ITEMS: { label: MsgKey; icon: ReactNode; prefix: string; kind?: AttachKind
 export function AddContextMenu({
   disabled,
   canCommand,
+  hideCommands = false,
   canReference,
   onUpload,
   onBrowseServer,
@@ -52,6 +53,8 @@ export function AddContextMenu({
   disabled: boolean;
   /** 斜杠命令只在空输入框里生效。 */
   canCommand: boolean;
+  /** Ask 补充输入模式下屏蔽斜杠命令，直接隐藏 Commands 项。 */
+  hideCommands?: boolean;
   /** 资源补全需要已建立的会话。 */
   canReference: boolean;
   /** 浏览器文件框：选前端本地文件，上传到会话目录。 */
@@ -120,7 +123,7 @@ export function AddContextMenu({
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
-        {ITEMS.map((item) => (
+        {ITEMS.filter((item) => !(hideCommands && item.prefix === "/")).map((item) => (
           <DropdownMenuItem
             key={item.label}
             disabled={item.prefix === "/" ? !canCommand : !canReference}

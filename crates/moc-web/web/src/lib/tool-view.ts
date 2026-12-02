@@ -938,10 +938,12 @@ export type AskAnswerPair = { key: string; answer: string; unanswered: boolean }
 const ASK_UNANSWERED = "The user did not answer.";
 const ASK_TIMEOUT = "The user did not answer within the time limit; continue without an answer.";
 
-/** 解析 `ask` 问答对（与 TUI `ask_answer_pairs` 同规则）。 */
+/** 解析 `ask` 问答对（与 TUI `ask_answer_pairs` 同规则，剥离尾部的附属上下文块并保留多行换行）。 */
 export function parseAskAnswers(tool: ToolBlock): AskAnswerPair[] {
   if (!tool.result) return [];
-  const trimmed = tool.result.trimEnd();
+  const attachedAt = tool.result.indexOf("\n\nAttached context:\n");
+  const body = attachedAt >= 0 ? tool.result.slice(0, attachedAt) : tool.result;
+  const trimmed = body.trimEnd();
   if (!trimmed) return [];
   if (trimmed === ASK_TIMEOUT) {
     return [{ key: "", answer: t("tool.ask_timeout"), unanswered: true }];
@@ -966,7 +968,7 @@ export function parseAskAnswers(tool: ToolBlock): AskAnswerPair[] {
     if (matched) {
       pairs.push({ id: matched.id, answer: line.slice(matched.id.length + 2) });
     } else if (pairs.length > 0) {
-      pairs[pairs.length - 1].answer += ` ${line.trim()}`;
+      pairs[pairs.length - 1].answer += `\n${line}`;
     } else if (questions.length === 1) {
       pairs.push({ id: questions[0].id, answer: line });
     }
