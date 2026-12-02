@@ -386,9 +386,13 @@ fn model_role(path: &[String]) -> Option<&str> {
 /// 角色伪值选项：排在真实模型前面；Fusion 选择不受影响。
 fn role_specials(role: &str) -> Vec<(&'static str, String)> {
     match role {
-        "explore" | "browser" => vec![
+        "explore" => vec![
             ("inherit", t!("tui.settings.role_inherit").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),
+        ],
+        "browser" => vec![
+            ("inherit", t!("tui.settings.role_inherit").into_owned()),
+            ("none", t!("tui.settings.role_browser_none").into_owned()),
         ],
         "title" => vec![
             (

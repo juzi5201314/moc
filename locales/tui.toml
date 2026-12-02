@@ -52,6 +52,7 @@ opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
 role_inherit = { zh = "沿用父 session 当前 model", en = "Inherit the parent session's model" }
 role_none = { zh = "禁用 Explorer subagent", en = "Disable the Explorer subagent" }
+role_browser_none = { zh = "禁用 Browser subagent", en = "Disable the Browser subagent" }
 role_title_inherit = { zh = "沿用当前 session 主 model（默认关闭思考）", en = "Inherit the session's main model (thinking off by default)" }
 role_title_local = { zh = "无 model 参与（本地规则生成）", en = "Local rules (no model call)" }
 opt_full = { zh = "full", en = "full" }
@@ -449,6 +450,7 @@ skills = { zh = "skills 目录扫描与加载规则。", en = "Skills directory 
 web_fetch = { zh = "网页抓取策略与内容截断限制。", en = "Web fetch policy and truncation limits." }
 workspace = { zh = "workspace 与符号导航参数。", en = "Workspace and symbol navigation parameters." }
 tools_ptc = { zh = "PTC 代码执行沙盒限制。", en = "PTC code-execution sandbox limits." }
+tools_browser = { zh = "内置 browser subagent、Chromium 引擎与隐私策略。", en = "Built-in browser subagent, Chromium engine, and privacy policy." }
 tools = { zh = "基础工具开关、路径与输出限制。", en = "Core tool toggles, paths, and output limits." }
 sandbox = { zh = "command 与文件路径安全边界策略。", en = "Safety boundary policy for commands and file paths." }
 shake = { zh = "context 压缩前的本地自动裁剪参数。", en = "Local auto-trim parameters applied before compaction." }

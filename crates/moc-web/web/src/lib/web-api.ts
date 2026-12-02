@@ -27,6 +27,12 @@ export type DoctorInfo = {
   configHome: string;
   sandbox: { runner: string | null; modes: string[]; homeOverlay: boolean };
   gitVersion: string | null;
+  browser?: {
+    enabled: boolean;
+    resolved: string | null;
+    path: string | null;
+    guidance: string | null;
+  };
 };
 
 export const fetchDoctor = () => apiFetch<DoctorInfo>("/doctor.json");

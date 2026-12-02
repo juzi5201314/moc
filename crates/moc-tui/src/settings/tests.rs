@@ -339,10 +339,24 @@ fn model_role_fields_carry_their_own_specials() {
         model_role(&path(["models", "roles", "title"])),
         Some("title")
     );
+    assert_eq!(
+        model_role(&path(["models", "roles", "browser"])),
+        Some("browser")
+    );
     assert_eq!(model_role(&path(["models", "fusion", "lead"])), None);
     assert_eq!(model_role(&path(["providers", "test", "models"])), None);
     assert!(role_specials("default").is_empty());
     assert!(role_specials("plan").is_empty());
+    let browser_specials = role_specials("browser");
+    assert_eq!(
+        browser_specials
+            .iter()
+            .map(|(k, _)| *k)
+            .collect::<Vec<_>>(),
+        ["inherit", "none"]
+    );
+    assert!(browser_specials[1].1.contains("Browser"));
+    assert!(!browser_specials[1].1.contains("Explorer"));
     let title_specials: Vec<&str> = role_specials("title").into_iter().map(|(k, _)| k).collect();
     assert_eq!(title_specials, ["inherit", "local"]);
     assert!(!TABS.contains(&"高级"));

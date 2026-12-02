@@ -843,6 +843,10 @@ export const zh = {
 
   // ---------- 环境诊断 ----------
   "dr.browser": "Browser",
+  "dr.browser_engine": "Browser Engine",
+  "dr.browser_engine_disabled": " · 已禁用",
+  "dr.browser_engine_off": "已在配置中禁用（tools.browser.enabled = false）",
+  "dr.browser_engine_ok": "{browser}（{path}）",
   "dr.config_dir": "Config dir",
   "dr.conn": "Connection",
   "dr.desc": "逐项检查连接状态、服务端版本与平台运行能力。",
@@ -851,6 +855,7 @@ export const zh = {
   "dr.fetch_failed": "读取诊断信息失败：{error}",
   "dr.git_branch": " · {cwd}（分支 {branch}）",
   "dr.home_overlay": " · home overlay",
+  "dr.no_browser_engine": "未检测到可用的 Chromium 系浏览器",
   "dr.no_git": "未检测到 Git，文件变更追踪与 diff 功能不可用。",
   "dr.no_handshake": "尚未建立连接。",
   "dr.no_sandbox": "未检测到可用 sandbox，仅支持 full 权限（{modes}）。",
@@ -901,6 +906,7 @@ export const zh = {
   "feat.summary_mcp": "MCP 服务工具通过 mcp__ 命名空间接入。",
   "feat.summary_skills": "支持发现 skills 目录并按需加载。",
   "feat.summary_web_fetch": "网页内容抓取与解析工具。",
+  "feat.summary_browser": "内置 browser subagent 与浏览器自动化工具，支持实时推流与人工接管。",
   "feat.off": "Off",
   "feat.on": "On",
   "feat.reading": "正在读取特性表…",
@@ -1101,7 +1107,7 @@ export const zh = {
     "接入上游 model 服务、拉取模型列表，并配置 Context Window、thinking 与图片输入能力。",
   "sd.roles": "Roles",
   "sd.roles_desc":
-    "配置 Explorer 专用 model、Fusion 双模型协作组合，以及 model 选择器置顶的最近使用条数。",
+    "配置 Explorer、Browser 与 Session Title 专用 model、Fusion 双模型协作组合，以及 model 选择器置顶的最近使用条数。",
   "sd.sandbox": "Sandbox",
   "sd.sandbox_desc": "command 执行的默认隔离级别与目录访问授权。",
   "sd.save_failed": "保存配置失败：{error}",
@@ -1641,7 +1647,7 @@ export const zh = {
   "sd.browser": "Browser",
   "sd.browser_desc": "配置 Chromium 浏览器引擎、CDP 连接、Profile 持久化与安全策略。",
   "sg.tools_browser": "Browser",
-  "ss.inherit_none_browser": "Default (Disable Browser)",
+  "ss.inherit_none_browser": "Default（禁用 Browser subagent）",
   "ss.disable_browser": "禁用 Browser subagent",
   "insp.browser": "Browser",
   "nt.browser_hint": "查看实时浏览器画面、AI 操作光标与人工接管",
@@ -1660,6 +1666,7 @@ export const zh = {
   "brs.enabled_label": "Enable Browser",
   "brs.enabled_desc":
     "开启后向主代理开放内置 browser subagent，用于网页浏览、前端联调与自动化操作。",
+  "brs.model_label": "Subagent Model",
   "brs.executable_label": "Browser Executable",
   "brs.executable_desc":
     "默认自动选用最佳 Chromium 引擎；也可从已探测列表中指定，或填入自定义路径。",

@@ -863,6 +863,10 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- diagnostics ----------
   "dr.browser": "Browser",
+  "dr.browser_engine": "Browser Engine",
+  "dr.browser_engine_disabled": " · disabled",
+  "dr.browser_engine_off": "Disabled in config (tools.browser.enabled = false)",
+  "dr.browser_engine_ok": "{browser} ({path})",
   "dr.config_dir": "Config dir",
   "dr.conn": "Connection",
   "dr.desc": "Checks connectivity, server version, and platform capabilities.",
@@ -871,6 +875,7 @@ export const en: Record<MsgKey, string> = {
   "dr.fetch_failed": "Failed to load diagnostics: {error}",
   "dr.git_branch": " · {cwd} (branch {branch})",
   "dr.home_overlay": " · home overlay",
+  "dr.no_browser_engine": "No usable Chromium-based browser detected",
   "dr.no_git": "Git not found; change tracking and diffs are unavailable.",
   "dr.no_handshake": "Not connected yet.",
   "dr.no_sandbox": "No sandbox available; full access only ({modes}).",
@@ -923,6 +928,8 @@ export const en: Record<MsgKey, string> = {
   "feat.summary_mcp": "MCP server tools exposed under the mcp__ namespace.",
   "feat.summary_skills": "Skills catalog discovery and on-demand skill loading.",
   "feat.summary_web_fetch": "Web page fetching and parsing tool.",
+  "feat.summary_browser":
+    "Built-in browser subagent and browser automation tools with live streaming and takeover.",
   "feat.off": "Off",
   "feat.on": "On",
   "feat.reading": "Loading feature table…",
@@ -1126,7 +1133,7 @@ export const en: Record<MsgKey, string> = {
     "Connect upstream model services, fetch model lists, and configure Context Window, thinking, and image input.",
   "sd.roles": "Roles",
   "sd.roles_desc":
-    "Configure fixed Explorer models, Fusion dual-model presets, and how many recent models the picker pins.",
+    "Configure fixed Explorer, Browser, and Session Title models, Fusion dual-model presets, and how many recent models the picker pins.",
   "sd.sandbox": "Sandbox",
   "sd.sandbox_desc": "Default command isolation level and directory access grants.",
   "sd.save_failed": "Failed to save config: {error}",
@@ -1691,7 +1698,7 @@ export const en: Record<MsgKey, string> = {
   "sd.browser_desc":
     "Configure Chromium engine detection, CDP connection, profile persistence, and safety policies.",
   "sg.tools_browser": "Browser",
-  "ss.inherit_none_browser": "Default (Disable Browser)",
+  "ss.inherit_none_browser": "Default (disable Browser subagent)",
   "ss.disable_browser": "Disable Browser subagent",
   "insp.browser": "Browser",
   "nt.browser_hint": "Inspect live browser stream, AI cursor, and manual takeover",
@@ -1710,6 +1717,7 @@ export const en: Record<MsgKey, string> = {
   "brs.enabled_label": "Enable Browser",
   "brs.enabled_desc":
     "Expose the built-in browser subagent for web navigation, frontend debugging, and automation.",
+  "brs.model_label": "Subagent Model",
   "brs.executable_label": "Browser Executable",
   "brs.executable_desc":
     "Auto selects the best Chromium engine, or pick a detected browser or custom executable path.",

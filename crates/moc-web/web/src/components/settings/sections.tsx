@@ -391,7 +391,16 @@ export function ShortcutsSection() {
 // ---------- 模型角色 ----------
 
 /** 模型 selector 编辑器：复用聊天栏可搜索模型弹窗，支持角色特殊选项与思考强度选择。 */
-function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDocument }) {
+export function ModelSelectorRow({
+  field,
+  doc,
+  label,
+}: {
+  field: ConfigField;
+  doc: SettingsDocument;
+  /** 可选行标题覆写（供 Browser 等专题设置页展示更贴合上下文的名称）。 */
+  label?: string;
+}) {
   const t = useT();
   const models = useConnection(selectModels);
   const { explicit, fallback } = fieldValues(doc, field.path);
@@ -454,9 +463,11 @@ function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDoc
 
   const write = (next: string) => void writeField(field.path, next ? next : undefined);
 
+  const rowLabel = label ?? field.label;
+
   return (
     <SettingRow
-      label={field.label}
+      label={rowLabel}
       description={field.description}
       title={field.path.join(".")}
       overridden={explicit !== undefined}
@@ -468,7 +479,7 @@ function ModelSelectorRow({ field, doc }: { field: ConfigField; doc: SettingsDoc
         displayLevel={displayLevel}
         specials={specials}
         preferOff={titleRole}
-        ariaLabel={field.label}
+        ariaLabel={rowLabel}
         onChange={write}
       />
     </SettingRow>

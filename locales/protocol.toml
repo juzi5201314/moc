@@ -28,6 +28,7 @@ plugins = { zh = "plugin 系统：扩展自定义工具、slash command、钩子
 mcp = { zh = "MCP 服务器：接入外部工具（mcp__*）", en = "MCP servers: connect external tools (mcp__*)" }
 skills = { zh = "skills 系统：自动发现 skill 目录并按需加载", en = "Skills: discover skill directories and load them on demand" }
 web_fetch = { zh = "网页抓取工具（web_fetch）", en = "Web fetch tool (web_fetch)" }
+browser = { zh = "内置 browser subagent 与浏览器自动化工具", en = "Built-in browser subagent and browser automation tools" }
 
 [protocol.perm]
 allow_once = { zh = "Allow once", en = "Allow once" }

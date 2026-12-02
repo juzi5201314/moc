@@ -6,6 +6,7 @@ import {
   BoxesIcon,
   CpuIcon,
   FileSearchIcon,
+  GlobeIcon,
   KeyboardIcon,
   ListChecksIcon,
   MessageSquareIcon,
@@ -44,6 +45,7 @@ import { openSettings, type SettingsSection, useUi } from "@/store/ui";
 const SETTINGS_ENTRIES: { section: SettingsSection; label: MsgKey; icon: ReactNode }[] = [
   { section: "providers", label: "sd.providers", icon: <CpuIcon /> },
   { section: "roles", label: "sd.roles", icon: <BoxesIcon /> },
+  { section: "browser", label: "sd.browser", icon: <GlobeIcon /> },
   { section: "general", label: "pal.general", icon: <SettingsIcon /> },
   { section: "shortcuts", label: "sd.shortcuts", icon: <KeyboardIcon /> },
 ];

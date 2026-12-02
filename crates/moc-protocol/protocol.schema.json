@@ -1826,6 +1826,7 @@
             "type": "boolean"
           },
           "default": {
+            "browser": false,
             "clm": false,
             "mcp": false,
             "plugins": false,

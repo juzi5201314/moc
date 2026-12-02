@@ -503,3 +503,120 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
     callSpy.mockRestore();
   }
 });
+
+it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步禁用文案", async () => {
+  const prevScrollIntoView = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollIntoView",
+  );
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  const browserDoc: SettingsDocument = {
+    ...doc,
+    defaults: {
+      models: { roles: { explore: "inherit", title: "inherit", browser: "inherit" } },
+      tools: { browser: { enabled: true } },
+    },
+    effective: {
+      models: { roles: { explore: "inherit", title: "inherit", browser: "inherit" } },
+      tools: { browser: { enabled: true } },
+    },
+    inherited: {
+      models: { roles: { explore: "inherit", title: "inherit", browser: "inherit" } },
+      tools: { browser: { enabled: true } },
+    },
+    fields: [
+      {
+        tab: "Models",
+        path: ["models", "roles", "explore"],
+        label: "Explore",
+        description: "Explore model",
+        kind: { type: "text" },
+        advanced: false,
+      },
+      {
+        tab: "Models",
+        path: ["models", "roles", "browser"],
+        label: "Browser",
+        description: "Browser subagent model",
+        kind: { type: "text" },
+        advanced: false,
+      },
+      {
+        tab: "Tools",
+        path: ["tools", "browser", "enabled"],
+        label: "Enable Browser",
+        description: "Enable browser subagent",
+        kind: { type: "bool" },
+        advanced: false,
+      },
+    ],
+  };
+  useSettings.setState({ docs: { global: browserDoc }, cwd: "/work" });
+
+  const savedDocs: Record<string, unknown>[] = [];
+  const callSpy = vi
+    .spyOn(rpc, "call")
+    .mockImplementation(async (method: string, params?: unknown) => {
+      if (method === "browser/probe") {
+        return { resolved: null, candidates: [], wsl_mode: "not_wsl", guidance: null };
+      }
+      if (method === "config/manage") {
+        const action = params as { action: string; document?: Record<string, unknown> };
+        if (action.action === "save") {
+          savedDocs.push(action.document ?? {});
+          return {
+            kind: "settings",
+            data: {
+              ...browserDoc,
+              revision: String(savedDocs.length + 1),
+              document: action.document ?? {},
+              effective: {
+                ...(browserDoc.effective as Record<string, unknown>),
+                ...(action.document ?? {}),
+              },
+            },
+          };
+        }
+      }
+      return { kind: "updated", data: "" };
+    });
+
+  try {
+    const view = openDialog();
+    const nav = within(view.getByRole("navigation"));
+
+    // Roles 页包含 Browser 角色行且副标题提及 Browser
+    fireEvent.click(nav.getByRole("button", { name: "Roles" }));
+    expect(view.getByText(/Explorer、Browser 与 Session Title/)).toBeTruthy();
+    expect(view.getByTitle("models.roles.browser")).toBeTruthy();
+
+    // Browser 专题页内可直接选择 Subagent Model 并写入 models.roles.browser
+    fireEvent.click(nav.getByRole("button", { name: "Browser" }));
+    const picker = view.getByRole("button", { name: "Subagent Model" });
+    fireEvent.click(picker);
+    const disableItem = await waitFor(() =>
+      within(document.body).getByText("禁用 Browser subagent"),
+    );
+    fireEvent.click(disableItem);
+
+    await waitFor(() => expect(savedDocs).toHaveLength(1));
+    expect(savedDocs[0]).toEqual({ models: { roles: { browser: "none" } } });
+  } finally {
+    callSpy.mockRestore();
+    vi.unstubAllGlobals();
+    if (prevScrollIntoView)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});

@@ -781,6 +781,7 @@ fn feature_flags_follow_overrides_and_existing_sections() {
     // 默认全开：自有键走注册表默认，已有段读各自 enabled。
     assert!(config.feature_enabled(FeatureFlag::Ptc));
     assert!(config.feature_enabled(FeatureFlag::Workflow));
+    assert!(config.feature_enabled(FeatureFlag::Browser));
     assert!(
         config
             .features
@@ -790,7 +791,7 @@ fn feature_flags_follow_overrides_and_existing_sections() {
     fs::write(
         &config_path,
         format!(
-            "{}\n[features]\nptc=false\n[workflow]\nenabled=false\n",
+            "{}\n[features]\nptc=false\n[workflow]\nenabled=false\n[tools.browser]\nenabled=false\n",
             provider_config("literal")
         ),
     )
@@ -808,6 +809,7 @@ fn feature_flags_follow_overrides_and_existing_sections() {
             .engine_available(moc_protocol::SessionEngine::Standard)
     );
     assert!(!config.feature_enabled(FeatureFlag::Workflow));
+    assert!(!config.feature_enabled(FeatureFlag::Browser));
     assert!(
         config.feature_enabled(FeatureFlag::Clm),
         "未覆盖的键保持默认"
@@ -844,6 +846,20 @@ fn feature_flags_reject_unknown_and_foreign_keys() {
         Err(error) => error,
     };
     assert!(error.to_string().contains("workflow.enabled"));
+
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "{}\n[features]\nbrowser=false\n",
+            provider_config("literal")
+        ),
+    )
+    .expect("写配置");
+    let error = match ResolvedConfig::load(&core_config(&home, dir.path(), Vec::new())) {
+        Ok(_) => panic!("browser 应由 tools.browser.enabled 控制"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("tools.browser.enabled"));
 }
 
 #[test]

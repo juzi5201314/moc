@@ -59,6 +59,8 @@ pub enum FeatureFlag {
     Skills,
     /// `web_fetch` 工具。
     WebFetch,
+    /// 内置 `browser` 子代理与浏览器自动化工具。
+    Browser,
 }
 
 /// 开关的真实来源：注册表自有键，或描述已有的独立配置项。
@@ -165,6 +167,16 @@ pub const FEATURES: &[FeatureSpec] = &[
         context_tokens: Some(150),
         summary: "features.item.web_fetch",
     },
+    FeatureSpec {
+        flag: FeatureFlag::Browser,
+        key: "browser",
+        toggle: FlagToggle::Existing("tools.browser.enabled"),
+        stage: FlagStage::Beta,
+        default_enabled: true,
+        // 主代理仅在 <agent-roles> 注入一行角色说明，5 个 browser_* 工具定义只在 browser 子代理会话中提供。
+        context_tokens: Some(40),
+        summary: "features.item.browser",
+    },
 ];
 
 impl FeatureFlag {
@@ -182,6 +194,7 @@ impl FeatureFlag {
         Self::Mcp,
         Self::Skills,
         Self::WebFetch,
+        Self::Browser,
     ];
 }
 

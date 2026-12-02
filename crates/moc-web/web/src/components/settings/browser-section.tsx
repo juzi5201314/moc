@@ -36,7 +36,7 @@ import type {
   SettingsDocument,
 } from "@/protocol/types";
 import { FieldRow, fieldValues, SettingRow } from "./field";
-import { Card } from "./sections";
+import { Card, ModelSelectorRow } from "./sections";
 import { writeField } from "./settings-store";
 
 function errorText(error: unknown): string {
@@ -65,6 +65,13 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
   const widthVal = fieldValues(doc, ["tools", "browser", "viewport_width"]);
   const heightVal = fieldValues(doc, ["tools", "browser", "viewport_height"]);
   const idleVal = fieldValues(doc, ["tools", "browser", "idle_timeout_secs"]);
+  const modelField = doc.fields.find(
+    (f) =>
+      f.path.length === 3 &&
+      f.path[0] === "models" &&
+      f.path[1] === "roles" &&
+      f.path[2] === "browser",
+  );
   const denyDomainsField = doc.fields.find(
     (f) => f.path.join(".") === "tools.browser.deny_domains",
   );
@@ -323,6 +330,10 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
               />
             </div>
           </SettingRow>
+
+          {modelField && (
+            <ModelSelectorRow field={modelField} doc={doc} label={t("brs.model_label")} />
+          )}
 
           <SettingRow
             label={t("brs.executable_label")}

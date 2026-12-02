@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use axum::Json;
 use axum::extract::State;
-use moc_protocol::features::{FEATURES, FlagToggle};
+use moc_protocol::features::{FEATURES, FeatureFlag, FlagToggle};
 use serde::Serialize;
 
 use crate::AppState;
@@ -59,6 +59,7 @@ pub struct DoctorInfo {
     pub config_home: String,
     pub sandbox: SandboxInfo,
     pub git_version: Option<String>,
+    pub browser: BrowserDoctorInfo,
 }
 
 #[derive(Serialize)]
@@ -69,15 +70,59 @@ pub struct SandboxInfo {
     pub home_overlay: bool,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserDoctorInfo {
+    pub enabled: bool,
+    pub resolved: Option<String>,
+    pub path: Option<String>,
+    pub guidance: Option<String>,
+}
+
 pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
     let support = state.core.sandbox_support();
-    let git_version = tokio::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .await
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    let browser_enabled = state.core.features().enabled(FeatureFlag::Browser);
+    let (git_version, probe) = tokio::join!(
+        async {
+            tokio::process::Command::new("git")
+                .arg("--version")
+                .output()
+                .await
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        },
+        tokio::task::spawn_blocking(moc_core::browser_probe),
+    );
+    let browser = match probe.ok() {
+        Some(report) => match report.resolved {
+            Some(resolved) => {
+                let ver = resolved
+                    .version
+                    .as_deref()
+                    .map(|v| format!(" {v}"))
+                    .unwrap_or_default();
+                BrowserDoctorInfo {
+                    enabled: browser_enabled,
+                    resolved: Some(format!("{}{ver}", resolved.name)),
+                    path: Some(resolved.path),
+                    guidance: None,
+                }
+            }
+            None => BrowserDoctorInfo {
+                enabled: browser_enabled,
+                resolved: None,
+                path: None,
+                guidance: report.guidance,
+            },
+        },
+        None => BrowserDoctorInfo {
+            enabled: browser_enabled,
+            resolved: None,
+            path: None,
+            guidance: None,
+        },
+    };
     Json(DoctorInfo {
         version: env!("CARGO_PKG_VERSION"),
         os: std::env::consts::OS,
@@ -89,6 +134,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
             home_overlay: support.home_overlay,
         },
         git_version,
+        browser,
     })
 }
 
@@ -163,5 +209,6 @@ mod tests {
         assert_eq!(rows.len(), FEATURES.len());
         assert!(json.to_string().contains("\"contextTokens\""));
         assert!(json.to_string().contains("workflow.enabled"));
+        assert!(json.to_string().contains("tools.browser.enabled"));
     }
 }

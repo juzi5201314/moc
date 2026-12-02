@@ -116,6 +116,26 @@ export function DoctorDialog() {
         ? `${info.sandbox.runner} · ${t("dr.sandbox_modes", { modes: info.sandbox.modes.join(", ") })}${info.sandbox.homeOverlay ? t("dr.home_overlay") : ""}`
         : t("dr.no_sandbox", { modes: info.sandbox.modes.join(", ") }),
     },
+    info?.browser
+      ? {
+          label: t("dr.browser_engine"),
+          status: !info.browser.enabled || info.browser.resolved !== null ? "ok" : "warn",
+          text: info.browser.resolved
+            ? `${
+                info.browser.path
+                  ? t("dr.browser_engine_ok", {
+                      browser: info.browser.resolved,
+                      path: info.browser.path,
+                    })
+                  : info.browser.resolved
+              }${info.browser.enabled ? "" : t("dr.browser_engine_disabled")}`
+            : !info.browser.enabled
+              ? t("dr.browser_engine_off")
+              : info.browser.guidance
+                ? `${t("dr.no_browser_engine")}\n${info.browser.guidance}`
+                : t("dr.no_browser_engine"),
+        }
+      : null,
     {
       label: t("dr.browser"),
       status: navigator.onLine ? "ok" : "warn",
@@ -155,7 +175,9 @@ export function DoctorDialog() {
                     )}
                     <span>{row.label}</span>
                   </dt>
-                  <dd className="min-w-0 break-words text-foreground">{row.text}</dd>
+                  <dd className="min-w-0 break-words whitespace-pre-wrap text-foreground">
+                    {row.text}
+                  </dd>
                 </div>
               ))}
           </dl>
