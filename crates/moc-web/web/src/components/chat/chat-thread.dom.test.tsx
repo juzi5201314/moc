@@ -6,6 +6,7 @@ import { BRIEF_BODY_ROWS } from "@/lib/tool-view";
 import { applyUpdate, createView, entriesToBlocks } from "@/lib/transcript-model";
 import type { JobInfo, SessionInfo, TranscriptEntry } from "@/protocol/types";
 import * as fileActions from "@/store/files";
+import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
 import { ChatThread } from "./chat-thread";
@@ -915,5 +916,55 @@ it("子代理会话把首条父任务与父代理消息折叠为 Message from Pa
   expect(parentFolds.length).toBeGreaterThanOrEqual(1);
   fireEvent.click(parentFolds[0]);
   expect(thread.getByText("父代理派发的初始长任务")).toBeTruthy();
+  thread.unmount();
+});
+
+it("Rewind & edit 默认弹二次确认，但最后一条仅遇上游错误的消息免确认直接回退", async () => {
+  useI18n.setState({ locale: "zh" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const rewindSpy = vi.spyOn(lifecycle, "rewind").mockResolvedValue(undefined);
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u1", entryId: "entry-1", text: "第一条提问", images: [], atMs: 1 },
+    { kind: "text", id: "t1", text: "第一条回复" },
+    { kind: "footer", id: "f1", finishReason: "Stop", atMs: 2 },
+    { kind: "user", id: "u2", entryId: "entry-2", text: "第二条失败提问", images: [], atMs: 3 },
+    { kind: "status", id: "s2", tone: "error", text: "Upstream 502 Bad Gateway" },
+    { kind: "footer", id: "f2", finishReason: { Other: "error" }, atMs: 4 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+
+  const editButtons = thread.getAllByRole("button", { name: "Rewind & edit" });
+  expect(editButtons).toHaveLength(2);
+
+  // 非最后一条消息：先弹二次确认；取消不触发 rewind，确认后才执行。
+  fireEvent.click(editButtons[0]);
+  expect(rewindSpy).not.toHaveBeenCalled();
+  expect(thread.getByRole("alertdialog")).toBeTruthy();
+  fireEvent.click(thread.getByRole("button", { name: "Cancel" }));
+  expect(rewindSpy).not.toHaveBeenCalled();
+
+  fireEvent.click(editButtons[0]);
+  fireEvent.click(thread.getByRole("button", { name: "Rewind" }));
+  await waitFor(() => expect(rewindSpy).toHaveBeenCalledWith(info.id, "entry-1", "第一条提问"));
+
+  // 最后一条消息（其后仅有上游错误提示与空错误尾注）：免确认直接触发 rewind。
+  rewindSpy.mockClear();
+  fireEvent.click(editButtons[1]);
+  expect(thread.queryByRole("alertdialog")).toBeNull();
+  await waitFor(() => expect(rewindSpy).toHaveBeenCalledWith(info.id, "entry-2", "第二条失败提问"));
   thread.unmount();
 });

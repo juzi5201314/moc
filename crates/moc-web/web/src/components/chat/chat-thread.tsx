@@ -14,7 +14,16 @@ import {
   PencilIcon,
   RotateCcwIcon,
 } from "lucide-react";
-import { type MouseEvent, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { useShallow } from "zustand/react/shallow";
@@ -44,6 +53,16 @@ import { RefText } from "@/components/chat/ref-text";
 import { PermissionCard } from "@/components/chat/requests";
 import { IconButton } from "@/components/common/icon-button";
 import { DiffStat } from "@/components/panels/diff-file";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
@@ -76,12 +95,20 @@ const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
 const CLAMP_CHARS = 700;
 const CLAMP_LINES = 14;
 
+type RewindTarget = {
+  sessionId: string;
+  entryId: string;
+  text: string;
+  confirm: boolean;
+};
+
 type TurnContext = {
   sessionId: string;
   parentSessionId?: string | null;
   readOnly: boolean;
   running: boolean;
   widgets: boolean;
+  onRewind: (target: RewindTarget) => void;
 };
 
 function errorText(error: unknown): string {
@@ -89,8 +116,8 @@ function errorText(error: unknown): string {
 }
 
 /** 回退后给一个「撤销」入口：core 把截掉的尾部留在内存里，`session/redo` 能原样接回。 */
-function rewindTo(sessionId: string, entryId: string, restoreText?: string): void {
-  rewind(sessionId, entryId, restoreText)
+function rewindTo(sessionId: string, entryId: string, restoreText?: string): Promise<void> {
+  return rewind(sessionId, entryId, restoreText)
     .then((redoId) => {
       toast(t("th.rewound"), {
         description: t("th.rewound_desc"),
@@ -114,7 +141,9 @@ function rewindTo(sessionId: string, entryId: string, restoreText?: string): voi
           : undefined,
       });
     })
-    .catch((error) => toast.error(t("th.rewind_failed", { error: errorText(error) })));
+    .catch((error) => {
+      toast.error(t("th.rewind_failed", { error: errorText(error) }));
+    });
 }
 
 function useNow(active: boolean): number {
@@ -141,6 +170,7 @@ export function ChatThread({
   /** 侧面板等窄容器：收紧左右边距与轮次间距。 */
   compact?: boolean;
 }) {
+  const t = useT();
   const view = useTranscript(
     useShallow((state) => {
       const view = state.bySession[sessionId];
@@ -159,6 +189,46 @@ export function ChatThread({
   const permissions = useTranscript((state) => state.permissions[sessionId]) ?? EMPTY_PERMISSIONS;
   const turnIds = useTurnIds(sessionId);
   const widgets = usePrefs((state) => state.widgets);
+  const [confirmRewind, setConfirmRewind] = useState<Omit<RewindTarget, "confirm"> | null>(null);
+  const [rewinding, setRewinding] = useState(false);
+  const rewindingRef = useRef(false);
+
+  const runRewind = useCallback((target: Omit<RewindTarget, "confirm">) => {
+    if (rewindingRef.current) return Promise.resolve();
+    rewindingRef.current = true;
+    setRewinding(true);
+    return rewindTo(target.sessionId, target.entryId, target.text).finally(() => {
+      rewindingRef.current = false;
+      setRewinding(false);
+    });
+  }, []);
+
+  const requestRewind = useCallback(
+    (target: RewindTarget) => {
+      if (rewindingRef.current) return;
+      if (target.confirm) {
+        setConfirmRewind({
+          sessionId: target.sessionId,
+          entryId: target.entryId,
+          text: target.text,
+        });
+        return;
+      }
+      void runRewind(target);
+    },
+    [runRewind],
+  );
+
+  useEffect(() => {
+    if (!confirmRewind) return;
+    if (
+      confirmRewind.sessionId !== sessionId ||
+      (!rewinding && (view?.running || view?.readOnly))
+    ) {
+      setConfirmRewind(null);
+    }
+  }, [confirmRewind, rewinding, sessionId, view?.readOnly, view?.running]);
+
   const context: TurnContext = useMemo(
     () => ({
       sessionId,
@@ -166,10 +236,16 @@ export function ChatThread({
       readOnly: Boolean(view?.readOnly),
       running: Boolean(view?.running),
       widgets,
+      onRewind: requestRewind,
     }),
-    [sessionId, view?.parentSessionId, view?.readOnly, view?.running, widgets],
+    [sessionId, view?.parentSessionId, view?.readOnly, view?.running, widgets, requestRewind],
   );
   if (!view) return null;
+
+  const activeConfirm =
+    confirmRewind && confirmRewind.sessionId === sessionId && !view.readOnly && !view.running
+      ? confirmRewind
+      : null;
 
   return (
     <div
@@ -190,6 +266,31 @@ export function ChatThread({
         />
         <ConversationScrollButton className="bottom-4 z-30 size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
       </Conversation>
+      <AlertDialog
+        open={activeConfirm !== null}
+        onOpenChange={(open) => !open && !rewinding && setConfirmRewind(null)}
+      >
+        <AlertDialogContent className="rounded-2xl border-0 shadow-[var(--elevation-dialog)]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("th.rewind_edit")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("th.rewind_confirm_desc")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={rewinding}>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={rewinding}
+              onClick={(event) => {
+                event.preventDefault();
+                if (!activeConfirm || rewindingRef.current) return;
+                void runRewind(activeConfirm).then(() => setConfirmRewind(null));
+              }}
+            >
+              {t("th.rewind_confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -392,6 +493,11 @@ const TurnView = memo(function TurnView({
   const turn = useTurn(context.sessionId, turnId);
   if (!turn) return null;
   const live = last && context.running;
+  // 仅当这条用户消息是末尾最后一条消息且其后无助手回复或工作块（例如刚发出即遇到上游错误）时免确认。
+  const isLastMessage =
+    last &&
+    turn.texts.every((block) => !block.text.trim()) &&
+    turn.activity.every((block) => block.kind === "status");
   // 子代理的首条任务指令来自父代理，收进左侧折叠条，避免在窄侧面板渲染成大块用户气泡。
   const isInitialParentTask = Boolean(context.parentSessionId) && first;
   // 虚拟化后不在视口附近的行根本不挂载，contentVisibility 的占位尺寸反而干扰测量。
@@ -401,7 +507,7 @@ const TurnView = memo(function TurnView({
         (isInitialParentTask ? (
           <ParentMessageFold block={turn.user} context={context} />
         ) : (
-          <UserMessage block={turn.user} context={context} />
+          <UserMessage block={turn.user} requireConfirm={!isLastMessage} context={context} />
         ))}
       {(turn.segments.length > 0 || turn.texts.length > 0 || live) && (
         <AssistantTurn
@@ -562,9 +668,11 @@ const ImageThumbs = memo(function ImageThumbs({
 
 function UserMessage({
   block,
+  requireConfirm,
   context,
 }: {
   block: Extract<Block, { kind: "user" }>;
+  requireConfirm: boolean;
   context: TurnContext;
 }) {
   const t = useT();
@@ -645,7 +753,14 @@ function UserMessage({
           <IconButton
             label={t("th.rewind_edit")}
             size="xs"
-            onClick={() => rewindTo(context.sessionId, block.entryId as string, block.text)}
+            onClick={() =>
+              context.onRewind({
+                sessionId: context.sessionId,
+                entryId: block.entryId as string,
+                text: block.text,
+                confirm: requireConfirm,
+              })
+            }
           >
             <PencilIcon />
           </IconButton>

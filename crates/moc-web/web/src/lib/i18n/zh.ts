@@ -143,6 +143,9 @@ export const zh = {
   "th.working": "Working",
   "th.duration": "Worked {n}",
   "th.rewind_edit": "Rewind & edit",
+  "th.rewind_confirm": "Rewind",
+  "th.rewind_confirm_desc":
+    "确定回退到这条消息吗？此消息之后的对话内容会从当前 context 中移除，原文将填回输入框供重新编辑。",
   "th.rewound": "Rewound",
   "th.rewound_desc": "该条消息之后的内容已移出当前 context。",
   "th.rewind_failed": "回退失败：{error}",

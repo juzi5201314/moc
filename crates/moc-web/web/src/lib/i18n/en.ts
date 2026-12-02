@@ -146,6 +146,9 @@ export const en: Record<MsgKey, string> = {
   "th.working": "Working",
   "th.duration": "Worked {n}",
   "th.rewind_edit": "Rewind & edit",
+  "th.rewind_confirm": "Rewind",
+  "th.rewind_confirm_desc":
+    "Rewind to this message? Content after this message will be removed from context, and the message will be restored to the input box for editing.",
   "th.rewound": "Rewound",
   "th.rewound_desc": "Content after this message was removed from context.",
   "th.rewind_failed": "Rewind failed: {error}",
