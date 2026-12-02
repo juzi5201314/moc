@@ -101,6 +101,7 @@ fn load_and_lock_shapes() {
         engine: SessionEngine::Ptc,
         autonomy: SessionAutonomy::Unattended,
         plan_active: true,
+        pending_plans: 1,
         fast_mode: true,
         engine_locked: true,
         updated_at_ms: 2,
@@ -111,7 +112,7 @@ fn load_and_lock_shapes() {
         serde_json::json!({
             "id": "ses_1", "title": "t", "model": "m", "permission": "full",
             "engine": "ptc", "autonomy": "unattended",
-            "plan_active": true, "fast_mode": true, "engine_locked": true,
+            "plan_active": true, "pending_plans": 1, "fast_mode": true, "engine_locked": true,
             "delegation_depth": 0,
             "cwd": "/tmp", "created_at_ms": 1, "updated_at_ms": 2
         })
@@ -126,6 +127,7 @@ fn load_and_lock_shapes() {
     assert_eq!(old.autonomy, SessionAutonomy::Default);
     assert!(!old.fast_mode);
     assert_eq!(old.permission, SessionPermission::Full);
+    assert_eq!(old.pending_plans, 0);
     assert_eq!(
         serde_json::to_value(SessionPermission::Workspace).unwrap(),
         "workspace"

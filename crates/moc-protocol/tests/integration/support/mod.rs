@@ -155,6 +155,7 @@ impl ScriptedService {
                         engine: SessionEngine::Standard,
                         autonomy: SessionAutonomy::Default,
                         plan_active: false,
+                        pending_plans: 0,
                         fast_mode: false,
                         engine_locked: false,
                         parent_session_id: None,
@@ -623,6 +624,7 @@ impl AgentService for ScriptedService {
             engine: params.engine,
             autonomy: SessionAutonomy::Default,
             plan_active: params.plan_active,
+            pending_plans: 0,
             fast_mode: params.fast_mode,
             engine_locked: false,
         };

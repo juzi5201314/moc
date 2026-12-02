@@ -6132,6 +6132,13 @@
             "null"
           ]
         },
+        "pending_plans": {
+          "default": 0,
+          "description": "待用户审阅的计划数（状态为 `PlanStatus::Submitted` 的计划）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "permission": {
           "$ref": "#/$defs/SessionPermission",
           "default": "full",

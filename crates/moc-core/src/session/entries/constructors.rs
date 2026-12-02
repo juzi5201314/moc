@@ -496,6 +496,7 @@ impl Entry {
             autonomy: SessionAutonomy::default(),
             // 旧 header 的持久模式值映射到 plan 模式；新 header 只会是引擎值。
             plan_active: engine.legacy_enters_plan(),
+            pending_plans: 0,
             // header 投影时还没有任何用户提示，引擎必然未锁定。
             engine_locked: false,
             fast_mode: false,

@@ -353,6 +353,15 @@ export async function approvePlan(
     const current = view.plans.find((item) => item.plan_id === planId);
     if (current) current.status = action === "reject" ? "rejected" : "approved";
   });
+  const view = useTranscript.getState().bySession[sessionId];
+  if (view) {
+    useSessions
+      .getState()
+      .patchPendingPlans(
+        sessionId,
+        view.plans.filter((plan) => plan.status === "submitted").length,
+      );
+  }
   if (action === "execute_new_session") await openSession(result.session_id);
   if (result.auto_prompt) {
     void sendPrompt(result.session_id, [{ type: "text", text: result.auto_prompt }]);

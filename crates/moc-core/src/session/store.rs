@@ -167,7 +167,7 @@ type Listings = HashMap<
         Option<moc_protocol::SessionInfo>,
     ),
 >;
-const LISTING_CACHE: &str = ".session-list-v3.json";
+const LISTING_CACHE: &str = ".session-list-v4.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// 会话文件的发现、创建、读取和删除。
@@ -503,8 +503,12 @@ impl SessionStore {
             .listing_loaded
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧；旧投影作废。
-            for obsolete in [".session-list-v1.json", ".session-list-v2.json"] {
+            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数；旧投影作废。
+            for obsolete in [
+                ".session-list-v1.json",
+                ".session-list-v2.json",
+                ".session-list-v3.json",
+            ] {
                 let _ = tokio::fs::remove_file(self.root.join(obsolete)).await;
             }
             let path = self.root.join(LISTING_CACHE);

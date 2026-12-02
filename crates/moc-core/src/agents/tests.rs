@@ -83,6 +83,7 @@ fn target(id: &str) -> SessionInfo {
         engine: moc_protocol::methods::SessionEngine::Standard,
         autonomy: moc_protocol::methods::SessionAutonomy::Default,
         plan_active: false,
+        pending_plans: 0,
         fast_mode: false,
         engine_locked: false,
         permission: moc_protocol::methods::SessionPermission::Workspace,

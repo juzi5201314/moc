@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 84f51501344328a3
+// schema sha256: d4f543fdbd6ba8c9
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -4576,6 +4576,10 @@ export interface SessionInfo {
    */
   parent_session_id?: string | null;
   /**
+   * 待用户审阅的计划数（状态为 `PlanStatus::Submitted` 的计划）。
+   */
+  pending_plans?: number;
+  /**
    * 当前命令执行权限。
    */
   permission?: ("full" | "workspace") | "workspace_only";
@@ -4787,6 +4791,10 @@ export interface SessionInfo1 {
    * 父会话 ID：只有 `spawn_agent` 出来的子代理会话有，其余会话为 `None`。
    */
   parent_session_id?: string | null;
+  /**
+   * 待用户审阅的计划数（状态为 `PlanStatus::Submitted` 的计划）。
+   */
+  pending_plans?: number;
   /**
    * 当前命令执行权限。
    */
@@ -5182,6 +5190,10 @@ export interface SessionInfo2 {
    */
   parent_session_id?: string | null;
   /**
+   * 待用户审阅的计划数（状态为 `PlanStatus::Submitted` 的计划）。
+   */
+  pending_plans?: number;
+  /**
    * 当前命令执行权限。
    */
   permission?: ("full" | "workspace") | "workspace_only";
@@ -5359,6 +5371,10 @@ export interface SessionInfo3 {
    * 父会话 ID：只有 `spawn_agent` 出来的子代理会话有，其余会话为 `None`。
    */
   parent_session_id?: string | null;
+  /**
+   * 待用户审阅的计划数（状态为 `PlanStatus::Submitted` 的计划）。
+   */
+  pending_plans?: number;
   /**
    * 当前命令执行权限。
    */

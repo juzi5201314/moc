@@ -45,6 +45,7 @@ export type SessionsState = {
   /** 仅更新列表或 extra 中已存在的会话，不把空会话重新插进侧栏。 */
   patch: (info: SessionInfo) => void;
   patchTitle: (id: string, title: string) => void;
+  patchPendingPlans: (id: string, pendingPlans: number) => void;
   remove: (id: string) => void;
   setDraftSession: (draft: DraftSession | null) => void;
 };
@@ -103,6 +104,19 @@ export const useSessions = create<SessionsState>()((set, get) => ({
       });
     } else if (extra[id]) {
       set({ extra: { ...extra, [id]: { ...extra[id], title } } });
+    }
+  },
+
+  patchPendingPlans: (id, pendingPlans) => {
+    const { list, extra } = get();
+    if (list.some((session) => session.id === id)) {
+      set({
+        list: list.map((session) =>
+          session.id === id ? { ...session, pending_plans: pendingPlans } : session,
+        ),
+      });
+    } else if (extra[id]) {
+      set({ extra: { ...extra, [id]: { ...extra[id], pending_plans: pendingPlans } } });
     }
   },
 

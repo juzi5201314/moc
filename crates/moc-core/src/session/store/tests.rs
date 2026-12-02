@@ -500,3 +500,85 @@ async fn child_transcripts_nest_under_the_parent_session_directory() {
     assert!(!child_paths.transcript.exists());
     assert!(!child_paths.sidecar.exists());
 }
+
+/// 列表冷扫描与完整回放对 `pending_plans` 保持一致（Draft → Submitted → PlanFeedback → Approved），
+/// 并自动清理旧版本 `.session-list-v3.json` 缓存。
+#[tokio::test]
+async fn listing_tracks_pending_plans_across_plan_lifecycle() {
+    use super::super::entries::EntryPayload;
+    use moc_protocol::methods::PlanStatus;
+
+    let directory = tempfile::tempdir().expect("临时目录");
+    let obsolete = directory.path().join(".session-list-v3.json");
+    std::fs::write(&obsolete, b"{}").expect("写入旧缓存");
+
+    let store = SessionStore::new(directory.path());
+    let paths = store.paths_for(Path::new("/tmp/project"), "ses_planlist0001", 100);
+    let header = Entry::header(
+        "ses_planlist0001".into(),
+        "/tmp/project".into(),
+        "p/m".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "审查未提交代码".into(),
+        100,
+    );
+    let file = SessionFile::create_with_header(&paths.transcript, &header)
+        .await
+        .expect("创建会话文件");
+    let message = Entry::from_payload(
+        EntryPayload::Message {
+            message: moc_llm::Message::user_text("审查"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        header.id().into(),
+        101,
+    );
+    file.append(&message, None).await.expect("追加消息");
+
+    let mut parent = message.id().to_owned();
+    let mut append = async |payload: EntryPayload, at_ms: u64| {
+        let entry = Entry::from_payload(payload, parent.clone(), at_ms);
+        parent = entry.id().to_owned();
+        file.append(&entry, None).await.expect("追加条目");
+        let listed = SessionStore::new(directory.path())
+            .list()
+            .await
+            .expect("列出会话");
+        let replayed = store.read_state(&paths).await.expect("回放会话");
+        assert_eq!(listed[0].pending_plans, replayed.session_info().pending_plans);
+        listed[0].pending_plans
+    };
+
+    let plan = |plan_id: &str, status: PlanStatus, version: u32| EntryPayload::Plan {
+        plan_id: plan_id.into(),
+        title: "计划".into(),
+        path: format!("local://{plan_id}.md"),
+        markdown: "# 计划".into(),
+        status,
+        version,
+        previous_plan_id: None,
+    };
+
+    assert_eq!(append(plan("plan_1", PlanStatus::Draft, 0), 102).await, 0);
+    assert!(!obsolete.exists(), "旧版本列表缓存已清理");
+    assert_eq!(append(plan("plan_1", PlanStatus::Submitted, 1), 103).await, 1);
+    assert_eq!(
+        append(
+            EntryPayload::PlanFeedback {
+                plan_id: "plan_1".into(),
+                annotations: Vec::new(),
+                note: Some("补充细节".into()),
+            },
+            104,
+        )
+        .await,
+        0
+    );
+    assert_eq!(append(plan("plan_2", PlanStatus::Submitted, 2), 105).await, 1);
+    assert_eq!(append(plan("plan_2", PlanStatus::Approved, 2), 106).await, 0);
+}

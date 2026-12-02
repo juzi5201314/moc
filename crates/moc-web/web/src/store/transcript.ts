@@ -309,6 +309,22 @@ rpc.on("session/update", (params: SessionUpdateParams) => {
   if (update.type === "title_changed") {
     useSessions.getState().patchTitle(sessionId, update.title);
   }
+  if (update.type === "plan_submitted" || update.type === "plan_updated") {
+    const view = useTranscript.getState().bySession[sessionId];
+    if (view) {
+      useSessions
+        .getState()
+        .patchPendingPlans(
+          sessionId,
+          view.plans.filter((plan) => plan.status === "submitted").length,
+        );
+    } else {
+      void useSessions
+        .getState()
+        .refresh()
+        .catch(() => undefined);
+    }
+  }
   if (update.type === "prompt_started") {
     const view = useTranscript.getState().bySession[sessionId];
     if (view && !view.info.parent_session_id && sessionId !== "draft-session") {
@@ -503,11 +519,14 @@ export function resolveAsk(sessionId: string, requestId: string, result: AskResu
 }
 
 /** 需要用户处理的会话数（权限 + 提问 + 待审计划），供收件箱与标签标记。 */
-export function attentionCount(state: TranscriptState, sessionId: string): number {
-  const plans = state.bySession[sessionId]?.plans.filter((plan) => plan.status === "submitted");
-  return (
-    (state.permissions[sessionId]?.length ?? 0) +
-    (state.asks[sessionId]?.length ?? 0) +
-    (plans?.length ?? 0)
-  );
+export function attentionCount(
+  state: TranscriptState,
+  sessionId: string,
+  listedPendingPlans = 0,
+): number {
+  const view = state.bySession[sessionId];
+  const plans = view
+    ? view.plans.filter((plan) => plan.status === "submitted").length
+    : listedPendingPlans;
+  return (state.permissions[sessionId]?.length ?? 0) + (state.asks[sessionId]?.length ?? 0) + plans;
 }

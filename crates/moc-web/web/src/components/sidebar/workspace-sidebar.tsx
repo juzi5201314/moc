@@ -754,7 +754,9 @@ function SessionRow({
 }) {
   const t = useT();
   const running = useTranscript((state) => Boolean(state.activity[session.id]?.running));
-  const attention = useTranscript((state) => attentionCount(state, session.id) > 0);
+  const attention = useTranscript(
+    (state) => attentionCount(state, session.id, session.pending_plans ?? 0) > 0,
+  );
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
   const [renaming, setRenaming] = useState<string | null>(null);
   const renamingFromMenu = useRef(false);

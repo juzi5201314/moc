@@ -1,8 +1,9 @@
 //! 会话列表的轻量投影：每个 zstd 帧只暂存最终元数据，校验通过后提交。
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use moc_protocol::{SessionAutonomy, SessionEngine, SessionInfo, SessionPermission};
+use moc_protocol::{PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission};
 
 use super::super::entries::{Entry, PersistedEngine};
 use super::super::log::{self, LineVisitor, Policy};
@@ -25,6 +26,7 @@ fn read_session_info_sync(path: &Path) -> Result<Option<(SessionInfo, bool)>, Co
         skip: false,
         has_message: false,
         pending: Pending::default(),
+        submitted_plans: HashSet::new(),
     };
     log::visit_lines(path, Policy::SkipFrame, &mut listing)?;
     Ok(listing.info.map(|info| (info, listing.has_message)))
@@ -56,6 +58,10 @@ struct Metadata {
     agent: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     reminder: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    plan_id: Option<String>,
+    #[serde(default)]
+    status: Option<PlanStatus>,
 }
 
 #[derive(serde::Deserialize)]
@@ -78,6 +84,7 @@ struct Pending {
     plan_active: Option<bool>,
     permission: Option<SessionPermission>,
     engine_locked: bool,
+    plan_submitted: HashMap<String, bool>,
 }
 
 struct Listing<'path> {
@@ -87,6 +94,7 @@ struct Listing<'path> {
     skip: bool,
     has_message: bool,
     pending: Pending,
+    submitted_plans: HashSet<String>,
 }
 
 impl LineVisitor for Listing<'_> {
@@ -150,6 +158,18 @@ impl LineVisitor for Listing<'_> {
                     self.pending.permission = Some(permission);
                 }
             }
+            "plan" => {
+                if let (Some(plan_id), Some(status)) = (metadata.plan_id, metadata.status) {
+                    self.pending
+                        .plan_submitted
+                        .insert(plan_id, status == PlanStatus::Submitted);
+                }
+            }
+            "plan_feedback" => {
+                if let Some(plan_id) = metadata.plan_id {
+                    self.pending.plan_submitted.insert(plan_id, false);
+                }
+            }
             "message" => {
                 self.pending.has_message = true;
                 if let Some(message) = metadata.message
@@ -203,5 +223,15 @@ impl LineVisitor for Listing<'_> {
             info.permission = permission;
         }
         info.engine_locked |= pending.engine_locked;
+        if !pending.plan_submitted.is_empty() {
+            for (plan_id, submitted) in pending.plan_submitted {
+                if submitted {
+                    self.submitted_plans.insert(plan_id);
+                } else {
+                    self.submitted_plans.remove(&plan_id);
+                }
+            }
+            info.pending_plans = self.submitted_plans.len() as u32;
+        }
     }
 }

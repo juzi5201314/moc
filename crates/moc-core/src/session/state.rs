@@ -524,6 +524,11 @@ impl SessionState {
                 } else {
                     Arc::make_mut(&mut self.plans).push(info);
                 }
+                self.session.pending_plans = self
+                    .plans
+                    .iter()
+                    .filter(|plan| plan.status == PlanStatus::Submitted)
+                    .count() as u32;
             }
             Entry::PlanFeedback {
                 plan_id,
@@ -537,6 +542,11 @@ impl SessionState {
                     plan.annotations.clone_from(annotations);
                     plan.status = PlanStatus::Revised;
                 }
+                self.session.pending_plans = self
+                    .plans
+                    .iter()
+                    .filter(|plan| plan.status == PlanStatus::Submitted)
+                    .count() as u32;
             }
             Entry::ChildTool { call, .. } => {
                 Arc::make_mut(&mut self.child_calls_by_parent)

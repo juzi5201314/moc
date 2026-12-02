@@ -521,4 +521,15 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   act(() => useSessionMeta.getState().markRead("s-bg"));
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
   expect(localStorage.getItem(SESSION_UNREAD_KEY)).toBeNull();
+
+  // 未打开会话（bySession 无视图）时，列表元信息 pending_plans > 0 也能直接展示橙点与待确认状态。
+  act(() => useSessions.getState().patchPendingPlans("s-bg", 1));
+  expect(indicator()?.getAttribute("data-indicator")).toBe("attention");
+  expect(sidebar.getByText("等待你确认操作")).toBeTruthy();
+
+  // 会话加载后以实时 view.plans 为准（若计划已无待审，则清除橙点）。
+  act(() => {
+    useTranscript.getState().ensureView({ ...session, pending_plans: 1 });
+  });
+  expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
 });
