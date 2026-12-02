@@ -161,6 +161,9 @@ pub enum ToolSchemaDialect {
     #[default]
     Standard,
     /// 递归拍平联合/组合关键字与数组型 `type`，仅发送跨网关最小公倍数 JSON Schema。
+    ///
+    /// 该模式对 nullable 与异构联合属于有损兼容降级（收窄为单一代表类型并写入 `description`），
+    /// 仅在目标网关不兼容标准 JSON Schema 时按需启用。
     FlattenUnions,
 }
 

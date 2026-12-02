@@ -5,7 +5,13 @@
 //! 或直接触发 400。本模块提供确定性拍平：仅输出 `type`/`properties`/`required`/`items`/
 //! `enum`/`additionalProperties`/`description` 等最小公倍数关键字，并把分支必填与互斥语义
 //! 合成进 `description`，同时保护内置工具与外部 MCP/插件工具。
+//!
+//! 注意：该模式是面向受限网关的**有损兼容降级**，而非无损等价转换——例如 `string | null`
+//! 会收窄为单一 `type: "string"` 加 `Nullable.` 说明，异构联合也只保留代表类型并附带
+//! `Accepted forms` 说明；在强约束解码器下，文字提示无法让被折叠的类型通过 schema 校验。
+//! 因此默认应使用 [`ToolSchemaDialect::Standard`]，仅在网关不支持标准 JSON Schema 时开启。
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
@@ -192,10 +198,10 @@ fn resolve_ref(
     let resolved = lower(target, defs, active_refs, depth + 1);
     active_refs.pop();
 
-    let Value::Object(mut merged) = resolved else {
+    let Value::Object(merged) = resolved else {
         return resolved;
     };
-    // 合并 `$ref` 同级兄弟字段（如外层覆盖的 `description`/`default` 或额外约束）。
+    // 合并 `$ref` 同级兄弟字段（外层 `description`/`default` 在前，其余约束按交集叠加）。
     let mut sibling = Map::new();
     for (key, val) in map {
         if matches!(key.as_str(), "$ref" | "$defs" | "definitions") {
@@ -207,41 +213,14 @@ fn resolve_ref(
         return Value::Object(merged);
     }
     let sibling_lowered = lower(&Value::Object(sibling), defs, active_refs, depth + 1);
-    if let Value::Object(sibling_map) = sibling_lowered {
-        for (key, val) in sibling_map {
-            match key.as_str() {
-                "description" => {
-                    if let Some(desc) = val.as_str() {
-                        // 外层说明放在前面，目标定义补充在后，符合 JSON Schema 2020-12 语义。
-                        let existing = merged
-                            .remove("description")
-                            .and_then(|v| v.as_str().map(str::to_owned));
-                        merged.insert("description".into(), Value::String(desc.to_owned()));
-                        if let Some(existing) = existing {
-                            append_description(&mut merged, &existing);
-                        }
-                    }
-                }
-                "properties" => {
-                    if let Value::Object(extra_props) = val {
-                        let target_props = merged
-                            .entry("properties")
-                            .or_insert_with(|| Value::Object(Map::new()));
-                        if let Value::Object(target_props) = target_props {
-                            for (k, v) in extra_props {
-                                target_props.insert(k, v);
-                            }
-                        }
-                    }
-                }
-                "required" => merge_required_union(&mut merged, &val),
-                _ => {
-                    merged.insert(key, val);
-                }
-            }
-        }
-    }
-    Value::Object(merged)
+    let Value::Object(sibling_map) = sibling_lowered else {
+        return Value::Object(merged);
+    };
+    Value::Object(merge_schema_maps(
+        &sibling_map,
+        &merged,
+        MergeMode::Intersect,
+    ))
 }
 
 fn lower_items(
@@ -341,70 +320,14 @@ fn pick_primary_type(types: &[String]) -> &str {
 }
 
 fn merge_all_of(out: &mut Map<String, Value>, items: &[Value]) {
-    let mut all_additional_false = out
-        .get("additionalProperties")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let mut has_object = out.contains_key("properties");
-
     for item in items {
         let Some(map) = item.as_object() else {
             continue;
         };
-        if let Some(desc) = map.get("description").and_then(Value::as_str) {
-            append_description(out, desc);
-        }
-        if map.contains_key("properties") || map.get("type").and_then(Value::as_str) == Some("object")
-        {
-            has_object = true;
-        }
-        if let Some(Value::Object(props)) = map.get("properties") {
-            let target = out
-                .entry("properties")
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Value::Object(target_map) = target {
-                for (k, v) in props {
-                    match target_map.get(k) {
-                        Some(existing) => {
-                            let merged = merge_property_schema(existing, v);
-                            target_map.insert(k.clone(), merged);
-                        }
-                        None => {
-                            target_map.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(req) = map.get("required") {
-            merge_required_union(out, req);
-        }
-        if map.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
-            all_additional_false = true;
-        }
-        for (key, val) in map {
-            if matches!(
-                key.as_str(),
-                "description" | "properties" | "required" | "additionalProperties" | "type"
-            ) {
-                continue;
-            }
-            out.entry(key.clone()).or_insert_with(|| val.clone());
-        }
+        *out = merge_schema_maps(out, map, MergeMode::Intersect);
     }
-
-    if has_object {
+    if out.contains_key("properties") {
         out.entry("type").or_insert_with(|| json!("object"));
-    } else if !out.contains_key("type")
-        && let Some(first_ty) = items
-            .iter()
-            .filter_map(|v| v.get("type").and_then(Value::as_str))
-            .next()
-    {
-        out.insert("type".into(), Value::String(first_ty.to_owned()));
-    }
-    if all_additional_false {
-        out.insert("additionalProperties".into(), Value::Bool(false));
     }
 }
 
@@ -501,7 +424,7 @@ fn flatten_constraint_union(
                 for (k, v) in extra_props {
                     match target_map.get(k) {
                         Some(existing) => {
-                            let merged = merge_property_schema(existing, v);
+                            let merged = merge_schema(existing, v, MergeMode::Union);
                             target_map.insert(k.clone(), merged);
                         }
                         None => {
@@ -554,7 +477,7 @@ fn flatten_object_variants(
             for (k, v) in props {
                 match merged_props.get(k) {
                     Some(existing) => {
-                        let combined = merge_property_schema(existing, v);
+                        let combined = merge_schema(existing, v, MergeMode::Union);
                         merged_props.insert(k.clone(), combined);
                     }
                     None => {
@@ -707,77 +630,395 @@ fn try_merge_enum_variants(variants: &[&Value]) -> Option<Map<String, Value>> {
     Some(out)
 }
 
-fn merge_property_schema(left: &Value, right: &Value) -> Value {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergeMode {
+    /// 交集合并（用于 `allOf` 与 `$ref` 同级兄弟约束）：结果需同时满足两侧约束。
+    Intersect,
+    /// 并集合并（用于 `anyOf`/`oneOf` 对象分支同名属性）：结果需放行任一分支合法值。
+    Union,
+}
+
+const LOWER_BOUND_KEYS: [&str; 5] = [
+    "minimum",
+    "exclusiveMinimum",
+    "minLength",
+    "minItems",
+    "minProperties",
+];
+const UPPER_BOUND_KEYS: [&str; 5] = [
+    "maximum",
+    "exclusiveMaximum",
+    "maxLength",
+    "maxItems",
+    "maxProperties",
+];
+
+fn merge_schema(left: &Value, right: &Value, mode: MergeMode) -> Value {
     if left == right {
         return left.clone();
     }
     let (Some(lm), Some(rm)) = (left.as_object(), right.as_object()) else {
         return left.clone();
     };
-    let mut out = lm.clone();
-    let lt = lm.get("type").and_then(Value::as_str);
-    let rt = rm.get("type").and_then(Value::as_str);
+    Value::Object(merge_schema_maps(lm, rm, mode))
+}
 
-    // 合并同名属性的 enum 值。
-    if let (Some(Value::Array(le)), Some(Value::Array(re))) = (lm.get("enum"), rm.get("enum")) {
-        let mut combined = le.clone();
-        for item in re {
-            if !combined.contains(item) {
-                combined.push(item.clone());
+fn merge_schema_maps(
+    left: &Map<String, Value>,
+    right: &Map<String, Value>,
+    mode: MergeMode,
+) -> Map<String, Value> {
+    if mode == MergeMode::Intersect {
+        if left.is_empty() {
+            let mut out = right.clone();
+            if out.contains_key("properties") {
+                out.entry("type").or_insert_with(|| json!("object"));
             }
+            return out;
         }
-        out.insert("enum".into(), Value::Array(combined));
-    } else if lm.contains_key("enum") != rm.contains_key("enum") {
-        // 一侧限制 enum、另一侧放宽为自由值时，放宽以避免误拦截合法分支。
-        out.remove("enum");
+        if right.is_empty() {
+            let mut out = left.clone();
+            if out.contains_key("properties") {
+                out.entry("type").or_insert_with(|| json!("object"));
+            }
+            return out;
+        }
     }
 
-    // 同为 object 时递归合并子 properties。
-    if let (Some(Value::Object(lp)), Some(Value::Object(rp))) =
-        (lm.get("properties"), rm.get("properties"))
+    let lt = left.get("type").and_then(Value::as_str);
+    let rt = right.get("type").and_then(Value::as_str);
+    let eff_lt = lt.or_else(|| left.contains_key("properties").then_some("object"));
+    let eff_rt = rt.or_else(|| right.contains_key("properties").then_some("object"));
+
+    // 异构类型冲突时以代表侧为骨架，避免把不兼容类型的结构关键字混入同一节点。
+    if let (Some(a), Some(b)) = (eff_lt, eff_rt)
+        && a != b
+        && !matches!((a, b), ("integer", "number") | ("number", "integer"))
     {
-        let mut props = lp.clone();
-        for (k, v) in rp {
-            match props.get(k) {
-                Some(existing) => {
-                    props.insert(k.clone(), merge_property_schema(existing, v));
-                }
-                None => {
-                    props.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        out.insert("properties".into(), Value::Object(props));
-    }
-
-    // 处理类型差异。
-    if lt != rt {
-        match (lt, rt) {
-            (Some("integer"), Some("number")) | (Some("number"), Some("integer")) => {
-                out.insert("type".into(), json!("number"));
-            }
-            (Some(a), Some(b)) => {
-                let primary = if a == "string" || b == "string" {
-                    "string"
+        return match mode {
+            MergeMode::Union => {
+                let (winner, winner_ty) = if b == "string" && a != "string" {
+                    (right, b)
                 } else {
-                    a
+                    (left, a)
                 };
-                out.insert("type".into(), Value::String(primary.to_owned()));
+                let mut out = winner.clone();
+                out.entry("type")
+                    .or_insert_with(|| Value::String(winner_ty.to_owned()));
+                if let Some(ld) = left.get("description").and_then(Value::as_str) {
+                    out.insert("description".into(), Value::String(ld.to_owned()));
+                } else {
+                    out.remove("description");
+                }
+                if let Some(rd) = right.get("description").and_then(Value::as_str) {
+                    append_description(&mut out, rd);
+                }
                 append_description(&mut out, &format!("Accepted types: {a} | {b}."));
+                out
             }
-            (None, Some(b)) => {
-                out.insert("type".into(), Value::String(b.to_owned()));
+            MergeMode::Intersect => {
+                let mut out = left.clone();
+                out.entry("type")
+                    .or_insert_with(|| Value::String(a.to_owned()));
+                if let Some(rd) = right.get("description").and_then(Value::as_str) {
+                    append_description(&mut out, rd);
+                }
+                append_description(&mut out, &format!("Conflicting type constraint: {a} & {b}."));
+                out
             }
-            _ => {}
-        }
+        };
     }
 
-    // 合并非重复的 description。
-    if let Some(rd) = rm.get("description").and_then(Value::as_str) {
+    let mut out = Map::new();
+
+    // 1. 合并 `type`（`integer` 与 `number` 交集收窄为 `integer`，并集放宽为 `number`）。
+    let resolved_type = match (lt, rt) {
+        (Some("integer"), Some("number")) | (Some("number"), Some("integer")) => Some(match mode {
+            MergeMode::Intersect => "integer",
+            MergeMode::Union => "number",
+        }),
+        (Some(a), _) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    if let Some(ty) = resolved_type {
+        out.insert("type".into(), Value::String(ty.to_owned()));
+    }
+
+    // 2. 合并 `description`（左侧在前，右侧去重追加）。
+    if let Some(ld) = left.get("description").and_then(Value::as_str) {
+        out.insert("description".into(), Value::String(ld.to_owned()));
+    }
+    if let Some(rd) = right.get("description").and_then(Value::as_str) {
         append_description(&mut out, rd);
     }
 
-    Value::Object(out)
+    // 3. 合并 `enum`：交集收窄（保留单侧枚举、双侧取交集），并集放宽（单侧放开、双侧取并集）。
+    match (
+        left.get("enum").and_then(Value::as_array),
+        right.get("enum").and_then(Value::as_array),
+    ) {
+        (Some(le), Some(re)) => match mode {
+            MergeMode::Union => {
+                let mut combined = Vec::with_capacity(le.len() + re.len());
+                for item in le.iter().chain(re.iter()) {
+                    if !combined.contains(item) {
+                        combined.push(item.clone());
+                    }
+                }
+                if !combined.is_empty() {
+                    out.insert("enum".into(), Value::Array(combined));
+                }
+            }
+            MergeMode::Intersect => {
+                let mut inter = Vec::new();
+                for item in le {
+                    if re.contains(item) && !inter.contains(item) {
+                        inter.push(item.clone());
+                    }
+                }
+                if !inter.is_empty() {
+                    out.insert("enum".into(), Value::Array(inter));
+                } else {
+                    // 避免输出非法空 `"enum": []` 触发网关 400，改在描述中保留冲突限制。
+                    append_description(
+                        &mut out,
+                        &format!(
+                            "Conflicting enum constraints: [{}] & [{}].",
+                            format_enum_preview(le),
+                            format_enum_preview(re),
+                        ),
+                    );
+                }
+            }
+        },
+        (Some(vals), None) | (None, Some(vals))
+            if mode == MergeMode::Intersect && !vals.is_empty() =>
+        {
+            out.insert("enum".into(), Value::Array(vals.clone()));
+        }
+        _ => {}
+    }
+
+    // 4. 递归合并对象 `properties`。
+    match (
+        left.get("properties").and_then(Value::as_object),
+        right.get("properties").and_then(Value::as_object),
+    ) {
+        (Some(lp), Some(rp)) => {
+            let mut props = lp.clone();
+            for (k, v) in rp {
+                match props.get(k) {
+                    Some(existing) => {
+                        props.insert(k.clone(), merge_schema(existing, v, mode));
+                    }
+                    None => {
+                        props.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            out.insert("properties".into(), Value::Object(props));
+        }
+        (Some(props), None) | (None, Some(props)) => {
+            out.insert("properties".into(), Value::Object(props.clone()));
+        }
+        (None, None) => {}
+    }
+    if out.contains_key("properties") {
+        out.entry("type").or_insert_with(|| json!("object"));
+    }
+
+    // 5. 合并 `required`：交集取并集，并集取交集。
+    let left_req = extract_string_set(left, "required");
+    let right_req = extract_string_set(right, "required");
+    let merged_req: BTreeSet<String> = match mode {
+        MergeMode::Intersect => left_req.union(&right_req).cloned().collect(),
+        MergeMode::Union => left_req.intersection(&right_req).cloned().collect(),
+    };
+    if !merged_req.is_empty() {
+        out.insert(
+            "required".into(),
+            Value::Array(merged_req.into_iter().map(Value::String).collect()),
+        );
+    }
+
+    // 6. 合并 `additionalProperties`：交集任一 false 即 false，并集全为 false 才 false。
+    match (
+        left.get("additionalProperties"),
+        right.get("additionalProperties"),
+    ) {
+        (Some(Value::Bool(false)), _) | (_, Some(Value::Bool(false)))
+            if mode == MergeMode::Intersect =>
+        {
+            out.insert("additionalProperties".into(), Value::Bool(false));
+        }
+        (Some(Value::Bool(false)), Some(Value::Bool(false))) => {
+            out.insert("additionalProperties".into(), Value::Bool(false));
+        }
+        (Some(la @ Value::Object(_)), Some(ra @ Value::Object(_))) => {
+            out.insert("additionalProperties".into(), merge_schema(la, ra, mode));
+        }
+        (Some(obj @ Value::Object(_)), _) | (_, Some(obj @ Value::Object(_)))
+            if mode == MergeMode::Intersect =>
+        {
+            out.insert("additionalProperties".into(), obj.clone());
+        }
+        (Some(Value::Bool(true)), Some(Value::Bool(true))) => {
+            out.insert("additionalProperties".into(), Value::Bool(true));
+        }
+        (Some(Value::Bool(true)), None) | (None, Some(Value::Bool(true)))
+            if mode == MergeMode::Intersect =>
+        {
+            out.insert("additionalProperties".into(), Value::Bool(true));
+        }
+        _ => {}
+    }
+
+    // 7. 递归合并数组 `items`（单侧有 `items` 时保留，满足 OpenAPI 3.0 对数组必填 `items` 的要求）。
+    match (left.get("items"), right.get("items")) {
+        (Some(li), Some(ri)) => {
+            out.insert("items".into(), merge_schema(li, ri, mode));
+        }
+        (Some(item), None) | (None, Some(item)) => {
+            out.insert("items".into(), item.clone());
+        }
+        (None, None) => {}
+    }
+
+    // 8. 合并单调数值与尺寸边界。
+    for key in LOWER_BOUND_KEYS {
+        merge_bound_keyword(&mut out, left.get(key), right.get(key), key, mode, true);
+    }
+    for key in UPPER_BOUND_KEYS {
+        merge_bound_keyword(&mut out, left.get(key), right.get(key), key, mode, false);
+    }
+
+    // 9. 保留其余关键字：交集叠加两侧约束，并集仅保留展示元数据与双侧一致的约束。
+    match mode {
+        MergeMode::Intersect => {
+            for (key, val) in left {
+                if !is_handled_merge_key(key) {
+                    out.insert(key.clone(), val.clone());
+                }
+            }
+            for (key, val) in right {
+                if is_handled_merge_key(key) {
+                    continue;
+                }
+                if key == "uniqueItems"
+                    && val.as_bool() == Some(true)
+                    && out.get(key).and_then(Value::as_bool) == Some(false)
+                {
+                    out.insert(key.clone(), Value::Bool(true));
+                } else {
+                    out.entry(key.clone()).or_insert_with(|| val.clone());
+                }
+            }
+        }
+        MergeMode::Union => {
+            for key in ["title", "default"] {
+                if let Some(val) = left.get(key).or_else(|| right.get(key)) {
+                    out.insert(key.into(), val.clone());
+                }
+            }
+            for (key, lval) in left {
+                if is_handled_merge_key(key) || matches!(key.as_str(), "title" | "default") {
+                    continue;
+                }
+                if right.get(key) == Some(lval) {
+                    out.insert(key.clone(), lval.clone());
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn is_handled_merge_key(key: &str) -> bool {
+    matches!(
+        key,
+        "type"
+            | "description"
+            | "enum"
+            | "properties"
+            | "required"
+            | "additionalProperties"
+            | "items"
+    ) || LOWER_BOUND_KEYS.contains(&key)
+        || UPPER_BOUND_KEYS.contains(&key)
+}
+
+fn extract_string_set(map: &Map<String, Value>, key: &str) -> BTreeSet<String> {
+    map.get(key)
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn merge_bound_keyword(
+    out: &mut Map<String, Value>,
+    left: Option<&Value>,
+    right: Option<&Value>,
+    key: &str,
+    mode: MergeMode,
+    is_lower: bool,
+) {
+    match (left, right) {
+        (Some(l), Some(r)) => {
+            if let Some(ord) = compare_json_number(l, r) {
+                let pick_larger = (mode == MergeMode::Intersect) == is_lower;
+                let chosen = match (pick_larger, ord) {
+                    (true, Ordering::Less) | (false, Ordering::Greater) => r,
+                    _ => l,
+                };
+                out.insert(key.into(), chosen.clone());
+            } else if mode == MergeMode::Intersect {
+                let chosen = if r.as_bool() == Some(true) { r } else { l };
+                out.insert(key.into(), chosen.clone());
+            } else if l == r {
+                out.insert(key.into(), l.clone());
+            }
+        }
+        (Some(v), None) | (None, Some(v)) if mode == MergeMode::Intersect => {
+            out.insert(key.into(), v.clone());
+        }
+        _ => {}
+    }
+}
+
+fn compare_json_number(left: &Value, right: &Value) -> Option<Ordering> {
+    let (Value::Number(a), Value::Number(b)) = (left, right) else {
+        return None;
+    };
+    if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
+        return Some(x.cmp(&y));
+    }
+    if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
+        return Some(x.cmp(&y));
+    }
+    a.as_f64()?.partial_cmp(&b.as_f64()?)
+}
+
+fn format_enum_preview(values: &[Value]) -> String {
+    const MAX_PREVIEW: usize = 6;
+    let mut parts: Vec<String> = values
+        .iter()
+        .take(MAX_PREVIEW)
+        .map(|v| match v {
+            Value::String(s) => format!("\"{s}\""),
+            other => other.to_string(),
+        })
+        .collect();
+    if values.len() > MAX_PREVIEW {
+        parts.push(format!("...(+{})", values.len() - MAX_PREVIEW));
+    }
+    parts.join(", ")
 }
 
 fn merge_outer_into_branch(base: Map<String, Value>, branch: &Value) -> Map<String, Value> {
@@ -800,33 +1041,6 @@ fn apply_outer_metadata(outer: &Map<String, Value>, target: &mut Map<String, Val
         if let Some(val) = outer.get(key) {
             target.entry(key).or_insert_with(|| val.clone());
         }
-    }
-}
-
-fn merge_required_union(target: &mut Map<String, Value>, incoming: &Value) {
-    let Some(incoming_arr) = incoming.as_array() else {
-        return;
-    };
-    let mut set: BTreeSet<String> = target
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    for item in incoming_arr {
-        if let Some(name) = item.as_str() {
-            set.insert(name.to_owned());
-        }
-    }
-    if !set.is_empty() {
-        target.insert(
-            "required".into(),
-            Value::Array(set.into_iter().map(Value::String).collect()),
-        );
     }
 }
 
@@ -1141,6 +1355,161 @@ mod tests {
         assert_eq!(item["type"], "string");
         let desc = item["description"].as_str().unwrap();
         assert!(desc.contains("string | object{task}"), "{desc}");
+    }
+
+    #[test]
+    fn allof_intersects_enums_bounds_types_and_nested_objects() {
+        let schema = json!({
+            "type": "object",
+            "$defs": {
+                "Base": {
+                    "type": "object",
+                    "properties": {
+                        "role": {"type": "string", "enum": ["admin", "user"]}
+                    }
+                }
+            },
+            "properties": {
+                "narrowed_ref": {
+                    "$ref": "#/$defs/Base",
+                    "properties": {
+                        "role": {"enum": ["admin"]}
+                    },
+                    "required": ["role"]
+                },
+                "conflict": {
+                    "allOf": [
+                        {"type": "string", "enum": ["x"]},
+                        {"type": "string", "enum": ["y"]}
+                    ]
+                }
+            },
+            "allOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["a", "b"]},
+                        "status": {"type": "string"},
+                        "limit": {"type": "number", "minimum": 0, "maximum": 100},
+                        "cfg": {
+                            "type": "object",
+                            "properties": {"host": {"type": "string"}},
+                            "required": ["host"]
+                        }
+                    }
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["b", "c"]},
+                        "status": {"type": "string", "enum": ["open", "closed"]},
+                        "limit": {"type": "integer", "minimum": 5, "maximum": 50},
+                        "cfg": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {"port": {"type": "integer"}},
+                            "required": ["port"]
+                        }
+                    }
+                }
+            ]
+        });
+        let flat = flatten_tool_schema(&schema);
+        assert!(!has_forbidden_keyword(&flat, false), "{flat}");
+
+        assert_eq!(flat["properties"]["kind"]["enum"], json!(["b"]));
+        assert_eq!(
+            flat["properties"]["status"]["enum"],
+            json!(["open", "closed"])
+        );
+        assert_eq!(flat["properties"]["limit"]["type"], "integer");
+        assert_eq!(flat["properties"]["limit"]["minimum"], json!(5));
+        assert_eq!(flat["properties"]["limit"]["maximum"], json!(50));
+
+        let cfg = &flat["properties"]["cfg"];
+        assert_eq!(cfg["required"], json!(["host", "port"]));
+        assert_eq!(cfg["additionalProperties"], json!(false));
+        assert!(cfg["properties"]["host"].is_object());
+        assert!(cfg["properties"]["port"].is_object());
+
+        assert_eq!(
+            flat["properties"]["narrowed_ref"]["properties"]["role"]["enum"],
+            json!(["admin"])
+        );
+        assert_eq!(
+            flat["properties"]["narrowed_ref"]["required"],
+            json!(["role"])
+        );
+
+        let conflict = &flat["properties"]["conflict"];
+        assert!(conflict.get("enum").is_none(), "空交集不得输出非法空 enum");
+        assert!(
+            conflict["description"]
+                .as_str()
+                .unwrap()
+                .contains("Conflicting enum"),
+            "{conflict}"
+        );
+    }
+
+    #[test]
+    fn union_widens_nested_objects_bounds_and_avoids_leaking_branch_constraints() {
+        let schema = json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"type": "string", "enum": ["a", "b"]},
+                        "tag": {"type": "string", "enum": ["pinned"]},
+                        "count": {"type": "integer", "minimum": 1, "maximum": 10},
+                        "meta": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {"id": {"type": "string"}, "a": {"type": "string"}},
+                            "required": ["id", "a"]
+                        },
+                        "target": {
+                            "type": "object",
+                            "properties": {"path": {"type": "string"}},
+                            "required": ["path"]
+                        }
+                    }
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"type": "string", "enum": ["b", "c"]},
+                        "tag": {"type": "string"},
+                        "count": {"type": "number", "minimum": 0},
+                        "meta": {
+                            "type": "object",
+                            "properties": {"id": {"type": "string"}, "b": {"type": "string"}},
+                            "required": ["id", "b"]
+                        },
+                        "target": {"type": "string"}
+                    }
+                }
+            ]
+        });
+        let flat = flatten_tool_schema(&schema);
+        assert!(!has_forbidden_keyword(&flat, false), "{flat}");
+
+        assert_eq!(flat["properties"]["mode"]["enum"], json!(["a", "b", "c"]));
+        assert!(flat["properties"]["tag"].get("enum").is_none());
+        assert_eq!(flat["properties"]["count"]["type"], "number");
+        assert_eq!(flat["properties"]["count"]["minimum"], json!(0));
+        assert!(flat["properties"]["count"].get("maximum").is_none());
+
+        let meta = &flat["properties"]["meta"];
+        assert_eq!(meta["required"], json!(["id"]));
+        assert!(meta.get("additionalProperties").is_none());
+
+        let target = &flat["properties"]["target"];
+        assert_eq!(target["type"], "string");
+        assert!(
+            target.get("properties").is_none() && target.get("required").is_none(),
+            "异构并集选中 string 时不得残留 object 结构键：{target}"
+        );
     }
 
     #[test]
