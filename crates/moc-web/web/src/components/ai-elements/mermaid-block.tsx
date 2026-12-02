@@ -17,9 +17,12 @@ import {
   type ZoomContentProps,
   ZoomPreviewDialog,
 } from "@/components/common/zoom-preview";
+import { resolveUiFontStack } from "@/lib/fonts";
 import { useT } from "@/lib/i18n";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
+import { useUploadedFonts } from "@/store/fonts";
+import { usePrefs } from "@/store/prefs";
 import {
   type MermaidDiagram,
   mermaidToPng,
@@ -53,22 +56,29 @@ function previewFit(diagram: MermaidDiagram): number {
 
 type DiagramState = MermaidDiagram | "error" | null;
 
-function cachedState(code: string, dark: boolean): DiagramState {
-  const settled = peekMermaid(code, dark);
+function cachedState(code: string, dark: boolean, fontFamily: string): DiagramState {
+  const settled = peekMermaid(code, dark, fontFamily);
   if (!settled) return null;
   return settled.ok ? settled.diagram : "error";
 }
 
-/** 跟随源码与深浅色渲染；重渲染期间保留上一张图，主题切换时不闪回源码。 */
+/** 跟随源码、深浅色与界面字体渲染；重渲染期间保留上一张图，切换时不闪回源码。 */
 function useMermaidDiagram(code: string, enabled: boolean): DiagramState {
   const dark = useIsDark();
+  const fontFamily = usePrefs((state) => state.fontFamily);
+  const codeFontFamily = usePrefs((state) => state.codeFontFamily);
+  const uploadedFonts = useUploadedFonts((state) => state.fonts);
+  const uiFont = useMemo(
+    () => resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts),
+    [fontFamily, codeFontFamily, uploadedFonts],
+  );
   const [state, setState] = useState<DiagramState>(() =>
-    enabled ? cachedState(code, dark) : null,
+    enabled ? cachedState(code, dark, uiFont) : null,
   );
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    renderMermaid(code, dark).then(
+    renderMermaid(code, dark, uiFont).then(
       (diagram) => {
         if (!cancelled && diagram) setState(diagram);
       },
@@ -79,7 +89,7 @@ function useMermaidDiagram(code: string, enabled: boolean): DiagramState {
     return () => {
       cancelled = true;
     };
-  }, [code, dark, enabled]);
+  }, [code, dark, uiFont, enabled]);
   return enabled ? state : null;
 }
 

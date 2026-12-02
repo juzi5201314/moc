@@ -1,5 +1,5 @@
-// 首帧前设好 .dark 与外观 CSS 变量，避免闪屏或字号/列宽跳变。权威来源是 core 的 web.toml；
-// store/prefs.ts 把已生效的主题与外观镜像到 localStorage 供这里预读。
+// 首帧前设好 .dark、外观 CSS 变量与已启用上传字体的 @font-face，避免闪屏或字体/字号/列宽跳变。
+// 权威来源是 core 的 web.toml；lib/theme.ts 与 store/prefs.ts 把已生效外观镜像到 localStorage 供这里预读。
 // 独立成文件是因为 CSP script-src 只放行自身来源，不豁免内联脚本。
 (() => {
   const root = document.documentElement;
@@ -7,6 +7,17 @@
   const dark =
     theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   root.classList.toggle("dark", dark);
+
+  const safeFontCss = (value) =>
+    typeof value === "string" && value.trim() && !/[;{}<>\r\n\0]/.test(value);
+
+  const cssFormat = (fmt) => {
+    if (fmt === "woff2") return "woff2";
+    if (fmt === "woff") return "woff";
+    if (fmt === "ttf") return "truetype";
+    if (fmt === "otf") return "opentype";
+    return null;
+  };
 
   try {
     const raw = JSON.parse(localStorage.getItem("moc-web-appearance") || "null");
@@ -26,6 +37,30 @@
       root.style.setProperty("--moc-chat-max-width", "100%");
     } else if (raw.chatWidth === "standard") {
       root.style.setProperty("--moc-chat-max-width", "768px");
+    }
+    if (Array.isArray(raw.uploadedFaces) && raw.uploadedFaces.length > 0) {
+      const rules = [];
+      for (const face of raw.uploadedFaces.slice(0, 4)) {
+        if (!face || typeof face !== "object") continue;
+        const id = typeof face.id === "string" ? face.id : "";
+        const fmt = cssFormat(face.format);
+        if (!/^[0-9a-f]{32}$/.test(id) || !fmt) continue;
+        rules.push(
+          `@font-face{font-family:"moc-user-font-${id}";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/file/${id}") format("${fmt}");}`,
+        );
+      }
+      if (rules.length > 0 && document.head) {
+        const style = document.createElement("style");
+        style.id = "moc-uploaded-fonts";
+        style.textContent = rules.join("\n");
+        document.head.appendChild(style);
+      }
+    }
+    if (safeFontCss(raw.fontSans)) {
+      root.style.setProperty("--moc-font-sans", raw.fontSans.trim());
+    }
+    if (safeFontCss(raw.fontMono)) {
+      root.style.setProperty("--moc-font-mono", raw.fontMono.trim());
     }
   } catch {
     // 镜像损坏时回退到 CSS 默认值

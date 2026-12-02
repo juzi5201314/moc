@@ -48,6 +48,7 @@ import {
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { FieldRow, fieldValues, SettingRow } from "./field";
+import { FontPicker } from "./font-picker";
 import { useSettings, writeField } from "./settings-store";
 
 const DETAIL_OPTIONS = (["hidden", "brief", "full"] as const).map((value) => ({
@@ -245,6 +246,22 @@ export function GeneralSection() {
               />
             </SettingRow>
           )}
+          <SettingRow label={t("ss.font")} description={t("ss.font_desc")}>
+            <FontPicker
+              kind="ui"
+              value={prefs.fontFamily}
+              label={t("ss.font")}
+              onChange={(fontFamily) => prefs.set({ fontFamily })}
+            />
+          </SettingRow>
+          <SettingRow label={t("ss.code_font")} description={t("ss.code_font_desc")}>
+            <FontPicker
+              kind="code"
+              value={prefs.codeFontFamily}
+              label={t("ss.code_font")}
+              onChange={(codeFontFamily) => prefs.set({ codeFontFamily })}
+            />
+          </SettingRow>
           <SettingRow label={t("ss.font_size")} description={t("ss.font_size_desc")}>
             <PixelStepper
               value={prefs.fontSize}

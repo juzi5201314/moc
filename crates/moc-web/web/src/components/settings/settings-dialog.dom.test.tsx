@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
@@ -64,6 +64,17 @@ it("分类在窄屏横向滚动，内容与控件占满一行，桌面保留侧�
   fireEvent.click(theme);
   expect(usePrefs.getState().theme).toBe("dark");
   expect(view.queryByText(/web\.toml/)).toBeNull();
+  fireEvent.click(view.getByRole("combobox", { name: "Font" }));
+  fireEvent.click(screen.getByRole("button", { name: "Serif" }));
+  expect(usePrefs.getState().fontFamily).toBe("serif");
+  fireEvent.click(view.getByRole("button", { name: "Reset Font" }));
+  expect(usePrefs.getState().fontFamily).toBe("");
+  fireEvent.click(view.getByRole("combobox", { name: "Code Font" }));
+  fireEvent.change(screen.getByPlaceholderText("JetBrains Mono, Menlo"), {
+    target: { value: "Fira Code" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+  expect(usePrefs.getState().codeFontFamily).toBe("Fira Code");
   fireEvent.click(view.getByRole("button", { name: "Font Size: 增大字号" }));
   expect(usePrefs.getState().fontSize).toBe(15);
   fireEvent.click(view.getByRole("button", { name: "Reset Font Size" }));

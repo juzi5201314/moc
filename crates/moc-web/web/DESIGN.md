@@ -74,7 +74,7 @@
 | `text-mono`    | 13px     | 代码块、diff、工具等宽卡与终端  |
 - 新增阶梯名必须同时登记到 `src/lib/utils.ts` 的 `cn` 配置，且不得与 `--color-*` 重名，否则会被当成颜色类合并或抢占。
 - 字重克制：正文 400，标题与选中项 500–600，不用 700 以上（logo 例外）。
-- 字体：全站（正文、界面控件、代码、终端、Mermaid、画板与沙盒 Widget）统一使用内置 `Maple Mono NF CN`（内嵌 Regular / Medium / SemiBold / Italic 四个 WOFF2 字面，含完整中文、Nerd Font 图标与默认编程连字），缺失字形回退系统字体栈。
+- 字体：零内嵌字体，默认跟随操作系统原生无衬线栈（`--moc-font-sans`）与原生等宽栈（`--moc-font-mono`）；外观设置允许分别自定义 UI 字体（System / Serif / Monospace / 本机字体 / 上传字体）与代码/终端字体（System / 本机字体 / 上传字体），支持上传 TTF / OTF / WOFF / WOFF2 并持久化在 `{config_home}/web-fonts/`，正文、控件、代码、终端、Mermaid、画板与沙盒 Widget 实时同步生效。
 - 正文 14px / 1.5 软折行行高，硬换行与列表项间追加 0.4em，段距 0.8em，标题只比正文大一到两级；纯文本消息按显式换行拆行，保持软折行紧、硬换行松的层次。
 
 ## 5. 形状与间距
@@ -83,7 +83,6 @@
 - 嵌套圆角要同心：外层半径 = 内层半径 + 内边距（输入框托盘 22px = 卡片 16px + `p-1.5`）。
 - 菜单项紧凑对齐；侧栏行 36px、14px；会话列表为 44px 双行（13px 标题 + 12px 时间/状态，行间隔 2px；中文字面比拉丁字母显大，元信息须比标题小一级以上才分得出层级），「更多」按钮悬停时浮在标题行尾，右键弹出同一组操作；操作菜单在悬停、键盘聚焦和触屏下可用；会话头 `h-12`，底部不画分割线。
 - 最左侧标签栏（52px，坐在 `chrome` 上）：顶部是与侧栏顶栏 `h-12` 齐平的 `MocLogo` 品牌标（点击返回会话 `/`），其下为会话 `/`、Image Playground `/image-playground`、插件 `/plugins` 三个页面标签，下方为设置与折叠；折叠只收起相邻侧栏，标签栏常驻。侧栏底部放绿点 + moc 连接状态，不画分割线。
-- 字重映射：内嵌 `Maple Mono NF CN` 以区间映射全字重（100–450 落 Regular、451–550 落 Medium、551–900 落 SemiBold、斜体 100–900 落 Italic），并关闭 `font-synthesis-weight` 伪粗体。
 - 图标：lucide 全局 `stroke-width: 1.5`；标签栏图标 20px。
 - 选中态统一：白底上用无描边的浅灰底（`bg-accent`）表示选中，分段切换不再用灰色轨道 + 白色浮起块；描边按钮不加投影。
 
@@ -151,7 +150,8 @@
 - 树行高 26px、`text-ui` 正文色、每级缩进 12px，行左右各缩 6px 并带 `rounded-md`：悬停 `surface-hover`、选中 `bg-accent`；目录只留 chevron，不放文件夹图标，文件复用 `file-icon.tsx` 按扩展名映射低饱和类型图标；agent 改过的文件行尾一个 brand 小圆点。
 - 会话空间命名空间（`plans` / `artifacts` / `widgets` / `outputs` / `jobs` / `browser` / `history` / `skills`）显示英文标签，行尾用 tertiary 等宽字回显原始 URI；`artifact://widgets/*.html` 在编辑区默认以沙盒实时预览呈现（支持一键切源码、重置与导出），`artifact://artifacts/*` 与 `artifact://widgets/*.html` 均支持跟随 `write`/`edit` 热刷新，其余只读文本保持源码查看。
 - 文件头部的路径是 sans 面包屑：细箭头分隔，前段 muted、末段正文色。
-- CodeMirror 主题从令牌派生（内置 `Maple Mono NF CN` 字体、tertiary 行号、gutter 无描边、当前行极淡底色、选区 `--selection`、光标 brand）；Markdown 默认渲染 `.moc-prose` 预览，可切源码。
+- CodeMirror 主题从令牌派生（跟随 `--font-mono`、tertiary 行号、gutter 无描边、当前行极淡底色、选区 `--selection`、光标 brand）；Markdown 默认渲染 `.moc-prose` 预览，可切源码。
+- 侧栏图片预览：本地文件与会话资源图片共用正文的图片地址解析及灯箱组件；面板中保留按比例缩放、透明底纹和文件大小，点击图片打开全视口预览，支持缩放、平移及 Esc 关闭。
 
 ### 终端
 

@@ -2,7 +2,7 @@
 // 编辑预览与最终 PNG 导出共用 `renderDocument`，保证严格所见即所得。
 
 import { getStroke } from "perfect-freehand";
-import { DEFAULT_FONT_SANS } from "@/lib/fonts";
+import { readDocumentFontSans } from "@/lib/fonts";
 import type {
   Bounds,
   FreehandElement,
@@ -13,7 +13,9 @@ import type {
   TextElement,
 } from "./types";
 
-const TEXT_FONT_FAMILY = DEFAULT_FONT_SANS;
+function textFontFamily(): string {
+  return readDocumentFontSans();
+}
 export const TEXT_LINE_HEIGHT_RATIO = 1.32;
 const TEXT_PILL_PAD_X = 0.42;
 const TEXT_PILL_PAD_Y = 0.22;
@@ -142,7 +144,7 @@ export function measureTextBounds(
   const ctx = getMeasureCtx();
   let maxWidth = el.fontSize * 0.6;
   if (ctx) {
-    ctx.font = `500 ${el.fontSize}px ${TEXT_FONT_FAMILY}`;
+    ctx.font = `500 ${el.fontSize}px ${textFontFamily()}`;
     for (const line of lines) {
       const w = ctx.measureText(line || " ").width;
       if (w > maxWidth) maxWidth = w;
@@ -656,7 +658,7 @@ export function drawElement(
       ctx.stroke();
 
       ctx.fillStyle = light ? "#111111" : "#ffffff";
-      ctx.font = `600 ${Math.round(el.radius * 1.1)}px ${TEXT_FONT_FAMILY}`;
+      ctx.font = `600 ${Math.round(el.radius * 1.1)}px ${textFontFamily()}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(String(el.number), el.x, el.y + el.radius * 0.05);
@@ -680,7 +682,7 @@ export function drawElement(
         ctx.strokeStyle = isLightInk ? "rgba(255, 255, 255, 0.16)" : "rgba(0, 0, 0, 0.1)";
         ctx.stroke();
       }
-      ctx.font = `500 ${el.fontSize}px ${TEXT_FONT_FAMILY}`;
+      ctx.font = `500 ${el.fontSize}px ${textFontFamily()}`;
       ctx.fillStyle = el.color;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";

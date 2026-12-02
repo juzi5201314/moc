@@ -110,10 +110,22 @@ describe("widget-fence 与文档组装", () => {
     expect(runtime).toContain('data-theme="dark"');
     expect(runtime).toContain('class="dark"');
     expect(runtime).toContain('id="moc-widget-fonts"');
-    expect(runtime).toContain("Maple Mono NF CN");
-    expect(runtime).toContain("id=\"moc-widget-bridge\"");
+    expect(runtime).not.toContain("Maple Mono NF CN");
+    expect(runtime).toContain('id="moc-widget-bridge"');
     expect(runtime).toContain("\\u003c/script>");
     expect(runtime).not.toContain("w-1</script>");
+
+    // 传入上传字体时按需注入 @font-face，不携带 token
+    const withUploaded = buildWidgetDocument("<div>hi</div>", {
+      id: "w-font",
+      dark: false,
+      tokens: readWidgetTokens(false),
+      lang: "en",
+      uploadedFaces: [{ id: "a".repeat(32), format: "ttf" }],
+    });
+    expect(withUploaded).toContain(`moc-user-font-${"a".repeat(32)}`);
+    expect(withUploaded).toContain(`/fonts/file/${"a".repeat(32)}`);
+    expect(withUploaded).toContain('format("truetype")');
 
     const standalone = buildStandaloneHtml("<!doctype html><html><head></head><body>ok</body></html>", {
       title: "Demo",

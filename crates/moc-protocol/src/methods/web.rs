@@ -66,12 +66,33 @@ pub const DEFAULT_WEB_CODE_FONT_SIZE: u8 = 13;
 pub const MIN_WEB_CODE_FONT_SIZE: u8 = 11;
 pub const MAX_WEB_CODE_FONT_SIZE: u8 = 20;
 
+/// 字体名称/偏好字符串的最大字符数，防止手改 `web.toml` 写入过长内容。
+pub const MAX_WEB_FONT_FAMILY_LEN: usize = 256;
+
+/// 规整字体偏好字符串：裁剪空白、剔除控制字符与 CSS 结构敏感字符，并将 `system` 归一为空串。
+fn normalize_font_family(value: &mut String) {
+    let cleaned: String = value
+        .chars()
+        .filter(|ch| !ch.is_control() && !matches!(ch, ';' | '{' | '}' | '<' | '>'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("system") {
+        value.clear();
+        return;
+    }
+    *value = trimmed.chars().take(MAX_WEB_FONT_FAMILY_LEN).collect();
+}
+
 /// `web.toml` 的内容：字段名与 `tui.toml` 的对应项保持同一套词汇。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebState {
     /// 界面主题；`system` 跟随系统明暗。
     pub theme: WebTheme,
+    /// 界面与正文字体偏好：空串跟随系统无衬线；支持 `serif`、`mono`、`uploaded:<id>` 或自定义字体族。
+    pub font_family: String,
+    /// 代码、编辑器与终端等宽字体偏好：空串跟随系统等宽；支持 `uploaded:<id>` 或自定义字体族。
+    pub code_font_family: String,
     /// 界面基准字号（px，12–20），全局各级字号按比例联动。
     pub font_size: u8,
     /// 代码块、文件编辑器与终端的等宽字号（px，11–20）。
@@ -97,8 +118,10 @@ pub struct WebState {
 }
 
 impl WebState {
-    /// 把数值偏好钳到合法区间，避免手改 `web.toml` 写入极端字号破坏布局。
+    /// 把数值与字体偏好规整到合法范围，避免手改 `web.toml` 写入极端或非法值破坏界面。
     pub fn normalize(&mut self) {
+        normalize_font_family(&mut self.font_family);
+        normalize_font_family(&mut self.code_font_family);
         self.font_size = self.font_size.clamp(MIN_WEB_FONT_SIZE, MAX_WEB_FONT_SIZE);
         self.code_font_size = self
             .code_font_size
@@ -110,6 +133,8 @@ impl Default for WebState {
     fn default() -> Self {
         Self {
             theme: WebTheme::System,
+            font_family: String::new(),
+            code_font_family: String::new(),
             font_size: DEFAULT_WEB_FONT_SIZE,
             code_font_size: DEFAULT_WEB_CODE_FONT_SIZE,
             chat_width: WebChatWidth::Standard,
@@ -206,6 +231,8 @@ mod tests {
             exists: true,
             state: WebState {
                 theme: WebTheme::Dark,
+                font_family: "Inter".into(),
+                code_font_family: "JetBrains Mono".into(),
                 font_size: 16,
                 code_font_size: 14,
                 chat_width: WebChatWidth::Wide,
@@ -226,6 +253,8 @@ mod tests {
                 "exists": true,
                 "state": {
                     "theme": "dark",
+                    "font_family": "Inter",
+                    "code_font_family": "JetBrains Mono",
                     "font_size": 16,
                     "code_font_size": 14,
                     "chat_width": "wide",

@@ -24,11 +24,18 @@ import { IconButton } from "@/components/common/icon-button";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  collectReferencedUploadedFonts,
+  resolveCodeFontStack,
+  resolveUiFontStack,
+} from "@/lib/fonts";
 import { useI18n, useT } from "@/lib/i18n";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { useComposer } from "@/store/composer";
 import { openFile } from "@/store/files";
+import { useUploadedFonts } from "@/store/fonts";
+import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
 import {
@@ -36,7 +43,12 @@ import {
   useWidgetArtifacts,
   widgetArtifactKey,
 } from "@/store/widget-artifacts";
-import { buildStandaloneHtml, buildWidgetDocument, readWidgetTokens } from "./widget-document";
+import {
+  buildStandaloneHtml,
+  buildWidgetDocument,
+  buildWidgetFontCss,
+  readWidgetTokens,
+} from "./widget-document";
 import { sanitizeFilename, type WidgetChrome } from "./widget-fence";
 
 /** 轻度折中隔离策略：放行脚本、表单、下载与弹窗；不授予 allow-same-origin，阻断读取 moc-token 与宿主 DOM。 */
@@ -110,6 +122,9 @@ export function WidgetFrame({
 }: WidgetFrameProps) {
   const t = useT();
   const dark = useIsDark();
+  const fontFamily = usePrefs((state) => state.fontFamily);
+  const codeFontFamily = usePrefs((state) => state.codeFontFamily);
+  const uploadedFonts = useUploadedFonts((state) => state.fonts);
   const locale = useI18n((state) => state.locale);
   const lang = locale === "zh" ? "zh-CN" : "en";
   const rawId = useId();
@@ -136,6 +151,9 @@ export function WidgetFrame({
   const latestRef = useRef({
     code,
     dark,
+    fontFamily,
+    codeFontFamily,
+    uploadedFonts,
     lang,
     chrome,
     tailwind,
@@ -149,6 +167,9 @@ export function WidgetFrame({
   latestRef.current = {
     code,
     dark,
+    fontFamily,
+    codeFontFamily,
+    uploadedFonts,
     lang,
     chrome,
     tailwind,
@@ -191,10 +212,24 @@ export function WidgetFrame({
       if (data.type === "ready" && !renderedRef.current) {
         renderedRef.current = true;
         const current = latestRef.current;
+        const baseTokens = readWidgetTokens(current.dark);
+        const tokens = {
+          ...baseTokens,
+          fontSans: resolveUiFontStack(
+            current.fontFamily,
+            current.codeFontFamily,
+            current.uploadedFonts,
+          ),
+          fontMono: resolveCodeFontStack(current.codeFontFamily, current.uploadedFonts),
+        };
         const html = buildWidgetDocument(current.code, {
           id: instanceId,
           dark: current.dark,
-          tokens: readWidgetTokens(current.dark),
+          tokens,
+          uploadedFaces: collectReferencedUploadedFonts(
+            [tokens.fontSans, tokens.fontMono],
+            current.uploadedFonts,
+          ),
           lang: current.lang,
           chrome: current.chrome,
           tailwind: current.tailwind,
@@ -271,22 +306,33 @@ export function WidgetFrame({
     return () => window.removeEventListener("message", handleMessage);
   }, [instanceId]);
 
-  // 宿主浅/深色切换时向已渲染 iframe 热推送变量，不丢当前交互状态。
+  // 宿主浅/深色或字体切换时向已渲染 iframe 热推送变量与 @font-face，不丢当前交互状态。
   useEffect(() => {
     if (!renderedRef.current) return;
     const targetWindow = iframeRef.current?.contentWindow;
     if (!targetWindow) return;
+    const baseTokens = readWidgetTokens(dark);
+    const tokens = {
+      ...baseTokens,
+      fontSans: resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts),
+      fontMono: resolveCodeFontStack(codeFontFamily, uploadedFonts),
+    };
+    const uploadedFaces = collectReferencedUploadedFonts(
+      [tokens.fontSans, tokens.fontMono],
+      uploadedFonts,
+    );
     targetWindow.postMessage(
       {
         channel: "moc-widget",
         id: instanceId,
         type: "theme",
         dark,
-        tokens: readWidgetTokens(dark),
+        tokens,
+        fontCss: buildWidgetFontCss(uploadedFaces),
       },
       "*",
     );
-  }, [dark, instanceId]);
+  }, [dark, fontFamily, codeFontFamily, uploadedFonts, instanceId]);
 
   return (
     <iframe

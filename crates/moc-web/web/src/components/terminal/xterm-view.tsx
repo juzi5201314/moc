@@ -3,17 +3,24 @@
 // 切走时 dispose，重附着靠服务端滚动缓冲恢复画面。
 
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef, useState } from "react";
-import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_MONO } from "@/lib/fonts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { resolveCodeFontStack } from "@/lib/fonts";
 import { useT } from "@/lib/i18n";
 import type { PtyInfo } from "@/lib/web-api";
 import { ptyWsUrl } from "@/lib/web-api";
+import { useUploadedFonts } from "@/store/fonts";
 import { usePrefs } from "@/store/prefs";
 import { useTerminals } from "@/store/terminal";
 
 export default function XtermView({ terminal }: { terminal: PtyInfo }) {
   const t = useT();
   const codeFontSize = usePrefs((state) => state.codeFontSize);
+  const codeFontFamily = usePrefs((state) => state.codeFontFamily);
+  const uploadedFonts = useUploadedFonts((state) => state.fonts);
+  const resolvedFontFamily = useMemo(
+    () => resolveCodeFontStack(codeFontFamily, uploadedFonts),
+    [codeFontFamily, uploadedFonts],
+  );
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<import("@xterm/xterm").Terminal | null>(null);
   const fitRef = useRef<import("@xterm/addon-fit").FitAddon | null>(null);
@@ -132,13 +139,18 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
     sendResizeRef.current = sendResize;
 
     void (async () => {
-      const initialFontSize = usePrefs.getState().codeFontSize;
+      const initialPrefs = usePrefs.getState();
+      const initialFontSize = initialPrefs.codeFontSize;
+      const initialFontFamily = resolveCodeFontStack(
+        initialPrefs.codeFontFamily,
+        useUploadedFonts.getState().fonts,
+      );
       const fontReady =
         document.fonts
-          ?.load(`400 ${initialFontSize}px "${DEFAULT_FONT_FAMILY}"`, "Mm0中文")
+          ?.load(`400 ${initialFontSize}px ${initialFontFamily}`, "Mm0中文")
           .then(() => true)
           .catch(() => false) ?? Promise.resolve(true);
-      // 尽量在打开终端前等内置字体就绪，避免首帧用回退字体算错字符格宽；最多等 800ms 不阻塞交互。
+      // 若配置了自定义/上传字体，尽量在打开终端前等字体就绪，避免首帧算错字符格宽；最多等 800ms。
       const fontLoadedEarly = await Promise.race([
         fontReady,
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 800)),
@@ -149,9 +161,14 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
         import("@xterm/addon-web-links"),
       ]);
       if (disposed) return;
+      const latestPrefs = usePrefs.getState();
+      const currentFontFamily = resolveCodeFontStack(
+        latestPrefs.codeFontFamily,
+        useUploadedFonts.getState().fonts,
+      );
       term = new Terminal({
-        fontFamily: DEFAULT_FONT_MONO,
-        fontSize: usePrefs.getState().codeFontSize,
+        fontFamily: currentFontFamily,
+        fontSize: latestPrefs.codeFontSize,
         lineHeight: 1.35,
         cursorBlink: true,
         scrollback: 10000,
@@ -211,14 +228,34 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
     };
   }, [terminal.id, terminal.cwd, t]);
 
-  // 代码/终端字号变化时原地更新 xterm 并重算行列数，不重建 WebSocket/PTY 会话。
+  // 代码/终端字号或字体变化时原地更新 xterm 并重算行列数，不重建 WebSocket/PTY 会话。
   useEffect(() => {
     const term = termRef.current;
-    if (!term || term.options.fontSize === codeFontSize) return;
-    term.options.fontSize = codeFontSize;
+    if (!term) return;
+    const sizeChanged = term.options.fontSize !== codeFontSize;
+    const familyChanged = term.options.fontFamily !== resolvedFontFamily;
+    if (!sizeChanged && !familyChanged) return;
+    let cancelled = false;
+    if (sizeChanged) term.options.fontSize = codeFontSize;
+    if (familyChanged) term.options.fontFamily = resolvedFontFamily;
+    term.clearTextureAtlas();
     fitRef.current?.fit();
     sendResizeRef.current?.();
-  }, [codeFontSize]);
+    if (familyChanged && document.fonts) {
+      void document.fonts
+        .load(`400 ${codeFontSize}px ${resolvedFontFamily}`, "Mm0中文")
+        .then(() => {
+          if (cancelled || termRef.current !== term) return;
+          term.clearTextureAtlas();
+          fitRef.current?.fit();
+          sendResizeRef.current?.();
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [codeFontSize, resolvedFontFamily]);
 
   return (
     <div className="relative h-full min-h-0 px-3 py-2">

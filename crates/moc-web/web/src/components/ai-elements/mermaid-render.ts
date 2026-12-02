@@ -2,8 +2,9 @@
 // mermaid 的配置是全局状态，initialize 与 render 必须成对串行，否则主题切换时
 // 排队中的渲染会拿到另一套配置。
 
+import { extractPrimaryFontFamily, readDocumentFontSans } from "@/lib/fonts";
 import { isDocumentDark } from "@/lib/use-dark";
-import { MERMAID_FONT, mermaidConfig, readDiagramColors } from "./mermaid-theme";
+import { mermaidConfig, readDiagramColors } from "./mermaid-theme";
 import { readFigureTokens } from "./svg-figure";
 
 type Mermaid = typeof import("mermaid").default;
@@ -47,7 +48,8 @@ export function uniqueDiagramId(): string {
 const CACHE_LIMIT = 64;
 const cache = new Map<string, CacheEntry>();
 
-const cacheKey = (code: string, dark: boolean) => `${dark ? "dark" : "light"}\n${code}`;
+const cacheKey = (code: string, dark: boolean, fontFamily: string) =>
+  `${dark ? "dark" : "light"}\n${fontFamily}\n${code}`;
 
 const VIEW_BOX = /<svg\b[^>]*?\sviewBox="([^"]+)"/;
 
@@ -69,9 +71,10 @@ function enqueue<T>(job: (mermaid: Mermaid) => Promise<T>): Promise<T> {
   return task;
 }
 
-/** 标签尺寸在渲染时按当前字体测量，字体没就绪就会按回退字体量出偏窄的框。 */
-async function loadMermaidFont(text: string): Promise<void> {
-  await document.fonts?.load(`16px "${MERMAID_FONT}"`, text).catch(() => undefined);
+/** 标签尺寸在渲染时按当前字体测量，自定义/上传字体没就绪就会按回退字体量出偏窄的框。 */
+async function loadMermaidFont(fontFamily: string, text: string): Promise<void> {
+  if (!fontFamily.trim()) return;
+  await document.fonts?.load(`16px ${fontFamily}`, text).catch(() => undefined);
 }
 
 /**
@@ -84,10 +87,16 @@ async function renderNow(
   code: string,
   dark: boolean,
   htmlLabels: boolean,
+  fontFamily: string,
 ): Promise<MermaidDiagram> {
-  const key = `${dark}:${htmlLabels}`;
+  const key = `${dark}:${htmlLabels}:${fontFamily}`;
   if (initializedKey !== key) {
-    const config = mermaidConfig(readFigureTokens(dark), readDiagramColors(dark), dark);
+    const config = mermaidConfig(
+      readFigureTokens(dark),
+      readDiagramColors(dark),
+      dark,
+      fontFamily,
+    );
     mermaid.initialize(htmlLabels ? config : { ...config, htmlLabels: false });
     initializedKey = key;
   }
@@ -97,12 +106,16 @@ async function renderNow(
 }
 
 /**
- * 按「主题 + 源码」渲染，命中缓存时复用同一个任务；解析失败同样缓存，避免反复重试。
+ * 按「主题 + 字体 + 源码」渲染，命中缓存时复用同一个任务；解析失败同样缓存，避免反复重试。
  * 结果为 null 表示排队或等待字体期间主题已切走：配色读自当前文档，硬渲染会把另一套主题写进这个键，
  * 调用方此时已按新主题重新请求，丢弃即可。
  */
-export function renderMermaid(code: string, dark: boolean): Promise<MermaidDiagram | null> {
-  const key = cacheKey(code, dark);
+export function renderMermaid(
+  code: string,
+  dark: boolean,
+  fontFamily: string = readDocumentFontSans(),
+): Promise<MermaidDiagram | null> {
+  const key = cacheKey(code, dark, fontFamily);
   const hit = cache.get(key);
   if (hit) {
     cache.delete(key);
@@ -112,9 +125,9 @@ export function renderMermaid(code: string, dark: boolean): Promise<MermaidDiagr
   const entry: CacheEntry = {
     task: enqueue(async (mermaid) => {
       if (isDocumentDark() !== dark) return null;
-      await loadMermaidFont(code);
+      await loadMermaidFont(fontFamily, code);
       if (isDocumentDark() !== dark) return null;
-      return renderNow(mermaid, code, dark, true);
+      return renderNow(mermaid, code, dark, true, fontFamily);
     }),
   };
   entry.task.then(
@@ -135,8 +148,12 @@ export function renderMermaid(code: string, dark: boolean): Promise<MermaidDiagr
 }
 
 /** 同步读取已落定的结果，供重新挂载的图块首帧直接出图；未渲染或仍在渲染返回 undefined。 */
-export function peekMermaid(code: string, dark: boolean): SettledMermaid | undefined {
-  return cache.get(cacheKey(code, dark))?.settled;
+export function peekMermaid(
+  code: string,
+  dark: boolean,
+  fontFamily: string = readDocumentFontSans(),
+): SettledMermaid | undefined {
+  return cache.get(cacheKey(code, dark, fontFamily))?.settled;
 }
 
 /**
@@ -189,10 +206,13 @@ function fontDataUrl(url: string): Promise<string> {
 }
 
 /**
- * SVG 作为图片解码时取不到页面的网页字体，导出前把图字实际用到的内嵌字体以 data: URL 写入。
- * 仅按 SVG 中出现的字重/斜体按需内嵌，避免把全部 CJK WOFF2 字重无谓拼进单张 data URL。
+ * SVG 作为图片解码时取不到页面的网页字体；若当前生效的是用户上传字体（存在同源 `@font-face`），
+ * 导出前按需把对应字面以 data: URL 写入 SVG；系统字体直接跳过内嵌。
  */
-async function embeddedFontCss(svg: string): Promise<string> {
+async function embeddedFontCss(svg: string, fontFamily: string): Promise<string> {
+  const targetFont = extractPrimaryFontFamily(fontFamily);
+  if (!targetFont) return "";
+
   const codePoints = new Set<number>();
   for (const char of svg) codePoints.add(char.codePointAt(0) ?? 0);
   const covers = (ranges: UnicodeRange[]) =>
@@ -217,10 +237,12 @@ async function embeddedFontCss(svg: string): Promise<string> {
     for (const rule of rules) {
       if (!(rule instanceof CSSFontFaceRule)) continue;
       const style = rule.style;
-      if (style.getPropertyValue("font-family").replace(/["']/g, "").trim() !== MERMAID_FONT) {
+      if (style.getPropertyValue("font-family").replace(/["']/g, "").trim() !== targetFont) {
         continue;
       }
-      const src = /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(style.getPropertyValue("src"))?.[1];
+      const rawSrc = style.getPropertyValue("src");
+      const src = /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(rawSrc)?.[1];
+      const fmt = /format\(\s*["']?([^"')]+)["']?\s*\)/i.exec(rawSrc)?.[1] ?? "woff2";
       const range = style.getPropertyValue("unicode-range");
       if (!src || !covers(parseUnicodeRange(range))) continue;
 
@@ -239,18 +261,17 @@ async function embeddedFontCss(svg: string): Promise<string> {
         if (isBold && !needsBold) continue;
       }
 
-      // 若只内嵌了 Regular（未按需内嵌更高字重），把 weight 范围放宽到 100 900，避免加粗文本回退系统字体。
       const effectiveWeight =
         fontStyle === "normal" && !needsMedium && !needsBold ? "100 900" : rawWeight;
       const descriptors = [
-        `font-family:"${MERMAID_FONT}"`,
+        `font-family:"${targetFont}"`,
         `font-style:${fontStyle}`,
         `font-weight:${effectiveWeight}`,
         range && `unicode-range:${range}`,
       ].filter(Boolean);
       faces.push(
         fontDataUrl(new URL(src, base).href).then(
-          (data) => `@font-face{${descriptors.join(";")};src:url(${data}) format("woff2")}`,
+          (data) => `@font-face{${descriptors.join(";")};src:url(${data}) format("${fmt}")}`,
         ),
       );
     }
@@ -318,17 +339,20 @@ async function rasterize(diagram: MermaidDiagram, fonts: string, background: str
  * 关掉 htmlLabels 后流程图、类图、状态图等常见图不再含 foreignObject；
  * 少数仍用它的图（venn 文本、架构图图标）在 Chromium/Firefox 下经 data: URL 照常导出。
  */
-export async function mermaidToPng(code: string): Promise<Blob> {
+export async function mermaidToPng(
+  code: string,
+  fontFamily: string = readDocumentFontSans(),
+): Promise<Blob> {
   const { diagram, background } = await enqueue(async (mermaid) => {
-    await loadMermaidFont(code);
+    await loadMermaidFont(fontFamily, code);
     // 字体就绪后同步读取深浅色与底色，并立即在 renderNow 里完成初始化，避免中途切换导致图色与底色错配。
     const dark = isDocumentDark();
     const background = readDiagramColors(dark).background;
     return {
-      diagram: await renderNow(mermaid, code, dark, false),
+      diagram: await renderNow(mermaid, code, dark, false, fontFamily),
       background,
     };
   });
-  const fonts = await embeddedFontCss(diagram.svg);
+  const fonts = await embeddedFontCss(diagram.svg, fontFamily);
   return rasterize(diagram, fonts, background);
 }

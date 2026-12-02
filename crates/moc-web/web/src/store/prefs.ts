@@ -8,6 +8,7 @@
 
 import { toast } from "sonner";
 import { create } from "zustand";
+import { normalizeFontPref } from "@/lib/fonts";
 import { t } from "@/lib/i18n";
 import { clientListeners, rpc } from "@/protocol/client";
 import type {
@@ -43,6 +44,10 @@ export function clampCodeFontSize(value: number): number {
 
 export type Prefs = {
   theme: Theme;
+  /** 界面与正文字体偏好：空串跟随系统无衬线；支持 `serif`、`mono`、`uploaded:<id>` 或自定义字体族。 */
+  fontFamily: string;
+  /** 代码、文件编辑器与终端等宽字体偏好：空串跟随系统等宽；支持 `uploaded:<id>` 或自定义字体族。 */
+  codeFontFamily: string;
   /** 界面基准字号（px，12–20），全局各级字号按比例联动。 */
   fontSize: number;
   /** 代码块、文件编辑器与终端的等宽字号（px，11–20）。 */
@@ -100,9 +105,17 @@ function mirrorAppearance(
 ): void {
   try {
     localStorage.setItem(THEME_MIRROR_KEY, prefs.theme);
+    let existing: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(localStorage.getItem(APPEARANCE_MIRROR_KEY) ?? "null");
+      if (parsed && typeof parsed === "object") existing = parsed as Record<string, unknown>;
+    } catch {
+      // 忽略损坏的旧镜像
+    }
     localStorage.setItem(
       APPEARANCE_MIRROR_KEY,
       JSON.stringify({
+        ...existing,
         fontSize: prefs.fontSize,
         codeFontSize: prefs.codeFontSize,
         chatWidth: prefs.chatWidth,
@@ -116,6 +129,8 @@ function mirrorAppearance(
 function toWire(prefs: Prefs, workspaces: string[]): WebState {
   return {
     theme: prefs.theme,
+    font_family: normalizeFontPref(prefs.fontFamily),
+    code_font_family: normalizeFontPref(prefs.codeFontFamily),
     font_size: clampFontSize(prefs.fontSize),
     code_font_size: clampCodeFontSize(prefs.codeFontSize),
     chat_width: prefs.chatWidth,
@@ -136,6 +151,8 @@ function fromWire(state: WebState): Prefs {
   return {
     // 全字段 serde(default)：缺省键按 Rust `Default for WebState` 的同一组值兜底。
     theme: state.theme ?? "system",
+    fontFamily: normalizeFontPref(state.font_family),
+    codeFontFamily: normalizeFontPref(state.code_font_family),
     fontSize: clampFontSize(state.font_size ?? DEFAULT_FONT_SIZE),
     codeFontSize: clampCodeFontSize(state.code_font_size ?? DEFAULT_CODE_FONT_SIZE),
     chatWidth,
@@ -179,6 +196,8 @@ async function sync(): Promise<void> {
   const {
     workspaces,
     theme,
+    fontFamily,
+    codeFontFamily,
     fontSize,
     codeFontSize,
     chatWidth,
@@ -196,6 +215,8 @@ async function sync(): Promise<void> {
       state: toWire(
         {
           theme,
+          fontFamily,
+          codeFontFamily,
           fontSize,
           codeFontSize,
           chatWidth,
@@ -294,6 +315,8 @@ async function read(): Promise<void> {
 
 export const usePrefs = create<PrefsStore>()((set, get) => ({
   theme: "system",
+  fontFamily: "",
+  codeFontFamily: "",
   fontSize: DEFAULT_FONT_SIZE,
   codeFontSize: DEFAULT_CODE_FONT_SIZE,
   chatWidth: "standard",
@@ -308,6 +331,12 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
 
   set: (patch) => {
     const normalized: Partial<Prefs> = { ...patch };
+    if (normalized.fontFamily !== undefined) {
+      normalized.fontFamily = normalizeFontPref(normalized.fontFamily);
+    }
+    if (normalized.codeFontFamily !== undefined) {
+      normalized.codeFontFamily = normalizeFontPref(normalized.codeFontFamily);
+    }
     if (normalized.fontSize !== undefined) {
       normalized.fontSize = clampFontSize(normalized.fontSize);
     }

@@ -13,6 +13,7 @@ mod bridge;
 mod browser;
 mod browser_ws;
 mod commands;
+mod fonts;
 mod fsraw;
 mod image_playground;
 mod terminal;
@@ -73,6 +74,7 @@ pub async fn run(core: Arc<Core>, options: WebOptions) -> anyhow::Result<()> {
         token: Arc::new(options.token.clone()),
         server,
         terminals: terminal::Terminals::default(),
+        fonts: fonts::FontStore::default(),
         image_playground: image_playground::ImagePlaygroundService::default(),
     };
 
@@ -117,6 +119,8 @@ struct AppState {
     /// 终端分页的进程内 PTY 表；条目经 DELETE 显式杀进程，进程退出时
     /// master fd 关闭、shell 收 SIGHUP 结束。
     terminals: terminal::Terminals,
+    /// 用户上传字体目录的写锁。
+    fonts: fonts::FontStore,
     /// Image Playground 并发与取消协调器。
     pub(crate) image_playground: image_playground::ImagePlaygroundService,
 }
@@ -158,6 +162,19 @@ fn routes(state: AppState) -> Router {
                 .route_layer(DefaultBodyLimit::max(uploads::UPLOAD_MAX_BYTES as usize))
                 .route_layer(authed.clone()),
         )
+        .route(
+            "/fonts",
+            get(fonts::list)
+                .put(fonts::upload)
+                .route_layer(DefaultBodyLimit::max(fonts::FONT_MAX_BYTES as usize))
+                .route_layer(authed.clone()),
+        )
+        .route(
+            "/fonts/{id}",
+            delete(fonts::remove).route_layer(authed.clone()),
+        )
+        // 内容寻址只读字体：与 `/assets/*` 同级，不带访问令牌以便首帧加载与 `/widget-host` 沙盒跨域读取。
+        .route("/fonts/file/{id}", get(fonts::serve_file))
         .route("/pty", post(terminal::create).route_layer(authed.clone()))
         .route("/pty/list", get(terminal::list).route_layer(authed.clone()))
         .route(

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type DiagramColors, MERMAID_FONT, mermaidConfig, tint } from "./mermaid-theme";
+import { DEFAULT_FONT_SANS } from "@/lib/fonts";
+import { type DiagramColors, mermaidConfig, tint } from "./mermaid-theme";
 import type { FigureTokens } from "./svg-figure";
 
 const tokens: FigureTokens = {
@@ -21,7 +22,10 @@ describe("mermaid 主题", () => {
     expect(config.theme).toBe("base");
     expect(config.securityLevel).toBe("strict");
     expect(config.suppressErrorRendering).toBe(true);
-    expect(config.fontFamily).toContain(MERMAID_FONT);
+    expect(config.fontFamily).toBe(DEFAULT_FONT_SANS);
+    expect(mermaidConfig(tokens, colors, true, '"Inter", sans-serif').fontFamily).toBe(
+      '"Inter", sans-serif',
+    );
     const theme = config.themeVariables;
     expect(theme?.background).toBe("transparent");
     expect(theme?.darkMode).toBe(true);

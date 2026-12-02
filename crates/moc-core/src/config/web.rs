@@ -127,10 +127,16 @@ mod tests {
         assert_eq!(clamped.code_font_size, MAX_WEB_CODE_FONT_SIZE);
         assert_eq!(clamped.chat_width, WebChatWidth::Wide);
 
-        std::fs::write(&path, "font_size = 99\ncode_font_size = 1\n").unwrap();
+        std::fs::write(
+            &path,
+            "font_size = 99\ncode_font_size = 1\nfont_family = \" system \"\ncode_font_family = \" JetBrains Mono;{}\"\n",
+        )
+        .unwrap();
         let clamped = load(root.path()).unwrap().state;
         assert_eq!(clamped.font_size, MAX_WEB_FONT_SIZE);
         assert_eq!(clamped.code_font_size, MIN_WEB_CODE_FONT_SIZE);
+        assert_eq!(clamped.font_family, "");
+        assert_eq!(clamped.code_font_family, "JetBrains Mono");
     }
     #[test]
     fn preferences_persist_without_touching_core_configuration() {

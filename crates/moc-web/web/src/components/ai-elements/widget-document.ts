@@ -3,10 +3,10 @@
 
 import tailwindBrowserUrl from "@tailwindcss/browser?url";
 import {
-  DEFAULT_FONT_FAMILY,
+  buildUploadedFontFacesCss,
   DEFAULT_FONT_MONO,
   DEFAULT_FONT_SANS,
-  EMBEDDED_FONT_FACES,
+  type UploadedFontFaceRef,
 } from "@/lib/fonts";
 import type { WidgetChrome } from "./widget-fence";
 
@@ -214,8 +214,8 @@ export function readWidgetTokens(dark: boolean): WidgetTokens {
     success: pick("--success", fallback.success),
     warn: pick("--warn", fallback.warn),
     error: destructive,
-    fontSans: pick("--font-sans", fallback.fontSans),
-    fontMono: pick("--font-mono", fallback.fontMono),
+    fontSans: pick("--moc-font-sans", pick("--font-sans", fallback.fontSans)),
+    fontMono: pick("--moc-font-mono", pick("--font-mono", fallback.fontMono)),
     background,
     card,
     panel: pick("--panel", fallback.panel),
@@ -275,12 +275,14 @@ function resolveLocalAssetUrl(assetUrl: string): string {
   return assetUrl;
 }
 
-function fontStyleBlock(): string {
-  const rules = EMBEDDED_FONT_FACES.map(
-    (face) =>
-      `@font-face{font-family:"${DEFAULT_FONT_FAMILY}";font-style:${face.style};font-weight:${face.weight};font-display:swap;src:url("${escapeHtmlAttr(resolveLocalAssetUrl(face.url))}") format("woff2");}`,
-  ).join("\n");
-  return `<style id="moc-widget-fonts">\n${rules}\n</style>`;
+/** 生成沙盒 iframe 所需的用户上传字体 `@font-face` CSS（仅包含调用方传入的字体，不含 token）。 */
+export function buildWidgetFontCss(uploadedFaces: readonly UploadedFontFaceRef[] = []): string {
+  if (uploadedFaces.length === 0) return "";
+  return buildUploadedFontFacesCss(uploadedFaces, resolveLocalAssetUrl);
+}
+
+function fontStyleBlock(fontCss: string): string {
+  return `<style id="moc-widget-fonts">\n${fontCss}\n</style>`;
 }
 
 function tailwindHeadBlock(src: string): string {
@@ -321,7 +323,6 @@ ${vars}
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  font-synthesis-weight: none;
 }
 :where(body) { padding: ${bodyPadding}; }
 :where(code, pre, kbd, samp) { font-family: var(--moc-font-mono, var(--font-mono)); }
@@ -380,15 +381,25 @@ function bridgeScriptBlock(
     root.style.colorScheme = isDark ? "dark" : "light";
   }
 
-  function applyTheme(isDark, nextTokens) {
+  function applyTheme(isDark, nextTokens, nextFontCss) {
     var root = document.documentElement;
     syncThemeMarks(isDark);
+    if (typeof nextFontCss === "string") {
+      var fontStyle = document.getElementById("moc-widget-fonts");
+      if (fontStyle) fontStyle.textContent = nextFontCss;
+    }
     if (nextTokens && typeof nextTokens === "object") {
       CURRENT_TOKENS = Object.assign({}, CURRENT_TOKENS, nextTokens);
       for (var k in VAR_MAP) {
         if (typeof nextTokens[k] === "string") {
           root.style.setProperty(VAR_MAP[k], nextTokens[k]);
         }
+      }
+      if (typeof nextTokens.fontSans === "string") {
+        root.style.setProperty("--moc-font-sans", nextTokens.fontSans);
+      }
+      if (typeof nextTokens.fontMono === "string") {
+        root.style.setProperty("--moc-font-mono", nextTokens.fontMono);
       }
     }
     try {
@@ -428,7 +439,7 @@ function bridgeScriptBlock(
     var data = event.data;
     if (!data || data.channel !== "moc-widget" || data.id !== ID) return;
     if (data.type === "theme") {
-      applyTheme(data.dark, data.tokens);
+      applyTheme(data.dark, data.tokens, data.fontCss);
       return;
     }
     if (data.type === "ack" && typeof data.reqId === "number" && pending[data.reqId]) {
@@ -643,13 +654,15 @@ export function buildWidgetDocument(
     lang: string;
     chrome?: WidgetChrome;
     tailwind?: boolean;
+    uploadedFaces?: readonly UploadedFontFaceRef[];
   },
 ): string {
   const chrome = options.chrome ?? "flush";
   const injectTailwind = options.tailwind !== false && !hasExplicitTailwindScript(code);
   const expectTailwind = injectTailwind || hasExplicitTailwindScript(code);
+  const fontCss = buildWidgetFontCss(options.uploadedFaces);
   const parts = [
-    fontStyleBlock(),
+    fontStyleBlock(fontCss),
     themeStyleBlock(options.dark, options.tokens, chrome, false),
     injectTailwind ? tailwindHeadBlock(resolveLocalAssetUrl(tailwindBrowserUrl)) : "",
     bridgeScriptBlock(options.id, options.dark, options.tokens, expectTailwind),

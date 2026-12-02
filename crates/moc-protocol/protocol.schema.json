@@ -9557,6 +9557,11 @@
           "default": "standard",
           "description": "对话正文与输入框的最大列宽档位。"
         },
+        "code_font_family": {
+          "default": "",
+          "description": "代码、编辑器与终端等宽字体偏好：空串跟随系统等宽；支持 `uploaded:<id>` 或自定义字体族。",
+          "type": "string"
+        },
         "code_font_size": {
           "default": 13,
           "description": "代码块、文件编辑器与终端的等宽字号（px，11–20）。",
@@ -9564,6 +9569,11 @@
           "maximum": 255,
           "minimum": 0,
           "type": "integer"
+        },
+        "font_family": {
+          "default": "",
+          "description": "界面与正文字体偏好：空串跟随系统无衬线；支持 `serif`、`mono`、`uploaded:<id>` 或自定义字体族。",
+          "type": "string"
         },
         "font_size": {
           "default": 14,

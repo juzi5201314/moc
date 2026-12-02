@@ -146,3 +146,42 @@ export async function uploadSessionFile(
   if (!response.ok) throw await failed(response);
   return (await response.json()) as { path: string; size: number };
 }
+
+// ---------- /fonts：用户自定义上传字体 ----------
+
+export type UploadedFont = {
+  id: string;
+  name: string;
+  file_name: string;
+  format: "woff2" | "woff" | "ttf" | "otf";
+  size: number;
+  uploaded_at_ms: number;
+};
+
+/** `GET /fonts`：列出已上传到 core 配置目录的自定义字体。 */
+export async function listUploadedFonts(): Promise<UploadedFont[]> {
+  const response = await fetch(authedUrl("/fonts", {}));
+  if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
+  const data = (await response.json()) as { fonts?: UploadedFont[] };
+  return Array.isArray(data.fonts) ? data.fonts : [];
+}
+
+/** `PUT /fonts`：上传 TTF/OTF/WOFF/WOFF2 字体文件（同内容服务端自动去重）。 */
+export async function uploadFontFile(file: File): Promise<UploadedFont> {
+  const response = await fetch(authedUrl("/fonts", { name: file.name }), {
+    method: "PUT",
+    body: file,
+  });
+  if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
+  return (await response.json()) as UploadedFont;
+}
+
+/** `DELETE /fonts/{id}`：删除指定已上传字体。 */
+export async function deleteUploadedFont(id: string): Promise<void> {
+  const response = await fetch(authedUrl(`/fonts/${encodeURIComponent(id)}`, {}), {
+    method: "DELETE",
+  });
+  if (!response.ok && response.status !== 404) {
+    throw new Error((await response.text()) || `HTTP ${response.status}`);
+  }
+}

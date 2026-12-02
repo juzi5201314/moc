@@ -1,29 +1,228 @@
-import italicUrl from "@/assets/fonts/MapleMono-NF-CN-Italic.woff2?url";
-import mediumUrl from "@/assets/fonts/MapleMono-NF-CN-Medium.woff2?url";
-import regularUrl from "@/assets/fonts/MapleMono-NF-CN-Regular.woff2?url";
-import semiboldUrl from "@/assets/fonts/MapleMono-NF-CN-SemiBold.woff2?url";
+// WebUI 字体栈解析与用户上传字体辅助函数：默认零内嵌字体，直接使用操作系统原生字体栈，
+// 支持语义预设（system / serif / mono）、自定义本机字体族以及用户上传的 TTF/OTF/WOFF/WOFF2。
 
-/** WebUI 全局内置默认字体家族名（与 index.css 中的 @font-face 保持一致）。 */
-export const DEFAULT_FONT_FAMILY = "Maple Mono NF CN";
+import type { UploadedFont } from "@/lib/web-api";
 
-/** 正文与界面元素字体栈：优先使用内嵌 Maple Mono NF CN，缺失字符再回退到系统字体。 */
-export const DEFAULT_FONT_SANS =
-  '"Maple Mono NF CN", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", monospace, sans-serif';
+/** 默认界面与正文系统无衬线字体栈（参考 GitHub Primer 与跨平台中英混排习惯）。 */
+export const SYSTEM_FONT_SANS =
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji"';
 
-/** 代码、diff、编辑器与终端字体栈：统一使用内嵌 Maple Mono NF CN。 */
-export const DEFAULT_FONT_MONO =
-  '"Maple Mono NF CN", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace';
+/** 系统衬线阅读字体栈。 */
+export const SYSTEM_FONT_SERIF =
+  'Georgia, Cambria, "Times New Roman", "Songti SC", "STSong", "Noto Serif CJK SC", "Noto Serif SC", serif';
 
-export type EmbeddedFontFace = {
-  readonly style: "normal" | "italic";
-  readonly weight: string;
-  readonly url: string;
+/** 默认代码、编辑器、diff 与终端系统等宽字体栈。 */
+export const SYSTEM_FONT_MONO =
+  'ui-monospace, SFMono-Regular, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace';
+
+export const DEFAULT_FONT_SANS = SYSTEM_FONT_SANS;
+export const DEFAULT_FONT_MONO = SYSTEM_FONT_MONO;
+
+export const UPLOADED_FONT_PREFIX = "uploaded:";
+export const MAX_FONT_FAMILY_LEN = 256;
+export const MAX_FONT_UPLOAD_BYTES = 32 * 1024 * 1024;
+export const ALLOWED_FONT_EXTENSIONS = [".ttf", ".otf", ".woff", ".woff2"] as const;
+
+export type UploadedFontFaceRef = {
+  readonly id: string;
+  readonly format: string;
 };
 
-/** 内嵌 WOFF2 字面清单，供沙盒 Widget iframe 等独立文档注入 @font-face。 */
-export const EMBEDDED_FONT_FACES: readonly EmbeddedFontFace[] = [
-  { style: "normal", weight: "100 450", url: regularUrl },
-  { style: "normal", weight: "451 550", url: mediumUrl },
-  { style: "normal", weight: "551 900", url: semiboldUrl },
-  { style: "italic", weight: "100 900", url: italicUrl },
-];
+const GENERIC_FAMILIES = new Set([
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "ui-serif",
+  "ui-sans-serif",
+  "ui-monospace",
+  "ui-rounded",
+  "emoji",
+  "math",
+  "fangsong",
+  "-apple-system",
+  "blinkmacsystemfont",
+]);
+
+/** 规整字体偏好值：去除控制字符和 CSS 结构敏感字符，并将 `system` 归一为空串。 */
+export function normalizeFontPref(raw: string | null | undefined): string {
+  if (!raw) return "";
+  let cleaned = "";
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) continue;
+    if (ch === ";" || ch === "{" || ch === "}" || ch === "<" || ch === ">") continue;
+    cleaned += ch;
+  }
+  const trimmed = cleaned.trim();
+  if (!trimmed || trimmed.toLowerCase() === "system") return "";
+  return [...trimmed].slice(0, MAX_FONT_FAMILY_LEN).join("");
+}
+
+/** 若偏好值指向用户上传字体，提取其 32 位十六进制 ID；否则返回 null。 */
+export function parseUploadedFontId(value: string): string | null {
+  if (!value.startsWith(UPLOADED_FONT_PREFIX)) return null;
+  const id = value.slice(UPLOADED_FONT_PREFIX.length);
+  return /^[0-9a-f]{32}$/.test(id) ? id : null;
+}
+
+export function uploadedFontValue(id: string): string {
+  return `${UPLOADED_FONT_PREFIX}${id}`;
+}
+
+/** 专用于 `@font-face` 的安全族名（仅含 ASCII 字母、数字与连字符，无需额外转义）。 */
+export function uploadedFontFamilyName(id: string): string {
+  return `moc-user-font-${id}`;
+}
+
+/** 内容寻址公开只读路径（不携带 token，可供主页面与 `/widget-host` 沙盒共同加载）。 */
+export function uploadedFontFileUrl(id: string): string {
+  return `/fonts/file/${encodeURIComponent(id)}`;
+}
+
+export function cssFontFormat(format: string): string {
+  switch (format.toLowerCase()) {
+    case "woff2":
+      return "woff2";
+    case "woff":
+      return "woff";
+    case "ttf":
+      return "truetype";
+    case "otf":
+      return "opentype";
+    default:
+      return "woff2";
+  }
+}
+
+/**
+ * 把用户输入的逗号分隔字体名列表转成合法的 CSS `font-family` 片段。
+ * 通用关键字（如 `sans-serif`）保持原样，其余族名安全加双引号。
+ */
+export function formatCustomFontList(raw: string): string {
+  const normalized = normalizeFontPref(raw);
+  if (!normalized) return "";
+  const parts: string[] = [];
+  for (const token of normalized.split(",")) {
+    const unquoted = token
+      .trim()
+      .replace(/^["']+/, "")
+      .replace(/["']+$/, "")
+      .replaceAll('"', "")
+      .replaceAll("\\", "")
+      .trim();
+    if (!unquoted) continue;
+    if (GENERIC_FAMILIES.has(unquoted.toLowerCase())) {
+      parts.push(unquoted);
+    } else {
+      parts.push(`"${unquoted}"`);
+    }
+  }
+  return parts.join(", ");
+}
+
+function findUploadedFont(fonts: readonly UploadedFont[], id: string): UploadedFont | undefined {
+  return fonts.find((item) => item.id === id);
+}
+
+/** 解析代码、编辑器、diff 与终端最终生效的 CSS `font-family` 栈。 */
+export function resolveCodeFontStack(
+  codeFontFamily: string,
+  uploadedFonts: readonly UploadedFont[] = [],
+): string {
+  const value = normalizeFontPref(codeFontFamily);
+  if (!value) return SYSTEM_FONT_MONO;
+  const uploadedId = parseUploadedFontId(value);
+  if (uploadedId) {
+    const font = findUploadedFont(uploadedFonts, uploadedId);
+    return font ? `"${uploadedFontFamilyName(font.id)}", ${SYSTEM_FONT_MONO}` : SYSTEM_FONT_MONO;
+  }
+  const custom = formatCustomFontList(value);
+  return custom ? `${custom}, ${SYSTEM_FONT_MONO}` : SYSTEM_FONT_MONO;
+}
+
+/** 解析界面与正文最终生效的 CSS `font-family` 栈。 */
+export function resolveUiFontStack(
+  fontFamily: string,
+  codeFontFamily: string,
+  uploadedFonts: readonly UploadedFont[] = [],
+): string {
+  const value = normalizeFontPref(fontFamily);
+  if (!value) return SYSTEM_FONT_SANS;
+  const lower = value.toLowerCase();
+  if (lower === "serif") return SYSTEM_FONT_SERIF;
+  if (lower === "mono") return resolveCodeFontStack(codeFontFamily, uploadedFonts);
+  const uploadedId = parseUploadedFontId(value);
+  if (uploadedId) {
+    const font = findUploadedFont(uploadedFonts, uploadedId);
+    return font ? `"${uploadedFontFamilyName(font.id)}", ${SYSTEM_FONT_SANS}` : SYSTEM_FONT_SANS;
+  }
+  const custom = formatCustomFontList(value);
+  return custom ? `${custom}, ${SYSTEM_FONT_SANS}` : SYSTEM_FONT_SANS;
+}
+
+/** 提取某套字体栈里的首个非通用字体族名（供 `document.fonts.load` 预热与 SVG 内嵌匹配）。 */
+export function extractPrimaryFontFamily(stack: string): string | null {
+  const first = stack.split(",")[0]?.trim() ?? "";
+  const clean = first
+    .replace(/^["']+/, "")
+    .replace(/["']+$/, "")
+    .trim();
+  if (!clean || GENERIC_FAMILIES.has(clean.toLowerCase())) return null;
+  return clean;
+}
+
+/** 生成单条已上传字体的 `@font-face` 规则（不限制单字重，兼容可变字体与常规字体）。 */
+export function buildUploadedFontFaceRule(
+  face: UploadedFontFaceRef,
+  resolveUrl: (path: string) => string = (path) => path,
+): string {
+  const url = resolveUrl(uploadedFontFileUrl(face.id)).replaceAll('"', "%22");
+  return `@font-face{font-family:"${uploadedFontFamilyName(face.id)}";font-style:normal;font-weight:100 900;font-display:swap;src:url("${url}") format("${cssFontFormat(face.format)}");}`;
+}
+
+/** 汇总多条已上传字体的 `@font-face` 规则文本。 */
+export function buildUploadedFontFacesCss(
+  faces: readonly UploadedFontFaceRef[],
+  resolveUrl: (path: string) => string = (path) => path,
+): string {
+  return faces.map((face) => buildUploadedFontFaceRule(face, resolveUrl)).join("\n");
+}
+
+/** 从当前文档根元素读取已生效的 UI / 代码字体栈（测试等无样式环境回退默认系统栈）。 */
+export function readDocumentFontSans(): string {
+  if (typeof document === "undefined") return SYSTEM_FONT_SANS;
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue("--moc-font-sans")
+    .trim();
+  return value || SYSTEM_FONT_SANS;
+}
+
+export function readDocumentFontMono(): string {
+  if (typeof document === "undefined") return SYSTEM_FONT_MONO;
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue("--moc-font-mono")
+    .trim();
+  return value || SYSTEM_FONT_MONO;
+}
+
+/** 找出给定字体栈集合中实际引用到的已上传字体条目（供首帧镜像与沙盒 Widget 按需注入）。 */
+export function collectReferencedUploadedFonts(
+  stacks: readonly string[],
+  uploadedFonts: readonly UploadedFont[],
+): UploadedFontFaceRef[] {
+  const seen = new Set<string>();
+  const result: UploadedFontFaceRef[] = [];
+  for (const stack of stacks) {
+    for (const font of uploadedFonts) {
+      if (seen.has(font.id)) continue;
+      if (stack.includes(uploadedFontFamilyName(font.id))) {
+        seen.add(font.id);
+        result.push({ id: font.id, format: font.format });
+      }
+    }
+  }
+  return result;
+}

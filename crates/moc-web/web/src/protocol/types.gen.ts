@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 5c2fdb8bb247897e
+// schema sha256: e47a5eac5df31790
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -6602,9 +6602,17 @@ export interface WebState {
    */
   chat_width?: "standard" | "wide" | "full";
   /**
+   * 代码、编辑器与终端等宽字体偏好：空串跟随系统等宽；支持 `uploaded:<id>` 或自定义字体族。
+   */
+  code_font_family?: string;
+  /**
    * 代码块、文件编辑器与终端的等宽字号（px，11–20）。
    */
   code_font_size?: number;
+  /**
+   * 界面与正文字体偏好：空串跟随系统无衬线；支持 `serif`、`mono`、`uploaded:<id>` 或自定义字体族。
+   */
+  font_family?: string;
   /**
    * 界面基准字号（px，12–20），全局各级字号按比例联动。
    */
