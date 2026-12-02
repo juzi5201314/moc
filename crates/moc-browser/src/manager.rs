@@ -864,6 +864,13 @@ async fn route_attached_target(
     // 2. 托管浏览器默认 context 下的无主 target（persistent 模式下的 `rel="noopener"` 弹窗与共享 worker）。
     if !is_external_cdp {
         if target_type == "page" && !target_id.is_empty() {
+            // 仅处理运行期新建并暂停的无主页面（如 `rel="noopener"` 弹窗）；启动占位页
+            //（waiting_for_debugger == false）与浏览器内置页必须直接分离，避免首会话误收编幽灵标签
+            // 或在关闭会话时连带关闭占位页导致托管浏览器提前退出。
+            if !waiting_for_debugger || is_browser_internal_url(&url) {
+                resume_and_detach(&cdp, &cdp_session_id, waiting_for_debugger).await;
+                return;
+            }
             if persistent_sessions.len() == 1 {
                 persistent_sessions[0]
                     .adopt_popup_tab(target_id, cdp_session_id, url, title, waiting_for_debugger)
@@ -2040,6 +2047,29 @@ mod tests {
                         .send((sid.clone(), method.clone(), params.clone()))
                         .unwrap();
 
+                    // 模拟 Chromium 134+ 校验：非 newWindow 的 Target.createTarget 禁止携带窗口几何参数
+                    if method == "Target.createTarget"
+                        && params.get("newWindow").and_then(Value::as_bool) != Some(true)
+                        && ["left", "top", "width", "height", "windowState"]
+                            .iter()
+                            .any(|key| params.get(*key).is_some())
+                    {
+                        server
+                            .tx
+                            .send(
+                                json!({
+                                    "id": id,
+                                    "error": {
+                                        "code": -32602,
+                                        "message": "Target position can only be set for new windows"
+                                    }
+                                })
+                                .to_string(),
+                            )
+                            .unwrap();
+                        continue;
+                    }
+
                     let result = match method.as_str() {
                         "Target.createTarget" => {
                             tab_seq += 1;
@@ -2092,6 +2122,38 @@ mod tests {
             router.register_session(&s1);
             assert_eq!(s1.open_new_tab().await.unwrap(), "page-1");
             assert!(s1.owns_cdp_session("auto-page-1"));
+
+            // 模拟浏览器启动既有 about:blank 占位页（waitingForDebugger=false）晚于首会话注册到达：
+            // 必须直接分离，不得被首会话误收编为幽灵页签。
+            while observed.try_recv().is_ok() {}
+            events_tx
+                .send(
+                    json!({
+                        "method": "Target.attachedToTarget",
+                        "params": {
+                            "sessionId": "startup-blank-sid",
+                            "targetInfo": {
+                                "targetId": "startup-blank",
+                                "type": "page",
+                                "url": "about:blank",
+                            },
+                            "waitingForDebugger": false,
+                        }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            loop {
+                let (_, method, params) = observed.recv().await.unwrap();
+                if method == "Target.detachFromTarget"
+                    && params.get("sessionId").and_then(Value::as_str)
+                        == Some("startup-blank-sid")
+                {
+                    break;
+                }
+            }
+            assert!(!s1.owns_target("startup-blank"));
+            assert_eq!(s1.state_snapshot().tab_count, 1);
 
             let s2 = BrowserSession::new_unopened(
                 "s2".into(),

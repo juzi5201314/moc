@@ -1077,11 +1077,12 @@ impl BrowserSession {
 
     /// 打开新标签页并初始化 CDP 域、视口、请求守卫与 Isolated World 注入。
     pub async fn open_new_tab(&self) -> Result<String, BrowserError> {
-        let (vw, vh) = *self.viewport.lock();
+        // Chromium 134+ 在非 newWindow 的 `Target.createTarget` 中拒绝 width/height/left/top/windowState
+        //（-32602 "Target position can only be set for new windows"）。
+        // 视口尺寸由启动参数 `--window-size` 与 `initialize_tab_session` 中的
+        // `Emulation.setDeviceMetricsOverride` 在放行目标前精确应用。
         let mut create_params = json!({
             "url": "about:blank",
-            "width": vw,
-            "height": vh,
         });
         if let Some(ctx_id) = &self.browser_context_id {
             create_params["browserContextId"] = Value::String(ctx_id.clone());
@@ -3953,6 +3954,29 @@ mod tests {
                         continue;
                     }
 
+                    // 模拟 Chromium 134+ 校验：非 newWindow 的 Target.createTarget 禁止携带窗口几何参数
+                    if method == "Target.createTarget"
+                        && params.get("newWindow").and_then(Value::as_bool) != Some(true)
+                        && ["left", "top", "width", "height", "windowState"]
+                            .iter()
+                            .any(|key| params.get(*key).is_some())
+                    {
+                        server
+                            .tx
+                            .send(
+                                json!({
+                                    "id": id,
+                                    "error": {
+                                        "code": -32602,
+                                        "message": "Target position can only be set for new windows"
+                                    }
+                                })
+                                .to_string(),
+                            )
+                            .unwrap();
+                        continue;
+                    }
+
                     let result = match method.as_str() {
                         "Target.createTarget" => {
                             tab_seq += 1;
@@ -4030,11 +4054,22 @@ mod tests {
                 .unwrap();
 
             let mut nav_sid = None;
-            while let Ok((sid, method, _)) = observed.try_recv() {
+            let mut saw_viewport_metrics = false;
+            while let Ok((sid, method, params)) = observed.try_recv() {
                 if method == "Page.navigateToHistoryEntry" {
                     nav_sid = sid;
+                } else if method == "Emulation.setDeviceMetricsOverride"
+                    && sid.as_deref() == Some("cdp-page-1")
+                    && params["width"] == 1280
+                    && params["height"] == 800
+                {
+                    saw_viewport_metrics = true;
                 }
             }
+            assert!(
+                saw_viewport_metrics,
+                "新建页签必须通过 Emulation.setDeviceMetricsOverride 应用视口尺寸"
+            );
             assert_eq!(nav_sid.as_deref(), Some("cdp-page-1"));
 
             // 3. waitForLoadState("load") 必须等待 readyState === "complete"，不能在 "interactive" 返回
