@@ -201,28 +201,30 @@ function RowHeader({
         {verb}
       </span>
       {(target || scope || !inlineSuffix) && (
-        <span className={cn("flex min-w-0 items-baseline gap-2", !inlineSuffix && "flex-1")}>
+        <span
+          className={cn(
+            "flex min-w-0 items-baseline gap-2 overflow-hidden",
+            !inlineSuffix && "flex-1",
+          )}
+        >
           {target &&
             (onTargetClick ? (
               <button
                 type="button"
-                className="relative min-w-0 truncate text-left hover:text-foreground"
+                className="relative max-w-full shrink-0 truncate text-left hover:text-foreground"
                 title={targetTitle ?? target}
                 onClick={onTargetClick}
               >
                 {target}
               </button>
             ) : (
-              <span className="min-w-0 truncate" title={targetTitle ?? target}>
+              <span className="max-w-full shrink-0 truncate" title={targetTitle ?? target}>
                 {target}
               </span>
             ))}
-          {/* 次级说明按更高权重收缩，避免长描述压没主体，同时不锁死主体而把短附注挤到零宽。 */}
+          {/* 主体优先完整展示，剩余空间交给次级说明截断；仅主体自身超宽时才截断主体。 */}
           {scope && (
-            <span
-              className="min-w-0 shrink-[3] truncate text-xs text-text-tertiary/70"
-              title={scope}
-            >
+            <span className="min-w-0 truncate text-xs text-text-tertiary/70" title={scope}>
               {scope}
             </span>
           )}

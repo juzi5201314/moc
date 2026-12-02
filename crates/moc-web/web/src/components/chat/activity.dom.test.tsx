@@ -480,3 +480,33 @@ it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 
   });
   withTooltip.unmount();
 });
+
+it("skill 工具行优先保留 name 不被长描述挤占，次级描述单独收缩截断", () => {
+  usePrefs.setState({ toolDetail: "brief" });
+  const description =
+    "Manages shadcn components and projects — adding, searching, fixing, debugging, styling, and composing UI.";
+  const view = render(
+    <ActivityGroup
+      blocks={[
+        tool("skill", {
+          id: "sk-1",
+          arguments: '{"name":"shadcn"}',
+          result: `Skill description: ${description}\nbody`,
+          durationMs: 0,
+        }),
+      ]}
+      live={false}
+      sessionId="skill-priority"
+    />,
+  );
+  const nameEl = view.getByText("shadcn");
+  const descEl = view.getByText(description);
+  expect(nameEl.className).toContain("shrink-0");
+  expect(nameEl.className).toContain("max-w-full");
+  expect(nameEl.className).toContain("truncate");
+  expect(descEl.className).toContain("min-w-0");
+  expect(descEl.className).toContain("truncate");
+  expect(descEl.className).not.toContain("shrink-0");
+  expect(nameEl.parentElement?.className).toContain("overflow-hidden");
+  view.unmount();
+});
