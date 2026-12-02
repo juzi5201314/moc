@@ -2,6 +2,7 @@
 // 编辑预览与最终 PNG 导出共用 `renderDocument`，保证严格所见即所得。
 
 import { getStroke } from "perfect-freehand";
+import { DEFAULT_FONT_SANS } from "@/lib/fonts";
 import type {
   Bounds,
   FreehandElement,
@@ -12,8 +13,7 @@ import type {
   TextElement,
 } from "./types";
 
-const TEXT_FONT_FAMILY =
-  '"Inter Variable", "moc CJK", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const TEXT_FONT_FAMILY = DEFAULT_FONT_SANS;
 export const TEXT_LINE_HEIGHT_RATIO = 1.32;
 const TEXT_PILL_PAD_X = 0.42;
 const TEXT_PILL_PAD_Y = 0.22;

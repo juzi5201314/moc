@@ -1,10 +1,11 @@
 import type { MermaidConfig } from "mermaid";
 
+import { DEFAULT_FONT_FAMILY } from "@/lib/fonts";
 import type { FigureTokens } from "./svg-figure";
 
 /** 图里文字用的网页字体；导出 PNG 时按这个族名把字体内嵌进 SVG。 */
-export const MERMAID_FONT = "Inter Variable";
-const FONT_STACK = `"${MERMAID_FONT}", sans-serif`;
+export const MERMAID_FONT = DEFAULT_FONT_FAMILY;
+const FONT_STACK = `"${MERMAID_FONT}", monospace, sans-serif`;
 
 /** 主舞台底色 + 分类色。分类色取 chart 令牌，按区分度排序：蓝、绿、琥珀、紫、两档灰。 */
 export type DiagramColors = { background: string; palette: string[] };

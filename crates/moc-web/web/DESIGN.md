@@ -74,7 +74,7 @@
 | `text-code`    | 13px     | 代码块、diff、工具等宽卡与终端  |
 - 新增阶梯名必须同时登记到 `src/lib/utils.ts` 的 `cn` 配置，否则会被当成颜色类合并掉。
 - 字重克制：正文 400，标题与选中项 500–600，不用 700 以上（logo 例外）。
-- 字体：`Inter Variable` + 中文系统字体；等宽用系统等宽栈（SF Mono / Cascadia Mono / Consolas），不打包几何感强的宽等宽字体。
+- 字体：全站（正文、界面控件、代码、终端、Mermaid、画板与沙盒 Widget）统一使用内置 `Maple Mono NF CN`（内嵌 Regular / Medium / SemiBold / Italic 四个 WOFF2 字面，含完整中文、Nerd Font 图标与默认编程连字），缺失字形回退系统字体栈。
 - 正文 14px / 1.5 软折行行高，硬换行与列表项间追加 0.4em，段距 0.8em，标题只比正文大一到两级；纯文本消息按显式换行拆行，保持软折行紧、硬换行松的层次。
 
 ## 5. 形状与间距
@@ -83,7 +83,7 @@
 - 嵌套圆角要同心：外层半径 = 内层半径 + 内边距（输入框托盘 22px = 卡片 16px + `p-1.5`）。
 - 菜单项紧凑对齐；侧栏行 36px、14px；会话列表为 44px 双行（13px 标题 + 12px 时间/状态，行间隔 2px；中文字面比拉丁字母显大，元信息须比标题小一级以上才分得出层级），「更多」按钮悬停时浮在标题行尾，右键弹出同一组操作；操作菜单在悬停、键盘聚焦和触屏下可用；会话头 `h-12`，底部不画分割线。
 - 最左侧标签栏（52px，坐在 `chrome` 上）：顶部是与侧栏顶栏 `h-12` 齐平的 `MocLogo` 品牌标（点击返回会话 `/`），其下为会话 `/`、Image Playground `/image-playground`、插件 `/plugins` 三个页面标签，下方为设置与折叠；折叠只收起相邻侧栏，标签栏常驻。侧栏底部放绿点 + moc 连接状态，不画分割线。
-- 中文字重：`moc CJK` 字面把中文 ≤500 一律落到 Regular，≥600 落到约 Medium（苹方钳到 wght 510，雅黑用 Bold），并关闭伪粗体；中文靠清晰分层，不靠加粗。
+- 字重映射：内嵌 `Maple Mono NF CN` 以区间映射全字重（100–450 落 Regular、451–550 落 Medium、551–900 落 SemiBold、斜体 100–900 落 Italic），并关闭 `font-synthesis-weight` 伪粗体。
 - 图标：lucide 全局 `stroke-width: 1.5`；标签栏图标 20px。
 - 选中态统一：白底上用无描边的浅灰底（`bg-accent`）表示选中，分段切换不再用灰色轨道 + 白色浮起块；描边按钮不加投影。
 
@@ -137,7 +137,7 @@
 - 过程（思考、工具调用）完成后默认折叠成一行「Worked X +N −M」，不附活动摘要（+N −M 为该段全部工具含子调用的改动行数，复用 `DiffStat`，与「Worked」同字体同字号共用基线、降到 75% 不透明度，无改动不显示），展开后左侧一条 `border-border-subtle` 发丝线收纳，发丝线对准 chevron 中心，子行文字与标题左缘对齐，展开/收起带轻量收拢淡出（长列表降级纯淡出，稳态不锁 `overflow-hidden` 以保住粘性标题与时间槽）。中间正文把过程切成多段：进行中的轮次收起已被正文收尾的段，当前活跃段包进可点击动态标题折叠组（默认展开，不加行首小图标，标题带 `Shimmer` 扫光、实时计时与切词过渡，按「MCP 连接 → 活跃工具描述或动作与目标 → 思考小标题或单行贴右滚动思考片段 → 默认 `Working`」推导）；轮次完成后整体再收进一行外层「Worked」（时长与内层同一口径，算到最终回复开始），只露出最后一段正文，展开外层后各段仍折叠、中间正文可见（没有中间正文时直接列出活动行）。计划卡、告警与交付结果始终显示在折叠之外；后台任务成功或停止只更新原工具行，异常按下述任务规则展示。展开后滚动时过程标题钉在顶端，内层标题叠在外层之下，子活动标题再叠其下；点击钉住的标题收起时，把标题滚回视口顶端。顶层活动行悬停时在正文列左外侧固定槽显示发生时刻（tertiary `text-2xs`，各级缩进对齐到同一槽），主舞台不足 56rem 时不显示。回到底部按钮 `z-30`，压在钉住标题之上。悬停只变文字色，不出现底色块。
 - 告警与错误通知（`NoticeRow`）：不做大面积彩色铺底或彩色实线边框，与对话流同左缘对齐为无框单行（`text-ui`，`size-3.5` 图标）；语义色只给图标、重试倒计时标签（`text-warn`）和终态错误首行摘要（`text-destructive`），普通告警正文用 `text-muted-foreground`，重试原因用 `text-text-tertiary`。多行诊断/上游原文/排查建议默认折叠，点击行尾 `Details` 后展开到左缘对齐的 `rounded-xl bg-code` 灰底容器；慢请求等瞬态提醒在恢复输出或结束时自动退场，同一回合重试时清掉前一次失败遗留的终态错误，避免新旧告警叠堆。
 - 后台任务：模型通知原文不进入对话展示模型；进程结束与通知送达按会话内任务 ID 合并，实时、历史与跨页回放遵守同一规则。原工具行显示任务描述、状态与耗时，成功随过程折叠，主动停止显示为正常停止。失败、超时、停滞或无退出码结束在过程外仅留无框单行摘要（描述 + 状态 + 日志入口），同一轮多条异常合成默认折叠的一组；语义色只标状态，摘要不展示任务 ID、完整命令、绝对路径或内部日志 URI。完整输出点击进入现有 ANSI 日志查看器，任务管理沿用 Jobs 面板。
-- 活动行只有文字：整行同一档 tertiary 灰（动作与对象同色，悬停整行提到 muted），比「Process」标题低一级；常态不放图标，不用等宽字体，也不开 `tabular-nums`（Inter 的 tnum 会把路径与命令里的连字符撑宽）。工具标题与 TUI 对齐：内置工具用首字母大写的规范工具名（`Bash` / `Read` / `Edit` / `Write` / `Grep` / `Find` / `Execute` / `Todo` / `WebFetch` / `IRC` / `Sidekick` 等，手动命令为 `! Bash` / `!! Bash · excluded from context`），MCP 与插件工具原样保留原始名称；思考行流式时显示 `Thinking` 与实时计时，完成后显示 `Thought for X · N tokens`（旧会话无耗时时显示 `Thought`）。文件类对象（`Read` / `Edit` / `Write`）只显示文件名与行范围，完整路径放悬停提示。失败时动词染成 destructive，告警图标跟在对象后面；`[E_PREFER_BUILTIN]` 重定向标题用警告色 `text-warn` 且不标失败图标，对象后紧跟紧凑警告淡底导流提示徽标（`bg-warn/10 text-warn` + 转发图标与目标工具名，悬停 Tooltip 如 `Forward to Read`）；行首不插图标，保证整列动词左缘对齐。
+- 活动行只有文字：整行同一档 tertiary 灰（动作与对象同色，悬停整行提到 muted），比「Process」标题低一级；常态不放图标，也不开 `tabular-nums`。工具标题与 TUI 对齐：内置工具用首字母大写的规范工具名（`Bash` / `Read` / `Edit` / `Write` / `Grep` / `Find` / `Execute` / `Todo` / `WebFetch` / `IRC` / `Sidekick` 等，手动命令为 `! Bash` / `!! Bash · excluded from context`），MCP 与插件工具原样保留原始名称；思考行流式时显示 `Thinking` 与实时计时，完成后显示 `Thought for X · N tokens`（旧会话无耗时时显示 `Thought`）。文件类对象（`Read` / `Edit` / `Write`）只显示文件名与行范围，完整路径放悬停提示。失败时动词染成 destructive，告警图标跟在对象后面；`[E_PREFER_BUILTIN]` 重定向标题用警告色 `text-warn` 且不标失败图标，对象后紧跟紧凑警告淡底导流提示徽标（`bg-warn/10 text-warn` + 转发图标与目标工具名，悬停 Tooltip 如 `Forward to Read`）；行首不插图标，保证整列动词左缘对齐。
 
 ### 右侧工作台与文件面板
 
@@ -149,7 +149,7 @@
 - 树行高 26px、`text-ui` 正文色、每级缩进 12px，行左右各缩 6px 并带 `rounded-md`：悬停 `surface-hover`、选中 `bg-accent`；目录只留 chevron，不放文件夹图标，文件复用 `file-icon.tsx` 按扩展名映射低饱和类型图标；agent 改过的文件行尾一个 brand 小圆点。
 - 会话空间命名空间（`plans` / `artifacts` / `widgets` / `outputs` / `jobs` / `browser` / `history` / `skills`）显示英文标签，行尾用 tertiary 等宽字回显原始 URI；`artifact://widgets/*.html` 在编辑区默认以沙盒实时预览呈现（支持一键切源码、重置与导出），`artifact://artifacts/*` 与 `artifact://widgets/*.html` 均支持跟随 `write`/`edit` 热刷新，其余只读文本保持源码查看。
 - 文件头部的路径是 sans 面包屑：细箭头分隔，前段 muted、末段正文色。
-- CodeMirror 主题从令牌派生（系统等宽字体、tertiary 行号、gutter 无描边、当前行极淡底色、选区 `--selection`、光标 brand）；Markdown 默认渲染 `.moc-prose` 预览，可切源码。
+- CodeMirror 主题从令牌派生（内置 `Maple Mono NF CN` 字体、tertiary 行号、gutter 无描边、当前行极淡底色、选区 `--selection`、光标 brand）；Markdown 默认渲染 `.moc-prose` 预览，可切源码。
 
 ### 终端
 

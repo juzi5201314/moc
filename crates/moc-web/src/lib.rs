@@ -274,6 +274,14 @@ fn render(asset: &'static assets::Asset, cache: &'static str, accept_zstd: bool)
     let encoded = if accept_zstd { asset.encoded() } else { None };
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(asset.mime()));
+    // `/widget-host` 运行在无 allow-same-origin 的沙盒 iframe（Origin: null）中，
+    // 浏览器对 @font-face 强制走 CORS 校验；仅对公开字体资源放行跨源读取。
+    if asset.mime().starts_with("font/") {
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+    }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     if encoded.is_some() {
@@ -428,6 +436,19 @@ mod tests {
         assert_eq!(
             headers[header::CONTENT_SECURITY_POLICY],
             "frame-ancestors 'self'"
+        );
+    }
+
+    #[test]
+    fn embedded_font_assets_allow_cors_for_sandboxed_widgets() {
+        let font = assets::all()
+            .iter()
+            .find(|asset| asset.mime().starts_with("font/"))
+            .expect("前端构建产物包含内嵌字体");
+        let response = render(font, cache_control(font.path()), false);
+        assert_eq!(
+            response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "*"
         );
     }
 

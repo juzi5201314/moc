@@ -53,6 +53,11 @@ pub fn index() -> &'static Asset {
     lookup("/index.html").expect("前端产物总有 index.html")
 }
 
+#[cfg(test)]
+pub fn all() -> &'static [Asset] {
+    ASSETS
+}
+
 fn mime_for(path: &str) -> &'static str {
     let extension = path
         .rsplit_once('.')

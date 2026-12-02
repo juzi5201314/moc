@@ -4,6 +4,7 @@
 
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
+import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_MONO } from "@/lib/fonts";
 import { useT } from "@/lib/i18n";
 import type { PtyInfo } from "@/lib/web-api";
 import { ptyWsUrl } from "@/lib/web-api";
@@ -131,6 +132,17 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
     sendResizeRef.current = sendResize;
 
     void (async () => {
+      const initialFontSize = usePrefs.getState().codeFontSize;
+      const fontReady =
+        document.fonts
+          ?.load(`400 ${initialFontSize}px "${DEFAULT_FONT_FAMILY}"`, "Mm0中文")
+          .then(() => true)
+          .catch(() => false) ?? Promise.resolve(true);
+      // 尽量在打开终端前等内置字体就绪，避免首帧用回退字体算错字符格宽；最多等 800ms 不阻塞交互。
+      const fontLoadedEarly = await Promise.race([
+        fontReady,
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 800)),
+      ]);
       const [{ Terminal }, { FitAddon }, { WebLinksAddon }] = await Promise.all([
         import("@xterm/xterm"),
         import("@xterm/addon-fit"),
@@ -138,8 +150,7 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
       ]);
       if (disposed) return;
       term = new Terminal({
-        fontFamily:
-          'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace',
+        fontFamily: DEFAULT_FONT_MONO,
         fontSize: usePrefs.getState().codeFontSize,
         lineHeight: 1.35,
         cursorBlink: true,
@@ -153,6 +164,14 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
       termRef.current = term;
       fitRef.current = fit;
       fit.fit();
+      if (!fontLoadedEarly) {
+        void fontReady.then((loaded) => {
+          if (disposed || !loaded || !term) return;
+          term.clearTextureAtlas();
+          fit?.fit();
+          sendResize();
+        });
+      }
       term.onData((data) => {
         if (ws?.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data));
       });

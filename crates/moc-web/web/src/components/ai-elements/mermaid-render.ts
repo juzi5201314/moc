@@ -189,16 +189,19 @@ function fontDataUrl(url: string): Promise<string> {
 }
 
 /**
- * SVG 作为图片解码时取不到页面的网页字体，导出前把图字用到的 Inter 子集以 data: URL 内嵌。
- * 子集与 unicode-range 直接从页面已加载的 @font-face 读取，和屏幕上实际用的字体文件一致；
- * 不在 Inter 覆盖范围内的字符（如中文）在页面和图片里都落到同一个系统 sans-serif。
+ * SVG 作为图片解码时取不到页面的网页字体，导出前把图字实际用到的内嵌字体以 data: URL 写入。
+ * 仅按 SVG 中出现的字重/斜体按需内嵌，避免把全部 CJK WOFF2 字重无谓拼进单张 data URL。
  */
-async function embeddedFontCss(text: string): Promise<string> {
+async function embeddedFontCss(svg: string): Promise<string> {
   const codePoints = new Set<number>();
-  for (const char of text) codePoints.add(char.codePointAt(0) ?? 0);
+  for (const char of svg) codePoints.add(char.codePointAt(0) ?? 0);
   const covers = (ranges: UnicodeRange[]) =>
     ranges.length === 0 ||
     [...codePoints].some((point) => ranges.some(([start, end]) => point >= start && point <= end));
+
+  const needsItalic = /font-style\s*[:=]\s*["']?italic\b/i.test(svg);
+  const needsMedium = /font-weight\s*[:=]\s*["']?500\b/i.test(svg);
+  const needsBold = /font-weight\s*[:=]\s*["']?(?:bold|bolder|[6-9]\d{2})\b/i.test(svg);
 
   const faces: Promise<string>[] = [];
   for (const sheet of document.styleSheets) {
@@ -220,10 +223,29 @@ async function embeddedFontCss(text: string): Promise<string> {
       const src = /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(style.getPropertyValue("src"))?.[1];
       const range = style.getPropertyValue("unicode-range");
       if (!src || !covers(parseUnicodeRange(range))) continue;
+
+      const fontStyle = style.getPropertyValue("font-style").trim() || "normal";
+      const rawWeight = style.getPropertyValue("font-weight").trim() || "100 900";
+      if (fontStyle === "italic") {
+        if (!needsItalic) continue;
+      } else {
+        const bounds = rawWeight.split(/\s+/).map(Number).filter(Number.isFinite);
+        const minWeight = bounds[0] ?? 400;
+        const maxWeight = bounds[1] ?? minWeight;
+        const isRegular = minWeight <= 400 && maxWeight >= 400;
+        const isMedium = minWeight <= 500 && maxWeight >= 500 && !isRegular;
+        const isBold = maxWeight >= 600 && !isRegular;
+        if (isMedium && !needsMedium) continue;
+        if (isBold && !needsBold) continue;
+      }
+
+      // 若只内嵌了 Regular（未按需内嵌更高字重），把 weight 范围放宽到 100 900，避免加粗文本回退系统字体。
+      const effectiveWeight =
+        fontStyle === "normal" && !needsMedium && !needsBold ? "100 900" : rawWeight;
       const descriptors = [
         `font-family:"${MERMAID_FONT}"`,
-        `font-style:${style.getPropertyValue("font-style") || "normal"}`,
-        `font-weight:${style.getPropertyValue("font-weight") || "100 900"}`,
+        `font-style:${fontStyle}`,
+        `font-weight:${effectiveWeight}`,
         range && `unicode-range:${range}`,
       ].filter(Boolean);
       faces.push(
@@ -297,18 +319,16 @@ async function rasterize(diagram: MermaidDiagram, fonts: string, background: str
  * 少数仍用它的图（venn 文本、架构图图标）在 Chromium/Firefox 下经 data: URL 照常导出。
  */
 export async function mermaidToPng(code: string): Promise<Blob> {
-  const [fonts, { diagram, background }] = await Promise.all([
-    embeddedFontCss(code),
-    enqueue(async (mermaid) => {
-      await loadMermaidFont(code);
-      // 字体就绪后同步读取深浅色与底色，并立即在 renderNow 里完成初始化，避免中途切换导致图色与底色错配。
-      const dark = isDocumentDark();
-      const background = readDiagramColors(dark).background;
-      return {
-        diagram: await renderNow(mermaid, code, dark, false),
-        background,
-      };
-    }),
-  ]);
+  const { diagram, background } = await enqueue(async (mermaid) => {
+    await loadMermaidFont(code);
+    // 字体就绪后同步读取深浅色与底色，并立即在 renderNow 里完成初始化，避免中途切换导致图色与底色错配。
+    const dark = isDocumentDark();
+    const background = readDiagramColors(dark).background;
+    return {
+      diagram: await renderNow(mermaid, code, dark, false),
+      background,
+    };
+  });
+  const fonts = await embeddedFontCss(diagram.svg);
   return rasterize(diagram, fonts, background);
 }

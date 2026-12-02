@@ -109,6 +109,8 @@ describe("widget-fence 与文档组装", () => {
     });
     expect(runtime).toContain('data-theme="dark"');
     expect(runtime).toContain('class="dark"');
+    expect(runtime).toContain('id="moc-widget-fonts"');
+    expect(runtime).toContain("Maple Mono NF CN");
     expect(runtime).toContain("id=\"moc-widget-bridge\"");
     expect(runtime).toContain("\\u003c/script>");
     expect(runtime).not.toContain("w-1</script>");

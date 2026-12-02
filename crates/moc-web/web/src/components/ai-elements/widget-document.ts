@@ -2,6 +2,12 @@
 // 以及用于导出的干净独立 HTML。
 
 import tailwindBrowserUrl from "@tailwindcss/browser?url";
+import {
+  DEFAULT_FONT_FAMILY,
+  DEFAULT_FONT_MONO,
+  DEFAULT_FONT_SANS,
+  EMBEDDED_FONT_FACES,
+} from "@/lib/fonts";
 import type { WidgetChrome } from "./widget-fence";
 
 export type WidgetTokens = {
@@ -48,11 +54,6 @@ export type WidgetTokens = {
   chart6: string;
   chart7: string;
 };
-
-const DEFAULT_FONT_SANS =
-  '"Inter Variable", "moc CJK", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
-const DEFAULT_FONT_MONO =
-  'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace';
 
 const STANDALONE_TAILWIND_CDN = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4";
 
@@ -263,21 +264,34 @@ function hasExplicitTailwindScript(code: string): boolean {
   return /<script\b[^>]*\bsrc\s*=\s*["'][^"']*tailwind/i.test(code);
 }
 
-function resolveLocalTailwindUrl(): string {
+function resolveLocalAssetUrl(assetUrl: string): string {
   if (typeof window !== "undefined" && window.location?.origin) {
     try {
-      return new URL(tailwindBrowserUrl, window.location.origin).href;
+      return new URL(assetUrl, window.location.origin).href;
     } catch {
-      return tailwindBrowserUrl;
+      return assetUrl;
     }
   }
-  return tailwindBrowserUrl;
+  return assetUrl;
+}
+
+function fontStyleBlock(): string {
+  const rules = EMBEDDED_FONT_FACES.map(
+    (face) =>
+      `@font-face{font-family:"${DEFAULT_FONT_FAMILY}";font-style:${face.style};font-weight:${face.weight};font-display:swap;src:url("${escapeHtmlAttr(resolveLocalAssetUrl(face.url))}") format("woff2");}`,
+  ).join("\n");
+  return `<style id="moc-widget-fonts">\n${rules}\n</style>`;
 }
 
 function tailwindHeadBlock(src: string): string {
-  // Tailwind v4 浏览器运行时默认走 prefers-color-scheme，补一条 @custom-variant 使其跟随宿主 .dark。
+  // Tailwind v4 浏览器运行时默认走 prefers-color-scheme 且会覆写 :root 的 --font-sans/--font-mono；
+  // 补 @custom-variant 跟随宿主 .dark，并用 @theme inline 绑定到宿主的 --moc-font-* 令牌。
   return `<script id="moc-widget-tailwind" src="${escapeHtmlAttr(src)}"></script>
-<style id="moc-widget-tailwind-config" type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));</style>`;
+<style id="moc-widget-tailwind-config" type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));
+@theme inline {
+  --font-sans: var(--moc-font-sans);
+  --font-mono: var(--moc-font-mono);
+}</style>`;
 }
 
 function themeStyleBlock(
@@ -295,18 +309,22 @@ function themeStyleBlock(
 :root {
   color-scheme: ${dark ? "dark" : "light"};
 ${vars}
+  --moc-font-sans: ${tokens.fontSans};
+  --moc-font-mono: ${tokens.fontMono};
 }
 :where(*, *::before, *::after) { box-sizing: border-box; }
 :where(html, body) {
   margin: 0;
   background: ${bodyBackground};
   color: var(--foreground);
-  font-family: var(--font-sans);
+  font-family: var(--moc-font-sans, var(--font-sans));
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  font-synthesis-weight: none;
 }
 :where(body) { padding: ${bodyPadding}; }
+:where(code, pre, kbd, samp) { font-family: var(--moc-font-mono, var(--font-mono)); }
 :where(button, input, select, textarea) { font: inherit; color: inherit; }
 </style>`;
 }
@@ -489,7 +507,7 @@ function bridgeScriptBlock(
     var styles = head.getElementsByTagName("style");
     for (var i = 0; i < styles.length; i++) {
       var s = styles[i];
-      if (s.id === "moc-widget-theme" || s.id === "moc-widget-tailwind-config") continue;
+      if (s.id === "moc-widget-theme" || s.id === "moc-widget-fonts" || s.id === "moc-widget-tailwind-config") continue;
       if (s.type === "text/tailwindcss") continue;
       if (s.textContent && s.textContent.length > 0) return true;
     }
@@ -631,8 +649,9 @@ export function buildWidgetDocument(
   const injectTailwind = options.tailwind !== false && !hasExplicitTailwindScript(code);
   const expectTailwind = injectTailwind || hasExplicitTailwindScript(code);
   const parts = [
+    fontStyleBlock(),
     themeStyleBlock(options.dark, options.tokens, chrome, false),
-    injectTailwind ? tailwindHeadBlock(resolveLocalTailwindUrl()) : "",
+    injectTailwind ? tailwindHeadBlock(resolveLocalAssetUrl(tailwindBrowserUrl)) : "",
     bridgeScriptBlock(options.id, options.dark, options.tokens, expectTailwind),
   ].filter(Boolean);
   const injected = parts.join("\n");
