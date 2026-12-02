@@ -126,7 +126,9 @@ async fn connection_retry_is_visible_during_backoff_and_can_be_cancelled() {
     }
     assert!(!task.is_finished());
     h.client
-        .call::<SessionCancel>(SessionCancelParams { session_id: id })
+        .call::<SessionCancel>(SessionCancelParams {
+            session_id: id.clone(),
+        })
         .await
         .unwrap();
     let result = tokio::time::timeout(std::time::Duration::from_secs(3), task)
@@ -141,6 +143,17 @@ async fn connection_retry_is_visible_during_backoff_and_can_be_cancelled() {
             .iter()
             .any(|event| matches!(event, SessionUpdate::Error { .. }))
     );
+    let loaded = h.load(&id).await;
+    let terminal = loaded.entries.last().expect("取消有持久化终态");
+    assert_eq!(
+        terminal.finish_reason,
+        Some(moc_llm::FinishReason::Cancelled)
+    );
+    assert_eq!(terminal.message.role, moc_llm::Role::Custom);
+    assert!(terminal.context_message().is_none(), "终态不进入模型上下文");
+    let persisted = crate::support::transcript_entries(&h, &id).await;
+    let restored = persisted.last().unwrap().transcript_entry().unwrap();
+    assert_eq!(restored, *terminal, "磁盘与历史协议保留同一终态");
     h.close().await;
 }
 

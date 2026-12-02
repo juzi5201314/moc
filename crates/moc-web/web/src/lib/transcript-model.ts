@@ -581,6 +581,16 @@ export function entriesToBlocks(
       });
       continue;
     }
+    // 没有模型响应可承载终态时，core 写入只供展示的空 Custom 记录。
+    if (message.role === "Custom" && entry.finish_reason) {
+      blocks.push({
+        kind: "footer",
+        id: nextId(),
+        atMs: entry.at_ms,
+        finishReason: entry.finish_reason,
+      });
+      continue;
+    }
     // 运行时提醒是模型内部状态，不属于对话，不进对话流。
     if (entry.reminder || message.role === "Custom") {
       continue;
@@ -652,21 +662,22 @@ export function entriesToBlocks(
             lastReasoning.tokens = entry.response.reasoning_tokens;
           }
         }
-        if (hasText && !hasToolCall) {
+        const finishReason = entry.finish_reason ?? undefined;
+        // 旧日志沿用纯文本/空响应尾注；新日志同时恢复仅思考或工具阶段的终止原因。
+        const empty = !hasText && !hasToolCall && !lastReasoning;
+        const abnormalFinish =
+          finishReason &&
+          finishReason !== "Stop" &&
+          finishReason !== "StopSequence" &&
+          finishReason !== "ToolCalls";
+        if ((!hasToolCall && hasText) || empty || abnormalFinish) {
           blocks.push({
             kind: "footer",
             id: nextId(),
             model: entry.response?.model,
             atMs: entry.at_ms,
-          });
-        } else if (!hasText && !hasToolCall && !lastReasoning) {
-          // 兼容历史日志中已落库的空 assistant 回复：保留空尾注以明确提示并支持重试。
-          blocks.push({
-            kind: "footer",
-            id: nextId(),
-            model: entry.response?.model,
-            atMs: entry.at_ms,
-            empty: true,
+            finishReason,
+            ...(empty ? { empty: true } : {}),
           });
         }
         break;
@@ -702,6 +713,15 @@ export function entriesToBlocks(
               version: Number(version),
             });
           }
+        }
+        // EndTurn 工具（Stop）或被取消/崩溃恢复的工具（Cancelled / Interrupted）保留条目级终态尾注。
+        if (entry.finish_reason && entry.finish_reason !== "ToolCalls") {
+          blocks.push({
+            kind: "footer",
+            id: nextId(),
+            atMs: entry.at_ms,
+            finishReason: entry.finish_reason,
+          });
         }
         break;
       }
@@ -1579,12 +1599,22 @@ export function interruptLive(view: SessionView): void {
   clearTransientNotice(view);
   resolveToolPreviews(view);
   if (!view.live && !view.running) return;
+  const live = view.live;
+  const now = Date.now();
+  closeReasoning(view, now);
   for (const block of view.blocks) {
     if (block.kind === "tool" && block.status === "running") block.status = "cancelled";
   }
+  view.blocks.push({
+    kind: "footer",
+    id: nextId(view),
+    model: live?.model,
+    durationMs: live ? now - live.startedAt : undefined,
+    finishReason: "Interrupted",
+    atMs: now,
+  });
   view.live = null;
   view.running = false;
-  pushStatus(view, "warn", t("tm.interrupted"));
 }
 
 export function appendLocalUser(
@@ -1608,10 +1638,44 @@ export function finishLabel(reason: FinishReason | undefined): string {
     Cancelled: "finish.Cancelled",
     Interrupted: "finish.Interrupted",
     LoopDetected: "finish.LoopDetected",
+    MaxTurns: "finish.MaxTurns",
     ContentFilter: "finish.ContentFilter",
     Refusal: "finish.Refusal",
     PauseTurn: "finish.PauseTurn",
   };
   const key = labels[reason];
   return key ? t(key) : ["Stop", "StopSequence", "ToolCalls"].includes(reason) ? "" : reason;
+}
+
+/** 异常结束或中断轮次的外层单行提示文案与语义级别。 */
+export function incompleteNoticeInfo(reason: FinishReason | undefined): {
+  text: string;
+  tone: "warn" | "error";
+} {
+  if (!reason) return { text: t("th.incomplete_interrupted"), tone: "warn" };
+  if (typeof reason === "object") {
+    if (reason.Other === "error") return { text: t("th.incomplete_error"), tone: "error" };
+    if (reason.Other === "compacted") return { text: t("th.incomplete_compacted"), tone: "warn" };
+    return { text: t("th.incomplete_reason", { reason: reason.Other }), tone: "warn" };
+  }
+  switch (reason) {
+    case "Cancelled":
+      return { text: t("th.incomplete_cancelled"), tone: "warn" };
+    case "Interrupted":
+      return { text: t("th.incomplete_interrupted"), tone: "warn" };
+    case "Length":
+      return { text: t("th.incomplete_length"), tone: "warn" };
+    case "LoopDetected":
+      return { text: t("th.incomplete_loop"), tone: "error" };
+    case "MaxTurns":
+      return { text: t("th.incomplete_max_turns"), tone: "warn" };
+    case "ContentFilter":
+      return { text: t("th.incomplete_content_filter"), tone: "error" };
+    case "Refusal":
+      return { text: t("th.incomplete_refusal"), tone: "error" };
+    case "PauseTurn":
+      return { text: t("th.incomplete_paused"), tone: "warn" };
+    default:
+      return { text: t("th.incomplete_reason", { reason }), tone: "warn" };
+  }
 }

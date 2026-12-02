@@ -20,6 +20,7 @@ import {
   syncJobsSnapshot,
   type ToolBlock,
 } from "./transcript-model";
+import { groupTurns } from "./turn";
 
 const INFO: SessionInfo = {
   id: "ses_1",
@@ -156,6 +157,50 @@ describe("工具流式预览", () => {
 });
 
 describe("entriesToBlocks", () => {
+  it("恢复响应与提示级结束原因，续跑输出清除旧终态，正常收尾覆盖中断", () => {
+    const entries: TranscriptEntry[] = [
+      { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "任务" }] } },
+      {
+        id: "a",
+        at_ms: 1000,
+        message: { role: "Assistant", content: [{ Text: "半截回答" }] },
+        finish_reason: "Length",
+      },
+    ];
+    const turn = () => groupTurns(entriesToBlocks(entries))[0];
+    expect(turn().footer?.finishReason).toBe("Length");
+    entries.push({
+      id: "end",
+      at_ms: 2000,
+      message: { role: "Custom", content: [] },
+      finish_reason: "Cancelled",
+    });
+    expect(turn().footer).toMatchObject({ finishReason: "Cancelled", atMs: 2000 });
+    expect(turn().texts).toHaveLength(1);
+    entries.push({
+      id: "retry",
+      at_ms: 3000,
+      message: { role: "Assistant", content: [{ Reasoning: { Text: { text: "继续思考" } } }] },
+    });
+    expect(turn().footer).toBeUndefined();
+    entries.push({
+      id: "call",
+      at_ms: 3500,
+      finish_reason: "Stop",
+      message: {
+        role: "Assistant",
+        content: [{ ToolCall: { id: "call", name: "read", arguments: "{}" } }],
+      },
+    });
+    expect(turn().footer).toBeUndefined(); // 工具调用的 Stop 不代表提示已完成。
+    entries.push({
+      id: "done",
+      at_ms: 4000,
+      message: { role: "Assistant", content: [{ Text: "完成" }] },
+      finish_reason: "Stop",
+    });
+    expect(turn().footer?.finishReason).toBe("Stop");
+  });
   it("恢复 Responses 摘要并且不显示加密数据", () => {
     const blocks = entriesToBlocks(
       [

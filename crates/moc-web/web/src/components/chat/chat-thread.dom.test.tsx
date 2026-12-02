@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { BRIEF_BODY_ROWS } from "@/lib/tool-view";
 import { applyUpdate, createView, entriesToBlocks } from "@/lib/transcript-model";
 import type { JobInfo, SessionInfo, TranscriptEntry } from "@/protocol/types";
+import * as actions from "@/store/actions";
 import * as fileActions from "@/store/files";
 import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
@@ -1012,4 +1013,79 @@ it("空助手回复与历史空条目明确展示错误提示与重试按钮，�
   expect(historyThread.getByText("模型未返回任何内容")).toBeTruthy();
   expect(historyThread.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
   historyThread.unmount();
+});
+
+// 同一轮分别经实时尾注与历史协议恢复，均应在折叠外显示唯一的恢复入口。
+it.each([false, true])("中断原因与 Retry 常显，过程保持折叠，历史回放=%s", async (history) => {
+  useI18n.setState({ locale: "zh" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const retry = vi.spyOn(actions, "retrySession").mockResolvedValue(undefined);
+  for (const [reason, label] of [
+    [undefined, "任务在完成前中断"],
+    ["Cancelled", "任务已取消"],
+    ["Length", "达到输出长度上限，回答未完成"],
+    ["Stop", undefined],
+  ] as const) {
+    const view = createView(info);
+    view.blocks = entriesToBlocks([
+      { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "执行任务" }] } },
+      {
+        id: "a",
+        at_ms: 1000,
+        finish_reason: "ToolCalls",
+        message: {
+          role: "Assistant",
+          content: [
+            { ToolCall: { id: "call", name: "read", arguments: '{"path":"example.txt"}' } },
+          ],
+        },
+      },
+      {
+        id: "t",
+        at_ms: 2000,
+        message: {
+          role: "Tool",
+          content: [{ ToolResult: { tool_call_id: "call", content: "文件内容", is_error: false } }],
+        },
+        finish_reason: history ? reason : undefined,
+      },
+    ]);
+    if (!history && reason) {
+      view.blocks.push({ kind: "footer", id: "f", atMs: 2000, finishReason: reason });
+    }
+    useTranscript.setState({ bySession: { [info.id]: view } });
+    const thread = render(
+      <TooltipProvider>
+        <ChatThread sessionId={info.id} />
+      </TooltipProvider>,
+    );
+    await act(async () => {});
+    expect(thread.getByRole("button", { name: /Worked/ }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(thread.queryByText("文件内容")).toBeNull();
+    if (label) {
+      expect(thread.getByText(label).closest(".opacity-0")).toBeNull();
+      expect(thread.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+      const button = thread.getByRole("button", { name: "Retry" });
+      expect(button.closest(".opacity-0")).toBeNull();
+      fireEvent.click(button);
+      expect(retry).toHaveBeenCalledWith(info.id);
+      // 只读会话仍能看到原因，但不提供写操作。
+      act(() => useTranscript.setState({ bySession: { [info.id]: { ...view, readOnly: true } } }));
+      expect(thread.getByText(label)).toBeTruthy();
+      expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+    } else {
+      expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(thread.queryByText("任务在完成前中断")).toBeNull();
+    }
+    thread.unmount();
+  }
 });

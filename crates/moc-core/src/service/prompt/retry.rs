@@ -113,6 +113,10 @@ pub(crate) fn turn_completed(entries: &[Entry]) -> bool {
             continue;
         };
         return match message.role {
+            Role::Custom if finish_reason.is_some() => matches!(
+                finish_reason,
+                Some(FinishReason::Stop | FinishReason::StopSequence)
+            ),
             Role::Tool => {
                 // 整段连续 Tool 结果：任一条带 Stop 标记即为正常结束
                 //（EndTurn 后同批的「未执行」占位也在这段里）。
@@ -188,6 +192,14 @@ pub(super) async fn trim_failed_tail(
             }
             Entry::Message {
                 message,
+                finish_reason: Some(_),
+                ..
+            } if message.role == Role::Custom => {
+                // 提示级终态只供展示；不能挡住后面的失败响应裁剪，也不能删除已执行的工具结果。
+                tail_start -= 1;
+            }
+            Entry::Message {
+                message,
                 tool: Some(tool),
                 ..
             } if tool.status == ToolStatus::Cancelled => {
@@ -213,7 +225,10 @@ pub(super) async fn trim_failed_tail(
         return Ok(RetryTrim::Nothing);
     };
     // 兼容历史会话中已落库的空 assistant 回复（如旧版本记录的空 Stop）：允许 `/retry` 剪掉重跑。
-    let empty_assistant = message.role == Role::Assistant && !has_visible_output(message);
+    if message.role != Role::Assistant {
+        return Ok(RetryTrim::Nothing);
+    }
+    let empty_assistant = !has_visible_output(message);
     if !finish_reason.as_ref().is_some_and(failed_turn_reason) && !empty_assistant {
         return Ok(RetryTrim::Nothing);
     }

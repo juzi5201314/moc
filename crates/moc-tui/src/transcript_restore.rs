@@ -297,6 +297,7 @@ mod tests {
             agent_result: None,
             job_notice: None,
             response: None,
+            finish_reason: None,
         }
     }
 

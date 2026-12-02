@@ -182,6 +182,7 @@ mod tests {
             reminder: None,
             job_notice: None,
             response: None,
+            finish_reason: None,
         })
     }
 

@@ -443,6 +443,7 @@ impl Entry {
                 at_ms,
                 message,
                 tool,
+                finish_reason,
                 bash,
                 agent,
                 agent_result,
@@ -463,6 +464,7 @@ impl Entry {
                 reminder: reminder.clone(),
                 job_notice: job_notice.clone(),
                 response: response.clone(),
+                finish_reason: finish_reason.clone(),
             }),
             _ => None,
         }

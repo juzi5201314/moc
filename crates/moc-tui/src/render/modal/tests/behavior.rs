@@ -25,6 +25,7 @@ fn rewind_modal_draws_omp_timeline_and_dock_in_buffer() {
                 reminder: None,
                 job_notice: None,
                 response: None,
+                finish_reason: None,
             },
             TranscriptEntry {
                 id: "a1".into(),
@@ -38,6 +39,7 @@ fn rewind_modal_draws_omp_timeline_and_dock_in_buffer() {
                 reminder: None,
                 job_notice: None,
                 response: None,
+                finish_reason: None,
             },
         ],
         vec![],

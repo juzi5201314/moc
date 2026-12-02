@@ -9306,6 +9306,17 @@
           ],
           "description": "用户手动执行的命令；与 agent 工具调用区分，并控制模型可见性。"
         },
+        "finish_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FinishReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。\n空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。"
+        },
         "goal_round": {
           "anyOf": [
             {

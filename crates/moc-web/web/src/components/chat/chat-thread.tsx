@@ -70,7 +70,7 @@ import { type MsgKey, t, useT } from "@/lib/i18n";
 import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
 import { openSessionSketch } from "@/lib/sketch-actions";
-import { type Block, finishLabel } from "@/lib/transcript-model";
+import { type Block, finishLabel, incompleteNoticeInfo } from "@/lib/transcript-model";
 import {
   formatDuration,
   pinnedSegment,
@@ -509,7 +509,11 @@ const TurnView = memo(function TurnView({
         ) : (
           <UserMessage block={turn.user} requireConfirm={!isLastMessage} context={context} />
         ))}
-      {(turn.segments.length > 0 || turn.texts.length > 0 || Boolean(turn.footer) || live) && (
+      {(turn.segments.length > 0 ||
+        turn.texts.length > 0 ||
+        Boolean(turn.footer) ||
+        live ||
+        (last && !context.running && Boolean(turn.user))) && (
         <AssistantTurn
           turn={turn}
           last={last}
@@ -977,9 +981,10 @@ function AssistantTurn({
       : undefined;
   const finish = turn.footer?.finishReason;
   const finishText = finishLabel(finish);
-  const hasErrorNotice = segments.some(
+  const errorNotice = segments.findLast(
     (segment) => segment.kind === "notice" && segment.block.tone === "error",
   );
+  const hasErrorNotice = Boolean(errorNotice);
   // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白。
   const emptyReplyNotice =
     !live &&
@@ -987,10 +992,17 @@ function AssistantTurn({
     segments.length === 0 &&
     turn.texts.length === 0 &&
     Boolean(turn.footer && (finishText || turn.footer.empty));
+  const hasModelOrUserTurn =
+    Boolean(turn.user) ||
+    turn.texts.length > 0 ||
+    turn.activity.some((block) => block.kind === "tool" || block.kind === "reasoning");
   const abnormal =
     !live &&
     last &&
-    (hasErrorNotice || Boolean(finishText) || Boolean(turn.footer?.empty) || !turn.footer);
+    (hasErrorNotice ||
+      Boolean(finishText) ||
+      Boolean(turn.footer?.empty) ||
+      (!turn.footer && hasModelOrUserTurn));
   const commandOnly =
     turn.texts.length === 0 &&
     turn.activity.length > 0 &&
@@ -998,6 +1010,14 @@ function AssistantTurn({
       (block) => block.kind === "bash" || (block.kind === "status" && block.localCommand),
     );
   const canRetry = abnormal && !commandOnly && !context.readOnly && !context.running;
+  // 非正常收尾（取消、中断、长度上限、循环保护或末尾缺 footer）：保持工作流折叠，在外层常显单行原因与 Retry。
+  const incompleteNotice =
+    !live &&
+    !commandOnly &&
+    !hasErrorNotice &&
+    !emptyReplyNotice &&
+    (Boolean(finishText) || (last && !turn.footer && hasModelOrUserTurn));
+  const incompleteInfo = incompleteNotice ? incompleteNoticeInfo(finish) : undefined;
 
   const renderSegment = (segment: Segment): ReactNode => {
     switch (segment.kind) {
@@ -1040,7 +1060,7 @@ function AssistantTurn({
             key={segment.id}
             block={segment.block}
             onRetry={
-              canRetry && segment.block.tone === "error"
+              canRetry && segment === errorNotice
                 ? () => void retrySession(context.sessionId)
                 : undefined
             }
@@ -1131,15 +1151,20 @@ function AssistantTurn({
         />
       )}
 
-      {!live && (hasCopyText || turn.footer || canRetry) && (
-        <div
-          className={cn(
-            "flex items-center gap-0.5 transition-opacity",
-            finishText && !hasErrorNotice && !emptyReplyNotice
-              ? "opacity-100"
-              : "opacity-0 group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100",
-          )}
-        >
+      {incompleteInfo && (
+        <NoticeRow
+          block={{
+            kind: "status",
+            id: `${turn.id}:incomplete`,
+            tone: incompleteInfo.tone,
+            text: incompleteInfo.text,
+          }}
+          onRetry={canRetry ? () => void retrySession(context.sessionId) : undefined}
+        />
+      )}
+
+      {!live && (hasCopyText || turn.footer) && (
+        <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
           {hasCopyText && (
             <IconButton
               label={t("th.copy_reply")}
@@ -1151,18 +1176,8 @@ function AssistantTurn({
               <CopyIcon />
             </IconButton>
           )}
-          {canRetry && (
-            <IconButton
-              label={t("th.retry")}
-              size="xs"
-              onClick={() => void retrySession(context.sessionId)}
-            >
-              <RotateCcwIcon />
-            </IconButton>
-          )}
           <span className="ml-1.5 flex items-baseline gap-1.5 text-2xs text-text-tertiary">
             {turn.footer?.model && <span>{modelName(turn.footer.model)}</span>}
-            {finishText && <span className="text-warn">{finishText}</span>}
             {replyDurationMs !== undefined && (
               <span className="tabular-nums">{formatElapsed(replyDurationMs)}</span>
             )}

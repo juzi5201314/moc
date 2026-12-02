@@ -87,6 +87,10 @@ export function groupTurns(blocks: Block[]): Turn[] {
       continue;
     }
     if (block.kind === "job-notice" && !jobNeedsAttention(block.job)) continue;
+    // 同轮内若在过时的终态尾注后继续产生新的模型输出/工具调用（如续跑重试），清掉旧尾注。
+    if (block.kind === "text" || block.kind === "tool" || block.kind === "reasoning") {
+      current.footer = undefined;
+    }
     if (block.kind === "text") current.texts.push(block);
     else current.activity.push(block);
     pushSegment(current, block);
@@ -326,15 +330,42 @@ export function turnDurationMs(turn: Turn): number | undefined {
   return startedAt === undefined ? undefined : Math.max(1000, turn.footer.atMs - startedAt);
 }
 
+/** 推算一组活动或正文块中最晚的结束时间戳（用于缺 footer 的中断轮补算已工作时长）。 */
+function lastActivityEndMs(
+  blocks: readonly Block[],
+  texts: readonly TextBlock[] = [],
+): number | undefined {
+  let latest: number | undefined;
+  const push = (ms: number | undefined) => {
+    if (ms !== undefined && (latest === undefined || ms > latest)) latest = ms;
+  };
+  for (const block of blocks) {
+    if (block.kind === "tool" || block.kind === "reasoning") {
+      if (block.atMs !== undefined) push(block.atMs + (block.durationMs ?? 0));
+    } else if (block.kind === "text") {
+      push(block.endMs ?? block.startMs);
+    } else if ("atMs" in block && block.atMs !== undefined) {
+      push(block.atMs);
+    }
+  }
+  for (const block of texts) {
+    push(block.endMs ?? block.startMs);
+  }
+  return latest;
+}
+
 /**
  * 外层「工作了」的时长：与内层同一口径，算到最终回复的首个增量；
  * 没有最终回复或缺首字时间窗时止于 footer 时刻（与 workParts 末段一致，避免同轮重试、
- * 续跑或重连后 footer.durationMs 只计入最后一次提示而比内层段更短）；缺起始时刻时退回整轮耗时。
+ * 续跑或重连后 footer.durationMs 只计入最后一次提示而比内层段更短）；
+ * 缺 footer 的中断轮退回最后一个有时间戳的活动结束时刻；全缺时退回整轮耗时。
  */
 export function workDurationMs(turn: Turn, final: TextBlock | undefined): number | undefined {
   const startedAt = turnStartMs(turn);
-  const endMs = final?.startMs ?? turn.footer?.atMs;
-  if (endMs !== undefined && startedAt !== undefined) return Math.max(1000, endMs - startedAt);
+  const endMs = final?.startMs ?? turn.footer?.atMs ?? lastActivityEndMs(turn.activity, turn.texts);
+  if (endMs !== undefined && startedAt !== undefined && endMs >= startedAt) {
+    return Math.max(1000, endMs - startedAt);
+  }
   return turnDurationMs(turn);
 }
 
@@ -384,7 +415,7 @@ export function workParts(turn: Turn): TurnPart[] {
     run.segments.push(segment);
     if (segment.kind === "activity") run.blocks.push(...segment.blocks);
   }
-  close(turn.footer?.atMs);
+  close(turn.footer?.atMs ?? (run ? lastActivityEndMs(run.blocks) : undefined));
   return parts;
 }
 

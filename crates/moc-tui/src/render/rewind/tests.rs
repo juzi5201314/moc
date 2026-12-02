@@ -21,6 +21,7 @@ fn rewind_modal_panels_render_with_rounded_borders() {
                 reminder: None,
                 job_notice: None,
                 response: None,
+                finish_reason: None,
             },
             TranscriptEntry {
                 id: "entry-2".into(),
@@ -34,6 +35,7 @@ fn rewind_modal_panels_render_with_rounded_borders() {
                 reminder: None,
                 job_notice: None,
                 response: None,
+                finish_reason: None,
             },
         ],
         vec![],

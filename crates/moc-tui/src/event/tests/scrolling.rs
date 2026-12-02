@@ -226,6 +226,7 @@ async fn rewind_wheel_scrolls_timeline_not_selection() {
         reminder: None,
         job_notice: None,
         response: None,
+        finish_reason: None,
     };
     let mut state = crate::modal::RewindState::default();
     state.set_entries((0..30).map(entry).collect(), vec![]);

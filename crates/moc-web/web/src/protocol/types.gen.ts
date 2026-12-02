@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 83d7823c2c8ce049
+// schema sha256: 604cac3435694f23
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -4443,6 +4443,11 @@ export interface TranscriptEntry {
    * 用户手动执行的命令；与 agent 工具调用区分，并控制模型可见性。
    */
   bash?: BashCommand | null;
+  /**
+   * 该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。
+   * 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
+   */
+  finish_reason?: FinishReason | null;
   /**
    * goal 续跑轮的来源元信息；`None` 表示非续跑消息。
    */

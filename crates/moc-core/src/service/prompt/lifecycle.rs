@@ -147,6 +147,7 @@ pub(crate) async fn run_prompt_with_lock(
     // 否则 pause 取消后轮还没收完就 resume，会被晚到的摘位盖掉续跑状态。
     let goal_armed_snapshot = runtime.goal_armed.snapshot();
     let scoped_ctx = ctx.with_cancel(guard.cancel.clone());
+    let sequence_before = record.state.lock().await.prompt_sequence;
     let result = run_prompt_locked(
         Arc::clone(&inner),
         &scoped_ctx,
@@ -205,6 +206,11 @@ pub(crate) async fn run_prompt_with_lock(
     };
     *runtime.guard.lock() = None;
     *runtime.goal_active_round.lock() = None;
+    let finish_reason = match &result {
+        Ok(outcome) => outcome.finish_reason.clone(),
+        Err(_) if ctx.cancel().is_cancelled() => FinishReason::Cancelled,
+        Err(_) => FinishReason::Other("error".into()),
+    };
     // 推送失败只影响前端能否看到，不能跳过后面的清理：steering 复位、修复工具调用配对、
     // 写入补充消息和广播解锁都必须执行。
     let finished = match &result {
@@ -227,7 +233,7 @@ pub(crate) async fn run_prompt_with_lock(
                 SessionUpdate::PromptFinished {
                     prompt_id: crate::ids::prompt_id(record.state.lock().await.prompt_sequence),
                     message: Message::default(),
-                    finish_reason: FinishReason::Other("error".into()),
+                    finish_reason: finish_reason.clone(),
                     usage: Usage::default(),
                 },
             )
@@ -245,6 +251,32 @@ pub(crate) async fn run_prompt_with_lock(
     repair_pending_calls(&inner, &session_id, &record)
         .await
         .map_err(to_rpc)?;
+    // 模型响应的结束原因不一定等于提示终态：等待请求、工具执行及守卫阶段都可能停止。
+    // 仅为真正启动过的提示补齐缺失终态，避免输入校验失败或拒绝重试改写上一轮的状态。
+    let needs_finish = {
+        let state = record.state.lock().await;
+        (result.is_ok() || state.prompt_sequence != sequence_before)
+            && state
+                .transcript
+                .last()
+                .and_then(|entry| entry.finish_reason.as_ref())
+                != Some(&finish_reason)
+    };
+    if needs_finish {
+        inner
+            .sessions
+            .append_message(
+                &session_id,
+                Message {
+                    role: moc_llm::Role::Custom,
+                    content: Vec::new().into(),
+                },
+                None,
+                Some(finish_reason),
+            )
+            .await
+            .map_err(to_rpc)?;
+    }
     for entry in super::super::management::drain_steering(&inner, &session_id, true)
         .await
         .map_err(to_rpc)?

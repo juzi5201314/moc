@@ -152,8 +152,7 @@ async fn commit_prepared(
         is_error: outcome.is_error,
         images: outcome.images.clone(),
     };
-    // EndTurn 工具（yield/exit_plan）的结果带上「正常结束」标记：transcript 尾部
-    // 据此区分已完成回合与「工具跑完、下一次模型请求失败」——条目级字段，不进协议。
+    // EndTurn 工具（yield/exit_plan）的结果带上「正常结束」标记，供历史回放和重试判断。
     let finish_reason = (outcome.control == ToolControl::EndTurn).then_some(FinishReason::Stop);
     inner
         .sessions
