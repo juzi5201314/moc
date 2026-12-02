@@ -3,7 +3,7 @@
 import { nanoid } from "nanoid";
 import { create } from "zustand";
 import type { SketchDocument } from "@/components/sketch/types";
-import { pasteToken, type TextPaste } from "@/lib/pastes";
+import { createPaste, pasteToken, type TextPaste } from "@/lib/pastes";
 import { remapFileRefs, remapImageRefs, uniqueRefName } from "@/lib/refs";
 import type { ImageSource, InputPart, PromptMode } from "@/protocol/types";
 
@@ -53,6 +53,7 @@ export type ComposerState = {
   pending: Record<string, PendingItem[]>;
   setText: (sessionId: string, text: string) => void;
   addPaste: (sessionId: string, paste: TextPaste) => void;
+  updatePaste: (sessionId: string, id: string, content: string) => void;
   removePaste: (sessionId: string, id: string) => void;
   addImage: (sessionId: string, image: Attachment) => void;
   /** 原地更新已有图片附件（草图二次编辑/底图标注替换模式，保持 `#N` 序号不变）。 */
@@ -90,6 +91,22 @@ export const useComposer = create<ComposerState>()((set) => ({
         drafts: {
           ...state.drafts,
           [sessionId]: { ...draft, pastes: [...(draft.pastes ?? []), paste] },
+        },
+      };
+    }),
+  updatePaste: (sessionId, id, content) =>
+    set((state) => {
+      const draft = state.drafts[sessionId];
+      if (!draft) return {};
+      return {
+        drafts: {
+          ...state.drafts,
+          [sessionId]: {
+            ...draft,
+            pastes: draft.pastes?.map((paste) =>
+              paste.id === id ? createPaste(id, content) : paste,
+            ),
+          },
         },
       };
     }),

@@ -1696,6 +1696,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             <PastePreviews
               pastes={visiblePastes}
               imageCount={images.length}
+              onChange={(id, content) => useComposer.getState().updatePaste(draftKey, id, content)}
               onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
             />
 

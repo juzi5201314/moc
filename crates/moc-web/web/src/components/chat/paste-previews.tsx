@@ -15,10 +15,12 @@ import type { TextPaste } from "@/lib/pastes";
 export function PastePreviews({
   pastes,
   imageCount,
+  onChange,
   onRemove,
 }: {
   pastes: readonly TextPaste[];
   imageCount: number;
+  onChange: (id: string, content: string) => void;
   onRemove: (id: string) => void;
 }) {
   const t = useT();
@@ -51,7 +53,13 @@ export function PastePreviews({
                   </span>
                 </button>
               </DialogTrigger>
-              <DialogContent className="sm:max-w-3xl">
+              <DialogContent
+                className="sm:max-w-3xl"
+                onOpenAutoFocus={(event) => {
+                  event.preventDefault();
+                  (event.target as HTMLElement).focus();
+                }}
+              >
                 <DialogHeader>
                   <DialogTitle>
                     {label} · {t("cb.pasted_text")}
@@ -60,9 +68,14 @@ export function PastePreviews({
                     {stats} · {t("cb.paste_hint")}
                   </DialogDescription>
                 </DialogHeader>
-                <pre className="max-h-[65dvh] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-code p-4 text-mono text-foreground">
-                  {paste.content}
-                </pre>
+                <textarea
+                  aria-label={`${t("cb.pasted_text")} ${label}`}
+                  value={paste.content}
+                  onChange={(event) => onChange(paste.id, event.target.value)}
+                  rows={paste.lines}
+                  spellCheck={false}
+                  className="field-sizing-content max-h-[65dvh] w-full min-w-0 resize-none overflow-auto whitespace-pre-wrap break-all rounded-xl border-0 bg-code p-4 font-mono text-mono tracking-normal text-foreground outline-none"
+                />
               </DialogContent>
             </Dialog>
             <Button

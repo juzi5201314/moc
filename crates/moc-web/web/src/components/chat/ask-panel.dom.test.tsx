@@ -209,7 +209,11 @@ it("多题单选自动推进、按题隔离补充草稿并强校验全题后带�
   expect(useComposer.getState().drafts[SESSION_ID]?.text).toBe("普通消息草稿");
 });
 
-it("大文本粘贴显示胶囊和预览，发送时原样还原且不影响图片序号", () => {
+it.each([
+  { mode: "不编辑", edited: undefined },
+  { mode: "修改全文", edited: "  修改😀\n\t第二行 [paste#untouched]\n " },
+  { mode: "清空全文", edited: "" },
+])("大文本粘贴$mode后发送当前内容，预览同步且不影响图片序号", ({ edited }) => {
   const send = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
   const original = "  第一行\r\n第二行\r\n第三行\r\n最后一行  ";
   const view = render(
@@ -234,14 +238,44 @@ it("大文本粘贴显示胶囊和预览，发送时原样还原且不影响图�
     }),
   );
   expect(editor.textContent).toBe("#2");
-  fireEvent.click(view.getByRole("button", { name: "粘贴文本 #2" }));
-  expect(view.getByRole("dialog").querySelector("pre")?.textContent).toBe(original);
+  const trigger = view.getByRole("button", { name: "粘贴文本 #2" });
+  fireEvent.click(trigger);
+  const preview = view.getByRole("textbox", { name: "粘贴文本 #2" }) as HTMLTextAreaElement;
+  expect(preview.value).toBe(original.replaceAll("\r\n", "\n"));
+  expect(preview.readOnly).toBe(false);
+  expect(document.activeElement).toBe(view.getByRole("dialog"));
+  const draftBefore = useComposer.getState().drafts[SESSION_ID];
+  // 只查看预览不触发 textarea 的换行归一化，发送时仍保留原文。
+  expect(draftBefore.pastes?.[0].content).toBe(original);
+  if (edited !== undefined) {
+    fireEvent.change(preview, { target: { value: edited } });
+    const draft = useComposer.getState().drafts[SESSION_ID];
+    expect(draft.text).toBe(draftBefore.text);
+    expect(draft.images).toBe(draftBefore.images);
+    expect(draft.pastes?.[0]).toMatchObject({
+      id: draftBefore.pastes?.[0].id,
+      content: edited,
+      lines: edited ? 3 : 1,
+      characters: edited ? 30 : 0,
+      preview: edited,
+    });
+    expect(trigger.textContent).toContain(edited);
+    expect(view.getByRole("dialog").textContent).toContain(
+      edited ? "3 行 · 30 字符" : "1 行 · 0 字符",
+    );
+    fireEvent.click(view.getByRole("button", { name: "Close" }));
+    fireEvent.click(trigger);
+    expect((view.getByRole("textbox", { name: "粘贴文本 #2" }) as HTMLTextAreaElement).value).toBe(
+      edited,
+    );
+  }
   fireEvent.click(view.getByRole("button", { name: "Close" }));
   fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+  const sent = edited ?? original;
   expect(send).toHaveBeenCalledWith(
     SESSION_ID,
     [
-      { type: "text", text: original },
+      ...(sent ? [{ type: "text", text: sent }] : []),
       { type: "image", source: { Url: "data:image/png;base64,AAAA" } },
     ],
     {},
@@ -267,6 +301,15 @@ it("Ask 补充文本引用隔离保存，删除后不带入回答", () => {
   });
   expect(buildAskResult(request, {}, useComposer.getState().drafts).answers[0].custom).toBe(
     original,
+  );
+  expect(useComposer.getState().drafts[SESSION_ID]).toBeUndefined();
+  fireEvent.click(view.getByRole("button", { name: "粘贴文本 #1" }));
+  fireEvent.change(view.getByRole("textbox", { name: "粘贴文本 #1" }), {
+    target: { value: "修改后的补充\n保留尾部空格 " },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Close" }));
+  expect(buildAskResult(request, {}, useComposer.getState().drafts).answers[0].custom).toBe(
+    "修改后的补充\n保留尾部空格 ",
   );
   expect(useComposer.getState().drafts[SESSION_ID]).toBeUndefined();
   fireEvent.click(view.getByRole("button", { name: "移除文本引用 #1" }));
