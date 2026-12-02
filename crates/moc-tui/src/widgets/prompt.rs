@@ -1,6 +1,6 @@
 //! 输入框状态与编辑逻辑：多行编辑、历史、粘贴 chip 与图片 chip。
 //!
-//! 大粘贴（≥ 4 行或 10 KB）收成 `[paste#N]` 占位，再粘相同内容展开为原文；
+//! 大粘贴（≥ 4 行或 1,000 字符）收成 `[paste#N]` 内部占位，显示为 `#N` 胶囊；
 //! 图片收成 `[image#N]` 占位，发送时拆成 `InputPart::Image`。占位是普通
 //! 文本——光标、选择、发送展开都以纯文本运算，不需要幽灵字符协议。
 //!
@@ -15,10 +15,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::history::HISTORY_MAX;
 use crate::render::wrap::str_width;
 
-/// 粘贴超过该行数时 chip 化。
+/// 粘贴达到该行数时 chip 化，与 Web 保持一致。
 const PASTE_CHIP_LINES: usize = 4;
-/// 粘贴超过该字节数时 chip 化。
-const PASTE_CHIP_BYTES: usize = 10_000;
+/// 按 Unicode 标量计数，避免中文和 emoji 提前触发阈值。
+const PASTE_CHIP_CHARS: usize = 1_000;
 /// 已提交图片存档的总字节上限：单张图可上 20 MiB，不限顶会把常驻内存顶爆。
 const ARCHIVE_MAX_BYTES: usize = 24 * 1024 * 1024;
 
@@ -54,9 +54,11 @@ pub(crate) fn cursor_next(text: &str, cursor: usize) -> usize {
 
 /// 文本粘贴 chip。
 #[derive(Debug, Clone)]
-struct PasteChip {
-    id: u32,
-    content: std::sync::Arc<str>,
+pub(crate) struct PasteChip {
+    pub id: u32,
+    pub content: std::sync::Arc<str>,
+    pub lines: usize,
+    pub characters: usize,
 }
 
 /// 图片 chip（剪贴板读到的图像）。
@@ -86,8 +88,6 @@ pub struct PromptState {
     /// 浏览历史时暂存的编辑中草稿。
     stash: String,
     next_chip_id: u32,
-    /// 最近一次粘贴的内容（再粘展开用）。
-    last_paste: Option<std::sync::Arc<str>>,
     /// 最近一次逐字键入后的光标：光标仍停在这里时，覆盖它的引用 token 还在输入中，不成形为控件。
     pub typed_at: Option<usize>,
     /// 当前文本里引用控件的字节范围（升序、不重叠）；光标整体跨过、删除整体删掉。
@@ -122,7 +122,7 @@ impl PromptState {
     ///
     /// 图片占位保留 `[image#N]` 原样：历史、转写展示与发送拆分的共用形态。
     pub fn expanded_text(&self) -> String {
-        self.expand_all_chips(self.text.clone())
+        self.expand_all_chips(&self.text)
     }
 
     /// 移出当前草稿而不复制图片，也不带走输入历史。
@@ -134,7 +134,6 @@ impl PromptState {
             pastes: std::mem::take(&mut self.pastes),
             images: std::mem::take(&mut self.images),
             next_chip_id: self.next_chip_id,
-            last_paste: self.last_paste.take(),
             ..Default::default()
         }
     }
@@ -222,7 +221,14 @@ impl PromptState {
         self.pastes
             .iter()
             .find(|chip| chip.id == id)
-            .map(|chip| chip.content.lines().count().max(1))
+            .map(|chip| chip.lines)
+    }
+
+    /// 删除占位后立即从预览消失，草稿切换时仍保留载荷。
+    pub(crate) fn attached_pastes(&self) -> impl Iterator<Item = &PasteChip> {
+        self.pastes
+            .iter()
+            .filter(|chip| self.text.contains(&format!("[paste#{}]", chip.id)))
     }
 
     fn atomic_ending_at(&self, position: usize) -> Option<std::ops::Range<usize>> {
@@ -266,25 +272,27 @@ impl PromptState {
 
     /// 插入一段文本（bracketed paste 的文本分支在此判定 chip 化）。
     pub fn insert_text(&mut self, content: &str) {
-        let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
-        // 与最近一次粘贴相同：展开最近的 paste chip（repaste-to-expand）
-        if self.last_paste.as_deref() == Some(normalized.as_str()) && self.expand_latest_paste() {
-            self.last_paste = None;
-            return;
+        let mut lines = 1;
+        let mut characters = 0;
+        let mut previous = '\0';
+        for ch in content.chars() {
+            characters += 1;
+            if ch == '\r' || (ch == '\n' && previous != '\r') {
+                lines += 1;
+            }
+            previous = ch;
         }
-        if normalized.matches('\n').count() + 1 >= PASTE_CHIP_LINES
-            || normalized.len() > PASTE_CHIP_BYTES
-        {
+        if lines >= PASTE_CHIP_LINES || characters >= PASTE_CHIP_CHARS {
             let id = self.chip_id();
             self.pastes.push(PasteChip {
                 id,
-                content: normalized.into(),
+                content: content.into(),
+                lines,
+                characters,
             });
-            let placeholder = format!("[paste#{id}]");
-            self.insert_str_raw(&placeholder);
-            self.last_paste = self.pastes.last().map(|chip| chip.content.clone());
+            self.insert_str_raw(&format!("[paste#{id}]"));
         } else {
-            self.insert_str_raw(&normalized);
+            self.insert_str_raw(&content.replace("\r\n", "\n").replace('\r', "\n"));
         }
     }
 
@@ -342,25 +350,6 @@ impl PromptState {
             .find('\n')
             .map_or(self.text.len(), |index| self.cursor + index);
         self.cursor = line_end;
-    }
-
-    /// 展开最近插入的 paste 占位为原文。
-    fn expand_latest_paste(&mut self) -> bool {
-        let Some(chip) = self.pastes.last() else {
-            return false;
-        };
-        let placeholder = format!("[paste#{}]", chip.id);
-        let Some(position) = self.text.find(&placeholder) else {
-            return false;
-        };
-        let content = chip.content.clone();
-        self.pastes.pop();
-        let start = position;
-        let end = position + placeholder.len();
-        self.text.replace_range(start..end, &content);
-        self.cursor = start + content.len();
-        self.break_history_browse();
-        true
     }
 
     /// 删除光标前一个字符；光标前恰是 chip 占位时删除整个占位。
@@ -771,21 +760,38 @@ impl PromptState {
         self.cursor = 0;
         self.break_history_browse();
         let recorded = self.record_history(&history).then_some(history);
-        (self.expand_all_chips(text), recorded)
+        (self.expand_all_chips(&text), recorded)
     }
 
-    /// 展开文本里的全部占位。
-    fn expand_all_chips(&self, mut text: String) -> String {
-        for chip in &self.pastes {
-            let placeholder = format!("[paste#{}]", chip.id);
-            text = text.replace(&placeholder, &chip.content);
+    /// 只扫描草稿占位一次；原文中的标记不再展开。
+    fn expand_all_chips(&self, text: &str) -> String {
+        let mut expanded = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find("[paste#") {
+            expanded.push_str(&rest[..start]);
+            rest = &rest[start..];
+            let Some(end) = rest.find(']') else { break };
+            let marker = &rest[..=end];
+            let paste = rest[7..end].parse::<u32>().ok().and_then(|id| {
+                self.pastes
+                    .iter()
+                    .find(|chip| chip.id == id && marker == format!("[paste#{id}]"))
+            });
+            expanded.push_str(paste.map_or(marker, |chip| chip.content.as_ref()));
+            rest = &rest[end + 1..];
         }
-        text
+        expanded.push_str(rest);
+        expanded
     }
 
     /// 构造发送的 `InputPart` 序列：文本按图片占位切分。
     pub fn build_input_parts(&mut self) -> Vec<InputPart> {
-        let (text, _) = self.take_committed_text();
+        let history = self.expanded_text();
+        self.archive_images_for(&history);
+        self.record_history(&history);
+        let text = std::mem::take(&mut self.text);
+        self.cursor = 0;
+        self.break_history_browse();
         let mut parts = Vec::new();
         let mut plain = String::new();
         let mut rest = text.as_str();
@@ -805,7 +811,7 @@ impl PromptState {
                 plain.push_str(&rest[..index]);
                 if !plain.trim().is_empty() {
                     parts.push(InputPart::Text {
-                        text: std::mem::take(&mut plain),
+                        text: self.expand_all_chips(&std::mem::take(&mut plain)),
                     });
                 }
                 parts.push(InputPart::Image {
@@ -824,9 +830,12 @@ impl PromptState {
 
         plain.push_str(rest);
         if !plain.trim().is_empty() || parts.is_empty() {
-            parts.push(InputPart::Text { text: plain });
+            parts.push(InputPart::Text {
+                text: self.expand_all_chips(&plain),
+            });
         }
         self.images.clear();
+        self.pastes.clear();
         parts
     }
 
@@ -910,6 +919,43 @@ pub(crate) fn edit_input(
 #[cfg(test)]
 mod tests {
     use super::PromptState;
+
+    #[test]
+    fn large_pastes_preserve_original_text_and_do_not_expand_nested_markers() {
+        let mut prompt = PromptState::default();
+        let original = "  第一行\r\n第二行\r第三行 [paste#2] [image#3]\n末尾  ";
+        prompt.insert_text(original);
+        prompt.insert_text("甲\n乙\n丙\n丁");
+        prompt.insert_image("image/png".into(), "AAAA".into());
+        assert_eq!(prompt.text, "[paste#1][paste#2][image#3]");
+        assert_eq!(prompt.attached_pastes().count(), 2);
+        let parts = prompt.build_input_parts();
+        assert!(
+            matches!(&parts[0], moc_protocol::methods::InputPart::Text { text } if text == &format!("{original}甲\n乙\n丙\n丁"))
+        );
+        assert!(matches!(
+            &parts[1],
+            moc_protocol::methods::InputPart::Image { .. }
+        ));
+        assert_eq!(parts.len(), 2);
+        assert_eq!(prompt.attached_pastes().count(), 0);
+    }
+
+    #[test]
+    fn large_pastes_use_character_threshold_and_repeat_as_separate_chips() {
+        let mut prompt = PromptState::default();
+        prompt.insert_text(&"中".repeat(999));
+        assert_eq!(prompt.text, "中".repeat(999));
+        prompt.clear();
+        let original = "😀".repeat(1_000);
+        prompt.insert_text(&original);
+        prompt.insert_text(&original);
+        assert_eq!(prompt.text, "[paste#1][paste#2]");
+        prompt.backspace();
+        assert_eq!(prompt.attached_pastes().count(), 1);
+        let mut draft = prompt.take_draft();
+        assert_eq!(draft.take_committed_text().0, original);
+    }
 
     #[test]
     fn vertical_movement_preserves_grapheme_column() {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createView } from "@/lib/transcript-model";
 import type { AskParams, SessionInfo } from "@/protocol/types";
+import * as actions from "@/store/actions";
 import { buildAskResult, useAsk } from "@/store/ask";
 import { askDraftKey, useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
@@ -206,4 +207,71 @@ it("多题单选自动推进、按题隔离补充草稿并强校验全题后带�
   expect(useAsk.getState().byRequest[request.request_id]).toBeUndefined();
   expect(useComposer.getState().drafts[q2Key]).toBeUndefined();
   expect(useComposer.getState().drafts[SESSION_ID]?.text).toBe("普通消息草稿");
+});
+
+it("大文本粘贴显示胶囊和预览，发送时原样还原且不影响图片序号", () => {
+  const send = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
+  const original = "  第一行\r\n第二行\r\n第三行\r\n最后一行  ";
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  const editor = view.container.querySelector(".cm-content") as HTMLElement;
+  fireEvent.paste(editor, {
+    clipboardData: {
+      getData: (type: string) => (type === "text/plain" ? original : ""),
+      files: [],
+    },
+  });
+  expect(editor.textContent).toBe("#1");
+  expect(view.getByRole("button", { name: "粘贴文本 #1" })).toBeTruthy();
+  act(() =>
+    useComposer.getState().addImage(SESSION_ID, {
+      id: "photo",
+      name: "photo.png",
+      source: { Url: "data:image/png;base64,AAAA" },
+    }),
+  );
+  expect(editor.textContent).toBe("#2");
+  fireEvent.click(view.getByRole("button", { name: "粘贴文本 #2" }));
+  expect(view.getByRole("dialog").querySelector("pre")?.textContent).toBe(original);
+  fireEvent.click(view.getByRole("button", { name: "Close" }));
+  fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+  expect(send).toHaveBeenCalledWith(
+    SESSION_ID,
+    [
+      { type: "text", text: original },
+      { type: "image", source: { Url: "data:image/png;base64,AAAA" } },
+    ],
+    {},
+  );
+  expect(useComposer.getState().drafts[SESSION_ID]?.text).toBe("");
+});
+
+it("Ask 补充文本引用隔离保存，删除后不带入回答", () => {
+  const request = multiAsk();
+  useTranscript.setState((state) => ({ asks: { ...state.asks, [SESSION_ID]: [request] } }));
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  const original = "一\n二\n三\n四\n";
+  const editor = view.container.querySelector(".cm-content") as HTMLElement;
+  fireEvent.paste(editor, {
+    clipboardData: {
+      getData: (type: string) => (type === "text/plain" ? original : ""),
+      files: [],
+    },
+  });
+  expect(buildAskResult(request, {}, useComposer.getState().drafts).answers[0].custom).toBe(
+    original,
+  );
+  expect(useComposer.getState().drafts[SESSION_ID]).toBeUndefined();
+  fireEvent.click(view.getByRole("button", { name: "移除文本引用 #1" }));
+  expect(
+    buildAskResult(request, {}, useComposer.getState().drafts).answers[0].custom,
+  ).toBeUndefined();
+  expect(view.queryByRole("button", { name: "粘贴文本 #1" })).toBeNull();
 });

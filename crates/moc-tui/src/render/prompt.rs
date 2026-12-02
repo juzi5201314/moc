@@ -141,6 +141,39 @@ pub(super) fn draw_chip(
     );
 }
 
+/// 文本附件预览放在输入框上方，正文只取可见宽度，避免每帧复制大段粘贴。
+pub(super) fn draw_paste_previews(frame: &mut Frame, app: &App, area: Rect) {
+    let mut lines = Vec::new();
+    for paste in app.prompt.attached_pastes().take(3) {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" #{} ", paste.id),
+                Style::new()
+                    .fg(app.theme.text_primary)
+                    .bg(app.theme.bg_highlight),
+            ),
+            Span::styled(
+                format!("  {} 行 · {} 字符", paste.lines, paste.characters),
+                Style::new().fg(app.theme.text_secondary),
+            ),
+        ]));
+        let preview: String = paste
+            .content
+            .chars()
+            .take(usize::from(area.width))
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        lines.push(Line::from(Span::styled(
+            format!(
+                " {}",
+                wrap::truncate(preview, usize::from(area.width.saturating_sub(2)))
+            ),
+            Style::new().fg(app.theme.text_secondary),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
 pub(super) fn draw_prompt(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.is_empty() {
         return;

@@ -52,6 +52,14 @@ import {
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { t, useT } from "@/lib/i18n";
 import { leadSelector, parseSelector } from "@/lib/models";
+import {
+  createPaste,
+  expandPastes,
+  isLargePaste,
+  pasteSpans,
+  pasteToken,
+  type TextPaste,
+} from "@/lib/pastes";
 import { useRefInfo } from "@/lib/ref-inspect";
 import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
 import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
@@ -112,6 +120,9 @@ import {
 } from "./composer-parts";
 import { ModelPicker } from "./model-select-popover";
 
+import { PastePreviews } from "./paste-previews";
+
+const EMPTY_PASTES: TextPaste[] = [];
 const EMPTY_PENDING: PendingItem[] = [];
 const EMPTY_FILES: ComposerFile[] = [];
 const EMPTY_ASKS: AskParams[] = [];
@@ -134,7 +145,12 @@ function isSupportedImageFile(file: File): boolean {
 }
 /** 输入框内复制时随文本带上的引用载荷：图片与文件附件，粘贴到任意输入框都指向原内容。 */
 const REFS_MIME = "application/x-moc-refs";
-type RefsPayload = { text: string; images: ComposerAttachment[]; files: ComposerFile[] };
+type RefsPayload = {
+  text: string;
+  images: ComposerAttachment[];
+  files: ComposerFile[];
+  pastes?: TextPaste[];
+};
 /** 输入以 `/plan` 加空白开头即视为确认命令；其后的文本留作 plan 模式下的草稿。 */
 const PLAN_PREFIX = /^\/plan\s+/;
 
@@ -311,6 +327,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const text = draft?.text ?? "";
   const images = draft?.images ?? [];
   const files = draft?.files ?? EMPTY_FILES;
+  const pastes = draft?.pastes ?? EMPTY_PASTES;
+  const textPastes = useMemo(() => pasteSpans(text, pastes), [text, pastes]);
+  const visiblePastes = useMemo(
+    () => [...new Map(textPastes.map(({ paste }) => [paste.id, paste])).values()],
+    [textPastes],
+  );
   const isDraft = sessionId === "draft-session";
   const bashMode = !askExpanded && text.startsWith("!");
   const model = parseSelector(leadSelector(info?.model ?? ""), models).model;
@@ -411,77 +433,91 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     [spans],
   );
   const refInfo = useRefInfo(isDraft ? null : sessionId, resourceTokens);
-  const chips: EditorChip[] = spans.flatMap((span): EditorChip[] => {
-    const at = { from: span.from, to: span.to };
-    if (span.kind === "command" && parsedCommand) {
-      const chipArgs = parsedCommand.chipArgs.map((arg) => arg.value);
-      const lastDesc =
-        parsedCommand.chipArgs.at(-1)?.matchedChoice?.description ||
-        parsedCommand.command.description;
-      const detail = parsedCommand.editable
-        ? lastDesc
-          ? `${lastDesc} · ${t("cmd.click_to_edit")}`
-          : t("cmd.click_to_edit")
-        : parsedCommand.command.description;
-      return [
-        {
-          ...at,
-          chip: {
-            kind: "command",
-            label: parsedCommand.typedName,
-            args: chipArgs.length > 0 ? chipArgs : undefined,
-            detail,
-            interactive: parsedCommand.editable,
-            active: chipEditorOpen,
+  const chips: EditorChip[] = spans
+    .filter((span) => !textPastes.some((paste) => span.from < paste.to && paste.from < span.to))
+    .flatMap((span): EditorChip[] => {
+      const at = { from: span.from, to: span.to };
+      if (span.kind === "command" && parsedCommand) {
+        const chipArgs = parsedCommand.chipArgs.map((arg) => arg.value);
+        const lastDesc =
+          parsedCommand.chipArgs.at(-1)?.matchedChoice?.description ||
+          parsedCommand.command.description;
+        const detail = parsedCommand.editable
+          ? lastDesc
+            ? `${lastDesc} · ${t("cmd.click_to_edit")}`
+            : t("cmd.click_to_edit")
+          : parsedCommand.command.description;
+        return [
+          {
+            ...at,
+            chip: {
+              kind: "command",
+              label: parsedCommand.typedName,
+              args: chipArgs.length > 0 ? chipArgs : undefined,
+              detail,
+              interactive: parsedCommand.editable,
+              active: chipEditorOpen,
+            },
           },
-        },
-      ];
-    }
-    if (span.kind === "image") {
-      const image = images[Number(span.token.slice(1)) - 1];
-      return image
+        ];
+      }
+      if (span.kind === "image") {
+        const image = images[Number(span.token.slice(1)) - 1];
+        return image
+          ? [
+              {
+                ...at,
+                chip: {
+                  kind: "image",
+                  label: span.token,
+                  detail: image.name,
+                  thumb: imageUrl(image.source),
+                },
+              },
+            ]
+          : [];
+      }
+      if (span.kind === "file-ref") {
+        const file = files.find((entry) => entry.name === span.token.slice(1));
+        if (!file) return [];
+        const where = file.path ?? (file.uploading ? t("cb.uploading") : t("cb.file_pending"));
+        return [
+          {
+            ...at,
+            chip: {
+              kind: "file-ref",
+              label: file.name,
+              iconPath: file.path ?? file.name,
+              detail: `${where} · ${formatBytes(file.size)}`,
+            },
+          },
+        ];
+      }
+      const info = refInfo(span.token);
+      return info
         ? [
             {
               ...at,
               chip: {
-                kind: "image",
-                label: span.token,
-                detail: image.name,
-                thumb: imageUrl(image.source),
+                ...info,
+                iconPath: span.token.startsWith("@") ? (info.detail ?? info.label) : span.token,
               },
             },
           ]
         : [];
-    }
-    if (span.kind === "file-ref") {
-      const file = files.find((entry) => entry.name === span.token.slice(1));
-      if (!file) return [];
-      const where = file.path ?? (file.uploading ? t("cb.uploading") : t("cb.file_pending"));
-      return [
-        {
-          ...at,
-          chip: {
-            kind: "file-ref",
-            label: file.name,
-            iconPath: file.path ?? file.name,
-            detail: `${where} · ${formatBytes(file.size)}`,
-          },
-        },
-      ];
-    }
-    const info = refInfo(span.token);
-    return info
-      ? [
-          {
-            ...at,
-            chip: {
-              ...info,
-              iconPath: span.token.startsWith("@") ? (info.detail ?? info.label) : span.token,
-            },
-          },
-        ]
-      : [];
-  });
+    });
+  for (const { from, to, paste } of textPastes) {
+    chips.push({
+      from,
+      to,
+      chip: {
+        kind: "paste",
+        label: `#${images.length + visiblePastes.indexOf(paste) + 1}`,
+        detail: `${t("cb.pasted_text")} · ${t("cb.paste_stats", paste)}`,
+      },
+    });
+  }
+  chips.sort((left, right) => left.from - right.from);
   // 指纹不含缩略图 data URL（可能几 MB），图片身份由 id 表达。
   const chipsKey = `${chips
     .map(
@@ -914,7 +950,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const composer = useComposer.getState();
       const current = composer.drafts[draftKey] ?? { text: "", images: [], files: [] };
       const absorbed = absorbRefs(current, payload);
-      composer.restore(draftKey, { ...current, images: absorbed.images, files: absorbed.files });
+      composer.restore(draftKey, {
+        ...current,
+        images: absorbed.images,
+        files: absorbed.files,
+        pastes: absorbed.pastes,
+      });
       view.dispatch(view.state.replaceSelection(absorbed.text), {
         userEvent: "input.paste",
         scrollIntoView: true,
@@ -923,11 +964,22 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       return true;
     }
     const pasted = [...data.files];
-    if (pasted.length === 0) return false;
-    void addFiles(pasted);
-    // 图文混贴时保留文字原生插入；纯文件或文件管理器带上的同名文本（如 macOS Finder 复制文件）则拦截，避免把文件名贴进输入框。
-    const plain = data.getData("text/plain").replace(/\r\n/g, "\n").trim();
-    if (plain && plain !== pasted.map((file) => file.name).join("\n")) return false;
+    if (pasted.length > 0) void addFiles(pasted);
+    const plain = data.getData("text/plain");
+    const fileNamesOnly =
+      pasted.length > 0 &&
+      plain.replace(/\r\n/g, "\n").trim() === pasted.map((file) => file.name).join("\n");
+    if (!fileNamesOnly && isLargePaste(plain)) {
+      const paste = createPaste(nanoid(), plain);
+      useComposer.getState().addPaste(draftKey, paste);
+      view.dispatch(view.state.replaceSelection(pasteToken(paste.id)), {
+        userEvent: "input.paste",
+        scrollIntoView: true,
+      });
+      event.preventDefault();
+      return true;
+    }
+    if (pasted.length === 0 || (plain.trim() && !fileNamesOnly)) return false;
     event.preventDefault();
     return true;
   };
@@ -939,7 +991,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const refs = scanRefs(slice, { imageCount: images.length, fileNames }).filter(
       (span) => span.kind === "image" || span.kind === "file-ref",
     );
-    if (refs.length === 0 || !event.clipboardData) return false;
+    const selectedPastes = [
+      ...new Map(pasteSpans(slice, pastes).map(({ paste }) => [paste.id, paste])).values(),
+    ];
+    if ((refs.length === 0 && selectedPastes.length === 0) || !event.clipboardData) return false;
     const picked: ComposerAttachment[] = [];
     const order = new Map<number, number>();
     for (const span of refs) {
@@ -954,12 +1009,13 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const payload: RefsPayload = {
       text: remapImageRefs(slice, images.length, (n) => order.get(n) ?? n),
       images: picked,
+      pastes: selectedPastes,
       // 还没上传的浏览器文件无法跨输入框传递，只带有路径的文件。
       files: files
         .filter((file) => names.has(file.name) && file.path)
         .map(({ id, name, size, path }) => ({ id, name, size, path })),
     };
-    event.clipboardData.setData("text/plain", slice);
+    event.clipboardData.setData("text/plain", expandPastes(slice, pastes));
     event.clipboardData.setData(REFS_MIME, JSON.stringify(payload));
     event.preventDefault();
     if (cut) view.dispatch(view.state.replaceSelection(""), { userEvent: "delete.cut" });
@@ -990,7 +1046,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     alternate = false,
     mode: "queue" | "active" = alternate !== queueOnEnter ? "queue" : "active",
   ) => {
-    const trimmed = text.trim();
+    const trimmed = expandPastes(text.trim(), pastes);
     if (!canSend) return;
 
     if (bashMode && !attached) {
@@ -1025,7 +1081,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       void sendPrompt(
         sessionId,
         input,
-        uploads.length > 0 ? { uploads: { files: uploads, draft: { text, images, files } } } : {},
+        uploads.length > 0
+          ? { uploads: { files: uploads, draft: { text, images, files, pastes } } }
+          : {},
       );
       return;
     }
@@ -1635,6 +1693,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 permission={isDraft ? draftPermission : info?.permission}
               />
             )}
+            <PastePreviews
+              pastes={visiblePastes}
+              imageCount={images.length}
+              onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
+            />
 
             {images.length > 0 && (
               <Attachments variant="grid" className="px-3 pt-3">

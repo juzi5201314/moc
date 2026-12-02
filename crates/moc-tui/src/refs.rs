@@ -244,9 +244,7 @@ fn placeholders(text: &str) -> Vec<(Range<usize>, RefKind, u32)> {
 /// 输入框里的全部引用控件，按位置升序、互不重叠。
 pub fn prompt_refs(app: &App) -> Vec<RefChip> {
     let text = app.prompt_text();
-    if text.starts_with('!') {
-        return Vec::new();
-    }
+    let bash = text.starts_with('!');
     let prompt = &app.prompt;
     // 光标停在逐字键入的位置上时，覆盖它的 token 还在输入中，不成形。
     let typing = prompt.typed_at == Some(prompt.cursor);
@@ -255,7 +253,7 @@ pub fn prompt_refs(app: &App) -> Vec<RefChip> {
     };
     let mut chips = Vec::new();
     let token = text.split_whitespace().next().unwrap_or_default();
-    if token.starts_with('/') && app.commands.resolve(token).is_some() {
+    if !bash && token.starts_with('/') && app.commands.resolve(token).is_some() {
         let start = text.len() - text.trim_start().len();
         chips.push(RefChip {
             range: start..start + token.len(),
@@ -266,10 +264,10 @@ pub fn prompt_refs(app: &App) -> Vec<RefChip> {
     for (range, kind, id) in placeholders(text) {
         let label = match kind {
             RefKind::Image if prompt.images.iter().any(|chip| chip.id == id) => {
-                format!("image {id}")
+                format!("#{id}")
             }
             RefKind::Paste => match prompt.paste_lines(id) {
-                Some(lines) => format!("paste {id} · {lines} lines"),
+                Some(_) => format!("#{id}"),
                 None => continue,
             },
             _ => continue,
@@ -281,7 +279,7 @@ pub fn prompt_refs(app: &App) -> Vec<RefChip> {
         .as_ref()
         .map(|session| session.id.as_str())
         .unwrap_or_default();
-    for (range, token) in resource_tokens(text) {
+    for (range, token) in resource_tokens(text).filter(|_| !bash) {
         if let Some(Some(info)) = app.refs.get(session, token) {
             chips.push(RefChip {
                 range,
@@ -290,7 +288,7 @@ pub fn prompt_refs(app: &App) -> Vec<RefChip> {
             });
         }
     }
-    chips.retain(|chip| live(&chip.range));
+    chips.retain(|chip| matches!(chip.kind, RefKind::Paste | RefKind::Image) || live(&chip.range));
     normalize(chips)
 }
 

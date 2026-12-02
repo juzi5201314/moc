@@ -125,11 +125,15 @@ pub fn draw(frame: &mut Frame, app: &mut App, view: &mut ScrollbackView) {
     let content_rows = u16::try_from(content_rows)
         .unwrap_or(PROMPT_BORDER_ROWS)
         .min(prompt_cap);
+    // 预览最多占 6 行；小终端优先保住转写与输入框。
+    let paste_rows = (app.prompt.attached_pastes().take(3).count() as u16 * 2)
+        .min(rows.saturating_sub(chrome + content_rows + 3));
     let [
         header_area,
         _gap_top,
         scroll_area,
         _gap_bottom,
+        paste_area,
         prompt_area,
         status_area,
     ] = Layout::vertical([
@@ -137,6 +141,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, view: &mut ScrollbackView) {
         Constraint::Length(u16::from(header_rows > 0)),
         Constraint::Min(3),
         Constraint::Length(1),
+        Constraint::Length(paste_rows),
         Constraint::Length(PROMPT_BORDER_ROWS + content_rows),
         Constraint::Length(status_rows),
     ])
@@ -235,6 +240,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, view: &mut ScrollbackView) {
     // 折叠的提问卡占住输入框位：输入框本体（含光标）不画，
     // 细条由 draw_ask_modal 以 prompt_area 为锚补画在最后。
     if !matches!(app.modal, Some(Modal::Ask { parked: true, .. })) {
+        prompt::draw_paste_previews(frame, app, inset(paste_area, MARGIN_X));
         draw_prompt(frame, app, prompt_area);
     }
     if status_rows > 0 {

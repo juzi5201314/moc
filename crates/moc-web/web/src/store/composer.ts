@@ -3,6 +3,7 @@
 import { nanoid } from "nanoid";
 import { create } from "zustand";
 import type { SketchDocument } from "@/components/sketch/types";
+import { pasteToken, type TextPaste } from "@/lib/pastes";
 import { remapFileRefs, remapImageRefs, uniqueRefName } from "@/lib/refs";
 import type { ImageSource, InputPart, PromptMode } from "@/protocol/types";
 
@@ -40,12 +41,19 @@ export type PendingItem = {
   mode?: PromptMode;
 };
 
-export type Draft = { text: string; images: Attachment[]; files: ComposerFile[] };
+export type Draft = {
+  text: string;
+  images: Attachment[];
+  files: ComposerFile[];
+  pastes?: TextPaste[];
+};
 
 export type ComposerState = {
   drafts: Record<string, Draft>;
   pending: Record<string, PendingItem[]>;
   setText: (sessionId: string, text: string) => void;
+  addPaste: (sessionId: string, paste: TextPaste) => void;
+  removePaste: (sessionId: string, id: string) => void;
   addImage: (sessionId: string, image: Attachment) => void;
   /** 原地更新已有图片附件（草图二次编辑/底图标注替换模式，保持 `#N` 序号不变）。 */
   updateImage: (sessionId: string, id: string, patch: Partial<Omit<Attachment, "id">>) => void;
@@ -75,6 +83,28 @@ export const useComposer = create<ComposerState>()((set) => ({
     set((state) => ({
       drafts: { ...state.drafts, [sessionId]: { ...(state.drafts[sessionId] ?? EMPTY), text } },
     })),
+  addPaste: (sessionId, paste) =>
+    set((state) => {
+      const draft = state.drafts[sessionId] ?? EMPTY;
+      return {
+        drafts: {
+          ...state.drafts,
+          [sessionId]: { ...draft, pastes: [...(draft.pastes ?? []), paste] },
+        },
+      };
+    }),
+  removePaste: (sessionId, id) =>
+    set((state) => {
+      const draft = state.drafts[sessionId];
+      if (!draft) return {};
+      // 保留载荷供编辑器撤销恢复；预览只显示正文中仍被引用的文本。
+      return {
+        drafts: {
+          ...state.drafts,
+          [sessionId]: { ...draft, text: draft.text.replaceAll(pasteToken(id), "") },
+        },
+      };
+    }),
   addImage: (sessionId, image) =>
     set((state) => {
       const draft = state.drafts[sessionId] ?? EMPTY;
@@ -233,10 +263,7 @@ function sameImage(left: ImageSource, right: ImageSource): boolean {
  * 把另一份内容（队列项、剪贴板）的图片与文件并入草稿，并改写其文本里的引用：
  * 图片接在已有图片之后（同内容复用原序号），文件同路径复用、重名改名。
  */
-export function absorbRefs(
-  base: Draft,
-  extra: { text: string; images: Attachment[]; files: ComposerFile[] },
-): Draft {
+export function absorbRefs(base: Draft, extra: Draft): Draft {
   const images = [...base.images];
   const imageMap = new Map<number, number>();
   extra.images.forEach((image, index) => {
@@ -262,5 +289,20 @@ export function absorbRefs(
     extra.files.map((file) => file.name),
     (name) => fileMap.get(name) ?? name,
   );
-  return { text, images, files };
+  const pastes = [...(base.pastes ?? [])];
+  const pasteMap = new Map<string, string>();
+  for (const paste of extra.pastes ?? []) {
+    const id = nanoid();
+    pastes.push({ ...paste, id });
+    pasteMap.set(paste.id, id);
+  }
+  return {
+    text: text.replace(/\[paste#([\w-]+)\]/g, (token, id: string) => {
+      const next = pasteMap.get(id);
+      return next ? pasteToken(next) : token;
+    }),
+    images,
+    files,
+    pastes,
+  };
 }

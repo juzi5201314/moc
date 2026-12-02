@@ -3,6 +3,7 @@
 // 直接复用主输入框的编辑器、图片、草图、上传与 @ 引用能力，且不干扰普通会话草稿。
 
 import { create } from "zustand";
+import { expandPastes } from "@/lib/pastes";
 import type { AskParams, AskQuestion, AskResult } from "@/protocol/types";
 import { askDraftKey, type Draft, toAttachments, useComposer } from "./composer";
 
@@ -149,7 +150,7 @@ export function buildAskResult(
     answers: request.questions.map((question) => {
       const picked = selected[question.id] ?? [];
       const draft = drafts[askDraftKey(request.request_id, question.id)];
-      const custom = draft?.text.trim() ?? "";
+      const custom = expandPastes(draft?.text.trim() ?? "", draft?.pastes);
       const attachments = draft ? toAttachments(draft.images, draft.files) : [];
       return {
         id: question.id,
