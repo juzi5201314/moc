@@ -4,6 +4,7 @@ import { RefText } from "@/components/chat/ref-text";
 import { PlanMarkdown } from "@/components/plan/plan-markdown";
 import { clearRefInspectCache } from "@/lib/ref-inspect";
 import { rpc } from "@/protocol/client";
+import { rawFileUrl } from "@/lib/web-api";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { CodeBlock, highlightCode } from "./code-block";
@@ -137,6 +138,79 @@ describe("MessageResponse GitHub 风格渲染", () => {
     expect(bad.container.querySelector("svg.moc-svg-figure")).toBeNull();
   });
 
+  it("正文图片和图片链接解析本地路径与会话资源，并可打开灯箱", async () => {
+    clearRefInspectCache();
+    openFile.mockClear();
+    useTabs.setState({ active: "other-session" });
+    useTranscript.setState((state) => ({
+      bySession: {
+        ...state.bySession,
+        "s-image": { info: { cwd: "/repo" } } as never,
+      },
+    }));
+    const callSpy = vi.spyOn(rpc, "call").mockResolvedValue({
+      refs: [{ kind: "artifact", label: "截图.png", detail: "/session/browser/截图.png" }],
+    });
+    const cases = [
+      ["![截图](/repo/截图.png)", "/repo/截图.png"],
+      ["![截图](<images/截图 1.png>)", "/repo/images/截图 1.png"],
+      ["![截图](file:///repo/a%2520b.png)", "/repo/a%20b.png"],
+      ["![截图](artifact://browser/截图.png)", "/session/browser/截图.png"],
+      ["[截图](artifact://browser/截图.png)", "/session/browser/截图.png"],
+      ["[截图](images/截图.png)", "/repo/images/截图.png"],
+      ["![截图][shot]\n\n[shot]: images/截图.png", "/repo/images/截图.png"],
+      ["[截图][shot]\n\n[shot]: images/截图.png", "/repo/images/截图.png"],
+      ["[![截图](images/截图.png)](images/截图.png)", "/repo/images/截图.png"],
+    ];
+    try {
+      for (const [source, path] of cases) {
+        const view = render(<MessageResponse sessionId="s-image">{source}</MessageResponse>);
+        const image = await view.findByRole("img", { name: "截图" });
+        expect(image.getAttribute("src")).toBe(rawFileUrl(path));
+        expect(image.closest("button")?.parentElement?.closest("a, button")).toBeNull();
+        fireEvent.click(image);
+        const dialog = view.getByRole("dialog");
+        expect(dialog.querySelector("img")?.getAttribute("src")).toBe(rawFileUrl(path));
+        fireEvent.keyDown(dialog, { key: "Escape" });
+        await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+        view.unmount();
+      }
+      expect(callSpy).toHaveBeenCalledWith("resource/inspect", {
+        session_id: "s-image",
+        refs: ["artifact://browser/截图.png"],
+      });
+      expect(openFile).not.toHaveBeenCalled();
+
+      const plan = render(
+        <PlanMarkdown sessionId="s-image" markdown="![截图](artifact://browser/截图.png)" />,
+      );
+      expect((await plan.findByRole("img")).getAttribute("src")).toBe(
+        rawFileUrl("/session/browser/截图.png"),
+      );
+      plan.unmount();
+    } finally {
+      callSpy.mockRestore();
+      clearRefInspectCache();
+    }
+  });
+
+  it("外部图片保持原地址，加载失败后更换图片可恢复", async () => {
+    const view = render(
+      <MessageResponse>{"![远程截图](https://example.com/first.png)"}</MessageResponse>,
+    );
+    const image = await view.findByRole("img", { name: "远程截图" });
+    expect(image.getAttribute("src")).toBe("https://example.com/first.png");
+    fireEvent.error(image);
+    expect(view.queryByRole("img")).toBeNull();
+    expect(view.container.textContent).toContain("远程截图");
+    view.rerender(
+      <MessageResponse>{"![新截图](https://example.com/second.png)"}</MessageResponse>,
+    );
+    expect((await view.findByRole("img", { name: "新截图" })).getAttribute("src")).toBe(
+      "https://example.com/second.png",
+    );
+    view.unmount();
+  });
   it.each([
     "[源码](src/main.rs)",
     "[源码](./src/main.rs)",

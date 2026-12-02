@@ -12,6 +12,7 @@ import remarkGfm from "remark-gfm";
 
 import {
   createMarkdownAnchor,
+  MarkdownImage,
   MarkdownSessionContext,
   markdownRefRewrite,
   ValidatedInlineUriCode,
@@ -147,6 +148,7 @@ const components = {
   pre: Pre,
   code: Code,
   a: PlanAnchor,
+  img: MarkdownImage,
   br: MarkdownBreak,
   strong: mark("strong", "strong"),
   hr: mark("hr", "horizontal-rule"),

@@ -14,6 +14,7 @@ import {
   useContext,
   useMemo,
 } from "react";
+import { ProseImage } from "@/components/common/prose-image";
 import {
   ProseRefChipInner,
   ProseRefLink,
@@ -39,6 +40,7 @@ import {
   splitLineRef,
 } from "@/lib/file-target";
 import { useRefLookup } from "@/lib/ref-inspect";
+import { rawFileUrl } from "@/lib/web-api";
 import type { ResourceRefInfo } from "@/protocol/types";
 import { openFile, revealDir } from "@/store/files";
 import { useTabs } from "@/store/tabs";
@@ -108,6 +110,61 @@ function useMarkdownSession() {
   return { sessionId, inspectSessionId, cwd };
 }
 
+/** 图片仅按可预览格式识别；行号引用仍保留文件导航语义。 */
+function isImageTarget(parsed: ParsedLink): boolean {
+  const path = parsed.target.kind === "fs" ? parsed.target.path : parsed.target.uri;
+  return (
+    !parsed.isDir &&
+    parsed.line === undefined &&
+    /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i.test(path)
+  );
+}
+
+/** 内部图片必须先解析为真实文件，再经带认证的字节通道加载，不能把资源 URI 直接交给浏览器。 */
+export function MarkdownImage({
+  src,
+  alt,
+  title,
+}: {
+  src?: string;
+  alt?: string;
+  title?: string;
+  node?: unknown;
+}) {
+  const { inspectSessionId, cwd } = useMarkdownSession();
+  const source =
+    src?.startsWith(`/${FS_SENTINEL}`) || src?.startsWith(`/${RESOURCE_SENTINEL}`)
+      ? src.slice(1)
+      : src;
+  const parsed = resolveAnchorTarget(source, cwd);
+  const uri = parsed?.target.kind === "resource" ? parsed.target.uri : null;
+  const tokens = useMemo(() => (uri ? [uri] : EMPTY_TOKENS), [uri]);
+  const lookup = useRefLookup(inspectSessionId, tokens);
+  let imageSrc: string | undefined;
+  let pending = false;
+  if (parsed?.target.kind === "fs") {
+    imageSrc = rawFileUrl(parsed.target.path);
+  } else if (uri) {
+    const state = lookup(uri);
+    pending = Boolean(inspectSessionId) && state.status === "pending";
+    // 仅文件型资源的 detail 是路径；工具与技能根的 detail 是说明文字。
+    if (
+      state.status === "valid" &&
+      state.info.detail &&
+      (state.info.kind === "artifact" ||
+        state.info.kind === "local" ||
+        (state.info.kind === "skill" && uri.slice("skill://".length).includes("/")))
+    ) {
+      imageSrc = rawFileUrl(state.info.detail);
+    }
+  } else if (src && /^(?:https?:\/\/|data:image\/|blob:)/i.test(src)) {
+    imageSrc = src;
+  }
+  return (
+    <ProseImage key={imageSrc ?? src} src={imageSrc} alt={alt} title={title} pending={pending} />
+  );
+}
+
 function openParsedTarget(sessionId: string | null, parsed: ParsedLink) {
   const id = sessionId ?? useTabs.getState().active;
   if (!id) return;
@@ -150,15 +207,31 @@ export const markdownRefRewrite = () => (tree: MarkdownAstNode) => {
     } else if (isLinkNode && isRelativeFileLink(node.url)) {
       node.url = `${FS_SENTINEL}${node.url}`;
     }
+    // rehype-harden 不接受图片的纯 fragment；加根路径保持为安全的相对 URL。
+    if (
+      node.type === "image" &&
+      (node.url.startsWith(FS_SENTINEL) || node.url.startsWith(RESOURCE_SENTINEL))
+    ) {
+      node.url = `/${node.url}`;
+    }
   };
 
   const walk = (node: MarkdownAstNode) => {
+    // 图片已自带灯箱入口，去掉 Markdown 外层链接，避免嵌套可交互控件。
+    if (
+      (node.type === "link" || node.type === "linkReference") &&
+      node.children?.length === 1 &&
+      (node.children[0].type === "image" || node.children[0].type === "imageReference")
+    ) {
+      const image = node.children[0];
+      Object.assign(node, image, { children: undefined, url: image.url });
+    }
     if (node.type === "definition" && node.identifier && !definitions.has(node.identifier)) {
       definitions.set(node.identifier, node);
-    } else if (node.type === "linkReference") {
+    } else if (node.type === "linkReference" || node.type === "imageReference") {
       references.push(node);
     }
-    rewriteUrl(node, node.type === "link");
+    rewriteUrl(node, node.type === "link" || node.type === "image");
 
     const children = node.children;
     if (!children || children.length === 0) return;
@@ -199,10 +272,12 @@ export const markdownRefRewrite = () => (tree: MarkdownAstNode) => {
 
   for (const node of references) {
     const definition = node.identifier ? definitions.get(node.identifier) : undefined;
-    if (definition?.url && isRelativeFileLink(definition.url)) {
-      node.type = "link";
-      node.url = `${FS_SENTINEL}${definition.url}`;
+    if (!definition?.url) continue;
+    if (node.type === "imageReference" || isRelativeFileLink(definition.url)) {
+      node.type = node.type === "imageReference" ? "image" : "link";
+      node.url = definition.url;
       node.title = definition.title;
+      rewriteUrl(node, true);
     }
   }
 };
@@ -256,6 +331,9 @@ export function createMarkdownAnchor(BuiltinAnchor?: ComponentType<MarkdownAncho
         endLine: autoParts.endLine,
       };
       const lineBadge = formatLineBadge(autoParts.line, autoParts.endLine);
+      if (isImageTarget(target)) {
+        return <MarkdownImage src={autoParts.path} alt={state.info.label} />;
+      }
       const tooltip = formatResourceTooltip(target, cwd, state.info);
       return (
         <ProseRefLink
@@ -277,6 +355,9 @@ export function createMarkdownAnchor(BuiltinAnchor?: ComponentType<MarkdownAncho
 
     // 2. 显式本地文件/目录与内部资源链接。
     if (parsed) {
+      if (isImageTarget(parsed)) {
+        return <MarkdownImage src={href} alt={plainChildText(children)} />;
+      }
       if (parsed.target.kind === "resource" && inspectUri) {
         const state = lookup(inspectUri);
         // core 明确确认该内部资源不存在：不渲染成误导性的引用胶囊，退化为普通文字。

@@ -17,6 +17,7 @@ import {
 import {
   createMarkdownAnchor,
   type MarkdownAnchorProps,
+  MarkdownImage,
   MarkdownSessionContext,
   markdownRefRewrite,
   ValidatedInlineUriCode,
@@ -348,6 +349,7 @@ const MarkdownCode: NonNullable<Components["code"]> = (props) => {
 
 const messageComponents: Components = {
   a: MarkdownAnchor,
+  img: MarkdownImage,
   code: MarkdownCode,
   br: MarkdownBreak,
 };
