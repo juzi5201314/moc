@@ -28,6 +28,7 @@ pub(crate) struct PendingSteering {
 pub(crate) struct AppliedSteering {
     pub id: u64,
     pub text: String,
+    pub entry_id: String,
 }
 
 #[derive(Default)]
@@ -162,11 +163,15 @@ pub(super) async fn drain_steering(
     let mut applied = Vec::with_capacity(pending.len());
     for entry in pending {
         let text = entry.message.text();
-        inner
+        let appended = inner
             .sessions
             .append_message(session, entry.message, None, None)
             .await?;
-        applied.push(AppliedSteering { id: entry.id, text });
+        applied.push(AppliedSteering {
+            id: entry.id,
+            text,
+            entry_id: appended.id().to_owned(),
+        });
     }
     Ok(applied)
 }

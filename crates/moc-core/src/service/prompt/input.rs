@@ -21,6 +21,7 @@ pub(super) struct Prepared {
     pub(super) model: crate::ResolvedModel,
     pub(super) replay_calls: Option<Vec<moc_llm::ToolCall>>,
     pub(super) user_message: Option<Message>,
+    pub(super) user_entry_id: Option<String>,
     pub(super) plugins: Arc<moc_plugin::PluginHost>,
     pub(super) engine: moc_protocol::SessionEngine,
     pub(super) mode: crate::service::mode::Mode,
@@ -197,6 +198,7 @@ pub(super) async fn prepare(
     };
     let first_prompt =
         matches!(run, PromptRun::Normal | PromptRun::AgentUserWake) && state_snapshot.prompt_sequence == 0;
+    let mut user_entry_id = None;
     if let Some(user_message) = &user_message {
         match &agent_meta {
             Some(meta) => {
@@ -235,11 +237,12 @@ pub(super) async fn prepare(
                         .map_err(protocol_to_rpc)?;
                 }
                 None => {
-                    inner
+                    let entry = inner
                         .sessions
                         .append_message(&params.session_id, user_message.clone(), None, None)
                         .await
                         .map_err(to_rpc)?;
+                    let entry_id = entry.id().to_owned();
                     if run == PromptRun::AgentUserWake {
                         update
                             .emit(
@@ -247,11 +250,13 @@ pub(super) async fn prepare(
                                 SessionUpdate::SteeringApplied {
                                     id: 0,
                                     text: user_message.text(),
+                                    entry_id: Some(entry_id.clone()),
                                 },
                             )
                             .await
                             .map_err(protocol_to_rpc)?;
                     }
+                    user_entry_id = Some(entry_id);
                 }
             },
         }
@@ -273,6 +278,7 @@ pub(super) async fn prepare(
         model,
         replay_calls,
         user_message,
+        user_entry_id,
         plugins,
         engine,
         mode,

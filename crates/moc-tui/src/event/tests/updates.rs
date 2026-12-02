@@ -574,6 +574,7 @@ async fn foreign_session_updates_are_dropped_and_recycled() {
             prompt_id: "prompt_old".into(),
             model: "test/model".into(),
             at_ms: 0,
+            user_entry_id: None,
         },
     );
     assert!(!app.prompt_running, "旧会话的 PromptStarted 不得复位新会话");

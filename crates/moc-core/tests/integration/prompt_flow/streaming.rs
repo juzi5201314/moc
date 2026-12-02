@@ -227,13 +227,21 @@ async fn authentication_failure_finishes_prompt_and_allows_recovery() {
             .count(),
         1
     );
-    let started = updates
+    let (started, user_entry_id) = updates
         .iter()
         .find_map(|update| match update {
-            SessionUpdate::PromptStarted { prompt_id, .. } => Some(prompt_id),
+            SessionUpdate::PromptStarted {
+                prompt_id,
+                user_entry_id,
+                ..
+            } => Some((prompt_id, user_entry_id)),
             _ => None,
         })
         .expect("请求已经开始");
+    assert!(
+        user_entry_id.is_some(),
+        "普通用户提示的 PromptStarted 必须携带落库的 user_entry_id"
+    );
     let finishes: Vec<_> = updates
         .iter()
         .filter_map(|update| match update {

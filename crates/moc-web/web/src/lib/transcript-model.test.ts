@@ -9,7 +9,9 @@ import type {
   TranscriptEntry,
 } from "@/protocol/types";
 import {
+  appendLocalUser,
   applyUpdate,
+  attachEntryIds,
   createView,
   entriesToBlocks,
   historyDiffs,
@@ -1213,6 +1215,63 @@ describe("applyUpdate", () => {
     );
     expect(view.blocks.filter((block) => block.kind === "text")).toMatchObject([
       { text: "\n\n完成", startMs: 600, endMs: 600 },
+    ]);
+  });
+
+  it("prompt_started 与 steering_applied 立即写入 entryId，attachEntryIds 跳过合成用户条目并补齐附件", () => {
+    const view = createView(INFO);
+    appendLocalUser(view, "/skill:demo @src/app.ts", []);
+    applyUpdate(view, {
+      type: "prompt_started",
+      prompt_id: "p1",
+      model: "m1",
+      at_ms: 100,
+      user_entry_id: "u1",
+    });
+    applyUpdate(view, {
+      type: "steering_applied",
+      id: 2,
+      text: "补充要求",
+      entry_id: "u2",
+    });
+    expect(view.blocks.filter((block) => block.kind === "user")).toMatchObject([
+      { text: "/skill:demo @src/app.ts", entryId: "u1" },
+      { text: "补充要求", entryId: "u2" },
+    ]);
+
+    // 即使后端存在合成 User 条目（agent/goal_round），也不应阻塞旧核心兜底回填或已绑定消息的附件同步。
+    appendLocalUser(view, "第三条", []);
+    attachEntryIds(view.blocks, [
+      {
+        id: "u1",
+        at_ms: 100,
+        message: {
+          role: "User",
+          content: [
+            { Text: "<system-reminder>rewritten</system-reminder>" },
+            { Text: '<moc-attachment path="src/app.ts" kind="file">\n...\n</moc-attachment>' },
+          ],
+        },
+      },
+      {
+        id: "u3",
+        at_ms: 200,
+        message: { role: "User", content: [{ Text: "第三条" }] },
+      },
+      {
+        id: "goal_1",
+        at_ms: 250,
+        goal_round: { goal_id: "g1", revision: 1, round: 1 },
+        message: { role: "User", content: [{ Text: "继续目标" }] },
+      },
+    ]);
+    expect(view.blocks.filter((block) => block.kind === "user")).toMatchObject([
+      {
+        entryId: "u1",
+        attachments: [{ path: "src/app.ts", kind: "file" }],
+      },
+      { entryId: "u2" },
+      { entryId: "u3" },
     ]);
   });
 });

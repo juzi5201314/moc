@@ -7331,6 +7331,13 @@
             "type": {
               "const": "prompt_started",
               "type": "string"
+            },
+            "user_entry_id": {
+              "description": "本次提示落库的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -8295,6 +8302,13 @@
         {
           "description": "一条补充消息已经由 core 写入当前会话。\n\n前端在收到它之前只能把消息放在待发送区；收到后应把对应项移入转写。\n`id` 是 `session/steer` 返回的 core ID，`text` 仅用于事件先于 RPC\n响应到达时兜底展示。",
           "properties": {
+            "entry_id": {
+              "description": "已写入会话的用户消息 entry ID；旧 core 缺省为 `None`。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "description": "core 分配的 steering ID。",
               "format": "uint64",

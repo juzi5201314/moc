@@ -726,16 +726,24 @@ function toolResultText(message: Message): string {
     .join("");
 }
 
+function isPlainUserEntry(entry: TranscriptEntry): boolean {
+  return (
+    entry.message.role === "User" &&
+    !entry.bash &&
+    !entry.agent &&
+    !entry.agent_result &&
+    !entry.job_notice &&
+    !entry.goal_round &&
+    !entry.reminder
+  );
+}
+
 /**
- * 直播阶段插入的用户块与正文块没有 entry id；提示结束后按最新一页的条目从后往前
- * 补上。回退（用户块）与「从这里分叉」（正文块）都依赖它。
+ * 直播阶段插入的用户块与正文块没有 entry id 时，提示结束后按历史条目从后往前补上；
+ * 即使已通过 `prompt_started` / `steering_applied` 拿到 entry id，也会借此补齐 `@` 附件。
  */
 export function attachEntryIds(blocks: Block[], entries: TranscriptEntry[]): void {
-  backfill(
-    blocks,
-    entries.filter((entry) => entry.message.role === "User" && !entry.bash),
-    "user",
-  );
+  backfill(blocks, entries.filter(isPlainUserEntry), "user");
   backfill(
     blocks,
     entries.filter(
@@ -751,23 +759,57 @@ function fingerprint(text: string): string {
 }
 
 function backfill(blocks: Block[], entries: TranscriptEntry[], kind: "user" | "text"): void {
+  if (entries.length === 0) return;
+  const assigned = new Set<string>();
+  for (const block of blocks) {
+    if (block.kind === kind && block.entryId) assigned.add(block.entryId);
+  }
   let cursor = entries.length - 1;
   for (let index = blocks.length - 1; index >= 0 && cursor >= 0; index--) {
     const block = blocks[index];
     if (block.kind !== kind || (block.kind !== "user" && block.kind !== "text")) continue;
     if (kind === "text" && !block.text.trim()) continue;
     if (block.entryId) {
-      while (cursor >= 0 && entries[cursor].id !== block.entryId) cursor--;
-      cursor--;
+      let found = cursor;
+      while (found >= 0 && entries[found].id !== block.entryId) found--;
+      if (found >= 0) {
+        if (block.kind === "user") {
+          const attachments = messageAttachments(entries[found].message);
+          if (attachments.length > 0) block.attachments = attachments;
+        }
+        cursor = found - 1;
+      }
       continue;
     }
-    if (fingerprint(messageText(entries[cursor].message)) === fingerprint(block.text)) {
-      block.entryId = entries[cursor].id;
-      if (block.kind === "user") {
-        block.attachments = messageAttachments(entries[cursor].message);
-      }
-      cursor--;
+    const fp = fingerprint(block.text);
+    let matched = cursor;
+    while (
+      matched >= 0 &&
+      (assigned.has(entries[matched].id) ||
+        fingerprint(messageText(entries[matched].message)) !== fp)
+    ) {
+      matched--;
     }
+    if (matched >= 0) {
+      block.entryId = entries[matched].id;
+      assigned.add(entries[matched].id);
+      if (block.kind === "user") {
+        const attachments = messageAttachments(entries[matched].message);
+        if (attachments.length > 0) block.attachments = attachments;
+      }
+      cursor = matched - 1;
+    }
+  }
+}
+
+/** 把 `prompt_started` 下发的权威用户消息 ID 绑定到末尾尚未回填的本地用户块。 */
+function attachPendingUserEntryId(blocks: Block[], entryId: string): void {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.kind === "footer") return;
+    if (block.kind !== "user") continue;
+    if (!block.entryId) block.entryId = entryId;
+    return;
   }
 }
 
@@ -990,6 +1032,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       clearRetryNotice(view);
       clearTransientNotice(view);
       clearTrailingTurnErrors(view);
+      if (update.user_entry_id) attachPendingUserEntryId(view.blocks, update.user_entry_id);
       view.live = {
         promptId: update.prompt_id,
         model: update.model,
@@ -1463,6 +1506,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.blocks.push({
         kind: "user",
         id: nextId(view),
+        entryId: update.entry_id ?? undefined,
         text: update.text,
         images: [],
         atMs: now,

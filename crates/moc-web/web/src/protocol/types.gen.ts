@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 64bbcb547921ca79
+// schema sha256: 84f51501344328a3
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -774,6 +774,10 @@ export type SessionUpdate =
        */
       prompt_id: string;
       type: "prompt_started";
+      /**
+       * 本次提示落库的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
+       */
+      user_entry_id?: string | null;
     }
   | {
       /**
@@ -1144,6 +1148,10 @@ export type SessionUpdate =
       type: "upstream_mismatch";
     }
   | {
+      /**
+       * 已写入会话的用户消息 entry ID；旧 core 缺省为 `None`。
+       */
+      entry_id?: string | null;
       /**
        * core 分配的 steering ID。
        */
@@ -5827,6 +5835,10 @@ export interface SessionUpdateParams {
          */
         prompt_id: string;
         type: "prompt_started";
+        /**
+         * 本次提示落库的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
+         */
+        user_entry_id?: string | null;
       }
     | {
         /**
@@ -6197,6 +6209,10 @@ export interface SessionUpdateParams {
         type: "upstream_mismatch";
       }
     | {
+        /**
+         * 已写入会话的用户消息 entry ID；旧 core 缺省为 `None`。
+         */
+        entry_id?: string | null;
         /**
          * core 分配的 steering ID。
          */

@@ -53,6 +53,7 @@ pub(super) async fn run_prompt_locked(
         model,
         mut replay_calls,
         user_message,
+        user_entry_id,
         plugins,
         engine,
         mode,
@@ -131,6 +132,7 @@ pub(super) async fn run_prompt_locked(
                 prompt_id: prompt_id.clone(),
                 model: model.selector.clone(),
                 at_ms: now_ms(),
+                user_entry_id,
             },
         )
         .await
@@ -313,6 +315,7 @@ pub(super) async fn run_prompt_locked(
                             SessionUpdate::SteeringApplied {
                                 id: entry.id,
                                 text: entry.text,
+                                entry_id: Some(entry.entry_id),
                             },
                         )
                         .await

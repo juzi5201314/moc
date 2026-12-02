@@ -62,7 +62,7 @@ pub(super) fn apply_update_and_refresh(
         .as_ref()
         .is_some_and(|session| session.id == session_id);
     // 补充消息的落位事件对所有会话都要处理，否则切走期间回来的回执会留下幽灵项。
-    if let SessionUpdate::SteeringApplied { id, text } = &update {
+    if let SessionUpdate::SteeringApplied { id, text, .. } = &update {
         crate::queue::steering_applied(app, &session_id, *id, text, is_current);
         if is_current {
             refresh_context(app, connection);

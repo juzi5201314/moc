@@ -256,6 +256,7 @@ pub(crate) async fn run_prompt_with_lock(
                 SessionUpdate::SteeringApplied {
                     id: entry.id,
                     text: entry.text,
+                    entry_id: Some(entry.entry_id),
                 },
             )
             .await;

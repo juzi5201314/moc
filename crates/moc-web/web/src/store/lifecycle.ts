@@ -302,19 +302,32 @@ export async function loadOlder(sessionId: string): Promise<void> {
   }
 }
 
-/** 提示结束后用最新一页补上直播用户块的 entry id（回退依赖它）。 */
+/** 提示结束后补齐尚未拿到 entry id 的直播用户块与 `@` 附件（回退与附件预览依赖它）。 */
 export async function syncEntryIds(sessionId: string): Promise<void> {
-  const result = await readViewPage({
-    session_id: sessionId,
-    max_entries: 20,
-    max_message_bytes: 1024,
-    redo_page: { max_entries: 0 },
-    plan_page: { max_entries: 0 },
-  });
-  if (!result || result.signal.aborted) return;
-  useTranscript
-    .getState()
-    .mutate(sessionId, (view) => attachEntryIds(view.blocks, result.page.entries));
+  const MAX_SYNC_PAGES = 8;
+  let beforeEntryId: string | undefined;
+  for (let pageIndex = 0; pageIndex < MAX_SYNC_PAGES; pageIndex++) {
+    const result = await readViewPage({
+      session_id: sessionId,
+      ...(beforeEntryId ? { before_entry_id: beforeEntryId } : {}),
+      max_entries: 128,
+      max_message_bytes: 1024,
+      redo_page: { max_entries: 0 },
+      plan_page: { max_entries: 0 },
+    });
+    if (!result || result.signal.aborted) return;
+    const { entries, has_more: hasMore } = result.page;
+    if (entries.length === 0) return;
+    let missingUserId = false;
+    useTranscript.getState().mutate(sessionId, (view) => {
+      attachEntryIds(view.blocks, entries);
+      missingUserId = view.blocks.some((block) => block.kind === "user" && !block.entryId);
+    });
+    if (!missingUserId || !hasMore) return;
+    const oldest = entries[0]?.id;
+    if (!oldest || oldest === beforeEntryId) return;
+    beforeEntryId = oldest;
+  }
 }
 
 /** 子代理会话：状态变化时重拉最新一页（只读）。 */

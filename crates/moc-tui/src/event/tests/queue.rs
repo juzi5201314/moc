@@ -278,6 +278,7 @@ async fn steer_returned_keeps_message_pending_until_applied() {
         SessionUpdate::SteeringApplied {
             id: 5,
             text: "先保留原文件".into(),
+            entry_id: None,
         },
     );
     assert!(app.steers[&session].is_empty());
@@ -358,6 +359,7 @@ async fn pending_steer_blocks_dispatch_until_steering_applied() {
         SessionUpdate::SteeringApplied {
             id: 5,
             text: "补充内容".into(),
+            entry_id: None,
         },
     );
     let users: Vec<&str> = app

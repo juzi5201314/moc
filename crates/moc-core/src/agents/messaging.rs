@@ -396,7 +396,7 @@ pub(crate) async fn drain_inbox(
                 }
             }
             None => {
-                inner
+                let appended = inner
                     .sessions
                     .append_message(session, message.clone(), None, None)
                     .await?;
@@ -406,6 +406,7 @@ pub(crate) async fn drain_inbox(
                         SessionUpdate::SteeringApplied {
                             id: 0,
                             text: message.text(),
+                            entry_id: Some(appended.id().to_owned()),
                         },
                     )
                     .await

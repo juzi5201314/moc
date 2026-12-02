@@ -144,6 +144,9 @@ pub enum SessionUpdate {
         model: String,
         /// 开始时间的 UNIX 毫秒时间戳。
         at_ms: u64,
+        /// 本次提示落库的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_entry_id: Option<String>,
     },
     /// assistant 增量。
     AssistantDelta {
@@ -416,6 +419,9 @@ pub enum SessionUpdate {
         id: u64,
         /// 已写入会话的正文字本；图片消息可能为空。
         text: String,
+        /// 已写入会话的用户消息 entry ID；旧 core 缺省为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
     },
     /// 提示内不可恢复错误。
     Error {
@@ -494,6 +500,7 @@ impl SessionUpdate {
             prompt_id: prompt_id.into(),
             model: model.into(),
             at_ms,
+            user_entry_id: None,
         }
     }
 
@@ -876,8 +883,9 @@ mod tests {
                 SessionUpdate::SteeringApplied {
                     id: 7,
                     text: "先保留原文件".into(),
+                    entry_id: Some("entry_7".into()),
                 },
-                json!({ "type": "steering_applied", "id": 7, "text": "先保留原文件" }),
+                json!({ "type": "steering_applied", "id": 7, "text": "先保留原文件", "entry_id": "entry_7" }),
             ),
             (
                 SessionUpdate::GenerationRetry {
