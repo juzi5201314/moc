@@ -47,7 +47,7 @@ import { loadSettings, useSettings } from "./settings-store";
 type SectionMeta = {
   id: SettingsSection;
   label: MsgKey;
-  description: MsgKey;
+  description?: MsgKey;
   icon: ReactNode;
   /** 只读 core 配置的分区；`fields` 选出本分区展示的字段。 */
   fields?: (field: ConfigField) => boolean;
@@ -66,7 +66,6 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
       {
         id: "general",
         label: "sd.general",
-        description: "sd.general_desc",
         icon: <Settings2Icon />,
         fields: byPath("general"),
       },
@@ -514,13 +513,19 @@ export function SettingsDialog() {
           <header className="flex shrink-0 flex-col items-start justify-between gap-2.5 border-b border-border-subtle px-4 pt-4 pb-3 lg:flex-row lg:gap-4 md:px-7 md:pt-5 md:pr-14 md:pb-4">
             <div className="min-w-0 flex-1">
               <DialogTitle>{query ? t("sd.search_title") : t(meta.label)}</DialogTitle>
-              <DialogDescription className="mt-1 text-xs leading-5">
-                {query
-                  ? t("sd.search_scope", {
-                      scope: t(scope === "global" ? "sd.scope_global" : "sd.scope_project_short"),
-                    })
-                  : t(meta.description)}
-              </DialogDescription>
+              {query || meta.description ? (
+                <DialogDescription className="mt-1 text-xs leading-5">
+                  {query
+                    ? t("sd.search_scope", {
+                        scope: t(scope === "global" ? "sd.scope_global" : "sd.scope_project_short"),
+                      })
+                    : meta.description
+                      ? t(meta.description)
+                      : null}
+                </DialogDescription>
+              ) : (
+                <DialogDescription className="sr-only">{t(meta.label)}</DialogDescription>
+              )}
             </div>
             <div className="flex min-w-0 max-w-full items-center gap-3 pt-0.5 lg:shrink-0">
               <SaveStatus />

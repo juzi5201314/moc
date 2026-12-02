@@ -12,17 +12,43 @@ import { t } from "@/lib/i18n";
 import { clientListeners, rpc } from "@/protocol/client";
 import type {
   SessionPermission,
+  WebChatWidth,
   WebDetailLevel,
   WebState,
   WebStateDocument,
 } from "@/protocol/types";
 
 export type Theme = "system" | "light" | "dark";
+export type ChatWidth = WebChatWidth;
 /** 运行中按 Enter：插队补充到当前提示（steer），或中断后作为下一条提示（interrupt）。 */
 export type RunningEnter = "steer" | "interrupt";
 
+export const DEFAULT_FONT_SIZE = 14;
+export const MIN_FONT_SIZE = 12;
+export const MAX_FONT_SIZE = 20;
+
+export const DEFAULT_CODE_FONT_SIZE = 13;
+export const MIN_CODE_FONT_SIZE = 11;
+export const MAX_CODE_FONT_SIZE = 20;
+
+export function clampFontSize(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_FONT_SIZE;
+  return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(value)));
+}
+
+export function clampCodeFontSize(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_CODE_FONT_SIZE;
+  return Math.min(MAX_CODE_FONT_SIZE, Math.max(MIN_CODE_FONT_SIZE, Math.round(value)));
+}
+
 export type Prefs = {
   theme: Theme;
+  /** 界面基准字号（px，12–20），全局各级字号按比例联动。 */
+  fontSize: number;
+  /** 代码块、文件编辑器与终端的等宽字号（px，11–20）。 */
+  codeFontSize: number;
+  /** 对话正文与输入框的最大列宽档位。 */
+  chatWidth: ChatWidth;
   runningEnter: RunningEnter;
   /** 运行中互换 Enter 与 Ctrl+Enter：Enter 排队，Ctrl+Enter 按 runningEnter 发送。 */
   queueOnEnter: boolean;
@@ -45,8 +71,9 @@ type PrefsStore = Prefs & {
   removeWorkspace: (cwd: string) => void;
 };
 
-/** 首帧主题镜像：index.html 在 JS 起来前读它防闪屏，权威来源是 web.toml。 */
+/** 首帧主题与外观镜像：index.html 在 JS 起来前读它防闪屏，权威来源是 web.toml。 */
 const THEME_MIRROR_KEY = "moc-web-theme";
+const APPEARANCE_MIRROR_KEY = "moc-web-appearance";
 /** 旧版 localStorage key；web.toml 尚不存在时迁上去，之后作废。 */
 const LEGACY_PREFS_KEY = "moc-web-prefs";
 const LEGACY_WORKSPACES_KEY = "dsh-workspaces-paths";
@@ -68,9 +95,19 @@ function cleanPath(cwd: string): string {
   return cwd.trim().replace(/(.)[\\/]+$/, "$1");
 }
 
-function mirrorTheme(theme: Theme): void {
+function mirrorAppearance(
+  prefs: Pick<Prefs, "theme" | "fontSize" | "codeFontSize" | "chatWidth">,
+): void {
   try {
-    localStorage.setItem(THEME_MIRROR_KEY, theme);
+    localStorage.setItem(THEME_MIRROR_KEY, prefs.theme);
+    localStorage.setItem(
+      APPEARANCE_MIRROR_KEY,
+      JSON.stringify({
+        fontSize: prefs.fontSize,
+        codeFontSize: prefs.codeFontSize,
+        chatWidth: prefs.chatWidth,
+      }),
+    );
   } catch {
     // 写不进去时只影响下次打开的首帧
   }
@@ -79,6 +116,9 @@ function mirrorTheme(theme: Theme): void {
 function toWire(prefs: Prefs, workspaces: string[]): WebState {
   return {
     theme: prefs.theme,
+    font_size: clampFontSize(prefs.fontSize),
+    code_font_size: clampCodeFontSize(prefs.codeFontSize),
+    chat_width: prefs.chatWidth,
     active_submit: prefs.runningEnter === "steer" ? "steering" : "interrupt",
     queue_on_enter: prefs.queueOnEnter,
     notify: prefs.notify,
@@ -91,9 +131,14 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
 }
 
 function fromWire(state: WebState): Prefs {
+  const chatWidth: ChatWidth =
+    state.chat_width === "wide" || state.chat_width === "full" ? state.chat_width : "standard";
   return {
     // 全字段 serde(default)：缺省键按 Rust `Default for WebState` 的同一组值兜底。
     theme: state.theme ?? "system",
+    fontSize: clampFontSize(state.font_size ?? DEFAULT_FONT_SIZE),
+    codeFontSize: clampCodeFontSize(state.code_font_size ?? DEFAULT_CODE_FONT_SIZE),
+    chatWidth,
     runningEnter: state.active_submit === "interrupt" ? "interrupt" : "steer",
     queueOnEnter: state.queue_on_enter ?? false,
     notify: state.notify ?? false,
@@ -108,7 +153,7 @@ function apply(doc: WebStateDocument): void {
   revision = doc.revision;
   const prefs = fromWire(doc.state);
   usePrefs.setState({ ...prefs, workspaces: doc.state.workspaces ?? [] });
-  mirrorTheme(prefs.theme);
+  mirrorAppearance(prefs);
 }
 
 /**
@@ -134,6 +179,9 @@ async function sync(): Promise<void> {
   const {
     workspaces,
     theme,
+    fontSize,
+    codeFontSize,
+    chatWidth,
     runningEnter,
     queueOnEnter,
     notify,
@@ -148,6 +196,9 @@ async function sync(): Promise<void> {
       state: toWire(
         {
           theme,
+          fontSize,
+          codeFontSize,
+          chatWidth,
           runningEnter,
           queueOnEnter,
           notify,
@@ -243,6 +294,9 @@ async function read(): Promise<void> {
 
 export const usePrefs = create<PrefsStore>()((set, get) => ({
   theme: "system",
+  fontSize: DEFAULT_FONT_SIZE,
+  codeFontSize: DEFAULT_CODE_FONT_SIZE,
+  chatWidth: "standard",
   runningEnter: "steer",
   queueOnEnter: false,
   notify: false,
@@ -253,8 +307,22 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   workspaces: [],
 
   set: (patch) => {
-    set(patch);
-    if (patch.theme) mirrorTheme(patch.theme);
+    const normalized: Partial<Prefs> = { ...patch };
+    if (normalized.fontSize !== undefined) {
+      normalized.fontSize = clampFontSize(normalized.fontSize);
+    }
+    if (normalized.codeFontSize !== undefined) {
+      normalized.codeFontSize = clampCodeFontSize(normalized.codeFontSize);
+    }
+    set(normalized);
+    if (
+      normalized.theme !== undefined ||
+      normalized.fontSize !== undefined ||
+      normalized.codeFontSize !== undefined ||
+      normalized.chatWidth !== undefined
+    ) {
+      mirrorAppearance(get());
+    }
     dirty = true;
     queue = queue.then(sync);
   },

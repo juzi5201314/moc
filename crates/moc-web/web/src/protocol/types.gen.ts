@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: d4f543fdbd6ba8c9
+// schema sha256: 83d7823c2c8ce049
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1321,6 +1321,11 @@ export type UpstreamField = "model" | "effort";
  * via the `definition` "UsageSource".
  */
 export type UsageSource = "session" | "sidekick" | "subagent";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebChatWidth".
+ */
+export type WebChatWidth = "standard" | "wide" | "full";
 /**
  * 思考块 / 工具块的显示档位，与 `tui.toml` 的 `thinking_detail`、`tool_detail` 同义。
  *
@@ -6587,6 +6592,18 @@ export interface WebState {
    * 会话运行中按 Enter：`steering` 并入当前提示，`interrupt` 先停下再提问。
    */
   active_submit?: "steering" | "interrupt";
+  /**
+   * 对话正文与输入框的最大列宽档位。
+   */
+  chat_width?: "standard" | "wide" | "full";
+  /**
+   * 代码块、文件编辑器与终端的等宽字号（px，11–20）。
+   */
+  code_font_size?: number;
+  /**
+   * 界面基准字号（px，12–20），全局各级字号按比例联动。
+   */
+  font_size?: number;
   /**
    * 后台中弹出需要处理的授权/提问时，发一条系统通知。
    */

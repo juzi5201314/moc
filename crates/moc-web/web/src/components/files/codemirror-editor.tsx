@@ -195,7 +195,7 @@ function buildTheme(dark: boolean): Extension {
     {
       "&": {
         height: "100%",
-        fontSize: "13px",
+        fontSize: "var(--moc-code-font-size, 13px)",
         backgroundColor: "transparent",
       },
       ".cm-content": {
@@ -211,7 +211,7 @@ function buildTheme(dark: boolean): Extension {
         border: "none",
         color: "var(--text-tertiary)",
         fontFamily: "var(--font-mono)",
-        fontSize: "11px",
+        fontSize: "calc(var(--moc-code-font-size, 13px) * 0.85)",
         paddingLeft: "8px",
       },
       ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--foreground)" },

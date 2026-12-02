@@ -1,6 +1,15 @@
 // 设置里需要定制界面的分区：通用（webui 前端偏好）、快捷键、模型角色、插件、会话存储维护。
 
-import { Loader2Icon, MonitorIcon, MoonIcon, RefreshCwIcon, SunIcon } from "lucide-react";
+import {
+  Loader2Icon,
+  MinusIcon,
+  MonitorIcon,
+  MoonIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  SunIcon,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { RoleModelPicker, type SpecialModelOption } from "@/components/chat/model-select-popover";
@@ -25,7 +34,17 @@ import type {
 } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
 import { refreshSideData } from "@/store/lifecycle";
-import { type Theme, usePrefs } from "@/store/prefs";
+import {
+  type ChatWidth,
+  DEFAULT_CODE_FONT_SIZE,
+  DEFAULT_FONT_SIZE,
+  MAX_CODE_FONT_SIZE,
+  MAX_FONT_SIZE,
+  MIN_CODE_FONT_SIZE,
+  MIN_FONT_SIZE,
+  type Theme,
+  usePrefs,
+} from "@/store/prefs";
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { FieldRow, fieldValues, SettingRow } from "./field";
@@ -90,6 +109,60 @@ function Segmented<T extends string>({
           {option.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+function PixelStepper({
+  value,
+  min,
+  max,
+  defaultValue,
+  label,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  defaultValue: number;
+  label: string;
+  onChange: (value: number) => void;
+}) {
+  const t = useT();
+  return (
+    <div className="flex w-fit items-center gap-1 md:ml-auto">
+      {value !== defaultValue && (
+        <button
+          type="button"
+          onClick={() => onChange(defaultValue)}
+          aria-label={`${t("sf.reset")} ${label}`}
+          title={t("sf.reset")}
+          className="flex size-7 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground"
+        >
+          <RotateCcwIcon className="size-3.5" />
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={value <= min}
+        onClick={() => onChange(Math.max(min, value - 1))}
+        aria-label={`${label}: ${t("ss.font_size_decrease")}`}
+        className="flex size-7 items-center justify-center rounded-md bg-accent/60 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+      >
+        <MinusIcon className="size-3.5" />
+      </button>
+      <span className="min-w-[44px] text-center font-mono text-xs tabular-nums text-foreground">
+        {value}px
+      </span>
+      <button
+        type="button"
+        disabled={value >= max}
+        onClick={() => onChange(Math.min(max, value + 1))}
+        aria-label={`${label}: ${t("ss.font_size_increase")}`}
+        className="flex size-7 items-center justify-center rounded-md bg-accent/60 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+      >
+        <PlusIcon className="size-3.5" />
+      </button>
     </div>
   );
 }
@@ -172,6 +245,37 @@ export function GeneralSection() {
               />
             </SettingRow>
           )}
+          <SettingRow label={t("ss.font_size")} description={t("ss.font_size_desc")}>
+            <PixelStepper
+              value={prefs.fontSize}
+              min={MIN_FONT_SIZE}
+              max={MAX_FONT_SIZE}
+              defaultValue={DEFAULT_FONT_SIZE}
+              label={t("ss.font_size")}
+              onChange={(fontSize) => prefs.set({ fontSize })}
+            />
+          </SettingRow>
+          <SettingRow label={t("ss.code_font_size")} description={t("ss.code_font_size_desc")}>
+            <PixelStepper
+              value={prefs.codeFontSize}
+              min={MIN_CODE_FONT_SIZE}
+              max={MAX_CODE_FONT_SIZE}
+              defaultValue={DEFAULT_CODE_FONT_SIZE}
+              label={t("ss.code_font_size")}
+              onChange={(codeFontSize) => prefs.set({ codeFontSize })}
+            />
+          </SettingRow>
+          <SettingRow label={t("ss.chat_width")} description={t("ss.chat_width_desc")}>
+            <Segmented<ChatWidth>
+              value={prefs.chatWidth}
+              onChange={(chatWidth) => prefs.set({ chatWidth })}
+              options={[
+                { value: "standard", label: t("ss.chat_width_standard") },
+                { value: "wide", label: t("ss.chat_width_wide") },
+                { value: "full", label: t("ss.chat_width_full") },
+              ]}
+            />
+          </SettingRow>
           <SettingRow label={t("ss.thinking")} description={t("ss.thinking_desc")}>
             <Segmented<DetailLevel>
               value={prefs.thinkingDetail}

@@ -1090,8 +1090,6 @@ export const en: Record<MsgKey, string> = {
   "sd.context_desc": "Context compaction policy and request limits.",
   "sd.empty": "No editable items in this section.",
   "sd.general": "General",
-  "sd.general_desc":
-    "Language, appearance, interaction, and notifications; local preferences are saved to web.toml for all browsers.",
   "sd.image_playground": "Image Playground",
   "sd.image_playground_desc":
     "Image storage directory, output compression, and edit reference image settings.",
@@ -1326,9 +1324,22 @@ export const en: Record<MsgKey, string> = {
   // ---------- app settings sections ----------
   "ss.about": "About",
   "ss.appearance": "Appearance",
+  "ss.chat_width": "Chat Width",
+  "ss.chat_width_desc": "Maximum column width for conversation messages and the composer.",
+  "ss.chat_width_full": "Full",
+  "ss.chat_width_standard": "Standard",
+  "ss.chat_width_wide": "Wide",
+  "ss.code_font_size": "Code Font Size",
+  "ss.code_font_size_desc":
+    "Monospace font size for code blocks, file editor, diffs, and terminal (11–20px).",
   "ss.cwd": "Working Directory",
   "ss.default_model": "Default ({model})",
   "ss.disable_explorer": "Disable Explorer subagent",
+  "ss.font_size": "Font Size",
+  "ss.font_size_decrease": "Decrease font size",
+  "ss.font_size_desc":
+    "Base interface font size (12–20px); scales conversation text and UI hierarchy proportionally.",
+  "ss.font_size_increase": "Increase font size",
   "ss.inherit_none_explorer": "Default (disable Explorer subagent)",
   "ss.inherit_parent": "Default (inherit parent session model)",
   "ss.inherit_title_local": "Default (local rules, no model)",

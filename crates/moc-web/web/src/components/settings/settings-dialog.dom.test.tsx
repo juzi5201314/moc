@@ -63,6 +63,15 @@ it("分类在窄屏横向滚动，内容与控件占满一行，桌面保留侧�
   expect(theme.parentElement?.parentElement?.className).toContain("w-full");
   fireEvent.click(theme);
   expect(usePrefs.getState().theme).toBe("dark");
+  expect(view.queryByText(/web\.toml/)).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: "Font Size: 增大字号" }));
+  expect(usePrefs.getState().fontSize).toBe(15);
+  fireEvent.click(view.getByRole("button", { name: "Reset Font Size" }));
+  expect(usePrefs.getState().fontSize).toBe(14);
+  fireEvent.click(view.getByRole("button", { name: "Code Font Size: 减小字号" }));
+  expect(usePrefs.getState().codeFontSize).toBe(12);
+  fireEvent.click(view.getByRole("button", { name: "Wide" }));
+  expect(usePrefs.getState().chatWidth).toBe("wide");
   const widgetsSwitch = view.getByRole("switch", { name: "Interactive Widgets" });
   expect(usePrefs.getState().widgets).toBe(true);
   fireEvent.click(widgetsSwitch);

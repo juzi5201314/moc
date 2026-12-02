@@ -18,13 +18,14 @@ const FILE_NAME: &str = "web.toml";
 pub fn load(home: &Path) -> Result<WebStateDocument, CoreError> {
     let path = home.join(FILE_NAME);
     let text = contents(&path)?;
-    let state: WebState = if text.trim().is_empty() {
+    let mut state: WebState = if text.trim().is_empty() {
         WebState::default()
     } else {
         parse(&text).map_err(|error| {
             CoreError::Config(t!("core.err.web_toml_invalid", error = error).into_owned())
         })?
     };
+    state.normalize();
     Ok(WebStateDocument {
         revision: revision(&text),
         exists: path.exists(),
@@ -49,7 +50,7 @@ fn parse(text: &str) -> Result<WebState, toml::de::Error> {
 }
 
 /// 版本戳不一致说明其他窗口或外部编辑器先动过文件，拒绝覆盖。
-pub fn save(home: &Path, params: WebStateSaveParams) -> Result<WebStateDocument, CoreError> {
+pub fn save(home: &Path, mut params: WebStateSaveParams) -> Result<WebStateDocument, CoreError> {
     std::fs::create_dir_all(home)?;
     let path = home.join(FILE_NAME);
     let _guard = SessionLockGuard::acquire(home.join("web-state.lock"), "web-state")?;
@@ -59,6 +60,7 @@ pub fn save(home: &Path, params: WebStateSaveParams) -> Result<WebStateDocument,
             t!("core.err.web_toml_conflict").into_owned(),
         ));
     }
+    params.state.normalize();
     let text = toml::to_string_pretty(&params.state).map_err(|error| {
         CoreError::Config(t!("core.err.web_toml_serialize", error = error).into_owned())
     })?;
@@ -73,7 +75,10 @@ pub fn save(home: &Path, params: WebStateSaveParams) -> Result<WebStateDocument,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moc_protocol::{SessionPermission, WebDetailLevel, WebSubmitAction, WebTheme};
+    use moc_protocol::{
+        MAX_WEB_CODE_FONT_SIZE, MAX_WEB_FONT_SIZE, MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE,
+        SessionPermission, WebChatWidth, WebDetailLevel, WebSubmitAction, WebTheme,
+    };
 
     fn save_params(revision: &str, state: WebState) -> WebStateSaveParams {
         WebStateSaveParams {
@@ -110,8 +115,23 @@ mod tests {
             load(root.path()).unwrap().state.thinking_detail,
             WebDetailLevel::Brief
         );
-    }
 
+        // 越界字号自动钳到合法区间，chat_width 正常反序列化。
+        std::fs::write(
+            &path,
+            "font_size = 2\ncode_font_size = 99\nchat_width = \"wide\"\n",
+        )
+        .unwrap();
+        let clamped = load(root.path()).unwrap().state;
+        assert_eq!(clamped.font_size, MIN_WEB_FONT_SIZE);
+        assert_eq!(clamped.code_font_size, MAX_WEB_CODE_FONT_SIZE);
+        assert_eq!(clamped.chat_width, WebChatWidth::Wide);
+
+        std::fs::write(&path, "font_size = 99\ncode_font_size = 1\n").unwrap();
+        let clamped = load(root.path()).unwrap().state;
+        assert_eq!(clamped.font_size, MAX_WEB_FONT_SIZE);
+        assert_eq!(clamped.code_font_size, MIN_WEB_CODE_FONT_SIZE);
+    }
     #[test]
     fn preferences_persist_without_touching_core_configuration() {
         let root = tempfile::tempdir().unwrap();

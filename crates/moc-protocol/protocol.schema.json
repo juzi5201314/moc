@@ -9514,6 +9514,14 @@
       ],
       "type": "string"
     },
+    "WebChatWidth": {
+      "enum": [
+        "standard",
+        "wide",
+        "full"
+      ],
+      "type": "string"
+    },
     "WebDetailLevel": {
       "description": "思考块 / 工具块的显示档位，与 `tui.toml` 的 `thinking_detail`、`tool_detail` 同义。",
       "enum": [
@@ -9531,6 +9539,27 @@
           "$ref": "#/$defs/WebSubmitAction",
           "default": "steering",
           "description": "会话运行中按 Enter：`steering` 并入当前提示，`interrupt` 先停下再提问。"
+        },
+        "chat_width": {
+          "$ref": "#/$defs/WebChatWidth",
+          "default": "standard",
+          "description": "对话正文与输入框的最大列宽档位。"
+        },
+        "code_font_size": {
+          "default": 13,
+          "description": "代码块、文件编辑器与终端的等宽字号（px，11–20）。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "font_size": {
+          "default": 14,
+          "description": "界面基准字号（px，12–20），全局各级字号按比例联动。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
         },
         "notify": {
           "default": false,

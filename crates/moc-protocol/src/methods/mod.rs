@@ -177,8 +177,10 @@ pub use update::{
     ToolPreviewContent, ToolPreviewResolution, UpstreamField, UpstreamFieldMismatch,
 };
 pub use web::{
-    WebDetailLevel, WebState, WebStateDocument, WebStateGet, WebStateGetParams, WebStateSave,
-    WebStateSaveParams, WebStateUpdated, WebSubmitAction, WebTheme,
+    DEFAULT_WEB_CODE_FONT_SIZE, DEFAULT_WEB_FONT_SIZE, MAX_WEB_CODE_FONT_SIZE, MAX_WEB_FONT_SIZE,
+    MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE, WebChatWidth, WebDetailLevel, WebState,
+    WebStateDocument, WebStateGet, WebStateGetParams, WebStateSave, WebStateSaveParams,
+    WebStateUpdated, WebSubmitAction, WebTheme,
 };
 pub use workflow::{
     SessionWorkflowActivate, SessionWorkflowActivateParams, SessionWorkflowApprove,

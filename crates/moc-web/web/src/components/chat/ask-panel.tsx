@@ -329,7 +329,7 @@ export function AskTrayContent({
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2.5">
                   {previewOption.preview?.trim() ? (
-                    <MessageResponse className="[--moc-prose-size:13px]">
+                    <MessageResponse className="[--moc-prose-size:var(--font-size-ui)]">
                       {previewOption.preview}
                     </MessageResponse>
                   ) : previewOption.description ? (

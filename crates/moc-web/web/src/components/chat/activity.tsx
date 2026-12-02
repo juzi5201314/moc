@@ -280,7 +280,7 @@ function ThinkingTail({ text }: { text: string }) {
         "overflow-hidden",
         clipped && "[mask-image:linear-gradient(to_bottom,transparent,black_1.75rem)]",
       )}
-      style={{ maxHeight: `calc(${BRIEF_THINKING_ROWS} * 1.5 * 13.5px)` }}
+      style={{ maxHeight: `calc(${BRIEF_THINKING_ROWS} * 1.5 * var(--font-size-prose-sm))` }}
     >
       <ThinkingProse text={text} animating />
     </div>
@@ -289,7 +289,7 @@ function ThinkingTail({ text }: { text: string }) {
 
 function ThinkingProse({ text, animating }: { text: string; animating?: boolean }) {
   return (
-    <div className="[--moc-prose-color:var(--muted-foreground)] [--moc-prose-leading:1.5] [--moc-prose-size:13.5px]">
+    <div className="[--moc-prose-color:var(--muted-foreground)] [--moc-prose-leading:1.5] [--moc-prose-size:var(--font-size-prose-sm)]">
       <MessageResponse isAnimating={animating}>{text}</MessageResponse>
     </div>
   );

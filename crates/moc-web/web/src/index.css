@@ -51,6 +51,20 @@
 
 :root {
   color-scheme: light;
+  /* 外观偏好变量：由 theme-init.js（首帧）与 lib/theme.ts（运行期）写入。 */
+  --moc-font-size: 14px;
+  --moc-font-scale: 1;
+  --moc-code-font-size: 13px;
+  --moc-chat-max-width: 768px;
+  /* 按基准字号等比派生的七级字号阶梯与紧凑正文变量，避免 @theme inline 写死像素。 */
+  --font-size-2xs: calc(11px * var(--moc-font-scale));
+  --font-size-xs: calc(12px * var(--moc-font-scale));
+  --font-size-ui: calc(13px * var(--moc-font-scale));
+  --font-size-prose-sm: calc(13.5px * var(--moc-font-scale));
+  --font-size-sm: calc(14px * var(--moc-font-scale));
+  --font-size-chat: var(--moc-font-size);
+  --font-size-title: calc(15px * var(--moc-font-scale));
+  --font-size-heading: calc(17px * var(--moc-font-scale));
   --chrome: #ededed;
   --background: #fcfcfc;
   --foreground: #191919;
@@ -251,19 +265,25 @@
   --font-mono:
     ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas,
     monospace;
-  /* 字号阶梯：组件里只用这七级，不再写 text-[Npx]。新增名字须同步登记到 lib/utils.ts 的 cn。
+  /* 字号阶梯：组件里只用这些阶梯类，不再写 text-[Npx]。新增名字须同步登记到 lib/utils.ts 的 cn。
      2xs 徽标/计数/kbd · xs 次要说明/元信息 · ui 菜单项/列表行/控件 · sm 正文/标题行
-     chat 对话正文与输入框 · title 区块标题 · heading 弹窗标题 */
-  --text-2xs: 11px;
-  --text-2xs--line-height: 16px;
-  --text-ui: 13px;
-  --text-ui--line-height: 20px;
-  --text-chat: 14px;
+     chat 对话正文与输入框 · title 区块标题 · heading 弹窗标题 · code 代码/diff/工具等宽块 */
+  --text-2xs: var(--font-size-2xs);
+  --text-2xs--line-height: 1.45;
+  --text-xs: var(--font-size-xs);
+  --text-xs--line-height: 1.45;
+  --text-ui: var(--font-size-ui);
+  --text-ui--line-height: 1.5;
+  --text-sm: var(--font-size-sm);
+  --text-sm--line-height: 1.45;
+  --text-chat: var(--font-size-chat);
   --text-chat--line-height: 1.5;
-  --text-title: 15px;
+  --text-title: var(--font-size-title);
   --text-title--line-height: 1.4;
-  --text-heading: 17px;
+  --text-heading: var(--font-size-heading);
   --text-heading--line-height: 1.35;
+  --text-code: var(--moc-code-font-size);
+  --text-code--line-height: 1.55;
 }
 
 @layer base {
@@ -280,7 +300,7 @@
   }
   body {
     @apply bg-background text-foreground font-sans antialiased;
-    font-size: 14px;
+    font-size: var(--moc-font-size);
     line-height: 1.5;
     text-rendering: optimizeLegibility;
     /* 中文 600 档用的是钳到 wght 510 的苹方字面，禁止浏览器再叠加伪粗体。 */
@@ -350,27 +370,27 @@
 }
 
 /* ---------------- 会话列宽 ----------------
-   正文列宽随主舞台缩放并封顶 768px，输入卡片与正文同宽；容器查询免去 JS 测量。 */
+   正文列宽随主舞台缩放并按 --moc-chat-max-width 封顶，输入卡片与正文同宽；容器查询免去 JS 测量。 */
 .moc-chat-pane {
   container-type: inline-size;
 }
 
 .moc-chat-column {
-  width: min(768px, calc(100cqi - 48px));
+  width: min(var(--moc-chat-max-width, 768px), calc(100cqi - 48px));
   margin-inline: auto;
 }
 
 /* 侧面板等较窄承载区收紧左右留白，减少窄栏正文折行挤压。 */
 .moc-chat-pane-compact .moc-chat-column {
-  width: min(768px, calc(100cqi - 24px));
+  width: min(var(--moc-chat-max-width, 768px), calc(100cqi - 24px));
 }
 
 @supports not (width: 1cqi) {
   .moc-chat-column {
-    width: min(768px, calc(100% - 48px));
+    width: min(var(--moc-chat-max-width, 768px), calc(100% - 48px));
   }
   .moc-chat-pane-compact .moc-chat-column {
-    width: min(768px, calc(100% - 24px));
+    width: min(var(--moc-chat-max-width, 768px), calc(100% - 24px));
   }
 }
 
@@ -428,7 +448,7 @@
    无边框代码块 + 大圆角、行内代码灰底 + 发丝内描边，按 data-streamdown 标记统一收敛。
    垂直节奏分三档：段内自动折行紧凑（1.5），硬换行/列表项间松一档（+0.4em），段落间再松一档（+0.8em）。 */
 .moc-prose {
-  font-size: var(--moc-prose-size, 14px);
+  font-size: var(--moc-prose-size, var(--moc-font-size));
   line-height: var(--moc-prose-leading, 1.5);
   color: var(--moc-prose-color, var(--foreground));
   overflow-wrap: anywhere;
@@ -636,7 +656,7 @@
   border: 0;
   border-radius: 0;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--font-size-ui);
 }
 /* streamdown 给 thead 自带 bg-muted/80 灰底，与"只留横线"冲突，去掉 */
 .moc-prose [data-streamdown="table-header"] {
@@ -647,7 +667,7 @@
   padding: 7px 24px 7px 16px;
   border: 0;
   border-bottom: 1px solid var(--border-subtle);
-  font-size: 13px;
+  font-size: var(--font-size-ui);
   line-height: 1.45;
   vertical-align: top;
 }
@@ -655,7 +675,7 @@
 .moc-prose [data-streamdown="table-header-cell"] {
   padding-block: 6px;
   border-bottom-color: var(--border);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--moc-font-scale));
   font-weight: 500;
   color: var(--muted-foreground);
   text-align: left;
@@ -719,7 +739,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  font-size: 12.5px;
+  font-size: var(--moc-code-font-size, 13px);
   line-height: 1.6;
 }
 .moc-prose [data-streamdown="code-block-body"] pre {

@@ -461,7 +461,7 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
             {turn.answer ? (
               <MessageResponse
                 sessionId={sessionId}
-                className="[--moc-prose-size:13.5px]"
+                className="[--moc-prose-size:var(--font-size-prose-sm)]"
                 isAnimating={turn.status === "generating"}
               >
                 {turn.answer}

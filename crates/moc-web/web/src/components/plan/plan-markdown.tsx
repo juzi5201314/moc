@@ -188,7 +188,7 @@ export function PlanMarkdown({
     // biome-ignore lint/a11y/noStaticElementInteractions: 只把文字选区换算成源码行
     <div
       // 侧栏比对话列窄，正文降一级字号
-      style={{ "--moc-prose-size": "13.5px" } as CSSProperties}
+      style={{ "--moc-prose-size": "var(--font-size-prose-sm)" } as CSSProperties}
       className={cn("plan-markdown moc-prose select-text", className)}
       onMouseUp={() => {
         if (!onSelectText) return;

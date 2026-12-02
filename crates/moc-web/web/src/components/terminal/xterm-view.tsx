@@ -7,11 +7,16 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "@/lib/i18n";
 import type { PtyInfo } from "@/lib/web-api";
 import { ptyWsUrl } from "@/lib/web-api";
+import { usePrefs } from "@/store/prefs";
 import { useTerminals } from "@/store/terminal";
 
 export default function XtermView({ terminal }: { terminal: PtyInfo }) {
   const t = useT();
+  const codeFontSize = usePrefs((state) => state.codeFontSize);
   const hostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<import("@xterm/xterm").Terminal | null>(null);
+  const fitRef = useRef<import("@xterm/addon-fit").FitAddon | null>(null);
+  const sendResizeRef = useRef<(() => void) | null>(null);
   // 登录 shell（zshrc/p10k 等）要几秒才吐第一个字节；期间给个占位免得看起来像坏了。
   const [starting, setStarting] = useState(true);
 
@@ -123,6 +128,7 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
       const dims = fit.proposeDimensions();
       if (dims) ws.send(JSON.stringify({ type: "resize", cols: dims.cols, rows: dims.rows }));
     };
+    sendResizeRef.current = sendResize;
 
     void (async () => {
       const [{ Terminal }, { FitAddon }, { WebLinksAddon }] = await Promise.all([
@@ -134,7 +140,7 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
       term = new Terminal({
         fontFamily:
           'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace',
-        fontSize: 13,
+        fontSize: usePrefs.getState().codeFontSize,
         lineHeight: 1.35,
         cursorBlink: true,
         scrollback: 10000,
@@ -144,6 +150,8 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
       term.loadAddon(fit);
       term.loadAddon(new WebLinksAddon());
       term.open(host);
+      termRef.current = term;
+      fitRef.current = fit;
       fit.fit();
       term.onData((data) => {
         if (ws?.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data));
@@ -178,8 +186,20 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
       themeObserver?.disconnect();
       ws?.close();
       term?.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+      sendResizeRef.current = null;
     };
   }, [terminal.id, terminal.cwd, t]);
+
+  // 代码/终端字号变化时原地更新 xterm 并重算行列数，不重建 WebSocket/PTY 会话。
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term || term.options.fontSize === codeFontSize) return;
+    term.options.fontSize = codeFontSize;
+    fitRef.current?.fit();
+    sendResizeRef.current?.();
+  }, [codeFontSize]);
 
   return (
     <div className="relative h-full min-h-0 px-3 py-2">

@@ -81,7 +81,7 @@ function MoreLines({ hidden, onExpand }: { hidden: number; onExpand: () => void 
   );
 }
 
-const CARD = "overflow-hidden rounded-xl bg-code font-mono text-xs leading-5";
+const CARD = "overflow-hidden rounded-xl bg-code font-mono text-code";
 
 /** 带行号槽的代码：shiki 高亮（按需加载语言），高亮好之前先按纯文本显示。 */
 function CodeView({
@@ -741,7 +741,7 @@ function fixedSummary(
                 {preview.label}
               </div>
             )}
-            <div className="moc-tool-preview max-h-[3.75rem] overflow-hidden text-xs [--moc-prose-size:12px] [--moc-prose-leading:20px] [--moc-prose-color:var(--muted-foreground)]">
+            <div className="moc-tool-preview max-h-[3.75rem] overflow-hidden text-xs [--moc-prose-size:var(--font-size-xs)] [--moc-prose-leading:1.55] [--moc-prose-color:var(--muted-foreground)]">
               <MessageResponse>{head.lines.join("\n")}</MessageResponse>
             </div>
             {preview.text && (

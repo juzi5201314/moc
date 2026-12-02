@@ -56,12 +56,28 @@ pub struct WebStateSaveParams {
     pub state: WebState,
 }
 
+/// 界面基准字号默认值与允许范围（px）。
+pub const DEFAULT_WEB_FONT_SIZE: u8 = 14;
+pub const MIN_WEB_FONT_SIZE: u8 = 12;
+pub const MAX_WEB_FONT_SIZE: u8 = 20;
+
+/// 代码与终端等宽字号默认值与允许范围（px）。
+pub const DEFAULT_WEB_CODE_FONT_SIZE: u8 = 13;
+pub const MIN_WEB_CODE_FONT_SIZE: u8 = 11;
+pub const MAX_WEB_CODE_FONT_SIZE: u8 = 20;
+
 /// `web.toml` 的内容：字段名与 `tui.toml` 的对应项保持同一套词汇。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebState {
     /// 界面主题；`system` 跟随系统明暗。
     pub theme: WebTheme,
+    /// 界面基准字号（px，12–20），全局各级字号按比例联动。
+    pub font_size: u8,
+    /// 代码块、文件编辑器与终端的等宽字号（px，11–20）。
+    pub code_font_size: u8,
+    /// 对话正文与输入框的最大列宽档位。
+    pub chat_width: WebChatWidth,
     /// 会话运行中按 Enter：`steering` 并入当前提示，`interrupt` 先停下再提问。
     pub active_submit: WebSubmitAction,
     /// 运行中互换 Enter 与 Ctrl+Enter：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
@@ -80,10 +96,23 @@ pub struct WebState {
     pub workspaces: Vec<String>,
 }
 
+impl WebState {
+    /// 把数值偏好钳到合法区间，避免手改 `web.toml` 写入极端字号破坏布局。
+    pub fn normalize(&mut self) {
+        self.font_size = self.font_size.clamp(MIN_WEB_FONT_SIZE, MAX_WEB_FONT_SIZE);
+        self.code_font_size = self
+            .code_font_size
+            .clamp(MIN_WEB_CODE_FONT_SIZE, MAX_WEB_CODE_FONT_SIZE);
+    }
+}
+
 impl Default for WebState {
     fn default() -> Self {
         Self {
             theme: WebTheme::System,
+            font_size: DEFAULT_WEB_FONT_SIZE,
+            code_font_size: DEFAULT_WEB_CODE_FONT_SIZE,
+            chat_width: WebChatWidth::Standard,
             active_submit: WebSubmitAction::Steering,
             queue_on_enter: false,
             notify: false,
@@ -94,6 +123,15 @@ impl Default for WebState {
             workspaces: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebChatWidth {
+    #[default]
+    Standard,
+    Wide,
+    Full,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -168,6 +206,9 @@ mod tests {
             exists: true,
             state: WebState {
                 theme: WebTheme::Dark,
+                font_size: 16,
+                code_font_size: 14,
+                chat_width: WebChatWidth::Wide,
                 active_submit: WebSubmitAction::Interrupt,
                 queue_on_enter: true,
                 notify: true,
@@ -185,6 +226,9 @@ mod tests {
                 "exists": true,
                 "state": {
                     "theme": "dark",
+                    "font_size": 16,
+                    "code_font_size": 14,
+                    "chat_width": "wide",
                     "active_submit": "interrupt",
                     "queue_on_enter": true,
                     "notify": true,

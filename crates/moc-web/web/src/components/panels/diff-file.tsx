@@ -85,7 +85,7 @@ function UnifiedHunk({ lines }: { lines: DiffLine[] }) {
 export function DiffBody({ file, maxHeight }: { file: ToolFileDiff; maxHeight?: number }) {
   return (
     <div
-      className="overflow-auto bg-code py-1 font-mono text-xs leading-[20px]"
+      className="overflow-auto bg-code py-1 font-mono text-code"
       style={maxHeight ? { maxHeight } : undefined}
     >
       {file.hunks.map((hunk, index) => (
