@@ -22,6 +22,7 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
 import { buildStandaloneHtml, readWidgetTokens } from "@/components/ai-elements/widget-document";
 import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/widget-fence";
+import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
 import { PlanReview } from "@/components/plan/plan-review";
 import {
@@ -370,19 +371,19 @@ function ContentView({
 
   // 二进制：图片 / 音视频原生标签 / pdf 与其它安静卡片。
   if (tab.encoding === "binary") {
+    if (isImageFile(target)) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-2 p-4">
+          {/* 棋盘格垫背：透明图也能看清边缘。点击图片复用正文灯箱。 */}
+          <div className="moc-checkerboard flex max-w-full items-center justify-center rounded-xl p-2">
+            <FileImage sessionId={sessionId} target={target} alt={tabTitle(tab)} />
+          </div>
+          <span className="text-xs text-text-tertiary">{formatBytes(tab.size)}</span>
+        </div>
+      );
+    }
     if (target.kind === "fs") {
       const url = rawFileUrl(target.path);
-      if (/\.(png|jpe?g|gif|webp|avif|bmp|svg|ico)$/.test(name)) {
-        return (
-          <div className="flex h-full flex-col items-center justify-center gap-2 p-4">
-            {/* 棋盘格垫背：透明图也能看清边缘 */}
-            <div className="moc-checkerboard flex max-h-full items-center justify-center rounded-xl p-2">
-              <img src={url} alt={name} className="max-h-full max-w-full object-contain" />
-            </div>
-            <span className="text-xs text-text-tertiary">{formatBytes(tab.size)}</span>
-          </div>
-        );
-      }
       if (/\.(mp3|wav|ogg)$/.test(name)) {
         return (
           <MediaWrap>

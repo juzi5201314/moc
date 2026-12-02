@@ -14,6 +14,7 @@ import {
   useContext,
   useMemo,
 } from "react";
+import { FileImage, isImageFile } from "@/components/common/file-image";
 import { ProseImage } from "@/components/common/prose-image";
 import {
   ProseRefChipInner,
@@ -40,7 +41,6 @@ import {
   splitLineRef,
 } from "@/lib/file-target";
 import { useRefLookup } from "@/lib/ref-inspect";
-import { rawFileUrl } from "@/lib/web-api";
 import type { ResourceRefInfo } from "@/protocol/types";
 import { openFile, revealDir } from "@/store/files";
 import { useTabs } from "@/store/tabs";
@@ -112,12 +112,7 @@ function useMarkdownSession() {
 
 /** 图片仅按可预览格式识别；行号引用仍保留文件导航语义。 */
 function isImageTarget(parsed: ParsedLink): boolean {
-  const path = parsed.target.kind === "fs" ? parsed.target.path : parsed.target.uri;
-  return (
-    !parsed.isDir &&
-    parsed.line === undefined &&
-    /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i.test(path)
-  );
+  return !parsed.isDir && parsed.line === undefined && isImageFile(parsed.target);
 }
 
 /** 内部图片必须先解析为真实文件，再经带认证的字节通道加载，不能把资源 URI 直接交给浏览器。 */
@@ -137,32 +132,13 @@ export function MarkdownImage({
       ? src.slice(1)
       : src;
   const parsed = resolveAnchorTarget(source, cwd);
-  const uri = parsed?.target.kind === "resource" ? parsed.target.uri : null;
-  const tokens = useMemo(() => (uri ? [uri] : EMPTY_TOKENS), [uri]);
-  const lookup = useRefLookup(inspectSessionId, tokens);
-  let imageSrc: string | undefined;
-  let pending = false;
-  if (parsed?.target.kind === "fs") {
-    imageSrc = rawFileUrl(parsed.target.path);
-  } else if (uri) {
-    const state = lookup(uri);
-    pending = Boolean(inspectSessionId) && state.status === "pending";
-    // 仅文件型资源的 detail 是路径；工具与技能根的 detail 是说明文字。
-    if (
-      state.status === "valid" &&
-      state.info.detail &&
-      (state.info.kind === "artifact" ||
-        state.info.kind === "local" ||
-        (state.info.kind === "skill" && uri.slice("skill://".length).includes("/")))
-    ) {
-      imageSrc = rawFileUrl(state.info.detail);
-    }
-  } else if (src && /^(?:https?:\/\/|data:image\/|blob:)/i.test(src)) {
-    imageSrc = src;
+  if (parsed) {
+    return (
+      <FileImage sessionId={inspectSessionId} target={parsed.target} alt={alt} title={title} />
+    );
   }
-  return (
-    <ProseImage key={imageSrc ?? src} src={imageSrc} alt={alt} title={title} pending={pending} />
-  );
+  const imageSrc = src && /^(?:https?:\/\/|data:image\/|blob:)/i.test(src) ? src : undefined;
+  return <ProseImage key={imageSrc} src={imageSrc} alt={alt} title={title} />;
 }
 
 function openParsedTarget(sessionId: string | null, parsed: ParsedLink) {
