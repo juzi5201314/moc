@@ -265,9 +265,10 @@
     sans-serif;
   --font-mono:
     "Maple Mono NF CN", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-  /* 字号阶梯：组件里只用这些阶梯类，不再写 text-[Npx]。新增名字须同步登记到 lib/utils.ts 的 cn。
+  /* 字号阶梯：组件里只用这些阶梯类，不再写 text-[Npx]。新增名字须同步登记到 lib/utils.ts 的 cn，
+     且不得与上方 --color-* 重名（Tailwind v4 中 --color-X 会抢占 text-X）。
      2xs 徽标/计数/kbd · xs 次要说明/元信息 · ui 菜单项/列表行/控件 · sm 正文/标题行
-     chat 对话正文与输入框 · title 区块标题 · heading 弹窗标题 · code 代码/diff/工具等宽块 */
+     chat 对话正文与输入框 · title 区块标题 · heading 弹窗标题 · mono 代码/diff/工具等宽块 */
   --text-2xs: var(--font-size-2xs);
   --text-2xs--line-height: 1.45;
   --text-xs: var(--font-size-xs);
@@ -282,8 +283,8 @@
   --text-title--line-height: 1.4;
   --text-heading: var(--font-size-heading);
   --text-heading--line-height: 1.35;
-  --text-code: var(--moc-code-font-size);
-  --text-code--line-height: 1.55;
+  --text-mono: var(--moc-code-font-size);
+  --text-mono--line-height: 1.55;
 }
 
 @layer base {

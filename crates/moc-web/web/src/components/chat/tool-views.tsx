@@ -81,7 +81,7 @@ function MoreLines({ hidden, onExpand }: { hidden: number; onExpand: () => void 
   );
 }
 
-const CARD = "overflow-hidden rounded-xl bg-code font-mono text-code";
+const CARD = "overflow-hidden rounded-xl bg-code font-mono text-mono";
 
 /** 带行号槽的代码：shiki 高亮（按需加载语言），高亮好之前先按纯文本显示。 */
 function CodeView({

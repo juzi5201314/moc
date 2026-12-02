@@ -71,8 +71,8 @@
 | `text-chat`    | 14px     | 对话正文、用户气泡、输入框      |
 | `text-title`   | 15px     | 区块标题                        |
 | `text-heading` | 17px     | 弹窗标题                        |
-| `text-code`    | 13px     | 代码块、diff、工具等宽卡与终端  |
-- 新增阶梯名必须同时登记到 `src/lib/utils.ts` 的 `cn` 配置，否则会被当成颜色类合并掉。
+| `text-mono`    | 13px     | 代码块、diff、工具等宽卡与终端  |
+- 新增阶梯名必须同时登记到 `src/lib/utils.ts` 的 `cn` 配置，且不得与 `--color-*` 重名，否则会被当成颜色类合并或抢占。
 - 字重克制：正文 400，标题与选中项 500–600，不用 700 以上（logo 例外）。
 - 字体：全站（正文、界面控件、代码、终端、Mermaid、画板与沙盒 Widget）统一使用内置 `Maple Mono NF CN`（内嵌 Regular / Medium / SemiBold / Italic 四个 WOFF2 字面，含完整中文、Nerd Font 图标与默认编程连字），缺失字形回退系统字体栈。
 - 正文 14px / 1.5 软折行行高，硬换行与列表项间追加 0.4em，段距 0.8em，标题只比正文大一到两级；纯文本消息按显式换行拆行，保持软折行紧、硬换行松的层次。
