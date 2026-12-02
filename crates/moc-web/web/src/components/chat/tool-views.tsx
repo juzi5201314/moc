@@ -2,10 +2,10 @@
 // 取哪种视图、露出多少由 lib/tool-view.ts 的档位规则决定；这里只负责画。
 // 视觉遵循 DESIGN.md：灰底圆角卡、不描边、等宽正文 text-xs，元信息用 tertiary。
 
-import AnsiModule from "ansi-to-react";
 import { CheckIcon, CopyIcon, Loader2Icon } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { Ansi } from "@/components/common/ansi";
 import { TodoPhases } from "@/components/common/todo-phases";
 import { DiffBody, DiffStat, diffStats } from "@/components/panels/diff-file";
 import { formatDuration } from "@/lib/format";
@@ -40,12 +40,6 @@ import type { ToolBlock } from "@/lib/transcript-model";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import type { AgentMessageReceipt, AgentStatus, ToolDiff } from "@/protocol/types";
-
-// ansi-to-react 是带 `__esModule` 的 CJS 包；本包 `type: module`，Vite 8 按 Node 语义把默认导入
-// 解析成整个 `module.exports`，组件在其 `.default` 上；vitest 的 SSR 变换则直接给组件本身。
-// TS 的 bundler 解析仍按 Babel 语义给类型，故此处转一次。
-const ansiExports = AnsiModule as unknown as { default?: typeof AnsiModule };
-const Ansi = ansiExports.default ?? AnsiModule;
 
 export function CopyButton({ text, label }: { text: string; label?: string }) {
   const t = useT();

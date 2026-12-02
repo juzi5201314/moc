@@ -1,8 +1,16 @@
-import { fireEvent, render, waitFor } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { useI18n } from "@/lib/i18n";
 import type { ToolBlock } from "@/lib/transcript-model";
 import { ActivityGroup } from "./activity";
 import { NoticeScope, toolBody } from "./tool-views";
+
+const initialLocale = useI18n.getState().locale;
+beforeEach(() => useI18n.setState({ locale: "zh" }));
+afterEach(() => {
+  cleanup();
+  useI18n.setState({ locale: initialLocale });
+});
 
 const preferBuiltinResult =
   "[E_PREFER_BUILTIN] This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:\n" +

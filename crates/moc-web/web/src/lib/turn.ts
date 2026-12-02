@@ -44,7 +44,7 @@ function pushSegment(turn: Turn, block: Block): void {
     turn.segments.push({ kind: "plan", id: block.id, block });
     return;
   }
-  // 成功与停止只更新原工具；每轮异常合成一个紧凑入口，不展示模型通知原文。
+  // 成功与停止只更新原工具；每轮异常合成一个随工作流折叠的日志入口，不展示模型通知原文。
   if (block.kind === "job-notice") {
     if (!jobNeedsAttention(block.job)) return;
     const group = turn.segments.find((segment) => segment.kind === "job-notice");
@@ -363,9 +363,9 @@ export function workDurationMs(turn: Turn, final: TextBlock | undefined): number
   return turnDurationMs(turn);
 }
 
-/** 常显片段：计划卡、告警与任务通知不进任何折叠，按原位显示。 */
+/** 常显片段仅含计划卡与会话告警；后台任务异常随工作流折叠。 */
 export function pinnedSegment(segment: Segment): boolean {
-  return segment.kind !== "activity" && segment.kind !== "text";
+  return segment.kind === "plan" || segment.kind === "notice";
 }
 
 /** 「工作了」段：两段正文之间的全部活动与常显片段。 */
@@ -407,7 +407,9 @@ export function workParts(turn: Turn): TurnPart[] {
       parts.push(run);
     }
     run.segments.push(segment);
-    if (segment.kind === "activity") run.blocks.push(...segment.blocks);
+    if (segment.kind === "activity" || segment.kind === "job-notice") {
+      run.blocks.push(...segment.blocks);
+    }
   }
   close(turn.footer?.atMs ?? (run ? lastActivityEndMs(run.blocks) : undefined));
   return parts;

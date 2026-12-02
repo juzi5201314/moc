@@ -32,7 +32,13 @@ const toolDetail = usePrefs.getState().toolDetail;
 const widgets = usePrefs.getState().widgets;
 const locale = useI18n.getState().locale;
 
-it.each([false, true])("后台异常聚合且成功与停止不刷屏，历史回放=%s", async (history) => {
+it.each([
+  [false, 1, false],
+  [true, 1, false],
+  [false, 2, false],
+  [true, 2, false],
+  [false, 1, true],
+] as const)("后台异常折叠：回放=%s，数量=%s，进行中=%s", async (history, issues, live) => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -54,6 +60,7 @@ it.each([false, true])("后台异常聚合且成功与停止不刷屏，历史�
     [3, "exited", 0, "运行测试"],
     [4, "killed", null, "启动开发服务"],
   ] as const) {
+    if (issues === 1 && index === 2) continue;
     const job: JobInfo = {
       job_id: `job_${index}`,
       tool_call_id: `bash_${index}`,
@@ -81,10 +88,13 @@ it.each([false, true])("后台异常聚合且成功与停止不刷屏，历史�
     applyUpdate(view, { type: "job_notified", entry_id: `entry_${index}`, at_ms: 28, job, body });
   }
   if (history) view.blocks = entriesToBlocks(entries);
-  view.blocks.push(
-    { kind: "text", id: "answer", text: "检查完成" },
-    { kind: "footer", id: "footer", finishReason: "Stop", atMs: 30 },
-  );
+  view.running = live;
+  if (!live) {
+    view.blocks.push(
+      { kind: "text", id: "answer", text: "检查完成" },
+      { kind: "footer", id: "footer", finishReason: "Stop", atMs: 30 },
+    );
+  }
   useTranscript.setState({ bySession: { [info.id]: view } });
   const thread = render(
     <TooltipProvider>
@@ -92,15 +102,27 @@ it.each([false, true])("后台异常聚合且成功与停止不刷屏，历史�
     </TooltipProvider>,
   );
   await act(async () => {});
-  expect(thread.getByText("2 issues")).toBeTruthy();
-  expect(thread.queryByText("启动浏览器")).toBeNull();
-  const groupButton = thread.getByRole("button", { name: /Background tasks.*2 issues/ });
-  // 聚合头只应保留一个左侧 chevron，避免与 RowHeader 内置箭头重复。
-  expect(groupButton.querySelectorAll("svg")).toHaveLength(1);
-  fireEvent.click(groupButton);
+  if (live) {
+    expect(thread.getByText("启动浏览器")).toBeTruthy();
+    fireEvent.click(thread.getByRole("button", { name: /^Working/ }));
+  }
+  await waitFor(() => {
+    expect(thread.queryByText("启动浏览器")).toBeNull();
+    expect(thread.queryByText("View log")).toBeNull();
+    expect(thread.queryByText("2 issues")).toBeNull();
+  });
+  fireEvent.click(thread.getByRole("button", { name: live ? /^Working/ : /^Worked/ }));
+  if (issues === 2) {
+    expect(thread.getByText("2 issues")).toBeTruthy();
+    expect(thread.queryByText("启动浏览器")).toBeNull();
+    const groupButton = thread.getByRole("button", { name: /Background tasks.*2 issues/ });
+    // 聚合头只应保留一个左侧 chevron，避免与 RowHeader 内置箭头重复。
+    expect(groupButton.querySelectorAll("svg")).toHaveLength(1);
+    fireEvent.click(groupButton);
+    expect(thread.getByText("timed out")).toBeTruthy();
+  }
   expect(thread.getByText("启动浏览器")).toBeTruthy();
-  expect(thread.getByText("timed out")).toBeTruthy();
-  expect(thread.getAllByText("View log")).toHaveLength(2);
+  expect(thread.getAllByText("View log")).toHaveLength(issues);
   expect(thread.container.textContent).not.toMatch(
     /INTERNAL|Output tail|Full output|private|job_1|运行测试|启动开发服务|unknown/,
   );

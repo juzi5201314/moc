@@ -2,7 +2,6 @@
 // 内容按类型渲染：CodeMirror 文本编辑、Markdown 预览/源码、图片/音视频、
 // 二进制卡片、截断只读、artifact 日志 ANSI、计划文件走 PlanReview。
 
-import Ansi from "ansi-to-react";
 import {
   AlertTriangleIcon,
   ChevronRightIcon,
@@ -22,6 +21,7 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
 import { buildStandaloneHtml, readWidgetTokens } from "@/components/ai-elements/widget-document";
 import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/widget-fence";
+import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
 import { PlanReview } from "@/components/plan/plan-review";

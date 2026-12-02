@@ -958,10 +958,7 @@ function AssistantTurn({
     if (segments[index].kind === "activity") break;
   }
   const processCount = segments.filter(
-    (segment, index) =>
-      !userShell &&
-      index !== finalIndex &&
-      (segment.kind === "activity" || segment.kind === "text"),
+    (segment, index) => !userShell && index !== finalIndex && !pinnedSegment(segment),
   ).length;
   // 两个空文本块拼接后也有分隔换行，保持原复制入口的显示条件。
   const hasCopyText = turn.texts.length > 1 || turn.texts.some((block) => block.text.length > 0);
@@ -1065,7 +1062,7 @@ function AssistantTurn({
   };
 
   const activityOf = (run: WorkRun): ReactNode[] =>
-    run.segments.filter((segment) => segment.kind === "activity").map(renderSegment);
+    run.segments.filter((segment) => !pinnedSegment(segment)).map(renderSegment);
   const foldRun = (run: WorkRun, nested: boolean): ReactNode => (
     <WorkFold key={run.id} durationMs={run.durationMs} blocks={run.blocks} nested={nested}>
       {activityOf(run)}
