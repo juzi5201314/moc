@@ -577,6 +577,24 @@ mod tests {
     }
 
     #[test]
+    fn ptc_signatures_expand_edit_plan_and_todo_without_unknown_fallback() {
+        let config = config();
+        let catalog = catalog_with(Vec::new());
+        let rendered = render_signatures(&catalog, SessionEngine::Ptc, false, false, &config)
+            .expect("PTC 模式应渲染核心签名");
+        assert!(
+            rendered.contains(
+                r#"edits?: Array<{ after?: number, from?: number, op: "replace"|"insert"|"delete", text?: string, to?: number }>"#
+            ),
+            "edit/plan 的 PTC 签名应完整展开 edits 元素字段：\n{rendered}"
+        );
+        assert!(
+            rendered.contains("list?: Array<{ items: Array<string>, phase: string }>"),
+            "todo 的 PTC 签名中 list[].items 不应因嵌套过深退化为 Array<unknown>：\n{rendered}"
+        );
+    }
+
+    #[test]
     fn descriptions_keep_first_sentence_and_are_capped() {
         assert_eq!(
             short_description("Read files. More detail follows."),

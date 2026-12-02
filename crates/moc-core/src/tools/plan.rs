@@ -11,7 +11,7 @@ use moc_protocol::{PlanInfo, PlanStatus, SessionUpdate, ToolDiff};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::edit::{edits_items_schema, error_outcome};
+use super::edit::{bad_payload_error, edits_items_schema, error_outcome};
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
 use crate::hashline::apply::{EditError, EditOp, EditRequest, apply_edit, encode_file, plan_edit};
 use crate::session::entries::EntryPayload;
@@ -57,7 +57,7 @@ impl Tool for PlanTool {
                     "tag": {"type":"string","description":"4-hex tag from latest read of [local://<id>.md#TAG] (required with edits)."},
                     "edits": {
                         "type":"array","minItems":1,
-                        "description":"Line-number edits like edit tool (mutually exclusive with markdown).",
+                        "description":"Line-number edits like edit tool (each item: op=replace with from/to/text, op=insert with after/text, or op=delete with from/to; mutually exclusive with markdown).",
                         "items": edits_items_schema()
                     },
                 }),
@@ -73,8 +73,8 @@ impl Tool for PlanTool {
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
             let payload = args.to_string();
-            let args: PlanArgs = serde_json::from_value(args)
-                .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
+            // `plan` 与 `edit` 共用扁平 `edits` schema，反序列化失败时附带同一份合法写法提示。
+            let args: PlanArgs = serde_json::from_value(args).map_err(bad_payload_error)?;
             let title = normalized_title(args.title);
             match (args.markdown, args.edits) {
                 (Some(markdown), None) => write_draft(ctx, title, markdown).await,

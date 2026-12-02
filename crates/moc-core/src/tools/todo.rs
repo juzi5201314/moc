@@ -105,10 +105,16 @@ impl Tool for TodoTool {
     fn def(&self) -> ToolDef {
         ToolDef::new(
             "todo",
+            // `list[].items` 的 schema 只声明字符串数组，不使用 `oneOf: [string, {task}]`：
+            // 1. 跨模型与网关兼容：部分代理网关和旧版 Gemini schema 转换器会剥离 `oneOf`，
+            //    导致 `items` 塌陷成空 `{}`；
+            // 2. PTC 深度预算：`declarations.rs` 的 `TS_MAX_DEPTH = 5`，去掉 `oneOf` 省下一层
+            //    嵌套，避免 `list[].items` 退化为 `Array<unknown>`；
+            // 3. 后端 `ItemInput` 仍保留 `#[serde(untagged)]` 兼容旧模型可能传来的 `{task}`。
             schema(
                 serde_json::json!({
                     "op":{"type":"string","enum":["init","start","done","drop","block","unblock","append","view","rm"],"description":"init replaces the whole list; start/done/drop/block/unblock/rm target a task or phase; append adds tasks; view reads without writing"},
-                    "list":{"type":"array","description":"phases for init","items":{"type":"object","properties":{"phase":{"type":"string"},"items":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false}]}}},"required":["phase","items"],"additionalProperties":false}},
+                    "list":{"type":"array","description":"phases for init","items":{"type":"object","properties":{"phase":{"type":"string"},"items":{"type":"array","items":{"type":"string"}}},"required":["phase","items"],"additionalProperties":false}},
                     "task":{"type":"string","description":"verbatim task content, not an id"},
                     "phase":{"type":"string","description":"phase name; append creates it lazily"},
                     "items":{"type":"array","items":{"type":"string"},"description":"tasks for a flat init or append"},
@@ -445,5 +451,25 @@ mod tests {
         empty[0].items[0].status = TodoStatus::Blocked;
         normalize(&mut empty);
         assert_eq!(empty[0].items[0].status, TodoStatus::Blocked);
+    }
+
+    #[test]
+    fn todo_schema_avoids_oneof_and_parser_still_accepts_object_items() {
+        let schema = TodoTool.def().parameters;
+        let text = schema.to_string();
+        assert!(
+            !text.contains("\"oneOf\"") && !text.contains("\"anyOf\""),
+            "todo schema 不得包含 oneOf/anyOf：{text}"
+        );
+        // 后端仍兼容历史上模型可能传来的 `{task: "..."}` 写法。
+        let parsed: TodoArgs = serde_json::from_value(serde_json::json!({
+            "op": "init",
+            "list": [{"phase": "p1", "items": ["plain", {"task": "wrapped"}]}]
+        }))
+        .expect("后端应同时兼容纯字符串与对象任务项");
+        let phases = init_phases(parsed).expect("初始化应成功");
+        assert_eq!(phases[0].items.len(), 2);
+        assert_eq!(phases[0].items[0].task, "plain");
+        assert_eq!(phases[0].items[1].task, "wrapped");
     }
 }

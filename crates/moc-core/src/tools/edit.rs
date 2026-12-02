@@ -27,9 +27,18 @@ fn reject_resource_path(path: &str) -> Result<(), ToolError> {
     ResourceRouter::write(path).map_err(|error| ToolError::new(error.code, error.message))
 }
 
+/// `edits` 参数反序列化失败时附带的极简合法写法提示（发给模型，使用简洁英语）。
+/// 即使极弱模型或极端网关丢失字段说明，也能在首次报错后一步纠正，避免连续试错。
+pub(crate) const EDITS_FORMAT_HINT: &str = r#"Valid edits items: {"op":"replace","from":1,"to":2,"text":"..."} | {"op":"insert","after":0,"text":"..."} | {"op":"delete","from":1,"to":2}"#;
+
+/// 统一构造 `edit` / `plan` 的载荷错误，附上合法 `edits` 写法速查。
+pub(crate) fn bad_payload_error(error: serde_json::Error) -> ToolError {
+    ToolError::new("E_BAD_PAYLOAD", format!("{error}. {EDITS_FORMAT_HINT}"))
+}
+
 /// 把参数解析成单文件编辑请求；授权预览和执行都用它。
 pub(crate) fn parse_requests(args: Value) -> Result<EditRequest, ToolError> {
-    serde_json::from_value(args).map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))
+    serde_json::from_value(args).map_err(bad_payload_error)
 }
 
 pub struct EditTool;
@@ -138,38 +147,48 @@ pub(crate) fn preview_arguments(ctx: &ToolCtx, args: &Value) -> Option<moc_proto
 }
 
 /// `edits` 数组元素的 schema；`edit` 与 `plan` 共用同一组写法。
+///
+/// 刻意拍平为单一 `object`，而不使用 `anyOf` / `oneOf` 区分三种 `op`：
+/// 1. 跨模型与网关兼容：Gemini 旧版 OpenAPI 3.0 `parameters`、大量 OpenAI→Gemini 中转网关
+///    以及部分开源模型推理框架不支持嵌套 `anyOf`/`oneOf`，会静默把 `items` 剥离成空 `{}`
+///    或直接 400 拒收，导致模型完全看不到字段名而反复盲猜报错。只用 `type`/`properties`/
+///    `required`/`enum`/`description` 这些 JSON Schema 最小公倍数，可保证所有主流模型与
+///    代理网关完整透传字段定义。
+/// 2. 严格校验不放松：各 `op` 的条件必填与字段互斥（如 `insert` 必传 `after`+`text`、禁用
+///    `from`/`to`，`delete` 禁用 `text`）仍由 Rust 端 `EditOp` 的 `#[serde(tag = "op",
+///    deny_unknown_fields)]` 在 `parse_requests` 阶段严格拦截，并在错误中附带写法提示。
+/// 3. PTC 声明更简洁：少一层联合嵌套，不会触碰 `TS_MAX_DEPTH` 上限，TS 签名直接可读。
 pub(crate) fn edits_items_schema() -> Value {
     serde_json::json!({
-        "anyOf": [
-            {
-                "type":"object", "additionalProperties":false,
-                "required":["op", "from", "to", "text"],
-                "properties": {
-                    "op":{"type":"string", "enum":["replace"]},
-                    "from":{"type":"integer", "minimum":1, "description":"First line, inclusive."},
-                    "to":{"type":"integer", "minimum":1, "description":"Last line, inclusive."},
-                    "text":{"type":"string", "description":"New lines verbatim, without line-number prefixes."}
-                }
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+            "op": {
+                "type": "string",
+                "enum": ["replace", "insert", "delete"],
+                "description": "Operation: replace requires from, to, text; insert requires after, text; delete requires from, to."
             },
-            {
-                "type":"object", "additionalProperties":false,
-                "required":["op", "after", "text"],
-                "properties": {
-                    "op":{"type":"string", "enum":["insert"]},
-                    "after":{"type":"integer", "minimum":0, "description":"Insert after this line; 0 inserts at the top."},
-                    "text":{"type":"string", "description":"New lines verbatim, without line-number prefixes."}
-                }
+            "from": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "First line, inclusive (required for replace and delete; omit for insert)."
             },
-            {
-                "type":"object", "additionalProperties":false,
-                "required":["op", "from", "to"],
-                "properties": {
-                    "op":{"type":"string", "enum":["delete"]},
-                    "from":{"type":"integer", "minimum":1, "description":"First line, inclusive."},
-                    "to":{"type":"integer", "minimum":1, "description":"Last line, inclusive."}
-                }
+            "to": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Last line, inclusive (required for replace and delete; omit for insert)."
+            },
+            "after": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Insert after this line; 0 inserts at the top (required for insert; omit for replace and delete)."
+            },
+            "text": {
+                "type": "string",
+                "description": "New lines verbatim, without line-number prefixes (required for replace and insert; omit for delete)."
             }
-        ]
+        }
     })
 }
 
@@ -181,7 +200,7 @@ fn edit_schema() -> Value {
             "tag": {"type":"string","description":"4-hex tag from the [path#TAG] header of read, grep or edit output; line numbers refer to that version."},
             "edits": {
                 "type":"array","minItems":1,
-                "description":"Edits applied together; all line numbers refer to `tag`, never shifted by earlier edits in the same call. The whole call is rejected if any one fails.",
+                "description":"Edits applied together (each item: op=replace with from/to/text, op=insert with after/text, or op=delete with from/to); all line numbers refer to `tag`, never shifted by earlier edits in the same call. The whole call is rejected if any one fails.",
                 "items": edits_items_schema()
             },
             "move": {
@@ -541,6 +560,46 @@ mod tests {
         ));
     }
 
+    fn contains_union_keyword(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => {
+                map.contains_key("anyOf")
+                    || map.contains_key("oneOf")
+                    || map.values().any(contains_union_keyword)
+            }
+            Value::Array(items) => items.iter().any(contains_union_keyword),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn schema_avoids_union_keywords_for_cross_model_compatibility() {
+        let schema = edit_schema();
+        assert!(
+            !contains_union_keyword(&schema),
+            "edit schema 不得包含 anyOf/oneOf，避免跨网关或旧版 Gemini schema 转换时塌陷为空对象"
+        );
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(validator.is_valid(&serde_json::json!({
+            "path": "f",
+            "tag": "0000",
+            "edits": [
+                {"op": "replace", "from": 1, "to": 2, "text": "x"},
+                {"op": "insert", "after": 0, "text": "top"},
+                {"op": "delete", "from": 3, "to": 3},
+            ],
+        })));
+        // 基础结构错误（未知 op、缺 op、未知字段、空 edits）在 schema 层就能直接拒绝。
+        for invalid in [
+            serde_json::json!({"path":"f","tag":"0000","edits":[{"from":1,"to":1,"text":"x"}]}),
+            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"swap","from":1,"to":1}]}),
+            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"insert","after":1,"text":"x","extra":1}]}),
+            serde_json::json!({"path":"f","tag":"0000","edits":[],"files":[]}),
+        ] {
+            assert!(!validator.is_valid(&invalid), "schema 应拒绝 {invalid}");
+        }
+    }
+
     #[test]
     fn rejects_unknown_ops_and_fields() {
         for args in [
@@ -550,13 +609,13 @@ mod tests {
             serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"delete","from":1,"to":1,"text":"x"}]}),
             serde_json::json!({"path":"f","tag":"0000","edits":[],"files":[]}),
         ] {
-            assert!(
-                !jsonschema::validator_for(&edit_schema())
-                    .unwrap()
-                    .is_valid(&args)
-            );
             let error = parse_requests(args).expect_err("应拒绝未知 op 或字段");
             assert_eq!(error.code, "E_BAD_PAYLOAD");
+            assert!(
+                error.message.contains(EDITS_FORMAT_HINT),
+                "E_BAD_PAYLOAD 应附带合法写法提示：{}",
+                error.message
+            );
         }
     }
 
