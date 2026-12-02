@@ -120,7 +120,7 @@ async fn print_runs_write_grep_read_edit_and_resume_without_notification_noise()
                 let output = content_text(&result["content"]);
                 let header = output.lines().next().expect("read 输出应有头部");
                 let tag = &header[header.rfind('#').expect("头部应带 tag") + 1..header.rfind(']').expect("头部应以 ] 结尾")];
-                call("edit", "edit", json!({"path":"hello.py","tag":tag,"edits":[{"op":"replace","from":1,"to":2,"text":"print('hello moc')"}]}))
+                call("edit", "edit", json!({"path":"hello.py","tag":tag,"edits":{"replace":[{"from":1,"to":2,"text":"print('hello moc')"}]}}))
             }
             _ => text("任务完成"),
         };

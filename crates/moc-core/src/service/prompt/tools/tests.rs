@@ -42,7 +42,7 @@ fn writes_inside_the_workspace_need_no_approval() {
     let edit = serde_json::json!({
         "path":"src/main.rs",
         "tag":"0000",
-        "edits":[{"op":"replace","from":1,"to":1,"text":"change"}]
+        "edits":{"replace":[{"from":1,"to":1,"text":"change"}]}
     });
     assert!(
         outside_workspace_targets(&root, "edit", &edit)
@@ -67,7 +67,7 @@ fn write_and_move_targets_outside_the_workspace_require_approval() {
     let edit = serde_json::json!({
         "path": "src/main.rs",
         "tag": "0000",
-        "edits": [{"op":"replace","from":1,"to":1,"text":"change"}],
+        "edits": {"replace":[{"from":1,"to":1,"text":"change"}]},
         "move": {"from":2,"to":2,"target_path": outside.join("moved.txt").display().to_string(),"target_tag":"0000"}
     });
     assert_eq!(

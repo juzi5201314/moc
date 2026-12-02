@@ -374,7 +374,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                         (
                             "patch_draft",
                             "plan",
-                            json!({"tag": tag, "edits": [{"op": "insert", "after": after, "text": "2a. 新增的第二步"}]}),
+                            json!({"tag": tag, "edits": {"insert": [{"after": after, "text": "2a. 新增的第二步"}]}}),
                         ),
                         ("exit_draft", "exit_plan", json!({})),
                     ])
@@ -383,7 +383,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                 4 => support::tool_stream(vec![(
                     "blocked",
                     "plan",
-                    json!({"tag": "0000", "edits": [{"op": "replace", "from": 1, "to": 1, "text": "篡改"}]}),
+                    json!({"tag": "0000", "edits": {"replace": [{"from": 1, "to": 1, "text": "篡改"}]}}),
                 )]),
                 5 => text_stream("等审阅结果"),
                 // 批注返回后：读冻结底版 → edits 播种新草稿 → 提交。
@@ -405,7 +405,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                         (
                             "seed_draft",
                             "plan",
-                            json!({"tag": tag, "edits": [{"op": "replace", "from": from, "to": to, "text": "3. 细化后的第三步\n4. 第四步"}]}),
+                            json!({"tag": tag, "edits": {"replace": [{"from": from, "to": to, "text": "3. 细化后的第三步\n4. 第四步"}]}}),
                         ),
                         ("exit_seed", "exit_plan", json!({})),
                     ])

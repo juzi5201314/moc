@@ -345,7 +345,7 @@ async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
                                 json!({
                                     "path": "artifact://artifacts/research-report.md",
                                     "tag": tag,
-                                    "edits": [{"op": "replace", "from": 2, "to": 2, "text": "refined"}]
+                                    "edits": {"replace": [{"from": 2, "to": 2, "text": "refined"}]}
                                 }),
                             ),
                             (

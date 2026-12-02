@@ -48,6 +48,7 @@ enum Field {
 enum Context {
     Root,
     Edits,
+    EditBucket(&'static str),
     Edit,
     Move,
     Other,
@@ -118,20 +119,34 @@ impl JsonPreview {
                         self.disabled = true;
                         continue;
                     }
-                    let context = match self.stack.last() {
-                        None if c == '{' => Context::Root,
-                        Some(f) if f.context == Context::Root && f.key == "edits" && c == '[' => {
-                            Context::Edits
+                    let (context, bucket_op) = match self.stack.last() {
+                        None if c == '{' => (Context::Root, None),
+                        Some(f) if f.context == Context::Root && f.key == "edits" && c == '{' => {
+                            (Context::Edits, None)
                         }
-                        Some(f) if f.context == Context::Edits && c == '{' => Context::Edit,
-                        Some(f) if f.context == Context::Root && f.key == "move" && c == '{' => {
-                            Context::Move
+                        Some(f) if f.context == Context::Edits && c == '[' => {
+                            match f.key.as_str() {
+                                "replace" => (Context::EditBucket("replace"), None),
+                                "insert" => (Context::EditBucket("insert"), None),
+                                "delete" => (Context::EditBucket("delete"), None),
+                                _ => (Context::Other, None),
+                            }
                         }
-                        _ => Context::Other,
+                        Some(f) if c == '{' => match f.context {
+                            Context::EditBucket(op) => (Context::Edit, Some(op)),
+                            Context::Root if f.key == "move" => (Context::Move, None),
+                            _ => (Context::Other, None),
+                        },
+                        _ => (Context::Other, None),
                     };
                     if matches!(context, Context::Edit | Context::Move) {
                         for c in "\n---\n".chars() {
                             self.edit.push(c, BODY_BYTES);
+                        }
+                        if let Some(op) = bucket_op {
+                            for c in format!("op: {op}").chars() {
+                                self.edit.push(c, BODY_BYTES);
+                            }
                         }
                     }
                     self.stack.push(Frame {
@@ -179,7 +194,7 @@ impl JsonPreview {
             Some(f) if matches!(f.context, Context::Edit | Context::Move) => {
                 if matches!(
                     f.key.as_str(),
-                    "op" | "from" | "to" | "after" | "text" | "target_path"
+                    "from" | "to" | "after" | "text" | "target_path"
                 ) {
                     for c in format!("\n{}: ", f.key).chars() {
                         self.edit.push(c, BODY_BYTES);
@@ -339,9 +354,9 @@ mod tests {
     #[test]
     fn preview_json_edits_and_bounded_tail() {
         let mut p = JsonPreview::default();
-        p.feed(r#"{"edits":[{"op":"delete","from":2,"to":3},{"op":"insert","after":4,"text":"新行"}],"move":{"target_path":"new.rs"},"path":"old.rs"}"#);
+        p.feed(r#"{"edits":{"delete":[{"from":2,"to":3}],"insert":[{"after":4,"text":"新行"}]},"move":{"target_path":"new.rs"},"path":"old.rs"}"#);
         let view = p.content("edit");
-        for text in ["delete", "from: 2", "to: 3", "新行", "new.rs"] {
+        for text in ["op: delete", "from: 2", "to: 3", "op: insert", "新行", "new.rs"] {
             assert!(view.body.contains(text), "{text}: {}", view.body);
         }
         assert_eq!(view.target, "old.rs");

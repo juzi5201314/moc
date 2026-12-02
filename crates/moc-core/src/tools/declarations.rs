@@ -325,8 +325,16 @@ fn short_description(description: &str) -> String {
 }
 
 /// JSON Schema → TS 类型文本：覆盖内置工具 schema 实际使用的关键字
-/// （object/properties/required、array/items、enum、anyOf、标量），其余降级 `unknown`。
+/// （object/properties/required、array/items、enum、anyOf/oneOf、标量），其余降级 `unknown`。
+///
+/// 联合本身不增加参数对象的实际嵌套层级，因此不消耗 `depth` 预算，改用独立的联合嵌套上限防畸形递归。
+const TS_MAX_UNION_DEPTH: usize = 4;
+
 fn ts_type(schema: &serde_json::Value, depth: usize) -> String {
+    ts_type_inner(schema, depth, TS_MAX_UNION_DEPTH)
+}
+
+fn ts_type_inner(schema: &serde_json::Value, depth: usize, union_budget: usize) -> String {
     if depth == 0 {
         return "unknown".into();
     }
@@ -353,10 +361,41 @@ fn ts_type(schema: &serde_json::Value, depth: usize) -> String {
         .and_then(serde_json::Value::as_array)
         .filter(|list| !list.is_empty())
     {
+        // 外层已声明 `properties` 且联合分支仅为约束（如 `spawn_agent` 的顶层 `oneOf: [{required: ...}]`）：
+        // 按各分支的必填组合展开对象联合，避免无 `type` 的约束分支退化为 `unknown`。
+        if let Some(properties) = schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .filter(|props| !props.is_empty())
+            && variants.iter().all(|variant| {
+                variant.get("type").is_none()
+                    && variant.get("properties").is_none()
+                    && variant.get("required").is_some()
+            })
+        {
+            let base_required = required_keys(schema);
+            let mut resolved: Vec<String> = Vec::with_capacity(variants.len());
+            for variant in variants {
+                let mut req = base_required.clone();
+                for name in required_keys(variant) {
+                    if !req.contains(&name) {
+                        req.push(name);
+                    }
+                }
+                let text = ts_object_type(properties, &req, depth, union_budget);
+                if !resolved.contains(&text) {
+                    resolved.push(text);
+                }
+            }
+            return resolved.join("|");
+        }
+        if union_budget == 0 {
+            return "unknown".into();
+        }
         // 降级产生的重复 unknown 只留一份；全部退化为 unknown 时不再显示联合。
         let mut resolved: Vec<String> = Vec::new();
         for variant in variants {
-            let text = ts_type(variant, depth - 1);
+            let text = ts_type_inner(variant, depth, union_budget - 1);
             if !resolved.contains(&text) {
                 resolved.push(text);
             }
@@ -371,7 +410,7 @@ fn ts_type(schema: &serde_json::Value, depth: usize) -> String {
         Some("array") => {
             let items = schema
                 .get("items")
-                .map(|item| ts_type(item, depth - 1))
+                .map(|item| ts_type_inner(item, depth - 1, union_budget))
                 .unwrap_or_else(|| "unknown".into());
             format!("Array<{items}>")
         }
@@ -382,32 +421,48 @@ fn ts_type(schema: &serde_json::Value, depth: usize) -> String {
             else {
                 return "object".into();
             };
-            if properties.is_empty() {
-                return "{}".into();
-            }
-            let required: Vec<&str> = schema
-                .get("required")
-                .and_then(serde_json::Value::as_array)
-                .map(|list| list.iter().filter_map(serde_json::Value::as_str).collect())
-                .unwrap_or_default();
-            let mut properties: Vec<_> = properties.iter().collect();
-            // 工作区的 feature 合并可能启用 preserve_order；签名顺序不能依赖 JSON Map 后端。
-            properties.sort_unstable_by_key(|(left, _)| *left);
-            let fields: Vec<String> = properties
-                .into_iter()
-                .map(|(name, property)| {
-                    let optional = if required.contains(&name.as_str()) {
-                        ""
-                    } else {
-                        "?"
-                    };
-                    format!("{name}{optional}: {}", ts_type(property, depth - 1))
-                })
-                .collect();
-            format!("{{ {} }}", fields.join(", "))
+            let required = required_keys(schema);
+            ts_object_type(properties, &required, depth, union_budget)
         }
         _ => "unknown".into(),
     }
+}
+
+fn required_keys(schema: &serde_json::Value) -> Vec<&str> {
+    schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .map(|list| list.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+fn ts_object_type(
+    properties: &serde_json::Map<String, serde_json::Value>,
+    required: &[&str],
+    depth: usize,
+    union_budget: usize,
+) -> String {
+    if properties.is_empty() {
+        return "{}".into();
+    }
+    let mut properties: Vec<_> = properties.iter().collect();
+    // 工作区的 feature 合并可能启用 preserve_order；签名顺序不能依赖 JSON Map 后端。
+    properties.sort_unstable_by_key(|(left, _)| *left);
+    let fields: Vec<String> = properties
+        .into_iter()
+        .map(|(name, property)| {
+            let optional = if required.contains(&name.as_str()) {
+                ""
+            } else {
+                "?"
+            };
+            format!(
+                "{name}{optional}: {}",
+                ts_type_inner(property, depth - 1, union_budget)
+            )
+        })
+        .collect();
+    format!("{{ {} }}", fields.join(", "))
 }
 
 #[cfg(test)]
@@ -584,13 +639,64 @@ mod tests {
             .expect("PTC 模式应渲染核心签名");
         assert!(
             rendered.contains(
-                r#"edits?: Array<{ after?: number, from?: number, op: "replace"|"insert"|"delete", text?: string, to?: number }>"#
+                r#"edits?: { delete?: Array<{ from: number, to: number }>, insert?: Array<{ after: number, text: string }>, replace?: Array<{ from: number, text: string, to: number }> }"#
             ),
-            "edit/plan 的 PTC 签名应完整展开 edits 元素字段：\n{rendered}"
+            "edit/plan 的 PTC 签名应完整展开按操作分桶的 edits 结构：\n{rendered}"
         );
         assert!(
             rendered.contains("list?: Array<{ items: Array<string>, phase: string }>"),
-            "todo 的 PTC 签名中 list[].items 不应因嵌套过深退化为 Array<unknown>：\n{rendered}"
+            "todo 的 PTC 签名中 list[].items 不应退化为 Array<unknown>：\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn ts_type_preserves_depth_across_unions_and_expands_top_level_constraint_oneof() {
+        // 联合本身不额外消耗对象/数组深度预算：5 层实际嵌套（root → array → object → object → string）
+        // 中间夹着 oneOf 时，仍能完整展开而不退化为 unknown。
+        let nested = json!({
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "required": ["meta"],
+                                "properties": {
+                                    "meta": {
+                                        "type": "object",
+                                        "required": ["tag"],
+                                        "properties": {
+                                            "tag": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+                                        }
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            ts_type(&nested, TS_MAX_DEPTH),
+            "{ items?: Array<string|{ meta: { tag: string|null } }> }"
+        );
+
+        // 顶层 properties + oneOf 必填约束（如 spawn_agent）应展开为对象联合而非 unknown。
+        let constrained = json!({
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "role": {"type": "string"},
+                "tasks": {"type": "array", "items": {"type": "string"}}
+            },
+            "oneOf": [{"required": ["task", "role"]}, {"required": ["tasks"]}]
+        });
+        assert_eq!(
+            ts_type(&constrained, TS_MAX_DEPTH),
+            "{ role: string, task: string, tasks?: Array<string> }|{ role?: string, task?: string, tasks: Array<string> }"
         );
     }
 

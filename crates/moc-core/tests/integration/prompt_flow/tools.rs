@@ -313,7 +313,7 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
     let edit_arguments = json!({
         "path": "target.txt",
         "tag": tag,
-        "edits": [{"op": "replace", "from": 1, "to": 2, "text": "new value"}],
+        "edits": {"replace": [{"from": 1, "to": 2, "text": "new value"}]},
     });
     let tool_response = |call_id: &str, name: &str, arguments: &Value| {
         let first = json!({

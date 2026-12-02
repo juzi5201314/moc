@@ -499,7 +499,7 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
                         "edit",
                         json!({
                             "path":"fresh.txt", "tag":fresh_for_mock,
-                            "edits":[{"op":"replace", "from":1, "to":1, "text":"should-fail"}]
+                            "edits":{"replace":[{"from":1, "to":1, "text":"should-fail"}]}
                         }),
                     ),
                     (
@@ -507,7 +507,7 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
                         "edit",
                         json!({
                             "path":"kept.txt", "tag":kept_for_mock,
-                            "edits":[{"op":"replace", "from":2, "to":2, "text":"should-fail"}]
+                            "edits":{"replace":[{"from":2, "to":2, "text":"should-fail"}]}
                         }),
                     ),
                     (
@@ -515,7 +515,7 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
                         "edit",
                         json!({
                             "path":"kept.txt", "tag":kept_for_mock,
-                            "edits":[{"op":"replace", "from":1, "to":1, "text":"kept-1-updated"}]
+                            "edits":{"replace":[{"from":1, "to":1, "text":"kept-1-updated"}]}
                         }),
                     ),
                 ]),

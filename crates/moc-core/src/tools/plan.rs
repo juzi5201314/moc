@@ -11,21 +11,35 @@ use moc_protocol::{PlanInfo, PlanStatus, SessionUpdate, ToolDiff};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::edit::{bad_payload_error, edits_items_schema, error_outcome};
+use super::edit::{bad_payload_error, edits_schema, error_outcome};
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
-use crate::hashline::apply::{EditError, EditOp, EditRequest, apply_edit, encode_file, plan_edit};
+use crate::hashline::apply::{
+    EditBatch, EditError, EditOp, EditRequest, apply_edit, encode_file, plan_edit,
+};
 use crate::session::entries::EntryPayload;
 
 /// 单个计划文件的字节上限。
 const MAX_PLAN_BYTES: usize = 512 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlanArgs {
     title: Option<String>,
     markdown: Option<String>,
     tag: Option<String>,
-    edits: Option<Vec<EditOp>>,
+    edits: Option<EditBatch>,
+}
+
+fn parse_plan_args(args: Value) -> Result<PlanArgs, ToolError> {
+    // 仅在调用方实际传入 `edits` 时附带 edits 写法速查，避免写 markdown 报错时产生误导。
+    let has_edits = args.get("edits").is_some_and(|v| !v.is_null());
+    serde_json::from_value(args).map_err(|error| {
+        if has_edits {
+            bad_payload_error(error)
+        } else {
+            ToolError::new("E_BAD_PAYLOAD", error.to_string())
+        }
+    })
 }
 
 pub struct PlanTool;
@@ -55,11 +69,7 @@ impl Tool for PlanTool {
                     "title": {"type":"string","description":"Required for first draft; optional afterwards."},
                     "markdown": {"type":"string","description":"Full plan text (mutually exclusive with edits)."},
                     "tag": {"type":"string","description":"4-hex tag from latest read of [local://<id>.md#TAG] (required with edits)."},
-                    "edits": {
-                        "type":"array","minItems":1,
-                        "description":"Line-number edits like edit tool (each item: op=replace with from/to/text, op=insert with after/text, or op=delete with from/to; mutually exclusive with markdown).",
-                        "items": edits_items_schema()
-                    },
+                    "edits": edits_schema("Line-number edits like edit tool (provide at least one of replace, insert, or delete; mutually exclusive with markdown)."),
                 }),
                 &[],
             ),
@@ -73,12 +83,14 @@ impl Tool for PlanTool {
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
             let payload = args.to_string();
-            // `plan` 与 `edit` 共用扁平 `edits` schema，反序列化失败时附带同一份合法写法提示。
-            let args: PlanArgs = serde_json::from_value(args).map_err(bad_payload_error)?;
+            let args = parse_plan_args(args)?;
             let title = normalized_title(args.title);
             match (args.markdown, args.edits) {
                 (Some(markdown), None) => write_draft(ctx, title, markdown).await,
-                (None, Some(edits)) => apply_edits(ctx, title, args.tag, edits, payload).await,
+                (None, Some(batch)) => {
+                    let edits = batch.into_ops().map_err(bad_payload_error)?;
+                    apply_edits(ctx, title, args.tag, edits, payload).await
+                }
                 (None, None) => Err(ToolError::new(
                     "E_BAD_PAYLOAD",
                     "plan takes markdown (write the draft) or tag plus edits (line-number patch); read the plan file for its tag and line numbers",
@@ -480,5 +492,35 @@ impl Tool for ExitPlanTool {
                 .map_err(|error| ToolError::new("E_UPDATE", error.to_string()))?;
             Ok(ToolOutcome::end_prompt(summary))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::edit::EDITS_FORMAT_HINT;
+
+    #[test]
+    fn plan_payload_errors_scope_edits_hint_to_edits_calls() {
+        let markdown_err =
+            parse_plan_args(serde_json::json!({"markdown": 123})).expect_err("类型错误应失败");
+        assert_eq!(markdown_err.code, "E_BAD_PAYLOAD");
+        assert!(
+            !markdown_err.message.contains(EDITS_FORMAT_HINT),
+            "写 markdown 报错不应误带 edits 提示：{}",
+            markdown_err.message
+        );
+
+        let edits_err = parse_plan_args(serde_json::json!({
+            "tag": "0000",
+            "edits": {"insert": [{"from": 1, "text": "x"}]}
+        }))
+        .expect_err("错字段 edits 应失败");
+        assert_eq!(edits_err.code, "E_BAD_PAYLOAD");
+        assert!(
+            edits_err.message.contains(EDITS_FORMAT_HINT),
+            "edits 报错应附带写法提示：{}",
+            edits_err.message
+        );
     }
 }

@@ -46,21 +46,102 @@ pub enum EditError {
     Core(#[from] CoreError),
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct EditRequest {
     pub path: String,
     /// read 或 edit 输出头部 `[path#TAG]` 里的 tag；全部行号都指这个版本。
     pub tag: String,
-    #[serde(default)]
     pub edits: Vec<EditOp>,
-    #[serde(default, rename = "move")]
     pub move_lines: Option<MoveRequest>,
 }
 
-/// 单个编辑操作；行号是 1 基、闭区间，均指请求 tag 对应的版本。
+/// 按操作分桶的线格式编辑集合：`edit` 与 `plan` 的 `edits` 参数共用。
+///
+/// 在 hashline 语义下，非空区间禁止重叠，边界处插入恒排在替换/删除之前，
+/// 仅同一 `after` 的多次插入依赖桶内顺序，因此分桶与统一操作数组 100% 语义等价。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditBatch {
+    #[serde(default)]
+    pub replace: Option<Vec<ReplaceOp>>,
+    #[serde(default)]
+    pub insert: Option<Vec<InsertOp>>,
+    #[serde(default)]
+    pub delete: Option<Vec<DeleteOp>>,
+}
+
+impl EditBatch {
+    /// 校验各显式分桶非空且至少包含一项操作，展开为内部 [`EditOp`] 序列。
+    pub fn into_ops(self) -> Result<Vec<EditOp>, &'static str> {
+        if let Some(items) = &self.replace
+            && items.is_empty()
+        {
+            return Err("edits.replace must contain at least one item");
+        }
+        if let Some(items) = &self.insert
+            && items.is_empty()
+        {
+            return Err("edits.insert must contain at least one item");
+        }
+        if let Some(items) = &self.delete
+            && items.is_empty()
+        {
+            return Err("edits.delete must contain at least one item");
+        }
+        let total = self.replace.as_ref().map_or(0, Vec::len)
+            + self.insert.as_ref().map_or(0, Vec::len)
+            + self.delete.as_ref().map_or(0, Vec::len);
+        if total == 0 {
+            return Err("edits must provide at least one of replace, insert, or delete");
+        }
+        let mut ops = Vec::with_capacity(total);
+        if let Some(items) = self.replace {
+            ops.extend(items.into_iter().map(|op| EditOp::Replace {
+                from: op.from,
+                to: op.to,
+                text: op.text,
+            }));
+        }
+        if let Some(items) = self.insert {
+            ops.extend(items.into_iter().map(|op| EditOp::Insert {
+                after: op.after,
+                text: op.text,
+            }));
+        }
+        if let Some(items) = self.delete {
+            ops.extend(items.into_iter().map(|op| EditOp::Delete {
+                from: op.from,
+                to: op.to,
+            }));
+        }
+        Ok(ops)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceOp {
+    pub from: usize,
+    pub to: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InsertOp {
+    pub after: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteOp {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// 单个编辑操作；行号是 1 基、闭区间，均指请求 tag 对应的版本。
+#[derive(Debug, Clone)]
 pub enum EditOp {
     Replace {
         from: usize,
@@ -179,40 +260,57 @@ pub fn plan_edit(
     let version = resolve_tag(served, tag, &source_path)?;
 
     let mut edits: Vec<VerifiedEdit> = Vec::with_capacity(request.edits.len() + 1);
-    for (index, op) in request.edits.iter().enumerate() {
-        let field = Some(index);
-        let edit = match op {
+    let mut fields: Vec<EditField> = Vec::with_capacity(request.edits.len());
+    let mut bucket_indices = [0usize; 3];
+    for op in &request.edits {
+        let (field, edit) = match op {
             EditOp::Replace { from, to, text } => {
+                let field = EditField::Replace(bucket_indices[0]);
+                bucket_indices[0] += 1;
                 let (start, end) = map_range(served, version, *from, *to, tag, field)?;
-                VerifiedEdit {
-                    start,
-                    end,
-                    replacement: split_text(text),
-                }
+                (
+                    field,
+                    VerifiedEdit {
+                        start,
+                        end,
+                        replacement: split_text(text),
+                    },
+                )
             }
             EditOp::Delete { from, to } => {
+                let field = EditField::Delete(bucket_indices[2]);
+                bucket_indices[2] += 1;
                 let (start, end) = map_range(served, version, *from, *to, tag, field)?;
-                VerifiedEdit {
-                    start,
-                    end,
-                    replacement: Vec::new(),
-                }
+                (
+                    field,
+                    VerifiedEdit {
+                        start,
+                        end,
+                        replacement: Vec::new(),
+                    },
+                )
             }
             EditOp::Insert { after, text } => {
+                let field = EditField::Insert(bucket_indices[1]);
+                bucket_indices[1] += 1;
                 let gap = map_gap(served, version, *after, tag, field)?;
-                VerifiedEdit {
-                    start: gap,
-                    end: gap,
-                    replacement: split_text(text),
-                }
+                (
+                    field,
+                    VerifiedEdit {
+                        start: gap,
+                        end: gap,
+                        replacement: split_text(text),
+                    },
+                )
             }
         };
         if let Some(other) = edits.iter().position(|existing| overlaps(existing, &edit)) {
             return Err(tool_error(
                 "E_OVERLAP",
-                &format!("edits[{index}] overlaps edits[{other}]"),
+                &format!("{} overlaps {}", field_name(field), field_name(fields[other])),
             ));
         }
+        fields.push(field);
         edits.push(edit);
     }
 
@@ -220,7 +318,14 @@ pub fn plan_edit(
     // 再与 edits 一起排序、生成一次 moves，避免版本链漏掉任一侧的位移。
     let mut target_plan: Option<MoveTargetPlan> = None;
     if let Some(movement) = &request.move_lines {
-        let (start, end) = map_range(served, version, movement.from, movement.to, tag, None)?;
+        let (start, end) = map_range(
+            served,
+            version,
+            movement.from,
+            movement.to,
+            tag,
+            EditField::Move,
+        )?;
         let source_range = VerifiedEdit {
             start,
             end,
@@ -259,7 +364,13 @@ pub fn plan_edit(
         let target_version = resolve_tag(target_served, target_tag, &target_path)?;
         let insert_at = match movement.after {
             None => target_snapshot.lines.len(),
-            Some(after) => map_gap(target_served, target_version, after, target_tag, None)?,
+            Some(after) => map_gap(
+                target_served,
+                target_version,
+                after,
+                target_tag,
+                EditField::Move,
+            )?,
         };
         let moved_lines = source_snapshot.lines[start..end].to_vec();
         edits.push(source_range);
@@ -694,28 +805,41 @@ fn resolve_tag(served: &ServedFile, tag: u16, path: &Path) -> Result<usize, Edit
     })
 }
 
-/// 错误消息里的字段名：`edits[i]` 或 `move`。
-fn field_name(index: Option<usize>) -> String {
-    index.map_or_else(|| "move".to_owned(), |index| format!("edits[{index}]"))
+/// 错误消息里的操作定位：`edits.replace[i]` / `edits.insert[i]` / `edits.delete[i]` 或 `move`。
+#[derive(Clone, Copy)]
+enum EditField {
+    Replace(usize),
+    Insert(usize),
+    Delete(usize),
+    Move,
 }
 
-fn stale_line(index: Option<usize>, line: usize, tag: u16) -> EditError {
+fn field_name(field: EditField) -> String {
+    match field {
+        EditField::Replace(index) => format!("edits.replace[{index}]"),
+        EditField::Insert(index) => format!("edits.insert[{index}]"),
+        EditField::Delete(index) => format!("edits.delete[{index}]"),
+        EditField::Move => "move".to_owned(),
+    }
+}
+
+fn stale_line(field: EditField, line: usize, tag: u16) -> EditError {
     tool_error(
         "E_STALE_LINE",
         &format!(
             "{}: line {line} of tag {} was changed by a later edit",
-            field_name(index),
+            field_name(field),
             tag_text(tag)
         ),
     )
 }
 
-fn unseen_line(index: Option<usize>, line: usize) -> EditError {
+fn unseen_line(field: EditField, line: usize) -> EditError {
     tool_error(
         "E_UNSEEN",
         &format!(
             "{}: line {line} has not been shown; read it first",
-            field_name(index)
+            field_name(field)
         ),
     )
 }
@@ -729,7 +853,7 @@ fn map_range(
     from: usize,
     to: usize,
     tag: u16,
-    index: Option<usize>,
+    field: EditField,
 ) -> Result<(usize, usize), EditError> {
     let len = served.version_len(version);
     if from == 0 || from > to || to > len {
@@ -737,7 +861,7 @@ fn map_range(
             "E_BAD_PAYLOAD",
             &format!(
                 "{}: lines {from}-{to} are outside 1-{len} or reversed",
-                field_name(index)
+                field_name(field)
             ),
         ));
     }
@@ -746,7 +870,7 @@ fn map_range(
             "E_RANGE_TOO_LARGE",
             &format!(
                 "{}: one range may contain at most 100000 lines",
-                field_name(index)
+                field_name(field)
             ),
         ));
     }
@@ -756,9 +880,9 @@ fn map_range(
         let position = served
             .map_line(version, line - 1)
             .filter(|position| last.is_none_or(|previous| *position == previous + 1))
-            .ok_or_else(|| stale_line(index, line, tag))?;
+            .ok_or_else(|| stale_line(field, line, tag))?;
         if !served.is_seen(position) {
-            return Err(unseen_line(index, line));
+            return Err(unseen_line(field, line));
         }
         first.get_or_insert(position);
         last = Some(position);
@@ -774,13 +898,13 @@ fn map_gap(
     version: usize,
     after: usize,
     tag: u16,
-    index: Option<usize>,
+    field: EditField,
 ) -> Result<usize, EditError> {
     let len = served.version_len(version);
     if after > len {
         return Err(tool_error(
             "E_BAD_PAYLOAD",
-            &format!("{}: after {after} is outside 0-{len}", field_name(index)),
+            &format!("{}: after {after} is outside 0-{len}", field_name(field)),
         ));
     }
     if after == 0 {
@@ -788,9 +912,9 @@ fn map_gap(
     }
     let position = served
         .map_line(version, after - 1)
-        .ok_or_else(|| stale_line(index, after, tag))?;
+        .ok_or_else(|| stale_line(field, after, tag))?;
     if !served.is_seen(position) {
-        return Err(unseen_line(index, after));
+        return Err(unseen_line(field, after));
     }
     Ok(position + 1)
 }

@@ -31,7 +31,7 @@ async fn grep_anchors_remain_editable_after_session_unload() {
                     "edit",
                     json!({
                         "path":"target.txt", "tag":tag,
-                        "edits":[{"op":"replace", "from":2, "to":4, "text":"updated"}]
+                        "edits":{"replace":[{"from":2, "to":4, "text":"updated"}]}
                     }),
                 )]),
                 _ => text_stream("编辑完成"),
@@ -104,10 +104,12 @@ async fn rejected_sparse_edit_can_retry_from_complete_feedback() {
                     "edit",
                     json!({
                         "path":"target.txt", "tag":tag,
-                        "edits":[
-                            {"op":"replace", "from":1, "to":1, "text":"first"},
-                            {"op":"replace", "from":508, "to":519, "text":"updated"}
-                        ]
+                        "edits":{
+                            "replace":[
+                                {"from":1, "to":1, "text":"first"},
+                                {"from":508, "to":519, "text":"updated"}
+                            ]
+                        }
                     }),
                 )]),
                 _ => text_stream("编辑完成"),

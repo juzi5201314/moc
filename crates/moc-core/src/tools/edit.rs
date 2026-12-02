@@ -4,10 +4,13 @@ use std::fmt::Write as _;
 
 use futures_util::future::BoxFuture;
 use moc_llm::ToolDef;
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Tier, Tool, ToolControl, ToolCtx, ToolError, ToolOutcome, resolve_tool_path};
-use crate::hashline::apply::{EditError, EditOp, EditOutput, EditRequest, MoveRequest, apply_edit};
+use crate::hashline::apply::{
+    EditBatch, EditError, EditOp, EditOutput, EditRequest, MoveRequest, apply_edit,
+};
 use crate::hashline::{numbered_line, parse_tag, tag_text};
 use crate::resources::ResourceRouter;
 
@@ -27,18 +30,38 @@ fn reject_resource_path(path: &str) -> Result<(), ToolError> {
     ResourceRouter::write(path).map_err(|error| ToolError::new(error.code, error.message))
 }
 
-/// `edits` 参数反序列化失败时附带的极简合法写法提示（发给模型，使用简洁英语）。
-/// 即使极弱模型或极端网关丢失字段说明，也能在首次报错后一步纠正，避免连续试错。
-pub(crate) const EDITS_FORMAT_HINT: &str = r#"Valid edits items: {"op":"replace","from":1,"to":2,"text":"..."} | {"op":"insert","after":0,"text":"..."} | {"op":"delete","from":1,"to":2}"#;
+/// `edits` 参数反序列化或分桶校验失败时附带的极简合法写法提示（发给模型，使用简洁英语）。
+pub(crate) const EDITS_FORMAT_HINT: &str = r#"Valid edits: {"replace":[{"from":1,"to":2,"text":"..."}],"insert":[{"after":0,"text":"..."}],"delete":[{"from":1,"to":2}]}"#;
 
 /// 统一构造 `edit` / `plan` 的载荷错误，附上合法 `edits` 写法速查。
-pub(crate) fn bad_payload_error(error: serde_json::Error) -> ToolError {
+pub(crate) fn bad_payload_error(error: impl std::fmt::Display) -> ToolError {
     ToolError::new("E_BAD_PAYLOAD", format!("{error}. {EDITS_FORMAT_HINT}"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditArgs {
+    path: String,
+    tag: String,
+    #[serde(default)]
+    edits: Option<EditBatch>,
+    #[serde(default, rename = "move")]
+    move_lines: Option<MoveRequest>,
 }
 
 /// 把参数解析成单文件编辑请求；授权预览和执行都用它。
 pub(crate) fn parse_requests(args: Value) -> Result<EditRequest, ToolError> {
-    serde_json::from_value(args).map_err(bad_payload_error)
+    let args: EditArgs = serde_json::from_value(args).map_err(bad_payload_error)?;
+    let edits = match args.edits {
+        Some(batch) => batch.into_ops().map_err(bad_payload_error)?,
+        None => Vec::new(),
+    };
+    Ok(EditRequest {
+        path: args.path,
+        tag: args.tag,
+        edits,
+        move_lines: args.move_lines,
+    })
 }
 
 pub struct EditTool;
@@ -146,47 +169,63 @@ pub(crate) fn preview_arguments(ctx: &ToolCtx, args: &Value) -> Option<moc_proto
     Some(diff)
 }
 
-/// `edits` 数组元素的 schema；`edit` 与 `plan` 共用同一组写法。
+/// `edits` 参数 schema；`edit` 与 `plan` 共用同一套按操作分桶的结构。
 ///
-/// 刻意拍平为单一 `object`，而不使用 `anyOf` / `oneOf` 区分三种 `op`：
-/// 1. 跨模型与网关兼容：Gemini 旧版 OpenAPI 3.0 `parameters`、大量 OpenAI→Gemini 中转网关
-///    以及部分开源模型推理框架不支持嵌套 `anyOf`/`oneOf`，会静默把 `items` 剥离成空 `{}`
-///    或直接 400 拒收，导致模型完全看不到字段名而反复盲猜报错。只用 `type`/`properties`/
-///    `required`/`enum`/`description` 这些 JSON Schema 最小公倍数，可保证所有主流模型与
-///    代理网关完整透传字段定义。
-/// 2. 严格校验不放松：各 `op` 的条件必填与字段互斥（如 `insert` 必传 `after`+`text`、禁用
-///    `from`/`to`，`delete` 禁用 `text`）仍由 Rust 端 `EditOp` 的 `#[serde(tag = "op",
-///    deny_unknown_fields)]` 在 `parse_requests` 阶段严格拦截，并在错误中附带写法提示。
-/// 3. PTC 声明更简洁：少一层联合嵌套，不会触碰 `TS_MAX_DEPTH` 上限，TS 签名直接可读。
-pub(crate) fn edits_items_schema() -> Value {
+/// 采用 `edits: { replace?, insert?, delete? }` 分桶，而非带 `anyOf`/`oneOf` 的联合数组：
+/// 1. 跨模型与黑盒网关零配置兼容：只使用 `type`/`properties`/`required`/`items`/
+///    `additionalProperties` 等 OpenAPI 3.0 最小公倍数关键字，不会在代理网关或旧版转换器中被静默剥离。
+/// 2. 机器可读约束无损：每个操作桶的元素字段全部必填且禁止多余键，Standard 模式与 PTC 签名
+///    （`TS_MAX_DEPTH = 5` 内完整展开）都能在 schema 层直接区分三种操作的必填字段。
+/// 3. 语义 100% 等价：在 hashline 语义下，非空区间严禁相交、边界处插入恒排在替换/删除之前，
+///    仅同一 `after` 的多次插入依赖 `insert` 桶内顺序，与统一数组执行结果完全一致。
+pub(crate) fn edits_schema(description: &str) -> Value {
     serde_json::json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["op"],
+        "description": description,
         "properties": {
-            "op": {
-                "type": "string",
-                "enum": ["replace", "insert", "delete"],
-                "description": "Operation: replace requires from, to, text; insert requires after, text; delete requires from, to."
+            "replace": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Replace inclusive 1-based line ranges with verbatim text.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["from", "to", "text"],
+                    "properties": {
+                        "from": {"type": "integer", "minimum": 1, "description": "First line, inclusive."},
+                        "to": {"type": "integer", "minimum": 1, "description": "Last line, inclusive."},
+                        "text": {"type": "string", "description": "New lines verbatim, without line-number prefixes."}
+                    }
+                }
             },
-            "from": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "First line, inclusive (required for replace and delete; omit for insert)."
+            "insert": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Insert verbatim text after a line; 0 inserts at the top.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["after", "text"],
+                    "properties": {
+                        "after": {"type": "integer", "minimum": 0, "description": "Insert after this line; 0 inserts at the top."},
+                        "text": {"type": "string", "description": "New lines verbatim, without line-number prefixes."}
+                    }
+                }
             },
-            "to": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "Last line, inclusive (required for replace and delete; omit for insert)."
-            },
-            "after": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "Insert after this line; 0 inserts at the top (required for insert; omit for replace and delete)."
-            },
-            "text": {
-                "type": "string",
-                "description": "New lines verbatim, without line-number prefixes (required for replace and insert; omit for delete)."
+            "delete": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Delete inclusive 1-based line ranges.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["from", "to"],
+                    "properties": {
+                        "from": {"type": "integer", "minimum": 1, "description": "First line, inclusive."},
+                        "to": {"type": "integer", "minimum": 1, "description": "Last line, inclusive."}
+                    }
+                }
             }
         }
     })
@@ -198,11 +237,7 @@ fn edit_schema() -> Value {
         "properties": {
             "path": {"type":"string","description":"File to edit; the same path you read."},
             "tag": {"type":"string","description":"4-hex tag from the [path#TAG] header of read, grep or edit output; line numbers refer to that version."},
-            "edits": {
-                "type":"array","minItems":1,
-                "description":"Edits applied together (each item: op=replace with from/to/text, op=insert with after/text, or op=delete with from/to); all line numbers refer to `tag`, never shifted by earlier edits in the same call. The whole call is rejected if any one fails.",
-                "items": edits_items_schema()
-            },
+            "edits": edits_schema("Edits applied together (provide at least one of replace, insert, or delete); all line numbers refer to `tag`, never shifted by earlier edits in the same call. The whole call is rejected if any one fails."),
             "move": {
                 "type":"object","additionalProperties":false,
                 "properties": {
@@ -538,22 +573,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_typed_ops_including_insert_at_top() {
+    fn parses_bucketed_ops_including_insert_at_top() {
         let request = parse_requests(serde_json::json!({
             "path": "file.txt",
             "tag": "3F2A",
-            "edits": [
-                {"op": "insert", "after": 0, "text": "top"},
-                {"op": "replace", "from": 2, "to": 3, "text": "x"},
-                {"op": "delete", "from": 5, "to": 5},
-            ],
+            "edits": {
+                "replace": [{"from": 2, "to": 3, "text": "x"}],
+                "insert": [{"after": 0, "text": "top"}],
+                "delete": [{"from": 5, "to": 5}],
+            },
         }))
-        .expect("类型化 op 应能解析");
-        assert!(matches!(request.edits[0], EditOp::Insert { after: 0, .. }));
+        .expect("分桶操作应能解析");
         assert!(matches!(
-            request.edits[1],
+            request.edits[0],
             EditOp::Replace { from: 2, to: 3, .. }
         ));
+        assert!(matches!(request.edits[1], EditOp::Insert { after: 0, .. }));
         assert!(matches!(
             request.edits[2],
             EditOp::Delete { from: 5, to: 5 }
@@ -565,6 +600,8 @@ mod tests {
             Value::Object(map) => {
                 map.contains_key("anyOf")
                     || map.contains_key("oneOf")
+                    || map.contains_key("allOf")
+                    || map.contains_key("$ref")
                     || map.values().any(contains_union_keyword)
             }
             Value::Array(items) => items.iter().any(contains_union_keyword),
@@ -573,43 +610,50 @@ mod tests {
     }
 
     #[test]
-    fn schema_avoids_union_keywords_for_cross_model_compatibility() {
+    fn schema_avoids_union_keywords_and_enforces_per_op_fields() {
         let schema = edit_schema();
         assert!(
             !contains_union_keyword(&schema),
-            "edit schema 不得包含 anyOf/oneOf，避免跨网关或旧版 Gemini schema 转换时塌陷为空对象"
+            "edit schema 不得包含 anyOf/oneOf/allOf/$ref，避免跨网关或旧版转换器剥离"
         );
         let validator = jsonschema::validator_for(&schema).unwrap();
         assert!(validator.is_valid(&serde_json::json!({
             "path": "f",
             "tag": "0000",
-            "edits": [
-                {"op": "replace", "from": 1, "to": 2, "text": "x"},
-                {"op": "insert", "after": 0, "text": "top"},
-                {"op": "delete", "from": 3, "to": 3},
-            ],
+            "edits": {
+                "replace": [{"from": 1, "to": 2, "text": "x"}],
+                "insert": [{"after": 0, "text": "top"}],
+                "delete": [{"from": 3, "to": 3}],
+            },
         })));
-        // 基础结构错误（未知 op、缺 op、未知字段、空 edits）在 schema 层就能直接拒绝。
+        // 每种操作的缺字段、错字段、未知操作键与空桶在 JSON Schema 层即可直接拒绝。
         for invalid in [
-            serde_json::json!({"path":"f","tag":"0000","edits":[{"from":1,"to":1,"text":"x"}]}),
-            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"swap","from":1,"to":1}]}),
-            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"insert","after":1,"text":"x","extra":1}]}),
-            serde_json::json!({"path":"f","tag":"0000","edits":[],"files":[]}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"replace":[{"from":1,"to":1}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"replace":[{"from":1,"to":1,"after":0,"text":"x"}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"insert":[{"after":1,"from":1,"to":1,"text":"x"}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"insert":[{"text":"x"}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"delete":[{"from":1,"to":1,"text":"x"}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"swap":[{"from":1,"to":1}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"replace":[]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"replace","from":1,"to":1,"text":"x"}]}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{},"files":[]}),
         ] {
             assert!(!validator.is_valid(&invalid), "schema 应拒绝 {invalid}");
         }
     }
 
     #[test]
-    fn rejects_unknown_ops_and_fields() {
+    fn rejects_invalid_edit_payloads_with_format_hint() {
         for args in [
-            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"insert","after":1,"from":1,"to":1,"text":"x"}]}),
-            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"insert","text":"x"}]}),
-            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"swap","from":1,"to":1}]}),
-            serde_json::json!({"path":"f","tag":"0000","edits":[{"op":"delete","from":1,"to":1,"text":"x"}]}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"insert":[{"after":1,"from":1,"to":1,"text":"x"}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"insert":[{"text":"x"}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"swap":[{"from":1,"to":1}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"delete":[{"from":1,"to":1,"text":"x"}]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{"replace":[]}}),
+            serde_json::json!({"path":"f","tag":"0000","edits":{}}),
             serde_json::json!({"path":"f","tag":"0000","edits":[],"files":[]}),
         ] {
-            let error = parse_requests(args).expect_err("应拒绝未知 op 或字段");
+            let error = parse_requests(args).expect_err("应拒绝非法编辑载荷");
             assert_eq!(error.code, "E_BAD_PAYLOAD");
             assert!(
                 error.message.contains(EDITS_FORMAT_HINT),
@@ -623,7 +667,7 @@ mod tests {
     fn rejects_missing_tag() {
         let error = parse_requests(serde_json::json!({
             "path": "file.txt",
-            "edits": [{"op": "delete", "from": 1, "to": 1}],
+            "edits": {"delete": [{"from": 1, "to": 1}]},
         }))
         .expect_err("缺少 tag 必须拒绝");
         assert!(error.message.contains("tag"), "{}", error.message);

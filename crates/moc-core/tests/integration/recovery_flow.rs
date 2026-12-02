@@ -956,7 +956,7 @@ async fn oversized_read_line_does_not_block_later_anchors_or_replace_symlinks() 
                     tool_stream(vec![(
                         "edit_link",
                         "edit",
-                        json!({"path":"alias.txt","tag":tag,"edits":[{"op":"insert","after":after,"text":"inserted"}]}),
+                        json!({"path":"alias.txt","tag":tag,"edits":{"insert":[{"after":after,"text":"inserted"}]}}),
                     )])
                 }
                 _ => text_stream("已编辑真实目标"),
