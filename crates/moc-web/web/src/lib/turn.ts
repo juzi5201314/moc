@@ -20,7 +20,6 @@ export type Segment =
   | { kind: "text"; id: string; block: TextBlock }
   | { kind: "plan"; id: string; block: PlanBlock }
   | { kind: "notice"; id: string; block: StatusBlock }
-  | { kind: "agent-result"; id: string; block: Extract<Block, { kind: "agent-result" }> }
   | { kind: "job-notice"; id: string; blocks: Extract<Block, { kind: "job-notice" }>[] };
 
 export type Turn = {
@@ -43,11 +42,6 @@ function pushSegment(turn: Turn, block: Block): void {
   }
   if (block.kind === "plan") {
     turn.segments.push({ kind: "plan", id: block.id, block });
-    return;
-  }
-  // 交付结果独立显示，不埋进完成轮次的「处理过程」。
-  if (block.kind === "agent-result") {
-    turn.segments.push({ kind: "agent-result", id: block.id, block });
     return;
   }
   // 成功与停止只更新原工具；每轮异常合成一个紧凑入口，不展示模型通知原文。
@@ -369,7 +363,7 @@ export function workDurationMs(turn: Turn, final: TextBlock | undefined): number
   return turnDurationMs(turn);
 }
 
-/** 常显片段：计划卡、告警、交付结果与任务通知不进任何折叠，按原位显示。 */
+/** 常显片段：计划卡、告警与任务通知不进任何折叠，按原位显示。 */
 export function pinnedSegment(segment: Segment): boolean {
   return segment.kind !== "activity" && segment.kind !== "text";
 }

@@ -41,7 +41,6 @@ import {
 import { MessageResponse } from "@/components/ai-elements/message";
 import {
   ActivityGroup,
-  AgentResultCard,
   imageSrc,
   JobNoticeGroup,
   toggleKeepingHeader,
@@ -1046,10 +1045,6 @@ function AssistantTurn({
       }
       case "plan":
         return <PlanCard key={segment.id} sessionId={context.sessionId} block={segment.block} />;
-      case "agent-result":
-        return (
-          <AgentResultCard key={segment.id} sessionId={context.sessionId} block={segment.block} />
-        );
       case "job-notice":
         return (
           <JobNoticeGroup key={segment.id} sessionId={context.sessionId} blocks={segment.blocks} />

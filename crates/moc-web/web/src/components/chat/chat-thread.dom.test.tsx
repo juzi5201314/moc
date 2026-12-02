@@ -536,7 +536,7 @@ it("复制回复按需拼接全部正文，保留空段、顺序和流式入口"
   }
 });
 
-it("实时与恢复的子代理结果独立显示，展开后保留尾部并响应全局折叠", async () => {
+it.each([false, true])("子代理结果随工作流折叠并响应工具档位（正文后返回：%s）", async (late) => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -550,10 +550,8 @@ it("实时与恢复的子代理结果独立显示，展开后保留尾部并响�
   for (const restored of [false, true]) {
     usePrefs.setState({ toolDetail: "brief" });
     const view = createView(info);
-    view.blocks = [
-      { kind: "reasoning", id: "thinking", text: "已折叠的处理过程" },
-      { kind: "text", id: "reply", text: "父代理回复" },
-    ];
+    view.running = true;
+    view.blocks = [{ kind: "reasoning", id: "thinking", text: "已折叠的处理过程" }];
     if (restored) {
       view.blocks.push(
         ...entriesToBlocks([
@@ -568,7 +566,6 @@ it("实时与恢复的子代理结果独立显示，展开后保留尾部并响�
     } else {
       applyUpdate(view, { type: "agent_result", entry_id: "result", at_ms: 1, meta, body });
     }
-    view.blocks.push({ kind: "footer", id: "footer", atMs: 2, finishReason: "Stop" });
     useTranscript.setState({ bySession: { [info.id]: view } });
     const thread = render(
       <TooltipProvider>
@@ -576,15 +573,40 @@ it("实时与恢复的子代理结果独立显示，展开后保留尾部并响�
       </TooltipProvider>,
     );
     await act(async () => {});
-    expect(thread.queryByText("已折叠的处理过程")).toBeNull();
     expect(thread.getByText("第一段")).toBeTruthy();
     expect(thread.queryByText("报告末尾")).toBeNull();
+    act(() =>
+      useTranscript.getState().mutate(info.id, (draft) => {
+        draft.running = false;
+        draft.blocks.splice(late ? 1 : draft.blocks.length, 0, {
+          kind: "text",
+          id: "reply",
+          text: "父代理回复",
+        });
+        draft.blocks.push({ kind: "footer", id: "footer", atMs: 2, finishReason: "Stop" });
+      }),
+    );
+    expect(Boolean(thread.queryByText("父代理回复"))).toBe(!late);
+    expect(thread.queryByText("已折叠的处理过程")).toBeNull();
+    expect(thread.queryByRole("button", { name: /探查者/ })).toBeNull();
+    expect(thread.queryByText("第一段")).toBeNull();
+    fireEvent.click(thread.getByRole("button", { name: /Worked/ }));
+    expect(thread.getByText("父代理回复")).toBeTruthy();
+    // 正文之后的结果与普通工具一样，归入正文后的内层工作段。
+    if (late) {
+      const folds = thread.getAllByRole("button", { name: "Process" });
+      expect(folds).toHaveLength(2);
+      fireEvent.click(folds[1]);
+    }
+    expect(thread.getByText("第一段")).toBeTruthy();
     const header = thread.getByRole("button", { name: /探查者/ });
     fireEvent.click(header);
     expect(thread.getByText("报告末尾")).toBeTruthy();
     act(() => usePrefs.setState({ toolDetail: "hidden" }));
+    expect(thread.getByRole("button", { name: /探查者/ })).toBeTruthy();
     expect(thread.queryByText("第一段")).toBeNull();
     act(() => usePrefs.setState({ toolDetail: "brief" }));
+    expect(thread.getByText("第一段")).toBeTruthy();
     expect(thread.queryByText("报告末尾")).toBeNull();
     thread.unmount();
   }

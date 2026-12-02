@@ -122,7 +122,6 @@ function RowHeader({
   scope,
   failed,
   warn,
-  emphasized,
   suffix,
   action,
   indicator,
@@ -145,7 +144,6 @@ function RowHeader({
   scope?: string;
   failed?: boolean;
   warn?: boolean;
-  emphasized?: boolean;
   suffix?: ReactNode;
   action?: ReactNode;
   /** 紧跟尾注展示的静默微信号（如工具警告图标），保持左对齐视线流。 */
@@ -195,7 +193,6 @@ function RowHeader({
       <span
         className={cn(
           "shrink-0",
-          emphasized && "font-medium text-foreground",
           failed && "text-destructive",
           warn && !failed && "text-warn",
           pulse && "animate-pulse",
@@ -216,10 +213,7 @@ function RowHeader({
                 {target}
               </button>
             ) : (
-              <span
-                className={cn("min-w-0 truncate", emphasized && "text-muted-foreground")}
-                title={targetTitle ?? target}
-              >
+              <span className="min-w-0 truncate" title={targetTitle ?? target}>
                 {target}
               </span>
             ))}
@@ -1012,20 +1006,6 @@ function bashAsTool(block: Extract<Block, { kind: "bash" }>): ToolBlock {
   };
 }
 
-/** 结果卡片独立于处理过程；全局工具档位改变时收回手动展开。 */
-export function AgentResultCard({
-  sessionId,
-  block,
-}: {
-  sessionId?: string;
-  block: Extract<Block, { kind: "agent-result" }>;
-}) {
-  const axis = usePrefs((state) => state.toolDetail);
-  return (
-    <AgentReportRow key={`${block.id}:${axis}`} sessionId={sessionId} block={block} axis={axis} />
-  );
-}
-
 /** 后台异常只留摘要和日志入口；单条对齐 NoticeRow，多条对齐 WorkFold 发丝收纳。 */
 export function JobNoticeGroup({
   blocks,
@@ -1161,8 +1141,7 @@ function AgentReportRow({
           ) : undefined
         }
         failed={result ? block.meta.status === "failed" : delivery === "failed"}
-        emphasized={result}
-        inlineSuffix={!result}
+        inlineSuffix
         suffix={
           result ? (
             <span className="text-xs">{block.meta.status}</span>
@@ -1320,6 +1299,7 @@ export function ActivityGroup({
               />
             );
           case "agent-message":
+          case "agent-result":
             return (
               <AgentReportRow
                 key={`${block.id}:${tools}`}
