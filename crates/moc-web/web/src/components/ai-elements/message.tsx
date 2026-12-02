@@ -5,11 +5,22 @@ import { createMathPlugin } from "@streamdown/math";
 import type { UIMessage } from "ai";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import type { ComponentProps, ComponentType, HTMLAttributes, ReactElement } from "react";
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   defaultComponents,
   defaultRemarkPlugins,
   Streamdown,
+  StreamdownContext,
   type Components,
   type StreamdownTranslations,
 } from "streamdown";
@@ -347,11 +358,137 @@ const MarkdownCode: NonNullable<Components["code"]> = (props) => {
   return <ValidatedInlineUriCode fallback={fallback}>{props.children}</ValidatedInlineUriCode>;
 };
 
+const TABLE_STICK_THRESHOLD = 8;
+
+type MarkdownTableProps = ComponentProps<"table"> & { node?: unknown };
+
+type TableFadeState = {
+  moreBelow: boolean;
+  bottom: number;
+  right: number;
+};
+
+const INITIAL_TABLE_FADE: TableFadeState = { moreBelow: false, bottom: 0, right: 0 };
+
+function normalizeTableMaxHeight(value: number | string | undefined): string | undefined {
+  if (value === undefined || value === 0 || value === Number.POSITIVE_INFINITY) return undefined;
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? `${value}px` : undefined;
+  }
+  if (value === "0" || value === "none" || value === "Infinity") return undefined;
+  return value;
+}
+
+function tablePropsEqual(prev: MarkdownTableProps, next: MarkdownTableProps): boolean {
+  const keys = Object.keys(prev) as (keyof MarkdownTableProps)[];
+  if (keys.length !== Object.keys(next).length) return false;
+  for (const key of keys) {
+    if (key !== "node" && !Object.is(prev[key], next[key])) return false;
+  }
+  return true;
+}
+
+/**
+ * 可滚动 Markdown 表格：沿用 Streamdown 的限高与流式贴底逻辑，
+ * 下方仍有未露出的行时在可视区底缘叠加渐隐提示，滚到底部或表格未溢出时自动隐去。
+ */
+const MarkdownTable = memo(
+  ({ children, className, node: _node, ...props }: MarkdownTableProps) => {
+    const { isAnimating, tableMaxHeight } = useContext(StreamdownContext);
+    const maxHeight = normalizeTableMaxHeight(tableMaxHeight);
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const tableRef = useRef<HTMLTableElement>(null);
+    const stickToBottomRef = useRef(true);
+    const wasAnimatingRef = useRef(false);
+    const [fade, setFade] = useState<TableFadeState>(INITIAL_TABLE_FADE);
+
+    const updateFade = useCallback(() => {
+      const el = scrollRef.current;
+      if (!el || !maxHeight) {
+        setFade((prev) => (prev.moreBelow ? INITIAL_TABLE_FADE : prev));
+        return;
+      }
+      const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const moreBelow = remaining > 1;
+      // 避开原生占位滚动条，使渐隐紧贴表格可视内容底缘且不遮挡横向/纵向滑块。
+      const bottom = Math.max(0, el.offsetHeight - el.clientHeight);
+      const right = Math.max(0, el.offsetWidth - el.clientWidth);
+      setFade((prev) =>
+        prev.moreBelow === moreBelow && prev.bottom === bottom && prev.right === right
+          ? prev
+          : { moreBelow, bottom, right },
+      );
+    }, [maxHeight]);
+
+    useEffect(() => {
+      const scrollEl = scrollRef.current;
+      const tableEl = tableRef.current;
+      if (!scrollEl || !maxHeight) return;
+      const onScroll = () => {
+        const remaining = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+        stickToBottomRef.current = remaining < TABLE_STICK_THRESHOLD;
+        updateFade();
+      };
+      scrollEl.addEventListener("scroll", onScroll, { passive: true });
+      if (typeof ResizeObserver === "undefined") {
+        return () => scrollEl.removeEventListener("scroll", onScroll);
+      }
+      const observer = new ResizeObserver(updateFade);
+      observer.observe(scrollEl);
+      if (tableEl) observer.observe(tableEl);
+      return () => {
+        scrollEl.removeEventListener("scroll", onScroll);
+        observer.disconnect();
+      };
+    }, [maxHeight, updateFade]);
+
+    // 首帧绘制前同步测量，避免长表格闪现无虚化；流式新增行且未手动上滚时保持贴底。
+    // biome-ignore lint/correctness/useExhaustiveDependencies: 表格子内容变化后需重测溢出与贴底
+    useLayoutEffect(() => {
+      if (isAnimating !== wasAnimatingRef.current) {
+        stickToBottomRef.current = true;
+        wasAnimatingRef.current = isAnimating;
+      }
+      const el = scrollRef.current;
+      if (el && maxHeight && isAnimating && stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+      updateFade();
+    }, [children, isAnimating, maxHeight, updateFade]);
+
+    return (
+      <div data-streamdown="table-wrapper">
+        <div
+          ref={scrollRef}
+          data-streamdown="table-scroll"
+          style={maxHeight ? { maxHeight } : undefined}
+        >
+          <table ref={tableRef} data-streamdown="table" className={className} {...props}>
+            {children}
+          </table>
+        </div>
+        {maxHeight && (
+          <div
+            aria-hidden="true"
+            data-streamdown="table-fade"
+            data-visible={fade.moreBelow ? "true" : "false"}
+            style={{ bottom: fade.bottom, right: fade.right }}
+          />
+        )}
+      </div>
+    );
+  },
+  tablePropsEqual,
+);
+
+MarkdownTable.displayName = "MarkdownTable";
+
 const messageComponents: Components = {
   a: MarkdownAnchor,
   img: MarkdownImage,
   code: MarkdownCode,
   br: MarkdownBreak,
+  table: MarkdownTable,
 };
 
 export const MessageResponse = memo(

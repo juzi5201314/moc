@@ -419,6 +419,9 @@
   ) {
     animation-duration: 1ms;
   }
+  .moc-prose [data-streamdown="table-fade"] {
+    transition: none;
+  }
 }
 
 .moc-workflow-canvas {
@@ -645,19 +648,36 @@
 
 /* 表格：只留水平分隔线——表头下划常规发丝线、行下划更淡的发丝线、首末列贴边。 */
 .moc-prose [data-streamdown="table-wrapper"] {
+  position: relative;
   margin: 1em 0;
   gap: 0;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
-  overflow-x: auto;
 }
-/* 内层滚动容器（无 data-streamdown 标记）自带描边圆角底纹，一并去掉 */
+/* 内层滚动容器自带描边圆角底纹时一并去掉，统一由其承担横向与纵向滚动 */
+.moc-prose [data-streamdown="table-wrapper"] > [data-streamdown="table-scroll"],
 .moc-prose [data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"]) {
+  overflow: auto;
   border: 0;
   border-radius: 0;
   background: transparent;
+}
+/* 超长表格下方仍有隐藏内容时叠加底部渐隐，随表面变量贴合主舞台或灰底卡片 */
+.moc-prose [data-streamdown="table-fade"] {
+  position: absolute;
+  left: 0;
+  z-index: 1;
+  height: 2.5rem;
+  max-height: 100%;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--moc-prose-bg, var(--background)), transparent);
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.moc-prose [data-streamdown="table-fade"][data-visible="true"] {
+  opacity: 1;
 }
 .moc-prose [data-streamdown="table"] {
   width: max-content;

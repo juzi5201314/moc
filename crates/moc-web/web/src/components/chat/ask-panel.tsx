@@ -316,7 +316,7 @@ export function AskTrayContent({
 
             {hasPreview && previewOption && (
               <div
-                className="flex max-h-56 min-h-28 flex-col overflow-hidden rounded-xl bg-code select-text"
+                className="flex max-h-56 min-h-28 flex-col overflow-hidden rounded-xl bg-code [--moc-prose-bg:var(--code-bg)] select-text"
                 data-slot="ask-preview"
               >
                 <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1 text-2xs text-text-tertiary">

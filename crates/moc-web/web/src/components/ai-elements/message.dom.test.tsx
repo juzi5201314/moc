@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { RefText } from "@/components/chat/ref-text";
 import { PlanMarkdown } from "@/components/plan/plan-markdown";
@@ -482,6 +482,103 @@ describe("MessageResponse GitHub 风格渲染", () => {
     } finally {
       callSpy.mockRestore();
       clearRefInspectCache();
+    }
+  });
+
+  it("超长可滚动表格在下方有隐藏内容时显示底部渐隐，滚到底部或取消限高后隐藏", async () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    const triggerResize = () => {
+      act(() => {
+        for (const cb of callbacks) cb([], {} as ResizeObserver);
+      });
+    };
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+
+    const tableMd = [
+      "| 列一 | 列二 |",
+      "| ---- | ---- |",
+      "| r1   | v1   |",
+      "| r2   | v2   |",
+    ].join("\n");
+
+    try {
+      const view = render(<MessageResponse>{tableMd}</MessageResponse>);
+      const scrollEl = view.container.querySelector<HTMLElement>('[data-streamdown="table-scroll"]');
+      const fadeEl = view.container.querySelector<HTMLElement>('[data-streamdown="table-fade"]');
+      expect(scrollEl).not.toBeNull();
+      expect(fadeEl).not.toBeNull();
+      // 初始未溢出：隐藏渐隐
+      expect(fadeEl?.dataset.visible).toBe("false");
+
+      // 模拟表格高度溢出且存在原生占位滚动条
+      let scrollTop = 0;
+      let scrollHeight = 520;
+      let clientHeight = 292;
+      let offsetHeight = 300;
+      const clientWidth = 600;
+      let offsetWidth = 608;
+      Object.defineProperties(scrollEl!, {
+        scrollTop: {
+          get: () => scrollTop,
+          set: (v: number) => {
+            scrollTop = v;
+          },
+          configurable: true,
+        },
+        scrollHeight: { get: () => scrollHeight, configurable: true },
+        clientHeight: { get: () => clientHeight, configurable: true },
+        offsetHeight: { get: () => offsetHeight, configurable: true },
+        clientWidth: { get: () => clientWidth, configurable: true },
+        offsetWidth: { get: () => offsetWidth, configurable: true },
+      });
+
+      triggerResize();
+      await waitFor(() => {
+        expect(fadeEl?.dataset.visible).toBe("true");
+      });
+      expect(fadeEl?.style.bottom).toBe("8px");
+      expect(fadeEl?.style.right).toBe("8px");
+
+      // 滚到底部：渐隐消失
+      scrollTop = scrollHeight - clientHeight;
+      fireEvent.scroll(scrollEl!);
+      await waitFor(() => {
+        expect(fadeEl?.dataset.visible).toBe("false");
+      });
+
+      // 向上回滚：渐隐重新出现
+      scrollTop = 100;
+      fireEvent.scroll(scrollEl!);
+      await waitFor(() => {
+        expect(fadeEl?.dataset.visible).toBe("true");
+      });
+
+      // 容器变大后不再溢出：ResizeObserver 同步收起渐隐
+      scrollHeight = 280;
+      clientHeight = 280;
+      offsetHeight = 280;
+      offsetWidth = 600;
+      scrollTop = 0;
+      triggerResize();
+      await waitFor(() => {
+        expect(fadeEl?.dataset.visible).toBe("false");
+      });
+      view.unmount();
+
+      // 禁用限高时不渲染渐隐遮罩
+      const unlimited = render(<MessageResponse tableMaxHeight={0}>{tableMd}</MessageResponse>);
+      expect(unlimited.container.querySelector('[data-streamdown="table-fade"]')).toBeNull();
+      unlimited.unmount();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

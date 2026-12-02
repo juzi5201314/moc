@@ -1173,7 +1173,7 @@ function AgentReportRow({
         <Body>
           <div
             className={cn(
-              "rounded-xl bg-code px-3.5 py-2.5 text-ui",
+              "rounded-xl bg-code px-3.5 py-2.5 text-ui [--moc-prose-bg:var(--code-bg)]",
               result || fromParent ? "text-foreground" : "text-muted-foreground",
             )}
           >
