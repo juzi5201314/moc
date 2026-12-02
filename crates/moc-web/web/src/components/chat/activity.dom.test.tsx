@@ -67,7 +67,7 @@ function tool(name: string, extra: Partial<ToolBlock> = {}): ToolBlock {
   };
 }
 
-it("各档直接显示读取和搜索警告，不暴露原始正文或标题警告标记", () => {
+it("各档警告收敛为尾注静默图标，不打断工具流或分组合并，悬停显示聚合摘要", async () => {
   const notice = "[… 2048 bytes omitted; full output: artifact://large]";
   for (const level of ["hidden", "brief", "full"] as const) {
     usePrefs.setState({ toolDetail: level });
@@ -82,17 +82,39 @@ it("各档直接显示读取和搜索警告，不暴露原始正文或标题警�
         toolCallId: "read-2",
         batchId: "b",
         result: `secret-body\n${notice}`,
+        arguments: '{"path":"b.rs"}',
       }),
     );
     blocks[0].batchId = "b";
     const view = render(<ActivityGroup blocks={blocks} live={false} sessionId="summary" />);
     expect(view.queryByText(/secret-body/)).toBeNull();
-    expect(view.getAllByText(notice)).toHaveLength(blocks.length);
-    expect(view.queryByText(/有提示|有警告/)).toBeNull();
-    for (const button of view.getAllByRole("button")) {
-      expect(button.textContent).not.toContain(notice);
+    // 同批次两个 read 即使含警告也照常合并为 Read (2)
+    expect(view.getByText("Read (2)")).toBeTruthy();
+    // 原始模型指令文本不应直接出现在工具下方
+    expect(view.queryByText(notice)).toBeNull();
+    const badges = view.container.querySelectorAll<HTMLElement>("[data-warn-badge]");
+    // 折叠态由组头汇总 1 个图标（显示计数 2）+ 5 个独立工具 = 6；full 档展开后组头隐藏，由 2 个子行各自展示 = 7
+    expect(badges.length).toBe(level === "full" ? 7 : 6);
+    if (level !== "full") {
+      expect(badges[0]?.textContent).toBe("2");
+      fireEvent.click(badges[0]);
+      await waitFor(() => {
+        const content = document.body.querySelector('[data-slot="hover-card-content"]');
+        expect(content?.textContent).toContain("2 warnings");
+        expect(content?.textContent).toContain("a.rs");
+        expect(content?.textContent).toContain("b.rs");
+      });
+      fireEvent.click(badges[0]);
+    } else {
+      expect(badges[0]?.textContent).toBe("");
     }
-    expect(view.queryByText(/secret-body/)).toBeNull();
+    // 点击单条警告图标弹出人类可读浮层（不含原始 artifact URI / 方括号原文）
+    fireEvent.click(badges[badges.length - 1]);
+    await waitFor(() => {
+      const content = document.body.querySelector('[data-slot="hover-card-content"]');
+      expect(content?.textContent).toContain("输出过长，已省略约 2.0 KB");
+      expect(content?.textContent).not.toContain("artifact://large");
+    });
     view.unmount();
   }
 });
@@ -272,7 +294,7 @@ it("todo 简略档保留已完成项，跨阶段超过五项时只显示前三�
   }
 });
 
-it("bash 中段归档提示在隐藏和简略档都可见，且不会被重复展示", () => {
+it("bash 中段归档警告在隐藏和简略档收至右侧徽标，不混入正文或下方刷屏", async () => {
   const notice = "[… 4096 bytes omitted; full output: artifact://build]";
   for (const level of ["hidden", "brief"] as const) {
     usePrefs.setState({ toolDetail: level });
@@ -280,19 +302,28 @@ it("bash 中段归档提示在隐藏和简略档都可见，且不会被重复�
     const view = render(
       <ActivityGroup blocks={[tool("bash", { result })]} live={false} sessionId="warnings" />,
     );
-    expect(view.getAllByText(notice)).toHaveLength(1);
-    expect(view.queryByText(/有提示|有警告/)).toBeNull();
+    expect(view.queryByText(notice)).toBeNull();
+    const badge = view.container.querySelector<HTMLElement>("[data-warn-badge]");
+    expect(badge).not.toBeNull();
+    expect(badge?.getAttribute("aria-label")).toContain("4.0 KB");
+    if (badge) fireEvent.click(badge);
+    await waitFor(() => {
+      const content = document.body.querySelector('[data-slot="hover-card-content"]');
+      expect(content?.textContent).toContain("输出过长，已省略约 4.0 KB");
+    });
     view.unmount();
   }
 });
 
-it("分页续读提示用中性灰阶，截断与锚点撤销仍用警告色", () => {
+it("常规分页不挂警告徽标，截断与锚点撤销在右侧展示圆角警告徽标并给出可读摘要", async () => {
   usePrefs.setState({ toolDetail: "brief" });
   const paging = "[Showing lines 1-300 of 869. Use offset=301 to continue.]";
   const budgetCut =
     "[Showing lines 1-120 of 869; byte budget truncated the 300-line page. Use offset=121 to continue.]";
   const revoked =
     "[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]";
+  const grepLimit =
+    '[Match budget reached in crates/moc-core/src/config/schema/tools.rs; continue with {"path":"crates/moc-core/src/config/schema/tools.rs","offset":356,"skip":0}, keeping the same pattern and options]';
   const view = render(
     <ActivityGroup
       blocks={[
@@ -311,15 +342,37 @@ it("分页续读提示用中性灰阶，截断与锚点撤销仍用警告色", (
           arguments: '{"description":"batch"}',
           result: `out\n${revoked}`,
         }),
+        tool("grep", {
+          id: "g-limit",
+          arguments:
+            '{"path":"crates/moc-core/src/config/schema/tools.rs","pattern":"BrowserToolConfig","limit":2}',
+          result: `tools.rs:21:x\n${grepLimit}`,
+        }),
       ]}
       live={false}
       sessionId="notice-tones"
     />,
   );
-  expect(view.getByText(paging).className).toContain("text-text-tertiary");
-  expect(view.getByText(paging).className).not.toContain("text-warn");
-  expect(view.getByText(budgetCut).className).toContain("text-warn");
-  expect(view.getByText(revoked).className).toContain("text-warn");
+  // 任何原始模型指令均不应直接出现在工具流正文下方
+  expect(view.queryByText(paging)).toBeNull();
+  expect(view.queryByText(budgetCut)).toBeNull();
+  expect(view.queryByText(revoked)).toBeNull();
+  expect(view.queryByText(grepLimit)).toBeNull();
+  // 常规分页仅在标题行尾注展示 of 869，不挂 Warn 徽标；后三项挂右侧 Warn 徽标
+  expect(view.getAllByText("of 869")).toHaveLength(2);
+  const badges = view.container.querySelectorAll<HTMLElement>("[data-warn-badge]");
+  expect(badges).toHaveLength(3);
+  expect(badges[0]?.getAttribute("aria-label")).toContain("1–120");
+  expect(badges[1]?.getAttribute("aria-label")).toContain("编辑锚点已失效");
+  expect(badges[2]?.getAttribute("aria-label")).toContain("limit 2");
+  expect(badges[2]?.getAttribute("aria-label")).not.toContain('"offset"');
+  // 悬停/点击 grep 警告图标展示人类可读摘要与受影响文件名
+  fireEvent.click(badges[2]);
+  await waitFor(() => {
+    const content = document.body.querySelector('[data-slot="hover-card-content"]');
+    expect(content?.textContent).toContain("已达匹配上限（limit 2），还有更多匹配");
+    expect(content?.textContent).toContain("tools.rs");
+  });
   view.unmount();
 });
 

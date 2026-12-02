@@ -1,6 +1,7 @@
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
 import type { ToolBlock } from "@/lib/transcript-model";
+import { ActivityGroup } from "./activity";
 import { NoticeScope, toolBody } from "./tool-views";
 
 const preferBuiltinResult =
@@ -43,35 +44,54 @@ it("普通 bash 错误仍按失败渲染", () => {
   expect(container.querySelector(".text-destructive")).not.toBeNull();
 });
 
-it("长行省略合并展示、可展开，父结果到达后子通知消失但独有警告保留", () => {
+it("长行省略不打断工具下方，聚合到右侧警告徽标并在父子嵌套时去重", async () => {
   const result = Array.from(
     { length: 16 },
     (_, i) =>
       `[Line ${100 + i} is 9 KB; content omitted; read with offset=${100 + i}, limit=1, byte_offset=0]`,
   ).join("\n");
-  const tool: ToolBlock = {
+  const readTool: ToolBlock = {
     ...bashTool(result),
+    id: "r-long",
+    toolCallId: "r-long",
     name: "read",
+    arguments: '{"path":"big.json"}',
     status: "completed",
     isError: false,
   };
   const unique = "[Scan incomplete (time limit)]";
-  const { container, getByRole, queryByRole, rerender } = render(
-    <NoticeScope>{toolBody(tool, "hidden", () => {})}</NoticeScope>,
-  );
-  expect(queryByRole("button", { expanded: false })).not.toBeNull();
-  expect(container.textContent).not.toContain("Line 100");
-  fireEvent.click(getByRole("button", { expanded: false }));
-  expect(getByRole("button", { expanded: true })).toBeTruthy();
-  expect(container.textContent).toContain("Line 100");
-  expect(container.textContent).toContain("Line 115");
-  expect(container.textContent).toContain("预览中长行已缩短");
-  rerender(
-    <NoticeScope result={result}>
-      {toolBody({ ...tool, result: `${result}\n${unique}` }, "hidden", () => {})}
+  // toolBody 在 hidden / brief 档不再渲染下方通知块
+  const bodyView = render(<NoticeScope>{toolBody(readTool, "hidden", () => {})}</NoticeScope>);
+  expect(bodyView.container.textContent).toBe("");
+  bodyView.unmount();
+
+  // 在完整活动行里，16 条长行省略聚合成尾注静默警告图标，且父结果包含的相同通知不重复
+  const { container, rerender } = render(
+    <NoticeScope>
+      <ActivityGroup blocks={[readTool]} live={false} sessionId="omitted" />
     </NoticeScope>,
   );
-  expect(queryByRole("button")).toBeNull();
-  expect(container.textContent).not.toContain("Line 100");
-  expect(container.textContent).toContain(unique);
+  const badge = container.querySelector<HTMLElement>("[data-warn-badge]");
+  expect(badge).not.toBeNull();
+  expect(badge?.getAttribute("aria-label")).toContain("16 行内容过长已省略");
+  if (badge) fireEvent.click(badge);
+  await waitFor(() => {
+    const content = document.body.querySelector('[data-slot="hover-card-content"]');
+    expect(content?.textContent).toContain("16 行内容过长已省略");
+    expect(content?.textContent).toContain("100, 101, 102…");
+  });
+
+  rerender(
+    <NoticeScope result={result}>
+      <ActivityGroup
+        blocks={[{ ...readTool, result: `${result}\n${unique}` }]}
+        live={false}
+        sessionId="omitted"
+      />
+    </NoticeScope>,
+  );
+  const deduped = container.querySelector<HTMLElement>("[data-warn-badge]");
+  expect(deduped).not.toBeNull();
+  expect(deduped?.getAttribute("aria-label")).not.toContain("16 行");
+  expect(deduped?.getAttribute("aria-label")).toContain("扫描未完成");
 });

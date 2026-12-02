@@ -21,7 +21,6 @@ import {
   fetchedPages,
   headLines,
   languageOf,
-  noticeTone,
   PREFER_BUILTIN_TAG,
   parseArgs,
   parseAskAnswers,
@@ -169,61 +168,9 @@ export function NoticeScope({ result, children }: { result?: string; children: R
   return <AncestorNotices.Provider value={notices}>{children}</AncestorNotices.Provider>;
 }
 
-function Notes({ notes }: { notes: string[] }) {
-  const t = useT();
-  const inherited = useContext(AncestorNotices);
-  const [expanded, setExpanded] = useState(false);
-  const visible = [...new Set(notes)].filter((note) => !inherited.has(note));
-  const omitted = visible.filter(
-    (note) => note.trimStart().startsWith("[Line ") && note.includes("content omitted;"),
-  );
-  const ordinary = visible.filter(
-    (note) =>
-      !omitted.includes(note) &&
-      !note.startsWith("Lines shown as a size notice") &&
-      !note.startsWith("[Long lines omitted;"),
-  );
-  if (!omitted.length && !ordinary.length) return null;
-  return (
-    <div
-      role="status"
-      className="mt-1 flex flex-col gap-0.5 px-1 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]"
-    >
-      {omitted.length > 0 && (
-        <>
-          {/* 复用工具正文的轻量展开按钮，不为只读通知引入整套折叠容器。 */}
-          <button
-            type="button"
-            aria-expanded={expanded}
-            className="text-left text-warn"
-            onClick={() => setExpanded((open) => !open)}
-          >
-            {expanded
-              ? t("tv.omitted_hide", { n: omitted.length })
-              : t("tv.omitted_show", { n: omitted.length })}
-          </button>
-          {expanded && (
-            <>
-              {omitted.map((note) => (
-                <div key={note} className="text-warn">
-                  {note.split(";", 1)[0].replace(/^\[/, "")}
-                </div>
-              ))}
-              <div className="text-warn">{t("tv.read_hint")}</div>
-            </>
-          )}
-        </>
-      )}
-      {ordinary.map((note) => (
-        <div
-          key={note}
-          className={noticeTone(note) === "info" ? "text-text-tertiary" : "text-warn"}
-        >
-          {note}
-        </div>
-      ))}
-    </div>
-  );
+/** 读取祖先工具已展示的原始通知集合，供子工具标题行警告徽章去重。 */
+export function useAncestorNotices(): ReadonlySet<string> {
+  return useContext(AncestorNotices);
 }
 
 // ---------- 终端 ----------
@@ -281,8 +228,9 @@ function CommandBrief({
   onExpand: () => void;
 }) {
   const tail = output ? tailLines(output, BRIEF_OUTPUT_ROWS) : { lines: [], hidden: 0 };
-  const notices = toolNotices(output ?? "");
-  if (!showCommand && tail.lines.length === 0) return null;
+  const notices = new Set(toolNotices(output ?? ""));
+  const visibleLines = tail.lines.filter((line) => !notices.has(line));
+  if (!showCommand && visibleLines.length === 0 && tail.hidden === 0) return null;
   return (
     <div className={cn(CARD, "py-1.5")}>
       {showCommand && (
@@ -292,21 +240,18 @@ function CommandBrief({
         </div>
       )}
       {tail.hidden > 0 && <MoreLines hidden={tail.hidden} onExpand={onExpand} />}
-      {tail.lines
-        .filter((line) => !notices.includes(line))
-        .map((line, index) => (
-          <div
-            // biome-ignore lint/suspicious/noArrayIndexKey: 输出行只读，行序即身份
-            key={index}
-            className={cn(
-              "truncate px-3 whitespace-pre",
-              error ? "text-destructive" : "text-muted-foreground",
-            )}
-          >
-            <Ansi>{line || " "}</Ansi>
-          </div>
-        ))}
-      <Notes notes={notices} />
+      {visibleLines.map((line, index) => (
+        <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: 输出行只读，行序即身份
+          key={index}
+          className={cn(
+            "truncate px-3 whitespace-pre",
+            error ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          <Ansi>{line || " "}</Ansi>
+        </div>
+      ))}
     </div>
   );
 }
@@ -716,41 +661,36 @@ function AskAnswersView({
 
 // ---------- 分发 ----------
 
-/** 简略档显示错误原因；附带通知必须完整保留。 */
+/** 简略档显示首行错误原因；工具通知已由行尾警告徽章承载。 */
 function ErrorLine({ text }: { text: string }) {
-  const first = text.trim().split("\n", 1)[0];
-  const notices = toolNotices(text);
-  return (
-    <>
-      {!notices.includes(first) && (
-        <div className="truncate font-mono text-xs text-destructive/90">{first}</div>
-      )}
-      <Notes notes={notices} />
-    </>
-  );
+  const notices = new Set(toolNotices(text));
+  const first = text
+    .trim()
+    .split("\n")
+    .find((line) => line.trim() && !notices.has(line));
+  if (!first) return null;
+  return <div className="truncate font-mono text-xs text-destructive/90">{first}</div>;
 }
 
 function PreviewLines({ text, onExpand }: { text: string; onExpand: () => void }) {
   const head = headLines(text, BRIEF_BODY_ROWS);
-  const notices = toolNotices(text);
-  if (head.lines.length === 0) return null;
+  const notices = new Set(toolNotices(text));
+  const visibleLines = head.lines.filter((line) => !notices.has(line));
+  if (visibleLines.length === 0 && head.hidden === 0) return null;
   return (
     <div className={cn(CARD, "py-1.5")}>
-      {head.lines
-        .filter((line) => !notices.includes(line))
-        .map((line, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: 只读预览，行序即身份
-          <div key={index} className="truncate px-3 whitespace-pre text-muted-foreground">
-            {line || " "}
-          </div>
-        ))}
+      {visibleLines.map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: 只读预览，行序即身份
+        <div key={index} className="truncate px-3 whitespace-pre text-muted-foreground">
+          {line || " "}
+        </div>
+      ))}
       {head.hidden > 0 && <MoreLines hidden={head.hidden} onExpand={onExpand} />}
-      <Notes notes={notices} />
     </div>
   );
 }
 
-/** 固定摘要不展示原始正文；隐藏档仍保留通知与逐页警告。 */
+/** 固定摘要不展示原始正文；隐藏档仅保留网页逐页警告（工具通知已收至行尾徽章）。 */
 function fixedSummary(
   tool: ToolBlock,
   warningsOnly = false,
@@ -760,8 +700,7 @@ function fixedSummary(
     (page) => !warningsOnly || page.truncated || page.error,
   );
   const previews = warningsOnly ? [] : agentPreviews(tool);
-  const notices = toolNotices(tool.result ?? "");
-  if (!pages.length && !previews.length && !notices.length) return null;
+  if (!pages.length && !previews.length) return null;
   return (
     <div className="space-y-2">
       {pages.map((page) => (
@@ -811,7 +750,6 @@ function fixedSummary(
           </div>
         );
       })}
-      <Notes notes={notices} />
     </div>
   );
 }
@@ -888,7 +826,7 @@ export function toolBody(
     if (failed && result) {
       return level === "full" ? <PlainOutput text={result} error /> : <ErrorLine text={result} />;
     }
-    if (level === "brief") return <Notes notes={toolNotices(result ?? "")} />;
+    if (level === "brief") return null;
     const code = arg("code");
     return (
       <div className="space-y-2">
@@ -933,7 +871,7 @@ export function toolBody(
     if (tool.diff?.files.length)
       return <DiffCard diff={tool.diff} level={level} onExpand={onExpand} />;
     // 旧版会话的 write 没有持久化 diff：按写入内容显示，edit 只剩入参。
-    if (level === "brief") return <Notes notes={toolNotices(result ?? "")} />;
+    if (level === "brief") return null;
     const content = arg("content");
     if (tool.name === "write" && content) {
       return (
@@ -1020,7 +958,7 @@ export function toolBody(
     if (level === "brief" && bodyPolicy(tool.name) === "preview") {
       return result ? <PreviewLines text={result} onExpand={onExpand} /> : null;
     }
-    return <Notes notes={toolNotices(result ?? "")} />;
+    return null;
   }
 
   if (result === undefined) return tool.arguments ? <ArgsTable raw={tool.arguments} /> : null;

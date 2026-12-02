@@ -15,11 +15,12 @@ import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel } from "@/components/chat/live-focus-label";
-import { NoticeScope, toolBody } from "@/components/chat/tool-views";
+import { NoticeScope, toolBody, useAncestorNotices } from "@/components/chat/tool-views";
 import { PlainLines } from "@/components/common/plain-lines";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import {
   Tooltip,
   TooltipContent,
@@ -52,11 +53,14 @@ import {
   parseMessageReceipts,
   parseSpawnedAgents,
   preferBuiltinHint,
+  type ToolWarningItem,
   toggledLevel,
   toolDisplayName,
   toolExpandable,
   toolFailed,
+  toolGroupWarnings,
   toolHeadline,
+  toolWarnings,
 } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { activitySnippet } from "@/lib/turn";
@@ -121,6 +125,7 @@ function RowHeader({
   emphasized,
   suffix,
   action,
+  indicator,
   interactive,
   open,
   pulse,
@@ -143,6 +148,8 @@ function RowHeader({
   emphasized?: boolean;
   suffix?: ReactNode;
   action?: ReactNode;
+  /** 紧跟尾注展示的静默微信号（如工具警告图标），保持左对齐视线流。 */
+  indicator?: ReactNode;
   interactive: boolean;
   open: boolean;
   pulse?: boolean;
@@ -231,6 +238,7 @@ function RowHeader({
       <span className="flex shrink-0 items-center gap-1.5">
         {failed && <CircleAlertIcon className="size-3.5 text-destructive" />}
         {suffix}
+        {indicator && <span className="relative flex shrink-0 items-center">{indicator}</span>}
         {interactive && (
           <ChevronRightIcon
             className={cn(
@@ -396,6 +404,107 @@ function PreferBuiltinBadge({ hint }: { hint: PreferBuiltinHint }) {
   );
 }
 
+const MAX_WARNING_TARGETS = 3;
+
+function formatWarningAria(item: ToolWarningItem): string {
+  const head = item.label ? `${item.label}: ${item.summary}` : item.summary;
+  return item.targets?.length ? `${head} (${item.targets.join(", ")})` : head;
+}
+
+function WarningEntry({ item }: { item: ToolWarningItem }) {
+  const targets = item.targets ?? [];
+  const shown = targets.slice(0, MAX_WARNING_TARGETS);
+  const hidden = targets.slice(MAX_WARNING_TARGETS);
+  return (
+    <div className="space-y-1">
+      {item.label && (
+        <div className="truncate font-mono text-2xs font-medium text-foreground">{item.label}</div>
+      )}
+      <div className="leading-5 text-muted-foreground [overflow-wrap:anywhere]">{item.summary}</div>
+      {shown.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+          {shown.map((target) => (
+            <code
+              key={target}
+              title={target}
+              className="max-w-full truncate rounded-xs bg-accent px-1.5 py-px font-mono text-2xs text-foreground"
+            >
+              {target}
+            </code>
+          ))}
+          {hidden.length > 0 && (
+            <span className="text-2xs tabular-nums text-text-tertiary" title={hidden.join(", ")}>
+              +{hidden.length}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 紧跟工具尾注的静默警告微信号；悬停、聚焦或轻点时在浮层展示面向人类的聚合摘要。 */
+function ToolWarnBadge({ items }: { items: readonly ToolWarningItem[] }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  if (items.length === 0) return null;
+  const ariaLabel = items.map(formatWarningAria).join("; ");
+  return (
+    <HoverCard open={open} onOpenChange={setOpen} openDelay={200} closeDelay={120}>
+      <HoverCardTrigger asChild>
+        <button
+          type="button"
+          data-warn-badge=""
+          aria-label={ariaLabel}
+          aria-expanded={open}
+          onClick={(event) => {
+            event.stopPropagation();
+            setOpen((current) => !current);
+          }}
+          className={cn(
+            "inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-2xs leading-none text-warn/85 transition-colors",
+            "hover:bg-warn/10 hover:text-warn data-[state=open]:bg-warn/10 data-[state=open]:text-warn",
+          )}
+        >
+          <AlertTriangleIcon className="size-3 shrink-0" aria-hidden="true" />
+          {items.length > 1 && <span className="font-medium tabular-nums">{items.length}</span>}
+        </button>
+      </HoverCardTrigger>
+      <HoverCardContent
+        align="start"
+        side="top"
+        sideOffset={6}
+        collisionPadding={12}
+        className="w-auto min-w-44 max-w-80 rounded-[10px] bg-popover/95 p-0 text-xs text-muted-foreground backdrop-blur-md shadow-[var(--elevation-popover)]"
+      >
+        {items.length === 1 ? (
+          <div className="px-3 py-2">
+            <WarningEntry item={items[0]} />
+          </div>
+        ) : (
+          <div>
+            <div className="flex items-center gap-1.5 border-b border-border-subtle px-3 py-1.5 text-2xs font-medium text-muted-foreground">
+              <AlertTriangleIcon className="size-3 shrink-0 text-warn" aria-hidden="true" />
+              <span className="tabular-nums">{t("tw.header_many", { n: items.length })}</span>
+            </div>
+            <ul className="divide-y divide-border-subtle">
+              {items.map((item, index) => (
+                <li
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 警告摘要为只读快照，顺序稳定
+                  key={`${item.label ?? ""}:${index}`}
+                  className="px-3 py-2"
+                >
+                  <WarningEntry item={item} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </HoverCardContent>
+    </HoverCard>
+  );
+}
+
 function toolSuffix(
   tool: ToolBlock,
   stat?: string,
@@ -503,6 +612,7 @@ function ToolRow({
   sticky?: boolean;
 }) {
   const t = useT();
+  const inheritedNotices = useAncestorNotices();
   const [level, setLevel] = useState(axis);
   const now = useNow(Boolean(tool.job && jobActive(tool.job)));
   const args = parseArgs(tool.arguments);
@@ -512,6 +622,7 @@ function ToolRow({
   const forwardHint = preferBuiltinHint(tool);
   const redirect = forwardHint !== null;
   const failed = toolFailed(tool) && !redirect;
+  const warnings = toolWarnings(tool, inheritedNotices);
   const interactive =
     toolExpandable(tool) &&
     Boolean(
@@ -658,6 +769,7 @@ function ToolRow({
         )}
         inlineSuffix
         action={headerAction}
+        indicator={warnings.length > 0 ? <ToolWarnBadge items={warnings} /> : undefined}
         interactive={interactive}
         open={level === "full"}
         sticky={sticky && interactive}
@@ -819,7 +931,9 @@ function ToolGroupRow({
   sessionId: string;
 }) {
   const t = useT();
+  const inheritedNotices = useAncestorNotices();
   const failedCount = tools.filter(toolFailed).length;
+  const groupWarnings = toolGroupWarnings(tools, inheritedNotices);
   const [open, setOpen] = useState(axis === "full" || failedCount > 0);
   const running = tools.some((tool) => tool.status === "running" || Boolean(tool.preview));
   const targets = tools
@@ -839,6 +953,9 @@ function ToolGroupRow({
         open={open}
         sticky
         inlineSuffix
+        indicator={
+          !open && groupWarnings.length > 0 ? <ToolWarnBadge items={groupWarnings} /> : undefined
+        }
         onToggle={() => setOpen(!open)}
         suffix={
           running ? (

@@ -7,6 +7,7 @@ import { type MsgKey, t } from "@/lib/i18n";
 import { jobFailed } from "@/lib/job-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { activitySnippet } from "@/lib/turn";
+import { formatBytes } from "@/lib/utils";
 import type {
   AgentMessageReceipt,
   AgentWaitResult,
@@ -235,6 +236,200 @@ export function toolNotices(result: string): string[] {
   });
 }
 
+export type ToolWarningItem = {
+  /** 合并组汇总时标注来源工具的简短目标；单条工具为空。 */
+  label?: string;
+  /** 面向人类的简短警告摘要。 */
+  summary: string;
+  /** 同类原因聚合后的受影响文件/对象短名列表（去重，展示时限量折为 +N）。 */
+  targets?: string[];
+};
+
+/** 路径缩为便于浮层阅读的简短文件名（保留内部 URI 末段）。 */
+function shortNoticePath(raw: string): string {
+  const cleaned = raw.trim().replace(/[\\/]+$/, "");
+  if (!cleaned) return raw;
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? cleaned;
+}
+
+/** 将单条工具警告转成面向人类的简短摘要，剥离发给模型的 JSON / 续页参数。 */
+function summarizeWarningNotice(raw: string): string {
+  const line = raw.trim();
+  const outputCapped = /^\[(\d+) files, (\d+) matches shown; output capped at (\d+) bytes\./.exec(
+    line,
+  );
+  if (outputCapped) {
+    return t("tw.output_capped", {
+      files: outputCapped[1],
+      matches: outputCapped[2],
+      size: formatBytes(Number(outputCapped[3])),
+    });
+  }
+  const resultCapped = /^\[(\d+) files, (\d+) matches shown; /.exec(line);
+  if (resultCapped) {
+    return t("tw.result_capped", { files: resultCapped[1], matches: resultCapped[2] });
+  }
+  if (line.startsWith("[More matching files;")) return t("tw.more_files");
+  const limitReached = /^\[limit (\d+) reached\b/.exec(line);
+  if (limitReached) return t("tw.limit_reached", { n: limitReached[1] });
+  if (line.startsWith("[Scan incomplete")) return t("tw.scan_incomplete");
+  const nsStopped = /^\[namespace scan stopped after (\d+) files\]$/.exec(line);
+  if (nsStopped) return t("tw.namespace_stopped", { n: nsStopped[1] });
+  const largeFiles = /^\[(\d+) files exceeded the (\d+)-byte limit and were not searched\]$/.exec(
+    line,
+  );
+  if (largeFiles) {
+    return t("tw.files_too_large", {
+      n: largeFiles[1],
+      size: formatBytes(Number(largeFiles[2])),
+    });
+  }
+  const unreadableFiles = /^\[(\d+) more unreadable files skipped\]$/.exec(line);
+  if (unreadableFiles) return t("tw.unreadable_files", { n: unreadableFiles[1] });
+  const unreadableEntries = /^\[(\d+) more unreadable entries skipped\]$/.exec(line);
+  if (unreadableEntries) return t("tw.unreadable_entries", { n: unreadableEntries[1] });
+  const pageTruncated = /^\[Showing lines (\d+)-(\d+) of (\d+); byte budget truncated\b/.exec(line);
+  if (pageTruncated) {
+    return t("tw.page_truncated", {
+      start: pageTruncated[1],
+      end: pageTruncated[2],
+      total: pageTruncated[3],
+    });
+  }
+  if (line.startsWith("[File exceeds ")) return t("tw.file_too_large");
+  if (line.startsWith("[Invalid UTF-8 ")) return t("tw.invalid_utf8");
+  if (line.startsWith("[The previous file exceeded the per-file read limit")) {
+    return t("tw.write_no_diff");
+  }
+  if (line.startsWith("[The previous file exceeded the undo byte budget")) {
+    return t("tw.write_no_undo");
+  }
+  const bytesOmitted = /^\[… (\d+) bytes omitted; full output: /.exec(line);
+  if (bytesOmitted) {
+    return t("tw.output_omitted", { size: formatBytes(Number(bytesOmitted[1])) });
+  }
+  if (line.startsWith("[Output truncated; edit anchors ")) return t("tw.anchors_revoked");
+
+  // 兜底清洗：去掉外层括号与发给模型的续读参数尾巴，防止未来新增通知泄露原生指令。
+  return line
+    .replace(/^\[/, "")
+    .replace(/\]$/, "")
+    .replace(/;\s*(?:continue with|use |read with|More matching files:).*$/i, "")
+    .replace(/,\s*keeping the same pattern and options$/i, "")
+    .trim();
+}
+
+/**
+ * 提取工具结果中的 warn 级通知并转成面向人类的结构化摘要（同类按文件聚合、长行省略合并，
+ * 支持与父调用通知集合去重）。info 级常规分页不进入警告列表。
+ */
+export function toolWarnings(tool: ToolBlock, inherited?: ReadonlySet<string>): ToolWarningItem[] {
+  if (!tool.result) return [];
+  const rawNotices = [...new Set(toolNotices(tool.result))].filter(
+    (note) => !inherited?.has(note) && noticeTone(note) === "warn",
+  );
+  if (rawNotices.length === 0) return [];
+
+  const args = parseArgs(tool.arguments);
+  const matchBudgetFiles: string[] = [];
+  const longLines: { line: string; size: string }[] = [];
+  let hasLongLineMeta = false;
+  const skippedLarge: string[] = [];
+  const skippedUnreadable: string[] = [];
+  const seenSummaries = new Set<string>();
+  const items: ToolWarningItem[] = [];
+
+  const pushUnique = (summary: string, targets?: string[]) => {
+    if (targets?.length) {
+      items.push({ summary, targets: [...new Set(targets)] });
+      return;
+    }
+    if (seenSummaries.has(summary)) return;
+    seenSummaries.add(summary);
+    items.push({ summary });
+  };
+
+  for (const note of rawNotices) {
+    const trimmed = note.trim();
+    const matchBudget = /^\[Match budget reached in (.+?);/.exec(trimmed);
+    if (matchBudget) {
+      matchBudgetFiles.push(shortNoticePath(matchBudget[1]));
+      continue;
+    }
+    const longLine = /^\[Line (\d+) is ([^;]+); content omitted;/.exec(trimmed);
+    if (longLine) {
+      longLines.push({ line: longLine[1], size: longLine[2].trim() });
+      continue;
+    }
+    if (
+      trimmed.startsWith("Lines shown as a size notice") ||
+      trimmed.startsWith("[Long lines omitted;")
+    ) {
+      hasLongLineMeta = true;
+      continue;
+    }
+    const skipMatch = /^\[skipped (.+?):\s*(.+)\]$/.exec(trimmed);
+    if (skipMatch) {
+      const file = shortNoticePath(skipMatch[1]);
+      if (skipMatch[2].includes("exceeds the search limit")) skippedLarge.push(file);
+      else skippedUnreadable.push(file);
+      continue;
+    }
+    pushUnique(summarizeWarningNotice(trimmed));
+  }
+
+  if (matchBudgetFiles.length > 0) {
+    const limit = typeof args.limit === "number" && args.limit > 0 ? args.limit : undefined;
+    pushUnique(
+      limit !== undefined ? t("tw.match_limit", { limit }) : t("tw.match_budget"),
+      matchBudgetFiles,
+    );
+  }
+
+  if (longLines.length === 1) {
+    pushUnique(t("tw.long_line_one", { line: longLines[0].line, size: longLines[0].size }));
+  } else if (longLines.length > 1) {
+    const sample = longLines
+      .slice(0, 3)
+      .map((item) => item.line)
+      .join(", ");
+    pushUnique(
+      t("tw.long_lines_many", {
+        n: longLines.length,
+        lines: longLines.length > 3 ? `${sample}…` : sample,
+      }),
+    );
+  } else if (hasLongLineMeta) {
+    pushUnique(t("tw.long_lines_generic"));
+  }
+
+  if (skippedLarge.length > 0) pushUnique(t("tw.skipped_large"), skippedLarge);
+  if (skippedUnreadable.length > 0) pushUnique(t("tw.skipped_unreadable"), skippedUnreadable);
+
+  return items;
+}
+
+/** 汇总合并组内全部工具的警告摘要，附带各自简短目标便于区分来源。 */
+export function toolGroupWarnings(
+  tools: readonly ToolBlock[],
+  inherited?: ReadonlySet<string>,
+): ToolWarningItem[] {
+  const items: ToolWarningItem[] = [];
+  for (const tool of tools) {
+    const warnings = toolWarnings(tool, inherited);
+    if (warnings.length === 0) continue;
+    const rawTarget = toolHeadline(tool).target;
+    const isFileTarget = tool.name === "read" || tool.name === "edit" || tool.name === "write";
+    const base = rawTarget ? (isFileTarget ? shortNoticePath(rawTarget) : rawTarget) : undefined;
+    const label = base && base.length > 32 ? `${base.slice(0, 31)}…` : base;
+    for (const warning of warnings) {
+      items.push(label ? { ...warning, label } : warning);
+    }
+  }
+  return items;
+}
+
 export type FetchedPage = {
   url: string;
   title?: string;
@@ -411,7 +606,12 @@ export function toolHeadline(tool: ToolBlock): Headline {
     case "read": {
       const range = readRange(args, result);
       const globs = strings(args, "glob").join(" ");
-      return { target: `${str(args, "path")}${range}`, scope: globs || undefined };
+      const stat = !failed ? readStat(result) : undefined;
+      return {
+        target: `${str(args, "path")}${range}`,
+        scope: globs || undefined,
+        ...(stat ? { stat } : {}),
+      };
     }
     case "grep":
       return {
@@ -573,6 +773,18 @@ function readRange(args: Record<string, unknown>, result: string | undefined): s
   if (offset !== undefined && limit !== undefined) return `:${offset}-${offset + limit - 1}`;
   if (offset !== undefined) return `:${offset}-`;
   return "";
+}
+
+/** read 常规分页尾注：文件未读完给 `of N`，目录未列完给 `+N more`，避免下方多占一行。 */
+function readStat(result: string | undefined): string | undefined {
+  if (!result) return undefined;
+  const shown = /\[Showing lines (\d+)-(\d+) of (\d+)[.;]/.exec(result);
+  if (shown && (Number(shown[1]) > 1 || Number(shown[2]) < Number(shown[3]))) {
+    return `of ${shown[3]}`;
+  }
+  const more = /\[… (\d+) more; /.exec(result);
+  if (more) return `+${more[1]} more`;
+  return undefined;
 }
 
 // ---------- grep ----------
@@ -1008,9 +1220,7 @@ export function groupActivity(blocks: Block[]): ActivityItem[] {
       !toolFailed(previous) &&
       !toolFailed(block) &&
       previous.images.length === 0 &&
-      block.images.length === 0 &&
-      toolNotices(previous.result ?? "").length === 0 &&
-      toolNotices(block.result ?? "").length === 0
+      block.images.length === 0
     ) {
       if (last?.kind === "group") last.tools.push(block);
       else

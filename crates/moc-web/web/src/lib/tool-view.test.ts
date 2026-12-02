@@ -14,8 +14,10 @@ import {
   previewDiff,
   toggledLevel,
   toolDisplayName,
+  toolGroupWarnings,
   toolHeadline,
   toolNotices,
+  toolWarnings,
 } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import type { ToolDiff } from "@/protocol/types";
@@ -122,12 +124,19 @@ describe("read", () => {
       result: "[a.ts#0000]\n5│x\n[Showing lines 5-60 of 60. Use offset=61 to continue.]",
     });
     expect(toolHeadline(paged).target).toBe("a.ts:5-60");
+    expect(toolHeadline(paged).stat).toBe("of 60");
     const byteCapped = tool("read", {
       arguments: '{"path":"a.ts","offset":1,"limit":300}',
       result:
         "[a.ts#0000]\n1│x\n[Showing lines 1-120 of 869; byte budget truncated the 300-line page. Use offset=121 to continue.]",
     });
     expect(toolHeadline(byteCapped).target).toBe("a.ts:1-120");
+    expect(toolHeadline(byteCapped).stat).toBe("of 869");
+    const dirMore = tool("read", {
+      arguments: '{"path":"src"}',
+      result: "a.ts\n[… 10 more; use offset=201 to continue]",
+    });
+    expect(toolHeadline(dirMore).stat).toBe("+10 more");
     expect(
       toolHeadline(tool("read", { arguments: '{"path":"a.ts","offset":5,"limit":10}' })).target,
     ).toBe("a.ts:5-14");
@@ -204,6 +213,105 @@ describe("groupActivity", () => {
       tool("grep", { toolCallId: "b", batchId: "e1" }),
     ]);
     expect(items.every((item) => item.kind === "block")).toBe(true);
+  });
+
+  it("含警告或分页通知的同类只读工具仍可合并，且汇总保留各工具警告", () => {
+    const blocks: Block[] = [
+      tool("grep", {
+        toolCallId: "g1",
+        batchId: "e1",
+        arguments:
+          '{"path":"crates/moc-core/src/config/schema/tools.rs","pattern":"BrowserToolConfig","limit":2}',
+        result:
+          'tools.rs:21:pub browser: BrowserToolConfig,\n[Match budget reached in crates/moc-core/src/config/schema/tools.rs; continue with {"path":"crates/moc-core/src/config/schema/tools.rs","offset":356,"skip":0}, keeping the same pattern and options]',
+      }),
+      tool("grep", {
+        toolCallId: "g2",
+        batchId: "e1",
+        arguments: '{"path":"src","pattern":"foo"}',
+        result: "src/a.rs:1:foo\n[Scan incomplete (time limit)]",
+      }),
+    ];
+    const items = groupActivity(blocks);
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe("group");
+    if (items[0].kind === "group") {
+      const grouped = toolGroupWarnings(items[0].tools);
+      expect(grouped).toHaveLength(2);
+      expect(grouped[0].label).toBe("BrowserToolConfig");
+      expect(grouped[0].summary).toContain("limit 2");
+      expect(grouped[0].targets).toEqual(["tools.rs"]);
+      expect(grouped[0].summary).not.toContain('"offset"');
+      expect(grouped[1].label).toBe("foo");
+      expect(grouped[1].summary).toContain("扫描未完成");
+    }
+  });
+});
+
+describe("toolWarnings 人类可读摘要与聚合", () => {
+  it("剥离模型原生 JSON 续页参数，并按原因聚合多文件截断、长行省略与跳过文件", () => {
+    const grepWithLimit = tool("grep", {
+      arguments:
+        '{"path":"crates/moc-core/src/config/schema/tools.rs","pattern":"BrowserToolConfig","limit":2}',
+      result:
+        'tools.rs:21:x\n[Match budget reached in crates/moc-core/src/config/schema/tools.rs; continue with {"path":"crates/moc-core/src/config/schema/tools.rs","offset":356,"skip":0}, keeping the same pattern and options]',
+    });
+    expect(toolWarnings(grepWithLimit)).toEqual([
+      { summary: "已达匹配上限（limit 2），还有更多匹配", targets: ["tools.rs"] },
+    ]);
+
+    const grepMultiBudget = tool("grep", {
+      arguments: '{"path":"src/lib/i18n","pattern":"hit"}',
+      result: [
+        '[Match budget reached in src/lib/i18n/en.ts; continue with {"path":"src/lib/i18n/en.ts","offset":201,"skip":0}, keeping the same pattern and options]',
+        '[Match budget reached in src/lib/i18n/zh.ts; continue with {"path":"src/lib/i18n/zh.ts","offset":201,"skip":0}, keeping the same pattern and options]',
+        "[skipped src/a.bin: file exceeds the search limit]",
+        "[skipped src/b.bin: file exceeds the search limit]",
+        "[skipped src/secret.key: permission denied]",
+      ].join("\n"),
+    });
+    expect(toolWarnings(grepMultiBudget)).toEqual([
+      { summary: "匹配过多，已按上限截断", targets: ["en.ts", "zh.ts"] },
+      { summary: "超过搜索大小限制，已跳过", targets: ["a.bin", "b.bin"] },
+      { summary: "无法读取，已跳过", targets: ["secret.key"] },
+    ]);
+
+    const readPaging = tool("read", {
+      arguments: '{"path":"a.ts"}',
+      result: "[a.ts#0000]\n1│x\n[Showing lines 1-300 of 869. Use offset=301 to continue.]",
+    });
+    expect(toolWarnings(readPaging)).toEqual([]);
+
+    const longLines = tool("read", {
+      arguments: '{"path":"a.ts"}',
+      result: [
+        "[Line 10 is 9 KB; content omitted; read with offset=10, limit=1, byte_offset=0]",
+        "[Line 11 is 12 KB; content omitted; read with offset=11, limit=1, byte_offset=0]",
+        "[Line 12 is 8 KB; content omitted; read with offset=12, limit=1, byte_offset=0]",
+        "[Line 13 is 7 KB; content omitted; read with offset=13, limit=1, byte_offset=0]",
+        "[Long lines omitted; each notice shows a read-only preview]",
+      ].join("\n"),
+    });
+    expect(toolWarnings(longLines)).toEqual([
+      { summary: "4 行内容过长已省略（如第 10, 11, 12… 行），不可直接编辑" },
+    ]);
+
+    const revoked = tool("execute", {
+      result:
+        "[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]",
+    });
+    expect(toolWarnings(revoked)).toEqual([
+      { summary: "输出过长已截断，本次调用的编辑锚点已失效" },
+    ]);
+  });
+
+  it("父调用已覆盖的相同原始通知不会重复出现在子调用警告中", () => {
+    const shared = "[Scan incomplete (time limit)]";
+    const unique = "[… 4096 bytes omitted; full output: artifact://build]";
+    const child = tool("bash", { result: `${shared}\n${unique}` });
+    expect(toolWarnings(child, new Set([shared]))).toEqual([
+      { summary: "输出过长，已省略约 4.0 KB（完整内容已归档）" },
+    ]);
   });
 });
 
