@@ -54,11 +54,12 @@ it.each([
     { id: "user", at_ms: 0, message: { role: "User", content: [{ Text: "检查项目" }] } },
   ];
   view.blocks = entriesToBlocks(entries);
-  for (const [index, status, code, description] of [
-    [1, "exited", 127, "启动浏览器"],
-    [2, "timed_out", null, "检查构建"],
-    [3, "exited", 0, "运行测试"],
-    [4, "killed", null, "启动开发服务"],
+  for (const [index, lifecycle, status, code, signal, description] of [
+    [1, "persistent", "exited", 0, null, "启动浏览器"],
+    [2, "monitored", "timed_out", null, null, "检查构建"],
+    [3, "monitored", "exited", 0, null, "运行测试"],
+    [4, "monitored", "killed", null, null, "启动开发服务"],
+    [5, "monitored", "exited", 127, null, "检查脚本"],
   ] as const) {
     if (issues === 1 && index === 2) continue;
     const job: JobInfo = {
@@ -68,7 +69,8 @@ it.each([
       description,
       status,
       exit_code: code,
-      lifecycle: "monitored",
+      signal,
+      lifecycle,
       origin: "explicit",
       stalled: false,
       output_elided: false,
@@ -122,9 +124,10 @@ it.each([
     expect(thread.getByText("timed out")).toBeTruthy();
   }
   expect(thread.getByText("启动浏览器")).toBeTruthy();
+  expect(thread.getByText("exited unexpectedly · exit 0")).toBeTruthy();
   expect(thread.getAllByText("View log")).toHaveLength(issues);
   expect(thread.container.textContent).not.toMatch(
-    /INTERNAL|Output tail|Full output|private|job_1|运行测试|启动开发服务|unknown/,
+    /INTERNAL|Output tail|Full output|private|job_1|运行测试|启动开发服务|检查脚本|unknown/,
   );
   fireEvent.click(thread.getByRole("button", { name: "查看 启动浏览器 的日志" }));
   expect(openLog).toHaveBeenCalledWith(info.id, {

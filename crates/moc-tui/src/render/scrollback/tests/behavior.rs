@@ -630,6 +630,191 @@ fn prefer_builtin_rejection_renders_as_hint() {
     );
 }
 
+/// 前台 bash 展示语义：纯非零退出（允许尾随 `[jobs: ...]`）不算工具故障、仅尾注警告色；
+/// 信号终止以警告态展示信号名；Cancelled/(killed) 中性灰；超时与 `[sandbox:`/`[limits:`/`[E_`
+/// 基础设施失败保持红叉并计入批次 failed。
+#[test]
+fn foreground_bash_distinguishes_nonzero_signal_cancelled_and_infra_failure() {
+    use moc_protocol::methods::ToolStatus;
+
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(crate::theme::Theme::global(), events);
+    app.tool_detail = DetailLevel::Brief;
+
+    // 1. 纯非零退出 + 尾随 [jobs: ...]：普通 bullet、仅尾注 `exit 1` 为 accent_warning、正文非红。
+    run_tool(
+        &mut app,
+        "b_nonzero",
+        "bash",
+        r#"{"command":"rg needle src/"}"#,
+        ToolStatus::Error,
+        "no match\n(exit 1)\n\n[jobs: still running after 30s but all 8 background slots in this session were busy, so it stayed in the foreground; kill or wait for jobs you no longer need]",
+    );
+    let rendered = render_entry(0, &app.blocks[0], &app, 120);
+    let title = &rendered.lines[0];
+    assert_eq!(title.spans[1].content, "◆ ", "纯非零退出不画红叉：{title:?}");
+    assert_eq!(title.spans[1].style.fg, Some(app.theme.accent_tool));
+    assert!(
+        title
+            .spans
+            .iter()
+            .any(|span| span.content == "exit 1" && span.style.fg == Some(app.theme.accent_warning)),
+        "尾注应以警告色展示 exit 1：{:?}",
+        title.spans
+    );
+    let body_line = rendered
+        .lines
+        .iter()
+        .find(|line| plain(line).contains("(exit 1)"))
+        .expect("输出尾部行");
+    assert!(
+        body_line
+            .spans
+            .iter()
+            .any(|span| span.content.contains("(exit 1)") && span.style.fg == Some(app.theme.gray_bright)),
+        "纯非零退出正文不染红：{body_line:?}"
+    );
+    assert_eq!(estimate_entry_height_at(&app, 0, 120), rendered.lines.len());
+
+    // 2. 信号终止：警告态 ▲ + 信号名（accent_warning），不画红叉。
+    run_tool(
+        &mut app,
+        "b_sig",
+        "bash",
+        r#"{"command":"sleep 60"}"#,
+        ToolStatus::Error,
+        "\n(terminated by signal SIGTERM)",
+    );
+    let rendered = render_entry(1, &app.blocks[1], &app, 120);
+    let title = &rendered.lines[0];
+    assert_eq!(title.spans[1].content, "▲ ");
+    assert_eq!(title.spans[1].style.fg, Some(app.theme.accent_warning));
+    assert!(
+        title
+            .spans
+            .iter()
+            .any(|span| span.content == "SIGTERM" && span.style.fg == Some(app.theme.accent_warning)),
+        "尾注应展示信号名：{:?}",
+        title.spans
+    );
+    assert_eq!(estimate_entry_height_at(&app, 1, 120), rendered.lines.len());
+
+    // 3. Cancelled 保持中性取消态（不画红叉）。
+    run_tool(
+        &mut app,
+        "b_cancel",
+        "bash",
+        r#"{"command":"sleep 60"}"#,
+        ToolStatus::Cancelled,
+        "\n[Command cancelled]",
+    );
+    let rendered = render_entry(2, &app.blocks[2], &app, 120);
+    let title = &rendered.lines[0];
+    assert_eq!(title.spans[1].content, "■ ");
+    assert_eq!(title.spans[1].style.fg, Some(app.theme.gray_bright));
+    assert!(
+        title
+            .spans
+            .iter()
+            .any(|span| span.content == "cancelled" && span.style.fg == Some(app.theme.gray_bright)),
+        "取消态尾注应中性展示：{:?}",
+        title.spans
+    );
+    assert_eq!(estimate_entry_height_at(&app, 2, 120), rendered.lines.len());
+
+    // 4. 超时、沙箱拒绝、资源限制与 [E_ 错误前缀仍算工具故障（红叉 + 红字）。
+    for (id, output, expect_tail) in [
+        ("b_timeout", "partial\n(killed after 30s timeout)", Some("timed out")),
+        (
+            "b_sandbox",
+            "denied\n(exit 1)\n\n[sandbox: file access denied under workspace mode]",
+            None,
+        ),
+        (
+            "b_limits",
+            "\n(terminated by signal SIGKILL)\n\n[limits: this termination may be related to the configured memory cap]",
+            None,
+        ),
+        ("b_errcode", "[E_BASH_SHELL] no shell\n(exit 1)", None),
+    ] {
+        let idx = app.blocks.len();
+        run_tool(
+            &mut app,
+            id,
+            "bash",
+            r#"{"command":"cmd"}"#,
+            ToolStatus::Error,
+            output,
+        );
+        let rendered = render_entry(idx, &app.blocks[idx], &app, 120);
+        let title = &rendered.lines[0];
+        assert_eq!(title.spans[1].content, "✘ ", "{id} 应画红叉：{title:?}");
+        assert_eq!(title.spans[1].style.fg, Some(app.theme.accent_error));
+        if let Some(tail) = expect_tail {
+            assert!(
+                title
+                    .spans
+                    .iter()
+                    .any(|span| span.content == tail && span.style.fg == Some(app.theme.accent_error)),
+                "{id} 尾注应标红 {tail}：{:?}",
+                title.spans
+            );
+        }
+        assert_eq!(estimate_entry_height_at(&app, idx, 120), rendered.lines.len());
+    }
+
+    // 5. 批次统计：纯非零退出、信号终止与取消均不计入 failed，仅真实故障计入。
+    let (events2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+    let mut batch_app = App::new(crate::theme::Theme::global(), events2);
+    batch_app.tool_detail = DetailLevel::Brief;
+    batch_app.register_tool_batch(
+        "batch_ok".into(),
+        ["ok1".to_owned(), "nz1".to_owned(), "sig1".to_owned()],
+    );
+    run_tool(
+        &mut batch_app,
+        "ok1",
+        "bash",
+        r#"{"command":"true"}"#,
+        ToolStatus::Completed,
+        "",
+    );
+    run_tool(
+        &mut batch_app,
+        "nz1",
+        "bash",
+        r#"{"command":"false"}"#,
+        ToolStatus::Error,
+        "\n(exit 1)",
+    );
+    run_tool(
+        &mut batch_app,
+        "sig1",
+        "bash",
+        r#"{"command":"kill -TERM $$"}"#,
+        ToolStatus::Error,
+        "\n(terminated by signal SIGTERM)",
+    );
+    let batch_lines = render_entry(0, &batch_app.blocks[0], &batch_app, 100).lines;
+    let header = plain(&batch_lines[0]);
+    assert!(
+        !header.contains("failed") && !header.contains('✘'),
+        "纯非零退出与信号终止不计入批次 failed：{header:?}"
+    );
+    assert!(
+        batch_lines.iter().any(|line| plain(line).contains("exit 1") && !plain(line).contains('✘')),
+        "批次成员行尾应展示 exit 1 且无红叉：{batch_lines:?}"
+    );
+    assert!(
+        batch_lines.iter().any(|line| plain(line).contains("SIGTERM") && !plain(line).contains('✘')),
+        "批次成员行尾应展示 SIGTERM 且无红叉：{batch_lines:?}"
+    );
+    assert_eq!(
+        estimate_entry_height_at(&batch_app, 0, 100),
+        batch_lines.len()
+    );
+}
+
 #[test]
 fn skill_descriptions_stay_on_one_line_in_single_and_grouped_calls() {
     use moc_protocol::methods::ToolStatus;

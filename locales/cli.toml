@@ -248,6 +248,7 @@ compacted = { zh = "\n[Context 已压缩：%{method}，%{before} → %{after} to
 trimmed = { zh = "\n[Context 已裁剪：%{before} → %{after} tokens（未生成摘要）]", en = "\n[Context trimmed: %{before} → %{after} tokens (no summary generated)]" }
 compact_failed = { zh = "\n[Context 压缩失败：%{message}]", en = "\n[Context compaction failed: %{message}]" }
 job_finished = { zh = "\n[任务 %{id} 已结束：%{command} %{status}%{code}，日志 %{log}]", en = "\n[Job %{id} finished: %{command} %{status}%{code}, log %{log}]" }
+job_unexpected_exit = { zh = "意外退出", en = "exited unexpectedly" }
 field_model = { zh = "model", en = "model" }
 field_effort = { zh = "thinking effort", en = "thinking effort" }
 mismatch_field = { zh = "%{label} %{requested} → %{reported}", en = "%{label} %{requested} → %{reported}" }

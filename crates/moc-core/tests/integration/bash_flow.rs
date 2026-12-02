@@ -511,3 +511,411 @@ async fn cancel_manual_bash_reaps_process_and_unlocks_session() {
     );
     harness.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn model_kill_produces_no_notice_and_does_not_wake() {
+    let upstream = MockServer::builder().start().await;
+    let streams = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorder = Arc::clone(&streams);
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let step = {
+                let mut streams = recorder.lock();
+                streams.push(body.to_string());
+                streams.len()
+            };
+            let response = match step {
+                1 => support::tool_stream(vec![(
+                    "start_bg",
+                    "bash",
+                    serde_json::json!({
+                        "description": "Start a persistent background sleep",
+                        "command": "exec sleep 30",
+                        "async": true,
+                        "lifecycle": "persistent",
+                    }),
+                )]),
+                2 => support::tool_stream(vec![(
+                    "kill_bg",
+                    "job",
+                    serde_json::json!({"op": "kill", "job_id": "job_1"}),
+                )]),
+                3 => support::text_stream("已停止后台任务"),
+                _ => support::text_stream("状态正常"),
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let harness = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false\n").await;
+    let id = harness.session(SessionEngine::Standard).await;
+    let mut events = harness.events.subscribe();
+
+    let result = harness.prompt(&id, "启动并立刻停止后台任务").await;
+    assert_eq!(result.message.text(), "已停止后台任务");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let SessionUpdate::JobFinished { job } = events.recv().await.unwrap()
+                && job.job_id == "job_1"
+            {
+                assert_eq!(job.status, JobStatus::Killed);
+                assert_eq!(job.signal, None);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("ModelKill 应正常发出 JobFinished 事件");
+
+    // 等待一个通知窗口，确认未触发任何补唤醒请求。
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(streams.lock().len(), 3, "ModelKill 不得触发空闲唤醒");
+
+    // 下一轮用户输入中不应注入被模型主动停止任务的 notice。
+    harness.prompt(&id, "确认状态").await;
+    let requests = streams.lock().clone();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        !requests[3].contains("Background job job_1 "),
+        "ModelKill 不得写入待送达通知：{}",
+        requests[3]
+    );
+    let loaded = harness.load(&id).await;
+    assert!(
+        !loaded
+            .entries
+            .iter()
+            .any(|entry| entry.job_notice.as_ref().is_some_and(|job| job.job_id == "job_1")),
+        "ModelKill 不得在历史中产生 JobNotice"
+    );
+    harness.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn user_kill_records_notice_without_waking_and_delivers_on_next_prompt() {
+    let upstream = MockServer::builder().start().await;
+    let streams = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorder = Arc::clone(&streams);
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let step = {
+                let mut streams = recorder.lock();
+                streams.push(body.to_string());
+                streams.len()
+            };
+            let response = match step {
+                1 => support::tool_stream(vec![(
+                    "start_bg",
+                    "bash",
+                    serde_json::json!({
+                        "description": "Start a persistent background service",
+                        "command": "exec sleep 30",
+                        "async": true,
+                        "lifecycle": "persistent",
+                    }),
+                )]),
+                2 => support::text_stream("后台服务已启动"),
+                _ => support::text_stream("已同步用户停止结果"),
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let harness = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false\n").await;
+    let id = harness.session(SessionEngine::Standard).await;
+    let first = harness.prompt(&id, "启动后台服务").await;
+    assert_eq!(first.message.text(), "后台服务已启动");
+    assert_eq!(streams.lock().len(), 2);
+
+    // 用户经 RPC job/kill 停止：返回终态时 notices 必须已落定，且不触发空闲唤醒。
+    let killed = harness
+        .client
+        .call::<JobKill>(JobTarget {
+            session_id: id.clone(),
+            job_id: "job_1".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(killed.job.status, JobStatus::Killed);
+    assert_eq!(killed.job.signal, None);
+
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(streams.lock().len(), 2, "UserKill 在会话空闲时不得唤醒模型");
+
+    // 紧接下一次用户对话时同步送达，并写入带 JobInfo 的 JobNotice 供历史回放。
+    let second = harness.prompt(&id, "继续下一步").await;
+    assert_eq!(second.message.text(), "已同步用户停止结果");
+    let requests = streams.lock().clone();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2].contains("Background job job_1 was stopped by the user"),
+        "下次对话必须收到用户停止任务的上下文通知：{}",
+        requests[2]
+    );
+    let loaded = harness.load(&id).await;
+    assert!(
+        loaded.entries.iter().any(|entry| {
+            entry
+                .job_notice
+                .as_ref()
+                .is_some_and(|job| job.job_id == "job_1" && job.status == JobStatus::Killed && job.signal.is_none())
+        }),
+        "历史记录必须保留 UserKill 的 JobNotice 以便回放"
+    );
+    harness.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn foreground_bash_killed_by_user_reports_cancelled_status() {
+    let upstream = MockServer::builder().start().await;
+    let calls = Arc::new(Mutex::new(0usize));
+    let counter = Arc::clone(&calls);
+    Mock::given(method("POST"))
+        .respond_with(move |_request: &wiremock::Request| {
+            let step = {
+                let mut count = counter.lock();
+                *count += 1;
+                *count
+            };
+            let response = if step == 1 {
+                support::tool_stream(vec![(
+                    "fg_call",
+                    "bash",
+                    serde_json::json!({
+                        "description": "Wait on foreground command",
+                        "command": "exec sleep 30",
+                    }),
+                )])
+            } else {
+                support::text_stream("命令已被停止")
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let harness = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false\n").await;
+    let id = harness.session(SessionEngine::Standard).await;
+    let mut events = harness.events.subscribe();
+    let client = harness.client.clone();
+    let prompt_session_id = id.clone();
+    let prompt = tokio::spawn(async move {
+        client
+            .call::<SessionPrompt>(PromptParams {
+                session_id: prompt_session_id,
+                input: vec![InputPart::Text {
+                    text: "运行前台命令".into(),
+                }],
+                mode: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+            .unwrap()
+    });
+
+    let job_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let SessionUpdate::JobStarted { job } = events.recv().await.unwrap()
+                && job.origin == JobOrigin::Foreground
+            {
+                break job.job_id;
+            }
+        }
+    })
+    .await
+    .expect("应收到前台任务的 JobStarted 事件");
+
+    let killed = harness
+        .client
+        .call::<JobKill>(JobTarget {
+            session_id: id.clone(),
+            job_id,
+        })
+        .await
+        .unwrap();
+    assert_eq!(killed.job.status, JobStatus::Killed);
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), prompt)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.message.text(), "命令已被停止");
+
+    let finished_status = harness
+        .updates
+        .lock()
+        .iter()
+        .find_map(|update| match update {
+            SessionUpdate::ToolFinished {
+                tool_call_id,
+                status,
+                ..
+            } if tool_call_id == "fg_call" => Some(*status),
+            _ => None,
+        })
+        .expect("应发出 fg_call 的 ToolFinished 更新");
+    assert_eq!(
+        finished_status,
+        ToolStatus::Cancelled,
+        "前台 bash 被 job/kill 停止必须落为 ToolStatus::Cancelled"
+    );
+
+    let loaded = harness.load(&id).await;
+    let tool = loaded
+        .entries
+        .iter()
+        .find_map(|entry| {
+            entry
+                .tool
+                .as_ref()
+                .filter(|tool| tool.tool_call_id == "fg_call")
+        })
+        .expect("历史应记录 fg_call 工具结果");
+    assert_eq!(tool.status, ToolStatus::Cancelled);
+    harness.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn persistent_unexpected_exit_zero_and_external_signal_notify_and_wake() {
+    let upstream = MockServer::builder().start().await;
+    let streams = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorder = Arc::clone(&streams);
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let step = {
+                let mut streams = recorder.lock();
+                streams.push(body.to_string());
+                streams.len()
+            };
+            let response = match step {
+                1 => support::tool_stream(vec![(
+                    "start_persistent",
+                    "bash",
+                    serde_json::json!({
+                        "description": "Start a persistent worker waiting on gate",
+                        "command": "read -r _ < persistent_gate",
+                        "async": true,
+                        "lifecycle": "persistent",
+                    }),
+                )]),
+                2 => support::text_stream("常驻服务已启动"),
+                3 => support::text_stream("已处理常驻意外退出"),
+                4 => support::tool_stream(vec![(
+                    "start_signaled",
+                    "bash",
+                    serde_json::json!({
+                        "description": "Start a monitored job for external signal",
+                        "command": "printf '%s' $$ > sig.pid.tmp && mv sig.pid.tmp sig.pid && exec sleep 30",
+                        "async": true,
+                    }),
+                )]),
+                5 => support::text_stream("监控任务已启动"),
+                _ => support::text_stream("已处理信号终止"),
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let harness = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false\n").await;
+    let gate = harness.root.path().join("work/persistent_gate");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let id = harness.session(SessionEngine::Standard).await;
+    let mut events = harness.events.subscribe();
+
+    // 1. persistent 未经主动停止以 exit 0 意外退出：仍写通知并自动唤醒模型。
+    harness.prompt(&id, "启动常驻任务").await;
+    tokio::fs::write(&gate, "done\n").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut saw_finished = false;
+        let mut saw_wake = false;
+        while !saw_finished || !saw_wake {
+            match events.recv().await.unwrap() {
+                SessionUpdate::JobFinished { job } if job.job_id == "job_1" => {
+                    assert_eq!(job.lifecycle, JobLifecycle::Persistent);
+                    assert_eq!(job.status, JobStatus::Exited);
+                    assert_eq!(job.exit_code, Some(0));
+                    assert_eq!(job.signal, None);
+                    saw_finished = true;
+                }
+                SessionUpdate::PromptFinished { message, .. }
+                    if message.text() == "已处理常驻意外退出" =>
+                {
+                    saw_wake = true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("persistent 意外退出（含 exit 0）必须回报通知并唤醒");
+
+    // 2. 外部信号 SIGTERM 杀死非主动停止任务：JobInfo.signal=Some("SIGTERM") 且通知体现信号名。
+    harness.prompt(&id, "启动外部信号测试任务").await;
+    let pid_file = harness.root.path().join("work/sig.pid");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !pid_file.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("子进程应写出 sig.pid");
+    let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    // SAFETY: 仅向本测试启动的独立子进程发送 SIGTERM 验证外部信号终止上报。
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut saw_finished = false;
+        let mut saw_wake = false;
+        while !saw_finished || !saw_wake {
+            match events.recv().await.unwrap() {
+                SessionUpdate::JobFinished { job } if job.job_id == "job_2" => {
+                    assert_eq!(job.status, JobStatus::Exited);
+                    assert_eq!(job.exit_code, None);
+                    assert_eq!(job.signal.as_deref(), Some("SIGTERM"));
+                    saw_finished = true;
+                }
+                SessionUpdate::PromptFinished { message, .. }
+                    if message.text() == "已处理信号终止" =>
+                {
+                    saw_wake = true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("外部 SIGTERM 终止任务必须上报 signal 并唤醒");
+
+    let requests = streams.lock().clone();
+    assert_eq!(requests.len(), 6);
+    assert!(
+        requests[2].contains("Background job job_1 (persistent) exited unexpectedly (exit 0)"),
+        "persistent 意外退出通知内容不符合预期：{}",
+        requests[2]
+    );
+    assert!(
+        requests[5].contains("terminated by SIGTERM"),
+        "信号终止通知应明确体现 SIGTERM：{}",
+        requests[5]
+    );
+    harness.close().await;
+}

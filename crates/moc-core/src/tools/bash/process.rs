@@ -1,5 +1,6 @@
 //! 管道和 PTY 进程共用的完成句柄。转为后台任务只转移所有权，不会重置 monitored 超时。
 
+use super::group::GRACEFUL_STOP_TIMEOUT;
 use super::{BashArgs, JobLog, ProcessExit, ProcessGroup, ToolError};
 use crate::limits::BashLimits;
 use crate::sandbox::{SandboxPolicy, WrappedCommand, wrap_command};
@@ -36,11 +37,22 @@ impl Process {
         policy: SandboxPolicy,
         limits: Option<BashLimits>,
     ) -> Result<Self, ToolError> {
-        Self::spawn_with_drain_grace(args, shell, cwd, timeout, log, policy, limits, DRAIN_GRACE)
-            .await
+        Self::spawn_with_graces(
+            args,
+            shell,
+            cwd,
+            timeout,
+            log,
+            policy,
+            limits,
+            DRAIN_GRACE,
+            GRACEFUL_STOP_TIMEOUT,
+        )
+        .await
     }
 
     /// 排空宽限按调用注入：测试构造短宽限的进程，不碰全局态，并行测试互不干扰。
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn spawn_with_drain_grace(
         args: BashArgs,
@@ -52,6 +64,33 @@ impl Process {
         limits: Option<BashLimits>,
         drain_grace: Duration,
     ) -> Result<Self, ToolError> {
+        Self::spawn_with_graces(
+            args,
+            shell,
+            cwd,
+            timeout,
+            log,
+            policy,
+            limits,
+            drain_grace,
+            GRACEFUL_STOP_TIMEOUT,
+        )
+        .await
+    }
+
+    /// 排空与优雅停止宽限按调用注入，供单测注入短宽限且保持并行隔离。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn spawn_with_graces(
+        args: BashArgs,
+        shell: crate::shell::ShellChoice,
+        cwd: PathBuf,
+        timeout: Option<Duration>,
+        log: JobLog,
+        policy: SandboxPolicy,
+        limits: Option<BashLimits>,
+        drain_grace: Duration,
+        graceful_stop_timeout: Duration,
+    ) -> Result<Self, ToolError> {
         if policy.mode != moc_protocol::SessionPermission::Full && cfg!(not(unix)) {
             return Err(ToolError::new(
                 "E_SANDBOX_UNAVAILABLE",
@@ -59,9 +98,30 @@ impl Process {
             ));
         }
         if args.pty.unwrap_or(false) {
-            Self::pty(args, shell, cwd, timeout, log, policy, limits, drain_grace).await
+            Self::pty(
+                args,
+                shell,
+                cwd,
+                timeout,
+                log,
+                policy,
+                limits,
+                drain_grace,
+                graceful_stop_timeout,
+            )
+            .await
         } else {
-            Self::pipe(args, &shell, cwd, timeout, log, policy, limits, drain_grace)
+            Self::pipe(
+                args,
+                &shell,
+                cwd,
+                timeout,
+                log,
+                policy,
+                limits,
+                drain_grace,
+                graceful_stop_timeout,
+            )
         }
     }
 
@@ -75,6 +135,7 @@ impl Process {
         policy: SandboxPolicy,
         limits: Option<BashLimits>,
         drain_grace: Duration,
+        graceful_stop_timeout: Duration,
     ) -> Result<Self, ToolError> {
         let wrapped = wrap_command(shell, &args.command, &cwd, &policy)?;
         let WrappedCommand {
@@ -160,11 +221,35 @@ impl Process {
                     if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await; }
                     else { std::future::pending::<()>().await; }
                 } => {
-                    completion_group.kill()?;
+                    completion_group.kill_force()?;
                     (child.wait().await, true)
                 }
+                _ = completion_group.wait_graceful_deadline(graceful_stop_timeout) => {
+                    completion_group.kill_force()?;
+                    (child.wait().await, false)
+                }
             };
-            drop(completion_group);
+            let status = match waited {
+                Ok(status) => status,
+                Err(error) => {
+                    reader.abort();
+                    return Err(ToolError::new("E_BASH_WAIT", error.to_string()));
+                }
+            };
+            let mut completion_group = Some(completion_group);
+            if let Some(group) = completion_group.as_ref() {
+                if group.is_graceful() {
+                    // 优雅停止期间父进程先退时，保持组句柄存活并等待同组子孙完成清理或到期强杀，
+                    // 绝不能提前 drop 触发 ProcessGroupInner::Drop 抢杀。
+                    group
+                        .wait_graceful_exit_async(graceful_stop_timeout)
+                        .await?;
+                } else if !timed_out && !group.is_forced_or_reaped() {
+                    // 非优雅正常退出沿用原有释放顺序：已退净则标记跳过 SIGKILL，否则交由 Drop 回收残留子孙。
+                    group.mark_reaped_if_empty();
+                    completion_group.take();
+                }
+            }
             match tokio::time::timeout(drain_grace, &mut reader).await {
                 Ok(joined) => joined
                     .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?
@@ -174,8 +259,9 @@ impl Process {
                     reader.abort();
                 }
             }
-            let status =
-                waited.map_err(|error| ToolError::new("E_BASH_WAIT", error.to_string()))?;
+            if let Some(group) = completion_group.take() {
+                group.mark_reaped_if_empty();
+            }
             log.finish()
                 .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?;
             let tail = log.read_tail(80).map(|(text, _)| text).unwrap_or_default();
@@ -208,6 +294,7 @@ impl Process {
         policy: SandboxPolicy,
         limits: Option<BashLimits>,
         drain_grace: Duration,
+        graceful_stop_timeout: Duration,
     ) -> Result<Self, ToolError> {
         let cancel = CancellationToken::new();
         let cancel_on_drop = cancel.clone().drop_guard();
@@ -222,6 +309,7 @@ impl Process {
                 policy,
                 limits,
                 drain_grace,
+                graceful_stop_timeout,
                 cancel,
                 started,
             )
@@ -265,6 +353,7 @@ fn run_pty(
     policy: SandboxPolicy,
     limits: Option<BashLimits>,
     drain_grace: Duration,
+    graceful_stop_timeout: Duration,
     cancel: CancellationToken,
     started: tokio::sync::oneshot::Sender<(Option<u32>, ProcessGroup)>,
 ) -> std::io::Result<ProcessExit> {
@@ -388,12 +477,33 @@ fn run_pty(
         timed_out = timeout.is_some_and(|limit| began.elapsed() >= limit);
         if timed_out || cancel.is_cancelled() {
             break group
-                .kill()
+                .kill_force()
                 .map_err(std::io::Error::other)
                 .and_then(|()| child.wait());
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if group.graceful_expired(graceful_stop_timeout) {
+            break group
+                .kill_force()
+                .map_err(std::io::Error::other)
+                .and_then(|()| child.wait());
+        }
+        let mut sleep_for = Duration::from_millis(20);
+        if let Some(limit) = timeout {
+            sleep_for = sleep_for.min(limit.saturating_sub(began.elapsed()));
+        }
+        if let Some(remaining) = group.graceful_remaining(graceful_stop_timeout) {
+            sleep_for = sleep_for.min(remaining);
+        }
+        if !sleep_for.is_zero() {
+            std::thread::sleep(sleep_for);
+        }
     };
+    if waited.is_ok() && !cancel.is_cancelled() && group.is_graceful() {
+        // 优雅停止期间父进程先退时，在排空输出与释放进程组前等待同组子孙退净或宽限到期强杀。
+        group
+            .wait_graceful_exit_blocking(graceful_stop_timeout, &cancel)
+            .map_err(std::io::Error::other)?;
+    }
     // 读写共用一个排空期限；无人读取 stdin 时，写线程也可能一直阻塞。
     let drain_deadline = std::time::Instant::now() + drain_grace;
     while !reader_thread.is_finished() || !writer_thread.is_finished() {
@@ -420,6 +530,7 @@ fn run_pty(
         tracing::warn!("子进程已退出但 PTY 输出仍被占用，放弃等待读线程");
     }
     let status = waited?;
+    group.mark_reaped_if_empty();
     let tail = log.read_tail(80).map(|(text, _)| text).unwrap_or_default();
     Ok(ProcessExit::pty(
         status,
@@ -819,7 +930,7 @@ mod unix_tests {
         log.append(b"late output").expect("追加迟到输出");
         let finished = log.bytes_seen() == seen;
         // 超时失败时也先回收后台进程，让阻塞线程退出，避免测试运行时等待它们。
-        process.group.kill().expect("回收测试进程组");
+        process.group.kill_force().expect("回收测试进程组");
         let result = result
             .expect("占着 PTY 的子孙进程不能让任务永远无法回收")
             .expect("等待 PTY shell");
@@ -944,6 +1055,216 @@ mod unix_tests {
                 assert!(text.contains("CORE_COUNT=1"), "{text}");
                 assert!(!marker.exists());
             }
+        }
+    }
+
+    async fn wait_for_file(path: &std::path::Path, limit: Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while !path.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "等待标记文件超时：{}",
+                path.display()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn graceful_stop_waits_for_grandchild_cleanup_without_drop_kill() {
+        let directory = tempfile::tempdir().expect("临时目录");
+        for pty in [false, true] {
+            let ready = directory.path().join(format!("ready-{pty}"));
+            let cleaned = directory.path().join(format!("cleaned-{pty}"));
+            let log = test_log(directory.path().join(format!("graceful-clean-{pty}.log"))).await;
+            // 父 shell 收到 SIGTERM 立即退出，后台子进程捕获 SIGTERM 在延迟后写清理文件再退出。
+            let command = format!(
+                "(trap '' HUP; trap 'trap \"\" TERM; sleep 0.15; printf ok > \"{cleaned}\"; exit 0' TERM; printf ready > \"{ready}\"; sleep 20 & wait) & trap 'exit 0' TERM; sleep 20 & wait",
+                cleaned = cleaned.display(),
+                ready = ready.display(),
+            );
+            let mut args = bash_args(&command);
+            args.pty = Some(pty);
+            let Process {
+                group, completion, ..
+            } = Process::spawn_with_graces(
+                args,
+                test_shell(),
+                directory.path().to_owned(),
+                Some(Duration::from_secs(30)),
+                log,
+                policy(moc_protocol::SessionPermission::Full, directory.path()),
+                None,
+                Duration::from_secs(1),
+                Duration::from_secs(3),
+            )
+            .await
+            .expect("启动优雅停止测试进程");
+
+            wait_for_file(&ready, Duration::from_secs(5)).await;
+            let stopped_at = std::time::Instant::now();
+            group.terminate_graceful().expect("发送优雅停止信号");
+            // 故意立刻释放外部唯一一份 ProcessGroup，验证父进程先退时 Drop 绝不抢杀收尾子孙。
+            drop(group);
+
+            let result = tokio::time::timeout(Duration::from_secs(5), completion)
+                .await
+                .expect("优雅停止不能卡死")
+                .expect("等待进程完成");
+            assert!(!result.timed_out);
+            assert_eq!(
+                fs::read_to_string(&cleaned).expect("子孙清理文件必须已完整写入"),
+                "ok",
+                "pty={pty}"
+            );
+            assert!(
+                stopped_at.elapsed() < Duration::from_secs(2),
+                "进程组退净后应立即返回，不该硬等满 3s 宽限（pty={pty}，实际耗时 {:?}）",
+                stopped_at.elapsed()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn graceful_stop_forces_sigkill_after_grace_when_sigterm_ignored() {
+        let directory = tempfile::tempdir().expect("临时目录");
+        for pty in [false, true] {
+            let ready = directory.path().join(format!("ignore-ready-{pty}"));
+            let log = test_log(directory.path().join(format!("graceful-ignore-{pty}.log"))).await;
+            let command = format!(
+                "trap '' TERM; printf ready > \"{ready}\"; sleep 20; true",
+                ready = ready.display(),
+            );
+            let mut args = bash_args(&command);
+            args.pty = Some(pty);
+            let process = Process::spawn_with_graces(
+                args,
+                test_shell(),
+                directory.path().to_owned(),
+                Some(Duration::from_secs(30)),
+                log,
+                policy(moc_protocol::SessionPermission::Full, directory.path()),
+                None,
+                Duration::from_secs(1),
+                Duration::from_millis(150),
+            )
+            .await
+            .expect("启动忽略 SIGTERM 的进程");
+
+            wait_for_file(&ready, Duration::from_secs(5)).await;
+            let stopped_at = std::time::Instant::now();
+            process.group.terminate_graceful().expect("触发优雅停止");
+            let result = tokio::time::timeout(Duration::from_secs(5), process.completion)
+                .await
+                .expect("宽限到期后必须兜底回收")
+                .expect("等待进程完成");
+            let elapsed = stopped_at.elapsed();
+            assert!(!result.timed_out, "pty={pty}");
+            assert_eq!(
+                result.signal_name().as_deref(),
+                Some("SIGKILL"),
+                "忽略 SIGTERM 宽限到期应由 SIGKILL 回收（pty={pty}）"
+            );
+            assert!(
+                elapsed >= Duration::from_millis(120) && elapsed < Duration::from_secs(2),
+                "宽限计时异常（pty={pty}，实际耗时 {elapsed:?}）"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn graceful_stop_forces_sigkill_on_stubborn_grandchild_after_parent_exits() {
+        let directory = tempfile::tempdir().expect("临时目录");
+        let ready = directory.path().join("stubborn-ready");
+        let log = test_log(directory.path().join("stubborn-grandchild.log")).await;
+        // 父 shell 收到 SIGTERM 立刻退出，但后台子孙忽略 SIGTERM，须在短宽限到期后被 SIGKILL 兜底清理。
+        let command = format!(
+            "(trap '' TERM; printf ready > \"{ready}\"; sleep 20; true) & trap 'exit 0' TERM; sleep 20 & wait",
+            ready = ready.display(),
+        );
+        let Process {
+            pid,
+            group,
+            completion,
+            ..
+        } = Process::spawn_with_graces(
+            bash_args(&command),
+            test_shell(),
+            directory.path().to_owned(),
+            Some(Duration::from_secs(30)),
+            log,
+            policy(moc_protocol::SessionPermission::Full, directory.path()),
+            None,
+            Duration::from_secs(1),
+            Duration::from_millis(150),
+        )
+        .await
+        .expect("启动顽固子孙进程");
+        let pgid = libc::pid_t::try_from(pid.expect("Unix 子进程一定有 PID")).unwrap();
+
+        wait_for_file(&ready, Duration::from_secs(5)).await;
+        let stopped_at = std::time::Instant::now();
+        group.terminate_graceful().expect("触发优雅停止");
+        drop(group);
+
+        let result = tokio::time::timeout(Duration::from_secs(5), completion)
+            .await
+            .expect("顽固子孙不能阻塞完成")
+            .expect("等待进程完成");
+        let elapsed = stopped_at.elapsed();
+        assert!(!result.timed_out);
+        assert!(
+            elapsed >= Duration::from_millis(120) && elapsed < Duration::from_secs(2),
+            "总宽限应约为 150ms，实际耗时 {elapsed:?}"
+        );
+        // 确认 SIGKILL 兜底后顽固子孙已彻底退出，不留孤儿进程。
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            // SAFETY: 仅以信号 0 探测本测试创建的独立进程组是否已清空。
+            let alive = unsafe { libc::kill(-pgid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+            if !alive {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "顽固子孙进程组未被 SIGKILL 清空"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn hard_timeout_kills_immediately_without_graceful_wait() {
+        let directory = tempfile::tempdir().expect("临时目录");
+        for pty in [false, true] {
+            let log = test_log(directory.path().join(format!("hard-timeout-{pty}.log"))).await;
+            let mut args = bash_args("trap '' TERM; sleep 20; true");
+            args.pty = Some(pty);
+            let started = std::time::Instant::now();
+            let process = Process::spawn_with_graces(
+                args,
+                test_shell(),
+                directory.path().to_owned(),
+                Some(Duration::from_millis(150)),
+                log,
+                policy(moc_protocol::SessionPermission::Full, directory.path()),
+                None,
+                Duration::from_secs(1),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("启动硬超时测试进程");
+            let result = tokio::time::timeout(Duration::from_secs(5), process.completion)
+                .await
+                .expect("硬超时必须立即强杀")
+                .expect("等待进程完成");
+            let elapsed = started.elapsed();
+            assert!(result.timed_out, "pty={pty}");
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "硬超时不得追加 5s 优雅宽限（pty={pty}，实际耗时 {elapsed:?}）"
+            );
         }
     }
 }

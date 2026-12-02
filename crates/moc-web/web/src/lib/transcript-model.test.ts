@@ -709,6 +709,103 @@ describe("applyUpdate", () => {
       ...entries.slice(1),
     ]);
     expect(manual[0]).toMatchObject({ kind: "bash", toolCallId: "bash_1", job: { exit_code: 0 } });
+
+    // monitored 非零退出与信号终止不标 isError，persistent 即使 exit 0 也标 error，手动 !cmd 取消保留 cancelled。
+    const semanticView = createView(INFO);
+    applyUpdate(semanticView, {
+      type: "tool_started",
+      prompt_id: "p1",
+      tool_call_id: "m_exit",
+      name: "bash",
+      arguments: '{"command":"rg foo"}',
+    });
+    applyUpdate(semanticView, {
+      type: "job_finished",
+      job: {
+        ...job,
+        job_id: "job_m_exit",
+        tool_call_id: "m_exit",
+        status: "exited",
+        exit_code: 1,
+        stalled: false,
+      },
+    });
+    applyUpdate(semanticView, {
+      type: "tool_started",
+      prompt_id: "p1",
+      tool_call_id: "p_exit0",
+      name: "bash",
+      arguments: '{"command":"pnpm dev"}',
+    });
+    applyUpdate(semanticView, {
+      type: "job_finished",
+      job: {
+        ...job,
+        job_id: "job_p_exit0",
+        tool_call_id: "p_exit0",
+        lifecycle: "persistent",
+        status: "exited",
+        exit_code: 0,
+        stalled: false,
+      },
+    });
+    applyUpdate(semanticView, {
+      type: "bash_started",
+      tool_call_id: "manual_cancel",
+      command: { command: "sleep 30", exclude_from_context: false },
+    });
+    applyUpdate(semanticView, {
+      type: "tool_finished",
+      prompt_id: "",
+      tool_call_id: "manual_cancel",
+      name: "bash",
+      arguments: '{"command":"sleep 30"}',
+      status: "cancelled",
+      result: {
+        tool_call_id: "manual_cancel",
+        content: "\n[Command cancelled]",
+        is_error: true,
+        images: [],
+      },
+      duration_ms: 42,
+    });
+    expect(
+      semanticView.blocks.find((block) => block.kind === "tool" && block.toolCallId === "m_exit"),
+    ).toMatchObject({
+      kind: "tool",
+      status: "completed",
+      isError: false,
+    });
+    expect(
+      semanticView.blocks.find((block) => block.kind === "tool" && block.toolCallId === "p_exit0"),
+    ).toMatchObject({
+      kind: "tool",
+      status: "error",
+      isError: true,
+    });
+    expect(
+      semanticView.blocks.find(
+        (block) => block.kind === "bash" && block.toolCallId === "manual_cancel",
+      ),
+    ).toMatchObject({
+      kind: "bash",
+      status: "cancelled",
+      isError: false,
+    });
+    const manualRestored = entriesToBlocks([
+      {
+        id: "m_cancel",
+        at_ms: 1_000,
+        bash: { command: "sleep 30", exclude_from_context: false },
+        tool: { tool_call_id: "manual_cancel", status: "cancelled", duration_ms: 42 },
+        message: { role: "User", content: [{ Text: "\n[Command cancelled]" }] },
+      },
+    ]);
+    expect(manualRestored[0]).toMatchObject({
+      kind: "bash",
+      status: "cancelled",
+      isError: false,
+    });
   });
 
   it("流式两段生成，最后一段以 message 为准", () => {

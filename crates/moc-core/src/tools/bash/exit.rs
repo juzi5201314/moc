@@ -56,24 +56,26 @@ impl ProcessExit {
         }
     }
 
-    pub(crate) fn append_diagnostics(&self, output: &mut String) {
-        if !self.timed_out && !self.killed {
-            match &self.status {
-                #[cfg(unix)]
-                Status::Pipe(status) => {
-                    use std::os::unix::process::ExitStatusExt;
-                    if let Some(signal) = status.signal() {
-                        let _ = write!(output, "\n(terminated by signal {signal})");
-                    }
-                }
-                Status::Pty(status) => {
-                    if let Some(signal) = status.signal() {
-                        let _ = write!(output, "\n(terminated by signal: {signal})");
-                    }
-                }
-                #[cfg(not(unix))]
-                Status::Pipe(_) => {}
+    /// 归一化信号终止名称（如 `SIGTERM`、`SIGKILL`）；未因信号终止或非 Unix 管道返回 `None`。
+    pub(crate) fn signal_name(&self) -> Option<String> {
+        match &self.status {
+            #[cfg(unix)]
+            Status::Pipe(status) => {
+                use std::os::unix::process::ExitStatusExt;
+                status.signal().map(unix_signal_name)
             }
+            #[cfg(not(unix))]
+            Status::Pipe(_) => None,
+            Status::Pty(status) => status.signal().and_then(normalize_pty_signal),
+        }
+    }
+
+    pub(crate) fn append_diagnostics(&self, output: &mut String) {
+        if !self.timed_out
+            && !self.killed
+            && let Some(signal) = self.signal_name()
+        {
+            let _ = write!(output, "\n(terminated by signal {signal})");
         }
         if self.limits_failed {
             output.push_str(
@@ -95,26 +97,174 @@ impl ProcessExit {
     }
 
     fn sigkill(&self) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt;
-            match &self.status {
-                Status::Pipe(status) => status.signal() == Some(libc::SIGKILL),
-                Status::Pty(status) => {
-                    // portable-pty 只保留 strsignal 描述；缓存同库生成的参照，不复制每次的字符串。
-                    static KILL: std::sync::LazyLock<portable_pty::ExitStatus> =
-                        std::sync::LazyLock::new(|| {
-                            std::process::ExitStatus::from_raw(libc::SIGKILL).into()
-                        });
-                    status.signal().is_some() && status.signal() == KILL.signal()
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
+        self.signal_name().as_deref() == Some("SIGKILL")
     }
+}
+
+#[cfg(unix)]
+const UNIX_SIGNALS: &[(libc::c_int, &str)] = &[
+    (libc::SIGHUP, "SIGHUP"),
+    (libc::SIGINT, "SIGINT"),
+    (libc::SIGQUIT, "SIGQUIT"),
+    (libc::SIGILL, "SIGILL"),
+    (libc::SIGTRAP, "SIGTRAP"),
+    (libc::SIGABRT, "SIGABRT"),
+    (libc::SIGBUS, "SIGBUS"),
+    (libc::SIGFPE, "SIGFPE"),
+    (libc::SIGKILL, "SIGKILL"),
+    (libc::SIGUSR1, "SIGUSR1"),
+    (libc::SIGSEGV, "SIGSEGV"),
+    (libc::SIGUSR2, "SIGUSR2"),
+    (libc::SIGPIPE, "SIGPIPE"),
+    (libc::SIGALRM, "SIGALRM"),
+    (libc::SIGTERM, "SIGTERM"),
+    (libc::SIGCHLD, "SIGCHLD"),
+    (libc::SIGCONT, "SIGCONT"),
+    (libc::SIGSTOP, "SIGSTOP"),
+    (libc::SIGTSTP, "SIGTSTP"),
+    (libc::SIGTTIN, "SIGTTIN"),
+    (libc::SIGTTOU, "SIGTTOU"),
+    (libc::SIGURG, "SIGURG"),
+    (libc::SIGXCPU, "SIGXCPU"),
+    (libc::SIGXFSZ, "SIGXFSZ"),
+    (libc::SIGVTALRM, "SIGVTALRM"),
+    (libc::SIGPROF, "SIGPROF"),
+    (libc::SIGSYS, "SIGSYS"),
+];
+
+#[cfg(unix)]
+fn unix_signal_name(signal: i32) -> String {
+    UNIX_SIGNALS
+        .iter()
+        .find_map(|&(number, name)| (number == signal).then(|| name.to_owned()))
+        .unwrap_or_else(|| format!("SIG{signal}"))
+}
+
+fn normalize_pty_signal(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    if let Some(name) = lookup_native_pty_signal(trimmed) {
+        return Some(name.to_owned());
+    }
+    let normalized = strip_numeric_suffix(trimmed);
+    if let Some(name) = lookup_known_signal_description(normalized) {
+        return Some(name.to_owned());
+    }
+    Some(trimmed.to_owned())
+}
+
+#[cfg(unix)]
+fn lookup_native_pty_signal(raw: &str) -> Option<&'static str> {
+    use std::os::unix::process::ExitStatusExt;
+
+    // 一次性缓存本机 libc::strsignal 描述，兼容 glibc/musl/macOS 与非英文 locale。
+    static NATIVE_DESCRIPTIONS: std::sync::LazyLock<Vec<(String, &'static str)>> =
+        std::sync::LazyLock::new(|| {
+            UNIX_SIGNALS
+                .iter()
+                .filter_map(|&(number, name)| {
+                    let status: portable_pty::ExitStatus =
+                        std::process::ExitStatus::from_raw(number).into();
+                    status.signal().map(|desc| (desc.to_owned(), name))
+                })
+                .collect()
+        });
+
+    NATIVE_DESCRIPTIONS
+        .iter()
+        .find_map(|(desc, name)| (desc == raw).then_some(*name))
+}
+
+/// 剥离 macOS/BSD `strsignal` 末尾形如 `: 15` 的信号编号后缀。
+fn strip_numeric_suffix(text: &str) -> &str {
+    match text.rsplit_once(':') {
+        Some((prefix, suffix))
+            if !prefix.trim().is_empty()
+                && !suffix.trim().is_empty()
+                && suffix.trim().bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            prefix.trim()
+        }
+        _ => text,
+    }
+}
+
+fn lookup_known_signal_description(text: &str) -> Option<&'static str> {
+    const ALIASES: &[(&str, &str)] = &[
+        ("hangup", "SIGHUP"),
+        ("sighup", "SIGHUP"),
+        ("interrupt", "SIGINT"),
+        ("sigint", "SIGINT"),
+        ("quit", "SIGQUIT"),
+        ("sigquit", "SIGQUIT"),
+        ("illegal instruction", "SIGILL"),
+        ("sigill", "SIGILL"),
+        ("trace/breakpoint trap", "SIGTRAP"),
+        ("trace/bpt trap", "SIGTRAP"),
+        ("sigtrap", "SIGTRAP"),
+        ("aborted", "SIGABRT"),
+        ("abort trap", "SIGABRT"),
+        ("sigabrt", "SIGABRT"),
+        ("sigiot", "SIGABRT"),
+        ("bus error", "SIGBUS"),
+        ("sigbus", "SIGBUS"),
+        ("floating point exception", "SIGFPE"),
+        ("sigfpe", "SIGFPE"),
+        ("killed", "SIGKILL"),
+        ("sigkill", "SIGKILL"),
+        ("user defined signal 1", "SIGUSR1"),
+        ("sigusr1", "SIGUSR1"),
+        ("segmentation fault", "SIGSEGV"),
+        ("sigsegv", "SIGSEGV"),
+        ("user defined signal 2", "SIGUSR2"),
+        ("sigusr2", "SIGUSR2"),
+        ("broken pipe", "SIGPIPE"),
+        ("sigpipe", "SIGPIPE"),
+        ("alarm clock", "SIGALRM"),
+        ("sigalrm", "SIGALRM"),
+        ("terminated", "SIGTERM"),
+        ("sigterm", "SIGTERM"),
+        ("child exited", "SIGCHLD"),
+        ("child stopped or exited", "SIGCHLD"),
+        ("sigchld", "SIGCHLD"),
+        ("continued", "SIGCONT"),
+        ("sigcont", "SIGCONT"),
+        ("stopped (signal)", "SIGSTOP"),
+        ("suspended (signal)", "SIGSTOP"),
+        ("sigstop", "SIGSTOP"),
+        ("stopped", "SIGTSTP"),
+        ("stopped (user)", "SIGTSTP"),
+        ("suspended", "SIGTSTP"),
+        ("sigtstp", "SIGTSTP"),
+        ("stopped (tty input)", "SIGTTIN"),
+        ("suspended (tty input)", "SIGTTIN"),
+        ("sigttin", "SIGTTIN"),
+        ("stopped (tty output)", "SIGTTOU"),
+        ("suspended (tty output)", "SIGTTOU"),
+        ("sigttou", "SIGTTOU"),
+        ("urgent i/o condition", "SIGURG"),
+        ("urgent condition on socket", "SIGURG"),
+        ("sigurg", "SIGURG"),
+        ("cpu time limit exceeded", "SIGXCPU"),
+        ("cputime limit exceeded", "SIGXCPU"),
+        ("sigxcpu", "SIGXCPU"),
+        ("file size limit exceeded", "SIGXFSZ"),
+        ("filesize limit exceeded", "SIGXFSZ"),
+        ("sigxfsz", "SIGXFSZ"),
+        ("virtual timer expired", "SIGVTALRM"),
+        ("sigvtalrm", "SIGVTALRM"),
+        ("profiling timer expired", "SIGPROF"),
+        ("sigprof", "SIGPROF"),
+        ("bad system call", "SIGSYS"),
+        ("sigsys", "SIGSYS"),
+    ];
+
+    ALIASES
+        .iter()
+        .find_map(|&(alias, name)| text.eq_ignore_ascii_case(alias).then_some(name))
 }
 
 #[cfg(all(test, unix))]
@@ -144,6 +294,82 @@ mod tests {
                 assert_eq!(exit.code(), code);
                 assert_eq!(exit.memory_cap_suspected(), suspected);
             }
+        }
+    }
+
+    #[test]
+    fn signal_name_normalizes_pipe_and_pty_and_preserves_unknown_fallback() {
+        for &(signal, expected) in &[
+            (libc::SIGHUP, "SIGHUP"),
+            (libc::SIGINT, "SIGINT"),
+            (libc::SIGQUIT, "SIGQUIT"),
+            (libc::SIGILL, "SIGILL"),
+            (libc::SIGTRAP, "SIGTRAP"),
+            (libc::SIGABRT, "SIGABRT"),
+            (libc::SIGBUS, "SIGBUS"),
+            (libc::SIGFPE, "SIGFPE"),
+            (libc::SIGKILL, "SIGKILL"),
+            (libc::SIGUSR1, "SIGUSR1"),
+            (libc::SIGSEGV, "SIGSEGV"),
+            (libc::SIGUSR2, "SIGUSR2"),
+            (libc::SIGPIPE, "SIGPIPE"),
+            (libc::SIGALRM, "SIGALRM"),
+            (libc::SIGTERM, "SIGTERM"),
+        ] {
+            let status = std::process::ExitStatus::from_raw(signal);
+            let pipe = ProcessExit::pipe(status, false, "", false);
+            let pty = ProcessExit::pty(status.into(), false, "", false);
+            assert_eq!(pipe.signal_name().as_deref(), Some(expected));
+            assert_eq!(pty.signal_name().as_deref(), Some(expected));
+        }
+
+        // 未知 Unix 信号号在 Pipe 下回退为 SIG{signal}，正常退出返回 None。
+        let unknown_pipe =
+            ProcessExit::pipe(std::process::ExitStatus::from_raw(60), false, "", false);
+        assert_eq!(unknown_pipe.signal_name().as_deref(), Some("SIG60"));
+        let normal_pipe =
+            ProcessExit::pipe(std::process::ExitStatus::from_raw(0), false, "", false);
+        assert_eq!(normal_pipe.signal_name(), None);
+
+        // PTY 描述串归一（含 macOS 编号后缀）与未知原串回退、空串返回 None。
+        for (raw, expected) in [
+            ("Terminated", Some("SIGTERM")),
+            ("Terminated: 15", Some("SIGTERM")),
+            ("Killed", Some("SIGKILL")),
+            ("Killed: 9", Some("SIGKILL")),
+            ("Interrupt", Some("SIGINT")),
+            ("Hangup", Some("SIGHUP")),
+            ("Broken pipe", Some("SIGPIPE")),
+            ("Segmentation fault", Some("SIGSEGV")),
+            ("Aborted", Some("SIGABRT")),
+            ("Abort trap: 6", Some("SIGABRT")),
+            ("Quit", Some("SIGQUIT")),
+            ("Custom signal", Some("Custom signal")),
+            ("   ", None),
+        ] {
+            let pty =
+                ProcessExit::pty(portable_pty::ExitStatus::with_signal(raw), false, "", false);
+            assert_eq!(pty.signal_name().as_deref(), expected, "raw={raw:?}");
+        }
+
+        // 诊断文本统一输出 `\n(terminated by signal {name})`。
+        for exit in [
+            ProcessExit::pipe(
+                std::process::ExitStatus::from_raw(libc::SIGTERM),
+                false,
+                "",
+                false,
+            ),
+            ProcessExit::pty(
+                portable_pty::ExitStatus::with_signal("Terminated: 15"),
+                false,
+                "",
+                false,
+            ),
+        ] {
+            let mut diag = String::new();
+            exit.append_diagnostics(&mut diag);
+            assert_eq!(diag, "\n(terminated by signal SIGTERM)");
         }
     }
 }

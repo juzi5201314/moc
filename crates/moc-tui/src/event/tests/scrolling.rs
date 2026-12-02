@@ -156,6 +156,7 @@ async fn jobs_wheel_and_hover_preserve_selection_and_pending_kill() {
         tool_call_id: format!("call-{index}"),
         status: moc_protocol::methods::JobStatus::Running,
         exit_code: None,
+        signal: None,
         lifecycle: moc_protocol::methods::JobLifecycle::Monitored,
         origin: moc_protocol::methods::JobOrigin::Explicit,
         stalled: false,

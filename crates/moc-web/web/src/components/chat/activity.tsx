@@ -37,6 +37,7 @@ import {
   jobRunState,
   jobStatusClass,
   jobStatusLabel,
+  jobUnexpectedPersistentExit,
 } from "@/lib/job-view";
 import { openSessionSketch } from "@/lib/sketch-actions";
 import {
@@ -550,10 +551,16 @@ function toolSuffix(
       );
     }
     // 前台正常完成不额外贴 `finished`，与历史回放及普通工具保持一致。
-    if (isBackground || job.status !== "exited" || job.exit_code !== 0) {
+    if (
+      isBackground ||
+      job.status !== "exited" ||
+      job.exit_code !== 0 ||
+      jobUnexpectedPersistentExit(job)
+    ) {
+      const statusClass = toolFailed(tool) ? "text-destructive" : jobStatusClass(job);
       return (
         <>
-          <span className={cn("text-2xs", jobStatusClass(job))}>{jobStatusLabel(job)}</span>
+          <span className={cn("text-2xs", statusClass)}>{jobStatusLabel(job)}</span>
           <Duration ms={job.duration_ms ?? tool.durationMs} />
         </>
       );
@@ -572,8 +579,14 @@ function toolSuffix(
   }
   if (tool.status === "denied")
     return <span className="text-2xs text-warn">{t("act.denied")}</span>;
-  if (tool.status === "cancelled")
-    return <span className="text-2xs text-text-tertiary">{t("act.cancelled")}</span>;
+  if (tool.status === "cancelled") {
+    return (
+      <>
+        <span className="text-2xs text-text-tertiary">{t("act.cancelled")}</span>
+        <Duration ms={tool.durationMs} />
+      </>
+    );
+  }
   const total = addDiffTotals([tool], { added: 0, removed: 0 });
   return (
     <>
@@ -983,9 +996,9 @@ function ToolGroupRow({
 
 /** `!cmd` 手动命令与 bash 工具同一套呈现。 */
 function bashAsTool(block: Extract<Block, { kind: "bash" }>): ToolBlock {
-  let status: ToolBlock["status"] = block.isError ? "error" : "completed";
+  let status: ToolBlock["status"] = block.status ?? (block.isError ? "error" : "completed");
   if (block.job) status = jobRunState(block.job);
-  else if (block.output === undefined) status = "running";
+  else if (block.status === undefined && block.output === undefined) status = "running";
   return {
     kind: "tool",
     id: block.id,

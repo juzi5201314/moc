@@ -23,10 +23,13 @@ use super::messages::note_block;
 use super::messages::thinking_block;
 use super::messages::user_message;
 use super::text::hang;
+use super::tool_content::BashOutcome;
+use super::tool_content::bash_outcome;
 use super::tool_content::prefer_builtin_redirect;
 use super::tool_content::shows_tool_body;
 use super::tool_content::tool_body;
 use super::tool_content::tool_body_rows;
+use super::tool_content::tool_is_cancelled;
 use super::tool_content::tool_is_error;
 use super::tool_summary::batch_member_tail;
 use super::tool_summary::batch_summary_budget;
@@ -279,20 +282,27 @@ pub(super) fn render_tool_batch(
     spawn_images: bool,
     layout: TreeLayout,
 ) -> EntryLines {
-    use moc_protocol::methods::ToolStatus;
-
     let theme = app.theme;
     let head = layout.shape;
     let name = tools.first().map_or("tool", |tool| tool.name.as_str());
     let head_width = width.saturating_sub(3 * head.map_or(0, |shape| usize::from(shape.depth)));
     let count = |pick: fn(&ToolCallBlock) -> bool| tools.iter().filter(|tool| pick(tool)).count();
-    let done = count(|tool| tool.status == Some(ToolStatus::Completed));
+    let done = count(|tool| {
+        !tool.running
+            && tool.preview.is_none()
+            && tool.status.is_some()
+            && !tool_is_error(tool)
+            && !tool_is_cancelled(tool)
+    });
     let failed = count(tool_is_error);
     let running = count(|tool| tool.running || tool.preview.is_some());
+    let all_cancelled = count(tool_is_cancelled) == tools.len();
     let (bullet, bullet_color) = if running > 0 {
         ("▸", theme.accent_running)
     } else if failed == tools.len() {
         ("✘", theme.accent_error)
+    } else if all_cancelled {
+        ("■", theme.gray_bright)
     } else {
         ("◆", theme.accent_tool)
     };
@@ -423,12 +433,18 @@ pub(super) fn render_tool(
     let width = width.saturating_sub(3 * depth);
     let args: Value = serde_json::from_str(&tool.arguments).unwrap_or(Value::Null);
 
-    let (bullet, bullet_color) = match (tool.running || tool.preview.is_some(), tool.status) {
-        (true, _) => ("▸", theme.accent_running),
-        (_, Some(moc_protocol::methods::ToolStatus::Completed)) => ("◆", theme.accent_tool),
-        _ if prefer_builtin_redirect(tool) => ("→", theme.accent_warning),
-        (_, Some(_)) => ("✘", theme.accent_error),
-        (_, None) => ("◆", theme.accent_tool),
+    let (bullet, bullet_color) = if tool.running || tool.preview.is_some() {
+        ("▸", theme.accent_running)
+    } else if prefer_builtin_redirect(tool) {
+        ("→", theme.accent_warning)
+    } else if tool_is_cancelled(tool) {
+        ("■", theme.gray_bright)
+    } else if matches!(bash_outcome(tool), Some(BashOutcome::Signal(_))) {
+        ("▲", theme.accent_warning)
+    } else if tool_is_error(tool) {
+        ("✘", theme.accent_error)
+    } else {
+        ("◆", theme.accent_tool)
     };
     let name = tool_title(tool, &args);
     let name = name.as_ref();

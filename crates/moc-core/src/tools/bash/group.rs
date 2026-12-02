@@ -1,9 +1,25 @@
 use std::sync::Arc;
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
+
+#[cfg(unix)]
+use parking_lot::Mutex;
+#[cfg(unix)]
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 use crate::tools::ToolError;
 
 #[cfg(windows)]
 use crate::limits::BashLimits;
+
+/// 优雅停止进程组的总宽限时长（从发送 SIGTERM 起算，超时后以 SIGKILL 兜底）。
+pub(crate) const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 主进程已退后，轮询进程组清空状态（`kill(-pgid, 0)`）的间隔。
+#[cfg(unix)]
+const GRACEFUL_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[cfg(windows)]
 #[link(name = "ntdll")]
@@ -21,9 +37,30 @@ pub(crate) struct ProcessGroup(Arc<ProcessGroupInner>);
 enum ProcessGroupInner {
     None,
     #[cfg(unix)]
-    Unix(u32),
+    Unix(UnixGroup),
     #[cfg(windows)]
     Windows(std::os::windows::io::OwnedHandle),
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+struct UnixGroup {
+    pgid: u32,
+    state: Mutex<StopState>,
+    stop_notify: Notify,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopState {
+    /// 正常运行中，未进入优雅停止，也尚未确认进程组退净。
+    Running,
+    /// 已发送 SIGTERM 进入优雅停止，记录首次进入时刻用于总宽限计时。
+    Graceful { started_at: Instant },
+    /// 已发送 SIGKILL 强杀，尚未确认进程组彻底清空。
+    Forced,
+    /// 已确认进程组彻底清空（ESRCH），后续信号与 Drop 均跳过以防 PGID 复用误杀。
+    Reaped,
 }
 
 impl ProcessGroup {
@@ -88,17 +125,106 @@ impl ProcessGroup {
         Ok(())
     }
 
-    pub(crate) fn kill(&self) -> Result<(), ToolError> {
-        self.0.kill()
+    /// 优雅停止进程组：Unix 发送 SIGTERM 并启动宽限计时，Windows 等价于 `kill_force()`。
+    pub(crate) fn terminate_graceful(&self) -> Result<(), ToolError> {
+        match self.0.as_ref() {
+            ProcessGroupInner::None => Ok(()),
+            #[cfg(unix)]
+            ProcessGroupInner::Unix(group) => group.terminate_graceful(),
+            #[cfg(windows)]
+            ProcessGroupInner::Windows(job) => kill_windows(job),
+        }
+    }
+
+    /// 强制终止进程组：Unix 发送 SIGKILL，Windows 终止 Job Object。
+    pub(crate) fn kill_force(&self) -> Result<(), ToolError> {
+        self.0.kill_force()
+    }
+
+    pub(super) fn is_graceful(&self) -> bool {
+        match self.0.as_ref() {
+            #[cfg(unix)]
+            ProcessGroupInner::Unix(group) => {
+                matches!(*group.state.lock(), StopState::Graceful { .. })
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_forced_or_reaped(&self) -> bool {
+        match self.0.as_ref() {
+            #[cfg(unix)]
+            ProcessGroupInner::Unix(group) => {
+                matches!(*group.state.lock(), StopState::Forced | StopState::Reaped)
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub(super) fn graceful_remaining(&self, grace: Duration) -> Option<Duration> {
+        match self.0.as_ref() {
+            #[cfg(unix)]
+            ProcessGroupInner::Unix(group) => group.graceful_remaining(grace),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub(super) fn graceful_expired(&self, grace: Duration) -> bool {
+        self.graceful_remaining(grace)
+            .is_some_and(|remaining| remaining.is_zero())
+    }
+
+    /// 异步等待优雅停止宽限到期；若未进入优雅停止或已提前强杀/退净则持续挂起。
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub(super) async fn wait_graceful_deadline(&self, grace: Duration) {
+        match self.0.as_ref() {
+            #[cfg(unix)]
+            ProcessGroupInner::Unix(group) => group.wait_graceful_deadline(grace).await,
+            _ => std::future::pending::<()>().await,
+        }
+    }
+
+    /// 主进程已退且处于优雅停止态时，异步轮询直到进程组彻底清空（ESRCH）或宽限到期强杀。
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub(super) async fn wait_graceful_exit_async(&self, grace: Duration) -> Result<(), ToolError> {
+        match self.0.as_ref() {
+            #[cfg(unix)]
+            ProcessGroupInner::Unix(group) => group.wait_graceful_exit_async(grace).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// 主进程已退且处于优雅停止态时，在阻塞线程内轮询直到进程组彻底清空、被取消或宽限到期强杀。
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub(super) fn wait_graceful_exit_blocking(
+        &self,
+        grace: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolError> {
+        match self.0.as_ref() {
+            #[cfg(unix)]
+            ProcessGroupInner::Unix(group) => group.wait_graceful_exit_blocking(grace, cancel),
+            _ => Ok(()),
+        }
+    }
+
+    /// 若已确认进程组彻底清空（ESRCH），则标记为已回收，避免后续 Drop 重复发 SIGKILL。
+    pub(super) fn mark_reaped_if_empty(&self) {
+        #[cfg(unix)]
+        if let ProcessGroupInner::Unix(group) = self.0.as_ref() {
+            group.mark_reaped_if_empty();
+        }
     }
 }
 
 impl ProcessGroupInner {
-    fn kill(&self) -> Result<(), ToolError> {
+    fn kill_force(&self) -> Result<(), ToolError> {
         match self {
             Self::None => Ok(()),
             #[cfg(unix)]
-            Self::Unix(pid) => kill_unix(*pid),
+            Self::Unix(group) => group.kill_force(),
             #[cfg(windows)]
             Self::Windows(job) => kill_windows(job),
         }
@@ -108,30 +234,225 @@ impl ProcessGroupInner {
 #[cfg(unix)]
 impl Drop for ProcessGroupInner {
     fn drop(&mut self) {
-        if let Err(error) = self.kill() {
+        let Self::Unix(group) = self else {
+            return;
+        };
+        // 仅在尚未确认进程组退净时兜底强杀，防止异常丢弃造成孤儿进程泄漏。
+        if *group.state.lock() == StopState::Reaped {
+            return;
+        }
+        if let Err(error) = group.kill_force() {
             tracing::warn!(%error, "回收进程组失败");
         }
     }
 }
 
 #[cfg(unix)]
-fn create_group(pid: Option<u32>) -> Result<ProcessGroupInner, ToolError> {
-    Ok(pid.map_or(ProcessGroupInner::None, ProcessGroupInner::Unix))
+impl UnixGroup {
+    fn new(pgid: u32) -> Self {
+        Self {
+            pgid,
+            state: Mutex::new(StopState::Running),
+            stop_notify: Notify::new(),
+        }
+    }
+
+    fn terminate_graceful(&self) -> Result<(), ToolError> {
+        let mut state = self.state.lock();
+        match *state {
+            // 幂等：不重置既有优雅停止的起始时刻，也不覆盖已强杀或已退净状态。
+            StopState::Graceful { .. } | StopState::Forced | StopState::Reaped => return Ok(()),
+            StopState::Running => {}
+        }
+        // 在锁内先记录起始时间并投递 SIGTERM，确保子进程瞬间退出时 completion 必能看见 Graceful 态。
+        let started_at = Instant::now();
+        match send_signal_unix(self.pgid, libc::SIGTERM) {
+            Ok(true) => {
+                *state = StopState::Graceful { started_at };
+                drop(state);
+                self.stop_notify.notify_waiters();
+                Ok(())
+            }
+            Ok(false) => {
+                *state = StopState::Reaped;
+                drop(state);
+                self.stop_notify.notify_waiters();
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn kill_force(&self) -> Result<(), ToolError> {
+        let mut state = self.state.lock();
+        if *state == StopState::Reaped {
+            return Ok(());
+        }
+        match send_signal_unix(self.pgid, libc::SIGKILL) {
+            Ok(true) => {
+                *state = StopState::Forced;
+                drop(state);
+                self.stop_notify.notify_waiters();
+                Ok(())
+            }
+            Ok(false) => {
+                *state = StopState::Reaped;
+                drop(state);
+                self.stop_notify.notify_waiters();
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn graceful_remaining(&self, grace: Duration) -> Option<Duration> {
+        match *self.state.lock() {
+            StopState::Graceful { started_at } => Some(grace.saturating_sub(started_at.elapsed())),
+            StopState::Running | StopState::Forced | StopState::Reaped => None,
+        }
+    }
+
+    fn mark_reaped(&self) {
+        *self.state.lock() = StopState::Reaped;
+        self.stop_notify.notify_waiters();
+    }
+
+    fn mark_reaped_if_empty(&self) {
+        if *self.state.lock() != StopState::Reaped && !group_alive_unix(self.pgid) {
+            self.mark_reaped();
+        }
+    }
+
+    async fn wait_graceful_deadline(&self, grace: Duration) {
+        loop {
+            // 先注册通知再读状态，防止错过并发 terminate_graceful 的唤醒。
+            let notified = self.stop_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let current = *self.state.lock();
+            match current {
+                StopState::Graceful { started_at } => {
+                    let remaining = grace.saturating_sub(started_at.elapsed());
+                    if remaining.is_zero() {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(remaining) => {
+                            if matches!(*self.state.lock(), StopState::Graceful { .. }) {
+                                return;
+                            }
+                        }
+                        _ = &mut notified => {}
+                    }
+                }
+                StopState::Running => {
+                    notified.await;
+                }
+                StopState::Forced | StopState::Reaped => {
+                    std::future::pending::<()>().await;
+                }
+            }
+        }
+    }
+
+    async fn wait_graceful_exit_async(&self, grace: Duration) -> Result<(), ToolError> {
+        loop {
+            let notified = self.stop_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let current = *self.state.lock();
+            let StopState::Graceful { started_at } = current else {
+                return Ok(());
+            };
+            if !group_alive_unix(self.pgid) {
+                self.mark_reaped();
+                return Ok(());
+            }
+            let remaining = grace.saturating_sub(started_at.elapsed());
+            if remaining.is_zero() {
+                self.kill_force()?;
+                return Ok(());
+            }
+            let wait_for = remaining.min(GRACEFUL_POLL_INTERVAL);
+            tokio::select! {
+                _ = tokio::time::sleep(wait_for) => {}
+                _ = &mut notified => {}
+            }
+        }
+    }
+
+    fn wait_graceful_exit_blocking(
+        &self,
+        grace: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolError> {
+        loop {
+            let started_at = match *self.state.lock() {
+                StopState::Graceful { started_at } => started_at,
+                StopState::Running | StopState::Forced | StopState::Reaped => return Ok(()),
+            };
+            if !group_alive_unix(self.pgid) {
+                self.mark_reaped();
+                return Ok(());
+            }
+            if cancel.is_cancelled() || started_at.elapsed() >= grace {
+                self.kill_force()?;
+                return Ok(());
+            }
+            let remaining = grace.saturating_sub(started_at.elapsed());
+            std::thread::sleep(remaining.min(GRACEFUL_POLL_INTERVAL));
+        }
+    }
 }
 
 #[cfg(unix)]
-fn kill_unix(pid: u32) -> Result<(), ToolError> {
+fn create_group(pid: Option<u32>) -> Result<ProcessGroupInner, ToolError> {
+    Ok(pid.map_or(ProcessGroupInner::None, |pid| {
+        ProcessGroupInner::Unix(UnixGroup::new(pid))
+    }))
+}
+
+#[cfg(unix)]
+fn pgid_target(pid: u32) -> Result<libc::pid_t, ToolError> {
     let pid = libc::pid_t::try_from(pid)
         .map_err(|_| ToolError::new("E_BASH_KILL", "child-process PID exceeds the system range"))?;
+    if pid <= 0 {
+        return Err(ToolError::new(
+            "E_BASH_KILL",
+            "child-process PID must be positive",
+        ));
+    }
+    Ok(-pid)
+}
+
+/// 向进程组 `-pgid` 发送信号；返回 `Ok(true)` 表示已投递，`Ok(false)` 表示进程组已不存在（ESRCH）。
+#[cfg(unix)]
+fn send_signal_unix(pid: u32, signal: libc::c_int) -> Result<bool, ToolError> {
+    let target = pgid_target(pid)?;
     // SAFETY: 每条命令独占进程组；负 PID 只指向该命令及其子孙进程。
-    let result = unsafe { libc::kill(-pid, libc::SIGKILL) };
+    let result = unsafe { libc::kill(target, signal) };
     if result != 0 {
         let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(ToolError::new("E_BASH_KILL", error.to_string()));
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(false);
         }
+        return Err(ToolError::new("E_BASH_KILL", error.to_string()));
     }
-    Ok(())
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn group_alive_unix(pid: u32) -> bool {
+    let Ok(target) = pgid_target(pid) else {
+        return false;
+    };
+    // SAFETY: 信号 0 不实际投递信号，仅探测负 PID 对应进程组是否仍有存活成员。
+    let result = unsafe { libc::kill(target, 0) };
+    if result == 0 {
+        return true;
+    }
+    // 仅 ESRCH 确认进程组彻底清空；EPERM 等错误说明组内仍有进程存在。
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 #[cfg(windows)]
@@ -308,7 +629,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn empty_unix_group_is_safe_to_kill() {
-        ProcessGroup::new(None).unwrap().kill().unwrap();
+        let group = ProcessGroup::new(None).unwrap();
+        group.terminate_graceful().unwrap();
+        group.kill_force().unwrap();
     }
 
     #[cfg(windows)]

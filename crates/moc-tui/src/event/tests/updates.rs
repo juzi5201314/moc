@@ -163,14 +163,19 @@ fn foreground_job_updates_do_not_masquerade_as_background() {
     use crate::transcript::Block;
     use moc_protocol::methods::{JobInfo, JobLifecycle, JobOrigin, JobStatus};
 
-    let job = |origin: JobOrigin, status: JobStatus, exit_code: Option<i32>| JobInfo {
+    let job = |origin: JobOrigin,
+               lifecycle: JobLifecycle,
+               status: JobStatus,
+               exit_code: Option<i32>,
+               signal: Option<&str>| JobInfo {
         job_id: "job_1".into(),
         command: "cargo build".into(),
         description: None,
         tool_call_id: "call_1".into(),
         status,
         exit_code,
-        lifecycle: JobLifecycle::Monitored,
+        signal: signal.map(str::to_owned),
+        lifecycle,
         origin,
         stalled: false,
         output_elided: false,
@@ -181,6 +186,10 @@ fn foreground_job_updates_do_not_masquerade_as_background() {
     let tool_job_id = |app: &App| match &app.blocks[0].block {
         Block::Tool(tool) => tool.job_id.clone(),
         other => panic!("首个块应为工具块：{other:?}"),
+    };
+    let last_note = |app: &App| match app.blocks.last().map(|entry| &entry.block) {
+        Some(Block::Note { text, tone }) => (text.clone(), *tone),
+        other => panic!("后台任务结束应追加便签：{other:?}"),
     };
 
     let mut app = app();
@@ -199,50 +208,205 @@ fn foreground_job_updates_do_not_masquerade_as_background() {
     apply_update(
         &mut app,
         SessionUpdate::JobStarted {
-            job: job(JobOrigin::Foreground, JobStatus::Running, None),
+            job: job(
+                JobOrigin::Foreground,
+                JobLifecycle::Monitored,
+                JobStatus::Running,
+                None,
+                None,
+            ),
         },
     );
     assert_eq!(tool_job_id(&app), None);
     apply_update(
         &mut app,
         SessionUpdate::JobFinished {
-            job: job(JobOrigin::Foreground, JobStatus::Exited, Some(0)),
+            job: job(
+                JobOrigin::Foreground,
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                Some(0),
+                None,
+            ),
         },
     );
     assert_eq!(app.blocks.len(), 1, "前台任务结束不得追加便签");
 
-    // 自动转后台：徽标挂上；结束推便签并摘除徽标。
+    // 自动转后台：徽标挂上；monitored 干净退出推 Info 便签并摘除徽标。
     apply_update(
         &mut app,
         SessionUpdate::JobUpdated {
-            job: job(JobOrigin::AutoBackground, JobStatus::Running, None),
+            job: job(
+                JobOrigin::AutoBackground,
+                JobLifecycle::Monitored,
+                JobStatus::Running,
+                None,
+                None,
+            ),
         },
     );
     assert_eq!(tool_job_id(&app), Some("job_1".into()));
     apply_update(
         &mut app,
         SessionUpdate::JobFinished {
-            job: job(JobOrigin::AutoBackground, JobStatus::Exited, Some(0)),
+            job: job(
+                JobOrigin::AutoBackground,
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                Some(0),
+                None,
+            ),
         },
     );
     assert_eq!(tool_job_id(&app), None, "任务结束后摘除徽标");
-    let Some(Block::Note { text, tone }) = app.blocks.last().map(|entry| &entry.block) else {
-        panic!("后台任务结束应追加便签");
-    };
-    assert_eq!(*tone, crate::transcript::NoteTone::Info);
-    assert_eq!(text, "后台任务已结束：cargo build (exit 0)");
+    assert_eq!(
+        last_note(&app),
+        (
+            "后台任务已结束：cargo build (exit 0)".into(),
+            crate::transcript::NoteTone::Info
+        )
+    );
 
-    // 非零退出的后台任务是警告便签。
+    // monitored 非零退出属于普通结果事实：带 exit N，保持 Info 不标故障。
     apply_update(
         &mut app,
         SessionUpdate::JobFinished {
-            job: job(JobOrigin::AutoBackground, JobStatus::Exited, Some(1)),
+            job: job(
+                JobOrigin::AutoBackground,
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                Some(1),
+                None,
+            ),
         },
     );
-    let Some(Block::Note { tone, .. }) = app.blocks.last().map(|entry| &entry.block) else {
-        panic!("后台任务结束应追加便签");
-    };
-    assert_eq!(*tone, crate::transcript::NoteTone::Warn);
+    assert_eq!(
+        last_note(&app),
+        (
+            "后台任务已结束：cargo build (exit 1)".into(),
+            crate::transcript::NoteTone::Info
+        )
+    );
+
+    // 主动停止（Killed）归为中性 Info，不标 Warn。
+    apply_update(
+        &mut app,
+        SessionUpdate::JobFinished {
+            job: job(
+                JobOrigin::AutoBackground,
+                JobLifecycle::Monitored,
+                JobStatus::Killed,
+                None,
+                None,
+            ),
+        },
+    );
+    assert_eq!(
+        last_note(&app),
+        (
+            "后台任务已停止：cargo build".into(),
+            crate::transcript::NoteTone::Info
+        )
+    );
+
+    // monitored 信号终止：Warn，优先展示 signal，缺失时回退无退出码提示。
+    apply_update(
+        &mut app,
+        SessionUpdate::JobFinished {
+            job: job(
+                JobOrigin::AutoBackground,
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                None,
+                Some("SIGTERM"),
+            ),
+        },
+    );
+    assert_eq!(
+        last_note(&app),
+        (
+            "后台任务已结束：cargo build (SIGTERM)".into(),
+            crate::transcript::NoteTone::Warn
+        )
+    );
+    apply_update(
+        &mut app,
+        SessionUpdate::JobFinished {
+            job: job(
+                JobOrigin::AutoBackground,
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                None,
+                None,
+            ),
+        },
+    );
+    assert_eq!(
+        last_note(&app),
+        (
+            "后台任务已结束：cargo build（无退出码）".into(),
+            crate::transcript::NoteTone::Warn
+        )
+    );
+
+    // 超时与 persistent 服务意外退出（即使 exit 0 或信号终止）均为 Error。
+    apply_update(
+        &mut app,
+        SessionUpdate::JobFinished {
+            job: job(
+                JobOrigin::AutoBackground,
+                JobLifecycle::Monitored,
+                JobStatus::TimedOut,
+                None,
+                None,
+            ),
+        },
+    );
+    assert_eq!(
+        last_note(&app),
+        (
+            "后台任务超时：cargo build".into(),
+            crate::transcript::NoteTone::Error
+        )
+    );
+    apply_update(
+        &mut app,
+        SessionUpdate::JobFinished {
+            job: job(
+                JobOrigin::Explicit,
+                JobLifecycle::Persistent,
+                JobStatus::Exited,
+                Some(0),
+                None,
+            ),
+        },
+    );
+    assert_eq!(
+        last_note(&app),
+        (
+            "常驻后台任务意外退出：cargo build (exit 0)".into(),
+            crate::transcript::NoteTone::Error
+        )
+    );
+    apply_update(
+        &mut app,
+        SessionUpdate::JobFinished {
+            job: job(
+                JobOrigin::Explicit,
+                JobLifecycle::Persistent,
+                JobStatus::Exited,
+                None,
+                Some("SIGKILL"),
+            ),
+        },
+    );
+    assert_eq!(
+        last_note(&app),
+        (
+            "常驻后台任务意外退出：cargo build (SIGKILL)".into(),
+            crate::transcript::NoteTone::Error
+        )
+    );
 }
 
 /// 循环守卫类提示：非终态（自动纠正/继续等待）是警告，终态（停止提示）是错误。

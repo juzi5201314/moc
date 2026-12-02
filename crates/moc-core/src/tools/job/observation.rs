@@ -1,6 +1,7 @@
 use super::super::ToolError;
 use super::Job;
 use super::JobManager;
+use super::StopOrigin;
 use super::WaitOutcome;
 use super::WaitReason;
 use super::notice_prefix;
@@ -94,14 +95,25 @@ impl JobManager {
         }
     }
 
-    /// 终止并等进程组退出。
-    pub async fn kill(&self, id: &str) -> Result<JobInfo, ToolError> {
+    /// 模型通过 `job kill` 主动停止并等待进程组退出：不写通知、不唤醒模型。
+    pub(crate) async fn kill_by_model(&self, id: &str) -> Result<JobInfo, ToolError> {
+        self.kill_with_origin(id, StopOrigin::ModelKill).await
+    }
+
+    /// 用户通过前端 RPC `job/kill` 主动停止并等待进程组退出：写通知供下次对话同步，但不主动唤醒。
+    pub async fn kill_by_user(&self, id: &str) -> Result<JobInfo, ToolError> {
+        self.kill_with_origin(id, StopOrigin::UserKill).await
+    }
+
+    async fn kill_with_origin(&self, id: &str, origin: StopOrigin) -> Result<JobInfo, ToolError> {
         let before = self.require(id)?;
-        if let Some((info, announce)) = self.terminate(id)? {
+        if let Some((info, announce)) = self.terminate(id, origin)? {
             announce.send(SessionUpdate::JobUpdated { job: info }).await;
         }
         Ok(self.wait_terminal(id, None).await.unwrap_or(JobInfo {
             status: JobStatus::Killed,
+            exit_code: None,
+            signal: None,
             ..before
         }))
     }
@@ -265,18 +277,19 @@ impl JobManager {
         Some(info)
     }
 
-    /// 前台句柄被丢弃而任务仍挂着它：调用方已不在，终止进程，避免留下无人认领的命令。
+    /// 前台句柄被丢弃而任务仍挂着它：调用方已不在，直接强杀进程组，避免留下无人认领的命令。
     pub(super) fn abandon(&self, id: &str) {
         let mut jobs = self.jobs.lock();
         if let Some(job) = jobs.get_mut(id)
-            && job.status == JobStatus::Running
+            && !job.status.is_terminal()
             && job.attached.is_some()
         {
             if let Some(group) = &job.group
-                && let Err(error) = group.kill()
+                && let Err(error) = group.kill_force()
             {
                 tracing::warn!(job_id = %id, %error, "终止无人认领的前台命令失败");
             }
+            job.stop_origin.get_or_insert(StopOrigin::Shutdown);
             job.status = JobStatus::Killing;
         }
     }

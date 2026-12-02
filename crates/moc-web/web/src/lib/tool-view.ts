@@ -4,7 +4,7 @@
 // edit/write 给最多 6 行 diff。全部是纯函数，组件只负责画。
 
 import { type MsgKey, t } from "@/lib/i18n";
-import { jobFailed } from "@/lib/job-view";
+import { jobActive, jobFailed } from "@/lib/job-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { activitySnippet } from "@/lib/turn";
 import { formatBytes } from "@/lib/utils";
@@ -183,8 +183,35 @@ export function preferBuiltinHint(tool: ToolBlock): PreferBuiltinHint | null {
   };
 }
 
+function isBashFailureOutcome(outcome: BashOutcome): boolean {
+  return (
+    outcome.kind === "timeout" || outcome.kind === "output_limit" || outcome.kind === "infra_error"
+  );
+}
+
 export function toolFailed(tool: ToolBlock): boolean {
-  return tool.job ? jobFailed(tool.job) : tool.isError || tool.status === "error";
+  if (tool.job) {
+    if (jobFailed(tool.job)) return true;
+    // 前台 bash 实时非零/无退出码结束时带有 job 快照，若结果含 [sandbox:]/[limits:]/[E_ 等基础设施失败，需与历史回放保持一致。
+    if (
+      !jobActive(tool.job) &&
+      tool.job.origin === "foreground" &&
+      tool.job.status === "exited" &&
+      tool.job.exit_code !== 0 &&
+      tool.name === "bash" &&
+      tool.result !== undefined
+    ) {
+      return parseBashOutcome(tool.result)?.kind === "infra_error";
+    }
+    return false;
+  }
+  if (tool.status === "cancelled") return false;
+  if (!(tool.isError || tool.status === "error")) return false;
+  if (tool.name === "bash" && tool.result !== undefined) {
+    const outcome = parseBashOutcome(tool.result);
+    if (outcome) return isBashFailureOutcome(outcome);
+  }
+  return true;
 }
 
 export function toolExpandable(tool: ToolBlock): boolean {
@@ -630,11 +657,16 @@ export function toolHeadline(tool: ToolBlock): Headline {
       };
     case "bash": {
       const description = str(args, "description");
-      const exit = result === undefined ? null : commandExit(result);
+      const hasNonZeroOrError = tool.job
+        ? !jobActive(tool.job) &&
+          (jobFailed(tool.job) || tool.job.status === "killed" || tool.job.exit_code !== 0)
+        : tool.isError || tool.status === "error" || tool.status === "cancelled";
+      const outcome = result === undefined || !hasNonZeroOrError ? null : parseBashOutcome(result);
       return {
         target: description || (str(args, "command").trim().split("\n", 1)[0] ?? ""),
-        stat: exit ?? undefined,
-        statError: exit !== null,
+        stat: outcome?.label,
+        statError: outcome !== null && isBashFailureOutcome(outcome),
+        statWarn: outcome !== null && (outcome.kind === "exit" || outcome.kind === "signal"),
       };
     }
     case "execute":
@@ -933,16 +965,140 @@ export function languageOf(path: string): string | undefined {
 
 // ---------- bash ----------
 
-/** core 在命令输出末尾追加的终态（crates/moc-core/src/tools/bash.rs）。 */
-const EXIT_TAIL = /\n?\((exit -?\d+|killed after \d+s timeout|killed after output limit)\)\s*$/;
+export type BashOutcome =
+  | { kind: "timeout"; label: string }
+  | { kind: "output_limit"; label: string }
+  | { kind: "infra_error"; label?: string }
+  | { kind: "killed"; label: string }
+  | { kind: "signal"; signal: string; label: string }
+  | { kind: "exit"; code: number; label: string };
 
-/** 非零退出 / 被杀时的尾注文本；正常结束返回 null。 */
+/** 跨平台通用的 POSIX 信号号映射（兼容旧历史记录中的纯数字信号）。 */
+const POSIX_SIGNAL_NUM: Record<string, string> = {
+  "1": "SIGHUP",
+  "2": "SIGINT",
+  "3": "SIGQUIT",
+  "4": "SIGILL",
+  "5": "SIGTRAP",
+  "6": "SIGABRT",
+  "8": "SIGFPE",
+  "9": "SIGKILL",
+  "11": "SIGSEGV",
+  "13": "SIGPIPE",
+  "14": "SIGALRM",
+  "15": "SIGTERM",
+};
+
+/** 常见系统信号描述到规范名的映射（兼容旧 PTY 记录中的 strsignal 描述）。 */
+const SIGNAL_DESC_NAME: Record<string, string> = {
+  hangup: "SIGHUP",
+  interrupt: "SIGINT",
+  quit: "SIGQUIT",
+  "illegal instruction": "SIGILL",
+  "trace/breakpoint trap": "SIGTRAP",
+  aborted: "SIGABRT",
+  "abort trap": "SIGABRT",
+  "floating point exception": "SIGFPE",
+  killed: "SIGKILL",
+  "bus error": "SIGBUS",
+  "segmentation fault": "SIGSEGV",
+  "broken pipe": "SIGPIPE",
+  "alarm clock": "SIGALRM",
+  terminated: "SIGTERM",
+  "user defined signal 1": "SIGUSR1",
+  "user defined signal 2": "SIGUSR2",
+};
+
+function normalizeSignalName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^SIG[A-Z0-9]+$/i.test(trimmed)) return trimmed.toUpperCase();
+  if (/^\d+$/.test(trimmed)) return POSIX_SIGNAL_NUM[trimmed] ?? `SIG${trimmed}`;
+  const base = trimmed
+    .replace(/:\s*\d+$/, "")
+    .trim()
+    .toLowerCase();
+  return SIGNAL_DESC_NAME[base] ?? trimmed;
+}
+
+/** core 在前台命令未能转后台时追加在最末尾的槽满提示。 */
+const BASH_JOBS_SLOTS_TAIL = /\n\n\[jobs: still running after [^\n]+\]\s*$/;
+/** core 在末尾追加的 `[limits: ...]` 资源限制诊断。 */
+const BASH_LIMITS_TAIL = /(?:^|\n+)\[limits:[^\n]*\s*$/;
+/** core 在末尾追加的信号终止诊断（兼容新版规范名与旧版纯数字/系统描述）。 */
+const BASH_SIGNAL_TAIL = /(?:^|\n)\(terminated by signal:?\s+([^\n)]+)\)\s*$/;
+/** core 在末尾追加的 `[sandbox: ...]` 沙盒拒绝诊断（可能跨多行）。 */
+const BASH_SANDBOX_TAIL = /(?:^|\n+)\[sandbox:[^\n]*(?:\n\[sandbox:[^\n]*)*\s*$/;
+/** 开头的基础设施/策略错误前缀（`[E_...]`、`[sandbox:`、`[limits:`）。 */
+const BASH_INFRA_PREFIX = /^\s*\[(?:E_|sandbox:|limits:)/;
+/** core 在命令输出末尾追加的终态（crates/moc-core/src/tools/bash.rs）。 */
+const BASH_EXIT_TAIL =
+  /(?:^|\n)\((exit -?\d+|killed after \d+s timeout|killed after output limit|killed)\)\s*$/;
+
+/**
+ * 解析 bash 结果的终态分类，保持前台实时与历史回放和后台任务同一展示语义：
+ * - 普通非零退出（`exit N`）与信号终止仅作温和警示，不视为工具失败；
+ * - 纯粹 `(killed)` 视作已停止；
+ * - 超时、输出超限与 `[sandbox:` / `[limits:` / `[E_` 基础设施或策略错误视为明确失败。
+ */
+export function parseBashOutcome(result: string): BashOutcome | null {
+  let body = result.replace(BASH_JOBS_SLOTS_TAIL, "");
+  let hasInfraError = BASH_INFRA_PREFIX.test(body);
+
+  if (BASH_LIMITS_TAIL.test(body)) {
+    hasInfraError = true;
+    body = body.replace(BASH_LIMITS_TAIL, "");
+  }
+
+  let signal: string | null = null;
+  const signalMatch = BASH_SIGNAL_TAIL.exec(body);
+  if (signalMatch) {
+    const normalized = normalizeSignalName(signalMatch[1]);
+    if (normalized) signal = normalized;
+    body = body.slice(0, signalMatch.index);
+  }
+
+  if (BASH_SANDBOX_TAIL.test(body)) {
+    hasInfraError = true;
+    body = body.replace(BASH_SANDBOX_TAIL, "");
+  }
+
+  const exitMatch = BASH_EXIT_TAIL.exec(body);
+  if (exitMatch) {
+    const text = exitMatch[1];
+    if (text.startsWith("killed after ") && text.includes("timeout")) {
+      return { kind: "timeout", label: "timeout" };
+    }
+    if (text === "killed after output limit") {
+      return { kind: "output_limit", label: "killed" };
+    }
+    if (text === "killed") {
+      return hasInfraError
+        ? { kind: "infra_error", label: t("act.job_killed") }
+        : { kind: "killed", label: t("act.job_killed") };
+    }
+    if (text.startsWith("exit ")) {
+      const code = Number(text.slice(5));
+      if (code === 0) return hasInfraError ? { kind: "infra_error" } : null;
+      return hasInfraError
+        ? { kind: "infra_error", label: text }
+        : { kind: "exit", code, label: text };
+    }
+  }
+
+  if (signal) {
+    return hasInfraError
+      ? { kind: "infra_error", label: signal }
+      : { kind: "signal", signal, label: signal };
+  }
+
+  if (hasInfraError) return { kind: "infra_error" };
+  return null;
+}
+
+/** 非零退出 / 信号终止 / 被杀 / 超时时的尾注文本；正常结束返回 null。 */
 export function commandExit(result: string): string | null {
-  const match = EXIT_TAIL.exec(result);
-  if (!match) return null;
-  const text = match[1];
-  if (text.startsWith("exit ")) return text;
-  return text.includes("timeout") ? "timeout" : "killed";
+  return parseBashOutcome(result)?.label ?? null;
 }
 
 /** 去掉末尾空行后的最后 `rows` 行，以及被折掉的行数。 */

@@ -26,9 +26,10 @@ import { DiffStat, diffStats, relativeToCwd } from "@/components/panels/diff-fil
 import { aggregateSessionDiffs } from "@/components/panels/diff-panel";
 import { FileTypeIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
+import { jobStatusClass } from "@/lib/job-view";
 import { openSessionSketch } from "@/lib/sketch-actions";
 import { cn } from "@/lib/utils";
-import type { AgentStatus, JobInfo } from "@/protocol/types";
+import type { AgentStatus } from "@/protocol/types";
 import { type GroupId, usePanel } from "@/store/panel";
 import { openAgentTab, openNewTerminalTab, openWorkflowRunsTab } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
@@ -60,12 +61,6 @@ const AGENT_DOT: Record<AgentStatus, { dot: string; label: MsgKey }> = {
   stopped: { dot: "bg-text-tertiary", label: "ag.stopped" },
   failed: { dot: "bg-destructive", label: "ag.failed" },
 };
-
-function jobTone(job: JobInfo): string {
-  if (job.status === "running") return job.stalled ? "text-warn" : "text-brand";
-  if (job.status === "exited" && job.exit_code === 0) return "text-success";
-  return "text-destructive";
-}
 
 function panelEntries(sessionId: string, groupId: GroupId): StaticEntry[] {
   const panel = usePanel.getState();
@@ -268,7 +263,7 @@ export function LauncherTab({
           return {
             key: `job:${job.job_id}`,
             searchText: `${cmd} ${job.job_id} job task`.toLowerCase(),
-            icon: <TerminalIcon className={cn("size-3.5 shrink-0", jobTone(job))} />,
+            icon: <TerminalIcon className={cn("size-3.5 shrink-0", jobStatusClass(job, true))} />,
             title: cmd,
             trailing: (
               <span className="shrink-0 font-mono text-2xs text-text-tertiary">{job.job_id}</span>

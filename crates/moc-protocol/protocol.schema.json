@@ -3680,6 +3680,13 @@
           "description": "输出超过日志上限，中段被丢弃（保留开头与结尾）。",
           "type": "boolean"
         },
+        "signal": {
+          "description": "仅非主动停止且非超时的信号终止时有值（规范信号名如 `\"SIGTERM\"`、`\"SIGKILL\"`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "stalled": {
           "description": "monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。",
           "type": "boolean"

@@ -420,6 +420,8 @@ export interface JobFinishedEvent {
   jobId: string;
   command: string;
   exitCode?: number;
+  /** 仅非主动停止且非超时的信号终止时有值（规范信号名如 `"SIGTERM"`、`"SIGKILL"`）。 */
+  signal?: string;
   logPath: string;
 }
 

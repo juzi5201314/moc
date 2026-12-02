@@ -246,3 +246,52 @@ fn modal_left_border_survives_wide_char_background() {
         }
     }
 }
+
+/// Jobs 弹窗状态图标全部为单宽非 emoji：Killed 用中性 `■`、persistent 意外退出用 `✗`、
+/// monitored 非零/信号退出用 `!`、exit 0 保持 `✓`。
+#[test]
+fn jobs_modal_icons_distinguish_stopped_nonzero_and_persistent_failure() {
+    use crate::render::modal::job_modal_icon;
+    use moc_protocol::methods::{JobInfo, JobLifecycle, JobOrigin, JobStatus};
+
+    let make = |lifecycle, status, exit_code, signal: Option<&str>| JobInfo {
+        job_id: "job_1".into(),
+        command: "cmd".into(),
+        description: None,
+        tool_call_id: "call_1".into(),
+        status,
+        exit_code,
+        signal: signal.map(str::to_owned),
+        lifecycle,
+        origin: JobOrigin::Explicit,
+        stalled: false,
+        output_elided: false,
+        started_at_ms: 0,
+        duration_ms: None,
+        log_uri: "artifact://jobs/job_1.log".into(),
+    };
+
+    let cases = [
+        (make(JobLifecycle::Monitored, JobStatus::Running, None, None), "●"),
+        (make(JobLifecycle::Monitored, JobStatus::Killing, None, None), "◌"),
+        (make(JobLifecycle::Monitored, JobStatus::Killed, None, None), "■"),
+        (make(JobLifecycle::Monitored, JobStatus::TimedOut, None, None), "◷"),
+        (make(JobLifecycle::Monitored, JobStatus::Exited, Some(0), None), "✓"),
+        (make(JobLifecycle::Monitored, JobStatus::Exited, Some(1), None), "!"),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Exited, None, Some("SIGTERM")),
+            "!",
+        ),
+        (make(JobLifecycle::Persistent, JobStatus::Exited, Some(0), None), "✗"),
+        (
+            make(JobLifecycle::Persistent, JobStatus::Exited, None, Some("SIGKILL")),
+            "✗",
+        ),
+    ];
+
+    for (job, expected) in cases {
+        let icon = job_modal_icon(&job);
+        assert_eq!(icon, expected, "{:?}/{:?} 图标不匹配", job.lifecycle, job.status);
+        assert_eq!(line_width(icon), 1, "图标 {icon:?} 必须是单宽非 emoji");
+    }
+}

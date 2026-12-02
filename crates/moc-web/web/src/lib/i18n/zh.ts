@@ -96,6 +96,7 @@ export const zh = {
   "act.job_stopping": "stopping",
   "act.job_no_exit_code": "no exit code",
   "act.job_exit": "exit {code}",
+  "act.job_exited_unexpectedly": "exited unexpectedly",
   "act.job_finished": "finished",
   "act.job_killed": "stopped",
   "act.job_timed_out": "timed out",

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: e47a5eac5df31790
+// schema sha256: d1091e6c74feea5c
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -3241,6 +3241,10 @@ export interface JobInfo {
    */
   output_elided: boolean;
   /**
+   * 仅非主动停止且非超时的信号终止时有值（规范信号名如 `"SIGTERM"`、`"SIGKILL"`）。
+   */
+  signal?: string | null;
+  /**
    * monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。
    */
   stalled: boolean;
@@ -5746,6 +5750,10 @@ export interface JobInfo1 {
    * 输出超过日志上限，中段被丢弃（保留开头与结尾）。
    */
   output_elided: boolean;
+  /**
+   * 仅非主动停止且非超时的信号终止时有值（规范信号名如 `"SIGTERM"`、`"SIGKILL"`）。
+   */
+  signal?: string | null;
   /**
    * monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。
    */

@@ -6,6 +6,7 @@ import {
   groupActivity,
   noticeTone,
   parseAskAnswers,
+  parseBashOutcome,
   parseGrep,
   parseSidekickResult,
   parseTodo,
@@ -14,6 +15,8 @@ import {
   previewDiff,
   toggledLevel,
   toolDisplayName,
+  toolExpandable,
+  toolFailed,
   toolGroupWarnings,
   toolHeadline,
   toolNotices,
@@ -144,13 +147,166 @@ describe("read", () => {
   });
 });
 
-it("bash 只在非零退出 / 被杀时给尾注", () => {
+it("bash 前后台同口径：普通非零退出与信号终止仅作警告，超时与基础设施错误才判失败", () => {
   expect(commandExit("ok\n")).toBeNull();
   expect(commandExit("boom\n(exit 2)")).toBe("exit 2");
   expect(commandExit("...\n(killed after 30s timeout)")).toBe("timeout");
   expect(commandExit("...\n(killed after output limit)")).toBe("killed");
+  expect(commandExit("...\n(killed)")).toBe("stopped");
   // 正文里出现的 "(exit 1)" 不在末尾就不算
   expect(commandExit("echo '(exit 1)'\ndone")).toBeNull();
+
+  // 槽满提示先剥离再判断退出尾部
+  const slotsNote =
+    "\n\n[jobs: still running after 30s but all 4 background slots in this session were busy, so it stayed in the foreground; kill or wait for jobs you no longer need]";
+  const nonZero = tool("bash", {
+    arguments: '{"command":"rg foo"}',
+    status: "error",
+    isError: true,
+    result: `no matches\n(exit 1)${slotsNote}`,
+  });
+  expect(toolFailed(nonZero)).toBe(false);
+  expect(toolExpandable(nonZero)).toBe(true);
+  expect(toolHeadline(nonZero)).toMatchObject({
+    stat: "exit 1",
+    statWarn: true,
+    statError: false,
+  });
+
+  // 信号终止兼容新版规范名、旧版纯数字与系统描述
+  expect(parseBashOutcome("out\n(terminated by signal SIGTERM)")).toEqual({
+    kind: "signal",
+    signal: "SIGTERM",
+    label: "SIGTERM",
+  });
+  expect(commandExit("out\n(terminated by signal 15)")).toBe("SIGTERM");
+  expect(commandExit("out\n(terminated by signal 42)")).toBe("SIG42");
+  expect(commandExit("out\n(terminated by signal: Killed)")).toBe("SIGKILL");
+  expect(commandExit("out\n(terminated by signal: Custom signal)")).toBe("Custom signal");
+  const signaled = tool("bash", {
+    arguments: '{"command":"sleep 10"}',
+    status: "error",
+    isError: true,
+    result: "out\n(terminated by signal SIGTERM)",
+  });
+  expect(toolFailed(signaled)).toBe(false);
+  expect(toolHeadline(signaled)).toMatchObject({
+    stat: "SIGTERM",
+    statWarn: true,
+    statError: false,
+  });
+
+  // 取消与纯 (killed) 视为已停止而非失败
+  const cancelled = tool("bash", {
+    arguments: '{"command":"sleep 10"}',
+    status: "cancelled",
+    isError: true,
+    result: "\n[Command cancelled]",
+  });
+  expect(toolFailed(cancelled)).toBe(false);
+  const killed = tool("bash", {
+    arguments: '{"command":"sleep 10"}',
+    status: "error",
+    isError: true,
+    result: "out\n(killed)",
+  });
+  expect(toolFailed(killed)).toBe(false);
+  expect(toolHeadline(killed)).toMatchObject({
+    stat: "stopped",
+    statWarn: false,
+    statError: false,
+  });
+
+  // 基础设施/策略错误、超时与输出超限明确判失败
+  for (const result of [
+    "...\n(killed after 30s timeout)",
+    "...\n(killed after output limit)",
+    "denied\n(exit 1)\n\n[sandbox: file access denied under workspace mode]",
+    "oom\n(terminated by signal SIGKILL)\n\n[limits: this termination may be related to the configured memory cap]",
+    "[E_BAD_PAYLOAD] command must not be empty",
+  ]) {
+    const failed = tool("bash", {
+      arguments: '{"command":"cmd"}',
+      status: "error",
+      isError: true,
+      result,
+    });
+    expect(toolFailed(failed), result).toBe(true);
+    expect(toolHeadline(failed).statError, result).toBe(true);
+  }
+
+  // 实时带前台 job 快照且命中 [sandbox:] 时与刷新回放保持一致
+  const liveSandbox = tool("bash", {
+    arguments: '{"command":"cat /etc/shadow"}',
+    status: "completed",
+    isError: false,
+    result: "denied\n(exit 1)\n\n[sandbox: file access denied under workspace mode]",
+    job: {
+      job_id: "job_1",
+      tool_call_id: "1",
+      command: "cat /etc/shadow",
+      status: "exited",
+      exit_code: 1,
+      lifecycle: "monitored",
+      origin: "foreground",
+      stalled: false,
+      output_elided: false,
+      started_at_ms: 1,
+      duration_ms: 10,
+      log_uri: "artifact://jobs/job_1.log",
+    },
+  });
+  expect(toolFailed(liveSandbox)).toBe(true);
+
+  // exit 0 成功命令即使 stdout 含诊断或退出字样，也不得误判失败或附加警告/错误尾注
+  for (const result of [
+    "[E_BAD_PAYLOAD] printed by echo",
+    "echo output\n(exit 1)",
+    "echo output\n(killed after 30s timeout)",
+    "echo output\n\n[sandbox: demo]",
+    "echo output\n\n[limits: demo]",
+  ]) {
+    const ok = tool("bash", {
+      arguments: '{"command":"echo test"}',
+      status: "completed",
+      isError: false,
+      result,
+    });
+    expect(toolFailed(ok), result).toBe(false);
+    expect(toolHeadline(ok), result).toEqual({
+      target: "echo test",
+      stat: undefined,
+      statError: false,
+      statWarn: false,
+    });
+  }
+  const liveExitZero = tool("bash", {
+    arguments: '{"command":"echo sandbox"}',
+    status: "completed",
+    isError: false,
+    result: "printed\n\n[sandbox: test]",
+    job: {
+      job_id: "job_ok",
+      tool_call_id: "1",
+      command: "echo sandbox",
+      status: "exited",
+      exit_code: 0,
+      lifecycle: "monitored",
+      origin: "foreground",
+      stalled: false,
+      output_elided: false,
+      started_at_ms: 1,
+      duration_ms: 5,
+      log_uri: "artifact://jobs/job_ok.log",
+    },
+  });
+  expect(toolFailed(liveExitZero)).toBe(false);
+  expect(toolHeadline(liveExitZero)).toEqual({
+    target: "echo sandbox",
+    stat: undefined,
+    statError: false,
+    statWarn: false,
+  });
 });
 
 it("todo 结果还原阶段、状态与原因", () => {

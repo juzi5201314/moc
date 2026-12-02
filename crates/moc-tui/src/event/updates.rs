@@ -561,25 +561,8 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 entry.touch();
             }
             if job.origin.is_background() {
-                let code = job.exit_code.map_or_else(String::new, |code| {
-                    t!("tui.event.exit_code_fmt", code = code).into_owned()
-                });
-                // 与 WebUI 同口径：只有干净退出（exit 0）算普通信息；
-                // 非零退出、被终止、超时都值得留意。
-                let tone = if job.exit_code == Some(0) {
-                    NoteTone::Info
-                } else {
-                    NoteTone::Warn
-                };
-                app.push_note(
-                    t!(
-                        "tui.event.job_done_fmt",
-                        cmd = job.command.as_str(),
-                        code = code.as_str()
-                    )
-                    .into_owned(),
-                    tone,
-                );
+                let (text, tone) = background_job_finish_note(&job);
+                app.push_note(text, tone);
             }
         }
         SessionUpdate::PermissionRequested { .. } => {}
@@ -634,6 +617,74 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
         }
         SessionUpdate::BrowserActionHint { .. } => {}
+    }
+}
+
+/// 后台任务结束时的便签文案与语气（与任务通知卡、WebUI 保持同一语义口径）。
+///
+/// - `Killed`：中性已停止（`Info`）
+/// - `monitored` 带退出码（0 或非 0）：普通结果信息（`Info`）
+/// - `monitored` 信号终止（无退出码）：温和告警（`Warn`），优先展示 `job.signal`
+/// - `TimedOut` 或 `persistent` 未经主动停止意外退出（即使 `exit 0`）：故障（`Error`）
+fn background_job_finish_note(job: &moc_protocol::methods::JobInfo) -> (String, NoteTone) {
+    use moc_protocol::methods::{JobLifecycle, JobStatus};
+
+    let cmd = job.command.as_str();
+    let signal = job
+        .signal
+        .as_deref()
+        .map(str::trim)
+        .filter(|signal| !signal.is_empty());
+    match job.status {
+        JobStatus::Killed => (
+            t!("tui.event.job_stopped_fmt", cmd = cmd).into_owned(),
+            NoteTone::Info,
+        ),
+        JobStatus::TimedOut => (
+            t!("tui.event.job_timed_out_fmt", cmd = cmd).into_owned(),
+            NoteTone::Error,
+        ),
+        JobStatus::Exited if job.lifecycle == JobLifecycle::Persistent => {
+            let detail = job.exit_code.map_or_else(
+                || {
+                    signal
+                        .map(|signal| format!(" ({signal})"))
+                        .unwrap_or_default()
+                },
+                |code| t!("tui.event.exit_code_fmt", code = code).into_owned(),
+            );
+            (
+                t!(
+                    "tui.event.job_persistent_exited_fmt",
+                    cmd = cmd,
+                    detail = detail.as_str()
+                )
+                .into_owned(),
+                NoteTone::Error,
+            )
+        }
+        JobStatus::Exited => match job.exit_code {
+            Some(code) => {
+                let detail = t!("tui.event.exit_code_fmt", code = code).into_owned();
+                (
+                    t!("tui.event.job_done_fmt", cmd = cmd, code = detail.as_str()).into_owned(),
+                    NoteTone::Info,
+                )
+            }
+            None => {
+                let detail = signal
+                    .map(|signal| format!(" ({signal})"))
+                    .unwrap_or_else(|| t!("tui.event.job_no_exit_code").into_owned());
+                (
+                    t!("tui.event.job_done_fmt", cmd = cmd, code = detail.as_str()).into_owned(),
+                    NoteTone::Warn,
+                )
+            }
+        },
+        JobStatus::Running | JobStatus::Killing => (
+            t!("tui.event.job_done_fmt", cmd = cmd, code = "").into_owned(),
+            NoteTone::Info,
+        ),
     }
 }
 

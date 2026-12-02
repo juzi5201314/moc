@@ -634,13 +634,7 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                     let is_selected = actual == *selected;
 
                     // 状态图标（单宽非 emoji：⏱/⚡ 在 Windows Terminal 会渲染成双宽）
-                    let icon = match job.status {
-                        moc_protocol::methods::JobStatus::Running => "●",
-                        moc_protocol::methods::JobStatus::Killing => "◌",
-                        moc_protocol::methods::JobStatus::Exited => "✓",
-                        moc_protocol::methods::JobStatus::Killed => "✗",
-                        moc_protocol::methods::JobStatus::TimedOut => "◷",
-                    };
+                    let icon = job_modal_icon(job);
 
                     // 命令（截断；按显示宽度，宽字符不切开）
                     let cmd = truncate(&job.command, width.saturating_sub(25));
@@ -1011,6 +1005,24 @@ struct WrappedInput {
     lines: Vec<String>,
     cursor_row: usize,
     cursor_column: usize,
+}
+
+/// Jobs 弹窗的单宽非 emoji 状态图标：与任务通知卡、WebUI 保持同一语义口径。
+///
+/// - `Killed` 用中性方块 `■`（与 `subagent.rs` 的 `Stopped` 同符号，不再误标红叉 `✗`）
+/// - `persistent` 未经主动停止意外退出（含 `exit 0`）用失败叉 `✗`
+/// - `monitored` 非零退出 / 信号终止用 `!` 清晰区分于成功 `✓` 与失败 `✗`
+pub(super) fn job_modal_icon(job: &moc_protocol::methods::JobInfo) -> &'static str {
+    use moc_protocol::methods::{JobLifecycle, JobStatus};
+    match job.status {
+        JobStatus::Running => "●",
+        JobStatus::Killing => "◌",
+        JobStatus::Killed => "■",
+        JobStatus::TimedOut => "◷",
+        JobStatus::Exited if job.lifecycle == JobLifecycle::Persistent => "✗",
+        JobStatus::Exited if job.exit_code == Some(0) => "✓",
+        JobStatus::Exited => "!",
+    }
 }
 
 #[cfg(test)]

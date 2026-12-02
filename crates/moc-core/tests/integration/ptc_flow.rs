@@ -615,3 +615,80 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
     );
     harness.close().await;
 }
+
+/// PTC 中调用 `tools.bash` 遇到非零退出时必须继续抛出 JS 异常，不破坏异常控制流。
+#[tokio::test]
+async fn ptc_bash_nonzero_exit_still_throws_js_error() {
+    if !support::require_moc_bin("PTC bash 非零退出异常") {
+        return;
+    }
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(|request: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let done = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["role"] == "tool");
+            let response = if done {
+                support::text_stream("已验证异常")
+            } else {
+                support::tool_stream(vec![(
+                    "bash_err_check",
+                    "execute",
+                    json!({
+                        "description": "Verify non-zero bash exit throws in PTC",
+                        "code": r#"
+                            try {
+                                await tools.bash({
+                                    description: "Run failing shell command",
+                                    command: "printf boom; exit 7",
+                                });
+                                return { threw: false };
+                            } catch (error) {
+                                return {
+                                    threw: true,
+                                    code: error.code,
+                                    isError: error.result?.isError ?? null,
+                                    status: error.result?.status ?? null,
+                                };
+                            }
+                        "#
+                    }),
+                )])
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[tools.ptc]\ndefault_timeout_secs=30\nmax_timeout_secs=30\n",
+    )
+    .await;
+    let session = harness
+        .session(moc_protocol::methods::SessionEngine::Standard)
+        .await;
+    let result = harness.prompt(&session, "检查 PTC bash 非零退出异常").await;
+    assert_eq!(result.message.text(), "已验证异常");
+
+    let loaded = harness.load(&session).await;
+    let tool_result = loaded
+        .entries
+        .iter()
+        .flat_map(|entry| entry.message.tool_results())
+        .find(|result| result.tool_call_id == "bash_err_check")
+        .expect("execute 结果");
+    assert!(!tool_result.is_error, "{}", tool_result.content);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&tool_result.content).expect("脚本返回 JSON");
+    assert_eq!(parsed["threw"], true, "非零退出必须抛 JS 异常：{parsed}");
+    assert_eq!(parsed["code"], "E_BASH_EXIT", "{parsed}");
+    assert_eq!(parsed["isError"], true, "{parsed}");
+    assert_eq!(parsed["status"], "error", "{parsed}");
+    harness.close().await;
+}

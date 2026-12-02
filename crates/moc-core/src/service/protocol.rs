@@ -258,7 +258,11 @@ impl AgentService for Core {
         params: JobTarget,
     ) -> Result<JobResult, RpcError> {
         let runtime = self.inner.runtime(&params.session_id).await;
-        let job = runtime.jobs.kill(&params.job_id).await.map_err(job_error)?;
+        let job = runtime
+            .jobs
+            .kill_by_user(&params.job_id)
+            .await
+            .map_err(job_error)?;
         Ok(JobResult { job })
     }
 

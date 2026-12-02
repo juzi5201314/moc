@@ -405,26 +405,52 @@ pub(super) fn job_notice_block(
     theme: &Theme,
     level: DetailLevel,
 ) -> Vec<Line<'static>> {
-    use moc_protocol::methods::JobStatus;
-    let status = if job.stalled {
-        t!("tui.job.stalled").into_owned()
+    use moc_protocol::methods::{JobLifecycle, JobStatus};
+
+    let signal = job
+        .signal
+        .as_deref()
+        .map(str::trim)
+        .filter(|signal| !signal.is_empty());
+    let (status, color) = if job.status == JobStatus::Running && job.stalled {
+        (t!("tui.job.stalled").into_owned(), theme.accent_warning)
     } else {
         match job.status {
-            JobStatus::Exited => job.exit_code.map_or_else(
-                || t!("tui.job.finished").into_owned(),
-                |code| t!("tui.job.exit_fmt", code = code).into_owned(),
-            ),
-            JobStatus::Killed => t!("tui.job.killed").into_owned(),
-            JobStatus::TimedOut => t!("tui.job.timed_out").into_owned(),
-            JobStatus::Running | JobStatus::Killing => t!("tui.job.running").into_owned(),
+            JobStatus::Running => (t!("tui.job.running").into_owned(), theme.accent_warning),
+            JobStatus::Killing => (t!("tui.job.stopping").into_owned(), theme.accent_warning),
+            JobStatus::Killed => (t!("tui.job.stopped").into_owned(), theme.gray_bright),
+            JobStatus::TimedOut => (t!("tui.job.timed_out").into_owned(), theme.accent_error),
+            JobStatus::Exited if job.lifecycle == JobLifecycle::Persistent => {
+                let base = t!("tui.job.exited_unexpectedly");
+                let label = match (job.exit_code, signal) {
+                    (Some(code), _) => {
+                        format!(
+                            "{base}{}{}",
+                            labels::SEP,
+                            t!("tui.job.exit_fmt", code = code)
+                        )
+                    }
+                    (None, Some(sig)) => format!("{base}{}{sig}", labels::SEP),
+                    (None, None) => base.into_owned(),
+                };
+                (label, theme.accent_error)
+            }
+            JobStatus::Exited => match (job.exit_code, signal) {
+                (Some(0), _) => (
+                    t!("tui.job.exit_fmt", code = 0).into_owned(),
+                    theme.accent_success,
+                ),
+                (Some(code), _) => (
+                    t!("tui.job.exit_fmt", code = code).into_owned(),
+                    theme.accent_warning,
+                ),
+                (None, Some(sig)) => (sig.to_owned(), theme.accent_warning),
+                (None, None) => (
+                    t!("tui.job.no_exit_code").into_owned(),
+                    theme.accent_warning,
+                ),
+            },
         }
-    };
-    let color = if job.stalled || matches!(job.status, JobStatus::Running | JobStatus::Killing) {
-        theme.accent_warning
-    } else if job.status == JobStatus::Exited && job.exit_code == Some(0) {
-        theme.accent_success
-    } else {
-        theme.accent_error
     };
     let duration = job
         .duration_ms

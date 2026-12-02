@@ -74,6 +74,7 @@ export type Block =
       command: string;
       excludeFromContext?: boolean;
       output?: string;
+      status?: ToolRunState;
       isError?: boolean;
       job?: JobInfo;
       liveOutput?: string;
@@ -386,7 +387,7 @@ function attachJob(block: ToolBlock | Extract<Block, { kind: "bash" }>, job: Job
   if (!jobActive(job)) {
     block.isError = jobFailed(job);
     block.durationMs = job.duration_ms ?? undefined;
-    if (block.kind === "tool") block.status = jobRunState(job);
+    block.status = jobRunState(job);
   }
 }
 
@@ -531,7 +532,9 @@ export function entriesToBlocks(
         command: entry.bash.command,
         excludeFromContext: entry.bash.exclude_from_context || undefined,
         output: messageText(message) || toolResultText(message),
-        isError: status !== undefined ? status !== "completed" : undefined,
+        status,
+        isError:
+          status !== undefined ? status !== "completed" && status !== "cancelled" : undefined,
         durationMs: entry.tool?.duration_ms ?? undefined,
         atMs: entry.at_ms,
       });
@@ -1272,7 +1275,8 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         if (bash?.kind === "bash") {
           bash.output = update.result.content;
           if (!bash.job || jobActive(bash.job)) {
-            bash.isError = update.result.is_error;
+            bash.status = update.status;
+            bash.isError = update.status === "cancelled" ? false : update.result.is_error;
             if (update.duration_ms != null) bash.durationMs = update.duration_ms;
           }
           break;

@@ -486,21 +486,20 @@ pub(crate) async fn job_finished(
     job_id: &str,
     command: &str,
     exit_code: Option<i32>,
+    signal: Option<&str>,
     log_path: &str,
 ) {
-    emit(
-        host,
-        HookKind::JobFinished,
-        context,
-        json!({
-            "atMs": crate::session::store::now_ms(),
-            "jobId": job_id,
-            "command": command,
-            "exitCode": exit_code,
-            "logPath": log_path,
-        }),
-    )
-    .await;
+    let mut payload = json!({
+        "atMs": crate::session::store::now_ms(),
+        "jobId": job_id,
+        "command": command,
+        "exitCode": exit_code,
+        "logPath": log_path,
+    });
+    if let Some(signal) = signal {
+        payload["signal"] = json!(signal);
+    }
+    emit(host, HookKind::JobFinished, context, payload).await;
 }
 
 pub(crate) async fn user_command(

@@ -130,3 +130,117 @@ fn brief_thinking_skips_blank_rows_and_marks_omission() {
         "末行提示省略：{body:?}"
     );
 }
+
+/// 任务通知卡按统一状态语义配色与标注：Killed 中性灰、monitored 非零退出与信号终止
+/// 用温和警示色、TimedOut 与 persistent 意外退出（含 exit 0）标错误红。
+#[test]
+fn job_notice_block_matches_unified_status_semantics() {
+    use crate::render::scrollback::messages::job_notice_block;
+    use moc_protocol::methods::{JobInfo, JobLifecycle, JobOrigin, JobStatus};
+
+    let theme = Theme::resolved(ColorLevel::TrueColor);
+    let make = |lifecycle, status, exit_code, signal: Option<&str>, stalled| JobInfo {
+        job_id: "job_7".into(),
+        command: "cmd".into(),
+        description: None,
+        tool_call_id: "call_7".into(),
+        status,
+        exit_code,
+        signal: signal.map(str::to_owned),
+        lifecycle,
+        origin: JobOrigin::Explicit,
+        stalled,
+        output_elided: false,
+        started_at_ms: 0,
+        duration_ms: Some(1_000),
+        log_uri: "artifact://jobs/job_7.log".into(),
+    };
+
+    let cases = [
+        (
+            make(JobLifecycle::Monitored, JobStatus::Killed, None, None, false),
+            "stopped",
+            theme.gray_bright,
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Exited, Some(0), None, false),
+            "exit 0",
+            theme.accent_success,
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Exited, Some(2), None, false),
+            "exit 2",
+            theme.accent_warning,
+        ),
+        (
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                None,
+                Some("SIGTERM"),
+                false,
+            ),
+            "SIGTERM",
+            theme.accent_warning,
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Exited, None, None, false),
+            "no exit code",
+            theme.accent_warning,
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::TimedOut, None, None, false),
+            "timed out",
+            theme.accent_error,
+        ),
+        (
+            make(JobLifecycle::Persistent, JobStatus::Exited, Some(0), None, false),
+            "exited unexpectedly · exit 0",
+            theme.accent_error,
+        ),
+        (
+            make(
+                JobLifecycle::Persistent,
+                JobStatus::Exited,
+                None,
+                Some("SIGKILL"),
+                false,
+            ),
+            "exited unexpectedly · SIGKILL",
+            theme.accent_error,
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Running, None, None, true),
+            "stalled",
+            theme.accent_warning,
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Killing, None, None, false),
+            "stopping",
+            theme.accent_warning,
+        ),
+    ];
+
+    for (job, expected_label, expected_color) in cases {
+        let lines = job_notice_block(&job, "body", 100, &theme, DetailLevel::Brief);
+        let header = &lines[0];
+        let text = plain(header);
+        assert!(
+            text.contains(expected_label),
+            "{:?} 标题应包含 {expected_label:?}：{text:?}",
+            job.status
+        );
+        assert_eq!(
+            header.spans[1].style.fg,
+            Some(expected_color),
+            "{:?} 标记颜色不匹配",
+            job.status
+        );
+        assert_eq!(
+            header.spans[4].style.fg,
+            Some(expected_color),
+            "{:?} 状态尾注颜色不匹配",
+            job.status
+        );
+    }
+}

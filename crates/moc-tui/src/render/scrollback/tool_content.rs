@@ -615,15 +615,121 @@ pub(super) fn content_limit(level: DetailLevel) -> usize {
     }
 }
 
-/// 工具是否以失败终态结束；运行中（`status: None`）不算失败。
+/// 前台 `bash` 非正常终态的展示分类（与 core `bash.rs` / `bash/exit.rs` 尾注同口径）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum BashOutcome {
+    /// 纯非零退出 `(exit N)`（`N != 0`）：命令结果事实而非工具故障，仅尾注温和警示。
+    NonZeroExit(i32),
+    /// 未记录停止意图的信号终止 `(terminated by signal <sig>)`：警告态展示信号名。
+    Signal(String),
+    /// 主动停止 `(killed)`（含历史回放里的旧 `Error` 记录）：中性停止态。
+    Killed,
+    /// 硬超时 `(killed after Ns timeout)`：明确故障态。
+    TimedOut,
+}
+
+/// 识别前台 `bash` 结果尾部的纯退出/终止标记；含 `[E_` 错误前缀或 `[sandbox:` / `[limits:`
+/// 基础设施诊断块时返回 `None`，保留为工具故障。允许末尾可选附带 `[jobs: ...]` 槽满提示。
+pub(super) fn bash_outcome(tool: &ToolCallBlock) -> Option<BashOutcome> {
+    use moc_protocol::methods::ToolStatus;
+
+    if tool.name != "bash"
+        || tool.running
+        || tool.preview.is_some()
+        || !tool
+            .status
+            .is_some_and(|status| status != ToolStatus::Completed)
+    {
+        return None;
+    }
+    let result = tool.result.as_deref()?;
+    if result.trim_start().starts_with("[E_") {
+        return None;
+    }
+    // 剥离 core 在前台槽满时追加到最尾部的 `[jobs: ...]` 提示行。
+    let mut body = result.trim_end();
+    while let Some(last_line) = body.rsplit('\n').next() {
+        if last_line.starts_with("[jobs:") && last_line.ends_with(']') {
+            let rest_len = body.len().saturating_sub(last_line.len());
+            body = body[..rest_len].trim_end();
+        } else {
+            break;
+        }
+    }
+    // 沙箱拒绝或资源限制（含 OOM 怀疑）属于基础设施/策略失败，不按纯非零退出降级。
+    if body
+        .lines()
+        .any(|line| line.starts_with("[sandbox:") || line.starts_with("[limits:"))
+    {
+        return None;
+    }
+    let last_line = body.rsplit('\n').next()?;
+    if last_line == "(killed)" {
+        return Some(BashOutcome::Killed);
+    }
+    if let Some(secs) = last_line
+        .strip_prefix("(killed after ")
+        .and_then(|rest| rest.strip_suffix("s timeout)"))
+        && !secs.is_empty()
+        && secs.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Some(BashOutcome::TimedOut);
+    }
+    if let Some(code_str) = last_line
+        .strip_prefix("(exit ")
+        .and_then(|rest| rest.strip_suffix(')'))
+        && let Ok(code) = code_str.parse::<i32>()
+        && code != 0
+    {
+        return Some(BashOutcome::NonZeroExit(code));
+    }
+    if let Some(rest) = last_line
+        .strip_prefix("(terminated by signal")
+        .and_then(|rest| rest.strip_suffix(')'))
+        && let Some(raw_sig) = rest.strip_prefix(": ").or_else(|| rest.strip_prefix(' '))
+    {
+        let sig = raw_sig.trim();
+        if !sig.is_empty() {
+            // 兼容旧版 Pipe 诊断里的纯数字信号号（如 `(terminated by signal 9)`）。
+            let normalized = if sig.bytes().all(|byte| byte.is_ascii_digit()) {
+                format!("SIG{sig}")
+            } else {
+                sig.to_owned()
+            };
+            return Some(BashOutcome::Signal(normalized));
+        }
+    }
+    None
+}
+
+/// 工具是否以中性取消/主动停止态结束（不画红叉、不计入批次失败）。
+pub(super) fn tool_is_cancelled(tool: &ToolCallBlock) -> bool {
+    !tool.running
+        && tool.preview.is_none()
+        && (tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled)
+            || matches!(bash_outcome(tool), Some(BashOutcome::Killed)))
+}
+
+/// 工具是否以故障终态结束；运行中、取消态，以及前台 `bash` 的纯非零退出 / 信号终止不算故障。
 pub(super) fn tool_is_error(tool: &ToolCallBlock) -> bool {
-    tool.status
-        .is_some_and(|status| status != moc_protocol::methods::ToolStatus::Completed)
+    use moc_protocol::methods::ToolStatus;
+
+    if tool.running || tool.preview.is_some() {
+        return false;
+    }
+    match tool.status {
+        None | Some(ToolStatus::Completed) | Some(ToolStatus::Cancelled) => false,
+        Some(ToolStatus::Denied) => true,
+        Some(ToolStatus::Error) => !matches!(
+            bash_outcome(tool),
+            Some(BashOutcome::NonZeroExit(_) | BashOutcome::Signal(_) | BashOutcome::Killed)
+        ),
+    }
 }
 
 /// bash 被「内置工具优先」策略拒绝：结果带固定前缀，按建议而非失败展示。
 pub(super) fn prefer_builtin_redirect(tool: &ToolCallBlock) -> bool {
-    tool_is_error(tool)
+    tool.status == Some(moc_protocol::methods::ToolStatus::Error)
         && tool.name == "bash"
         && tool
             .result

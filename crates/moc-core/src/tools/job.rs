@@ -47,6 +47,21 @@ impl Announce {
     }
 }
 
+/// 主动停止任务的来源：在持 `jobs` 锁发信号时原子写入，供 `settle()` 统一裁决通知与唤醒。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopOrigin {
+    /// 模型通过 `job` 工具的 `kill` 主动停止。
+    ModelKill,
+    /// 用户通过前端 RPC `job/kill` 主动停止。
+    UserKill,
+    /// 前台命令被取消（如 `session/cancel`）。
+    Cancel,
+    /// 循环保护触发停止。
+    LoopGuard,
+    /// 会话关闭（`kill_all`）或前台句柄被丢弃（`abandon`）。
+    Shutdown,
+}
+
 struct Job {
     id: String,
     command: String,
@@ -55,6 +70,10 @@ struct Job {
     log_uri: String,
     status: JobStatus,
     exit_code: Option<i32>,
+    /// 仅非主动停止且非超时的信号终止时有值（规范信号名如 `"SIGTERM"`）。
+    signal: Option<String>,
+    /// 主动停止来源；一旦在持锁状态下发信号即原子写入。
+    stop_origin: Option<StopOrigin>,
     /// 信号与资源限制诊断不属于 stdout；终态通知和日志读取统一附上。
     diagnostics: String,
     lifecycle: JobLifecycle,
@@ -85,6 +104,7 @@ impl Job {
             tool_call_id: self.tool_call_id.clone(),
             status: self.status,
             exit_code: self.exit_code,
+            signal: self.signal.clone(),
             lifecycle: self.lifecycle,
             origin: self.origin,
             stalled: self.stalled,
@@ -155,16 +175,7 @@ fn notice_prefix(id: &str) -> String {
     format!("Background job {id} ")
 }
 
-fn finished_notice(info: &JobInfo, log: &JobLog) -> String {
-    let outcome = match info.status {
-        JobStatus::Exited => info
-            .exit_code
-            .map_or_else(|| "no exit code".into(), |code| format!("exit {code}")),
-        JobStatus::Killed => "killed".into(),
-        JobStatus::TimedOut => "hard timeout".into(),
-        JobStatus::Running | JobStatus::Killing => unreachable!("任务已经结束"),
-    };
-    let seconds = info.duration_ms.unwrap_or(0) / 1000;
+fn read_notice_tail(log: &JobLog) -> (&'static str, String) {
     let (tail, elided) = log
         .read_tail(200)
         .unwrap_or_else(|error| (format!("[E_JOB_LOG] failed to read log: {error}"), false));
@@ -173,8 +184,44 @@ fn finished_notice(info: &JobInfo, log: &JobLog) -> String {
     } else {
         ""
     };
+    (elided, tail)
+}
+
+fn user_killed_notice(info: &JobInfo, log: &JobLog) -> String {
+    let seconds = info.duration_ms.unwrap_or(0) / 1000;
+    let (elided, tail) = read_notice_tail(log);
     format!(
-        "{}finished ({outcome}) after {seconds}s: `{}`\nOutput tail:\n{elided}{tail}\nFull output: {}",
+        "{}was stopped by the user after {seconds}s: `{}`\nOutput tail:\n{elided}{tail}\nFull output: {}",
+        notice_prefix(&info.job_id),
+        info.command,
+        info.log_uri
+    )
+}
+
+fn finished_notice(info: &JobInfo, log: &JobLog, stop_origin: Option<StopOrigin>) -> String {
+    let outcome = match info.status {
+        JobStatus::Exited => match (info.exit_code, info.signal.as_deref()) {
+            (Some(code), _) => format!("exit {code}"),
+            (None, Some(signal)) => format!("terminated by {signal}"),
+            (None, None) => "no exit code".into(),
+        },
+        JobStatus::Killed => match stop_origin {
+            Some(StopOrigin::LoopGuard) => "killed by loop guard".into(),
+            Some(StopOrigin::Cancel) => "cancelled".into(),
+            _ => "killed".into(),
+        },
+        JobStatus::TimedOut => "hard timeout".into(),
+        JobStatus::Running | JobStatus::Killing => unreachable!("任务已经结束"),
+    };
+    let seconds = info.duration_ms.unwrap_or(0) / 1000;
+    let (elided, tail) = read_notice_tail(log);
+    let verb = if info.lifecycle == JobLifecycle::Persistent && info.status == JobStatus::Exited {
+        "(persistent) exited unexpectedly"
+    } else {
+        "finished"
+    };
+    format!(
+        "{}{verb} ({outcome}) after {seconds}s: `{}`\nOutput tail:\n{elided}{tail}\nFull output: {}",
         notice_prefix(&info.job_id),
         info.command,
         info.log_uri
@@ -217,7 +264,7 @@ impl Foreground {
                 },
                 _ = cancel.cancelled(), if !cancelled => {
                     cancelled = true;
-                    if let Err(error) = self.manager.terminate(&self.id) {
+                    if let Err(error) = self.manager.terminate(&self.id, StopOrigin::Cancel) {
                         tracing::warn!(job_id = %self.id, %error, "取消时终止命令失败");
                     }
                 }
@@ -373,7 +420,10 @@ impl Tool for JobTool {
                                     wire(job.lifecycle),
                                     wire(job.origin),
                                     wire(job.status),
-                                    job.exit_code.map_or_else(String::new, |code| format!("({code})")),
+                                    job.exit_code
+                                        .map(|code| format!("({code})"))
+                                        .or_else(|| job.signal.as_deref().map(|signal| format!("({signal})")))
+                                        .unwrap_or_default(),
                                     elapsed_secs(job),
                                     job.stalled,
                                     job.output_elided,
@@ -392,8 +442,7 @@ impl Tool for JobTool {
                 }
                 "kill" => {
                     let id = require_id(args.job_id)?;
-                    let info = ctx.jobs.kill(&id).await?;
-                    ctx.jobs.mark_reported(&ctx.state, &id).await;
+                    let info = ctx.jobs.kill_by_model(&id).await?;
                     format!("{:?}", info.status).into()
                 }
                 "wait" => {
@@ -432,6 +481,7 @@ impl Tool for JobTool {
                         "status": format!("{:?}", waited.info.status),
                         "reason": reason,
                         "exit_code": waited.info.exit_code,
+                        "signal": waited.info.signal,
                         "lifecycle": wire(waited.info.lifecycle),
                         "origin": wire(waited.info.origin),
                         "elapsed_secs": elapsed_secs(&waited.info),

@@ -1074,10 +1074,12 @@ drag_hint = { zh = " drag · click to fold ", en = " drag · click to fold " }
 [tui.job]
 notice = { zh = "Job notice ", en = "Job notice " }
 stalled = { zh = "stalled", en = "stalled" }
-killed = { zh = "killed", en = "killed" }
+stopped = { zh = "stopped", en = "stopped" }
+stopping = { zh = "stopping", en = "stopping" }
 timed_out = { zh = "timed out", en = "timed out" }
 running = { zh = "running", en = "running" }
-finished = { zh = "finished", en = "finished" }
+exited_unexpectedly = { zh = "exited unexpectedly", en = "exited unexpectedly" }
+no_exit_code = { zh = "no exit code", en = "no exit code" }
 exit_fmt = { zh = "exit %{code}", en = "exit %{code}" }
 
 [tui.event]
@@ -1089,6 +1091,10 @@ thinking_truncated = { zh = "\n\n[界面中的 thinking 已截断]\n", en = "\n\
 clm_enabled = { zh = "CLM 实验引擎已启用：model 将自主维护实时 context，首次请求后引擎锁定。", en = "CLM experimental engine enabled: the model manages live context; locked after the first request." }
 exit_code_fmt = { zh = " (exit %{code})", en = " (exit %{code})" }
 job_done_fmt = { zh = "后台任务已结束：%{cmd}%{code}", en = "Background job finished: %{cmd}%{code}" }
+job_stopped_fmt = { zh = "后台任务已停止：%{cmd}", en = "Background job stopped: %{cmd}" }
+job_timed_out_fmt = { zh = "后台任务超时：%{cmd}", en = "Background job timed out: %{cmd}" }
+job_persistent_exited_fmt = { zh = "常驻后台任务意外退出：%{cmd}%{detail}", en = "Persistent background job exited unexpectedly: %{cmd}%{detail}" }
+job_no_exit_code = { zh = "（无退出码）", en = " (no exit code)" }
 error_fmt = { zh = "错误：%{message}%{retryable}", en = "Error: %{message}%{retryable}" }
 retryable = { zh = "（可重试）", en = " (retryable)" }
 empty_finish_reason_fmt = { zh = "模型未返回任何内容（%{reason}），可使用 /retry 重试。", en = "Model returned no output (%{reason}); run /retry to try again." }

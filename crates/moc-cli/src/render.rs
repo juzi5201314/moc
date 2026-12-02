@@ -435,25 +435,7 @@ impl Renderer {
                 );
             }
             SessionUpdate::JobFinished { job } => {
-                let code = job
-                    .exit_code
-                    .map_or_else(String::new, |code| format!(" ({code})"));
-                let status_str = serde_json::to_value(job.status)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| format!("{:?}", job.status));
-                let _ = writeln!(
-                    out,
-                    "{}",
-                    t!(
-                        "cli.render.job_finished",
-                        id = job.job_id,
-                        command = first_line(&job.command),
-                        status = status_str,
-                        code = code,
-                        log = job.log_uri
-                    )
-                );
+                let _ = writeln!(out, "{}", format_job_finished(&job));
             }
             SessionUpdate::UpstreamMismatch { fields, .. } => {
                 let detail = fields
@@ -599,6 +581,40 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().to_owned()
 }
 
+/// 行式 CLI 的后台任务结束行：优先展示退出码，无退出码时展示 `job.signal`；
+/// `persistent` 未经主动停止退出明确标出意外退出状态。
+fn format_job_finished(job: &moc_protocol::methods::JobInfo) -> String {
+    let detail = job.exit_code.map_or_else(
+        || {
+            job.signal
+                .as_deref()
+                .map(str::trim)
+                .filter(|signal| !signal.is_empty())
+                .map_or_else(String::new, |signal| format!(" ({signal})"))
+        },
+        |code| format!(" ({code})"),
+    );
+    let status_str = if job.lifecycle == moc_protocol::methods::JobLifecycle::Persistent
+        && job.status == moc_protocol::methods::JobStatus::Exited
+    {
+        t!("cli.render.job_unexpected_exit").into_owned()
+    } else {
+        serde_json::to_value(job.status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| format!("{:?}", job.status))
+    };
+    t!(
+        "cli.render.job_finished",
+        id = job.job_id,
+        command = first_line(&job.command),
+        status = status_str,
+        code = detail,
+        log = job.log_uri
+    )
+    .into_owned()
+}
+
 /// 计划状态的本地化标签（非交互输出里用于标记状态迁移）。
 fn plan_status_label(status: moc_protocol::methods::PlanStatus) -> std::borrow::Cow<'static, str> {
     match status {
@@ -725,5 +741,63 @@ mod tests {
             }
             other => panic!("应批准：{other:?}"),
         }
+    }
+
+    #[test]
+    fn job_finished_renders_signal_and_unexpected_persistent_exit() {
+        use moc_protocol::methods::{JobInfo, JobLifecycle, JobOrigin, JobStatus};
+
+        moc_i18n::set_locale("zh");
+        let make = |lifecycle, status, exit_code, signal: Option<&str>| JobInfo {
+            job_id: "job_3".into(),
+            command: "npm run dev\nsecond line".into(),
+            description: None,
+            tool_call_id: "call_3".into(),
+            status,
+            exit_code,
+            signal: signal.map(str::to_owned),
+            lifecycle,
+            origin: JobOrigin::Explicit,
+            stalled: false,
+            output_elided: false,
+            started_at_ms: 0,
+            duration_ms: Some(500),
+            log_uri: "artifact://jobs/job_3.log".into(),
+        };
+
+        let signaled = format_job_finished(&make(
+            JobLifecycle::Monitored,
+            JobStatus::Exited,
+            None,
+            Some("SIGTERM"),
+        ));
+        assert!(signaled.contains("exited (SIGTERM)"), "{signaled}");
+
+        let persistent_zero = format_job_finished(&make(
+            JobLifecycle::Persistent,
+            JobStatus::Exited,
+            Some(0),
+            None,
+        ));
+        assert!(persistent_zero.contains("意外退出 (0)"), "{persistent_zero}");
+
+        let persistent_sig = format_job_finished(&make(
+            JobLifecycle::Persistent,
+            JobStatus::Exited,
+            None,
+            Some("SIGKILL"),
+        ));
+        assert!(
+            persistent_sig.contains("意外退出 (SIGKILL)"),
+            "{persistent_sig}"
+        );
+
+        let killed = format_job_finished(&make(
+            JobLifecycle::Persistent,
+            JobStatus::Killed,
+            None,
+            None,
+        ));
+        assert!(killed.contains("killed，日志"), "{killed}");
     }
 }

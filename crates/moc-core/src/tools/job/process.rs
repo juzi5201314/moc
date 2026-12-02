@@ -11,8 +11,10 @@ use super::JobSpec;
 use super::LIVE_TAIL_LINE_CHARS;
 use super::LIVE_TAIL_LINES;
 use super::OBSERVE_INTERVAL;
+use super::StopOrigin;
 use super::finished_notice;
 use super::notice_prefix;
+use super::user_killed_notice;
 use futures_util::future::BoxFuture;
 use moc_protocol::SessionUpdate;
 use moc_protocol::methods::JobInfo;
@@ -107,7 +109,7 @@ impl JobManager {
             completion,
         } = process;
         if self.shutting_down.load(Ordering::Acquire) {
-            group.kill()?;
+            group.kill_force()?;
             return Err(ToolError::new(
                 "E_CANCELLED",
                 "the session is closing; cannot start a command",
@@ -125,6 +127,8 @@ impl JobManager {
             log_uri,
             status: JobStatus::Running,
             exit_code: None,
+            signal: None,
+            stop_origin: None,
             diagnostics: String::new(),
             lifecycle: spec.lifecycle,
             origin,
@@ -178,7 +182,7 @@ impl JobManager {
             tokio::select! {
                 result = &mut completion => return result,
                 _ = ctx.guard.stopped.cancelled() => {
-                    let killed = self.terminate(id);
+                    let killed = self.terminate(id, StopOrigin::LoopGuard);
                     let result = completion.await;
                     if let Err(error) = &killed {
                         tracing::warn!(job_id = %id, %error, "循环保护终止任务失败");
@@ -263,114 +267,274 @@ impl JobManager {
 
     /// 进程结束：落定终态，回给前台等待者或作为后台完成通知送达模型。
     pub(super) async fn settle(&self, ctx: &ToolCtx, id: &str, mut waited: ForegroundResult) {
-        let (info, attached, announce, log) = {
+        enum SettlePlan {
+            /// 前台任务或正在关闭：终态已在第一阶段落定。
+            Done {
+                info: JobInfo,
+                attached: Option<oneshot::Sender<ForegroundResult>>,
+                announce: Announce,
+                closing: bool,
+            },
+            /// 后台任务：先更新 notices/unreported，再统一落定终态并唤醒等待者，消除竞态窗口。
+            Background {
+                info: JobInfo,
+                final_status: JobStatus,
+                exit_code: Option<i32>,
+                signal: Option<String>,
+                diagnostics: String,
+                duration_ms: Option<u64>,
+                stop_origin: Option<StopOrigin>,
+                announce: Announce,
+                log: JobLog,
+            },
+        }
+
+        let closing = self.shutting_down.load(Ordering::Acquire);
+        let plan = {
             let mut jobs = self.jobs.lock();
             let job = jobs.get_mut(id).expect("worker 对应的任务一定已登记");
-            let killed = job.status == JobStatus::Killing;
-            job.status = match &waited {
+            let stop_origin = job.stop_origin;
+            let killed = job.status == JobStatus::Killing || stop_origin.is_some();
+            let final_status = match &waited {
                 _ if killed => JobStatus::Killed,
                 Ok(exit) if exit.timed_out => JobStatus::TimedOut,
                 Ok(_) | Err(_) => JobStatus::Exited,
             };
+            let mut diagnostics = String::new();
             if let Ok(exit) = &mut waited {
                 exit.killed = killed;
-                exit.append_diagnostics(&mut job.diagnostics);
+                exit.append_diagnostics(&mut diagnostics);
             }
-            job.exit_code = match &waited {
+            let exit_code = match &waited {
                 Ok(exit) if !killed && !exit.timed_out => exit.code(),
                 _ => None,
             };
-            job.duration_ms =
+            let signal = match &waited {
+                Ok(exit) if !killed && !exit.timed_out => exit.signal_name(),
+                _ => None,
+            };
+            let duration_ms =
                 Some(u64::try_from(job.started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+            // 立即释放进程组句柄并摘下前台通道，防止结算窗口内再次 terminate/detach。
             job.group = None;
-            job.permit = None;
-            job.stalled = false;
             let attached = job.attached.take();
-            let parts = (job.info(), attached, job.announce.clone(), job.log.clone());
-            Self::evict_finished(&mut jobs);
-            parts
+            let info = JobInfo {
+                status: final_status,
+                exit_code,
+                signal: signal.clone(),
+                stalled: false,
+                duration_ms,
+                ..job.info()
+            };
+            let announce = job.announce.clone();
+            if attached.is_some() || closing {
+                job.status = final_status;
+                job.exit_code = exit_code;
+                job.signal = signal;
+                job.diagnostics = diagnostics;
+                job.duration_ms = duration_ms;
+                job.permit = None;
+                job.stalled = false;
+                Self::evict_finished(&mut jobs);
+                SettlePlan::Done {
+                    info,
+                    attached,
+                    announce,
+                    closing,
+                }
+            } else {
+                SettlePlan::Background {
+                    info,
+                    final_status,
+                    exit_code,
+                    signal,
+                    diagnostics,
+                    duration_ms,
+                    stop_origin,
+                    announce,
+                    log: job.log.clone(),
+                }
+            }
         };
-        self.changed.notify_waiters();
+
         if let Err(error) = &waited {
             tracing::warn!(job_id = %id, %error, "等待任务结束失败");
         }
-        let closing = self.shutting_down.load(Ordering::Acquire);
-        if let Some(attached) = attached {
-            // 等待者已被丢弃（提示被中止）时结果无人接收，属于正常收尾。
-            let _ = attached.send(waited);
-            if !closing {
+
+        match plan {
+            SettlePlan::Done {
+                info,
+                attached,
+                announce,
+                closing,
+            } => {
+                self.changed.notify_waiters();
+                if let Some(attached) = attached {
+                    // 等待者已被丢弃（提示被中止）时结果无人接收，属于正常收尾。
+                    let _ = attached.send(waited);
+                }
+                if !closing {
+                    announce
+                        .send(SessionUpdate::JobFinished { job: info })
+                        .await;
+                }
+            }
+            SettlePlan::Background {
+                info,
+                final_status,
+                exit_code,
+                signal,
+                diagnostics,
+                duration_ms,
+                stop_origin,
+                announce,
+                log,
+            } => {
+                let shutting_down = self.shutting_down.load(Ordering::Acquire);
+                let should_wake = if shutting_down {
+                    false
+                } else {
+                    match stop_origin {
+                        Some(StopOrigin::ModelKill) => {
+                            // 模型主动停止：清理同任务未送达的旧停滞提醒，不写新通知、不入 unreported、不唤醒。
+                            let mut state = ctx.state.lock().await;
+                            let prefix = notice_prefix(id);
+                            state
+                                .notices
+                                .retain(|notice| !notice.text.starts_with(&prefix));
+                            false
+                        }
+                        Some(StopOrigin::UserKill) => {
+                            // 用户主动停止：写通知供下次对话同步上下文与历史回放，但不入 unreported、不主动唤醒。
+                            let mut notice = user_killed_notice(&info, &log);
+                            if let Ok(exit) = &waited {
+                                exit.append_diagnostics(&mut notice);
+                            }
+                            let mut state = ctx.state.lock().await;
+                            let prefix = notice_prefix(id);
+                            state
+                                .notices
+                                .retain(|notice| !notice.text.starts_with(&prefix));
+                            state.notices.push(crate::session::state::SessionNotice {
+                                text: notice,
+                                job: Some(info.clone()),
+                            });
+                            false
+                        }
+                        Some(StopOrigin::Shutdown) => false,
+                        None | Some(StopOrigin::LoopGuard) | Some(StopOrigin::Cancel) => {
+                            let mut notice = finished_notice(&info, &log, stop_origin);
+                            if let Ok(exit) = &waited {
+                                exit.append_diagnostics(&mut notice);
+                            }
+                            let mut state = ctx.state.lock().await;
+                            let prefix = notice_prefix(id);
+                            state
+                                .notices
+                                .retain(|notice| !notice.text.starts_with(&prefix));
+                            state.notices.push(crate::session::state::SessionNotice {
+                                text: notice,
+                                job: Some(info.clone()),
+                            });
+                            self.unreported.lock().insert(id.to_owned());
+                            true
+                        }
+                    }
+                };
+                let advance_cursor =
+                    matches!(stop_origin, Some(StopOrigin::ModelKill | StopOrigin::UserKill));
+                {
+                    let mut jobs = self.jobs.lock();
+                    if let Some(job) = jobs.get_mut(id) {
+                        job.status = final_status;
+                        job.exit_code = exit_code;
+                        job.signal = signal;
+                        job.diagnostics = diagnostics;
+                        job.duration_ms = duration_ms;
+                        job.permit = None;
+                        job.stalled = false;
+                        if advance_cursor {
+                            job.read_cursor = job.log.bytes_seen();
+                        }
+                    }
+                    Self::evict_finished(&mut jobs);
+                }
+                self.changed.notify_waiters();
+                if shutting_down {
+                    return;
+                }
+                crate::service::plugin_events::job_finished(
+                    &ctx.plugins,
+                    &ctx.plugin_call_context(),
+                    id,
+                    &info.command,
+                    info.exit_code,
+                    info.signal.as_deref(),
+                    &info.log_uri,
+                )
+                .await;
                 announce
                     .send(SessionUpdate::JobFinished { job: info })
                     .await;
+                if should_wake {
+                    crate::service::prompt::wake_for_jobs(
+                        Arc::clone(&ctx.core),
+                        ctx.request.clone(),
+                        ctx.session_id.clone(),
+                    )
+                    .await;
+                }
             }
-            return;
         }
-        if closing {
-            return;
-        }
-        let mut notice = finished_notice(&info, &log);
-        if let Ok(exit) = &waited {
-            exit.append_diagnostics(&mut notice);
-        }
-        {
-            let mut state = ctx.state.lock().await;
-            let prefix = notice_prefix(id);
-            state
-                .notices
-                .retain(|notice| !notice.text.starts_with(&prefix));
-            state.notices.push(crate::session::state::SessionNotice {
-                text: notice,
-                job: Some(info.clone()),
-            });
-            self.unreported.lock().insert(id.to_owned());
-        }
-        crate::service::plugin_events::job_finished(
-            &ctx.plugins,
-            &ctx.plugin_call_context(),
-            id,
-            &info.command,
-            info.exit_code,
-            &info.log_uri,
-        )
-        .await;
-        announce
-            .send(SessionUpdate::JobFinished { job: info })
-            .await;
-        crate::service::prompt::wake_for_jobs(
-            Arc::clone(&ctx.core),
-            ctx.request.clone(),
-            ctx.session_id.clone(),
-        )
-        .await;
     }
 
-    /// 给运行中的任务发终止信号；返回状态变化后的快照。已结束的任务原样返回。
-    pub(super) fn terminate(&self, id: &str) -> Result<Option<(JobInfo, Announce)>, ToolError> {
+    /// 给运行中的任务发终止信号；返回状态变化后的快照。已结束或已在终止中的任务返回 `None`。
+    pub(super) fn terminate(
+        &self,
+        id: &str,
+        origin: StopOrigin,
+    ) -> Result<Option<(JobInfo, Announce)>, ToolError> {
         let mut jobs = self.jobs.lock();
         let job = jobs
             .get_mut(id)
             .ok_or_else(|| ToolError::new("E_JOB_NOT_FOUND", format!("unknown job `{id}`")))?;
-        if job.status != JobStatus::Running {
+        let Some(group) = job.group.as_ref() else {
+            // 进程组已释放（任务已结束或正在结算），不再发信号或改写停止来源。
             return Ok(None);
+        };
+        match job.status {
+            JobStatus::Running => {
+                match origin {
+                    StopOrigin::ModelKill | StopOrigin::UserKill | StopOrigin::Cancel => {
+                        group.terminate_graceful()?;
+                    }
+                    StopOrigin::LoopGuard | StopOrigin::Shutdown => {
+                        group.kill_force()?;
+                    }
+                }
+                job.stop_origin = Some(origin);
+                job.status = JobStatus::Killing;
+                Ok(Some((job.info(), job.announce.clone())))
+            }
+            JobStatus::Killing
+                if matches!(origin, StopOrigin::LoopGuard | StopOrigin::Shutdown) =>
+            {
+                // 已在优雅停止宽限内收到强杀来源：立即升级强杀，保留原有停止来源。
+                group.kill_force()?;
+                Ok(None)
+            }
+            _ => Ok(None),
         }
-        job.group
-            .as_ref()
-            .expect("运行中的任务一定持有进程组")
-            .kill()?;
-        job.status = JobStatus::Killing;
-        Ok(Some((job.info(), job.announce.clone())))
     }
 
     pub async fn kill_all(&self) {
         self.shutting_down.store(true, Ordering::Release);
         for job in self.jobs.lock().values_mut() {
-            if job.status == JobStatus::Running {
+            if !job.status.is_terminal() {
+                job.stop_origin.get_or_insert(StopOrigin::Shutdown);
                 job.status = JobStatus::Killing;
-                if let Err(error) = job
-                    .group
-                    .as_ref()
-                    .expect("运行中的任务一定持有进程组")
-                    .kill()
+                if let Some(group) = &job.group
+                    && let Err(error) = group.kill_force()
                 {
                     tracing::warn!(job_id = %job.id, pid = ?job.pid, %error, "终止任务失败");
                 }

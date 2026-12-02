@@ -510,3 +510,94 @@ it("skill 工具行优先保留 name 不被长描述挤占，次级描述单独�
   expect(nameEl.parentElement?.className).toContain("overflow-hidden");
   view.unmount();
 });
+
+it("前后台与历史回放 bash 语义一致：非零退出和信号终止仅尾注警示且可展开，停止中性，超时与常驻退出标红", () => {
+  usePrefs.setState({ toolDetail: "hidden" });
+  const view = render(
+    <ActivityGroup
+      blocks={[
+        tool("bash", {
+          id: "exit-nonzero",
+          status: "error",
+          isError: true,
+          arguments: '{"description":"Run rg check","command":"rg missing"}',
+          result: "no matches\n(exit 1)",
+        }),
+        tool("bash", {
+          id: "sig-term",
+          status: "error",
+          isError: true,
+          arguments: '{"description":"Signal job","command":"sleep 10"}',
+          result: "interrupted\n(terminated by signal SIGTERM)",
+        }),
+        tool("bash", {
+          id: "timed-out",
+          status: "error",
+          isError: true,
+          arguments: '{"description":"Slow command","command":"sleep 99"}',
+          result: "partial\n(killed after 30s timeout)",
+        }),
+        {
+          kind: "bash",
+          id: "manual-cancelled",
+          command: "sleep 30",
+          output: "\n[Command cancelled]",
+          status: "cancelled",
+          isError: false,
+          atMs: 1,
+        },
+        tool("bash", {
+          id: "persistent-exit0",
+          status: "error",
+          isError: true,
+          arguments: '{"description":"Dev server","command":"pnpm dev"}',
+          job: {
+            job_id: "job_p",
+            tool_call_id: "persistent-exit0",
+            command: "pnpm dev",
+            description: "Dev server",
+            status: "exited",
+            exit_code: 0,
+            lifecycle: "persistent",
+            origin: "explicit",
+            stalled: false,
+            output_elided: false,
+            started_at_ms: 1,
+            duration_ms: 1200,
+            log_uri: "artifact://jobs/job_p.log",
+          },
+        }),
+      ]}
+      live={false}
+      sessionId="bash-semantics"
+    />,
+  );
+
+  // 普通非零退出：动词不染红、无红叉，仅尾注 exit 1 为 text-warn，且点击可展开查看输出
+  const nonZeroRow = view.getByRole("button", { name: /Bash Run rg check/ }).parentElement;
+  expect(nonZeroRow?.innerHTML).not.toContain("text-destructive");
+  expect(view.getByText("exit 1").className).toContain("text-warn");
+  fireEvent.click(view.getByRole("button", { name: /Bash Run rg check/ }));
+  expect(view.getByText(/no matches/)).toBeTruthy();
+
+  // 信号终止：非失败，尾注 SIGTERM 为 text-warn
+  const sigRow = view.getByRole("button", { name: /Bash Signal job/ }).parentElement;
+  expect(sigRow?.innerHTML).not.toContain("text-destructive");
+  expect(view.getByText("SIGTERM").className).toContain("text-warn");
+
+  // 超时：明确失败，标 text-destructive
+  const timeoutRow = view.getByRole("button", { name: /Bash Slow command/ }).parentElement;
+  expect(timeoutRow?.innerHTML).toContain("text-destructive");
+  expect(view.getByText("timeout").className).toContain("text-destructive");
+
+  // 手动命令取消：中性 Cancelled，无红叉
+  const cancelledRow = view.getByRole("button", { name: /! Bash sleep 30/ }).parentElement;
+  expect(cancelledRow?.innerHTML).not.toContain("text-destructive");
+  expect(view.getByText("Cancelled").className).toContain("text-text-tertiary");
+
+  // persistent 服务意外退出（即使 exit 0）：明确失败，标 text-destructive
+  const persistentRow = view.getByRole("button", { name: /Bash Dev server/ }).parentElement;
+  expect(persistentRow?.innerHTML).toContain("text-destructive");
+  expect(view.getByText("exited unexpectedly · exit 0").className).toContain("text-destructive");
+  view.unmount();
+});

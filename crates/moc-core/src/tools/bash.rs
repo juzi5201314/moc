@@ -409,7 +409,7 @@ pub(crate) async fn run_manual(
             true,
         )),
         _ = cancel.cancelled() => {
-            process.group.kill()?;
+            process.group.terminate_graceful()?;
             process.completion.await?;
             let mut outcome = ToolOutcome::success(ToolOutput::File {
                 path: output_path,
@@ -457,6 +457,9 @@ fn exit_outcome(
         suffix,
     });
     outcome.is_error = result.timed_out || result.killed || code != Some(0);
+    if result.killed && !result.timed_out {
+        outcome.status = Some(moc_protocol::ToolStatus::Cancelled);
+    }
     outcome.error_code = if result.timed_out {
         Some("E_TIMEOUT".into())
     } else if result.killed {
@@ -632,6 +635,54 @@ mod tests {
             dir.path().canonicalize().unwrap()
         );
         assert!(resolve_cwd(dir.path(), Some("missing")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_outcome_marks_killed_as_cancelled_and_preserves_nonzero_error() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.log");
+
+        // 主动停止（killed）落 ToolStatus::Cancelled，不落 Error。
+        let mut killed = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(libc::SIGTERM),
+            false,
+            "",
+            false,
+        );
+        killed.killed = true;
+        let outcome = exit_outcome(
+            path.clone(),
+            killed,
+            10,
+            moc_protocol::SessionPermission::Full,
+            crate::config::OnDenied::Ask,
+            true,
+        );
+        assert_eq!(outcome.status, Some(moc_protocol::ToolStatus::Cancelled));
+        assert!(outcome.is_error);
+        assert_eq!(outcome.error_code.as_deref(), Some("E_KILLED"));
+
+        // 普通非零退出保持 is_error=true + E_BASH_EXIT，确保 PTC 异常控制流不断。
+        let nonzero = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(7 << 8),
+            false,
+            "",
+            false,
+        );
+        let outcome = exit_outcome(
+            path,
+            nonzero,
+            10,
+            moc_protocol::SessionPermission::Full,
+            crate::config::OnDenied::Ask,
+            true,
+        );
+        assert_eq!(outcome.status, None);
+        assert!(outcome.is_error);
+        assert_eq!(outcome.error_code.as_deref(), Some("E_BASH_EXIT"));
     }
 }
 

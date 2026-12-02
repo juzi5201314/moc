@@ -67,6 +67,9 @@ pub struct JobInfo {
     /// 仅 `exited` 时可能有值；被信号杀死时为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    /// 仅非主动停止且非超时的信号终止时有值（规范信号名如 `"SIGTERM"`、`"SIGKILL"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
     pub lifecycle: JobLifecycle,
     pub origin: JobOrigin,
     /// monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。
@@ -181,6 +184,7 @@ mod tests {
             tool_call_id: "call_1".into(),
             status: JobStatus::Running,
             exit_code: None,
+            signal: None,
             lifecycle: JobLifecycle::Monitored,
             origin: JobOrigin::AutoBackground,
             stalled: false,
@@ -197,6 +201,37 @@ mod tests {
                 "stalled": false, "output_elided": false, "started_at_ms": 1,
                 "log_uri": "artifact://jobs/job_1.log"
             })
+        );
+    }
+
+    #[test]
+    fn job_info_deserializes_legacy_json_without_signal_and_roundtrips_signal() {
+        // 历史持久化记录不含 signal 字段，反序列化应默认补 None。
+        let legacy = json!({
+            "job_id": "job_1",
+            "command": "sleep 10",
+            "tool_call_id": "call_1",
+            "status": "exited",
+            "lifecycle": "monitored",
+            "origin": "explicit",
+            "stalled": false,
+            "output_elided": false,
+            "started_at_ms": 1,
+            "duration_ms": 500,
+            "log_uri": "artifact://jobs/job_1.log"
+        });
+        let decoded: JobInfo = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.signal, None);
+
+        let with_signal = JobInfo {
+            signal: Some("SIGTERM".into()),
+            ..decoded
+        };
+        let encoded = serde_json::to_value(&with_signal).unwrap();
+        assert_eq!(encoded["signal"], "SIGTERM");
+        assert_eq!(
+            serde_json::from_value::<JobInfo>(encoded).unwrap(),
+            with_signal
         );
     }
 }

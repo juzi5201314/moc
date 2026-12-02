@@ -7,6 +7,8 @@ use super::agent_tools::message_receipts;
 use super::agent_tools::wait_result;
 use super::messages::outcome_label;
 use super::structured_tools::tool_count_spans;
+use super::tool_content::BashOutcome;
+use super::tool_content::bash_outcome;
 use super::tool_content::prefer_builtin_redirect;
 use super::tool_content::tool_is_error;
 use crate::theme::Theme;
@@ -76,6 +78,14 @@ pub(super) fn tool_title_tail(tool: &ToolCallBlock, theme: &Theme) -> Vec<Span<'
         )];
     }
     let mut tail: Vec<Span<'static>> = Vec::new();
+    let push_sep = |tail: &mut Vec<Span<'static>>| {
+        if !tail.is_empty() {
+            tail.push(Span::styled(
+                labels::SEP.to_owned(),
+                Style::new().fg(theme.gray_dim),
+            ));
+        }
+    };
     // grep／find 的计数进尾列：非完整档没有正文，计数不能在转写里消失。
     if !tool_is_error(tool)
         && let Some(result) = tool.result.as_deref()
@@ -83,13 +93,28 @@ pub(super) fn tool_title_tail(tool: &ToolCallBlock, theme: &Theme) -> Vec<Span<'
     {
         tail.extend(spans);
     }
+    // 前台 bash 非零退出 / 信号终止 / 超时 / 主动停止与通用取消态的尾注。
+    if let Some(outcome) = bash_outcome(tool) {
+        push_sep(&mut tail);
+        let (text, color) = match outcome {
+            BashOutcome::NonZeroExit(code) => (
+                t!("tui.job.exit_fmt", code = code).into_owned(),
+                theme.accent_warning,
+            ),
+            BashOutcome::Signal(signal) => (signal, theme.accent_warning),
+            BashOutcome::TimedOut => (t!("tui.job.timed_out").into_owned(), theme.accent_error),
+            BashOutcome::Killed => (labels::status::STOPPED.to_owned(), theme.gray_bright),
+        };
+        tail.push(Span::styled(text, Style::new().fg(color)));
+    } else if !tool.running && tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled) {
+        push_sep(&mut tail);
+        tail.push(Span::styled(
+            labels::status::CANCELLED.to_owned(),
+            Style::new().fg(theme.gray_bright),
+        ));
+    }
     if let Some(ms) = tool.duration_ms {
-        if !tail.is_empty() {
-            tail.push(Span::styled(
-                labels::SEP.to_owned(),
-                Style::new().fg(theme.gray_dim),
-            ));
-        }
+        push_sep(&mut tail);
         tail.push(Span::styled(
             labels::duration(ms),
             Style::new().fg(theme.gray_dim),
@@ -598,7 +623,8 @@ fn agent_summary_spans(tool: &ToolCallBlock, args: &Value, theme: &Theme) -> Vec
     }
 }
 
-/// 成员行尾的状态列：失败 `✘` 与耗时（todo 是完成进度）；无正文的记账工具（skill 等）不报。
+/// 成员行尾的状态列：故障 `✘` / 建议 `→` / 信号告警 `▲` 与尾注（耗时、exit N、todo 进度）；
+/// 无正文的记账工具（skill 等）不报耗时。
 pub(super) fn batch_member_tail(tool: &ToolCallBlock, theme: &Theme) -> Vec<Span<'static>> {
     let mut tail = Vec::new();
     if tool_is_error(tool) {
@@ -608,6 +634,8 @@ pub(super) fn batch_member_tail(tool: &ToolCallBlock, theme: &Theme) -> Vec<Span
             ("✘", theme.accent_error)
         };
         tail.push(Span::styled(mark, Style::new().fg(color)));
+    } else if matches!(bash_outcome(tool), Some(BashOutcome::Signal(_))) {
+        tail.push(Span::styled("▲", Style::new().fg(theme.accent_warning)));
     }
     if tool.has_body() {
         let spans = tool_title_tail(tool, theme);
