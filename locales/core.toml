@@ -1493,6 +1493,16 @@ plugin_prefix = { zh = "插件 `%{plugin}`：", en = "Plugin `%{plugin}`: " }
 # 会话工作区运行态通知：单行精简格式，且保留 `%{secs}s 后重试` / `%{secs}s (` 锚点兼容 TUI 倒计时解析
 retry_notice = { zh = "%{secs}s 后重试（%{attempt}/%{max}），已丢弃未完成输出 · %{message}", en = "Retrying in %{secs}s (%{attempt}/%{max}), partial output discarded · %{message}" }
 request_retry_notice = { zh = "%{secs}s 后重试（%{attempt}/%{max}）· %{message}", en = "Retrying in %{secs}s (%{attempt}/%{max}) · %{message}" }
+empty_response = { zh = "上游返回了空响应（无输出内容，结束原因：%{reason}）", en = "Upstream returned an empty response (no output content, finish reason: %{reason})" }
+empty_response_detail = { zh = "上游说明：%{detail}", en = "Upstream detail: %{detail}" }
+empty_response_stats = { zh = "模型：%{model}，输入 %{input} tokens，输出 %{output} tokens%{reasoning}%{images}", en = "Model: %{model}, input %{input} tokens, output %{output} tokens%{reasoning}%{images}" }
+empty_response_stats_reasoning = { zh = "，思考 %{tokens} tokens", en = ", reasoning %{tokens} tokens" }
+empty_response_stats_images = { zh = "，请求含 %{count} 张图片", en = ", request includes %{count} image(s)" }
+empty_response_hint_images = { zh = "若纯文字正常但带图无输出，请检查上游代理/网关对该模型多模态请求的处理与日志。", en = "If text-only prompts succeed while image prompts return empty output, check the upstream proxy/gateway's multimodal handling and logs for this model." }
+empty_response_hint = { zh = "这通常表示上游服务或代理提前结束了响应；请检查上游日志或稍后重试。", en = "This usually means the upstream service or proxy ended the response early; check upstream logs or retry later." }
+blocked_response_refusal = { zh = "模型拒绝了本次请求（未输出内容）%{detail}", en = "Model refused this request (no output)%{detail}" }
+blocked_response_filter = { zh = "上游内容安全策略拦截了本次响应（未输出内容）%{detail}", en = "Upstream content filter blocked this response (no output)%{detail}" }
+blocked_response_detail = { zh = "：%{detail}", en = ": %{detail}" }
 slow_request_warn = { zh = "已等待 model 响应 %{secs}s，请求仍在进行", en = "Waiting %{secs}s for model response; request continues" }
 tool_loop_redirect = { zh = "检测到无进展的工具循环，已引导 model 一次：%{detail}", en = "No-progress tool loop detected; redirected model once: %{detail}" }
 thinking_sig_stripped = { zh = "上游拒绝了历史 thinking 签名（thinking_signature_invalid），已移除旧 thinking 块并重试", en = "Upstream rejected historical thinking signature (thinking_signature_invalid); stripped old thinking blocks and retried" }

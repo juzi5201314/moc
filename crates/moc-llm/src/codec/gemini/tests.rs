@@ -175,7 +175,7 @@ fn encodes_system_tools_reordered_results_images_and_thought_signatures() {
         body["contents"][1]["parts"][2],
         json!({"functionCall": {"id": "fc_2", "name": "read", "args": {"path": "b.rs"}}})
     );
-    // 工具结果与 custom 提醒合并到同一个 user turn，且 fc_1 排在 fc_2 之前，紧跟其图片。
+    // 工具结果与 custom 提醒合并到同一个 user turn；全部 functionResponse 连续按调用顺序排列，工具图片紧跟其后。
     let tool_parts = body["contents"][2]["parts"].as_array().unwrap();
     assert_eq!(body["contents"][2]["role"], "user");
     assert_eq!(
@@ -184,11 +184,11 @@ fn encodes_system_tools_reordered_results_images_and_thought_signatures() {
     );
     assert_eq!(
         tool_parts[1],
-        json!({"inlineData": {"mimeType": "image/png", "data": "AAAA"}})
+        json!({"functionResponse": {"id": "fc_2", "name": "read", "response": {"output": "B"}}})
     );
     assert_eq!(
         tool_parts[2],
-        json!({"functionResponse": {"id": "fc_2", "name": "read", "response": {"output": "B"}}})
+        json!({"inlineData": {"mimeType": "image/png", "data": "AAAA"}})
     );
     assert_eq!(tool_parts[3], json!({"text": "runtime note"}));
 
@@ -568,4 +568,34 @@ async fn stream_decodes_trailing_usage_and_rejects_premature_eof() {
     let stream = ChatStream::new(Box::pin(Chunks(VecDeque::from(broken))), &cfg, &req);
     let err = stream.finish().await.unwrap_err();
     assert!(matches!(err, LlmError::Stream(_)), "{err:?}");
+
+    // promptFeedback 与 finishMessage 诊断信息须保留在 ChatResponse::finish_detail。
+    let blocked_frames = vec![Ok(Bytes::from(
+        "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\",\"blockReasonMessage\":\"Blocked image\",\"safetyRatings\":[{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"blocked\":true}]}}\n\n",
+    ))];
+    let stream = ChatStream::new(Box::pin(Chunks(VecDeque::from(blocked_frames))), &cfg, &req);
+    let resp = stream.finish().await.expect("拦截帧带终态信号");
+    assert_eq!(resp.finish_reason, FinishReason::ContentFilter);
+    let detail = resp.finish_detail.as_deref().unwrap_or("");
+    assert!(detail.contains("blockReason=SAFETY: Blocked image"), "{detail}");
+    assert!(detail.contains("HARM_CATEGORY_DANGEROUS_CONTENT"), "{detail}");
+
+    let raw_finish_msg = json!({
+        "candidates": [{
+            "content": {"role": "model", "parts": []},
+            "finishReason": "OTHER",
+            "finishMessage": "Upstream gateway returned empty candidate"
+        }]
+    });
+    let decoded = decode_response(
+        &cfg,
+        &ChatRequest::default(),
+        raw_finish_msg.to_string().as_bytes(),
+    )
+    .expect("解码成功");
+    assert_eq!(decoded.finish_reason, FinishReason::Other("OTHER".into()));
+    assert_eq!(
+        decoded.finish_detail.as_deref(),
+        Some("Upstream gateway returned empty candidate")
+    );
 }

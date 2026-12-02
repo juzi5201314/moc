@@ -136,6 +136,8 @@ export const zh = {
   "th.retry_short": "Retry",
   "th.retry_in": "Retry in {n}s",
   "th.retry_attempt": "Retry in {n}s ({attempt}/{max})",
+  "th.empty_reply": "模型未返回任何内容",
+  "th.empty_reply_reason": "模型未返回任何内容（{reason}）",
   "th.details": "Details",
   "th.expand": "Expand",
   "th.collapse": "Collapse",

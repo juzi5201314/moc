@@ -159,6 +159,8 @@ export type Block =
       model?: string;
       durationMs?: number;
       finishReason?: FinishReason;
+      /** 历史回放中记录到无可见内容的空 assistant 回复，用于明确提示而非静默留白。 */
+      empty?: boolean;
       atMs: number;
     };
 
@@ -656,6 +658,15 @@ export function entriesToBlocks(
             id: nextId(),
             model: entry.response?.model,
             atMs: entry.at_ms,
+          });
+        } else if (!hasText && !hasToolCall && !lastReasoning) {
+          // 兼容历史日志中已落库的空 assistant 回复：保留空尾注以明确提示并支持重试。
+          blocks.push({
+            kind: "footer",
+            id: nextId(),
+            model: entry.response?.model,
+            atMs: entry.at_ms,
+            empty: true,
           });
         }
         break;

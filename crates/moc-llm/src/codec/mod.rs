@@ -330,6 +330,11 @@ pub(crate) trait StreamDecoder: Send {
     fn has_terminal_signal(&self) -> bool {
         self.is_terminated()
     }
+
+    /// 上游在终态附带的补充诊断说明（如 Gemini 的 `promptFeedback.blockReason` / `finishMessage`）。
+    fn finish_detail(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 按协议构造流式解码器。

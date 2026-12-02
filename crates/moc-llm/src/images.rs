@@ -1,4 +1,5 @@
 //! 所有入口共用的发送前图片预处理；仅改请求副本，原始会话保留高清图片。
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Mutex;
@@ -474,15 +475,48 @@ fn dimensions(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
-fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmError> {
+/// 校验内联图片可被本地解码且未超过体积与像素上限；远端 URL 原样放行。
+///
+/// 供 `moc-core` 在用户消息或工具图片落库前预检，避免损坏或不受支持的格式污染会话历史。
+pub fn validate_image(source: &ImageSource) -> Result<(), LlmError> {
     let Some((_, data)) = inline(source)? else {
-        return Ok(source.clone());
+        return Ok(());
     };
-    if data.len() > MAX_INPUT_BYTES.div_ceil(3) * 4 {
+    let (_, bytes) = decode_base64(data)?;
+    decode_image_bytes(&bytes)?;
+    Ok(())
+}
+
+/// 校验原始图片字节可被本地解码且未超过体积与像素上限。
+pub fn validate_image_bytes(bytes: &[u8]) -> Result<(), LlmError> {
+    decode_image_bytes(bytes)?;
+    Ok(())
+}
+
+fn decode_base64(data: &str) -> Result<(Cow<'_, str>, Vec<u8>), LlmError> {
+    // 常见输入不含空白时零分配直解；兼容 MCP/ACP 等按 MIME 折行的 Base64。
+    let compact: Cow<'_, str> = if data.bytes().any(|b| b.is_ascii_whitespace()) {
+        Cow::Owned(data.chars().filter(|c| !c.is_ascii_whitespace()).collect())
+    } else {
+        Cow::Borrowed(data)
+    };
+    if compact.len() > MAX_INPUT_BYTES.div_ceil(3) * 4 {
         return Err(image_error(t!("llm.img.image_too_large")));
     }
-    let bytes = STANDARD.decode(data).map_err(image_error)?;
-    let mut reader = ImageReader::new(Cursor::new(&bytes))
+    let bytes = STANDARD.decode(compact.as_bytes()).map_err(image_error)?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(image_error(t!("llm.img.image_too_large")));
+    }
+    Ok((compact, bytes))
+}
+
+fn decode_image_bytes(
+    bytes: &[u8],
+) -> Result<(ImageFormat, image::metadata::Orientation, DynamicImage), LlmError> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(image_error(t!("llm.img.image_too_large")));
+    }
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(image_error)?;
     let format = reader
@@ -497,7 +531,16 @@ fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmErro
         return Err(image_error(t!("llm.img.pixels_cap")));
     }
     let orientation = decoder.orientation().map_err(image_error)?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    let image = DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    Ok((format, orientation, image))
+}
+
+fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmError> {
+    let Some((_, data)) = inline(source)? else {
+        return Ok(source.clone());
+    };
+    let (compact, bytes) = decode_base64(data)?;
+    let (format, orientation, mut image) = decode_image_bytes(&bytes)?;
     image.apply_orientation(orientation);
     let (width, height) = dimensions(image.width(), image.height());
     let resized = (width, height) != (image.width(), image.height());
@@ -510,18 +553,21 @@ fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmErro
     if original_ok && bytes.len() <= budget.min(MAX_IMAGE_BYTES / 4) {
         return Ok(ImageSource::Base64 {
             media_type: format.to_mime_type().into(),
-            data: data.into(),
+            data: compact.into_owned(),
         });
     }
     if resized {
         image = image.resize_exact(width, height, image::imageops::FilterType::Lanczos3);
     }
+    // 透明通道可能全为 255；这样的截图可用 JPEG，实际透明像素必须保留。
+    let alpha =
+        image.color().has_alpha() && image.to_rgba8().pixels().any(|pixel| pixel.0[3] != 255);
     let original = if original_ok {
         Some((bytes, format.to_mime_type()))
     } else {
         None
     };
-    let mut best = encode_candidates(&image, original, budget)?;
+    let mut best = encode_candidates(&image, alpha, original, budget)?;
     let mut final_dimensions = (width, height);
     // 保留至少初始预览的 70% 边长，质量不低于 60；不为塞满上下文无限缩成小图。
     for scale in [0.85, 0.70] {
@@ -531,10 +577,40 @@ fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmErro
         let width = (width as f64 * scale).round().max(1.0) as u32;
         let height = (height as f64 * scale).round().max(1.0) as u32;
         let smaller = image.resize_exact(width, height, image::imageops::FilterType::Lanczos3);
-        let candidate = encode_candidates(&smaller, None, budget)?;
+        let candidate = encode_candidates(&smaller, alpha, None, budget)?;
         if candidate.0.len() < best.0.len() {
             best = candidate;
             final_dimensions = (width, height);
+        }
+    }
+    // 透明截图优先保留 PNG 以提升代理/网关兼容性；仅当 PNG 缩到 70% 仍超出预算时，回退无损 WebP。
+    if alpha && best.0.len() > budget {
+        for scale in [1.0, 0.85, 0.70] {
+            let (target_w, target_h, candidate_img) = if scale == 1.0 {
+                (width, height, Cow::Borrowed(&image))
+            } else {
+                let w = (width as f64 * scale).round().max(1.0) as u32;
+                let h = (height as f64 * scale).round().max(1.0) as u32;
+                (
+                    w,
+                    h,
+                    Cow::Owned(image.resize_exact(w, h, image::imageops::FilterType::Lanczos3)),
+                )
+            };
+            let mut webp = Cursor::new(Vec::new());
+            candidate_img
+                .write_to(&mut webp, ImageFormat::WebP)
+                .map_err(image_error)?;
+            let webp_bytes = webp.into_inner();
+            if webp_bytes.len() <= budget {
+                best = (webp_bytes, "image/webp");
+                final_dimensions = (target_w, target_h);
+                break;
+            }
+            if webp_bytes.len() < best.0.len() {
+                best = (webp_bytes, "image/webp");
+                final_dimensions = (target_w, target_h);
+            }
         }
     }
     let (bytes, media) = best;
@@ -555,24 +631,16 @@ fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmErro
 
 fn encode_candidates(
     image: &DynamicImage,
+    alpha: bool,
     mut best: Option<(Vec<u8>, &'static str)>,
     budget: usize,
 ) -> Result<(Vec<u8>, &'static str), LlmError> {
-    // 透明通道可能全为 255；这样的截图可用 JPEG，实际透明像素必须保留。
-    let rgba = image.to_rgba8();
-    let alpha = rgba.pixels().any(|pixel| pixel.0[3] != 255);
     let mut png = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(rgba)
+    image
         .write_to(&mut png, ImageFormat::Png)
         .map_err(image_error)?;
     keep_smallest(&mut best, png.into_inner(), "image/png");
-    if alpha {
-        let mut webp = Cursor::new(Vec::new());
-        image
-            .write_to(&mut webp, ImageFormat::WebP)
-            .map_err(image_error)?;
-        keep_smallest(&mut best, webp.into_inner(), "image/webp");
-    } else {
+    if !alpha {
         let rgb = image.to_rgb8();
         for quality in [85, 75, 60] {
             let mut jpeg = Vec::new();

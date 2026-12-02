@@ -80,9 +80,19 @@ fn turn_completed_only_accepts_positive_markers() {
             1,
         )]));
     }
-    // assistant 带工具调用（即使标了 Stop 也不认）与空 transcript。
+    // assistant 带工具调用（即使标了 Stop 也不认）、空回复与空 transcript。
     assert!(!turn_completed(&[message_entry(
         assistant_call("call_a"),
+        Some(FinishReason::Stop),
+        1,
+    )]));
+    assert!(!turn_completed(&[message_entry(
+        Message::assistant_text(""),
+        Some(FinishReason::Stop),
+        1,
+    )]));
+    assert!(!turn_completed(&[message_entry(
+        Message::assistant_text("  \n\t "),
         Some(FinishReason::Stop),
         1,
     )]));

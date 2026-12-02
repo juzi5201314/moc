@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::session::state::SessionState;
 
-use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
+use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, schema};
 
 /// 模型不支持图片输入时 `project_input` 插入的降级占位文本。
 const UNSUPPORTED_IMAGE_TEXT: &str =
@@ -155,7 +155,41 @@ pub(crate) async fn run_ask(
     // 故障：回明确语义，模型不会收到错误，也就不会为「提问失败」道歉
     // 或重试。
     let result = ask_settled(requester.request::<SessionRequestAsk>(params).await)?;
-    Ok(format_ask_answers(&questions, &result, run_ctx).await)
+    let mut outcome = format_ask_answers(&questions, &result, run_ctx).await;
+    if !outcome.images.is_empty() {
+        let images = outcome.images.clone();
+        let validated = tokio::task::spawn_blocking(move || {
+            images
+                .into_iter()
+                .map(|image| {
+                    let err = moc_llm::validate_image(&image).err().map(|e| e.to_string());
+                    (image, err)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|error| ToolError::new("E_INTERNAL", error.to_string()))?;
+        let mut kept = Vec::with_capacity(validated.len());
+        let mut invalid = Vec::new();
+        for (idx, (image, err)) in validated.into_iter().enumerate() {
+            match err {
+                None => kept.push(image),
+                Some(msg) => invalid.push(format!("Image #{}: {msg}", idx + 1)),
+            }
+        }
+        outcome.images = kept;
+        if !invalid.is_empty()
+            && let ToolOutput::Text(ref mut text) = outcome.content
+        {
+            text.push_str("\n\nInvalid image attachments skipped:\n");
+            for msg in invalid {
+                text.push_str("- ");
+                text.push_str(&msg);
+                text.push('\n');
+            }
+        }
+    }
+    Ok(outcome)
 }
 
 /// 组装最终返回给模型的答案文本与附带图片：

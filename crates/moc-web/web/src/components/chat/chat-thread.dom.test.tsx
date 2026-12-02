@@ -968,3 +968,48 @@ it("Rewind & edit 默认弹二次确认，但最后一条仅遇上游错误的�
   await waitFor(() => expect(rewindSpy).toHaveBeenCalledWith(info.id, "entry-2", "第二条失败提问"));
   thread.unmount();
 });
+
+it("空助手回复与历史空条目明确展示错误提示与重试按钮，不静默留白", async () => {
+  useI18n.setState({ locale: "zh" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  // 1) 实时收到无正文的 Refusal 尾注：渲染可见提示与 Retry 按钮。
+  const liveView = createView(info);
+  liveView.blocks = [
+    { kind: "user", id: "u1", text: "带图提问", images: [], atMs: 1 },
+    { kind: "footer", id: "f1", finishReason: "Refusal", atMs: 2 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: liveView } });
+  const liveThread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(liveThread.getByText("模型未返回任何内容（Model refused）")).toBeTruthy();
+  expect(liveThread.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
+  liveThread.unmount();
+
+  // 2) 历史回放中的空 assistant 条目：entriesToBlocks 保留空尾注，界面可见且可重试。
+  const historyView = createView(info);
+  historyView.blocks = entriesToBlocks([
+    { id: "e1", at_ms: 1, message: { role: "User", content: [{ Text: "旧提问" }] } },
+    { id: "e2", at_ms: 2, message: { role: "Assistant", content: [] } },
+  ]);
+  useTranscript.setState({ bySession: { [info.id]: historyView } });
+  const historyThread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(historyThread.getByText("模型未返回任何内容")).toBeTruthy();
+  expect(historyThread.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
+  historyThread.unmount();
+});

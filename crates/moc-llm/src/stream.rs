@@ -271,6 +271,7 @@ impl Accumulator {
             } else {
                 self.finish_reason.clone().unwrap_or_default()
             },
+            finish_detail: None,
             usage: self.usage,
             raw: None,
         }
@@ -538,7 +539,11 @@ impl ChatStream {
             None if !self.terminal_seen => {
                 Err(LlmError::Stream(t!("llm.err.incomplete").into_owned()))
             }
-            None => Ok(self.accumulator.fold(self.protocol, false)),
+            None => {
+                let mut response = self.accumulator.fold(self.protocol, false);
+                response.finish_detail = self.decoder.finish_detail();
+                Ok(response)
+            }
         }
     }
 
@@ -568,6 +573,7 @@ impl ChatStream {
             reasoning_effort: self.accumulator.effort,
             message: Message::default(),
             finish_reason: reason,
+            finish_detail: None,
             usage: self.accumulator.usage,
             raw: None,
         }

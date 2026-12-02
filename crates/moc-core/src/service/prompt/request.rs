@@ -346,6 +346,8 @@ fn resolve_image_path(raw_path: &str, cwd: &Path) -> PathBuf {
 }
 
 fn image_media_type(path: &str) -> Option<&'static str> {
+    // 仅匹配 `moc-llm` 可解码的 5 种格式；svg/avif/heic 等交由普通文件附件逻辑处理，
+    // 避免落库后在发送预处理阶段失败并污染整条会话。
     match Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -357,12 +359,32 @@ fn image_media_type(path: &str) -> Option<&'static str> {
         Some("gif") => Some("image/gif"),
         Some("webp") => Some("image/webp"),
         Some("bmp") => Some("image/bmp"),
-        Some("svg") => Some("image/svg+xml"),
-        Some("avif") => Some("image/avif"),
-        Some("heic") => Some("image/heic"),
-        Some("heif") => Some("image/heif"),
         _ => None,
     }
+}
+
+/// 在用户消息或引导消息落库前预检全部内联图片，防止损坏或不支持的格式污染会话历史。
+pub(crate) async fn validate_message_images(message: &Message) -> Result<(), crate::CoreError> {
+    let mut sources = Vec::new();
+    for part in &message.content {
+        match part {
+            ContentPart::Image { source, .. } => sources.push(source.clone()),
+            ContentPart::ToolResult(result) => sources.extend(result.images.iter().cloned()),
+            _ => {}
+        }
+    }
+    if sources.is_empty() {
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || {
+        for source in &sources {
+            moc_llm::validate_image(source)?;
+        }
+        Ok::<(), moc_llm::LlmError>(())
+    })
+    .await
+    .map_err(|error| crate::CoreError::Session(error.to_string()))?
+    .map_err(crate::CoreError::Llm)
 }
 
 /// 缓存断点的位置信息，由提示编排给出，编码器据此放置断点。

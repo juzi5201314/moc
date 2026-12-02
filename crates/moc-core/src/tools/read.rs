@@ -495,6 +495,8 @@ fn read_image(
         ));
     }
     let bytes = fs::read(path).map_err(|error| map_read_error(display, error))?;
+    moc_llm::validate_image_bytes(&bytes)
+        .map_err(|error| ToolError::new("E_INVALID_IMAGE", format!("{display}: {error}")))?;
     let mut outcome =
         ToolOutcome::success(format!("[{display}]\n{media_type}, {} bytes", bytes.len()));
     outcome.images.push(moc_llm::ImageSource::Base64 {
@@ -853,8 +855,15 @@ mod tests {
         use base64::Engine as _;
         let dir = tempfile::tempdir().unwrap();
         let png = dir.path().join("shot.png");
-        let bytes = b"\x89PNG\r\n\x1a\nfake-png";
-        fs::write(&png, bytes).unwrap();
+        // 合法 1×1 透明 PNG，同时验证读取校验与原样打包。
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        fs::write(&png, TINY_PNG).unwrap();
         let outcome = read_image(&png, "shot.png", "image/png").unwrap();
         let [moc_llm::ImageSource::Base64 { media_type, data }] = outcome.images.as_slice() else {
             panic!("read_image must return exactly one image");
@@ -864,7 +873,7 @@ mod tests {
             base64::engine::general_purpose::STANDARD
                 .decode(data)
                 .unwrap(),
-            bytes
+            TINY_PNG
         );
     }
 }

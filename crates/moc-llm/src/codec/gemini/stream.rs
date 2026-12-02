@@ -4,7 +4,8 @@ use serde_json::Value;
 use super::super::StreamDecoder;
 use super::super::sse::SseEvent;
 use super::response::{
-    decode_usage, non_empty_str, parse_error_value_with_kind, resolve_finish_reason,
+    collect_blocked_safety_categories, decode_usage, format_finish_detail, non_empty_str,
+    parse_error_value_with_kind, resolve_finish_reason,
 };
 use super::{GeminiStreamDecoder, SYNTHETIC_CALL_ID_PREFIX};
 use crate::config::LlmConfig;
@@ -18,7 +19,10 @@ impl GeminiStreamDecoder {
             terminated: false,
             terminal_signal: false,
             raw_finish_reason: None,
-            prompt_blocked: false,
+            prompt_block_reason: None,
+            prompt_block_message: None,
+            finish_message: None,
+            blocked_categories: Vec::new(),
             has_tool_call: false,
             next_index: 0,
             active_thought_index: None,
@@ -65,10 +69,17 @@ impl GeminiStreamDecoder {
             }));
         }
 
-        if non_empty_str(root.pointer("/promptFeedback/blockReason")).is_some() {
-            self.prompt_blocked = true;
+        if let Some(reason) = non_empty_str(root.pointer("/promptFeedback/blockReason")) {
+            self.prompt_block_reason = Some(reason);
             self.terminal_signal = true;
         }
+        if let Some(msg) = non_empty_str(root.pointer("/promptFeedback/blockReasonMessage")) {
+            self.prompt_block_message = Some(msg);
+        }
+        collect_blocked_safety_categories(
+            root.pointer("/promptFeedback/safetyRatings"),
+            &mut self.blocked_categories,
+        );
 
         if let Some(candidate) = root
             .get("candidates")
@@ -89,6 +100,13 @@ impl GeminiStreamDecoder {
                 self.raw_finish_reason = Some(reason);
                 self.terminal_signal = true;
             }
+            if let Some(msg) = non_empty_str(candidate.get("finishMessage")) {
+                self.finish_message = Some(msg);
+            }
+            collect_blocked_safety_categories(
+                candidate.get("safetyRatings"),
+                &mut self.blocked_categories,
+            );
         }
 
         if let Some(usage) = root.get("usageMetadata").filter(|v| v.is_object()) {
@@ -224,7 +242,7 @@ impl GeminiStreamDecoder {
     fn emit_done(&mut self, out: &mut Vec<Result<StreamEvent, LlmError>>) {
         let finish_reason = resolve_finish_reason(
             self.raw_finish_reason.as_deref(),
-            self.prompt_blocked,
+            self.prompt_block_reason.is_some(),
             self.has_tool_call,
         );
         out.push(Ok(StreamEvent::Done { finish_reason }));
@@ -272,5 +290,14 @@ impl StreamDecoder for GeminiStreamDecoder {
 
     fn has_terminal_signal(&self) -> bool {
         self.terminated || self.terminal_signal
+    }
+
+    fn finish_detail(&self) -> Option<String> {
+        format_finish_detail(
+            self.prompt_block_reason.as_deref(),
+            self.prompt_block_message.as_deref(),
+            self.finish_message.as_deref(),
+            &self.blocked_categories,
+        )
     }
 }

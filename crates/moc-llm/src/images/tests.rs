@@ -238,3 +238,75 @@ fn tool_images_and_data_urls_use_the_same_preprocessor() {
     assert_eq!(prepared.diagnostics.remote_images, 0);
     assert!(prepared.diagnostics.image_bytes > 0);
 }
+
+#[test]
+fn alpha_over_125kib_prefers_png_and_base64_allows_whitespace() {
+    // 生成 >125 KiB 且 <500 KiB 的含真实透明通道 PNG，验证优先保留 PNG 而非转 WebP。
+    let mut state = 0x9E37_79B9u32;
+    let img = image::RgbaImage::from_fn(260, 260, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgba([
+            state as u8,
+            (state >> 8) as u8,
+            (state >> 16) as u8,
+            180,
+        ])
+    });
+    let mut raw = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut raw, ImageFormat::Png)
+        .unwrap();
+    let raw = raw.into_inner();
+    assert!(
+        raw.len() > MAX_IMAGE_BYTES / 4 && raw.len() <= MAX_IMAGE_BYTES,
+        "测试夹具需位于 (125 KiB, 500 KiB]，实际 {}",
+        raw.len()
+    );
+    let source = ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: STANDARD.encode(&raw),
+    };
+    let normalized = normalize(&source, MAX_IMAGE_BYTES).unwrap();
+    let ImageSource::Base64 { media_type, data } = normalized else {
+        panic!("预期 Base64 输出");
+    };
+    assert_eq!(media_type, "image/png");
+    let decoded = image::load_from_memory(&STANDARD.decode(&data).unwrap()).unwrap();
+    assert_eq!(decoded.to_rgba8().get_pixel(0, 0).0[3], 180);
+
+    // 兼容按 MIME 折行的 Base64，且透传结果不含空白；损坏图片在预检阶段即报错。
+    let small = png(16, 16, false);
+    let ImageSource::Base64 {
+        media_type: small_mime,
+        data: small_data,
+    } = small
+    else {
+        panic!()
+    };
+    let wrapped = small_data
+        .as_bytes()
+        .chunks(20)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap())
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let wrapped_source = ImageSource::Base64 {
+        media_type: small_mime,
+        data: wrapped,
+    };
+    validate_image(&wrapped_source).expect("含换行的合法 Base64 应通过校验");
+    let ImageSource::Base64 { data: clean, .. } =
+        normalize(&wrapped_source, MAX_IMAGE_BYTES).unwrap()
+    else {
+        panic!()
+    };
+    assert!(!clean.bytes().any(|b| b.is_ascii_whitespace()));
+    assert!(
+        validate_image(&ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: STANDARD.encode(b"not-a-png"),
+        })
+        .is_err()
+    );
+}

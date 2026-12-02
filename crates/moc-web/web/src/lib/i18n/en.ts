@@ -139,6 +139,8 @@ export const en: Record<MsgKey, string> = {
   "th.retry_short": "Retry",
   "th.retry_in": "Retry in {n}s",
   "th.retry_attempt": "Retry in {n}s ({attempt}/{max})",
+  "th.empty_reply": "Model returned no output",
+  "th.empty_reply_reason": "Model returned no output ({reason})",
   "th.details": "Details",
   "th.expand": "Expand",
   "th.collapse": "Collapse",

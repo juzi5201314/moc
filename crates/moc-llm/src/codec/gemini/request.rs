@@ -396,33 +396,34 @@ fn encode_contents(
                 });
 
                 let mut parts = Vec::with_capacity(results.len());
-                let mut source_spans: Vec<(usize, usize, usize)> = Vec::new();
+                let mut source_offsets: Vec<(usize, usize)> = Vec::new();
+                // 所有 `functionResponse` 连续前置并按调用声明顺序排列，避免图片穿插破坏位置对齐。
                 for (msg_idx, result) in &results {
                     let name = last_assistant_calls
                         .iter()
                         .find(|(id, _)| id == &result.tool_call_id)
                         .map(|(_, name)| name.as_str())
                         .unwrap_or("");
-                    let start = parts.len();
+                    source_offsets.push((*msg_idx, parts.len()));
                     parts.push(encode_function_response(name, result, include_call_ids));
+                }
+                for (msg_idx, result) in &results {
                     for image in &result.images {
+                        source_offsets.push((*msg_idx, parts.len()));
                         parts.push(encode_image_part(image));
                     }
-                    source_spans.push((*msg_idx, start, parts.len()));
                 }
                 let base_offset = open_role_len(&contents, "user");
                 let wire_index = push_content_parts(&mut contents, "user", parts);
                 if let Some(out) = sources.as_deref_mut() {
-                    for (msg_idx, start, end) in source_spans {
-                        for part_offset in start..end {
-                            super::super::inspection::source(
-                                out,
-                                msg_idx,
-                                0,
-                                format!("/contents/{wire_index}/parts/{}", base_offset + part_offset),
-                                None,
-                            );
-                        }
+                    for (msg_idx, part_offset) in source_offsets {
+                        super::super::inspection::source(
+                            out,
+                            msg_idx,
+                            0,
+                            format!("/contents/{wire_index}/parts/{}", base_offset + part_offset),
+                            None,
+                        );
                     }
                 }
                 last_assistant_calls.clear();
@@ -632,6 +633,16 @@ fn encode_image_part(source: &ImageSource) -> Value {
             }
         }),
         ImageSource::Url(url) => {
+            if let Some(rest) = url.strip_prefix("data:")
+                && let Some((media_type, data)) = rest.split_once(";base64,")
+            {
+                return json!({
+                    "inlineData": {
+                        "mimeType": media_type,
+                        "data": data,
+                    }
+                });
+            }
             let mut file_data = Map::new();
             if let Some(mime) = infer_mime_from_url(url) {
                 file_data.insert("mimeType".into(), Value::String(mime.into()));
@@ -650,6 +661,7 @@ fn infer_mime_from_url(url: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
         "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
         "heic" => Some("image/heic"),
         "heif" => Some("image/heif"),
         _ => None,

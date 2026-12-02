@@ -509,7 +509,7 @@ const TurnView = memo(function TurnView({
         ) : (
           <UserMessage block={turn.user} requireConfirm={!isLastMessage} context={context} />
         ))}
-      {(turn.segments.length > 0 || turn.texts.length > 0 || live) && (
+      {(turn.segments.length > 0 || turn.texts.length > 0 || Boolean(turn.footer) || live) && (
         <AssistantTurn
           turn={turn}
           last={last}
@@ -977,12 +977,20 @@ function AssistantTurn({
       : undefined;
   const finish = turn.footer?.finishReason;
   const finishText = finishLabel(finish);
+  const hasErrorNotice = segments.some(
+    (segment) => segment.kind === "notice" && segment.block.tone === "error",
+  );
+  // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白。
+  const emptyReplyNotice =
+    !live &&
+    !hasErrorNotice &&
+    segments.length === 0 &&
+    turn.texts.length === 0 &&
+    Boolean(turn.footer && (finishText || turn.footer.empty));
   const abnormal =
     !live &&
     last &&
-    (segments.some((segment) => segment.kind === "notice" && segment.block.tone === "error") ||
-      Boolean(finishText) ||
-      !turn.footer);
+    (hasErrorNotice || Boolean(finishText) || Boolean(turn.footer?.empty) || !turn.footer);
   const commandOnly =
     turn.texts.length === 0 &&
     turn.activity.length > 0 &&
@@ -1109,8 +1117,29 @@ function AssistantTurn({
         />
       )}
 
+      {emptyReplyNotice && (
+        <NoticeRow
+          block={{
+            kind: "status",
+            id: `${turn.id}:empty`,
+            tone: finish === "Cancelled" || finish === "Interrupted" ? "warn" : "error",
+            text: finishText
+              ? t("th.empty_reply_reason", { reason: finishText })
+              : t("th.empty_reply"),
+          }}
+          onRetry={canRetry ? () => void retrySession(context.sessionId) : undefined}
+        />
+      )}
+
       {!live && (hasCopyText || turn.footer || canRetry) && (
-        <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+        <div
+          className={cn(
+            "flex items-center gap-0.5 transition-opacity",
+            finishText && !hasErrorNotice && !emptyReplyNotice
+              ? "opacity-100"
+              : "opacity-0 group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100",
+          )}
+        >
           {hasCopyText && (
             <IconButton
               label={t("th.copy_reply")}

@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::prompt::execution::{
+    blocked_response_notice, count_request_images, empty_response_error,
+};
 use super::prompt::request::{CacheAnchors, build_request};
 use super::{CoreInner, invalid_params, protocol_to_rpc, to_rpc};
 use crate::compact::{self, replay::model_messages};
@@ -99,6 +102,7 @@ pub(crate) async fn run(
         history_turns_used,
     };
     let updates = ctx.updates();
+    let request_images = count_request_images(&request.messages);
     let mut budget = moc_llm::retry::RetryBudget::default();
     let response = 'attempts: loop {
         updates
@@ -165,7 +169,17 @@ pub(crate) async fn run(
                         break Ok(stream.discard(FinishReason::LoopDetected));
                     }
                     Some(Err(error)) => break Err(error),
-                    None => break stream.finish().await,
+                    None => match stream.finish().await {
+                        Ok(response) => {
+                            if let Some(error) =
+                                empty_response_error(&response, &model.selector, request_images)
+                            {
+                                break Err(error);
+                            }
+                            break Ok(response);
+                        }
+                        Err(error) => break Err(error),
+                    },
                 }
             }
         };
@@ -195,6 +209,11 @@ pub(crate) async fn run(
             || response.finish_reason == FinishReason::ToolCalls)
     {
         return Err(tools_unavailable());
+    }
+    if response.finish_reason != FinishReason::Cancelled
+        && let Some(notice) = blocked_response_notice(&response)
+    {
+        return Err(RpcError::new(RpcErrorCode::InternalError.code(), notice));
     }
     // 累加器是权威结果；块顺序可能不同于增量到达顺序，不能在 core 再拼一份文本。
     result.text = response.message.text();

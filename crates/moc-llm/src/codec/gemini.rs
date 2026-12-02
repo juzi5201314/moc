@@ -38,8 +38,14 @@ pub(crate) struct GeminiStreamDecoder {
     terminal_signal: bool,
     /// 最近一次见到的原始 `finishReason` 字符串。
     raw_finish_reason: Option<String>,
-    /// 是否有 `promptFeedback.blockReason`。
-    prompt_blocked: bool,
+    /// `promptFeedback.blockReason` 原文。
+    prompt_block_reason: Option<String>,
+    /// `promptFeedback.blockReasonMessage` 原文。
+    prompt_block_message: Option<String>,
+    /// `candidates[0].finishMessage` 原文。
+    finish_message: Option<String>,
+    /// `safetyRatings` 中标记为 `blocked: true` 的类别列表。
+    blocked_categories: Vec<String>,
     /// 本次响应是否已产出至少一个 `functionCall`（用于把 `STOP` 归一为 `ToolCalls`）。
     has_tool_call: bool,
     /// 下一个分配给流式内容块的单调递增序号。

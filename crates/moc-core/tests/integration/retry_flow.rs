@@ -461,3 +461,143 @@ async fn retry_without_context_is_rejected_before_any_request() {
     assert_eq!(error.code(), Some(RpcErrorCode::InvalidParams.code()));
     h.close().await;
 }
+
+/// 上游 HTTP 200 但 0 输出且 finish_reason=stop：按重试预算自动重试，耗尽后明确报错且不写空历史，后续 `/retry` 可恢复。
+#[tokio::test]
+async fn empty_stop_response_retries_and_errors_without_persisting_empty_assistant() {
+    let upstream = MockServer::builder().start().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&requests);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_: &Request| {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            let body = if n < 2 {
+                concat!(
+                    "data: {\"id\":\"empty\",\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":0,\"total_tokens\":100}}\n\n",
+                    "data: [DONE]\n\n",
+                )
+                .to_owned()
+            } else {
+                text_stream("恢复正常")
+            };
+            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let extra = format!(
+        "[providers.empty_retried]\napi='openai_chat'\nbase_url='{}/v1'\napi_key=''\nretry={{max_attempts=2,initial_backoff_secs=0.001,jitter=false}}\n[providers.empty_retried.models.model]\ncontext_window=100000\n[compaction]\nenabled=false\n",
+        upstream.uri()
+    );
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "empty_retried/model:off",
+        "empty_retried/model:off",
+        &extra,
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    let error = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Text {
+                text: "请回复".into(),
+            }],
+            mode: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect_err("持续空响应在重试耗尽后必须明确报错");
+    assert!(
+        error.to_string().contains("空响应") || error.to_string().contains("empty response"),
+        "{error}"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    let updates = h.updates.lock().clone();
+    assert!(
+        updates
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::GenerationRetry { .. })),
+        "空响应应先触发自动重试通知：{updates:?}"
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::Error { .. })),
+        "重试耗尽后必须发出 Error 更新：{updates:?}"
+    );
+    let entries = h.load(&id).await.entries;
+    assert!(
+        !entries.iter().any(|e| e.message.role == Role::Assistant),
+        "空响应不得写入空 assistant 历史：{entries:?}"
+    );
+
+    // 上游恢复后手动 `/retry` 直接成功。
+    let recovered = h
+        .client
+        .call::<SessionRetry>(SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .expect("手动重试应成功");
+    assert_eq!(recovered.message.text(), "恢复正常");
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+    h.close().await;
+}
+
+/// 损坏的图片在落库前即被拒绝，不会发出上游请求也不会污染会话历史。
+#[tokio::test]
+async fn invalid_image_is_rejected_before_persisting_user_message() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(text_stream("不应到达"), "text/event-stream"),
+        )
+        .expect(0)
+        .mount(&upstream)
+        .await;
+    let extra = format!(
+        "[providers.vision]\napi='openai_chat'\nbase_url='{}/v1'\napi_key=''\n[providers.vision.models.model]\ncontext_window=100000\ninput=['text','image']\n[compaction]\nenabled=false\n",
+        upstream.uri()
+    );
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "vision/model:off",
+        "vision/model:off",
+        &extra,
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    let error = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Image {
+                source: moc_llm::ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "bm90LWEtcG5n".into(),
+                },
+                detail: None,
+            }],
+            mode: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect_err("损坏图片必须在落库前报错");
+    assert!(
+        error.to_string().contains("图片") || error.to_string().contains("Image"),
+        "{error}"
+    );
+    assert!(
+        h.load(&id).await.entries.is_empty(),
+        "被拒绝的图片消息不得落盘污染会话历史"
+    );
+    h.close().await;
+}

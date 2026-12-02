@@ -162,7 +162,7 @@ async fn flush_reminders(
     Ok(())
 }
 
-mod execution;
+pub(super) mod execution;
 mod skills;
 
 /// `/retry` 对 transcript 尾部的处理结果。

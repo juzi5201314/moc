@@ -1089,6 +1089,8 @@ exit_code_fmt = { zh = " (exit %{code})", en = " (exit %{code})" }
 job_done_fmt = { zh = "后台任务已结束：%{cmd}%{code}", en = "Background job finished: %{cmd}%{code}" }
 error_fmt = { zh = "错误：%{message}%{retryable}", en = "Error: %{message}%{retryable}" }
 retryable = { zh = "（可重试）", en = " (retryable)" }
+empty_finish_reason_fmt = { zh = "模型未返回任何内容（%{reason}），可使用 /retry 重试。", en = "Model returned no output (%{reason}); run /retry to try again." }
+finish_reason_fmt = { zh = "本轮响应非正常结束（%{reason}）。", en = "Turn ended abnormally (%{reason})." }
 session_unloaded = { zh = "session 已关闭，编辑占用已释放，旁路记录已清空。", en = "Session closed; edit lock released and aside memory cleared." }
 image_attached = { zh = "已附加剪贴板图片。", en = "Clipboard image attached." }
 browser_pause_fmt = { zh = "浏览器等待人工操作：%{reason}（完成后请在 WebUI 或恢复控制继续）", en = "Browser waiting for user: %{reason} (complete the step and resume control to continue)" }

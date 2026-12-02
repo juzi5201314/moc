@@ -9,6 +9,8 @@ use super::reminders;
 use super::request::CacheAnchors;
 use super::request::build_request;
 use super::request::upstream_mismatches;
+use super::retry::has_visible_output;
+use super::retry::has_visible_reasoning;
 use super::stream::forward_event;
 use super::tools::NOT_EXECUTED;
 use super::tools::execute_tool_batch;
@@ -692,6 +694,7 @@ pub(super) async fn run_prompt_locked(
                 let mut preview_identities = Vec::new();
                 let mut text_spans = super::stream::TextSpans::default();
                 let mut reasoning_timing = super::stream::ReasoningTiming::default();
+                let request_images = count_request_images(&request.messages);
                 let response: Result<_, StreamRecovery> = loop {
                     tokio::select! {
                         biased;
@@ -773,7 +776,16 @@ pub(super) async fn run_prompt_locked(
                                     let failed_usage = stream.usage();
                                     preview_identities = stream.tool_call_identities();
                                     match stream.finish().await {
-                                    Ok(response) => break Ok(response),
+                                    Ok(response) => {
+                                        if let Some(error) = empty_response_error(
+                                            &response,
+                                            &model.selector,
+                                            request_images,
+                                        ) {
+                                            break Err(StreamRecovery::Retry(error, response.usage));
+                                        }
+                                        break Ok(response);
+                                    }
                                     Err(error) if error.api_error().is_some_and(|api|api.kind==moc_llm::ApiErrorKind::ContextLength) && project_config.compaction.enabled && stream_overflows < 2 => break Err(StreamRecovery::Overflow),
                                     Err(error)
                                         if error.api_error().is_some_and(|api| {
@@ -887,6 +899,7 @@ pub(super) async fn run_prompt_locked(
                             }
                             _ = tokio::time::sleep(delay) => {}
                         }
+                        model_turns = model_turns.saturating_sub(1);
                         continue 'turns;
                     }
                     Err(StreamRecovery::Overflow) => {
@@ -1106,6 +1119,21 @@ pub(super) async fn run_prompt_locked(
                         tracing::warn!(session_id = %params.session_id, "模型连续输出达到长度上限");
                     }
                     if !interrupted {
+                        if let Some(notice) = blocked_response_notice(&response) {
+                            update
+                                .emit(
+                                    params.session_id.clone(),
+                                    SessionUpdate::GuardNotice {
+                                        prompt_id: prompt_id.clone(),
+                                        message: notice,
+                                        terminal: true,
+                                        transient: false,
+                                    },
+                                )
+                                .await
+                                .map_err(protocol_to_rpc)?;
+                            break 'turns;
+                        }
                         // 子代理必须用 `yield` 交付结果；如果只用普通文本结束回合，父代理拿到的
                         // 只是一段正文而不是交付结果。所以先提醒几次，仍然没有再退回用最后一条消息。
                         if subagent
@@ -1243,6 +1271,121 @@ enum StreamRecovery {
     Overflow,
     StripReasoning(moc_llm::LlmError),
     Retry(moc_llm::LlmError, Usage),
+}
+
+/// 统计本次请求中携带的图片总数（含历史用户图片与工具结果图片），用于空响应诊断。
+pub(crate) fn count_request_images(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .map(|message| {
+            message
+                .content
+                .iter()
+                .map(|part| match part {
+                    moc_llm::ContentPart::Image { .. } => 1,
+                    moc_llm::ContentPart::ToolResult(result) => result.images.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+        })
+        .sum()
+}
+
+/// 检测上游返回 HTTP 200 但无任何实质输出的异常空响应，构造可重试的流错误。
+///
+/// 明确的策略拒绝（`Refusal` / `ContentFilter`）、本地取消/守卫以及因思考占满上限触发的
+/// `Length` 续写不视为静默空响应，由各自路径显式处理。
+pub(crate) fn empty_response_error(
+    response: &moc_llm::ChatResponse,
+    model: &str,
+    request_images: usize,
+) -> Option<moc_llm::LlmError> {
+    if has_visible_output(&response.message) {
+        return None;
+    }
+    if matches!(
+        response.finish_reason,
+        FinishReason::Refusal
+            | FinishReason::ContentFilter
+            | FinishReason::Cancelled
+            | FinishReason::Interrupted
+            | FinishReason::LoopDetected
+            | FinishReason::MaxTurns
+            | FinishReason::PauseTurn
+    ) {
+        return None;
+    }
+    if response.finish_reason == FinishReason::Length && has_visible_reasoning(&response.message) {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(4);
+    lines.push(
+        t!(
+            "core.err.empty_response",
+            reason = response.finish_reason.to_string()
+        )
+        .into_owned(),
+    );
+    if let Some(detail) = response
+        .finish_detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(t!("core.err.empty_response_detail", detail = detail).into_owned());
+    }
+    let reasoning = response
+        .usage
+        .reasoning_tokens
+        .filter(|&tokens| tokens > 0)
+        .map(|tokens| t!("core.err.empty_response_stats_reasoning", tokens = tokens).into_owned())
+        .unwrap_or_default();
+    let images = if request_images > 0 {
+        t!("core.err.empty_response_stats_images", count = request_images).into_owned()
+    } else {
+        String::new()
+    };
+    lines.push(
+        t!(
+            "core.err.empty_response_stats",
+            model = model,
+            input = response.usage.input_tokens,
+            output = response.usage.output_tokens,
+            reasoning = reasoning,
+            images = images,
+        )
+        .into_owned(),
+    );
+    let hint = if request_images > 0 {
+        t!("core.err.empty_response_hint_images")
+    } else {
+        t!("core.err.empty_response_hint")
+    };
+    lines.push(hint.into_owned());
+    Some(moc_llm::LlmError::Stream(lines.join("\n")))
+}
+
+/// 明确的模型拒绝或内容安全拦截且无可见回复时，生成面向用户的终态错误通知。
+pub(crate) fn blocked_response_notice(response: &moc_llm::ChatResponse) -> Option<String> {
+    if has_visible_output(&response.message) {
+        return None;
+    }
+    let detail = response
+        .finish_detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|detail| t!("core.err.blocked_response_detail", detail = detail).into_owned())
+        .unwrap_or_default();
+    match response.finish_reason {
+        FinishReason::Refusal => {
+            Some(t!("core.err.blocked_response_refusal", detail = detail).into_owned())
+        }
+        FinishReason::ContentFilter => {
+            Some(t!("core.err.blocked_response_filter", detail = detail).into_owned())
+        }
+        _ => None,
+    }
 }
 
 async fn try_strip_old_reasoning(

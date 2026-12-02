@@ -139,6 +139,7 @@ pub(crate) fn turn_completed(entries: &[Entry]) -> bool {
                     finish_reason,
                     Some(FinishReason::Stop | FinishReason::StopSequence)
                 ) && message.tool_calls().next().is_none()
+                    && has_visible_output(message)
             }
             _ => false,
         };
@@ -211,7 +212,9 @@ pub(super) async fn trim_failed_tail(
     else {
         return Ok(RetryTrim::Nothing);
     };
-    if !finish_reason.as_ref().is_some_and(failed_turn_reason) {
+    // 兼容历史会话中已落库的空 assistant 回复（如旧版本记录的空 Stop）：允许 `/retry` 剪掉重跑。
+    let empty_assistant = message.role == Role::Assistant && !has_visible_output(message);
+    if !finish_reason.as_ref().is_some_and(failed_turn_reason) && !empty_assistant {
         return Ok(RetryTrim::Nothing);
     }
     let calls: Vec<moc_llm::ToolCall> = message.tool_calls().cloned().collect();
@@ -246,4 +249,28 @@ pub(super) fn failed_turn_reason(reason: &FinishReason) -> bool {
             | FinishReason::Refusal
             | FinishReason::ContentFilter
     )
+}
+
+/// assistant 消息是否包含实质可见输出（非空正文或工具调用）。
+///
+/// 纯空白文本、孤立 `ThoughtSignature` / `ResponsePhase` 以及仅有思考而无结论均不算实质输出。
+pub(super) fn has_visible_output(message: &moc_llm::Message) -> bool {
+    message.content.iter().any(|part| match part {
+        moc_llm::ContentPart::Text(text) => !text.trim().is_empty(),
+        moc_llm::ContentPart::ToolCall(_) => true,
+        _ => false,
+    })
+}
+
+/// assistant 消息是否包含非空的可展示思考内容。
+pub(super) fn has_visible_reasoning(message: &moc_llm::Message) -> bool {
+    message.content.iter().any(|part| {
+        matches!(
+            part,
+            moc_llm::ContentPart::Reasoning(block)
+                if block
+                    .display_text()
+                    .is_some_and(|text| !text.trim().is_empty())
+        )
+    })
 }

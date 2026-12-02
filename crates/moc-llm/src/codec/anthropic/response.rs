@@ -72,6 +72,7 @@ pub(crate) fn decode_response(
             .get("stop_reason")
             .and_then(Value::as_str)
             .map_or_default(map_stop_reason),
+        finish_detail: None,
         usage: decode_usage(value.get("usage")),
         raw: None,
     })

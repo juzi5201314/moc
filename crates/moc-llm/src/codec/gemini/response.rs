@@ -97,11 +97,28 @@ pub(crate) fn decode_response(
         }
     }
 
-    let prompt_blocked = non_empty_str(value.pointer("/promptFeedback/blockReason")).is_some();
+    let prompt_block_reason = non_empty_str(value.pointer("/promptFeedback/blockReason"));
+    let prompt_block_message = non_empty_str(value.pointer("/promptFeedback/blockReasonMessage"));
+    let finish_message = candidate.and_then(|c| non_empty_str(c.get("finishMessage")));
+    let mut blocked_categories = Vec::new();
+    collect_blocked_safety_categories(
+        value.pointer("/promptFeedback/safetyRatings"),
+        &mut blocked_categories,
+    );
+    if let Some(candidate) = candidate {
+        collect_blocked_safety_categories(candidate.get("safetyRatings"), &mut blocked_categories);
+    }
+    let prompt_blocked = prompt_block_reason.is_some();
     let raw_finish = candidate
         .and_then(|c| c.get("finishReason"))
         .and_then(Value::as_str);
     let finish_reason = resolve_finish_reason(raw_finish, prompt_blocked, has_tool_call);
+    let finish_detail = format_finish_detail(
+        prompt_block_reason.as_deref(),
+        prompt_block_message.as_deref(),
+        finish_message.as_deref(),
+        &blocked_categories,
+    );
 
     Ok(ChatResponse {
         id: non_empty_str(value.get("responseId")),
@@ -112,9 +129,52 @@ pub(crate) fn decode_response(
             content: content.into(),
         },
         finish_reason,
+        finish_detail,
         usage: decode_usage(value.get("usageMetadata")),
         raw: None,
     })
+}
+
+/// 从 `promptFeedback`、`candidate.finishMessage` 与被拦截的 `safetyRatings` 合成上游诊断摘要。
+pub(super) fn format_finish_detail(
+    block_reason: Option<&str>,
+    block_reason_message: Option<&str>,
+    finish_message: Option<&str>,
+    blocked_categories: &[String],
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(reason) = block_reason.filter(|s| !s.is_empty()) {
+        match block_reason_message.filter(|s| !s.is_empty()) {
+            Some(msg) => parts.push(format!("blockReason={reason}: {msg}")),
+            None => parts.push(format!("blockReason={reason}")),
+        }
+    } else if let Some(msg) = block_reason_message.filter(|s| !s.is_empty()) {
+        parts.push(msg.to_owned());
+    }
+    if let Some(msg) = finish_message.filter(|s| !s.is_empty()) {
+        parts.push(msg.to_owned());
+    }
+    if !blocked_categories.is_empty() {
+        parts.push(format!("blocked=[{}]", blocked_categories.join(", ")));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+pub(super) fn collect_blocked_safety_categories(value: Option<&Value>, out: &mut Vec<String>) {
+    let Some(ratings) = value.and_then(Value::as_array) else {
+        return;
+    };
+    for rating in ratings {
+        if rating.get("blocked").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(category) = non_empty_str(rating.get("category")) else {
+            continue;
+        };
+        if !out.contains(&category) {
+            out.push(category);
+        }
+    }
 }
 
 /// 将 Gemini `finishReason` 与工具调用/提示词拦截状态归一化为协议无关的 [`FinishReason`]。

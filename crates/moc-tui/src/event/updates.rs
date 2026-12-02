@@ -14,10 +14,13 @@ use crate::event::cancel_prompt;
 use crate::modal::Modal;
 use crate::protocol::AppEvent;
 use crate::protocol::EmbeddedConnection;
+use crate::transcript::Block;
 use crate::transcript::NoteTone;
 use crate::transcript::ToolCallFinish;
 use crate::transcript::ToolCallStart;
+use moc_protocol::FinishReason;
 use moc_protocol::InputPart;
+use moc_protocol::Message;
 use moc_protocol::SessionEngine;
 use moc_protocol::SessionPlanApprove;
 use moc_protocol::SessionPlanApproveParams;
@@ -439,7 +442,14 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 app.warning = None;
             }
         }
-        SessionUpdate::PromptFinished { .. } => app.finish_prompt(),
+        SessionUpdate::PromptFinished {
+            finish_reason,
+            message,
+            ..
+        } => {
+            app.finish_prompt();
+            notify_abnormal_finish(app, &finish_reason, &message);
+        }
         SessionUpdate::TitleChanged { title } => {
             if let Some(session) = app.session.as_mut() {
                 session.title = title;
@@ -625,6 +635,52 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         }
         SessionUpdate::BrowserActionHint { .. } => {}
     }
+}
+
+/// 本轮以非正常终态收尾且尚未展示错误/告警便签时，补写一条可见提示，避免静默停机。
+fn notify_abnormal_finish(app: &mut App, finish_reason: &FinishReason, message: &Message) {
+    let already_notified = app
+        .blocks
+        .iter()
+        .rev()
+        .take_while(|entry| !matches!(entry.block, Block::User { .. }))
+        .any(|entry| {
+            matches!(
+                entry.block,
+                Block::Note {
+                    tone: NoteTone::Error | NoteTone::Warn,
+                    ..
+                }
+            )
+        });
+    if already_notified {
+        return;
+    }
+    let tone = match finish_reason {
+        FinishReason::Stop
+        | FinishReason::StopSequence
+        | FinishReason::ToolCalls
+        | FinishReason::Cancelled
+        | FinishReason::LoopDetected
+        | FinishReason::PauseTurn => return,
+        FinishReason::Other(reason) if reason == "error" || reason == "compacted" => return,
+        FinishReason::Refusal | FinishReason::ContentFilter | FinishReason::Other(_) => {
+            NoteTone::Error
+        }
+        FinishReason::Length | FinishReason::Interrupted | FinishReason::MaxTurns => NoteTone::Warn,
+    };
+    let has_output = message.content.iter().any(|part| match part {
+        moc_protocol::ContentPart::Text(text) => !text.trim().is_empty(),
+        moc_protocol::ContentPart::ToolCall(_) => true,
+        _ => false,
+    });
+    let reason = finish_reason.to_string();
+    let text = if !has_output {
+        t!("tui.event.empty_finish_reason_fmt", reason = reason).into_owned()
+    } else {
+        t!("tui.event.finish_reason_fmt", reason = reason).into_owned()
+    };
+    app.push_note(text, tone);
 }
 
 pub(super) fn start_auto_prompt(

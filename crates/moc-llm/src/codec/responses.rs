@@ -583,6 +583,7 @@ pub(crate) fn decode_response(
             content: content.into(),
         },
         finish_reason: finish_reason(value),
+        finish_detail: None,
         usage: value.get("usage").map_or_default(openai::decode_usage),
         raw: None,
     })

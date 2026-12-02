@@ -119,6 +119,19 @@ const MAX_HEIGHT = 320;
 const ASK_EDITOR_MAX_HEIGHT = 180;
 /** 与服务端 `/uploads` 的体积上限一致。 */
 const UPLOAD_MAX_BYTES = 512 * 1024 * 1024;
+/** 与 `moc-llm` 可解码的图片格式对齐；svg/avif/heic 等按普通文件上传，不走内联图片。 */
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+]);
+
+function isSupportedImageFile(file: File): boolean {
+  const mime = file.type.split(";")[0]?.trim().toLowerCase();
+  return Boolean(mime && SUPPORTED_IMAGE_MIME_TYPES.has(mime));
+}
 /** 输入框内复制时随文本带上的引用载荷：图片与文件附件，粘贴到任意输入框都指向原内容。 */
 const REFS_MIME = "application/x-moc-refs";
 type RefsPayload = { text: string; images: ComposerAttachment[]; files: ComposerFile[] };
@@ -785,7 +798,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   /** 图片（模型支持时）作为图片输入并插入 `#N`；其余文件上传到会话目录、按路径引用。
    * 草稿会话还没有会话目录，文件留在浏览器里，发送时建出会话后再上传。 */
   const addFiles = async (selected: File[], targetKey = draftKey) => {
-    const pictures = acceptsImages ? selected.filter((file) => file.type.startsWith("image/")) : [];
+    const pictures = acceptsImages ? selected.filter(isSupportedImageFile) : [];
     for (const file of selected) {
       if (pictures.includes(file)) continue;
       if (file.size > UPLOAD_MAX_BYTES) {

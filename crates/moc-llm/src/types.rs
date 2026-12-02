@@ -834,6 +834,9 @@ pub struct ChatResponse {
     pub message: Message,
     /// 结束原因。
     pub finish_reason: FinishReason,
+    /// 上游提供的终态补充说明（如 Gemini 的 `promptFeedback.blockReason` / `finishMessage`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_detail: Option<String>,
     /// token 用量。
     pub usage: Usage,
     /// 原始响应体，仅在 [`RequestOptions::capture_raw`] 为真时填充。
