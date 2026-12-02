@@ -5,7 +5,7 @@ import type { UploadedFont } from "@/lib/web-api";
 
 /** 默认界面与正文系统无衬线字体栈（参考 GitHub Primer 与跨平台中英混排习惯）。 */
 export const SYSTEM_FONT_SANS =
-  '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji"';
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans SC", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji"';
 
 /** 系统衬线阅读字体栈。 */
 export const SYSTEM_FONT_SERIF =

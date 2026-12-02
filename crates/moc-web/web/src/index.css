@@ -23,7 +23,7 @@
   /* 外观偏好变量：由 theme-init.js（首帧）与 lib/theme.ts（运行期）写入。 */
   --moc-font-sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Noto Sans",
+    "Microsoft YaHei", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans SC", "Noto Sans",
     Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --moc-font-mono:
     ui-monospace, SFMono-Regular, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono",
@@ -32,6 +32,10 @@
   --moc-font-scale: 1;
   --moc-code-font-size: 13px;
   --moc-chat-max-width: 768px;
+  /* 加粗与标题字距补偿：中文字体在 600/700 字重下字面较满，无补偿或负字距易致相邻汉字粘连；
+     低像素密度屏（100%–125% 缩放）在下方媒体查询中抬升，保证约 0.5px 物理呼吸缝。 */
+  --moc-strong-tracking: 0.02em;
+  --moc-heading-tracking: 0.01em;
   /* 按基准字号等比派生的七级字号阶梯与紧凑正文变量，避免 @theme inline 写死像素。 */
   --font-size-2xs: calc(11px * var(--moc-font-scale));
   --font-size-xs: calc(12px * var(--moc-font-scale));
@@ -176,6 +180,13 @@
   --chart-7: #a78bfa;
 }
 
+@media (max-resolution: 1.25dppx) {
+  :root {
+    --moc-strong-tracking: 0.04em;
+    --moc-heading-tracking: 0.025em;
+  }
+}
+
 @theme inline {
   --color-chrome: var(--chrome);
   --color-background: var(--background);
@@ -276,6 +287,15 @@
     font-size: var(--moc-font-size);
     line-height: 1.5;
     text-rendering: optimizeLegibility;
+  }
+  :where(strong, b):where(:not(.font-mono, code, kbd, samp)) {
+    letter-spacing: var(--moc-strong-tracking);
+  }
+  :where(.font-semibold, .font-bold):where(:not(.font-mono)) {
+    letter-spacing: var(--moc-heading-tracking);
+  }
+  :where(code, pre, kbd, samp) {
+    letter-spacing: normal;
   }
   button,
   input,
@@ -469,7 +489,7 @@
   margin: 1.25em 0 0.45em;
   font-weight: 600;
   line-height: 1.4;
-  letter-spacing: -0.005em;
+  letter-spacing: var(--moc-heading-tracking);
   color: var(--foreground);
 }
 .moc-prose
@@ -560,6 +580,7 @@
 /* 正文引用胶囊：压过 Streamdown 默认链接色与下划线。 */
 .moc-prose .moc-ref-chip {
   font-weight: 400;
+  letter-spacing: normal;
   color: var(--foreground);
   text-decoration: none;
 }
@@ -567,8 +588,10 @@
   text-decoration: none;
 }
 
-.moc-prose [data-streamdown="strong"] {
+.moc-prose [data-streamdown="strong"],
+.moc-prose :is(strong, b) {
   font-weight: 600;
+  letter-spacing: var(--moc-strong-tracking);
 }
 
 .moc-prose [data-streamdown="inline-code"] {
@@ -577,6 +600,7 @@
   background: var(--inline-code-bg);
   font-family: var(--font-mono);
   font-size: 0.86em;
+  letter-spacing: normal;
   color: var(--foreground);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;

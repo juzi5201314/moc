@@ -313,6 +313,14 @@ function themeStyleBlock(
 ${vars}
   --moc-font-sans: ${tokens.fontSans};
   --moc-font-mono: ${tokens.fontMono};
+  --moc-strong-tracking: 0.02em;
+  --moc-heading-tracking: 0.01em;
+}
+@media (max-resolution: 1.25dppx) {
+  :root {
+    --moc-strong-tracking: 0.04em;
+    --moc-heading-tracking: 0.025em;
+  }
 }
 :where(*, *::before, *::after) { box-sizing: border-box; }
 :where(html, body) {
@@ -325,7 +333,9 @@ ${vars}
   -webkit-font-smoothing: antialiased;
 }
 :where(body) { padding: ${bodyPadding}; }
-:where(code, pre, kbd, samp) { font-family: var(--moc-font-mono, var(--font-mono)); }
+:where(strong, b) { letter-spacing: var(--moc-strong-tracking); }
+:where(h1, h2, h3, h4, h5, h6) { letter-spacing: var(--moc-heading-tracking); }
+:where(code, pre, kbd, samp) { font-family: var(--moc-font-mono, var(--font-mono)); letter-spacing: normal; }
 :where(button, input, select, textarea) { font: inherit; color: inherit; }
 </style>`;
 }
