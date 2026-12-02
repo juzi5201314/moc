@@ -11,7 +11,7 @@ use moc_llm::{
 use moc_protocol::methods::InputPart;
 use tokio::io::AsyncReadExt;
 
-pub(in crate::service) async fn project_input(
+pub(crate) async fn project_input(
     input: Vec<InputPart>,
     accepts_image: bool,
     cwd: &Path,
@@ -78,7 +78,7 @@ pub(in crate::service) async fn project_input(
 }
 
 /// 用户按路径引用的文件即是授权：给会话记一条读授权，受限权限下模型也能直接读取。
-pub(in crate::service) fn grant_referenced_files(
+pub(crate) fn grant_referenced_files(
     message: &Message,
     grants: &parking_lot::RwLock<crate::sandbox::SandboxGrants>,
 ) {

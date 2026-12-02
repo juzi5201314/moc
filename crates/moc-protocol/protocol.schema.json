@@ -470,6 +470,13 @@
       "additionalProperties": false,
       "description": "一个问题对应的选择或自定义输入。",
       "properties": {
+        "attachments": {
+          "description": "自定义补充附带的多模态片段（图片与按路径引用的文件；正文文本仍放 `custom`）。",
+          "items": {
+            "$ref": "#/$defs/InputPart"
+          },
+          "type": "array"
+        },
         "custom": {
           "type": [
             "string",

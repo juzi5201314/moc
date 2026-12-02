@@ -1,11 +1,12 @@
 //! ask 工具：向前端发反向请求，向用户提问。
 
+use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use moc_llm::ToolDef;
+use moc_llm::{ContentPart, ImageSource, ToolDef};
 use moc_protocol::{
-    AskOption, AskParams, AskQuestion, AskResult, Requester, RpcCallError, RpcErrorCode,
+    AskOption, AskParams, AskQuestion, AskResult, InputPart, Requester, RpcCallError, RpcErrorCode,
     SessionRequestAsk,
 };
 use serde::Deserialize;
@@ -14,6 +15,19 @@ use serde_json::Value;
 use crate::session::state::SessionState;
 
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
+
+/// 模型不支持图片输入时 `project_input` 插入的降级占位文本。
+const UNSUPPORTED_IMAGE_TEXT: &str =
+    "[The user provided an image, but the current model does not support image input]";
+
+/// `run_ask` 投影 `@` 路径与多模态附件所需的会话上下文。
+pub(crate) struct AskRunContext<'a> {
+    pub cwd: &'a Path,
+    pub anchors: &'a crate::hashline::AnchorStore,
+    pub config: &'a crate::ResolvedConfig,
+    pub sandbox_grants: &'a parking_lot::RwLock<crate::sandbox::SandboxGrants>,
+    pub accepts_image: bool,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,6 +103,13 @@ impl Tool for AskTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
+            let run_ctx = AskRunContext {
+                cwd: &ctx.cwd,
+                anchors: &ctx.anchors,
+                config: &ctx.config,
+                sandbox_grants: &ctx.sandbox_grants,
+                accepts_image: ctx.accepts_image,
+            };
             run_ask(
                 &ctx.state,
                 &ctx.request.requester(),
@@ -96,6 +117,7 @@ impl Tool for AskTool {
                 &ctx.prompt_id,
                 args,
                 false,
+                &run_ctx,
             )
             .await
         })
@@ -113,6 +135,7 @@ pub(crate) async fn run_ask(
     prompt_id: &str,
     args: Value,
     force: bool,
+    run_ctx: &AskRunContext<'_>,
 ) -> Result<ToolOutcome, ToolError> {
     let questions = normalize_questions(args)?;
     // Don't Ask 及以上：不打扰用户——有推荐项选推荐项，没有就把决定
@@ -132,29 +155,172 @@ pub(crate) async fn run_ask(
     // 故障：回明确语义，模型不会收到错误，也就不会为「提问失败」道歉
     // 或重试。
     let result = ask_settled(requester.request::<SessionRequestAsk>(params).await)?;
+    Ok(format_ask_answers(&questions, &result, run_ctx).await)
+}
+
+/// 组装最终返回给模型的答案文本与附带图片：
+/// 纯选项 / 普通文本保持紧凑原格式；携带附件或 `@path` 引用时复用 `project_input`
+/// 投影文件内容、按路径文件读授权与图片列表，附属上下文单独置尾，避免污染问答摘要行。
+async fn format_ask_answers(
+    questions: &[AskQuestion],
+    result: &AskResult,
+    run_ctx: &AskRunContext<'_>,
+) -> ToolOutcome {
     if result.answers.is_empty() {
-        return Ok(ToolOutcome::success("The user did not answer."));
+        return ToolOutcome::success("The user did not answer.");
     }
-    let answers: Vec<String> = questions
-        .iter()
-        .map(|question| {
-            let Some(answer) = result
-                .answers
-                .iter()
-                .find(|answer| answer.id == question.id)
-            else {
-                return "The user did not answer.".into();
-            };
-            let selected = answer.selected.join(", ");
-            match (selected.is_empty(), answer.custom.as_deref()) {
-                (_, Some(custom)) if !custom.is_empty() && selected.is_empty() => custom.to_owned(),
-                (_, Some(custom)) if !custom.is_empty() => format!("{selected} ({custom})"),
-                (false, _) => selected,
-                _ => "The user did not answer.".into(),
+    let mut answers = Vec::with_capacity(questions.len());
+    let mut all_images: Vec<ImageSource> = Vec::new();
+    let mut attached_sections: Vec<String> = Vec::new();
+
+    for question in questions {
+        let Some(answer) = result
+            .answers
+            .iter()
+            .find(|answer| answer.id == question.id)
+        else {
+            answers.push("The user did not answer.".into());
+            continue;
+        };
+        let selected = answer.selected.join(", ");
+        let custom = answer
+            .custom
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+
+        // 快路径：无多模态附件且正文不含 `@` 引用时保持逐字节原格式。
+        if answer.attachments.is_empty() && !custom.is_some_and(|text| text.contains('@')) {
+            answers.push(combine_answer(&selected, custom));
+            continue;
+        }
+
+        let mut parts = Vec::with_capacity(answer.attachments.len() + usize::from(custom.is_some()));
+        if let Some(text) = custom {
+            parts.push(InputPart::Text {
+                text: text.to_owned(),
+            });
+        }
+        parts.extend(answer.attachments.iter().cloned());
+
+        match crate::service::prompt::request::project_input(
+            parts,
+            run_ctx.accepts_image,
+            run_ctx.cwd,
+            run_ctx.anchors,
+            run_ctx.config,
+        )
+        .await
+        {
+            Ok(message) => {
+                crate::service::prompt::request::grant_referenced_files(
+                    &message,
+                    run_ctx.sandbox_grants,
+                );
+                let mut plain_parts = Vec::new();
+                let mut blocks = Vec::new();
+                let mut file_refs = Vec::new();
+                let mut image_indices = Vec::new();
+                let mut dropped_images = 0usize;
+
+                for part in message.content.iter() {
+                    match part {
+                        ContentPart::Image { source, .. } => {
+                            all_images.push(source.clone());
+                            image_indices.push(all_images.len());
+                        }
+                        ContentPart::Text(text) => {
+                            if let Some(attachment) =
+                                crate::resources::attach::parse_attachment(text)
+                            {
+                                if attachment.kind == "image" {
+                                    continue;
+                                }
+                                if let Some(reference) = attachment.reference {
+                                    file_refs.push(reference.to_owned());
+                                }
+                                blocks.push(text.clone());
+                            } else if text == UNSUPPORTED_IMAGE_TEXT {
+                                dropped_images += 1;
+                            } else {
+                                plain_parts.push(text.as_str());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                let mut note_parts = Vec::new();
+                let plain = plain_parts.concat();
+                let plain = plain.trim();
+                if !plain.is_empty() {
+                    note_parts.push(plain.to_owned());
+                }
+                if !image_indices.is_empty() {
+                    let marker = if image_indices.len() == 1 {
+                        format!("[Image #{}]", image_indices[0])
+                    } else {
+                        let list = image_indices
+                            .iter()
+                            .map(|idx| format!("#{idx}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("[Images {list}]")
+                    };
+                    note_parts.push(marker);
+                }
+                if dropped_images > 0 {
+                    note_parts.push(
+                        "[Image unavailable: current model does not support image input]"
+                            .to_owned(),
+                    );
+                }
+                if note_parts.is_empty() && !file_refs.is_empty() {
+                    note_parts.push(file_refs.join(", "));
+                }
+
+                let note = note_parts.join(" ");
+                answers.push(combine_answer(
+                    &selected,
+                    (!note.is_empty()).then_some(note.as_str()),
+                ));
+
+                // 多题场景下若本题图片全局序号相对本地 `#1..` 发生偏移，显式标注映射。
+                if questions.len() > 1
+                    && image_indices
+                        .iter()
+                        .enumerate()
+                        .any(|(local, global)| *global != local + 1)
+                {
+                    let mapping = image_indices
+                        .iter()
+                        .enumerate()
+                        .map(|(local, global)| format!("#{} -> tool result image #{global}", local + 1))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    blocks.push(format!("[Image references for \"{}\": {mapping}]", question.id));
+                }
+
+                if !blocks.is_empty() {
+                    let joined = blocks.join("\n\n");
+                    if questions.len() == 1 {
+                        attached_sections.push(joined);
+                    } else {
+                        attached_sections.push(format!("[{}]\n{joined}", question.id));
+                    }
+                }
             }
-        })
-        .collect();
-    let output = if answers.len() == 1 {
+            Err(error) => {
+                let note = match custom {
+                    Some(text) => format!("{text} [Attachment error: {error}]"),
+                    None => format!("[Attachment error: {error}]"),
+                };
+                answers.push(combine_answer(&selected, Some(note.as_str())));
+            }
+        }
+    }
+
+    let mut output = if answers.len() == 1 {
         answers[0].clone()
     } else {
         let mut output = String::from("User answers:\n");
@@ -163,7 +329,25 @@ pub(crate) async fn run_ask(
         }
         output
     };
-    Ok(ToolOutcome::success(output))
+    if !attached_sections.is_empty() {
+        let sep = if output.ends_with('\n') { "\n" } else { "\n\n" };
+        output.push_str(sep);
+        output.push_str("Attached context:\n");
+        output.push_str(&attached_sections.join("\n\n"));
+    }
+
+    let mut outcome = ToolOutcome::success(output);
+    outcome.images = all_images;
+    outcome
+}
+
+fn combine_answer(selected: &str, note: Option<&str>) -> String {
+    match (selected.is_empty(), note) {
+        (_, Some(note)) if !note.is_empty() && selected.is_empty() => note.to_owned(),
+        (_, Some(note)) if !note.is_empty() => format!("{selected} ({note})"),
+        (false, _) => selected.to_owned(),
+        _ => "The user did not answer.".into(),
+    }
 }
 
 /// Don't Ask 自主程度下的自动代答：有推荐项选推荐项并注明自动代答，没有推荐项
@@ -551,5 +735,124 @@ mod tests {
         );
         assert!(AskTool.description().contains("recommended"));
         assert!(AskTool.description().contains("preview"));
+    }
+
+    /// 携带图片与文件引用时：`ToolOutcome.images` 收集全部图片、按路径文件获读授权并写入附属区。
+    #[tokio::test]
+    async fn format_answers_projects_images_files_and_at_references() {
+        let dir = tempfile::tempdir().expect("创建临时目录");
+        let spec_path = dir.path().join("spec.md");
+        std::fs::write(&spec_path, "hello spec\n").expect("写入测试文件");
+        let note_path = dir.path().join("note.txt");
+        std::fs::write(&note_path, "referenced via at\n").expect("写入 @ 测试文件");
+
+        let config = crate::ResolvedConfig::load(&crate::CoreConfig {
+            home: dir.path().to_path_buf(),
+            ..crate::CoreConfig::default()
+        })
+        .expect("加载配置");
+        let anchors = crate::hashline::AnchorStore::default();
+        let sandbox_grants = parking_lot::RwLock::new(crate::sandbox::SandboxGrants::default());
+        let run_ctx = AskRunContext {
+            cwd: dir.path(),
+            anchors: &anchors,
+            config: &config,
+            sandbox_grants: &sandbox_grants,
+            accepts_image: true,
+        };
+        let questions = vec![
+            AskQuestion {
+                id: "q1".into(),
+                question: "第一题".into(),
+                header: Some("样式".into()),
+                multi: false,
+                recommended: Vec::new(),
+                options: vec![
+                    AskOption {
+                        label: "A".into(),
+                        description: None,
+                        preview: None,
+                    },
+                    AskOption {
+                        label: "B".into(),
+                        description: None,
+                        preview: None,
+                    },
+                ],
+            },
+            AskQuestion {
+                id: "q2".into(),
+                question: "第二题".into(),
+                header: Some("依赖".into()),
+                multi: false,
+                recommended: Vec::new(),
+                options: vec![
+                    AskOption {
+                        label: "是".into(),
+                        description: None,
+                        preview: None,
+                    },
+                    AskOption {
+                        label: "否".into(),
+                        description: None,
+                        preview: None,
+                    },
+                ],
+            },
+        ];
+        let img1 = ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "AAAA".into(),
+        };
+        let img2 = ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "BBBB".into(),
+        };
+        let result = AskResult {
+            answers: vec![
+                moc_protocol::AskAnswer {
+                    id: "q1".into(),
+                    selected: vec!["A".into()],
+                    custom: Some("按 #1 与 @note.txt 调整".into()),
+                    attachments: vec![InputPart::Image {
+                        source: img1.clone(),
+                        detail: None,
+                    }],
+                },
+                moc_protocol::AskAnswer {
+                    id: "q2".into(),
+                    selected: Vec::new(),
+                    custom: Some("看 #1 和 #spec.md".into()),
+                    attachments: vec![
+                        InputPart::Image {
+                            source: img2.clone(),
+                            detail: None,
+                        },
+                        InputPart::File {
+                            path: spec_path.display().to_string(),
+                            name: "spec.md".into(),
+                        },
+                    ],
+                },
+            ],
+        };
+
+        let outcome = format_ask_answers(&questions, &result, &run_ctx).await;
+        assert_eq!(outcome.images, vec![img1, img2]);
+        let crate::tools::ToolOutput::Text(text) = outcome.content else {
+            panic!("预期文本输出");
+        };
+        assert!(text.contains("q1: A (按 #1 与 @note.txt 调整 [Image #1])"), "{text}");
+        assert!(text.contains("q2: 看 #1 和 #spec.md [Image #2]"), "{text}");
+        assert!(text.contains("Attached context:"), "{text}");
+        assert!(text.contains("referenced via at"), "{text}");
+        assert!(text.contains("#spec.md"), "{text}");
+        assert!(text.contains("#1 -> tool result image #2"), "{text}");
+        // `#spec.md` 应当已获得沙盒读授权。
+        let canonical_spec = std::fs::canonicalize(&spec_path).expect("规范路径");
+        assert!(
+            sandbox_grants.read().read_paths.contains(&canonical_spec),
+            "引用文件应获沙盒读授权"
+        );
     }
 }

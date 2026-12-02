@@ -138,6 +138,7 @@ async fn request_ask_round_trips_through_frontend_handler() {
                         id: "choice".to_owned(),
                         selected: vec!["Rust".to_owned()],
                         custom: None,
+                        attachments: Vec::new(),
                     }],
                 })
             }

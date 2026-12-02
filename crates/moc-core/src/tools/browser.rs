@@ -952,6 +952,7 @@ mod tests {
                     id: "browser_resume".into(),
                     selected,
                     custom,
+                    attachments: Vec::new(),
                 }],
             };
             assert_eq!(confirmed_browser_resume(&result, done), expected);

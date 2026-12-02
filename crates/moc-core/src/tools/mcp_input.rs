@@ -436,6 +436,7 @@ mod tests {
                 id: id.to_string(),
                 selected: selected.iter().map(|s| s.to_string()).collect(),
                 custom: custom.map(|s| s.to_string()),
+                attachments: Vec::new(),
             })
             .collect()
     }

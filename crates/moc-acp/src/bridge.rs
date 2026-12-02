@@ -282,6 +282,7 @@ fn ask_result(
                         id: q.id.clone(),
                         selected: selected.clone(),
                         custom: None,
+                        attachments: Vec::new(),
                     },
                     Some(ElicitationContentValue::String(value))
                         if labels.contains(&value.as_str()) =>
@@ -290,6 +291,7 @@ fn ask_result(
                             id: q.id.clone(),
                             selected: vec![value.clone()],
                             custom: None,
+                            attachments: Vec::new(),
                         }
                     }
                     Some(value) => AskAnswer {
@@ -303,11 +305,13 @@ fn ask_result(
                             ElicitationContentValue::StringArray(v) => v.join(", "),
                             _ => String::new(),
                         }),
+                        attachments: Vec::new(),
                     },
                     None => AskAnswer {
                         id: q.id.clone(),
                         selected: Vec::new(),
                         custom: None,
+                        attachments: Vec::new(),
                     },
                 }
             })

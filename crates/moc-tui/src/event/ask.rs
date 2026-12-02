@@ -325,6 +325,7 @@ pub(super) fn submit_ask(
                     .get(index)
                     .filter(|answer| !answer.text.is_empty())
                     .map(|answer| answer.text.clone()),
+                attachments: Vec::new(),
             },
         )
         .collect();

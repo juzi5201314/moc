@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 3f031e8e153890dd
+// schema sha256: 64bbcb547921ca79
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -154,6 +154,57 @@ export type ImageSource =
          */
         media_type: string;
       };
+    };
+/**
+ * 一段用户输入。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InputPart".
+ */
+export type InputPart =
+  | {
+      /**
+       * 正文。
+       */
+      text: string;
+      type: "text";
+    }
+  | {
+      /**
+       * 精度提示；`None` 交给上游默认。
+       */
+      detail?: ImageDetail | null;
+      /**
+       * 图片来源。
+       */
+      source:
+        | {
+            Url: string;
+          }
+        | {
+            Base64: {
+              /**
+               * 不含 `data:` 前缀的 base64 载荷。
+               */
+              data: string;
+              /**
+               * MIME 类型，如 `image/png`。
+               */
+              media_type: string;
+            };
+          };
+      type: "image";
+    }
+  | {
+      /**
+       * 本条消息内的引用名（不含 `#`），正文以 `#<name>` 引用。
+       */
+      name: string;
+      /**
+       * core 所在机器上的绝对路径（可用 `~` 开头）。
+       */
+      path: string;
+      type: "file";
     };
 /**
  * assistant 增量。
@@ -488,57 +539,6 @@ export type GoalAction =
  * via the `definition` "GoalPhase".
  */
 export type GoalPhase = "active" | "paused" | "blocked" | "complete";
-/**
- * 一段用户输入。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "InputPart".
- */
-export type InputPart =
-  | {
-      /**
-       * 正文。
-       */
-      text: string;
-      type: "text";
-    }
-  | {
-      /**
-       * 精度提示；`None` 交给上游默认。
-       */
-      detail?: ImageDetail | null;
-      /**
-       * 图片来源。
-       */
-      source:
-        | {
-            Url: string;
-          }
-        | {
-            Base64: {
-              /**
-               * 不含 `data:` 前缀的 base64 载荷。
-               */
-              data: string;
-              /**
-               * MIME 类型，如 `image/png`。
-               */
-              media_type: string;
-            };
-          };
-      type: "image";
-    }
-  | {
-      /**
-       * 本条消息内的引用名（不含 `#`），正文以 `#<name>` 引用。
-       */
-      name: string;
-      /**
-       * core 所在机器上的绝对路径（可用 `~` 开头）。
-       */
-      path: string;
-      type: "file";
-    };
 /**
  * 任务生命周期：monitored 会自然结束并回报；persistent 是常驻服务，只能被终止。
  *
@@ -1724,6 +1724,10 @@ export interface AgentWaitResult {
  * via the `definition` "AskAnswer".
  */
 export interface AskAnswer {
+  /**
+   * 自定义补充附带的多模态片段（图片与按路径引用的文件；正文文本仍放 `custom`）。
+   */
+  attachments?: InputPart[];
   custom?: string | null;
   id: string;
   selected: string[];

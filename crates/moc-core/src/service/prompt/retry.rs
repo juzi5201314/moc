@@ -1,6 +1,6 @@
 use super::RetryTrim;
 use super::tools::NOT_EXECUTED;
-use super::tools::persist_tool_result;
+use super::tools::persist_tool_result_with_images;
 use crate::service::CoreInner;
 use crate::service::to_rpc;
 use crate::session::entries::Entry;
@@ -11,6 +11,7 @@ use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
 use moc_protocol::methods::ToolStatus;
 use serde_json::Value;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -34,6 +35,21 @@ pub(crate) async fn run_reask(
     // 参数原样取自落库调用，反向请求走与首次提问完全相同的管线。`prompt_id`
     // 只给前端标记请求归属；重放不在提示轮次里，用独立前缀避免误并入某个
     // live turn。
+    let meta = record.state.lock().await.metadata();
+    let cwd = Path::new(&meta.session.cwd);
+    let project_config = inner.project_config(cwd).map_err(to_rpc)?;
+    let accepts_image = project_config
+        .resolve_model(&meta.model)
+        .map(|model| model.capabilities.image)
+        .unwrap_or(false);
+    let runtime = inner.runtime(session_id).await;
+    let run_ctx = crate::tools::ask::AskRunContext {
+        cwd,
+        anchors: &runtime.anchors,
+        config: &project_config,
+        sandbox_grants: &runtime.sandbox_grants,
+        accepts_image,
+    };
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let started = Instant::now();
     let outcome = match crate::tools::ask::run_ask(
@@ -43,6 +59,7 @@ pub(crate) async fn run_reask(
         &format!("reask_{}", crate::ids::entry_id()),
         args,
         true,
+        &run_ctx,
     )
     .await
     {
@@ -52,11 +69,12 @@ pub(crate) async fn run_reask(
     let ToolOutput::Text(content) = outcome.content else {
         unreachable!("ask 只产生文本结果");
     };
-    persist_tool_result(
+    persist_tool_result_with_images(
         inner,
         session_id,
         call.id,
         content,
+        outcome.images,
         outcome.is_error,
         outcome.status.unwrap_or(if outcome.is_error {
             ToolStatus::Error

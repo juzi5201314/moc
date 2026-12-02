@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::method::{Method, ServerRequest};
+use crate::methods::InputPart;
 
 /// `session/request_ask` 的方法标记。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -72,6 +73,9 @@ pub struct AskAnswer {
     pub selected: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<String>,
+    /// 自定义补充附带的多模态片段（图片与按路径引用的文件；正文文本仍放 `custom`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<InputPart>,
 }
 
 #[cfg(test)]
@@ -126,11 +130,41 @@ mod tests {
                 id: "choice".into(),
                 selected: vec!["A".into()],
                 custom: None,
+                attachments: Vec::new(),
             }],
         };
         assert_eq!(
             serde_json::to_value(&result).expect("答案可序列化"),
             serde_json::json!({ "answers": [{ "id": "choice", "selected": ["A"] }] })
+        );
+        // 旧格式缺省 attachments 时应平滑反序列化为空列表；带附件时完整往返。
+        let legacy: AskResult = serde_json::from_value(serde_json::json!({
+            "answers": [{ "id": "choice", "selected": ["A"] }]
+        }))
+        .expect("旧格式答案可反序列化");
+        assert_eq!(legacy, result);
+
+        let rich = AskResult {
+            answers: vec![AskAnswer {
+                id: "choice".into(),
+                selected: Vec::new(),
+                custom: Some("看下 #1 和 #spec.md".into()),
+                attachments: vec![
+                    InputPart::Image {
+                        source: crate::ImageSource::Url("https://example.com/a.png".into()),
+                        detail: None,
+                    },
+                    InputPart::File {
+                        path: "/tmp/spec.md".into(),
+                        name: "spec.md".into(),
+                    },
+                ],
+            }],
+        };
+        let encoded = serde_json::to_value(&rich).expect("带附件答案可序列化");
+        assert_eq!(
+            serde_json::from_value::<AskResult>(encoded).expect("带附件答案可反序列化"),
+            rich
         );
     }
 }

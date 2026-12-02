@@ -1143,6 +1143,7 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
                     id: "q1".into(),
                     selected: vec!["Yes".into()],
                     custom: None,
+                    attachments: Vec::new(),
                 }],
             })
         }

@@ -276,6 +276,7 @@ pub(super) async fn ask_prompt(
             id: question.id,
             selected,
             custom,
+            attachments: Vec::new(),
         });
     }
     Ok(AskResult { answers })

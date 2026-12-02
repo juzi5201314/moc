@@ -599,11 +599,44 @@ pub(super) async fn persist_tool_result(
     status: ToolStatus,
     duration_ms: u64,
 ) -> Result<(), CoreError> {
+    persist_tool_result_with_images(
+        inner,
+        session_id,
+        tool_call_id,
+        content,
+        Vec::new(),
+        is_error,
+        status,
+        duration_ms,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn persist_tool_result_with_images(
+    inner: &CoreInner,
+    session_id: &str,
+    tool_call_id: String,
+    content: String,
+    images: Vec<moc_llm::ImageSource>,
+    is_error: bool,
+    status: ToolStatus,
+    duration_ms: u64,
+) -> Result<(), CoreError> {
     inner
         .sessions
         .append_message(
             session_id,
-            Message::tool_result(tool_call_id.clone(), content, is_error),
+            Message {
+                role: Role::Tool,
+                content: vec![ContentPart::ToolResult(moc_llm::ToolResult {
+                    tool_call_id: tool_call_id.clone(),
+                    content,
+                    is_error,
+                    images,
+                })]
+                .into(),
+            },
             Some(ToolExecution {
                 tool_call_id,
                 status,
