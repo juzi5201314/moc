@@ -44,7 +44,7 @@ export function clampCodeFontSize(value: number): number {
 
 export type Prefs = {
   theme: Theme;
-  /** 界面与正文字体偏好：空串跟随系统无衬线；支持 `serif`、`mono`、`uploaded:<id>` 或自定义字体族。 */
+  /** 界面与正文字体：空串自动选择；支持 `system-ui`、`noto-sans-sc`、`serif`、`mono`、上传或本机字体。 */
   fontFamily: string;
   /** 代码、文件编辑器与终端等宽字体偏好：空串跟随系统等宽；支持 `uploaded:<id>` 或自定义字体族。 */
   codeFontFamily: string;

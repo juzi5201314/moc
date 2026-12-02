@@ -11,6 +11,19 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* 与 lib/fonts.ts 的内嵌字面一致；浏览器仅在实际使用时加载字体。 */
+@font-face {
+  font-family: "moc-noto-sans-sc";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/noto-sans-sc.woff2") format("woff2");
+}
+
+:root[data-default-font="noto-sans-sc"] {
+  --moc-font-sans: "moc-noto-sans-sc", var(--moc-system-font-sans);
+}
+
 /* =========================================================================
    设计令牌：中性灰阶 + 单一强调色（参照 Devin 的克制设计语言）。
    面的层级：chrome（外框）< sidebar/panel（会话与检查区）< background（主舞台）< card/popover。
@@ -21,10 +34,11 @@
 :root {
   color-scheme: light;
   /* 外观偏好变量：由 theme-init.js（首帧）与 lib/theme.ts（运行期）写入。 */
-  --moc-font-sans:
+  --moc-system-font-sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans SC", "Noto Sans",
     Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --moc-font-sans: var(--moc-system-font-sans);
   --moc-font-mono:
     ui-monospace, SFMono-Regular, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono",
     monospace;

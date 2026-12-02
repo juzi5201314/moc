@@ -18,7 +18,12 @@ export type I18nState = {
   locale: Locale;
 };
 
-export const useI18n = create<I18nState>()(() => ({ locale: "zh" }));
+export const useI18n = create<I18nState>()(() => {
+  if (typeof document !== "undefined" && document.documentElement.lang) {
+    return { locale: document.documentElement.lang.toLowerCase().startsWith("zh") ? "zh" : "en" };
+  }
+  return { locale: resolveLocale() };
+});
 
 /** 当前 locale（非 hook）；需随 locale 分支语法时使用。 */
 export const currentLocale = () => useI18n.getState().locale;
@@ -26,13 +31,24 @@ export const currentLocale = () => useI18n.getState().locale;
 /** `language` 配置原始值 → 有效 locale；auto/空/未知值按浏览器语言定。 */
 export function resolveLocale(language?: string | null): Locale {
   if (language === "zh" || language === "en") return language;
-  return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
+  return typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("zh")
+    ? "zh"
+    : "en";
 }
 
 /** 握手后由 connection store 调用；language 是服务端 `language` 配置原值。 */
 export function setLanguage(language?: string | null) {
   const locale = resolveLocale(language);
   document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+  try {
+    // 只镜像语言选择供首帧使用；auto 保留按浏览器语言计算的行为。
+    localStorage.setItem(
+      "moc-web-language",
+      language === "zh" || language === "en" ? language : "auto",
+    );
+  } catch {
+    // 存储不可用时，下一次首帧仍可按浏览器语言显示。
+  }
   if (locale !== useI18n.getState().locale) useI18n.setState({ locale });
 }
 

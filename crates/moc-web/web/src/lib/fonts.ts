@@ -1,6 +1,7 @@
-// WebUI 字体栈解析与用户上传字体辅助函数：默认零内嵌字体，直接使用操作系统原生字体栈，
-// 支持语义预设（system / serif / mono）、自定义本机字体族以及用户上传的 TTF/OTF/WOFF/WOFF2。
+// WebUI 字体栈解析：非 macOS 中文界面默认优先内嵌 Noto Sans SC，其余使用系统字体。
+// 支持自动、系统、内嵌字体、衬线与等宽预设，以及本机字体族和用户上传字体。
 
+import notoSansScUrl from "@/assets/fonts/noto-sans-sc.woff2?url";
 import type { UploadedFont } from "@/lib/web-api";
 
 /** 默认界面与正文系统无衬线字体栈（参考 GitHub Primer 与跨平台中英混排习惯）。 */
@@ -17,6 +18,26 @@ export const SYSTEM_FONT_MONO =
 
 export const DEFAULT_FONT_SANS = SYSTEM_FONT_SANS;
 export const DEFAULT_FONT_MONO = SYSTEM_FONT_MONO;
+
+export const NOTO_SANS_SC_VALUE = "noto-sans-sc";
+// 独立 CSS 族名避免覆盖用户本机的 Noto Sans SC，System 预设仍只使用系统字体。
+export const NOTO_SANS_SC_FAMILY = "moc-noto-sans-sc";
+export const NOTO_SANS_SC_URL = notoSansScUrl;
+export const NOTO_SANS_SC_STACK = `"${NOTO_SANS_SC_FAMILY}", ${SYSTEM_FONT_SANS}`;
+
+export function buildBundledFontFaceCss(url = NOTO_SANS_SC_URL): string {
+  return `@font-face{font-family:"${NOTO_SANS_SC_FAMILY}";font-style:normal;font-weight:100 900;font-display:swap;src:url("${url}") format("woff2");}`;
+}
+
+/** 平台取自浏览器所在设备；语言由调用方传入当前界面语言。 */
+export function resolveDefaultUiFontStack(
+  language = typeof document === "undefined" ? "" : document.documentElement.lang,
+  platform = typeof navigator === "undefined" ? "" : navigator.platform,
+): string {
+  return language.toLowerCase().startsWith("zh") && !platform.startsWith("Mac")
+    ? NOTO_SANS_SC_STACK
+    : SYSTEM_FONT_SANS;
+}
 
 export const UPLOADED_FONT_PREFIX = "uploaded:";
 export const MAX_FONT_FAMILY_LEN = 256;
@@ -155,10 +176,13 @@ export function resolveUiFontStack(
   fontFamily: string,
   codeFontFamily: string,
   uploadedFonts: readonly UploadedFont[] = [],
+  language?: string,
 ): string {
   const value = normalizeFontPref(fontFamily);
-  if (!value) return SYSTEM_FONT_SANS;
+  if (!value) return resolveDefaultUiFontStack(language);
   const lower = value.toLowerCase();
+  if (lower === "system-ui") return SYSTEM_FONT_SANS;
+  if (lower === NOTO_SANS_SC_VALUE) return NOTO_SANS_SC_STACK;
   if (lower === "serif") return SYSTEM_FONT_SERIF;
   if (lower === "mono") return resolveCodeFontStack(codeFontFamily, uploadedFonts);
   const uploadedId = parseUploadedFontId(value);

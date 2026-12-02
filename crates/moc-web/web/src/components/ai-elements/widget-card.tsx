@@ -219,6 +219,7 @@ export function WidgetFrame({
             current.fontFamily,
             current.codeFontFamily,
             current.uploadedFonts,
+            current.lang,
           ),
           fontMono: resolveCodeFontStack(current.codeFontFamily, current.uploadedFonts),
         };
@@ -314,7 +315,7 @@ export function WidgetFrame({
     const baseTokens = readWidgetTokens(dark);
     const tokens = {
       ...baseTokens,
-      fontSans: resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts),
+      fontSans: resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts, lang),
       fontMono: resolveCodeFontStack(codeFontFamily, uploadedFonts),
     };
     const uploadedFaces = collectReferencedUploadedFonts(
@@ -332,7 +333,7 @@ export function WidgetFrame({
       },
       "*",
     );
-  }, [dark, fontFamily, codeFontFamily, uploadedFonts, instanceId]);
+  }, [dark, fontFamily, codeFontFamily, uploadedFonts, instanceId, lang]);
 
   return (
     <iframe

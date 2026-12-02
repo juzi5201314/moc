@@ -69,6 +69,18 @@ it("分类在窄屏横向滚动，内容与控件占满一行，桌面保留侧�
   expect(usePrefs.getState().fontFamily).toBe("serif");
   fireEvent.click(view.getByRole("button", { name: "Reset Font" }));
   expect(usePrefs.getState().fontFamily).toBe("");
+  expect(view.getByRole("combobox", { name: "Font" }).textContent).toContain("Auto");
+  fireEvent.click(view.getByRole("combobox", { name: "Font" }));
+  fireEvent.click(screen.getByRole("button", { name: "Noto Sans SC" }));
+  expect(usePrefs.getState().fontFamily).toBe("noto-sans-sc");
+  expect(view.getByRole("combobox", { name: "Font" }).textContent).toContain("Noto Sans SC");
+  fireEvent.click(view.getByRole("combobox", { name: "Font" }));
+  fireEvent.click(
+    within(screen.getByText("Presets").parentElement as HTMLElement).getByRole("button", {
+      name: "System",
+    }),
+  );
+  expect(usePrefs.getState().fontFamily).toBe("system-ui");
   fireEvent.click(view.getByRole("combobox", { name: "Code Font" }));
   fireEvent.change(screen.getByPlaceholderText("JetBrains Mono, Menlo"), {
     target: { value: "Fira Code" },

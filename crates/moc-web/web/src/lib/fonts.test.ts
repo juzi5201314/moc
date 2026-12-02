@@ -4,8 +4,11 @@ import {
   collectReferencedUploadedFonts,
   extractPrimaryFontFamily,
   formatCustomFontList,
+  NOTO_SANS_SC_STACK,
+  NOTO_SANS_SC_VALUE,
   normalizeFontPref,
   resolveCodeFontStack,
+  resolveDefaultUiFontStack,
   resolveUiFontStack,
   SYSTEM_FONT_MONO,
   SYSTEM_FONT_SANS,
@@ -61,6 +64,24 @@ const MULTI_WEIGHT_FAMILY: UploadedFont = {
 };
 
 describe("字体栈解析与上传字体工具", () => {
+  it.each([
+    ["zh-CN", "Win32", NOTO_SANS_SC_STACK],
+    ["zh", "Linux x86_64", NOTO_SANS_SC_STACK],
+    ["zh-TW", "Linux x86_64", NOTO_SANS_SC_STACK],
+    ["zh-CN", "MacIntel", SYSTEM_FONT_SANS],
+    ["en-US", "Win32", SYSTEM_FONT_SANS],
+    ["ja-JP", "Linux x86_64", SYSTEM_FONT_SANS],
+  ])("自动字体按语言 %s 与平台 %s 选择", (language, platform, expected) => {
+    expect(resolveDefaultUiFontStack(language, platform)).toBe(expected);
+  });
+
+  it("手动选择内嵌、系统或自定义字体不随界面语言改变", () => {
+    for (const language of ["zh", "en"]) {
+      expect(resolveUiFontStack(NOTO_SANS_SC_VALUE, "", [], language)).toBe(NOTO_SANS_SC_STACK);
+      expect(resolveUiFontStack("system-ui", "", [], language)).toBe(SYSTEM_FONT_SANS);
+      expect(resolveUiFontStack("Inter", "", [], language)).toBe(`"Inter", ${SYSTEM_FONT_SANS}`);
+    }
+  });
   it("清洗危险字符并将 system 归一为空串", () => {
     expect(normalizeFontPref("  system  ")).toBe("");
     expect(normalizeFontPref("Inter; body{color:red}\n")).toBe("Inter bodycolor:red");

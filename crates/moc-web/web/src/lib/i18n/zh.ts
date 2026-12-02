@@ -1331,10 +1331,12 @@ export const zh = {
   "ss.disable_explorer": "禁用 Explorer subagent",
   "ss.font": "Font",
   "ss.font_apply": "Apply",
+  "ss.font_auto": "Auto",
   "ss.font_delete": "删除字体 {name}",
   "ss.font_delete_failed": "删除字体失败：{error}",
   "ss.font_delete_ok": "已删除字体 {name}。",
-  "ss.font_desc": "界面与对话正文字体，默认跟随系统原生字体，支持自定义或上传字体。",
+  "ss.font_desc":
+    "界面与对话正文字体。Auto 在非 macOS 的中文界面优先使用内嵌 Noto Sans SC，其余使用系统字体；支持自定义或上传字体。",
   "ss.font_faces_count": "{n} 字重",
   "ss.font_group_custom": "Custom",
   "ss.font_group_presets": "Presets",

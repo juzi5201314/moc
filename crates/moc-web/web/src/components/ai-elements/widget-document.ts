@@ -3,9 +3,11 @@
 
 import tailwindBrowserUrl from "@tailwindcss/browser?url";
 import {
+  buildBundledFontFaceCss,
   buildUploadedFontFacesCss,
   DEFAULT_FONT_MONO,
   DEFAULT_FONT_SANS,
+  NOTO_SANS_SC_URL,
   type UploadedFontFaceRef,
 } from "@/lib/fonts";
 import type { WidgetChrome } from "./widget-fence";
@@ -275,10 +277,12 @@ function resolveLocalAssetUrl(assetUrl: string): string {
   return assetUrl;
 }
 
-/** 生成沙盒 iframe 所需的用户上传字体 `@font-face` CSS（仅包含调用方传入的字体，不含 token）。 */
+/** 沙盒需要独立声明内嵌及上传字体；统一转换为不携带 token 的绝对资源 URL。 */
 export function buildWidgetFontCss(uploadedFaces: readonly UploadedFontFaceRef[] = []): string {
-  if (uploadedFaces.length === 0) return "";
-  return buildUploadedFontFacesCss(uploadedFaces, resolveLocalAssetUrl);
+  return (
+    buildBundledFontFaceCss(resolveLocalAssetUrl(NOTO_SANS_SC_URL)) +
+    buildUploadedFontFacesCss(uploadedFaces, resolveLocalAssetUrl)
+  );
 }
 
 function fontStyleBlock(fontCss: string): string {

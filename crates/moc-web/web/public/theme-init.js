@@ -8,6 +8,13 @@
     theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   root.classList.toggle("dark", dark);
 
+  const language = localStorage.getItem("moc-web-language");
+  const chinese =
+    language === "zh" || (language !== "en" && navigator.language.toLowerCase().startsWith("zh"));
+  root.lang = chinese ? "zh-CN" : "en";
+  root.dataset.defaultFont =
+    chinese && !navigator.platform.startsWith("Mac") ? "noto-sans-sc" : "system";
+
   const safeFontCss = (value) =>
     typeof value === "string" && value.trim() && !/[;{}<>\r\n\0]/.test(value);
 
@@ -62,7 +69,8 @@
         document.head.appendChild(style);
       }
     }
-    if (safeFontCss(raw.fontSans)) {
+    // Auto 每次按当前语言和设备计算；手动选择沿用已解析的首帧镜像。
+    if (raw.fontFamily !== "" && safeFontCss(raw.fontSans)) {
       root.style.setProperty("--moc-font-sans", raw.fontSans.trim());
     }
     if (safeFontCss(raw.fontMono)) {

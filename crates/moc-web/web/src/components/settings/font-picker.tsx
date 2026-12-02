@@ -13,15 +13,18 @@ import { type ChangeEvent, type FormEvent, useEffect, useMemo, useRef, useState 
 import { toast } from "sonner";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
+  NOTO_SANS_SC_STACK,
+  NOTO_SANS_SC_VALUE,
   normalizeFontPref,
   parseUploadedFontId,
+  resolveDefaultUiFontStack,
   SYSTEM_FONT_MONO,
   SYSTEM_FONT_SANS,
   SYSTEM_FONT_SERIF,
   uploadedFontFamilyName,
   uploadedFontValue,
 } from "@/lib/fonts";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useUploadedFonts } from "@/store/fonts";
 
@@ -63,6 +66,7 @@ export function FontPicker({
   onChange: (value: string) => void;
 }) {
   const t = useT();
+  const locale = useI18n((state) => state.locale);
   const uploadedFonts = useUploadedFonts((state) => state.fonts);
   const loaded = useUploadedFonts((state) => state.loaded);
   const uploading = useUploadedFonts((state) => state.uploading);
@@ -78,7 +82,8 @@ export function FontPicker({
 
   const normalized = normalizeFontPref(value);
   const uploadedId = parseUploadedFontId(normalized);
-  const presetValues = kind === "ui" ? new Set(["", "serif", "mono"]) : new Set([""]);
+  const presetValues =
+    kind === "ui" ? new Set(["", "system-ui", NOTO_SANS_SC_VALUE, "serif", "mono"]) : new Set([""]);
   const isCustom =
     normalized !== "" && uploadedId === null && !presetValues.has(normalized.toLowerCase());
 
@@ -99,15 +104,19 @@ export function FontPicker({
       return [{ value: "", label: t("ss.font_system"), preview: SYSTEM_FONT_MONO }];
     }
     return [
-      { value: "", label: t("ss.font_system"), preview: SYSTEM_FONT_SANS },
+      { value: "", label: t("ss.font_auto"), preview: resolveDefaultUiFontStack(locale) },
+      { value: "system-ui", label: t("ss.font_system"), preview: SYSTEM_FONT_SANS },
+      { value: NOTO_SANS_SC_VALUE, label: "Noto Sans SC", preview: NOTO_SANS_SC_STACK },
       { value: "serif", label: t("ss.font_serif"), preview: SYSTEM_FONT_SERIF },
       { value: "mono", label: t("ss.font_mono"), preview: SYSTEM_FONT_MONO },
     ];
-  }, [kind, t]);
+  }, [kind, t, locale]);
 
   const triggerLabel = useMemo(() => {
-    if (!normalized) return t("ss.font_system");
+    if (!normalized) return t(kind === "ui" ? "ss.font_auto" : "ss.font_system");
     const lower = normalized.toLowerCase();
+    if (kind === "ui" && lower === "system-ui") return t("ss.font_system");
+    if (kind === "ui" && lower === NOTO_SANS_SC_VALUE) return "Noto Sans SC";
     if (kind === "ui" && lower === "serif") return t("ss.font_serif");
     if (kind === "ui" && lower === "mono") return t("ss.font_mono");
     if (uploadedId) {

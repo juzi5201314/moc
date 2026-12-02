@@ -1363,11 +1363,12 @@ export const en: Record<MsgKey, string> = {
   "ss.disable_explorer": "Disable Explorer subagent",
   "ss.font": "Font",
   "ss.font_apply": "Apply",
+  "ss.font_auto": "Auto",
   "ss.font_delete": "Delete font {name}",
   "ss.font_delete_failed": "Failed to delete font: {error}",
   "ss.font_delete_ok": "Deleted font {name}.",
   "ss.font_desc":
-    "Interface and message font; follows system native fonts by default with custom and uploaded font support.",
+    "Interface and message font. Auto prefers bundled Noto Sans SC for Chinese on non-macOS devices, and system fonts otherwise. Custom and uploaded fonts are supported.",
   "ss.font_faces_count": "{n} faces",
   "ss.font_group_custom": "Custom",
   "ss.font_group_presets": "Presets",

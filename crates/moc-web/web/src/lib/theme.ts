@@ -10,6 +10,7 @@ import {
   resolveUiFontStack,
   type UploadedFontFaceRef,
 } from "@/lib/fonts";
+import { useI18n } from "@/lib/i18n";
 import type { UploadedFont } from "@/lib/web-api";
 import { useUploadedFonts } from "@/store/fonts";
 import { type ChatWidth, DEFAULT_FONT_SIZE, type Theme, usePrefs } from "@/store/prefs";
@@ -52,6 +53,7 @@ function mirrorFullAppearance(payload: {
   fontSize: number;
   codeFontSize: number;
   chatWidth: ChatWidth;
+  fontFamily: string;
   fontSans: string;
   fontMono: string;
   uploadedFaces: UploadedFontFaceRef[];
@@ -70,10 +72,11 @@ export function applyAppearance(
   fontFamily = "",
   codeFontFamily = "",
   uploadedFonts: readonly UploadedFont[] = [],
+  language?: string,
 ): void {
   const style = document.documentElement.style;
   const fontMono = resolveCodeFontStack(codeFontFamily, uploadedFonts);
-  const fontSans = resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts);
+  const fontSans = resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts, language);
   style.setProperty("--moc-font-size", `${fontSize}px`);
   style.setProperty("--moc-font-scale", String(fontSize / DEFAULT_FONT_SIZE));
   style.setProperty("--moc-code-font-size", `${codeFontSize}px`);
@@ -84,6 +87,7 @@ export function applyAppearance(
     fontSize,
     codeFontSize,
     chatWidth,
+    fontFamily,
     fontSans,
     fontMono,
     uploadedFaces: collectReferencedUploadedFonts([fontSans, fontMono], uploadedFonts),
@@ -98,6 +102,7 @@ export function useThemeSync(): void {
   const codeFontSize = usePrefs((state) => state.codeFontSize);
   const chatWidth = usePrefs((state) => state.chatWidth);
   const uploadedFonts = useUploadedFonts((state) => state.fonts);
+  const locale = useI18n((state) => state.locale);
 
   useEffect(() => {
     applyTheme(theme);
@@ -113,6 +118,14 @@ export function useThemeSync(): void {
   }, [uploadedFonts]);
 
   useEffect(() => {
-    applyAppearance(fontSize, codeFontSize, chatWidth, fontFamily, codeFontFamily, uploadedFonts);
-  }, [fontSize, codeFontSize, chatWidth, fontFamily, codeFontFamily, uploadedFonts]);
+    applyAppearance(
+      fontSize,
+      codeFontSize,
+      chatWidth,
+      fontFamily,
+      codeFontFamily,
+      uploadedFonts,
+      locale,
+    );
+  }, [fontSize, codeFontSize, chatWidth, fontFamily, codeFontFamily, uploadedFonts, locale]);
 }

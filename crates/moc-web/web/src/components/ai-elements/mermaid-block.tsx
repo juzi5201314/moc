@@ -18,7 +18,7 @@ import {
   ZoomPreviewDialog,
 } from "@/components/common/zoom-preview";
 import { resolveUiFontStack } from "@/lib/fonts";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { useUploadedFonts } from "@/store/fonts";
@@ -68,9 +68,10 @@ function useMermaidDiagram(code: string, enabled: boolean): DiagramState {
   const fontFamily = usePrefs((state) => state.fontFamily);
   const codeFontFamily = usePrefs((state) => state.codeFontFamily);
   const uploadedFonts = useUploadedFonts((state) => state.fonts);
+  const locale = useI18n((state) => state.locale);
   const uiFont = useMemo(
-    () => resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts),
-    [fontFamily, codeFontFamily, uploadedFonts],
+    () => resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts, locale),
+    [fontFamily, codeFontFamily, uploadedFonts, locale],
   );
   const [state, setState] = useState<DiagramState>(() =>
     enabled ? cachedState(code, dark, uiFont) : null,
