@@ -60,7 +60,12 @@ pub(super) fn encode_inspected(
     if !req.tools.is_empty() {
         body.insert(
             "tools".into(),
-            Value::Array(req.tools.iter().map(encode_tool_def).collect()),
+            Value::Array(
+                req.tools
+                    .iter()
+                    .map(|def| encode_tool_def(cfg, def))
+                    .collect(),
+            ),
         );
         if let Some(choice) = encode_tool_choice(cfg, req.tool_choice.as_ref()) {
             body.insert("tool_choice".into(), choice);
@@ -242,14 +247,17 @@ fn encode_format(format: &ResponseFormat) -> Value {
     }
 }
 
-fn encode_tool_def(def: &ToolDef) -> Value {
+fn encode_tool_def(cfg: &LlmConfig, def: &ToolDef) -> Value {
     let mut object = Map::new();
     object.insert("type".into(), Value::String("function".into()));
     object.insert("name".into(), Value::String(def.name.clone()));
     if let Some(description) = &def.description {
         object.insert("description".into(), Value::String(description.clone()));
     }
-    object.insert("parameters".into(), def.parameters.clone());
+    object.insert(
+        "parameters".into(),
+        super::schema::encode_tool_schema(cfg, &def.parameters),
+    );
     // Responses 省略 strict 会尝试把可选字段变为必填；None 保持非严格语义。
     object.insert("strict".into(), Value::Bool(def.strict.unwrap_or(false)));
     Value::Object(object)

@@ -116,7 +116,8 @@ pub use client::{Client, ClientBuilder};
 pub use codec::{RequestInspection, RequestSource, inspect_request};
 pub use config::{
     Auth, CacheConfig, CacheTtl, EndpointStyle, InstructionBlock, LlmConfig, MaxTokensField,
-    Protocol, ResponseFormatDialect, ThinkingWire, ToolChoiceDialect, WireConfig,
+    Protocol, ResponseFormatDialect, ThinkingWire, ToolChoiceDialect, ToolSchemaDialect,
+    WireConfig,
 };
 pub use error::{ApiError, ApiErrorKind, LlmError, TransportError, TransportKind};
 pub use guard::{LoopChannel, LoopViolation, StreamGuardConfig};

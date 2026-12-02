@@ -6,7 +6,8 @@ use std::process::Command;
 use moc_i18n::t;
 use moc_llm::{
     Auth, Effort, EndpointStyle, LlmConfig, MaxTokensField, Protocol, ReasoningEcho,
-    ResponseFormatDialect, RetryPolicy, ThinkingWire, ToolChoiceDialect, WireConfig,
+    ResponseFormatDialect, RetryPolicy, ThinkingWire, ToolChoiceDialect, ToolSchemaDialect,
+    WireConfig,
 };
 use serde::Deserialize;
 
@@ -243,6 +244,7 @@ pub(super) struct ModelCompat {
     pub reasoning_field: String,
     pub reasoning_field_aliases: Vec<String>,
     pub tool_choice_dialect: ToolChoiceDialect,
+    pub tool_schema_dialect: ToolSchemaDialect,
     pub parallel_tool_calls: bool,
     pub developer_role: bool,
     pub response_format_dialect: ResponseFormatDialect,
@@ -264,6 +266,7 @@ impl Default for ModelCompat {
             reasoning_field: "reasoning_content".into(),
             reasoning_field_aliases: vec!["reasoning_content".into(), "reasoning".into()],
             tool_choice_dialect: ToolChoiceDialect::default(),
+            tool_schema_dialect: ToolSchemaDialect::default(),
             parallel_tool_calls: true,
             developer_role: false,
             response_format_dialect: ResponseFormatDialect::default(),
@@ -712,6 +715,7 @@ impl ResolvedProvider {
                 reasoning_field_aliases: model.compat.reasoning_field_aliases.clone(),
                 thinking: model.compat.thinking.clone(),
                 tool_choice_dialect: model.compat.tool_choice_dialect,
+                tool_schema_dialect: model.compat.tool_schema_dialect,
                 parallel_tool_calls: model.compat.parallel_tool_calls,
                 developer_role: model.compat.developer_role,
                 response_format_dialect: model.compat.response_format_dialect,

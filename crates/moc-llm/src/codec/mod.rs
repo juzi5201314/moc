@@ -23,6 +23,7 @@ pub(crate) mod gemini;
 mod inspection;
 pub(crate) mod openai;
 pub(crate) mod responses;
+pub(crate) mod schema;
 pub(crate) mod sse;
 pub use inspection::{RequestInspection, RequestSource, inspect_request};
 

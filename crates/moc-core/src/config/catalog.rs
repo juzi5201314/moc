@@ -22,7 +22,8 @@ pub fn model_template() -> Value {
         "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
             "reasoning_field_aliases":["reasoning_content","reasoning"],"tool_choice_dialect":"standard",
-            "parallel_tool_calls":true,"developer_role":false,"response_format_dialect":"standard",
+            "tool_schema_dialect":"standard","parallel_tool_calls":true,"developer_role":false,
+            "response_format_dialect":"standard",
             "echo_reasoning":"protocol","requires_reasoning_content_for_tool_calls":false,
             "requires_reasoning_content_for_all_assistant_turns":false,"requires_assistant_content_for_tool_calls":false,
             "thinking":{"toggle_field":null,"enabled_value":"enabled","disabled_value":"disabled",
@@ -452,6 +453,13 @@ fn walk(
             ),
             ("unsupported", "core.config.opt.tool_choice.unsupported"),
         ],
+        "tool_schema_dialect" => &[
+            ("standard", "core.config.opt.tool_schema.standard"),
+            (
+                "flatten_unions",
+                "core.config.opt.tool_schema.flatten_unions",
+            ),
+        ],
         "response_format_dialect" => &[
             ("standard", "core.config.opt.tool_choice.standard"),
             ("unsupported", "core.config.opt.tool_choice.unsupported"),
@@ -703,6 +711,7 @@ mod tests {
                 ("supports_stop", stop),
                 ("supports_prompt_cache_key", cache),
                 ("tool_choice_dialect", true),
+                ("tool_schema_dialect", true),
                 ("response_format_dialect", true),
                 ("parallel_tool_calls", parallel),
                 ("echo_reasoning", true),

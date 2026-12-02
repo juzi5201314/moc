@@ -74,7 +74,12 @@ pub(super) fn encode_inspected(
     if !req.tools.is_empty() {
         body.insert(
             "tools".into(),
-            Value::Array(req.tools.iter().map(encode_tool_def).collect()),
+            Value::Array(
+                req.tools
+                    .iter()
+                    .map(|def| encode_tool_def(cfg, def))
+                    .collect(),
+            ),
         );
         if let Some(choice) = encode_tool_choice(cfg, req.tool_choice.as_ref()) {
             body.insert("tool_choice".into(), choice);
@@ -387,13 +392,16 @@ fn encode_tool_result(
     Ok(out)
 }
 
-fn encode_tool_def(def: &ToolDef) -> Value {
+fn encode_tool_def(cfg: &LlmConfig, def: &ToolDef) -> Value {
     let mut function = Map::new();
     function.insert("name".into(), Value::String(def.name.clone()));
     if let Some(description) = &def.description {
         function.insert("description".into(), Value::String(description.clone()));
     }
-    function.insert("parameters".into(), def.parameters.clone());
+    function.insert(
+        "parameters".into(),
+        super::schema::encode_tool_schema(cfg, &def.parameters),
+    );
     if let Some(strict) = def.strict {
         function.insert("strict".into(), Value::Bool(strict));
     }

@@ -148,6 +148,22 @@ pub enum ResponseFormatDialect {
     Unsupported,
 }
 
+/// 工具参数 JSON Schema 的线格式方言。
+///
+/// 主流原生端点支持 JSON Schema 组合子，但部分 OpenAI→Gemini 代理网关、
+/// 旧版 OpenAPI 3.0 适配层或开源推理框架会静默抹除或拒收 `anyOf`/`oneOf`/`allOf`、
+/// 本地 `$ref` 与数组型 `type`。开启 [`ToolSchemaDialect::FlattenUnions`] 后，
+/// 传输层在编码阶段统一拍平并把分支约束写入 `description`，同时保护内置工具与外部 MCP/插件工具。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSchemaDialect {
+    /// 保留工具原始 JSON Schema（仅做目标协议自身的必要清理）。
+    #[default]
+    Standard,
+    /// 递归拍平联合/组合关键字与数组型 `type`，仅发送跨网关最小公倍数 JSON Schema。
+    FlattenUnions,
+}
+
 /// Chat 协议下思考字段的线上形状。
 ///
 /// `thinking` 对象与 `reasoning_effort` 顶层字段可以单独开关：部分厂商只认后者
@@ -209,6 +225,8 @@ pub struct WireConfig {
     pub thinking: ThinkingWire,
     /// 工具选择方言。
     pub tool_choice_dialect: ToolChoiceDialect,
+    /// 工具参数 JSON Schema 方言。
+    pub tool_schema_dialect: ToolSchemaDialect,
     /// 是否支持 `parallel_tool_calls`。
     pub parallel_tool_calls: bool,
     /// 是否支持 `developer` 角色；`false` 时降级为 `system`。
@@ -226,6 +244,7 @@ impl Default for WireConfig {
             reasoning_field_aliases: vec!["reasoning_content".into(), "reasoning".into()],
             thinking: ThinkingWire::default(),
             tool_choice_dialect: ToolChoiceDialect::Standard,
+            tool_schema_dialect: ToolSchemaDialect::Standard,
             parallel_tool_calls: true,
             developer_role: false,
             response_format_dialect: ResponseFormatDialect::Standard,

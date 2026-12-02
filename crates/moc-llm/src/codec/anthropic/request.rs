@@ -70,7 +70,12 @@ pub(in super::super) fn encode_inspected(
     if !req.tools.is_empty() {
         body.insert(
             "tools".into(),
-            Value::Array(req.tools.iter().map(encode_tool_def).collect()),
+            Value::Array(
+                req.tools
+                    .iter()
+                    .map(|def| encode_tool_def(cfg, def))
+                    .collect(),
+            ),
         );
         if let Some(choice) =
             encode_tool_choice(cfg, req.tool_choice.as_ref(), req.parallel_tool_calls)
@@ -474,13 +479,16 @@ pub(super) fn encode_image_source(source: &ImageSource) -> Result<Value, LlmErro
     }
 }
 
-pub(super) fn encode_tool_def(def: &ToolDef) -> Value {
+pub(super) fn encode_tool_def(cfg: &LlmConfig, def: &ToolDef) -> Value {
     let mut object = Map::new();
     object.insert("name".into(), Value::String(def.name.clone()));
     if let Some(description) = &def.description {
         object.insert("description".into(), Value::String(description.clone()));
     }
-    object.insert("input_schema".into(), def.parameters.clone());
+    object.insert(
+        "input_schema".into(),
+        super::super::schema::encode_tool_schema(cfg, &def.parameters),
+    );
     if let Some(strict) = def.strict {
         object.insert("strict".into(), Value::Bool(strict));
     }

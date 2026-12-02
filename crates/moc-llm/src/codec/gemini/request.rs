@@ -53,7 +53,11 @@ pub(in super::super) fn encode_inspected(
     body.insert("contents".into(), Value::Array(contents));
 
     if !req.tools.is_empty() {
-        let declarations: Vec<Value> = req.tools.iter().map(encode_tool_def).collect();
+        let declarations: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|def| encode_tool_def(cfg, def))
+            .collect();
         body.insert(
             "tools".into(),
             Value::Array(vec![json!({"functionDeclarations": declarations})]),
@@ -113,13 +117,14 @@ fn strip_unsupported_schema_keys(value: &Value) -> Value {
     }
 }
 
-fn encode_tool_def(def: &ToolDef) -> Value {
+fn encode_tool_def(cfg: &LlmConfig, def: &ToolDef) -> Value {
     let mut obj = Map::new();
     obj.insert("name".into(), Value::String(def.name.clone()));
     if let Some(description) = &def.description {
         obj.insert("description".into(), Value::String(description.clone()));
     }
-    obj.insert("parametersJsonSchema".into(), clean_json_schema(&def.parameters));
+    let lowered = super::super::schema::encode_tool_schema(cfg, &def.parameters);
+    obj.insert("parametersJsonSchema".into(), clean_json_schema(&lowered));
     Value::Object(obj)
 }
 

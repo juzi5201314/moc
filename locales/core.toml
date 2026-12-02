@@ -51,6 +51,10 @@ standard = { zh = "Standard", en = "Standard" }
 any_for_required = { zh = "any_for_required", en = "any_for_required" }
 unsupported = { zh = "Unsupported", en = "Unsupported" }
 
+[core.config.opt.tool_schema]
+standard = { zh = "Standard（保留原始 JSON Schema）", en = "Standard (preserve original JSON Schema)" }
+flatten_unions = { zh = "flatten_unions（拍平联合类型以兼容代理网关）", en = "flatten_unions (flatten unions for proxy gateways)" }
+
 [core.config.opt.echo_reasoning]
 protocol = { zh = "Protocol default", en = "Protocol default" }
 always = { zh = "Always", en = "Always" }
@@ -854,6 +858,10 @@ desc = { zh = "逐行填写解析响应 thinking 内容时识别的字段别名�
 [core.config.keys.tool_choice_dialect]
 label = { zh = "tool_choice_dialect", en = "tool_choice_dialect" }
 desc = { zh = "按网关兼容性选择标准发送、将 required 改写为 any 或不发送。", en = "Choose standard, rewrite required as any, or omit per gateway compatibility." }
+
+[core.config.keys.tool_schema_dialect]
+label = { zh = "tool_schema_dialect", en = "tool_schema_dialect" }
+desc = { zh = "工具参数 JSON Schema 的兼容模式：遇到会静默剥离或拒收 anyOf/oneOf/$ref 的代理网关时改为 flatten_unions。", en = "Compatibility mode for tool parameter JSON Schema; switch to flatten_unions for gateways that strip or reject anyOf/oneOf/$ref." }
 
 [core.config.keys.parallel_tool_calls]
 label = { zh = "parallel_tool_calls", en = "parallel_tool_calls" }
