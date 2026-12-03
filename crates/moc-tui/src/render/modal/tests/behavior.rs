@@ -134,6 +134,7 @@ fn permission_scroll_is_clamped_on_draw() {
             tool_name: "bash".into(),
             title: "权限确认".into(),
             body: Some(body),
+            details: None,
             diff: None,
             dangerous: false,
             options: vec![moc_protocol::methods::PermissionOption {

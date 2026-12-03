@@ -64,12 +64,23 @@ pub(super) async fn confirm_dangerous(
         cmd = finding.snippet.as_str()
     )
     .into_owned();
+    let details = moc_protocol::methods::PermissionDetails {
+        heading: Some(t!("core.err.perm_dangerous_heading").into_owned()),
+        category: Some(finding.summary.clone()),
+        summary: Some(finding.reason.clone()),
+        command: Some(command.to_owned()),
+        highlight: (!finding.snippet.is_empty()).then(|| finding.snippet.clone()),
+        paths: Vec::new(),
+        source: Some(finding.source.clone()),
+        note: Some(t!("core.err.perm_dangerous_note").into_owned()),
+    };
     match ask_permission(
         ctx,
         tool_call_id,
         "bash",
         title,
         Some(body),
+        Some(details),
         None,
         true,
         moc_protocol::methods::dangerous_options(finding.allow_session),
@@ -133,6 +144,12 @@ pub(super) async fn authorize_read(
             path.display()
         ))),
         crate::sandbox::Decision::Ask => {
+            let display_path = path.display().to_string();
+            let details = moc_protocol::methods::PermissionDetails {
+                heading: Some(t!("core.err.sandbox_read_heading").into_owned()),
+                paths: vec![display_path],
+                ..Default::default()
+            };
             request_paths(
                 ctx,
                 tool_call_id,
@@ -141,6 +158,7 @@ pub(super) async fn authorize_read(
                 crate::sandbox::Access::Read,
                 t!("core.err.sandbox_read", target = target).into_owned(),
                 None,
+                Some(details),
                 None,
             )
             .await
@@ -212,11 +230,11 @@ pub(super) async fn authorize_write(
     if outside.is_empty() {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
-    let paths = outside
+    let path_list: Vec<String> = outside
         .iter()
         .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect();
+    let paths = path_list.join("\n");
     let (diff, content) = match tool_name {
         "write" => match crate::tools::write::parse_args(arguments.clone()) {
             Ok(args) => (
@@ -241,15 +259,14 @@ pub(super) async fn authorize_write(
             preview = write_preview(content)
         ));
     }
-    let title = t!(
-        "core.err.perm_write_title",
-        paths = outside
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
-    .into_owned();
+    let title = t!("core.err.perm_write_title", paths = path_list.join(", ")).into_owned();
+    let details = moc_protocol::methods::PermissionDetails {
+        heading: Some(t!("core.err.perm_write_heading").into_owned()),
+        summary: Some(t!("core.err.perm_write_summary").into_owned()),
+        paths: path_list,
+        note: Some(t!("core.err.perm_write_note", perm = ctx.permission.as_str()).into_owned()),
+        ..Default::default()
+    };
     request_paths(
         ctx,
         tool_call_id,
@@ -258,6 +275,7 @@ pub(super) async fn authorize_write(
         crate::sandbox::Access::Write,
         title,
         Some(body),
+        Some(details),
         diff,
     )
     .await
@@ -272,6 +290,7 @@ pub(super) async fn request_paths(
     access: crate::sandbox::Access,
     title: String,
     body: Option<String>,
+    details: Option<moc_protocol::methods::PermissionDetails>,
     diff: Option<moc_protocol::methods::ToolDiff>,
 ) -> Result<Authorization, CoreError> {
     if ctx.config.sandbox.on_denied == crate::config::OnDenied::Deny {
@@ -290,6 +309,7 @@ pub(super) async fn request_paths(
         tool_name,
         title,
         body,
+        details,
         diff,
         false,
         moc_protocol::methods::path_options(),
@@ -375,6 +395,21 @@ pub(super) async fn authorize_bash(
         target = target.as_str()
     )
     .into_owned();
+    let details = moc_protocol::methods::PermissionDetails {
+        heading: Some(t!("core.err.perm_bash_heading", mode = target.as_str()).into_owned()),
+        category: Some(target.as_str().to_owned()),
+        summary: Some(justification.to_owned()),
+        command: Some(command.to_owned()),
+        note: Some(
+            t!(
+                "core.err.perm_bash_note",
+                current = ctx.permission.as_str(),
+                target = target.as_str()
+            )
+            .into_owned(),
+        ),
+        ..Default::default()
+    };
     match ask_permission(
         ctx,
         tool_call_id,
@@ -386,6 +421,7 @@ pub(super) async fn authorize_bash(
         )
         .into_owned(),
         Some(body),
+        Some(details),
         None,
         false,
         moc_protocol::methods::command_options(prefix.as_deref()),
@@ -460,6 +496,7 @@ pub(super) async fn ask_permission(
     tool_name: &str,
     title: String,
     body: Option<String>,
+    details: Option<moc_protocol::methods::PermissionDetails>,
     diff: Option<moc_protocol::methods::ToolDiff>,
     dangerous: bool,
     options: Vec<moc_protocol::methods::PermissionOption>,
@@ -522,6 +559,7 @@ pub(super) async fn ask_permission(
             tool_name: tool_name.to_owned(),
             title,
             body,
+            details,
             diff,
             dangerous,
             options,

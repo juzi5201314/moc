@@ -122,8 +122,9 @@ pub use mcp::{
     McpStatusSnapshot, McpStatusUpdated,
 };
 pub use permission::{
-    PermissionOption, PermissionOptionKind, PermissionRequestParams, PermissionResult,
-    SessionRequestPermission, command_options, dangerous_options, default_options, path_options,
+    PermissionDetails, PermissionOption, PermissionOptionKind, PermissionRequestParams,
+    PermissionResult, SessionRequestPermission, command_options, dangerous_options,
+    default_options, path_options,
 };
 pub use plan::{
     PlanAction, PlanAnnotation, PlanInfo, PlanStatus, SessionPlanApprove, SessionPlanApproveParams,

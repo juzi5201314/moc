@@ -385,6 +385,7 @@ impl ScriptedService {
                 tool_name: "bash".to_owned(),
                 title: "执行命令：cargo test".to_owned(),
                 body: None,
+                details: None,
                 diff: None,
                 dangerous: false,
                 options: default_options(),

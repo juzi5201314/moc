@@ -50,6 +50,10 @@ pub struct PermissionRequestParams {
     /// 详细内容（命令全文等）；`None` 表示无可展示的细节。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// 结构化展示详情；存在时富交互前端按自然语言、代码、路径与元信息分层渲染，
+    /// 缺失时回退到 `title` / `body`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<PermissionDetails>,
     /// `edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；
     /// `None` 表示无 diff 可展示。
     ///
@@ -62,6 +66,36 @@ pub struct PermissionRequestParams {
     pub dangerous: bool,
     /// 可选答案；前端必须回其中一个 `id`。
     pub options: Vec<PermissionOption>,
+}
+
+/// 权限请求的结构化展示详情，使 Web 等富交互前端无需解析 `body` 纯文本。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionDetails {
+    /// 精炼主标题（不含括号分类与命令片段，由 `category` 与 `command` 独立呈现）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    /// 简短风险/权限分类胶囊（如「删除动态/未知路径」或目标权限模式）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// 面向人类的自然语言说明（风险原因或申请理由）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// 待执行命令全文；存在时前端以独立等宽代码卡呈现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// 命中的危险子句片段，用于在 `command` 内局部高亮。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    /// 涉及的越界文件路径列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// 规则来源或策略标识（如 `safety_guard:posix_rm`），按低优先级元信息展示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// 补充附注（如生效后的权限约束说明）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// 一个可选答案。
@@ -202,6 +236,7 @@ mod tests {
             tool_name: "bash".into(),
             title: "执行命令：cargo test".into(),
             body: None,
+            details: None,
             diff: None,
             dangerous: false,
             options: default_options(),
@@ -236,6 +271,26 @@ mod tests {
             serde_json::from_value::<PermissionRequestParams>(json!({ "session_id": "s" }))
                 .is_err()
         );
+
+        let with_details = PermissionRequestParams {
+            details: Some(PermissionDetails {
+                heading: Some("确认危险命令".into()),
+                category: Some("删除动态/未知路径".into()),
+                summary: Some("检测到目标无法静态确定的删除操作".into()),
+                command: Some("rm -rf \"$tmpdir\"".into()),
+                highlight: Some("rm -rf \"$tmpdir\"".into()),
+                paths: Vec::new(),
+                source: Some("safety_guard:posix_rm".into()),
+                note: None,
+            }),
+            ..params
+        };
+        let encoded = serde_json::to_value(&with_details).expect("含 details 可序列化");
+        assert!(encoded["details"].get("paths").is_none());
+        assert!(encoded["details"].get("note").is_none());
+        let decoded: PermissionRequestParams =
+            serde_json::from_value(encoded).expect("含 details 可反序列化");
+        assert_eq!(decoded, with_details);
     }
 
     #[test]

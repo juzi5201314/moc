@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: d1091e6c74feea5c
+// schema sha256: 13736b7e80724dab
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -3491,6 +3491,46 @@ export interface ModelUsageSummary {
   ttft_ms?: number;
 }
 /**
+ * 权限请求的结构化展示详情，使 Web 等富交互前端无需解析 `body` 纯文本。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionDetails".
+ */
+export interface PermissionDetails {
+  /**
+   * 简短风险/权限分类胶囊（如「删除动态/未知路径」或目标权限模式）。
+   */
+  category?: string | null;
+  /**
+   * 待执行命令全文；存在时前端以独立等宽代码卡呈现。
+   */
+  command?: string | null;
+  /**
+   * 精炼主标题（不含括号分类与命令片段，由 `category` 与 `command` 独立呈现）。
+   */
+  heading?: string | null;
+  /**
+   * 命中的危险子句片段，用于在 `command` 内局部高亮。
+   */
+  highlight?: string | null;
+  /**
+   * 补充附注（如生效后的权限约束说明）。
+   */
+  note?: string | null;
+  /**
+   * 涉及的越界文件路径列表。
+   */
+  paths?: string[];
+  /**
+   * 规则来源或策略标识（如 `safety_guard:posix_rm`），按低优先级元信息展示。
+   */
+  source?: string | null;
+  /**
+   * 面向人类的自然语言说明（风险原因或申请理由）。
+   */
+  summary?: string | null;
+}
+/**
  * 一个可选答案。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3525,6 +3565,11 @@ export interface PermissionRequestParams {
    * 是否由危险命令护栏触发；前端可据此弱化允许引导，CLI `--allow-tools` 不自动放行。
    */
   dangerous?: boolean;
+  /**
+   * 结构化展示详情；存在时富交互前端按自然语言、代码、路径与元信息分层渲染，
+   * 缺失时回退到 `title` / `body`。
+   */
+  details?: PermissionDetails | null;
   /**
    * `edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；
    * `None` 表示无 diff 可展示。

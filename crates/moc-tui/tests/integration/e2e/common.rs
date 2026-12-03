@@ -285,6 +285,7 @@ pub fn sample_permission_params(
         tool_name: "bash".into(),
         title: title.into(),
         body: Some("cargo test".into()),
+        details: None,
         diff: None,
         dangerous: false,
         options: options

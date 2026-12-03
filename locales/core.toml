@@ -1516,8 +1516,11 @@ tool_loop_redirect = { zh = "检测到无进展的工具循环，已引导 model
 thinking_sig_stripped = { zh = "上游拒绝了历史 thinking 签名（thinking_signature_invalid），已移除旧 thinking 块并重试", en = "Upstream rejected historical thinking signature (thinking_signature_invalid); stripped old thinking blocks and retried" }
 # 权限请求：标题与预览头全英文，说明正文走双语 i18n
 sandbox_read = { zh = "允许读取沙盒外路径：%{target}", en = "Allow read outside sandbox: %{target}" }
+sandbox_read_heading = { zh = "允许读取沙盒外路径", en = "Allow read outside sandbox" }
 perm_dangerous_title = { zh = "确认危险命令（%{summary}）：%{cmd}", en = "Confirm dangerous command (%{summary}): %{cmd}" }
+perm_dangerous_heading = { zh = "确认危险命令", en = "Confirm dangerous command" }
 perm_dangerous_body = { zh = "Risk:\n%{reason}\n\nCommand:\n%{command}\n\nSource:\n%{source}\n\n批准后仍按当前 permission 模式执行。", en = "Risk:\n%{reason}\n\nCommand:\n%{command}\n\nSource:\n%{source}\n\nIf approved, it still runs under the current permission mode." }
+perm_dangerous_note = { zh = "批准后仍按当前 permission 模式执行。", en = "If approved, it still runs under the current permission mode." }
 guard_summary_root = { zh = "破坏系统/盘符根路径", en = "system/drive root destructive action" }
 guard_summary_workspace_root = { zh = "删除整个工作区根目录", en = "delete workspace root" }
 guard_summary_outside = { zh = "删除工作区外路径", en = "delete outside workspace" }
@@ -1535,10 +1538,15 @@ guard_reason_encoded_ps = { zh = "检测到使用 -EncodedCommand 的 PowerShell
 guard_reason_script_delete = { zh = "检测到内联脚本执行递归删除操作：%{detail}。", en = "Detected an inline script performing recursive deletion: %{detail}." }
 guard_reason_custom_rule = { zh = "命令命中了配置的危险命令规则（deny_patterns）。", en = "Command matched a configured dangerous-command rule (deny_patterns)." }
 perm_write_title = { zh = "允许写入工作区外路径：%{paths}", en = "Allow write outside workspace: %{paths}" }
+perm_write_heading = { zh = "允许写入工作区外路径", en = "Allow write outside workspace" }
+perm_write_summary = { zh = "以下目标位于 sandbox 允许范围之外。", en = "These targets are outside the sandbox." }
 perm_write_body = { zh = "以下目标位于 sandbox 允许范围之外：\n%{paths}\n\n当前 permission：%{perm}。批准后改动将直接写入磁盘。", en = "These targets are outside the sandbox:\n%{paths}\n\nCurrent permission: %{perm}. If approved, changes will be written directly to disk." }
+perm_write_note = { zh = "当前 permission：%{perm}。批准后改动将直接写入磁盘。", en = "Current permission: %{perm}. If approved, changes will be written directly to disk." }
 perm_write_preview = { zh = "\n\n预览（前 %{lines} 行，共 %{bytes} 字节）：\n%{preview}", en = "\n\nPreview (first %{lines} lines, %{bytes} bytes total):\n%{preview}" }
 perm_bash_title = { zh = "允许在 %{mode} 模式下运行命令：%{cmd}", en = "Allow command in %{mode} mode: %{cmd}" }
+perm_bash_heading = { zh = "允许在 %{mode} 模式下运行命令", en = "Allow command in %{mode} mode" }
 perm_bash_body = { zh = "Command:\n%{command}\n\nReason:\n%{justification}\n\n当前 permission：%{current}；申请：%{target}。", en = "Command:\n%{command}\n\nReason:\n%{justification}\n\nCurrent permission: %{current}; requested: %{target}." }
+perm_bash_note = { zh = "当前 permission：%{current}；申请：%{target}。", en = "Current permission: %{current}; requested: %{target}." }
 btw_empty = { zh = "旁路问题不能为空", en = "Aside question must not be empty" }
 btw_max_turns = { zh = "旁路历史最多保留 %{max} 轮", en = "Aside history keeps at most %{max} turns" }
 btw_no_text = { zh = "当前 model 不支持文本旁路问答", en = "Current model does not support text aside Q&A" }

@@ -386,6 +386,7 @@ mod tests {
             tool_name: tool_name.into(),
             title: String::new(),
             body: None,
+            details: None,
             diff: None,
             dangerous: false,
             options: options(),

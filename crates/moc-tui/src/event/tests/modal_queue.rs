@@ -21,6 +21,7 @@ fn permission(
                 tool_name: "bash".into(),
                 title: "执行命令".into(),
                 body: None,
+                details: None,
                 diff: None,
                 dangerous: false,
                 options: vec![PermissionOption {

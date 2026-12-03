@@ -570,7 +570,8 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- reverse requests ----------
   "req.tool_perm": "Permission",
-  "req.tool": "Tool",
+  "req.raw": "Raw",
+  "req.formatted": "Steps",
   "req.need_answer": "Ask",
   "req.multi": "Multi-select",
   "req.recommended": "Recommended",

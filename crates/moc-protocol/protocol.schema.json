@@ -4412,6 +4412,69 @@
         }
       ]
     },
+    "PermissionDetails": {
+      "additionalProperties": false,
+      "description": "权限请求的结构化展示详情，使 Web 等富交互前端无需解析 `body` 纯文本。",
+      "properties": {
+        "category": {
+          "description": "简短风险/权限分类胶囊（如「删除动态/未知路径」或目标权限模式）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "description": "待执行命令全文；存在时前端以独立等宽代码卡呈现。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "heading": {
+          "description": "精炼主标题（不含括号分类与命令片段，由 `category` 与 `command` 独立呈现）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "highlight": {
+          "description": "命中的危险子句片段，用于在 `command` 内局部高亮。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "description": "补充附注（如生效后的权限约束说明）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "description": "涉及的越界文件路径列表。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source": {
+          "description": "规则来源或策略标识（如 `safety_guard:posix_rm`），按低优先级元信息展示。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "面向人类的自然语言说明（风险原因或申请理由）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "PermissionOption": {
       "additionalProperties": false,
       "description": "一个可选答案。",
@@ -4470,6 +4533,17 @@
         "dangerous": {
           "description": "是否由危险命令护栏触发；前端可据此弱化允许引导，CLI `--allow-tools` 不自动放行。",
           "type": "boolean"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionDetails"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "结构化展示详情；存在时富交互前端按自然语言、代码、路径与元信息分层渲染，\n缺失时回退到 `title` / `body`。"
         },
         "diff": {
           "anyOf": [
