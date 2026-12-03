@@ -612,10 +612,12 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
         draft.blocks.push({ kind: "footer", id: "footer", atMs: 2, finishReason: "Stop" });
       }),
     );
-    expect(Boolean(thread.queryByText("父代理回复"))).toBe(!late);
-    expect(thread.queryByText("已折叠的处理过程")).toBeNull();
-    expect(thread.queryByRole("button", { name: /探查者/ })).toBeNull();
-    expect(thread.queryByText("第一段")).toBeNull();
+    await waitFor(() => {
+      expect(Boolean(thread.queryByText("父代理回复"))).toBe(!late);
+      expect(thread.queryByText("已折叠的处理过程")).toBeNull();
+      expect(thread.queryByRole("button", { name: /探查者/ })).toBeNull();
+      expect(thread.queryByText("第一段")).toBeNull();
+    });
     fireEvent.click(thread.getByRole("button", { name: /Worked/ }));
     expect(thread.getByText("父代理回复")).toBeTruthy();
     // 正文之后的结果与普通工具一样，归入正文后的内层工作段。
@@ -878,8 +880,9 @@ it("进行中活跃段默认展开并展示实时动态标题，可点标题折�
   await waitFor(() => {
     expect(thread.getByRole("button", { name: /Bash Run cargo check/ })).toBeTruthy();
   });
+  const liveFoldButton = thread.getByRole("button", { name: /^Run cargo check/ });
 
-  // 轮次结束后无缝切回既有的 Worked 标题。
+  // 轮次结束后保持同一 WorkFold 按钮实例原位平滑收拢并切回 Worked 标题。
   await act(async () => {
     useTranscript.getState().mutate(info.id, (current) => {
       applyUpdate(
@@ -913,7 +916,9 @@ it("进行中活跃段默认展开并展示实时动态标题，可点标题折�
     });
   });
   await waitFor(() => {
-    expect(thread.getByRole("button", { name: /Worked 5s/ })).toBeTruthy();
+    const workedButton = thread.getByRole("button", { name: /Worked 5s/ });
+    expect(workedButton).toBe(liveFoldButton);
+    expect(workedButton.getAttribute("aria-expanded")).toBe("false");
     expect(thread.getByText("检查完成")).toBeTruthy();
   });
   thread.unmount();

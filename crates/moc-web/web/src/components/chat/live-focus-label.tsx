@@ -154,7 +154,7 @@ export function LiveFocusLabel({ focus, className }: { focus: LiveFocus; classNa
   );
 }
 
-/** 过程折叠面板：常规列表做轻量淡出收拢，长列表降级纯淡出；稳态不保留 overflow-hidden。 */
+/** 过程折叠面板：常规列表做轻量淡出收拢，长列表降级纯淡出；稳态由 transitionEnd 恢复 overflow-visible，避免首帧裁切竞态或破坏内部 sticky 标题与时间槽。 */
 export function FoldPanel({
   open,
   longList,
@@ -167,7 +167,6 @@ export function FoldPanel({
   children: ReactNode;
 }) {
   const reducedMotion = useReducedMotion();
-  const [clipping, setClipping] = useState(false);
 
   if (reducedMotion) {
     return open ? <div className={className}>{children}</div> : null;
@@ -195,17 +194,67 @@ export function FoldPanel({
     <AnimatePresence initial={false}>
       {open && (
         <motion.div
-          initial={{ opacity: 0, height: 0 }}
-          animate={{ opacity: 1, height: "auto" }}
-          exit={{ opacity: 0, height: 0 }}
-          transition={{ duration: 0.15, ease: [0.2, 0, 0, 1] }}
-          onAnimationStart={() => setClipping(true)}
-          onAnimationComplete={() => setClipping(false)}
-          className={cn(clipping && "overflow-hidden")}
+          initial={{ opacity: 0, height: 0, overflow: "hidden" }}
+          animate={{
+            opacity: 1,
+            height: "auto",
+            overflow: "hidden",
+            transitionEnd: { overflow: "visible" },
+          }}
+          exit={{ opacity: 0, height: 0, overflow: "hidden" }}
+          transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
         >
           <div className={className}>{children}</div>
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+/**
+ * 流式新追加的活动行轻柔展开容器：仅在挂载瞬间 `animate=true` 时播放 180ms 高度+透明度展开，
+ * 历史回放、切换会话与 `Ctrl+O` 档位切换均不触发入场动画；稳态恢复 overflow-visible 保护 sticky 标题与时间槽。
+ */
+export function StreamRow({
+  animate,
+  longList,
+  children,
+}: {
+  animate: boolean;
+  longList?: boolean;
+  children: ReactNode;
+}) {
+  const reducedMotion = useReducedMotion();
+  const [shouldEnter] = useState(() => animate);
+
+  if (reducedMotion || !shouldEnter) {
+    return <div>{children}</div>;
+  }
+
+  if (longList) {
+    return (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.12, ease: "easeOut" }}
+      >
+        {children}
+      </motion.div>
+    );
+  }
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, height: 0, overflow: "hidden" }}
+      animate={{
+        opacity: 1,
+        height: "auto",
+        overflow: "hidden",
+        transitionEnd: { overflow: "visible" },
+      }}
+      transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
+    >
+      {children}
+    </motion.div>
   );
 }

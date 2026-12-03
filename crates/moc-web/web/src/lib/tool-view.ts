@@ -72,6 +72,13 @@ export function bodyPolicy(name: string): BodyPolicy {
   return POLICY[name] ?? "title";
 }
 
+/** 流式参数生成阶段具备可读代码/命令正文的内置工具；其余工具在简略档仅展示单行标题，不吐原始 JSON 卡片。 */
+const STREAMING_PREVIEW_BODY_TOOLS = new Set(["bash", "execute", "write", "edit"]);
+
+export function hasStreamingPreviewBody(name: string): boolean {
+  return STREAMING_PREVIEW_BODY_TOOLS.has(name);
+}
+
 /** 同批次连续同名调用可以合并成一行：只看标题的工具才合并，带正文预览的逐个展示。 */
 export function groupable(name: string): boolean {
   const policy = bodyPolicy(name);
@@ -215,7 +222,13 @@ export function toolFailed(tool: ToolBlock): boolean {
 }
 
 export function toolExpandable(tool: ToolBlock): boolean {
-  if (tool.preview) return true;
+  if (tool.preview) {
+    if (hasStreamingPreviewBody(tool.name)) return tool.preview.body.trim().length > 0;
+    const policy = bodyPolicy(tool.name);
+    return (
+      policy !== "summary" && policy !== "agent-preview" && tool.preview.body.trim().length > 0
+    );
+  }
   const policy = bodyPolicy(tool.name);
   return (
     toolFailed(tool) ||
@@ -622,10 +635,31 @@ function todoSummary(args: Record<string, unknown>): string {
 }
 
 export function toolHeadline(tool: ToolBlock): Headline {
-  if (tool.preview)
-    return {
-      target: tool.preview.target || tool.preview.summary,
-    };
+  if (tool.preview) {
+    const { target, summary, body } = tool.preview;
+    if (tool.name === "bash") {
+      const firstLine =
+        body
+          .split(/\r?\n/)
+          .find((line) => line.trim())
+          ?.trim() ?? "";
+      return { target: summary || firstLine || target };
+    }
+    if (tool.name === "execute") {
+      return { target: summary || target };
+    }
+    if (tool.name === "web_fetch") {
+      const urls = target.trim().split(/\s+/).filter(Boolean);
+      return {
+        target: urls.map(displayUrl).join(" ") || summary,
+        stat: urls.length > 1 ? count(urls.length, "page", "pages") : undefined,
+      };
+    }
+    if (tool.name === "message_agent") {
+      return { target: target ? `▶ ${target}` : summary };
+    }
+    return { target: target || summary };
+  }
   const args = parseArgs(tool.arguments);
   const result = tool.result;
   const failed = toolFailed(tool);
@@ -1515,8 +1549,12 @@ export function groupActivity(blocks: Block[]): ActivityItem[] {
     const last = items.at(-1);
     const previous =
       last?.kind === "group" ? last.tools.at(-1) : last?.block.kind === "tool" ? last.block : null;
+    const unnamedPreview = Boolean(
+      block.kind === "tool" && block.preview && (!block.name || block.name === t("tm.tool")),
+    );
     if (
       block.kind === "tool" &&
+      !unnamedPreview &&
       previous &&
       block.batchId !== undefined &&
       previous.batchId === block.batchId &&

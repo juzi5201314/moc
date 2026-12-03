@@ -40,6 +40,102 @@ it("execute 生成时简略可见，原位执行后保留单条展开", () => {
   expect(view.container.textContent).toContain("const n0");
 });
 
+it("非代码工具流式预览不吐 raw JSON，同类预览提前归组，write 执行期无缝衔接 diff 前正文", () => {
+  usePrefs.setState({ toolDetail: "brief" });
+  const view = render(
+    <ActivityGroup
+      blocks={[
+        tool("read", {
+          id: "p1",
+          toolCallId: "p1",
+          batchId: "preview-batch:1",
+          status: "generating",
+          arguments: "",
+          preview: {
+            target: "src/a.rs",
+            summary: "",
+            body: '{"path":"src/a.rs"}',
+            language: "json",
+            truncated: false,
+          },
+        }),
+        tool("read", {
+          id: "p2",
+          toolCallId: "p2",
+          batchId: "preview-batch:1",
+          status: "generating",
+          arguments: "",
+          preview: {
+            target: "src/b.rs",
+            summary: "",
+            body: '{"path":"src/b.rs"}',
+            language: "json",
+            truncated: false,
+          },
+        }),
+        tool("mcp__custom", {
+          id: "p3",
+          toolCallId: "p3",
+          status: "generating",
+          arguments: "",
+          preview: {
+            target: "search",
+            summary: "",
+            body: '{"query":"hello","scope":"all',
+            language: "json",
+            truncated: false,
+          },
+        }),
+        tool("write", {
+          id: "p4",
+          toolCallId: "p4",
+          status: "generating",
+          arguments: "",
+          preview: {
+            target: "src/out.ts",
+            summary: "",
+            body: "const a = 1;\nconst b = 2;",
+            language: null,
+            truncated: false,
+          },
+        }),
+      ]}
+      live
+      sessionId="no-raw-json"
+    />,
+  );
+  // 连续 read 预览已提前合并为单行 Read 2 files，且不暴露原始 JSON 字符流
+  expect(view.getByRole("button", { name: "Read 2 files" })).toBeTruthy();
+  expect(view.container.textContent).not.toContain('{"path"');
+  expect(view.container.textContent).not.toContain('{"query"');
+  // write 预览展示正文且标题已取短文件名
+  expect(view.getByText("out.ts")).toBeTruthy();
+  expect(view.container.textContent).toContain("const b = 2;");
+  // 手动点开 MCP 工具后以结构化键值表呈现未闭合参数而非损坏 JSON
+  fireEvent.click(view.getByRole("button", { name: /mcp__custom search/ }));
+  expect(view.getByText("query")).toBeTruthy();
+  expect(view.getByText("hello")).toBeTruthy();
+  expect(view.getByText("all")).toBeTruthy();
+  // write 进入 running（尚无 diff）时保留简略预览，不闪空
+  view.rerender(
+    <ActivityGroup
+      blocks={[
+        tool("write", {
+          id: "p4",
+          toolCallId: "p4",
+          status: "running",
+          preview: undefined,
+          arguments: JSON.stringify({ path: "src/out.ts", content: "const a = 1;\nconst b = 2;" }),
+        }),
+      ]}
+      live
+      sessionId="no-raw-json"
+    />,
+  );
+  expect(view.container.textContent).toContain("const b = 2;");
+  view.unmount();
+});
+
 const originalDetail = usePrefs.getState().toolDetail;
 const originalThinkingDetail = usePrefs.getState().thinkingDetail;
 afterEach(() =>

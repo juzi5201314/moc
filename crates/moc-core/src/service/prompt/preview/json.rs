@@ -39,6 +39,8 @@ enum Field {
     Path,
     Cwd,
     Description,
+    Subject,
+    SubjectLine,
     Command,
     Code,
     Content,
@@ -51,6 +53,11 @@ enum Context {
     EditBucket(&'static str),
     Edit,
     Move,
+    SubjectList,
+    Tasks,
+    TaskItem,
+    Questions,
+    QuestionItem,
     Other,
 }
 struct Frame {
@@ -72,10 +79,13 @@ pub(super) struct JsonPreview {
     scalar: bool,
     field: Field,
     disabled: bool,
+    /// `subject` 槽位的当前优先级：0 空、1 弱摘要（如 `message` 首行）、2 主目标字段。
+    subject_priority: u8,
     raw: Tail,
     path: Tail,
     cwd: Tail,
     description: Tail,
+    subject: Tail,
     command: Tail,
     code: Tail,
     content: Tail,
@@ -121,6 +131,12 @@ impl JsonPreview {
                     }
                     let (context, bucket_op) = match self.stack.last() {
                         None if c == '{' => (Context::Root, None),
+                        Some(f) if f.context == Context::Root && c == '[' => match f.key.as_str() {
+                            "glob" | "urls" => (Context::SubjectList, None),
+                            "tasks" => (Context::Tasks, None),
+                            "questions" => (Context::Questions, None),
+                            _ => (Context::Other, None),
+                        },
                         Some(f) if f.context == Context::Root && f.key == "edits" && c == '{' => {
                             (Context::Edits, None)
                         }
@@ -135,10 +151,19 @@ impl JsonPreview {
                         Some(f) if c == '{' => match f.context {
                             Context::EditBucket(op) => (Context::Edit, Some(op)),
                             Context::Root if f.key == "move" => (Context::Move, None),
+                            Context::Tasks => (Context::TaskItem, None),
+                            Context::Questions => (Context::QuestionItem, None),
                             _ => (Context::Other, None),
                         },
                         _ => (Context::Other, None),
                     };
+                    if matches!(
+                        context,
+                        Context::SubjectList | Context::Tasks | Context::Questions
+                    ) {
+                        self.subject = Tail::default();
+                        self.subject_priority = 2;
+                    }
                     if matches!(context, Context::Edit | Context::Move) {
                         for c in "\n---\n".chars() {
                             self.edit.push(c, BODY_BYTES);
@@ -183,14 +208,46 @@ impl JsonPreview {
     fn begin_value(&mut self) {
         self.field = match self.stack.last() {
             Some(f) if f.context == Context::Root => match f.key.as_str() {
-                "path" => Field::Path,
+                "path" | "file_path" => Field::Path,
                 "cwd" => Field::Cwd,
                 "description" => Field::Description,
                 "command" => Field::Command,
                 "code" => Field::Code,
                 "content" => Field::Content,
+                "pattern" | "glob" | "name" | "op" | "title" | "target" | "agent_id"
+                | "selector" | "reason" | "query" | "url" => {
+                    self.subject = Tail::default();
+                    self.subject_priority = 2;
+                    Field::Subject
+                }
+                "message" if self.subject_priority < 2 => {
+                    self.subject = Tail::default();
+                    self.subject_priority = 1;
+                    Field::SubjectLine
+                }
                 _ => Field::Ignore,
             },
+            Some(f) if f.context == Context::SubjectList => {
+                if self.subject.bytes > 0 {
+                    self.subject.push(' ', META_BYTES);
+                }
+                Field::Subject
+            }
+            Some(f) if f.context == Context::TaskItem && f.key == "title" => {
+                if self.subject.bytes > 0 {
+                    for c in " · ".chars() {
+                        self.subject.push(c, META_BYTES);
+                    }
+                }
+                Field::Subject
+            }
+            Some(f)
+                if f.context == Context::QuestionItem
+                    && f.key == "question"
+                    && self.subject.bytes == 0 =>
+            {
+                Field::Subject
+            }
             Some(f) if matches!(f.context, Context::Edit | Context::Move) => {
                 if matches!(
                     f.key.as_str(),
@@ -213,7 +270,7 @@ impl JsonPreview {
             Field::Command => self.command = Tail::default(),
             Field::Code => self.code = Tail::default(),
             Field::Content => self.content = Tail::default(),
-            Field::Ignore | Field::Edit => {}
+            Field::Ignore | Field::Edit | Field::Subject | Field::SubjectLine => {}
         }
     }
 
@@ -224,10 +281,15 @@ impl JsonPreview {
             }
             return;
         }
+        if matches!(self.field, Field::SubjectLine) && c == '\n' {
+            self.field = Field::Ignore;
+            return;
+        }
         let (tail, limit) = match self.field {
             Field::Path => (&mut self.path, META_BYTES),
             Field::Cwd => (&mut self.cwd, META_BYTES),
             Field::Description => (&mut self.description, META_BYTES),
+            Field::Subject | Field::SubjectLine => (&mut self.subject, META_BYTES),
             Field::Command => (&mut self.command, BODY_BYTES),
             Field::Code => (&mut self.code, BODY_BYTES),
             Field::Content => (&mut self.content, BODY_BYTES),
@@ -305,6 +367,14 @@ impl JsonPreview {
         }
     }
 
+    fn pick_tail<'a>(candidates: &[&'a Tail]) -> &'a Tail {
+        candidates
+            .iter()
+            .copied()
+            .find(|tail| tail.bytes > 0)
+            .unwrap_or_else(|| candidates[candidates.len() - 1])
+    }
+
     pub(super) fn content(&self, name: &str) -> ToolPreviewContent {
         let (body, language) = match name {
             "bash" => (&self.command, Some("bash".into())),
@@ -313,10 +383,24 @@ impl JsonPreview {
             "edit" => (&self.edit, None),
             _ => (&self.raw, Some("json".into())),
         };
-        let target = if self.path.bytes > 0 {
-            &self.path
-        } else {
-            &self.cwd
+        let target = match name {
+            "read" | "write" | "edit" => Self::pick_tail(&[&self.path, &self.subject, &self.cwd]),
+            "bash" | "execute" => Self::pick_tail(&[&self.path, &self.cwd]),
+            "grep"
+            | "find"
+            | "skill"
+            | "web_fetch"
+            | "todo"
+            | "clm_context"
+            | "spawn_agent"
+            | "message_agent"
+            | "stop_agent"
+            | "ask"
+            | "sidekick"
+            | "browser_snapshot"
+            | "browser_screenshot"
+            | "browser_pause_for_user" => Self::pick_tail(&[&self.subject, &self.path, &self.cwd]),
+            _ => Self::pick_tail(&[&self.path, &self.subject, &self.cwd]),
         };
         ToolPreviewContent {
             target: target.text(),
@@ -370,5 +454,52 @@ mod tests {
         assert!(view.body.len() <= BODY_BYTES);
         assert!(view.truncated);
         assert_eq!(view.target, "late.rs");
+    }
+
+    #[test]
+    fn preview_json_extracts_tool_targets_incrementally() {
+        let cases = [
+            ("grep", r#"{"pattern":"anchorTo","path":"src"}"#, "anchorTo"),
+            (
+                "find",
+                r#"{"glob":["*.rs","*.ts"],"path":"crates"}"#,
+                "*.rs *.ts",
+            ),
+            (
+                "read",
+                r#"{"glob":["*.rs"],"path":"crates/moc-web/src/lib.rs"}"#,
+                "crates/moc-web/src/lib.rs",
+            ),
+            (
+                "web_fetch",
+                r#"{"urls":["https://example.com/a","https://example.com/b"]}"#,
+                "https://example.com/a https://example.com/b",
+            ),
+            (
+                "spawn_agent",
+                r#"{"tasks":[{"title":"Inspect"},{"title":"Verify"}]}"#,
+                "Inspect · Verify",
+            ),
+            (
+                "message_agent",
+                r#"{"message":"hi\nmore","target":"worker-1"}"#,
+                "worker-1",
+            ),
+            (
+                "sidekick",
+                r#"{"message":"first line\nsecond line"}"#,
+                "first line",
+            ),
+            (
+                "ask",
+                r#"{"questions":[{"question":"Choose A or B?"},{"question":"Second?"}]}"#,
+                "Choose A or B?",
+            ),
+        ];
+        for (name, input, expected) in cases {
+            let mut p = JsonPreview::default();
+            p.feed(input);
+            assert_eq!(p.content(name).target, expected, "tool={name}");
+        }
     }
 }

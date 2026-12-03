@@ -14,6 +14,7 @@ import {
   PencilIcon,
   RotateCcwIcon,
 } from "lucide-react";
+import { useReducedMotion } from "motion/react";
 import {
   type MouseEvent,
   memo,
@@ -107,6 +108,8 @@ const CLAMP_LINES = 14;
 const INITIAL_SCROLL_SETTLE_MS = 350;
 /** 离开会话时距底部不超过该像素即视为贴底，切回时直接贴底。 */
 const AT_BOTTOM_THRESHOLD_PX = 8;
+/** 流式增长追底弹簧：严格临界阻尼（无过冲），约 160ms 收敛，与活动行 180ms 展开节拍对齐。 */
+const STREAM_RESIZE_SPRING = { damping: 0.45, stiffness: 0.1, mass: 1 } as const;
 
 type RewindTarget = {
   sessionId: string;
@@ -356,8 +359,9 @@ function SessionConversation({
   const [settled, setSettled] = useState(!startAtBottom);
   const tailTurnId = turnIds[turnIds.length - 1];
   const [initialTail] = useState(() => ({ tailTurnId, permCount: permissions.length }));
+  const reducedMotion = useReducedMotion();
   // 静态历史查看期间（含慢图/Mermaid 解码撑高）保持 instant 贴底，避免延迟触发平滑滚动；
-  // 一旦进入运行态或底部追加新内容且度过首屏沉降，切回 smooth 保持流式追随体验。
+  // 一旦进入运行态或底部追加新内容且度过首屏沉降，切回临界阻尼弹簧追随流式高度变化。
   const smoothResize =
     settled &&
     (context.running ||
@@ -374,7 +378,7 @@ function SessionConversation({
     <Conversation
       className="flex-1"
       initial={startAtBottom ? "instant" : false}
-      resize={smoothResize ? "smooth" : "instant"}
+      resize={smoothResize && !reducedMotion ? STREAM_RESIZE_SPRING : "instant"}
     >
       <TranscriptRows
         sessionId={sessionId}
@@ -387,6 +391,7 @@ function SessionConversation({
         initialSnapshot={initialSnapshot}
         startAtBottom={startAtBottom}
         settled={settled}
+        smoothResize={smoothResize}
       />
       <ConversationScrollButton className="bottom-4 z-30 size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
     </Conversation>
@@ -394,9 +399,10 @@ function SessionConversation({
 }
 
 /**
- * 虚拟化转写：只挂载视口附近的行。anchorTo "end" 让向前翻页（prepend）
- * 与条目实测高度变化都按视口锚定；底部跟随仍交给 stick-to-bottom
- * （沉降后以 resize="smooth" 流式追随），虚拟器只在精确贴底时兜底。
+ * 虚拟化转写：只挂载视口附近的行。
+ * 向上阅读、静默历史沉降与向前翻页（prepend）启用 anchorTo="end" 保持视口稳定；
+ * 贴底流式输出时切回 anchorTo="start"，避免 virtualizer 在 resizeItem 里同步硬跳 scrollTop
+ * 架空 stick-to-bottom 的平滑追随，从而消除旧工具流瞬间向上闪现。
  */
 function TranscriptRows({
   sessionId,
@@ -409,6 +415,7 @@ function TranscriptRows({
   initialSnapshot,
   startAtBottom,
   settled,
+  smoothResize,
 }: {
   sessionId: string;
   view: RowsView;
@@ -420,10 +427,15 @@ function TranscriptRows({
   initialSnapshot?: ThreadScrollSnapshot;
   startAtBottom: boolean;
   settled: boolean;
+  smoothResize: boolean;
 }) {
-  const { scrollRef, stopScroll, state: stickState } = useStickToBottomContext();
+  const { scrollRef, stopScroll, state: stickState, isAtBottom } = useStickToBottomContext();
   // 点开折叠的那一刻暂停虚拟器的末尾锚定，见 keepViewOnExpand。
   const [anchorEnd, setAnchorEnd] = useState(true);
+  const firstTurnId = turnIds[0];
+  const prevFirstTurnIdRef = useRef(firstTurnId);
+  const prepending = view.loadingOlder || prevFirstTurnIdRef.current !== firstTurnId;
+  const useEndAnchor = anchorEnd && (prepending || !(smoothResize && isAtBottom));
   const gap = compact ? 20 : 32;
   const paddingStart = compact ? 16 : 32;
   const paddingEnd = compact ? 32 : 64;
@@ -456,7 +468,7 @@ function TranscriptRows({
     getItemKey: (index) => rowKey(rows[index]),
     initialOffset,
     initialMeasurementsCache: initialSnapshot?.measurements,
-    anchorTo: anchorEnd ? "end" : "start",
+    anchorTo: useEndAnchor ? "end" : "start",
     overscan: 5,
     gap,
     paddingStart,
@@ -468,6 +480,10 @@ function TranscriptRows({
         cb(rect.height === 0 ? { ...rect, height: FALLBACK_VIEWPORT_HEIGHT } : rect),
       ),
   });
+
+  useLayoutEffect(() => {
+    prevFirstTurnIdRef.current = firstTurnId;
+  }, [firstTurnId]);
 
   const totalSize = virtualizer.getTotalSize();
 
@@ -935,25 +951,91 @@ function UserMessage({
   );
 }
 
+/** 活跃工作段的动态标题（隔离每秒计时器，避免重渲染折叠主体与已完成工作段）。 */
+function LiveWorkTitle({
+  sessionId,
+  run,
+  startedAt,
+  changes,
+}: {
+  sessionId: string;
+  run: WorkRun;
+  startedAt?: number;
+  changes: { added: number; removed: number };
+}) {
+  const now = useNow(true);
+  const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
+  const focus = useMemo(
+    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp }),
+    [run.blocks, mcp],
+  );
+  const origin = run.startMs ?? startedAt;
+  const elapsedMs = origin !== undefined ? Math.max(0, now - origin) : undefined;
+  return (
+    <>
+      <span title={focus.text} className="min-w-0 flex-initial overflow-hidden">
+        <LiveFocusLabel focus={focus} />
+      </span>
+      {elapsedMs !== undefined && (
+        <span className="shrink-0 text-xs tabular-nums text-text-tertiary">
+          {formatDuration(elapsedMs)}
+        </span>
+      )}
+      {(changes.added > 0 || changes.removed > 0) && (
+        <DiffStat {...changes} className="shrink-0 font-sans text-ui opacity-75" />
+      )}
+    </>
+  );
+}
+
 /**
- * 「工作了」折叠：标题是时长与改动数，展开后列出其中的活动。外层展开时内层再嵌一级，
- * 钉住位置与行时间槽的缩进都让出外层的一级。
+ * 统一的工作过程折叠组（合并进行中与已完成形态）：
+ * - 进行中活跃段默认展开并显示动态 Shimmer 标题；当正文收尾或整轮结束切离活跃态时，
+ *   保持同一组件实例不变并将 `open` 同步切为 `false`，使 FoldPanel 原地走完 180ms 平滑收拢动画；
+ * - 多段混合轮次刚收尾切入外层总折叠时通过 `autoCollapse` 首帧展开、下一帧平滑收起。
  */
 function WorkFold({
   durationMs,
   blocks,
   nested = false,
+  active = false,
+  autoCollapse = false,
+  sessionId,
+  run,
+  startedAt,
   children,
 }: {
   durationMs?: number;
   blocks: readonly Block[];
   nested?: boolean;
+  active?: boolean;
+  autoCollapse?: boolean;
+  sessionId?: string;
+  run?: WorkRun;
+  startedAt?: number;
   children: ReactNode;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const [pendingAutoCollapse] = useState(() => autoCollapse && !reducedMotion);
+  const [open, setOpen] = useState(active || pendingAutoCollapse);
+  const [prevActive, setPrevActive] = useState(active);
   const header = useRef<HTMLDivElement>(null);
   const changes = useMemo(() => turnDiffTotal(blocks), [blocks]);
+
+  if (prevActive !== active) {
+    setPrevActive(active);
+    if (prevActive && !active) {
+      setOpen(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!pendingAutoCollapse) return;
+    const frame = requestAnimationFrame(() => setOpen(false));
+    return () => cancelAnimationFrame(frame);
+  }, [pendingAutoCollapse]);
+
   return (
     <div>
       {/* 展开后滚动时钉在顶端，随时一键收起整段过程，不必滚回开头。 */}
@@ -975,14 +1057,25 @@ function WorkFold({
               open && "rotate-90",
             )}
           />
-          <span className="shrink-0">
-            {durationMs !== undefined
-              ? t("th.duration", { n: formatDuration(durationMs) })
-              : t("th.process")}
-          </span>
-          {/* 与「工作了」同字体同字号才共用基线；改动数是附注，降一档不透明度免得压过标题。 */}
-          {(changes.added > 0 || changes.removed > 0) && (
-            <DiffStat {...changes} className="font-sans text-ui opacity-75" />
+          {active && sessionId && run ? (
+            <LiveWorkTitle
+              sessionId={sessionId}
+              run={run}
+              startedAt={startedAt}
+              changes={changes}
+            />
+          ) : (
+            <>
+              <span className="shrink-0">
+                {durationMs !== undefined
+                  ? t("th.duration", { n: formatDuration(durationMs) })
+                  : t("th.process")}
+              </span>
+              {/* 与「工作了」同字体同字号才共用基线；改动数是附注，降一档不透明度免得压过标题。 */}
+              {(changes.added > 0 || changes.removed > 0) && (
+                <DiffStat {...changes} className="font-sans text-ui opacity-75" />
+              )}
+            </>
           )}
         </button>
       </div>
@@ -995,70 +1088,6 @@ function WorkFold({
             ? "[--moc-row-indent:2.5rem] [--moc-sticky-top:3.5rem]"
             : "[--moc-row-indent:1.25rem] [--moc-sticky-top:1.75rem]",
         )}
-      >
-        {children}
-      </FoldPanel>
-    </div>
-  );
-}
-
-/** 进行中当前工作段：默认展开，点击顶部的动态文案标题可折叠/展开；每秒计时隔离在内部。 */
-function LiveWorkFold({
-  sessionId,
-  run,
-  startedAt,
-  children,
-}: {
-  sessionId: string;
-  run: WorkRun;
-  startedAt?: number;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(true);
-  const header = useRef<HTMLDivElement>(null);
-  const now = useNow(true);
-  const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
-  const focus = useMemo(
-    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp }),
-    [run.blocks, mcp],
-  );
-  const changes = useMemo(() => turnDiffTotal(run.blocks), [run.blocks]);
-  const origin = run.startMs ?? startedAt;
-  const elapsedMs = origin !== undefined ? Math.max(0, now - origin) : undefined;
-
-  return (
-    <div>
-      <div ref={header} className="sticky top-0 z-20 bg-background">
-        <button
-          type="button"
-          title={focus.text}
-          onClick={() =>
-            toggleKeepingHeader(header.current, open, () => setOpen((value) => !value))
-          }
-          aria-expanded={open}
-          className="group/proc flex h-7 max-w-full items-center gap-1.5 rounded-md text-ui text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <ChevronRightIcon
-            className={cn(
-              "size-3.5 shrink-0 motion-safe:transition-transform",
-              open && "rotate-90",
-            )}
-          />
-          <LiveFocusLabel focus={focus} />
-          {elapsedMs !== undefined && (
-            <span className="shrink-0 text-xs tabular-nums text-text-tertiary">
-              {formatDuration(elapsedMs)}
-            </span>
-          )}
-          {(changes.added > 0 || changes.removed > 0) && (
-            <DiffStat {...changes} className="shrink-0 font-sans text-ui opacity-75" />
-          )}
-        </button>
-      </div>
-      <FoldPanel
-        open={open}
-        longList={run.blocks.length > FOLD_HEIGHT_LIMIT}
-        className="mt-1 ml-[7px] flex flex-col gap-2 border-l border-border-subtle pl-3 [--moc-row-indent:1.25rem] [--moc-sticky-top:1.75rem]"
       >
         {children}
       </FoldPanel>
@@ -1175,7 +1204,18 @@ function AssistantTurn({
     (Boolean(finishText) || (last && !turn.footer && hasModelOrUserTurn));
   const incompleteInfo = incompleteNotice ? incompleteNoticeInfo(finish) : undefined;
 
-  const renderSegment = (segment: Segment): ReactNode => {
+  const wasLiveRef = useRef(live);
+  const justFinished = wasLiveRef.current && !live;
+  useEffect(() => {
+    wasLiveRef.current = live;
+  }, [live]);
+
+  const turnMountedRef = useRef(false);
+  useEffect(() => {
+    turnMountedRef.current = true;
+  }, []);
+
+  const renderSegment = (segment: Segment, animateInitial = false): ReactNode => {
     switch (segment.kind) {
       case "activity":
         return (
@@ -1184,6 +1224,7 @@ function AssistantTurn({
             blocks={segment.blocks}
             live={live}
             sessionId={context.sessionId}
+            animateInitial={animateInitial}
           />
         );
       case "text": {
@@ -1223,8 +1264,10 @@ function AssistantTurn({
     }
   };
 
-  const activityOf = (run: WorkRun): ReactNode[] =>
-    run.segments.filter((segment) => !pinnedSegment(segment)).map(renderSegment);
+  const activityOf = (run: WorkRun, animateInitial = false): ReactNode[] =>
+    run.segments
+      .filter((segment) => !pinnedSegment(segment))
+      .map((segment) => renderSegment(segment, animateInitial));
   const foldRun = (run: WorkRun, nested: boolean): ReactNode => (
     <WorkFold key={run.id} durationMs={run.durationMs} blocks={run.blocks} nested={nested}>
       {activityOf(run)}
@@ -1240,48 +1283,65 @@ function AssistantTurn({
   const lastPart = parts.at(-1);
   const hasLiveWorkFold = live && lastPart?.kind === "work" && lastPart.blocks.length > 0;
 
-  return (
-    <div className="group/assistant flex flex-col gap-4">
-      {live ? (
-        // 已被正文收尾的段收起，常显片段紧随其标题；当前段套动态标题折叠组默认展开。
-        parts.flatMap((part, index) => {
-          if (part.kind === "text") return [renderSegment(part)];
-          if (part.blocks.length === 0) return part.segments.map(renderSegment);
-          if (index === parts.length - 1) {
-            return [
-              <LiveWorkFold
-                key={part.id}
-                sessionId={context.sessionId}
-                run={part}
-                startedAt={liveStartedAt}
-              >
-                {activityOf(part)}
-              </LiveWorkFold>,
-              ...part.segments.filter(pinnedSegment).map(renderSegment),
-            ];
-          }
-          return [foldRun(part, false), ...part.segments.filter(pinnedSegment).map(renderSegment)];
-        })
-      ) : (
-        <>
-          {processCount > 0 && (
-            <WorkFold durationMs={durationMs} blocks={turn.activity}>
-              {innerFlat
-                ? activityOf(inner[0] as WorkRun)
-                : inner.map((part) =>
+  // live 与完成态统一产出扁平数组：单工作段（innerFlat）在流式结束时保持同一 WorkFold key 与树位，
+  // 原位触发 FoldPanel 收拢动画而不销毁重建；多段轮次则由外层 WorkFold 接管并平滑收拢。
+  const bodyNodes: ReactNode[] = live
+    ? parts.flatMap((part, index) => {
+        if (part.kind === "text") return [renderSegment(part)];
+        if (part.blocks.length === 0) return part.segments.map((segment) => renderSegment(segment));
+        const isCurrent = index === parts.length - 1;
+        return [
+          <WorkFold
+            key={part.id}
+            active={isCurrent}
+            durationMs={part.durationMs}
+            blocks={part.blocks}
+            sessionId={context.sessionId}
+            run={part}
+            startedAt={liveStartedAt}
+          >
+            {activityOf(part, isCurrent && turnMountedRef.current)}
+          </WorkFold>,
+          ...part.segments.filter(pinnedSegment).map((segment) => renderSegment(segment)),
+        ];
+      })
+    : [
+        ...(processCount > 0
+          ? innerFlat
+            ? [
+                <WorkFold
+                  key={(inner[0] as WorkRun).id}
+                  durationMs={durationMs}
+                  blocks={turn.activity}
+                >
+                  {activityOf(inner[0] as WorkRun)}
+                </WorkFold>,
+              ]
+            : [
+                <WorkFold
+                  key={`turn-fold:${turn.id}`}
+                  autoCollapse={justFinished}
+                  durationMs={durationMs}
+                  blocks={turn.activity}
+                >
+                  {inner.map((part) =>
                     part.kind === "text"
                       ? renderSegment(part)
                       : part.blocks.length > 0 && foldRun(part, true),
                   )}
-            </WorkFold>
-          )}
-          {segments.map((segment, index) =>
-            index === finalIndex || pinnedSegment(segment) || processCount === 0
-              ? renderSegment(segment)
-              : null,
-          )}
-        </>
-      )}
+                </WorkFold>,
+              ]
+          : []),
+        ...segments.flatMap((segment, index) =>
+          index === finalIndex || pinnedSegment(segment) || processCount === 0
+            ? [renderSegment(segment)]
+            : [],
+        ),
+      ];
+
+  return (
+    <div className="group/assistant flex flex-col gap-4">
+      {bodyNodes}
 
       {live && !hasLiveWorkFold && (
         <LiveStatusLine

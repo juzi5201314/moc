@@ -19,6 +19,7 @@ import {
   bodyPolicy,
   type DetailLevel,
   fetchedPages,
+  hasStreamingPreviewBody,
   headLines,
   languageOf,
   PREFER_BUILTIN_TAG,
@@ -749,6 +750,194 @@ function fixedSummary(
 }
 
 /**
+ * 从未闭合的流式工具入参 JSON 中增量提取顶层键值，供用户手动展开预览时展示结构化表格，
+ * 避免直接暴露损坏的原始 JSON 字符流。
+ */
+function parsePartialArgs(raw: string): [string, string][] {
+  const full = parseArgs(raw);
+  const fullEntries = Object.entries(full);
+  if (fullEntries.length > 0) {
+    return fullEntries.map(([key, value]) => [
+      key,
+      typeof value === "string" ? value : JSON.stringify(value, null, 2),
+    ]);
+  }
+  const entries: [string, string][] = [];
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return entries;
+  // 只扫顶层键值（跳过嵌套对象/数组内容，避免误把子对象键当顶层键）。
+  let i = 1;
+  const len = trimmed.length;
+  const skipWs = () => {
+    while (i < len && /\s/.test(trimmed[i])) i++;
+  };
+  const readString = (): string => {
+    let out = "";
+    i++; // skip opening "
+    while (i < len) {
+      const ch = trimmed[i++];
+      if (ch === "\\") {
+        if (i >= len) break;
+        const esc = trimmed[i++];
+        if (esc === "n") out += "\n";
+        else if (esc === "t") out += "\t";
+        else if (esc === "r") out += "\r";
+        else if (esc === "u" && i + 4 <= len) {
+          const code = Number.parseInt(trimmed.slice(i, i + 4), 16);
+          if (!Number.isNaN(code)) out += String.fromCharCode(code);
+          i += 4;
+        } else out += esc;
+      } else if (ch === '"') {
+        break;
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  };
+  while (i < len) {
+    skipWs();
+    if (i >= len || trimmed[i] === "}") break;
+    if (trimmed[i] === ",") {
+      i++;
+      continue;
+    }
+    if (trimmed[i] !== '"') break;
+    const key = readString();
+    skipWs();
+    if (i >= len || trimmed[i] !== ":") break;
+    i++;
+    skipWs();
+    if (i >= len) break;
+    if (trimmed[i] === '"') {
+      entries.push([key, readString()]);
+    } else if (trimmed[i] === "{" || trimmed[i] === "[") {
+      const start = i;
+      let depth = 0;
+      let inStr = false;
+      while (i < len) {
+        const ch = trimmed[i++];
+        if (inStr) {
+          if (ch === "\\") i++;
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"') {
+          inStr = true;
+        } else if (ch === "{" || ch === "[") {
+          depth++;
+        } else if (ch === "}" || ch === "]") {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      entries.push([key, trimmed.slice(start, i)]);
+    } else {
+      const start = i;
+      while (i < len && !/[\s,}]/.test(trimmed[i])) i++;
+      entries.push([key, trimmed.slice(start, i)]);
+    }
+  }
+  return entries;
+}
+
+function PartialArgsTable({ raw }: { raw: string }) {
+  const entries = parsePartialArgs(raw);
+  if (entries.length === 0) return null;
+  return (
+    <div className={cn(CARD, "max-h-72 overflow-auto px-3 py-2")}>
+      {entries.map(([key, value]) => (
+        <div key={key} className="grid grid-cols-[minmax(4rem,auto)_1fr] gap-3">
+          <span className="text-text-tertiary">{key}</span>
+          <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-muted-foreground">
+            {value}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * 流式生成期预览卡：同步渲染等宽纯文本（不每帧重置 Shiki 高亮），
+ * 简略档保留末尾 4–6 行并在溢出时顶部渐隐；完整档可滚看全部已接收内容。
+ */
+function StreamingPreview({
+  body,
+  level,
+  limit,
+  truncated,
+  commandPrompt,
+}: {
+  body: string;
+  level: DetailLevel;
+  limit: number;
+  truncated?: boolean;
+  commandPrompt?: boolean;
+}) {
+  const all = body.split("\n");
+  const clipped = level !== "full" && (Boolean(truncated) || all.length > limit);
+  const lines = level === "full" ? all : all.slice(-limit);
+  const text = lines.join("\n");
+  if (level === "full") {
+    return (
+      <div className={CARD}>
+        {truncated && (
+          <div className="border-b border-border-subtle px-3 py-1 font-sans text-2xs text-text-tertiary">
+            {t("tv.tail_only")}
+          </div>
+        )}
+        <pre className="max-h-[360px] overflow-auto px-3 py-2 text-muted-foreground">
+          {commandPrompt && <span className="mr-2 select-none text-text-tertiary">$</span>}
+          {text}
+        </pre>
+      </div>
+    );
+  }
+  return (
+    <div className={cn(CARD, "py-1.5")}>
+      <pre
+        className={cn(
+          "overflow-hidden px-3 whitespace-pre-wrap [overflow-wrap:anywhere]",
+          commandPrompt ? "text-foreground" : "text-muted-foreground",
+          clipped && "[mask-image:linear-gradient(to_bottom,transparent,black_1.25rem)]",
+        )}
+      >
+        {commandPrompt && !clipped && (
+          <span className="mr-2 select-none text-text-tertiary">$</span>
+        )}
+        {text}
+      </pre>
+    </div>
+  );
+}
+
+/** edit 执行期尚未拿到 diff 时，按与流式预览同格式的尾部行保持卡片连续，避免消失再弹出。 */
+function formatEditArgsPreview(args: Record<string, unknown>): string {
+  const out: string[] = [];
+  const edits = args.edits;
+  if (edits && typeof edits === "object" && !Array.isArray(edits)) {
+    for (const op of ["replace", "insert", "delete"] as const) {
+      const bucket = (edits as Record<string, unknown>)[op];
+      if (!Array.isArray(bucket)) continue;
+      for (const item of bucket) {
+        if (!item || typeof item !== "object") continue;
+        const record = item as Record<string, unknown>;
+        out.push("---", `op: ${op}`);
+        for (const field of ["from", "to", "after", "text"] as const) {
+          const val = record[field];
+          if (val !== undefined && val !== null) out.push(`${field}: ${String(val)}`);
+        }
+      }
+    }
+  }
+  const move = args.move;
+  if (move && typeof move === "object" && !Array.isArray(move)) {
+    const target = (move as Record<string, unknown>).target_path;
+    if (typeof target === "string" && target) out.push("---", `target_path: ${target}`);
+  }
+  return out.join("\n").trim();
+}
+
+/**
  * 工具正文：按工具策略与档位选视图。返回 null 表示这一档没有正文（只剩标题行）。
  * 子调用、进度行与图片由调用方另行追加。
  */
@@ -761,17 +950,30 @@ export function toolBody(
   if (tool.preview) {
     if (level === "hidden") return null;
     const preview = tool.preview;
-    const all = preview.body.split("\n");
-    const limit = level === "full" ? all.length : tool.name === "bash" ? 4 : 6;
-    const lines = all.slice(-limit).map((text) => ({ text }));
-    return (
-      <div>
-        {(preview.truncated || all.length > limit) && (
-          <div className="px-3 py-0.5 text-2xs text-text-tertiary">{t("tv.tail_only")}</div>
-        )}
-        <CodeView lines={lines} language={preview.language ?? languageOf(preview.target)} />
-      </div>
-    );
+    if (!preview.body.trim()) return null;
+    if (hasStreamingPreviewBody(tool.name)) {
+      if (
+        tool.name === "bash" &&
+        level === "brief" &&
+        !preview.summary.trim() &&
+        !preview.body.includes("\n")
+      ) {
+        return null;
+      }
+      return (
+        <StreamingPreview
+          body={preview.body}
+          level={level}
+          limit={tool.name === "bash" ? BRIEF_OUTPUT_ROWS : BRIEF_BODY_ROWS}
+          truncated={preview.truncated}
+          commandPrompt={tool.name === "bash"}
+        />
+      );
+    }
+    // 其余工具在简略档只保留单行标题（不把未闭合的 raw JSON 塞进活动流），
+    // 仅在用户主动展开到完整档时展示增量解析后的键值表。
+    if (level !== "full") return null;
+    return <PartialArgsTable raw={preview.body} />;
   }
   if (level === "hidden") {
     const result = tool.result ?? "";
@@ -864,9 +1066,15 @@ export function toolBody(
   if (tool.name === "edit" || tool.name === "write") {
     if (tool.diff?.files.length)
       return <DiffCard diff={tool.diff} level={level} onExpand={onExpand} />;
-    // 旧版会话的 write 没有持久化 diff：按写入内容显示，edit 只剩入参。
-    if (level === "brief") return null;
     const content = arg("content");
+    // 执行期尚未拿到 diff 时延续简略尾部预览，避免「流式预览 → 瞬间消失 → 弹出 DiffCard」二次跳变。
+    if (level === "brief") {
+      if (!running) return null;
+      const body = tool.name === "write" ? content : formatEditArgsPreview(args);
+      return body.trim() ? (
+        <StreamingPreview body={body} level="brief" limit={BRIEF_BODY_ROWS} />
+      ) : null;
+    }
     if (tool.name === "write" && content) {
       return (
         <CodeView

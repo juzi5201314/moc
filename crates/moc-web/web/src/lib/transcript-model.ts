@@ -235,6 +235,8 @@ export type LiveTurn = {
   usage?: Usage;
   /** tool_call_id → batch_id，来自 tool_batch_started。 */
   batchOf: Record<string, string>;
+  /** 本次 generation 预览期共享的临时批次号，让连续同类只读工具提前归组并在正式批次接管时保持原位。 */
+  previewBatchId?: string;
   /** 正在等首次握手的 MCP server；生成开始即清空。 */
   mcpConnecting?: string[];
 };
@@ -1142,12 +1144,14 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       live.pendingText = undefined;
       live.generationBlockIds = [];
       live.generationCommitted = false;
+      live.previewBatchId = undefined;
       break;
     }
     case "generation_retry": {
       clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       const live = ensureLive(view, update.prompt_id, now);
+      live.previewBatchId = undefined;
       if (!live.generationCommitted) {
         const ids = new Set(live.generationBlockIds);
         // 仅撤销未提交的文本与思考，不删除独立落盘的工具、代理消息或历史内容。
@@ -1251,7 +1255,15 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         live.pendingText = undefined;
         live.reasoningId = undefined;
         live.reasoningIndex = undefined;
-        block = newTool(nextId(view), update.preview_id, update.name ?? t("tm.tool"), "", now);
+        live.previewBatchId ??= `preview-batch:${view.seq + 1}`;
+        block = newTool(
+          nextId(view),
+          update.preview_id,
+          update.name ?? t("tm.tool"),
+          "",
+          now,
+          live.previewBatchId,
+        );
         view.blocks.push(block);
         trackLiveBlock(view, block.id);
       }
@@ -1262,6 +1274,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     }
     case "tool_previews_resolved":
       resolveToolPreviews(view, update.calls);
+      if (view.live) view.live.previewBatchId = undefined;
       break;
     case "tool_batch_started": {
       const live = ensureLive(view, update.prompt_id, now);
