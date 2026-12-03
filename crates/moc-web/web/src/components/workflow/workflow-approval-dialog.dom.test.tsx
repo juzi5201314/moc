@@ -3,6 +3,7 @@
 
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useI18n } from "@/lib/i18n";
 import type { WorkflowApproval } from "@/protocol/types";
 
 const { approve, flags } = vi.hoisted(() => ({
@@ -70,6 +71,7 @@ const approval: WorkflowApproval = {
 
 describe("WorkflowApprovalDialog", () => {
   beforeEach(() => {
+    useI18n.setState({ locale: "en" });
     approve.mockClear();
     flags.readOnly = false;
   });
@@ -101,7 +103,7 @@ describe("WorkflowApprovalDialog", () => {
     expect(footer.contains(view.getByRole("button", { name: "Approve" }))).toBe(true);
     fireEvent.click(view.getByRole("button", { name: "Reject" }));
     expect(footer.contains(view.getByRole("button", { name: "Confirm reject" }))).toBe(true);
-    expect(body.contains(view.getByPlaceholderText(/拒绝原因/))).toBe(true);
+    expect(body.contains(view.getByPlaceholderText(/Rejection feedback/))).toBe(true);
     fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     fireEvent.click(view.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
@@ -177,7 +179,9 @@ describe("WorkflowApprovalDialog", () => {
       <WorkflowApprovalDialog sessionId="s1" approval={approval} open onOpenChange={() => {}} />,
     );
     fireEvent.click(getByText("Reject"));
-    fireEvent.change(getByPlaceholderText(/拒绝原因/), { target: { value: "改一下范围" } });
+    fireEvent.change(getByPlaceholderText(/Rejection feedback/), {
+      target: { value: "改一下范围" },
+    });
     fireEvent.click(getByText("Confirm reject"));
     await waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
     expect(approve.mock.calls[0][2]).toEqual({ action: "reject", feedback: "改一下范围" });

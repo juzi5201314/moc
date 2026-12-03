@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { useI18n } from "@/lib/i18n";
 import {
   commandExit,
   findFiles,
@@ -25,6 +26,10 @@ import {
 } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import type { ToolDiff } from "@/protocol/types";
+
+beforeEach(() => {
+  useI18n.setState({ locale: "en" });
+});
 
 function tool(name: string, extra: Partial<ToolBlock> = {}): ToolBlock {
   return {
@@ -396,11 +401,11 @@ describe("groupActivity", () => {
       const grouped = toolGroupWarnings(items[0].tools);
       expect(grouped).toHaveLength(2);
       expect(grouped[0].label).toBe("BrowserToolConfig");
-      expect(grouped[0].summary).toContain("limit 2");
+      expect(grouped[0].summary).toContain("limit (2)");
       expect(grouped[0].targets).toEqual(["tools.rs"]);
       expect(grouped[0].summary).not.toContain('"offset"');
       expect(grouped[1].label).toBe("foo");
-      expect(grouped[1].summary).toContain("扫描未完成");
+      expect(grouped[1].summary).toContain("Scan incomplete");
     }
   });
 });
@@ -414,7 +419,7 @@ describe("toolWarnings 人类可读摘要与聚合", () => {
         'tools.rs:21:x\n[Match budget reached in crates/moc-core/src/config/schema/tools.rs; continue with {"path":"crates/moc-core/src/config/schema/tools.rs","offset":356,"skip":0}, keeping the same pattern and options]',
     });
     expect(toolWarnings(grepWithLimit)).toEqual([
-      { summary: "已达匹配上限（limit 2），还有更多匹配", targets: ["tools.rs"] },
+      { summary: "Match limit (2) reached; more matches omitted", targets: ["tools.rs"] },
     ]);
 
     const grepMultiBudget = tool("grep", {
@@ -428,9 +433,9 @@ describe("toolWarnings 人类可读摘要与聚合", () => {
       ].join("\n"),
     });
     expect(toolWarnings(grepMultiBudget)).toEqual([
-      { summary: "匹配过多，已按上限截断", targets: ["en.ts", "zh.ts"] },
-      { summary: "超过搜索大小限制，已跳过", targets: ["a.bin", "b.bin"] },
-      { summary: "无法读取，已跳过", targets: ["secret.key"] },
+      { summary: "Match budget reached; truncated at limit", targets: ["en.ts", "zh.ts"] },
+      { summary: "Exceeded search size limit; skipped", targets: ["a.bin", "b.bin"] },
+      { summary: "Unreadable; skipped", targets: ["secret.key"] },
     ]);
 
     const readPaging = tool("read", {
@@ -450,7 +455,7 @@ describe("toolWarnings 人类可读摘要与聚合", () => {
       ].join("\n"),
     });
     expect(toolWarnings(longLines)).toEqual([
-      { summary: "4 行内容过长已省略（如第 10, 11, 12… 行），不可直接编辑" },
+      { summary: "4 long lines omitted (e.g. lines 10, 11, 12…); cannot edit directly" },
     ]);
 
     const revoked = tool("execute", {
@@ -458,7 +463,7 @@ describe("toolWarnings 人类可读摘要与聚合", () => {
         "[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]",
     });
     expect(toolWarnings(revoked)).toEqual([
-      { summary: "输出过长已截断，本次调用的编辑锚点已失效" },
+      { summary: "Output truncated; edit anchors from this call were revoked" },
     ]);
   });
 
@@ -467,7 +472,7 @@ describe("toolWarnings 人类可读摘要与聚合", () => {
     const unique = "[… 4096 bytes omitted; full output: artifact://build]";
     const child = tool("bash", { result: `${shared}\n${unique}` });
     expect(toolWarnings(child, new Set([shared]))).toEqual([
-      { summary: "输出过长，已省略约 4.0 KB（完整内容已归档）" },
+      { summary: "Output truncated (~4.0 KB omitted; full output archived)" },
     ]);
   });
 });

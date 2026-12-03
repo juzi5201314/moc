@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlaygroundSidebar } from "@/components/image-playground/playground-sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useI18n } from "@/lib/i18n";
 import type { PlaygroundSessionSummary } from "@/lib/image-playground-api";
 import type { SessionInfo } from "@/protocol/types";
 import { useImagePlayground } from "@/store/image-playground";
@@ -19,6 +20,10 @@ import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { useWorkflow } from "@/store/workflow";
 import { WorkspaceSidebar } from "./workspace-sidebar";
+
+beforeEach(() => {
+  useI18n.setState({ locale: "en" });
+});
 
 const initial = useWorkflow.getState();
 const initialSettings = useUi.getState().settings;
@@ -90,13 +95,16 @@ it("会话栏内可打开搜索，并在退出搜索后恢复焦点", () => {
   );
   const search = sidebar.getByRole("button", { name: "Search" });
   fireEvent.click(search);
-  const input = sidebar.getByRole("textbox", { name: "筛选 session 与目录" });
+  const input = sidebar.getByRole("textbox", { name: "Filter sessions and directories" });
   expect(document.activeElement).toBe(input);
   fireEvent.change(input, { target: { value: "moc" } });
   fireEvent.keyDown(input, { key: "Escape" });
   expect(document.activeElement).toBe(search);
   fireEvent.click(search);
-  expect(sidebar.getByRole("textbox", { name: "筛选 session 与目录" })).toHaveProperty("value", "");
+  expect(sidebar.getByRole("textbox", { name: "Filter sessions and directories" })).toHaveProperty(
+    "value",
+    "",
+  );
 });
 
 it("空 workflow 侧栏正常挂载，徽标变化后仍能更新", () => {
@@ -525,7 +533,7 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   // 未打开会话（bySession 无视图）时，列表元信息 pending_plans > 0 也能直接展示橙点与待确认状态。
   act(() => useSessions.getState().patchPendingPlans("s-bg", 1));
   expect(indicator()?.getAttribute("data-indicator")).toBe("attention");
-  expect(sidebar.getByText("等待你确认操作")).toBeTruthy();
+  expect(sidebar.getByText("Waiting for your input")).toBeTruthy();
 
   // 会话加载后以实时 view.plans 为准（若计划已无待审，则清除橙点）。
   act(() => {

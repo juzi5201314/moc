@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useI18n } from "@/lib/i18n";
 import type { ContextContentResult, ContextNode } from "@/protocol/types";
 import { useUi } from "@/store/ui";
 
@@ -63,6 +64,7 @@ const snapshot: ContextContentResult = {
 };
 
 beforeEach(() => {
+  useI18n.setState({ locale: "en" });
   call.mockReset();
   on.mockReset().mockReturnValue(() => {});
   call.mockImplementation(async (method: string, params: { node_id?: string }) => {
@@ -94,7 +96,7 @@ it("隐藏项无法进入，阅读后返回恢复目录焦点，更新不替换�
   await ui.findByText("提醒正文");
   const notify = on.mock.calls[0][1];
   act(() => notify({ session_id: "s1", update: { type: "prompt_finished" } }));
-  expect(ui.getByLabelText("context 已有更新，点击刷新")).toBeTruthy();
+  expect(ui.getByLabelText("Context updated; click to refresh")).toBeTruthy();
   expect(ui.getByText("提醒正文")).toBeTruthy();
   expect(call.mock.calls.filter(([method]) => method === "session/context_content")).toHaveLength(
     1,
@@ -102,7 +104,7 @@ it("隐藏项无法进入，阅读后返回恢复目录焦点，更新不替换�
   fireEvent.click(ui.getByLabelText("Back"));
   expect(ui.queryByText("提醒正文")).toBeNull();
   expect(document.activeElement).toBe(ui.getByRole("button", { name: /运行时提醒/ }));
-  fireEvent.click(ui.getByLabelText("context 已有更新，点击刷新"));
+  fireEvent.click(ui.getByLabelText("Context updated; click to refresh"));
   await ui.findByText("messages");
   expect(call).toHaveBeenCalledWith("session/context_close", { session_id: "s1", view_id: "v1" });
   ui.unmount();
@@ -136,13 +138,13 @@ it("消息目录支持多选筛选小窗组合过滤，正文里的工具调用�
   expect(ui.getByRole("button", { name: /1 · User input/ })).toBeTruthy();
 
   // 通过外侧胶囊移除单个条件（移除 User input 后只剩运行时提醒）
-  fireEvent.click(ui.getByRole("button", { name: "移除 User input 筛选" }));
+  fireEvent.click(ui.getByRole("button", { name: "Remove User input filter" }));
   expect(ui.queryByRole("button", { name: /1 · User input/ })).toBeNull();
   expect(ui.getByRole("button", { name: /运行时提醒/ })).toBeTruthy();
 
   // 跨组 AND 命中为空时显示空态提示与 Reset
   fireEvent.click(ui.getByRole("checkbox", { name: "user" }));
-  expect(ui.getByText("本页没有匹配当前筛选条件的条目。")).toBeTruthy();
+  expect(ui.getByText("No items on this page match the current filters.")).toBeTruthy();
   fireEvent.click(ui.getAllByRole("button", { name: "Reset" })[0]);
   expect(ui.getByRole("button", { name: /工具结果/ })).toBeTruthy();
 

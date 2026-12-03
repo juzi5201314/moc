@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { useRef } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RefChip } from "@/components/common/ref-chip";
 import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -11,9 +11,14 @@ import {
   resolveStage2,
   type SubmenuAction,
 } from "@/lib/command-params";
+import { useI18n } from "@/lib/i18n";
 import type { SlashCommand } from "@/lib/slash";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
+
+beforeEach(() => {
+  useI18n.setState({ locale: "en" });
+});
 
 afterEach(() => {
   cleanup();
@@ -173,7 +178,7 @@ it("一级列表分组且不显示原始 BNF 语法，二级菜单支持点击�
   const exportDetail = await view.findByRole("region", { name: "/export" });
   expect(exportDetail.textContent).toContain("Optional");
   expect(exportDetail.textContent).toContain("保存到默认路径并自动下载 Markdown");
-  expect(exportDetail.textContent).toContain("需要先打开一个 session");
+  expect(exportDetail.textContent).toContain("Requires an active session");
 });
 
 function Stage2Harness({ onPick }: { onPick: (index: number) => void }) {
@@ -220,7 +225,7 @@ it("阶段二参数浮层与自由文本必填报错提示渲染清晰", () => {
 
   const hint = view.getByRole("status");
   expect(hint.textContent).toContain("Required");
-  expect(hint.textContent).toContain("请先填写必填参数 question");
+  expect(hint.textContent).toContain("Enter required parameter question");
 });
 
 it("命令胶囊同块渲染非自然语言参数，点开浮层可切换子命令并编辑数值参数", () => {
@@ -292,7 +297,7 @@ it("命令胶囊同块渲染非自然语言参数，点开浮层可切换子命�
   fireEvent.change(countInput, { target: { value: "abc" } });
   fireEvent.keyDown(countInput, { key: "Enter" });
   expect(onLoopApply).not.toHaveBeenCalled();
-  expect(loopView.getByRole("dialog").textContent).toContain("请输入有效数字");
+  expect(loopView.getByRole("dialog").textContent).toContain("Enter a valid number");
 
   fireEvent.change(countInput, { target: { value: "5" } });
   fireEvent.keyDown(countInput, { key: "Enter" });

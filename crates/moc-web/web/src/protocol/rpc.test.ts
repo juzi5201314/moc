@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useI18n } from "@/lib/i18n";
 import { ErrorCode, RpcError } from "./errors";
 import { loadHistoryPage } from "./history";
 import { RpcClient, type SocketLike } from "./rpc";
+
+beforeEach(() => {
+  useI18n.setState({ locale: "en" });
+});
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -102,7 +107,7 @@ describe("RpcClient", () => {
       else call.mockRejectedValueOnce(new Error("断线"));
       call.mockResolvedValueOnce({ type: "closed" });
       await expect(loadHistoryPage(client, page)).rejects.toThrow(
-        failure === "错位" ? "不完整" : "断线",
+        failure === "错位" ? "Incomplete history data." : "断线",
       );
       expect(call.mock.calls.at(-1)).toEqual([
         "session/history",

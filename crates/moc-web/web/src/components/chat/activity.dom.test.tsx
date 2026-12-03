@@ -1,10 +1,15 @@
 import { fireEvent, render, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useI18n } from "@/lib/i18n";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import type { ToolBlock } from "@/lib/transcript-model";
 import { usePrefs } from "@/store/prefs";
 import { ActivityGroup } from "./activity";
+
+beforeEach(() => {
+  useI18n.setState({ locale: "en" });
+});
 
 it("execute 生成时简略可见，原位执行后保留单条展开", () => {
   usePrefs.setState({ toolDetail: "brief" });
@@ -217,7 +222,7 @@ it("各档警告收敛为尾注静默图标，不打断工具流或分组合并�
     fireEvent.click(badges[badges.length - 1]);
     await waitFor(() => {
       const content = document.body.querySelector('[data-slot="hover-card-content"]');
-      expect(content?.textContent).toContain("输出过长，已省略约 2.0 KB");
+      expect(content?.textContent).toContain("Output truncated (~2.0 KB omitted");
       expect(content?.textContent).not.toContain("artifact://large");
     });
     view.unmount();
@@ -414,7 +419,7 @@ it("bash 中段归档警告在隐藏和简略档收至右侧徽标，不混入�
     if (badge) fireEvent.click(badge);
     await waitFor(() => {
       const content = document.body.querySelector('[data-slot="hover-card-content"]');
-      expect(content?.textContent).toContain("输出过长，已省略约 4.0 KB");
+      expect(content?.textContent).toContain("Output truncated (~4.0 KB omitted");
     });
     view.unmount();
   }
@@ -468,14 +473,16 @@ it("常规分页不挂警告徽标，截断与锚点撤销在右侧展示圆角�
   const badges = view.container.querySelectorAll<HTMLElement>("[data-warn-badge]");
   expect(badges).toHaveLength(3);
   expect(badges[0]?.getAttribute("aria-label")).toContain("1–120");
-  expect(badges[1]?.getAttribute("aria-label")).toContain("编辑锚点已失效");
-  expect(badges[2]?.getAttribute("aria-label")).toContain("limit 2");
+  expect(badges[1]?.getAttribute("aria-label")).toContain(
+    "edit anchors from this call were revoked",
+  );
+  expect(badges[2]?.getAttribute("aria-label")).toContain("limit (2)");
   expect(badges[2]?.getAttribute("aria-label")).not.toContain('"offset"');
   // 悬停/点击 grep 警告图标展示人类可读摘要与受影响文件名
   fireEvent.click(badges[2]);
   await waitFor(() => {
     const content = document.body.querySelector('[data-slot="hover-card-content"]');
-    expect(content?.textContent).toContain("已达匹配上限（limit 2），还有更多匹配");
+    expect(content?.textContent).toContain("Match limit (2) reached; more matches omitted");
     expect(content?.textContent).toContain("tools.rs");
   });
   view.unmount();
