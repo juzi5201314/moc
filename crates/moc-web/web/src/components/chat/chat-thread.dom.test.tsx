@@ -9,6 +9,7 @@ import * as actions from "@/store/actions";
 import * as fileActions from "@/store/files";
 import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
+import { getThreadScroll, resolveInitialScrollOffset } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
 import { ChatThread } from "./chat-thread";
 
@@ -1209,4 +1210,190 @@ it("本地命令 Note 渲染结构化视图，支持折叠/关闭，且不隐藏
     useTranscript.getState().bySession[info.id].blocks.some((b) => b.id === "note-debug"),
   ).toBe(false);
   thread.unmount();
+});
+
+it("切换长会话时首帧直达底部、切回保留上次阅读位置，并在 drop 时清理快照", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const ioObserve = vi.fn();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe = ioObserve;
+      disconnect() {}
+    },
+  );
+  // jsdom 下元素 offsetHeight 默认为 0，给虚拟行提供非估高（320px != 240px）的实测值，
+  // 从而真实触发 itemSizeCache 写入并验证 takeSnapshot / initialMeasurementsCache 往返。
+  const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute("data-index") ? 320 : 0;
+    },
+  });
+
+  const loadOlderSpy = vi.spyOn(lifecycle, "loadOlder").mockResolvedValue(undefined);
+  const longInfo: SessionInfo = { ...info, id: "long-scroll-session" };
+  const otherInfo: SessionInfo = { ...info, id: "other-scroll-session" };
+
+  const longView = createView(longInfo);
+  longView.hasMore = true;
+  longView.beforeEntryId = "u-0";
+  longView.blocks = Array.from({ length: 20 }, (_, i) => [
+    { kind: "user" as const, id: `u-${i}`, text: `第 ${i} 轮提问`, images: [], atMs: i * 10 },
+    { kind: "text" as const, id: `a-${i}`, text: `第 ${i} 轮回答` },
+  ]).flat();
+
+  const otherView = createView(otherInfo);
+  otherView.blocks = [
+    { kind: "user", id: "ou-0", text: "另一个短会话", images: [], atMs: 1 },
+    { kind: "text", id: "oa-0", text: "短回复" },
+  ];
+
+  useTranscript.setState({
+    bySession: { [longInfo.id]: longView, [otherInfo.id]: otherView },
+  });
+
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={longInfo.id} />
+    </TooltipProvider>,
+  );
+
+  try {
+    // 1. 首次进入长会话：首帧直接渲染末尾轮次而非第 0 轮顶部，不挂载 LoadOlder 哨兵。
+    expect(thread.getByText("第 19 轮回答")).toBeTruthy();
+    expect(thread.queryByText("第 0 轮提问")).toBeNull();
+    expect(ioObserve).not.toHaveBeenCalled();
+    expect(loadOlderSpy).not.toHaveBeenCalled();
+
+    const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+    expect(scroller).not.toBeNull();
+    if (!scroller) throw new Error("missing scroller");
+
+    // 模拟真实布局尺寸与用户向上滚停在中间阅读，然后切去其他会话。
+    let currentScrollTop = 6600;
+    Object.defineProperties(scroller, {
+      clientHeight: { get: () => 600, configurable: true },
+      scrollHeight: { get: () => 7200, configurable: true },
+      scrollTop: {
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value;
+        },
+        configurable: true,
+      },
+    });
+    scroller.style.overflow = "auto";
+    await act(async () => {
+      fireEvent.scroll(scroller);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    currentScrollTop = 3200;
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 });
+      fireEvent.scroll(scroller);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    thread.rerender(
+      <TooltipProvider>
+        <ChatThread sessionId={otherInfo.id} />
+      </TooltipProvider>,
+    );
+    expect(thread.getByText("另一个短会话")).toBeTruthy();
+
+    const saved = getThreadScroll(longInfo.id, false);
+    expect(saved).toBeDefined();
+    if (!saved) throw new Error("missing saved scroll snapshot");
+    expect(saved.atBottom).toBe(false);
+    expect(saved.offset).toBe(3200);
+    expect(saved.anchorKey).toBeTruthy();
+    expect(saved.measurements.some((item) => item.size === 320)).toBe(true);
+
+    // 验证离开期间顶部 prepend 更早轮次时，按 anchorKey 能精准补偿新增高度。
+    const rowsBefore = [
+      { key: "older", estimate: 40 },
+      ...Array.from({ length: 20 }, (_, i) => ({
+        key: `turn:u-${i}`,
+        estimate: 240,
+      })),
+    ];
+    const rowsAfterPrepend = [
+      { key: "older", estimate: 40 },
+      { key: "turn:older-1", estimate: 240 },
+      { key: "turn:older-2", estimate: 240 },
+      ...rowsBefore.slice(1),
+    ];
+    const metrics = { gap: 32, paddingStart: 32, paddingEnd: 64 };
+    const beforeOffset = resolveInitialScrollOffset(rowsBefore, saved, metrics);
+    const afterOffset = resolveInitialScrollOffset(rowsAfterPrepend, saved, metrics);
+    expect(afterOffset - beforeOffset).toBe(2 * (240 + 32));
+
+    // 2. 切回长会话：直接恢复到上次停住的阅读偏移，不被强行滚回底部。
+    thread.rerender(
+      <TooltipProvider>
+        <ChatThread sessionId={longInfo.id} />
+      </TooltipProvider>,
+    );
+    const restoredScroller = thread.container.querySelector<HTMLElement>(
+      '[role="log"] > .overflow-auto',
+    );
+    expect(restoredScroller).not.toBeNull();
+    if (!restoredScroller) throw new Error("missing restored scroller");
+    expect(restoredScroller.scrollTop).toBe(saved.offset);
+    expect(thread.queryByText("第 19 轮回答")).toBeNull();
+
+    // 3. 滚回最底部再切走切回：恢复为贴底态并首帧直接呈现在末尾。
+    let bottomScrollTop = 6600;
+    Object.defineProperties(restoredScroller, {
+      clientHeight: { get: () => 600, configurable: true },
+      scrollHeight: { get: () => 7200, configurable: true },
+      scrollTop: {
+        get: () => bottomScrollTop,
+        set: (value: number) => {
+          bottomScrollTop = value;
+        },
+        configurable: true,
+      },
+    });
+    await act(async () => {
+      fireEvent.scroll(restoredScroller);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    thread.rerender(
+      <TooltipProvider>
+        <ChatThread sessionId={otherInfo.id} />
+      </TooltipProvider>,
+    );
+    expect(getThreadScroll(longInfo.id, false)?.atBottom).toBe(true);
+
+    thread.rerender(
+      <TooltipProvider>
+        <ChatThread sessionId={longInfo.id} />
+      </TooltipProvider>,
+    );
+    expect(thread.getByText("第 19 轮回答")).toBeTruthy();
+    expect(thread.queryByText("第 0 轮提问")).toBeNull();
+  } finally {
+    thread.unmount();
+    if (origOffsetHeight) {
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+    } else {
+      Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+    }
+    useTranscript.getState().drop(longInfo.id);
+    useTranscript.getState().drop(otherInfo.id);
+  }
+
+  // 4. drop 后清理会话滚动快照，不遗留内存。
+  expect(getThreadScroll(longInfo.id, false)).toBeUndefined();
 });

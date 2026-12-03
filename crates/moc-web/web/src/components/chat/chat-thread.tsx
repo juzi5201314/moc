@@ -20,6 +20,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -88,6 +89,13 @@ import { useComposer } from "@/store/composer";
 import { openFile, revealDir } from "@/store/files";
 import { loadOlder, redo, rewind } from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
+import {
+  FALLBACK_VIEWPORT_HEIGHT,
+  getThreadScroll,
+  resolveInitialScrollOffset,
+  saveThreadScroll,
+  type ThreadScrollSnapshot,
+} from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
 import { useLastDialogueTurnId, useTurn, useTurnIds } from "@/store/turns";
 
@@ -95,6 +103,10 @@ const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
 /** 用户消息超过这么多字符或行数时默认折叠。 */
 const CLAMP_CHARS = 700;
 const CLAMP_LINES = 14;
+/** 贴底进入会话后的首屏沉降窗口：期间以 instant 吸收末尾行初测与图片解码撑高，避免二次平滑滚动。 */
+const INITIAL_SCROLL_SETTLE_MS = 350;
+/** 离开会话时距底部不超过该像素即视为贴底，切回时直接贴底。 */
+const AT_BOTTOM_THRESHOLD_PX = 8;
 
 type RewindTarget = {
   sessionId: string;
@@ -256,19 +268,17 @@ export function ChatThread({
         compact && "moc-chat-pane-compact",
       )}
     >
-      {/* key 按会话重挂：换会话时虚拟器与贴底状态都从零开始，不会沿用旧滚动位置。 */}
-      <Conversation key={sessionId} className="flex-1">
-        <TranscriptRows
-          sessionId={sessionId}
-          view={view}
-          context={context}
-          turnIds={turnIds}
-          lastDialogueTurnId={lastDialogueTurnId}
-          permissions={permissions}
-          compact={compact}
-        />
-        <ConversationScrollButton className="bottom-4 z-30 size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
-      </Conversation>
+      {/* key 按会话与布局模式重挂：重建虚拟器与贴底状态，并按快照还原上次阅读位置或直达底部。 */}
+      <SessionConversation
+        key={`${sessionId}:${compact ? "compact" : "full"}`}
+        sessionId={sessionId}
+        view={view}
+        context={context}
+        turnIds={turnIds}
+        lastDialogueTurnId={lastDialogueTurnId}
+        permissions={permissions}
+        compact={compact}
+      />
       <AlertDialog
         open={activeConfirm !== null}
         onOpenChange={(open) => !open && !rewinding && setConfirmRewind(null)}
@@ -321,12 +331,8 @@ type RowsView = {
   liveStartedAt?: number;
 };
 
-/**
- * 虚拟化转写：只挂载视口附近的行。anchorTo "end" 让向前翻页（prepend）
- * 与条目实测高度变化都按视口锚定；底部跟随仍交给 stick-to-bottom
- * （resize="smooth" 的流式追随是既定 UX），虚拟器只在精确贴底时兜底。
- */
-function TranscriptRows({
+/** 按会话隔离滚动容器：切回时恢复上次阅读位置，首次或上次贴底时首帧直达底部而非从头滚动。 */
+function SessionConversation({
   sessionId,
   view,
   context,
@@ -343,9 +349,84 @@ function TranscriptRows({
   permissions: readonly PermissionRequestParams[];
   compact: boolean;
 }) {
-  const { scrollRef, stopScroll } = useStickToBottomContext();
+  const [initialSnapshot] = useState<ThreadScrollSnapshot | undefined>(() =>
+    getThreadScroll(sessionId, compact),
+  );
+  const startAtBottom = !initialSnapshot || initialSnapshot.atBottom;
+  const [settled, setSettled] = useState(!startAtBottom);
+  const tailTurnId = turnIds[turnIds.length - 1];
+  const [initialTail] = useState(() => ({ tailTurnId, permCount: permissions.length }));
+  // 静态历史查看期间（含慢图/Mermaid 解码撑高）保持 instant 贴底，避免延迟触发平滑滚动；
+  // 一旦进入运行态或底部追加新内容且度过首屏沉降，切回 smooth 保持流式追随体验。
+  const smoothResize =
+    settled &&
+    (context.running ||
+      tailTurnId !== initialTail.tailTurnId ||
+      permissions.length > initialTail.permCount);
+
+  useEffect(() => {
+    if (settled) return;
+    const timer = window.setTimeout(() => setSettled(true), INITIAL_SCROLL_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [settled]);
+
+  return (
+    <Conversation
+      className="flex-1"
+      initial={startAtBottom ? "instant" : false}
+      resize={smoothResize ? "smooth" : "instant"}
+    >
+      <TranscriptRows
+        sessionId={sessionId}
+        view={view}
+        context={context}
+        turnIds={turnIds}
+        lastDialogueTurnId={lastDialogueTurnId}
+        permissions={permissions}
+        compact={compact}
+        initialSnapshot={initialSnapshot}
+        startAtBottom={startAtBottom}
+        settled={settled}
+      />
+      <ConversationScrollButton className="bottom-4 z-30 size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
+    </Conversation>
+  );
+}
+
+/**
+ * 虚拟化转写：只挂载视口附近的行。anchorTo "end" 让向前翻页（prepend）
+ * 与条目实测高度变化都按视口锚定；底部跟随仍交给 stick-to-bottom
+ * （沉降后以 resize="smooth" 流式追随），虚拟器只在精确贴底时兜底。
+ */
+function TranscriptRows({
+  sessionId,
+  view,
+  context,
+  turnIds,
+  lastDialogueTurnId,
+  permissions,
+  compact,
+  initialSnapshot,
+  startAtBottom,
+  settled,
+}: {
+  sessionId: string;
+  view: RowsView;
+  context: TurnContext;
+  turnIds: readonly string[];
+  lastDialogueTurnId?: string;
+  permissions: readonly PermissionRequestParams[];
+  compact: boolean;
+  initialSnapshot?: ThreadScrollSnapshot;
+  startAtBottom: boolean;
+  settled: boolean;
+}) {
+  const { scrollRef, stopScroll, state: stickState } = useStickToBottomContext();
   // 点开折叠的那一刻暂停虚拟器的末尾锚定，见 keepViewOnExpand。
   const [anchorEnd, setAnchorEnd] = useState(true);
+  const gap = compact ? 20 : 32;
+  const paddingStart = compact ? 16 : 32;
+  const paddingEnd = compact ? 32 : 64;
   const rows = useMemo<Row[]>(() => {
     const rows: Row[] = [];
     if (view.hasMore) rows.push({ kind: "older", estimate: 40 });
@@ -356,23 +437,83 @@ function TranscriptRows({
     return rows;
   }, [view.hasMore, turnIds, permissions]);
 
+  const [initialOffset] = useState(() =>
+    resolveInitialScrollOffset(
+      rows.map((row) => ({ key: rowKey(row), estimate: row.estimate })),
+      initialSnapshot,
+      { gap, paddingStart, paddingEnd },
+    ),
+  );
+
+  // 声明在 useVirtualizer 之前：卸载时先于 virtualizer cleanup 与 DOM ref 置空同步采样真实滚动状态。
+  const saveScrollRef = useRef<() => void>(() => {});
+  useLayoutEffect(() => () => saveScrollRef.current(), []);
+
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => rows[index].estimate,
     getItemKey: (index) => rowKey(rows[index]),
+    initialOffset,
+    initialMeasurementsCache: initialSnapshot?.measurements,
     anchorTo: anchorEnd ? "end" : "start",
     overscan: 5,
-    gap: compact ? 20 : 32,
-    paddingStart: compact ? 16 : 32,
-    paddingEnd: compact ? 32 : 64,
+    gap,
+    paddingStart,
+    paddingEnd,
     // jsdom 与尚未完成布局的容器都测得 0 高，此时 range=null 一行不挂；
     // 0 高时给个兜底视口，真实尺寸一到就会被覆盖。
     observeElementRect: (instance, cb) =>
       observeElementRect(instance, (rect) =>
-        cb(rect.height === 0 ? { ...rect, height: 640 } : rect),
+        cb(rect.height === 0 ? { ...rect, height: FALLBACK_VIEWPORT_HEIGHT } : rect),
       ),
   });
+
+  const totalSize = virtualizer.getTotalSize();
+
+  // 非贴底恢复：首帧直接同步落位到上次阅读偏移，并经由 stickState 忽略本次程序定位。
+  useLayoutEffect(() => {
+    if (startAtBottom) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (Math.abs(el.scrollTop - initialOffset) > 1) {
+      stickState.scrollTop = initialOffset;
+    }
+  }, [startAtBottom, initialOffset, scrollRef, stickState]);
+
+  // 贴底沉降期：首帧及末尾行初测/图片解码撑高时同步贴底，消除 ResizeObserver + rAF 的延迟闪顶与二次滚动。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: totalSize 变化时在首屏沉降期内同步贴底
+  useLayoutEffect(() => {
+    if (!startAtBottom || settled) return;
+    const el = scrollRef.current;
+    if (!el || !stickState.isAtBottom || stickState.escapedFromLock) return;
+    const target = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (Math.abs(el.scrollTop - target) > 1) {
+      stickState.scrollTop = target;
+    }
+  }, [startAtBottom, settled, totalSize, scrollRef, stickState]);
+
+  saveScrollRef.current = () => {
+    const el = scrollRef.current;
+    // 主舞台隐藏（如右侧检查面板最大化）时 clientHeight 为 0，跳过保存避免覆写有效快照。
+    if (!el || el.clientHeight <= 0) return;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    const offset = el.scrollTop;
+    const distanceFromBottom = maxScroll - offset;
+    const atBottom =
+      maxScroll <= 1 ||
+      (stickState.isAtBottom && !stickState.escapedFromLock) ||
+      distanceFromBottom <= AT_BOTTOM_THRESHOLD_PX;
+    const anchor = !atBottom ? virtualizer.getVirtualItemForOffset(offset) : undefined;
+    saveThreadScroll(sessionId, compact, {
+      atBottom,
+      offset,
+      anchorKey: anchor ? String(anchor.key) : undefined,
+      anchorDelta: anchor ? offset - anchor.start : undefined,
+      viewportHeight: el.clientHeight,
+      measurements: virtualizer.takeSnapshot(),
+    });
+  };
 
   const renderRow = (row: Row): ReactNode => {
     switch (row.kind) {

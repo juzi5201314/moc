@@ -37,6 +37,7 @@ import { usePrefs } from "./prefs";
 import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
 import { useTabs } from "./tabs";
+import { clearThreadScroll } from "./thread-scroll";
 import { cancelAllViewReads, cancelViewReads, startViewReads, viewReadSignal } from "./view-reads";
 
 export type Activity = { running: boolean };
@@ -120,6 +121,7 @@ export const useTranscript = create<TranscriptState>()((set) => ({
   },
   drop: (sessionId) => {
     cancelViewReads(sessionId);
+    clearThreadScroll(sessionId);
     flushDeltas();
     set(
       withBlockChanges((state: TranscriptState) => {
