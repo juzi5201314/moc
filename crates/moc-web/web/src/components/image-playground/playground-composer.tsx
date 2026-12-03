@@ -273,10 +273,7 @@ export function PlaygroundComposer({
         onClick={(e) => {
           if (e.target === e.currentTarget) textareaRef.current?.focus();
         }}
-        className={cn(
-          "relative rounded-[16px] bg-card transition-shadow",
-          !inline && "shadow-[var(--elevation-composer-inset)]",
-        )}
+        className="relative rounded-[16px] bg-card transition-shadow"
       >
         {/* 附件预览条：已选收藏/历史参考图 + 本次本地上传图 */}
         {totalRefs > 0 && (

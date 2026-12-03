@@ -1683,7 +1683,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               if (event.target === event.currentTarget) editorRef.current?.focus();
             }}
             className={cn(
-              "relative rounded-[16px] bg-card shadow-[var(--elevation-composer-inset)] transition-shadow",
+              "relative rounded-[16px] bg-card transition-shadow",
+              inline && "shadow-[var(--elevation-composer-inset)]",
               bashMode && "ring-1 ring-inset ring-warn/50",
             )}
           >

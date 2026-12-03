@@ -110,8 +110,10 @@ export function SubagentComposer({
   const card = (
     <div
       className={cn(
-        "flex items-end gap-1.5 bg-card shadow-[var(--elevation-composer-inset)]",
-        variant === "full" ? "rounded-[16px] p-2 pl-3" : "rounded-xl p-1.5 pl-2.5",
+        "flex items-end gap-1.5 bg-card",
+        variant === "full"
+          ? "rounded-[16px] p-2 pl-3"
+          : "rounded-xl p-1.5 pl-2.5 shadow-[var(--elevation-composer-inset)]",
       )}
     >
       <textarea
