@@ -45,8 +45,6 @@ import {
   BRIEF_THINKING_ROWS,
   bodyPolicy,
   type DetailLevel,
-  findFiles,
-  grepCounts,
   groupActivity,
   headLines,
   type PreferBuiltinHint,
@@ -59,6 +57,7 @@ import {
   toolDisplayName,
   toolExpandable,
   toolFailed,
+  toolGroupSummary,
   toolGroupWarnings,
   toolHeadline,
   toolWarnings,
@@ -794,13 +793,18 @@ function ToolRow({
         </Body>
       )}
       {tool.children.length > 0 && (
-        <div className="ml-0.5 border-l border-border-subtle pl-3">
-          <NoticeScope result={tool.result}>
-            {tool.children.map((child) => (
-              <ToolRow key={`${child.id}:${axis}`} tool={child} axis={axis} sessionId={sessionId} />
+        <NoticeScope result={tool.result}>
+          <TreeBranchList>
+            {tool.children.map((child, index) => (
+              <TreeBranchItem
+                key={`${child.id}:${axis}`}
+                isLast={index === tool.children.length - 1}
+              >
+                <ToolRow tool={child} axis={axis} sessionId={sessionId} />
+              </TreeBranchItem>
             ))}
-          </NoticeScope>
-        </div>
+          </TreeBranchList>
+        </NoticeScope>
       )}
     </div>
   );
@@ -904,28 +908,33 @@ function ToolExtras({
   );
 }
 
-/** 合并行尾注：同类计数求和。 */
-function groupStat(name: string, tools: ToolBlock[]): string | undefined {
-  const done = tools.filter((tool) => tool.result !== undefined && !toolFailed(tool));
-  if (done.length === 0) return undefined;
-  if (name === "grep") {
-    const total = done.reduce(
-      (sum, tool) => {
-        const counts = grepCounts(tool.result as string);
-        return { matches: sum.matches + counts.matches, files: sum.files + counts.files };
-      },
-      { matches: 0, files: 0 },
-    );
-    return `${total.matches} matches · ${total.files} files`;
-  }
-  if (name === "find") {
-    const files = done.reduce(
-      (sum, tool) => sum + findFiles(tool.result as string).paths.length,
-      0,
-    );
-    return `${files} files`;
-  }
-  return undefined;
+/** 树形分支连接线容器（用于批量工具展开子项与 execute 等嵌套子工具）。 */
+function TreeBranchList({ children }: { children: ReactNode }) {
+  return (
+    <div className="ml-1" data-tree-list="">
+      {children}
+    </div>
+  );
+}
+
+/** 单条树形子项：非末项贯穿竖线（├─），末项竖线止于标题行垂直中点（└─）。 */
+function TreeBranchItem({ isLast, children }: { isLast: boolean; children: ReactNode }) {
+  return (
+    <div className="relative pl-3.5" data-tree-branch={isLast ? "last" : "middle"}>
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute top-0 left-0 w-px bg-border-strong",
+          isLast ? "h-[0.8125rem]" : "bottom-0",
+        )}
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-[0.8125rem] left-0 h-px w-2.5 bg-border-strong"
+      />
+      {children}
+    </div>
+  );
 }
 
 function ToolGroupRow({
@@ -945,18 +954,15 @@ function ToolGroupRow({
   const groupWarnings = toolGroupWarnings(tools, inheritedNotices);
   const [open, setOpen] = useState(axis === "full" || failedCount > 0);
   const running = tools.some((tool) => tool.status === "running" || Boolean(tool.preview));
-  const targets = tools
-    .map((tool) => toolHeadline(tool).target.split(/[\\/]/).pop() ?? "")
-    .filter(Boolean)
-    .join("  ");
-  const verb = t("grp.times", { verb: toolDisplayName(name), n: tools.length });
-  const stat = groupStat(name, tools);
+  const summary = toolGroupSummary(name, tools);
+  const verb = toolDisplayName(name);
   return (
     <div>
       <RowHeader
         atMs={tools[0]?.atMs}
         verb={verb}
-        target={targets}
+        target={summary.target}
+        targetTitle={summary.targetTitle}
         failed={failedCount > 0}
         interactive
         open={open}
@@ -976,17 +982,21 @@ function ToolGroupRow({
                   {t("grp.failed", { n: failedCount })}
                 </span>
               )}
-              {stat && <span className="text-2xs tabular-nums text-text-tertiary">{stat}</span>}
+              {summary.stat && (
+                <span className="text-2xs tabular-nums text-text-tertiary">{summary.stat}</span>
+              )}
             </>
           )
         }
       />
       {open && (
-        <div className="ml-0.5 border-l border-border-subtle pl-3">
-          {tools.map((tool) => (
-            <ToolRow key={`${tool.id}:${axis}`} tool={tool} axis={axis} sessionId={sessionId} />
+        <TreeBranchList>
+          {tools.map((tool, index) => (
+            <TreeBranchItem key={`${tool.id}:${axis}`} isLast={index === tools.length - 1}>
+              <ToolRow tool={tool} axis={axis} sessionId={sessionId} />
+            </TreeBranchItem>
           ))}
-        </div>
+        </TreeBranchList>
       )}
     </div>
   );

@@ -1355,6 +1355,155 @@ export function parseAskAnswers(tool: ToolBlock): AskAnswerPair[] {
 
 // ---------- 合并 ----------
 
+export type GroupSummary = {
+  /** 外层聚合后的精简目标文案（如 `2 files · 22 lines`、`3 searches`、`2 calls`）。 */
+  target: string;
+  /** 悬停提示里的去重子项摘要。 */
+  targetTitle?: string;
+  /** 右侧聚合统计尾注（如 grep 的 `6 matches · 4 files`、find 的 `8 files`）。 */
+  stat?: string;
+};
+
+/** 统计单次 `read` 实际交付的正文行数；目录读取或尚未返回结果计 0。 */
+function readDeliveredLines(result: string | undefined): number {
+  if (!result) return 0;
+  const shown = /\[Showing lines (\d+)-(\d+) of \d+[.;]/.exec(result);
+  if (shown) {
+    const start = Number(shown[1]);
+    const end = Number(shown[2]);
+    if (end >= start) return end - start + 1;
+  }
+  if (/^\[Read-only line \d+;/m.test(result)) return 1;
+  let lines = 0;
+  for (const line of result.split("\n")) {
+    if (/^\d+│/.test(line) || /^\[Line \d+ is /.test(line)) lines++;
+  }
+  return lines;
+}
+
+function uniqueNonEmpty(items: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    const value = raw.trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
+/**
+ * 批量合并组的外层精简摘要：不拼接全部子工具参数，按工具类型聚合计数；
+ * 同批多次读取同一文件只计为 1 个文件。
+ */
+export function toolGroupSummary(name: string, tools: readonly ToolBlock[]): GroupSummary {
+  const done = tools.filter((tool) => tool.result !== undefined && !toolFailed(tool));
+  switch (name) {
+    case "read": {
+      const pathKeys: string[] = [];
+      const shortNames: string[] = [];
+      for (const tool of tools) {
+        const rawPath =
+          str(parseArgs(tool.arguments), "path").trim() || tool.preview?.target?.trim();
+        pathKeys.push(rawPath || tool.id);
+        if (rawPath) shortNames.push(shortNoticePath(rawPath));
+      }
+      const uniqueFiles = uniqueNonEmpty(pathKeys);
+      const uniqueShorts = uniqueNonEmpty(shortNames);
+      const filePart = count(uniqueFiles.length || tools.length, "file", "files");
+      const totalLines = done.reduce((sum, tool) => sum + readDeliveredLines(tool.result), 0);
+      return {
+        target: totalLines > 0 ? `${filePart} · ${count(totalLines, "line", "lines")}` : filePart,
+        targetTitle: uniqueShorts.length > 0 ? uniqueShorts.join(", ") : undefined,
+      };
+    }
+    case "grep": {
+      const patterns = uniqueNonEmpty(
+        tools.map(
+          (tool) => str(parseArgs(tool.arguments), "pattern").trim() || toolHeadline(tool).target,
+        ),
+      );
+      let stat: string | undefined;
+      if (done.length > 0) {
+        const total = done.reduce(
+          (sum, tool) => {
+            const counts = grepCounts(tool.result as string);
+            return { matches: sum.matches + counts.matches, files: sum.files + counts.files };
+          },
+          { matches: 0, files: 0 },
+        );
+        stat = `${count(total.matches, "match", "matches")} · ${count(total.files, "file", "files")}`;
+      }
+      return {
+        target: count(tools.length, "search", "searches"),
+        targetTitle: patterns.length > 0 ? patterns.join(", ") : undefined,
+        ...(stat ? { stat } : {}),
+      };
+    }
+    case "find": {
+      const globs = uniqueNonEmpty(
+        tools.map(
+          (tool) =>
+            strings(parseArgs(tool.arguments), "glob").join(" ") || toolHeadline(tool).target,
+        ),
+      );
+      let stat: string | undefined;
+      if (done.length > 0) {
+        const files = done.reduce(
+          (sum, tool) => sum + findFiles(tool.result as string).paths.length,
+          0,
+        );
+        stat = count(files, "file", "files");
+      }
+      return {
+        target: count(tools.length, "search", "searches"),
+        targetTitle: globs.length > 0 ? globs.join(", ") : undefined,
+        ...(stat ? { stat } : {}),
+      };
+    }
+    case "skill": {
+      const names = uniqueNonEmpty(
+        tools.map(
+          (tool) => str(parseArgs(tool.arguments), "name").trim() || toolHeadline(tool).target,
+        ),
+      );
+      return {
+        target: count(names.length || tools.length, "skill", "skills"),
+        targetTitle: names.length > 0 ? names.join(", ") : undefined,
+      };
+    }
+    case "clm_context": {
+      const ops = uniqueNonEmpty(
+        tools.map(
+          (tool) => str(parseArgs(tool.arguments), "op").trim() || toolHeadline(tool).target,
+        ),
+      );
+      return {
+        target: count(tools.length, "call", "calls"),
+        targetTitle: ops.length > 0 ? ops.join(", ") : undefined,
+      };
+    }
+    case "stop_agent": {
+      const agents = uniqueNonEmpty(
+        tools.map(
+          (tool) => str(parseArgs(tool.arguments), "agent_id").trim() || toolHeadline(tool).target,
+        ),
+      );
+      return {
+        target: count(agents.length || tools.length, "agent", "agents"),
+        targetTitle: agents.length > 0 ? agents.join(", ") : undefined,
+      };
+    }
+    default: {
+      const titles = uniqueNonEmpty(tools.map((tool) => toolHeadline(tool).target));
+      return {
+        target: count(tools.length, "call", "calls"),
+        targetTitle: titles.length > 0 ? titles.join(", ") : undefined,
+      };
+    }
+  }
+}
 export type ActivityItem =
   | { kind: "block"; block: Block }
   | { kind: "group"; id: string; name: string; tools: ToolBlock[] };

@@ -17,6 +17,7 @@ import {
   toolDisplayName,
   toolExpandable,
   toolFailed,
+  toolGroupSummary,
   toolGroupWarnings,
   toolHeadline,
   toolNotices,
@@ -615,5 +616,137 @@ describe("toolDisplayName 与 TUI 对齐摘要", () => {
       { key: "样式", answer: "方案 A (第一行\n第二行 [Image #1])", unanswered: false },
       { key: "依赖", answer: "同意", unanswered: false },
     ]);
+  });
+});
+
+describe("toolGroupSummary", () => {
+  it("read 合并组按路径去重并累计真实交付行数，未返回正文或目录不误报 0 lines", () => {
+    const multiSameFile = [
+      tool("read", {
+        toolCallId: "r1",
+        arguments: '{"path":"src/a.ts","offset":1,"limit":10}',
+        result: "[src/a.ts#1111]\n1│a\n2│b\n[Showing lines 1-10 of 50. Use offset=11 to continue.]",
+      }),
+      tool("read", {
+        toolCallId: "r2",
+        arguments: '{"path":"src/a.ts","offset":20,"limit":12}',
+        result: "[src/a.ts#1111]\n20│c\n[Showing lines 20-31 of 50. Use offset=32 to continue.]",
+      }),
+    ];
+    expect(toolGroupSummary("read", multiSameFile)).toEqual({
+      target: "1 file · 22 lines",
+      targetTitle: "a.ts",
+    });
+
+    const plainWholeFiles = [
+      tool("read", {
+        toolCallId: "r3",
+        arguments: '{"path":"src/a.ts"}',
+        result: "[src/a.ts#1111]\n1│one\n2│two\n3│three",
+      }),
+      tool("read", {
+        toolCallId: "r4",
+        arguments: '{"path":"src/b.ts"}',
+        result: "[src/b.ts#2222]\n1│alpha\n2│beta",
+      }),
+    ];
+    expect(toolGroupSummary("read", plainWholeFiles)).toEqual({
+      target: "2 files · 5 lines",
+      targetTitle: "a.ts, b.ts",
+    });
+
+    const pendingOrDir = [
+      tool("read", { toolCallId: "r5", arguments: '{"path":"src"}' }),
+      tool("read", {
+        toolCallId: "r6",
+        arguments: '{"path":"tests"}',
+        result: "[tests]\na.test.ts\nb.test.ts",
+      }),
+    ];
+    expect(toolGroupSummary("read", pendingOrDir)).toEqual({
+      target: "2 files",
+      targetTitle: "src, tests",
+    });
+  });
+
+  it("grep / find / skill / clm_context / stop_agent / 未知工具均输出精简外层摘要", () => {
+    expect(
+      toolGroupSummary("grep", [
+        tool("grep", {
+          toolCallId: "g1",
+          arguments: '{"pattern":"foo","path":"src"}',
+          result: "src/a.rs:1:foo\nsrc/a.rs:2:foo",
+        }),
+        tool("grep", {
+          toolCallId: "g2",
+          arguments: '{"pattern":"bar","path":"tests"}',
+          result: "tests/b.rs:3:bar",
+        }),
+      ]),
+    ).toEqual({
+      target: "2 searches",
+      targetTitle: "foo, bar",
+      stat: "3 matches · 2 files",
+    });
+
+    expect(
+      toolGroupSummary("find", [
+        tool("find", {
+          toolCallId: "f1",
+          arguments: '{"glob":["*.rs"]}',
+          result: "src/a.rs\nsrc/b.rs",
+        }),
+        tool("find", {
+          toolCallId: "f2",
+          arguments: '{"glob":["*.ts"]}',
+          result: "web/c.ts",
+        }),
+      ]),
+    ).toEqual({
+      target: "2 searches",
+      targetTitle: "*.rs, *.ts",
+      stat: "3 files",
+    });
+
+    expect(
+      toolGroupSummary("skill", [
+        tool("skill", { toolCallId: "s1", arguments: '{"name":"shadcn"}' }),
+        tool("skill", { toolCallId: "s2", arguments: '{"name":"vitest"}' }),
+      ]),
+    ).toEqual({
+      target: "2 skills",
+      targetTitle: "shadcn, vitest",
+    });
+
+    expect(
+      toolGroupSummary("clm_context", [
+        tool("clm_context", { toolCallId: "c1", arguments: '{"op":"get"}' }),
+        tool("clm_context", { toolCallId: "c2", arguments: '{"op":"search"}' }),
+      ]),
+    ).toEqual({
+      target: "2 calls",
+      targetTitle: "get, search",
+    });
+
+    expect(
+      toolGroupSummary("stop_agent", [
+        tool("stop_agent", { toolCallId: "a1", arguments: '{"agent_id":"ag-1"}' }),
+        tool("stop_agent", { toolCallId: "a2", arguments: '{"agent_id":"ag-2"}' }),
+      ]),
+    ).toEqual({
+      target: "2 agents",
+      targetTitle: "ag-1, ag-2",
+    });
+
+    expect(
+      toolGroupSummary("mcp__fs__stat", [
+        tool("mcp__fs__stat", { toolCallId: "m1", arguments: '{"path":"a.rs"}' }),
+        tool("mcp__fs__stat", { toolCallId: "m2", arguments: '{"path":"b.rs"}' }),
+        tool("mcp__fs__stat", { toolCallId: "m3", arguments: '{"path":"c.rs"}' }),
+      ]),
+    ).toEqual({
+      target: "3 calls",
+      targetTitle: "a.rs, b.rs, c.rs",
+    });
   });
 });

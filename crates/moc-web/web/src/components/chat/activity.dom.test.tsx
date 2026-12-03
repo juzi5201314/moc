@@ -88,8 +88,17 @@ it("各档警告收敛为尾注静默图标，不打断工具流或分组合并�
     blocks[0].batchId = "b";
     const view = render(<ActivityGroup blocks={blocks} live={false} sessionId="summary" />);
     expect(view.queryByText(/secret-body/)).toBeNull();
-    // 同批次两个 read 即使含警告也照常合并为 Read (2)
-    expect(view.getByText("Read (2)")).toBeTruthy();
+    // 同批次两个 read 即使含警告也照常合并为不带 (2) 的 Read 组，并显示精简摘要 2 files
+    expect(view.queryByText("Read (2)")).toBeNull();
+    expect(view.getAllByText("Read").length).toBeGreaterThanOrEqual(level === "full" ? 3 : 1);
+    expect(view.getByText("2 files")).toBeTruthy();
+    if (level === "full") {
+      const branches = view.container.querySelectorAll<HTMLElement>("[data-tree-branch]");
+      expect(Array.from(branches).map((el) => el.getAttribute("data-tree-branch"))).toEqual([
+        "middle",
+        "last",
+      ]);
+    }
     // 原始模型指令文本不应直接出现在工具下方
     expect(view.queryByText(notice)).toBeNull();
     const badges = view.container.querySelectorAll<HTMLElement>("[data-warn-badge]");
@@ -437,7 +446,9 @@ it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 
   expect(view.getAllByText("Bash")).toHaveLength(2);
   expect(view.getByText("161ms")).toBeTruthy();
   expect(view.getByText("mcp__fs__read_file")).toBeTruthy();
-  expect(view.getByText("Read (2)")).toBeTruthy();
+  expect(view.queryByText("Read (2)")).toBeNull();
+  expect(view.getByRole("button", { name: "Read 2 files" })).toBeTruthy();
+  expect(view.getByText("2 files")).toBeTruthy();
   expect(view.getByText("!! Bash · excluded from context")).toBeTruthy();
   expect(view.getByText("IRC")).toBeTruthy();
   expect(view.getByText("◀ Scout")).toBeTruthy();
@@ -599,5 +610,74 @@ it("前后台与历史回放 bash 语义一致：非零退出和信号终止仅�
   const persistentRow = view.getByRole("button", { name: /Bash Dev server/ }).parentElement;
   expect(persistentRow?.innerHTML).toContain("text-destructive");
   expect(view.getByText("exited unexpectedly · exit 0").className).toContain("text-destructive");
+  view.unmount();
+});
+
+it("批量合并组与 execute 嵌套子工具均使用树形分支连接线，且外层显示精简摘要", () => {
+  usePrefs.setState({ toolDetail: "brief" });
+  const view = render(
+    <ActivityGroup
+      blocks={[
+        tool("read", {
+          id: "r1",
+          toolCallId: "r1",
+          batchId: "b1",
+          arguments: '{"path":"src/a.ts","offset":1,"limit":10}',
+          result: "[src/a.ts#1111]\n1│a\n[Showing lines 1-10 of 40. Use offset=11 to continue.]",
+        }),
+        tool("read", {
+          id: "r2",
+          toolCallId: "r2",
+          batchId: "b1",
+          arguments: '{"path":"src/a.ts","offset":11,"limit":12}',
+          result: "[src/a.ts#1111]\n11│b\n[Showing lines 11-22 of 40. Use offset=23 to continue.]",
+        }),
+        tool("execute", {
+          id: "ex1",
+          toolCallId: "ex1",
+          arguments: '{"description":"batch inspect"}',
+          result: "ok",
+          children: [
+            tool("read", {
+              id: "c1",
+              toolCallId: "c1",
+              arguments: '{"path":"Cargo.toml"}',
+              result: "[Cargo.toml#1111]\n1│[package]",
+            }),
+            tool("grep", {
+              id: "c2",
+              toolCallId: "c2",
+              arguments: '{"pattern":"tokio"}',
+              result: "Cargo.toml:2:tokio",
+            }),
+          ],
+        }),
+      ]}
+      live={false}
+      sessionId="tree-branches"
+    />,
+  );
+
+  // 同文件两段读取去重为 1 file · 22 lines，不显示 Read (2)
+  expect(view.queryByText("Read (2)")).toBeNull();
+  const groupToggle = view.getByRole("button", { name: "Read 1 file · 22 lines" });
+  expect(groupToggle).toBeTruthy();
+
+  // execute 嵌套子工具在默认折叠组未展开时已有自己的树形分支连接线
+  const nestedBranches = view.container.querySelectorAll<HTMLElement>("[data-tree-branch]");
+  expect(Array.from(nestedBranches).map((el) => el.getAttribute("data-tree-branch"))).toEqual([
+    "middle",
+    "last",
+  ]);
+
+  // 展开 Read 合并组后，组内子项也渲染树形分支连接线
+  fireEvent.click(groupToggle);
+  const allBranches = view.container.querySelectorAll<HTMLElement>("[data-tree-branch]");
+  expect(Array.from(allBranches).map((el) => el.getAttribute("data-tree-branch"))).toEqual([
+    "middle",
+    "last",
+    "middle",
+    "last",
+  ]);
   view.unmount();
 });
