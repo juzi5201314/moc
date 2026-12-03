@@ -302,9 +302,11 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
   const usageOpen = popoverOpen === "usage";
   const agentsOpen = popoverOpen === "agents";
 
+  // 托盘顶部有 6px 内边距，而状态条下方紧贴白卡；行内容用 6px 底部 padding 上移 3px，
+  // 在 42px 可视灰条中垂直居中，同时保持 36px 行高、卡片位置与托盘总高度不变。
   return (
     <div className="text-ui">
-      <div className="flex h-9 items-center gap-2 px-2.5 text-muted-foreground">
+      <div className="flex h-9 items-center gap-2 px-2.5 pb-1.5 text-muted-foreground">
         <div className="flex min-w-0 flex-1 items-center">
           {todos.length > 0 ? (
             <button
