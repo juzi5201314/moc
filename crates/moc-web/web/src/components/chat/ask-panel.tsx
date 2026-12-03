@@ -2,7 +2,7 @@
 // 遵循 DESIGN.md：无实线边框套娃、无装饰性图标、无 focus ring 跳变、严格左缘对齐，
 // 含 preview 的单选问题自动切双栏并用 `.moc-prose` 实时对比。
 
-import { CheckIcon, ChevronDownIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { type MouseEvent, useEffect, useRef } from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +13,50 @@ import type { AskParams, AskQuestion } from "@/protocol/types";
 import { defaultAskHighlight, isQuestionAnswered } from "@/store/ask";
 import { askDraftKey, type Draft } from "@/store/composer";
 
-/** 收起态（parked）细条：嵌在灰托盘里位于输入卡上方，保留进度与一键返回作答。 */
+/** 展开态顶栏与收起态细条共用的右侧操作区：固定 `[Skip] [收起/展开]` 槽位，避免切换时按钮跳位误触。 */
+function AskHeaderActions({
+  expanded,
+  onToggle,
+  onSkip,
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+  onSkip: () => void;
+}) {
+  const t = useT();
+  return (
+    <div className="flex shrink-0 items-center gap-0.5" data-slot="ask-header-actions">
+      <button
+        type="button"
+        onClick={onSkip}
+        className="inline-flex h-6 items-center rounded-md px-2 text-xs text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground outline-none"
+      >
+        {t("req.skip")}
+      </button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={onToggle}
+            aria-label={t(expanded ? "req.collapse" : "req.expand")}
+            className="inline-flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground outline-none"
+          >
+            {expanded ? (
+              <ChevronDownIcon className="size-3.5" />
+            ) : (
+              <ChevronUpIcon className="size-3.5" />
+            )}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          {t(expanded ? "req.collapse_hint" : "req.expand_hint")}
+        </TooltipContent>
+      </Tooltip>
+    </div>
+  );
+}
+
+/** 收起态（parked）细条：嵌在灰托盘里位于输入卡上方，保留进度并固定右侧 Skip / 展开槽位。 */
 export function AskParkedBar({
   request,
   currentIndex,
@@ -35,11 +78,11 @@ export function AskParkedBar({
   const label = current?.header?.trim() || t("req.need_answer");
 
   return (
-    <div className="mb-1.5 flex h-8 items-center gap-2 rounded-xl bg-accent/60 px-2.5 text-ui transition-colors hover:bg-accent">
+    <div className="mb-1.5 flex h-8 items-center gap-2 rounded-xl bg-accent/60 pr-2 pl-2.5 text-ui transition-colors hover:bg-accent">
       <button
         type="button"
         onClick={onExpand}
-        className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
+        className="flex h-full min-w-0 flex-1 items-center gap-2 text-left outline-none"
       >
         <span className="size-1.5 shrink-0 rounded-full bg-brand" />
         <span className="shrink-0 font-medium text-foreground">{label}</span>
@@ -59,20 +102,7 @@ export function AskParkedBar({
           </span>
         )}
       </button>
-      <button
-        type="button"
-        onClick={onExpand}
-        className="h-6 shrink-0 rounded-md px-2 text-xs font-medium text-brand transition-colors hover:bg-surface-hover outline-none"
-      >
-        {t("req.resume")}
-      </button>
-      <button
-        type="button"
-        onClick={onSkip}
-        className="h-6 shrink-0 rounded-md px-1.5 text-xs text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground outline-none"
-      >
-        {t("req.skip")}
-      </button>
+      <AskHeaderActions expanded={false} onToggle={onExpand} onSkip={onSkip} />
     </div>
   );
 }
@@ -197,28 +227,7 @@ export function AskTrayContent({
           </div>
         )}
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onSkip}
-            className="inline-flex h-6 items-center rounded-md px-2 text-xs text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground outline-none"
-          >
-            {t("req.skip")}
-          </button>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={onPark}
-                aria-label={t("req.collapse")}
-                className="inline-flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground outline-none"
-              >
-                <ChevronDownIcon className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">{t("req.collapse_hint")}</TooltipContent>
-          </Tooltip>
-        </div>
+        <AskHeaderActions expanded onToggle={onPark} onSkip={onSkip} />
       </div>
 
       {/* 主体：问题正文 + 无边框选项行（带 preview 时自动切为左右双栏） */}

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { t } from "@/lib/i18n";
 import { createView } from "@/lib/transcript-model";
 import type { AskParams, SessionInfo } from "@/protocol/types";
 import * as actions from "@/store/actions";
@@ -133,9 +134,17 @@ it("多题单选自动推进、按题隔离补充草稿并强校验全题后带�
     "Run -> Video",
   );
 
+  // 未选任何选项时输入框提示为自定义回答；切回第 1 题（已选选项）后切换为已选项补充说明。
+  expect(view.container.querySelector(".cm-placeholder")?.textContent).toBe(
+    t("req.custom_composer"),
+  );
+
   // 第 1 题输入框为空，点击单选项后自动推进到第 2 题。
   fireEvent.click(view.getByRole("button", { name: /按任务自动录制/ }));
   expect(view.getByText("是否接受 FFmpeg？")).toBeTruthy();
+  expect(view.container.querySelector(".cm-placeholder")?.textContent).toBe(
+    t("req.custom_composer"),
+  );
 
   // 第 2 题尚未作答，Submit 按钮禁用。
   const submitBefore = view.getByRole("button", { name: "Submit" }) as HTMLButtonElement;
@@ -164,20 +173,38 @@ it("多题单选自动推进、按题隔离补充草稿并强校验全题后带�
   const submitAfter = view.getByRole("button", { name: "Submit" }) as HTMLButtonElement;
   expect(submitAfter.disabled).toBe(false);
 
-  // 切回第 1 题再给它补文字时，点选单选项不再抢跳。
+  // 切回第 1 题（已有选中项且草稿为空）：占位切换为已选项补充说明；取消选中后恢复自定义回答提示。
   fireEvent.click(view.getByRole("tab", { name: /片段边界/ }));
+  expect(view.container.querySelector(".cm-placeholder")?.textContent).toBe(
+    t("req.other_composer"),
+  );
+  fireEvent.click(view.getByRole("button", { name: /按任务自动录制/ }));
+  expect(view.container.querySelector(".cm-placeholder")?.textContent).toBe(
+    t("req.custom_composer"),
+  );
+  // 补文字后点选单选项不再抢跳。
   act(() => {
     useComposer.getState().setText(askDraftKey(request.request_id, "mode"), "补充细节");
   });
   fireEvent.click(view.getByRole("button", { name: /每次脚本独立视频/ }));
   expect(view.getByText("默认如何组织视频片段？")).toBeTruthy();
 
-  // 收起 Ask 后恢复普通聊天草稿，再展开仍保留两题进度。
+  // 展开态与收起态右侧按钮顺序保持一致：[Skip] 在前、[Collapse/Expand] 在最右，且不再出现 Resume。
+  const expandedActions = Array.from(
+    view.container.querySelectorAll('[data-slot="ask-header-actions"] button'),
+  ).map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim());
+  expect(expandedActions).toEqual(["Skip", "Collapse"]);
+
+  // 收起 Ask 后恢复普通聊天草稿，再通过同位置 Expand 按钮展开仍保留两题进度。
   fireEvent.click(view.getByRole("button", { name: "Collapse" }));
-  expect(view.getByRole("button", { name: "Resume" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+  const collapsedActions = Array.from(
+    view.container.querySelectorAll('[data-slot="ask-header-actions"] button'),
+  ).map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim());
+  expect(collapsedActions).toEqual(["Skip", "Expand"]);
   expect(view.container.querySelector(".cm-content")?.textContent).toContain("普通消息草稿");
 
-  fireEvent.click(view.getByRole("button", { name: "Resume" }));
+  fireEvent.click(view.getByRole("button", { name: "Expand" }));
   expect(view.container.querySelector(".cm-content")?.textContent).toContain("补充细节");
 
   // 校验待提交载荷：第 1 题含新选选项与补充，第 2 题含多行正文、图片与文件引用。

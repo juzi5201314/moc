@@ -1586,9 +1586,13 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const altKey = "Ctrl+Enter";
   const queueKey = queueOnEnter ? "Enter" : altKey;
   const activeKey = queueOnEnter ? altKey : "Enter";
+  const askHasSelection =
+    askQuestion !== null && (askState.selected[askQuestion.id]?.length ?? 0) > 0;
   const placeholder = askExpanded
     ? askQuestion && askQuestion.options.length > 0
-      ? t("req.other_composer")
+      ? askHasSelection
+        ? t("req.other_composer")
+        : t("req.custom_composer")
       : t("req.placeholder_composer")
     : skillsWorking
       ? t("cb.skills_busy")
