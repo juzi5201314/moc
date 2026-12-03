@@ -850,3 +850,76 @@ async fn tool_rounds_rebuild_the_request_projection_from_current_state() {
     assert_eq!(second["messages"][0]["role"], "system");
     h.close().await;
 }
+
+/// 同一批次里先完成的工具必须立即推送 `ToolFinished`，不能被后续工具（如慢 bash）阻塞。
+#[tokio::test]
+async fn batch_emits_tool_finished_before_subsequent_tools_start() {
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let upstream = MockServer::builder().start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_request: &wiremock::Request| {
+            let response = if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                support::tool_stream(vec![
+                    (
+                        "call_write",
+                        "write",
+                        json!({"path": "out.txt", "content": "hello\n"}),
+                    ),
+                    (
+                        "call_bash",
+                        "bash",
+                        json!({"description": "Echo marker", "command": "printf ok"}),
+                    ),
+                ])
+            } else {
+                text_stream("done")
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    assert_eq!(
+        h.prompt(&id, "write then bash").await.message.text(),
+        "done"
+    );
+
+    let updates = h.updates.lock().clone();
+    let pos = |pred: &dyn Fn(&SessionUpdate) -> bool| {
+        updates
+            .iter()
+            .position(pred)
+            .expect("expected update event")
+    };
+    let write_started = pos(
+        &|u| matches!(u, SessionUpdate::ToolStarted { tool_call_id, .. } if tool_call_id == "call_write"),
+    );
+    let write_finished = pos(
+        &|u| matches!(u, SessionUpdate::ToolFinished { tool_call_id, .. } if tool_call_id == "call_write"),
+    );
+    let bash_started = pos(
+        &|u| matches!(u, SessionUpdate::ToolStarted { tool_call_id, .. } if tool_call_id == "call_bash"),
+    );
+    let bash_finished = pos(
+        &|u| matches!(u, SessionUpdate::ToolFinished { tool_call_id, .. } if tool_call_id == "call_bash"),
+    );
+    assert!(write_started < write_finished);
+    assert!(
+        write_finished < bash_started,
+        "write 的 ToolFinished 必须在 bash 开始前发出，实际事件序列：{updates:?}"
+    );
+    assert!(bash_started < bash_finished);
+    h.close().await;
+}
