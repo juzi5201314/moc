@@ -57,6 +57,8 @@ export type TranscriptState = {
     attachments?: UserAttachment[],
   ) => void;
   localStatus: (sessionId: string, tone: "info" | "warn" | "error", text: string) => void;
+  /** 从当前会话视图移除临时块（如可关闭的本地命令 Note），不影响后端历史。 */
+  dismissBlock: (sessionId: string, blockId: string) => void;
   failPrompt: (sessionId: string) => void;
   /** 断线：收尾全部直播轮，清掉待处理的反向请求（core 已按拒绝处理）。 */
   interruptAll: () => void;
@@ -140,6 +142,17 @@ export const useTranscript = create<TranscriptState>()((set) => ({
       withBlockChanges((state: TranscriptState) => {
         const view = state.bySession[sessionId];
         if (view) appendLocalStatus(view, tone, text);
+      }),
+    );
+  },
+  dismissBlock: (sessionId, blockId) => {
+    flushDeltas();
+    set(
+      withBlockChanges((state: TranscriptState) => {
+        const view = state.bySession[sessionId];
+        if (!view) return;
+        const index = view.blocks.findIndex((block) => block.id === blockId);
+        if (index >= 0) view.blocks.splice(index, 1);
       }),
     );
   },

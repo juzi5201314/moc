@@ -13,8 +13,10 @@ import type {
   CommandParamMeta,
   GoalAction,
   PluginRunCommandResult,
+  SessionDebugInfoResult,
   SessionExportResult,
   SessionGoalResult,
+  SessionInspectResult,
   SessionPermission,
   SkillsCompactAction,
 } from "@/protocol/types";
@@ -110,6 +112,88 @@ function errorText(error: unknown): string {
 }
 
 /**
+ * 执行 `/debuginfo` 或 `/session` 并将结构化结果写入本地 Note 块；
+ * 传入 `existingNoteId` 时原地刷新而不重复刷屏。
+ */
+export async function runInspectionNote(
+  sessionId: string,
+  command: "debuginfo" | "session",
+  existingNoteId?: string,
+): Promise<void> {
+  const store = useTranscript.getState();
+  const noteId = existingNoteId ?? `${command}-${crypto.randomUUID()}`;
+  const isRefresh = Boolean(existingNoteId);
+  if (isRefresh) {
+    store.mutate(sessionId, (current) => {
+      const existing = current.blocks.find((item) => item.id === noteId);
+      if (existing?.kind === "note") existing.loading = true;
+    });
+  } else {
+    store.mutate(sessionId, (current) => {
+      current.blocks.push({
+        kind: "note",
+        id: noteId,
+        command: `/${command}`,
+        tone: "info",
+        text: "",
+        atMs: Date.now(),
+        loading: true,
+        refreshable: command,
+      });
+    });
+  }
+  try {
+    if (command === "debuginfo") {
+      const data = await rpc.call<SessionDebugInfoResult>("session/debug_info", {
+        session_id: sessionId,
+      });
+      useTranscript.getState().mutate(sessionId, (current) => {
+        const block = current.blocks.find((item) => item.id === noteId);
+        if (block?.kind === "note") {
+          block.tone = "info";
+          block.loading = false;
+          block.atMs = Date.now();
+          block.text = data.text;
+          block.body = { kind: "debug-info", data };
+        }
+      });
+    } else {
+      const data = await rpc.call<SessionInspectResult>("session/inspect", {
+        session_id: sessionId,
+      });
+      useTranscript.getState().mutate(sessionId, (current) => {
+        const block = current.blocks.find((item) => item.id === noteId);
+        if (block?.kind === "note") {
+          block.tone = "info";
+          block.loading = false;
+          block.atMs = Date.now();
+          block.text = data.text;
+          block.body = { kind: "session-inspect", data };
+        }
+      });
+    }
+  } catch (error) {
+    const message = t("slash.exec_failed", { name: command, error: errorText(error) });
+    let toasted = false;
+    useTranscript.getState().mutate(sessionId, (current) => {
+      const block = current.blocks.find((item) => item.id === noteId);
+      if (block?.kind !== "note") return;
+      block.loading = false;
+      // 原地刷新失败时保留已有的成功快照，用 toast 提示即可。
+      if (isRefresh && block.body && block.tone !== "error") {
+        toasted = true;
+        return;
+      }
+      block.tone = "error";
+      block.atMs = Date.now();
+      block.text = message;
+      block.body = { kind: "plain", text: message };
+    });
+    if (toasted) toast.error(message);
+  }
+}
+
+/**
  * 执行一条斜杠命令；返回 false 表示不是已知命令（调用方按普通提示发送）。
  * 草稿会话里需要真实会话的命令给出提示而不是静默失败。
  */
@@ -169,13 +253,24 @@ export function runSlash(
       })
       .then((result) => {
         const output = result.text.trim();
+        const hasView = Boolean(useTranscript.getState().bySession[sessionId]);
+        if (output && hasView && (output.includes("\n") || output.length > 100)) {
+          useTranscript.getState().mutate(sessionId, (current) => {
+            current.blocks.push({
+              kind: "note",
+              id: `plugin-${crypto.randomUUID()}`,
+              command: `/${command.name}`,
+              tone: "info",
+              text: output,
+              atMs: Date.now(),
+              body: { kind: "markdown", text: output },
+            });
+          });
+          return;
+        }
         toast(`/${command.name}`, {
-          description: output ? (
-            <pre className="max-h-60 overflow-auto whitespace-pre-wrap font-sans">{output}</pre>
-          ) : (
-            t("slash.done")
-          ),
-          duration: output ? 12000 : 3000,
+          description: output || t("slash.done"),
+          duration: output ? 6000 : 3000,
         });
       })
       .catch((error) =>
@@ -222,24 +317,7 @@ export function runSlash(
         toast(t("slash.usage", { usage: `/${command.name}` }));
         break;
       }
-      const method = command.name === "debuginfo" ? "session/debug_info" : "session/inspect";
-      const note = (tone: "info" | "error", text: string) => {
-        useTranscript.getState().mutate(sessionId, (current) => {
-          current.blocks.push({
-            kind: "status",
-            id: crypto.randomUUID(),
-            tone,
-            text,
-            localCommand: true,
-          });
-        });
-      };
-      void rpc
-        .call<string>(method, { session_id: sessionId })
-        .then((text) => note("info", text))
-        .catch((error) =>
-          note("error", t("slash.exec_failed", { name: command.name, error: errorText(error) })),
-        );
+      void runInspectionNote(sessionId, command.name);
       break;
     }
     case "compact-skills": {

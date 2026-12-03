@@ -373,23 +373,23 @@ pub(super) async fn run_command(
             if !argument.is_empty() {
                 bail!("{}", t!("cli.cmd.usage_debuginfo"));
             }
-            let text = client
+            let report = client
                 .call::<moc_protocol::SessionDebugInfo>(moc_protocol::SessionDebugInfoParams {
                     session_id: session.id.clone(),
                 })
                 .await?;
-            println!("{text}");
+            println!("{}", report.text);
         }
         CommandId::Session => {
             if !argument.is_empty() {
                 bail!("{}", t!("cli.cmd.usage_session"));
             }
-            let text = client
+            let report = client
                 .call::<moc_protocol::SessionInspect>(moc_protocol::SessionInspectParams {
                     session_id: session.id.clone(),
                 })
                 .await?;
-            println!("{text}");
+            println!("{}", report.text);
         }
         CommandId::Model => {
             if argument.is_empty() {

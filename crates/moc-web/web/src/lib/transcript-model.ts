@@ -16,9 +16,13 @@ import type {
   Message,
   PlanInfo,
   PluginInfo,
+  SessionDebugInfoResult,
   SessionInfo,
+  SessionInspectResult,
   SessionLockInfo,
   SessionUpdate,
+  SkillsCompactAction,
+  SkillsCompactResult,
   TodoPhase,
   ToolDiff,
   ToolPreviewContent,
@@ -55,6 +59,47 @@ export type ToolBlock = {
   preview?: ToolPreviewContent;
 };
 export type StatusTone = "info" | "warn" | "error";
+
+export type SkillsCompactNoteData = {
+  action: SkillsCompactAction;
+  phase: "preparing" | "cleaning" | "generating" | "committing" | "done" | "error";
+  progress?: { completed: number; total: number; skipped: number };
+  result?: SkillsCompactResult;
+  error?: string;
+};
+
+export type NoteBody =
+  | { kind: "debug-info"; data: SessionDebugInfoResult }
+  | { kind: "session-inspect"; data: SessionInspectResult }
+  | { kind: "skills-compact"; data: SkillsCompactNoteData }
+  | { kind: "markdown"; text: string }
+  | { kind: "plain"; text: string };
+
+/** 本地命令便签块（不入历史、不发给模型），独立于会话告警与助手正文渲染。 */
+export type NoteBlock = {
+  kind: "note";
+  id: string;
+  /** 触发命令名（如 `/debuginfo`、`/session`、`/compact-skills`、`/plugin-cmd`）。 */
+  command?: string;
+  /** 可选标题；无 `command` 时作为微头主标题。 */
+  title?: string;
+  tone: StatusTone;
+  /** 纯文本回退与一键复制正文。 */
+  text: string;
+  body?: NoteBody;
+  atMs: number;
+  /** 命令请求中或长操作执行中。 */
+  loading?: boolean;
+  /** 支持原地刷新的只读检查命令。 */
+  refreshable?: "debuginfo" | "session";
+};
+
+export type CompactionStatus = {
+  phase: "running" | "done";
+  method?: string;
+  tokensBefore?: number;
+  tokensAfter?: number;
+};
 
 export type Block =
   | {
@@ -127,11 +172,14 @@ export type Block =
       endMs?: number;
     }
   | ToolBlock
+  | NoteBlock
   | {
       kind: "status";
       id: string;
       tone: StatusTone;
       text: string;
+      /** 活动行中替代默认 `Status` 的语义动词（如 `Todo`）。 */
+      label?: string;
       retryable?: boolean;
       retryWait?: {
         promptId: string;
@@ -143,8 +191,8 @@ export type Block =
       };
       /** 瞬态过程提醒（如慢请求等待中）；恢复输出、重试或结束时自动移除。 */
       transient?: { promptId: string };
-      /** 前端命令的临时行内状态：始终可见，不折叠、不提供模型重试。 */
-      localCommand?: boolean;
+      /** 上下文压缩状态标记：渲染为对话流中的居中发丝分隔条而非普通活动行。 */
+      compaction?: CompactionStatus;
     }
   | {
       kind: "plan";
@@ -918,10 +966,7 @@ function clearTrailingTurnErrors(view: SessionView): void {
   const tail: Block[] = [];
   for (let index = turnStart; index < view.blocks.length; index++) {
     const block = view.blocks[index];
-    if (
-      (block.kind === "status" && block.tone === "error" && !block.localCommand) ||
-      isErrorFooter(block)
-    ) {
+    if ((block.kind === "status" && block.tone === "error") || isErrorFooter(block)) {
       changed = true;
       continue;
     }
@@ -1463,9 +1508,18 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "todo_changed":
       view.todos = update.phases;
       break;
-    case "todo_reminder":
-      pushStatus(view, "info", t("tm.todo_reminder", { n: update.open_items }));
+    case "todo_reminder": {
+      const id = nextId(view);
+      view.blocks.push({
+        kind: "status",
+        id,
+        tone: "info",
+        label: "Todo",
+        text: t("tm.todo_reminder", { n: update.open_items }),
+      });
+      trackLiveBlock(view, id);
       break;
+    }
     case "plan_submitted": {
       const plan = update.plan;
       const index = view.plans.findIndex((item) => item.plan_id === plan.plan_id);
@@ -1491,27 +1545,44 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     }
     case "context_compaction_started": {
       const id = nextId(view);
-      view.blocks.push({ kind: "status", id, tone: "info", text: t("tm.compacting") });
+      view.blocks.push({
+        kind: "status",
+        id,
+        tone: "info",
+        text: t("tm.compacting"),
+        compaction: { phase: "running" },
+      });
       view.compactingId = id;
       break;
     }
     case "context_compacted":
     case "context_compaction_failed": {
-      const text =
-        update.type === "context_compacted"
-          ? t("tm.compacted", {
-              method: update.method,
-              before: update.tokens_before,
-              after: update.tokens_after,
-            })
-          : t("tm.compact_failed", { error: update.message });
-      const tone: StatusTone = update.type === "context_compacted" ? "info" : "error";
+      const compacted = update.type === "context_compacted";
+      const text = compacted
+        ? t("tm.compacted", {
+            method: update.method,
+            before: update.tokens_before,
+            after: update.tokens_after,
+          })
+        : t("tm.compact_failed", { error: update.message });
+      const tone: StatusTone = compacted ? "info" : "error";
+      const compaction: CompactionStatus | undefined = compacted
+        ? {
+            phase: "done",
+            method: update.method,
+            tokensBefore: update.tokens_before,
+            tokensAfter: update.tokens_after,
+          }
+        : undefined;
       const block = view.blocks.find((item) => item.id === view.compactingId);
       if (block?.kind === "status") {
         block.text = text;
         block.tone = tone;
+        block.compaction = compaction;
       } else {
-        pushStatus(view, tone, text);
+        const id = nextId(view);
+        view.blocks.push({ kind: "status", id, tone, text, compaction });
+        trackLiveBlock(view, id);
       }
       view.compactingId = null;
       break;

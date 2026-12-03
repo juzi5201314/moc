@@ -42,6 +42,26 @@ export function clockTime(atMs: number): string {
   });
 }
 
+/** 字节数 → `512 B` / `1.25 KiB` / `3.40 MiB`（与 core `inspect::size` 同口径）。 */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes))} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+  let value = bytes;
+  for (const unit of units) {
+    value /= 1024;
+    if (value < 1024 || unit === "EiB") return `${value.toFixed(2)} ${unit}`;
+  }
+  return `${bytes} B`;
+}
+
+/** UNIX 毫秒 → 本地时区紧凑日期时间 `YYYY-MM-DD HH:mm:ss`。 */
+export function localDateTime(atMs: number): string {
+  const date = new Date(atMs);
+  if (Number.isNaN(date.getTime())) return "—";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 export type Breadcrumb = { name: string; path: string };
 
 export function breadcrumbs(path: string): Breadcrumb[] {

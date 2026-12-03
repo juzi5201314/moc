@@ -11,6 +11,7 @@ import {
   entriesToBlocks,
   historyDiffs,
   reconcileJobBlocks,
+  type SkillsCompactNoteData,
 } from "@/lib/transcript-model";
 import { clientListeners, rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
@@ -678,37 +679,67 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
   }
   const draft = sessionId === "draft-session" ? useSessions.getState().draftSession : null;
   useUi.getState().set({ skillsWorking: sessionId });
-  const statusId = `skills-${crypto.randomUUID()}`;
+  const noteId = `skills-${crypto.randomUUID()}`;
+  const isClean = action === "cleanup" || action === "clear";
+  const command =
+    action === "missing"
+      ? "/compact-skills"
+      : action === "clear"
+        ? "/compact-skills cleanup all"
+        : `/compact-skills ${action}`;
+  const initialText = isClean ? t("skills.cleaning") : t("skills.preparing");
   const store = useTranscript.getState();
   store.mutate(sessionId, (view) => {
     view.blocks.push({
-      kind: "status",
-      id: statusId,
+      kind: "note",
+      id: noteId,
+      command,
       tone: "info",
-      localCommand: true,
-      text:
-        action === "cleanup" || action === "clear" ? t("skills.cleaning") : t("skills.preparing"),
+      text: initialText,
+      atMs: Date.now(),
+      loading: true,
+      body: {
+        kind: "skills-compact",
+        data: { action, phase: isClean ? "cleaning" : "preparing" },
+      },
     });
   });
-  const updateStatus = (text: string, tone: "info" | "error" = "info") => {
+  const patchNote = (patch: {
+    text: string;
+    tone?: "info" | "error";
+    loading?: boolean;
+    data: SkillsCompactNoteData;
+  }) => {
     store.mutate(sessionId, (view) => {
-      const block = view.blocks.find((block) => block.id === statusId);
-      if (block?.kind === "status") {
-        block.text = text;
-        block.tone = tone;
+      const block = view.blocks.find((item) => item.id === noteId);
+      if (block?.kind === "note") {
+        block.text = patch.text;
+        if (patch.tone) block.tone = patch.tone;
+        if (patch.loading !== undefined) block.loading = patch.loading;
+        block.body = { kind: "skills-compact", data: patch.data };
       }
     });
   };
   const unsubscribe = rpc.on("skills/progress", (progress) => {
-    const stage = progress.phase === "committing" ? t("skills.committing") : t("skills.compacting");
-    updateStatus(
-      t("skills.progress", {
+    const phase = progress.phase === "committing" ? "committing" : "generating";
+    const stage = phase === "committing" ? t("skills.committing") : t("skills.compacting");
+    patchNote({
+      text: t("skills.progress", {
         stage,
         done: progress.completed,
         total: progress.total,
         skipped: progress.skipped,
       }),
-    );
+      data: {
+        action,
+        phase,
+        progress: {
+          completed: progress.completed,
+          total: progress.total,
+          skipped: progress.skipped,
+        },
+      },
+    });
   });
   try {
     const result = await rpc.call<SkillsCompactResult>("skills/compact", {
@@ -717,15 +748,23 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
         ? { cwd: draft?.cwd, model: draft?.model }
         : { session_id: sessionId }),
     });
-    updateStatus([result.message, ...result.warnings].join("\n"));
+    patchNote({
+      text: [result.message, ...result.warnings].join("\n"),
+      tone: "info",
+      loading: false,
+      data: { action, phase: "done", result },
+    });
     if (sessionId !== "draft-session") void refreshSideData(sessionId);
   } catch (error) {
-    updateStatus(
-      t("skills.failed", {
-        error: error instanceof Error ? error.message : String(error),
-      }),
-      "error",
-    );
+    const message = t("skills.failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    patchNote({
+      text: message,
+      tone: "error",
+      loading: false,
+      data: { action, phase: "error", error: message },
+    });
   } finally {
     unsubscribe();
     useUi.getState().set({ skillsWorking: null });

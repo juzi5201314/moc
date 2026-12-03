@@ -719,12 +719,12 @@ pub trait AgentService: Send + Sync + 'static {
         async { Err(crate::RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 
-    /// 返回用户侧工具统计便签，不包含模型用量或会话身份。
+    /// 返回用户侧工具统计便签（纯文本 + 结构化统计），不包含模型用量或会话身份。
     fn session_debug_info(
         &self,
         _ctx: RequestContext,
         _params: crate::SessionDebugInfoParams,
-    ) -> impl Future<Output = Result<String, RpcError>> + Send {
+    ) -> impl Future<Output = Result<crate::SessionDebugInfoResult, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 
@@ -737,12 +737,12 @@ pub trait AgentService: Send + Sync + 'static {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 
-    /// 返回用户侧会话身份与存储便签，不包含工具或模型用量统计。
+    /// 返回用户侧会话身份与存储便签（纯文本 + 结构化元数据），不包含工具或模型用量统计。
     fn session_inspect(
         &self,
         _ctx: RequestContext,
         _params: crate::SessionInspectParams,
-    ) -> impl Future<Output = Result<String, RpcError>> + Send {
+    ) -> impl Future<Output = Result<crate::SessionInspectResult, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 

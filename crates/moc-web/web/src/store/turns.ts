@@ -6,6 +6,7 @@ import { createTurnGrouper, type Turn, type TurnGrouper } from "@/lib/turn";
 import { useTranscript } from "./transcript";
 
 const IDS = Symbol("turn-ids");
+const LAST_DIALOGUE = Symbol("last-dialogue-turn");
 const EMPTY_IDS: readonly string[] = [];
 type Listener = () => void;
 type Index = {
@@ -13,9 +14,17 @@ type Index = {
   group: TurnGrouper;
   turns: Turn[];
   byId: Map<string, Turn>;
+  lastDialogueId?: string;
 };
 const indexes = new Map<string, Index>();
-const listeners = new Map<string, Map<string | typeof IDS, Set<Listener>>>();
+const listeners = new Map<string, Map<string | typeof IDS | typeof LAST_DIALOGUE, Set<Listener>>>();
+
+function findLastDialogueId(turns: readonly Turn[]): string | undefined {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (!turns[i].note) return turns[i].id;
+  }
+  return undefined;
+}
 
 function update(index: Index, blocks: Block[]): Set<string> {
   const changed = new Set<string>();
@@ -38,6 +47,7 @@ function update(index: Index, blocks: Block[]): Set<string> {
     }
   }
   index.turns = next;
+  index.lastDialogueId = findLastDialogueId(next);
   return changed;
 }
 
@@ -57,7 +67,11 @@ function getIndex(sessionId: string): Index | undefined {
   return index;
 }
 
-function subscribe(sessionId: string, key: string | typeof IDS, listener: Listener): () => void {
+function subscribe(
+  sessionId: string,
+  key: string | typeof IDS | typeof LAST_DIALOGUE,
+  listener: Listener,
+): () => void {
   let channels = listeners.get(sessionId);
   if (!channels) {
     channels = new Map();
@@ -95,10 +109,14 @@ useTranscript.subscribe((state, previous) => {
     }
     const index = indexes.get(sessionId) ?? createIndex();
     const beforeIds = index.group.ids;
+    const beforeLastDialogue = index.lastDialogueId;
     const changed = update(index, blocks);
     indexes.set(sessionId, index);
     if (beforeIds !== index.group.ids) {
       for (const notify of channels.get(IDS) ?? []) notify();
+    }
+    if (beforeLastDialogue !== index.lastDialogueId) {
+      for (const notify of channels.get(LAST_DIALOGUE) ?? []) notify();
     }
     for (const turnId of changed) {
       for (const notify of channels.get(turnId) ?? []) notify();
@@ -110,6 +128,14 @@ export function useTurnIds(sessionId: string): readonly string[] {
   return useSyncExternalStore(
     useCallback((notify) => subscribe(sessionId, IDS, notify), [sessionId]),
     useCallback(() => getIndex(sessionId)?.group.ids ?? EMPTY_IDS, [sessionId]),
+  );
+}
+
+/** 最后一个非纯 Note 对话轮次 ID，保证查看 `/debuginfo` 或 `/session` 不影响末轮重试与免确认回退。 */
+export function useLastDialogueTurnId(sessionId: string): string | undefined {
+  return useSyncExternalStore(
+    useCallback((notify) => subscribe(sessionId, LAST_DIALOGUE, notify), [sessionId]),
+    useCallback(() => getIndex(sessionId)?.lastDialogueId, [sessionId]),
   );
 }
 

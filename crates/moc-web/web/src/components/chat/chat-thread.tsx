@@ -48,8 +48,10 @@ import {
 } from "@/components/chat/activity";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, LiveFocusLabel } from "@/components/chat/live-focus-label";
+import { CompactionDivider, NoteBlockCard } from "@/components/chat/note-block";
 import { RefText } from "@/components/chat/ref-text";
 import { PermissionCard } from "@/components/chat/requests";
+import { CopyButton } from "@/components/chat/tool-views";
 import { IconButton } from "@/components/common/icon-button";
 import { DiffStat } from "@/components/panels/diff-file";
 import {
@@ -87,7 +89,7 @@ import { openFile, revealDir } from "@/store/files";
 import { loadOlder, redo, rewind } from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
-import { useTurn, useTurnIds } from "@/store/turns";
+import { useLastDialogueTurnId, useTurn, useTurnIds } from "@/store/turns";
 
 const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
 /** 用户消息超过这么多字符或行数时默认折叠。 */
@@ -187,6 +189,7 @@ export function ChatThread({
   );
   const permissions = useTranscript((state) => state.permissions[sessionId]) ?? EMPTY_PERMISSIONS;
   const turnIds = useTurnIds(sessionId);
+  const lastDialogueTurnId = useLastDialogueTurnId(sessionId);
   const widgets = usePrefs((state) => state.widgets);
   const [confirmRewind, setConfirmRewind] = useState<Omit<RewindTarget, "confirm"> | null>(null);
   const [rewinding, setRewinding] = useState(false);
@@ -260,6 +263,7 @@ export function ChatThread({
           view={view}
           context={context}
           turnIds={turnIds}
+          lastDialogueTurnId={lastDialogueTurnId}
           permissions={permissions}
           compact={compact}
         />
@@ -327,6 +331,7 @@ function TranscriptRows({
   view,
   context,
   turnIds,
+  lastDialogueTurnId,
   permissions,
   compact,
 }: {
@@ -334,13 +339,13 @@ function TranscriptRows({
   view: RowsView;
   context: TurnContext;
   turnIds: readonly string[];
+  lastDialogueTurnId?: string;
   permissions: readonly PermissionRequestParams[];
   compact: boolean;
 }) {
   const { scrollRef, stopScroll } = useStickToBottomContext();
   // 点开折叠的那一刻暂停虚拟器的末尾锚定，见 keepViewOnExpand。
   const [anchorEnd, setAnchorEnd] = useState(true);
-  const lastIndex = turnIds.length - 1;
   const rows = useMemo<Row[]>(() => {
     const rows: Row[] = [];
     if (view.hasMore) rows.push({ kind: "older", estimate: 40 });
@@ -373,16 +378,18 @@ function TranscriptRows({
     switch (row.kind) {
       case "older":
         return <LoadOlder sessionId={sessionId} loading={view.loadingOlder} />;
-      case "turn":
+      case "turn": {
+        const isLastDialogue = row.turnId === lastDialogueTurnId;
         return (
           <TurnView
             turnId={row.turnId}
             first={row.index === 0 && !view.hasMore}
-            last={row.index === lastIndex}
-            liveStartedAt={row.index === lastIndex ? view.liveStartedAt : undefined}
+            last={isLastDialogue}
+            liveStartedAt={isLastDialogue ? view.liveStartedAt : undefined}
             context={context}
           />
         );
+      }
       case "perm":
         return <PermissionCard sessionId={sessionId} request={row.request} />;
     }
@@ -491,6 +498,13 @@ const TurnView = memo(function TurnView({
 }) {
   const turn = useTurn(context.sessionId, turnId);
   if (!turn) return null;
+  if (turn.note) {
+    return (
+      <section className="flex flex-col">
+        <NoteBlockCard sessionId={context.sessionId} block={turn.note} />
+      </section>
+    );
+  }
   const live = last && context.running;
   // 仅当这条用户消息是末尾最后一条消息且其后无助手回复或工作块（例如刚发出即遇到上游错误）时免确认。
   const isLastMessage =
@@ -520,6 +534,13 @@ const TurnView = memo(function TurnView({
           liveStartedAt={liveStartedAt}
           context={context}
         />
+      )}
+      {turn.notes && turn.notes.length > 0 && (
+        <div className="flex flex-col gap-3 pt-1">
+          {turn.notes.map((note) => (
+            <NoteBlockCard key={note.id} sessionId={context.sessionId} block={note} />
+          ))}
+        </div>
       )}
     </section>
   );
@@ -1002,9 +1023,7 @@ function AssistantTurn({
   const commandOnly =
     turn.texts.length === 0 &&
     turn.activity.length > 0 &&
-    turn.activity.every(
-      (block) => block.kind === "bash" || (block.kind === "status" && block.localCommand),
-    );
+    turn.activity.every((block) => block.kind === "bash");
   const canRetry = abnormal && !commandOnly && !context.readOnly && !context.running;
   // 非正常收尾（取消、中断、长度上限、循环保护或末尾缺 footer）：保持工作流折叠，在外层常显单行原因与 Retry。
   const incompleteNotice =
@@ -1046,6 +1065,8 @@ function AssistantTurn({
         return (
           <JobNoticeGroup key={segment.id} sessionId={context.sessionId} blocks={segment.blocks} />
         );
+      case "compaction":
+        return <CompactionDivider key={segment.id} block={segment.block} />;
       case "notice":
         return (
           <NoticeRow
@@ -1183,11 +1204,18 @@ function AssistantTurn({
 
 const RETRY_SECONDS = /\d+(?:\.\d+)?(?= 秒后自动重试|s 后重试|s \((?:attempt )?\d+\/\d+\))/;
 
-/** 将多行通知拆成默认展示的单行摘要与可折叠详情；单行时 detail 为 undefined。 */
+const LONG_NOTICE_CHARS = 240;
+
+/** 将多行或超长单行通知拆成默认展示的单行摘要与可折叠详情；短单行时 detail 为 undefined。 */
 function splitNoticeText(text: string): { summary: string; detail?: string } {
   const trimmed = text.trim();
   const newline = trimmed.indexOf("\n");
-  if (newline < 0) return { summary: trimmed };
+  if (newline < 0) {
+    if (trimmed.length > LONG_NOTICE_CHARS) {
+      return { summary: `${trimmed.slice(0, 200).trimEnd()}…`, detail: trimmed };
+    }
+    return { summary: trimmed };
+  }
   const summary = trimmed.slice(0, newline).trim();
   const detail = trimmed.slice(newline + 1).trim();
   return detail ? { summary, detail } : { summary };
@@ -1203,20 +1231,6 @@ function NoticeRow({
   const t = useT();
   const [open, setOpen] = useState(false);
   const now = useNow(Boolean(block.retryWait));
-
-  if (block.localCommand) {
-    return (
-      <div
-        role="status"
-        className={cn(
-          "whitespace-pre-wrap break-words text-sm leading-relaxed",
-          block.tone === "error" ? "text-destructive" : "text-text-secondary",
-        )}
-      >
-        {block.text}
-      </div>
-    );
-  }
 
   const error = block.tone === "error";
   const parsed = splitNoticeText(block.text);
@@ -1297,8 +1311,11 @@ function NoticeRow({
         )}
       </div>
       {detail && open && (
-        <div className="ml-[22px] whitespace-pre-wrap break-words rounded-xl bg-code px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">
+        <div className="group/ndetail relative ml-[22px] whitespace-pre-wrap break-words rounded-xl bg-code px-3.5 py-2.5 pr-9 text-xs leading-5 text-muted-foreground">
           {detail}
+          <div className="absolute top-1.5 right-1.5 opacity-0 transition-opacity group-hover/ndetail:opacity-100 focus-within:opacity-100">
+            <CopyButton text={detail} />
+          </div>
         </div>
       )}
     </div>

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 13736b7e80724dab
+// schema sha256: 673a360c14312f63
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -684,6 +684,13 @@ export type SessionHistoryResult =
  * via the `definition` "TodoStatus".
  */
 export type TodoStatus = "pending" | "in_progress" | "completed" | "blocked" | "abandoned";
+/**
+ * 会话日志文件的磁盘状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionLogState".
+ */
+export type SessionLogState = "present" | "not_written" | "not_file" | "unreadable";
 /**
  * 目标模型容不下当前上下文时 [`SessionSetModel`] 执行的动作。
  *
@@ -4335,6 +4342,62 @@ export interface SessionDebugInfoParams {
   session_id: string;
 }
 /**
+ * `/debuginfo` 响应：包含面向终端的本地化纯文本与面向富前端的结构化统计。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDebugInfoResult".
+ */
+export interface SessionDebugInfoResult {
+  /**
+   * 上下文压缩次数。
+   */
+  compactions: number;
+  /**
+   * 本地化纯文本报告（供 TUI/CLI 输出与纯文本复制）。
+   */
+  text: string;
+  /**
+   * 按调用次数降序、名称升序排列的工具统计行。
+   */
+  tools: ToolUsageRow[];
+  total: ToolUsageCounts1;
+}
+/**
+ * 单个工具的调用统计行。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolUsageRow".
+ */
+export interface ToolUsageRow {
+  counts: ToolUsageCounts;
+  name: string;
+}
+/**
+ * 单个工具或总计的执行结果计数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolUsageCounts".
+ */
+export interface ToolUsageCounts {
+  calls: number;
+  cancelled: number;
+  completed: number;
+  denied: number;
+  error: number;
+  pending: number;
+}
+/**
+ * 单个工具或总计的执行结果计数。
+ */
+export interface ToolUsageCounts1 {
+  calls: number;
+  cancelled: number;
+  completed: number;
+  denied: number;
+  error: number;
+  pending: number;
+}
+/**
  * `session/delete` 的参数。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4707,11 +4770,75 @@ export interface TodoItem {
   task: string;
 }
 /**
+ * 会话附属目录分组。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionInspectGroup".
+ */
+export interface SessionInspectGroup {
+  /**
+   * 原始目录名（如 `plans`、`artifacts`、`outputs`、`jobs`）。
+   */
+  key: string;
+  /**
+   * 本地化展示标签（如 `Plans · local://`）。
+   */
+  label: string;
+  /**
+   * 磁盘绝对路径。
+   */
+  path: string;
+  /**
+   * 对应的会话资源命名空间 URI（存在时前端可直接定位到会话文件树）。
+   */
+  resource_uri?: string | null;
+  space: SessionSpaceStats;
+}
+/**
+ * 某一类存储空间的统计。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionSpaceStats".
+ */
+export interface SessionSpaceStats {
+  bytes: number;
+  files: number;
+  incomplete?: boolean;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionInspectParams".
  */
 export interface SessionInspectParams {
   session_id: string;
+}
+/**
+ * `/session` 响应：包含面向终端的本地化纯文本与面向富前端的结构化元数据。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionInspectResult".
+ */
+export interface SessionInspectResult {
+  cache: SessionSpaceStats;
+  children: SessionSpaceStats;
+  compressed: boolean;
+  created_at_ms: number;
+  cwd: string;
+  forked_from?: string | null;
+  groups: SessionInspectGroup[];
+  id: string;
+  own: SessionSpaceStats;
+  parent_session_id?: string | null;
+  sidecar_dir: string;
+  /**
+   * 本地化纯文本报告（供 TUI/CLI 输出与纯文本复制）。
+   */
+  text: string;
+  title: string;
+  transcript_bytes: number;
+  transcript_path: string;
+  transcript_state: SessionLogState;
+  updated_at_ms: number;
 }
 /**
  * `session/list` 的参数：空对象。

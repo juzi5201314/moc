@@ -267,12 +267,14 @@ pub(super) fn dispatch_command(
                             },
                         )
                         .await
+                        .map(|report| report.text)
                 } else {
                     client
                         .call::<moc_protocol::SessionInspect>(moc_protocol::SessionInspectParams {
                             session_id: session_id.clone(),
                         })
                         .await
+                        .map(|report| report.text)
                 };
                 let _ = events.send(AppEvent::CommandNote { session_id, result });
             });

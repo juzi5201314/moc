@@ -3,13 +3,19 @@
 use super::{CoreInner, to_rpc};
 use crate::session::store::SessionPaths;
 use moc_i18n::t;
-use moc_protocol::{RpcError, SessionInfo};
+use moc_protocol::{
+    RpcError, SessionInfo, SessionInspectGroup, SessionInspectResult, SessionLogState,
+    SessionSpaceStats,
+};
 use std::fmt::Write;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub(super) async fn report(inner: &CoreInner, session_id: &str) -> Result<String, RpcError> {
+pub(super) async fn report(
+    inner: &CoreInner,
+    session_id: &str,
+) -> Result<SessionInspectResult, RpcError> {
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
     let info = record.state.lock().await.session.clone();
     let paths = record.paths.clone();
@@ -33,6 +39,14 @@ impl Space {
         self.incomplete |= other.incomplete;
     }
 
+    fn to_dto(&self) -> SessionSpaceStats {
+        SessionSpaceStats {
+            files: self.files,
+            bytes: self.bytes,
+            incomplete: self.incomplete,
+        }
+    }
+
     fn describe(&self) -> String {
         t!(
             "core.inspect.space_fmt",
@@ -49,8 +63,10 @@ impl Space {
 }
 
 struct Group {
+    key: String,
     label: String,
     path: PathBuf,
+    resource_uri: Option<&'static str>,
     space: Space,
 }
 
@@ -62,7 +78,10 @@ struct Inventory {
     cache: Space,
 }
 
-fn render(info: &SessionInfo, paths: &SessionPaths) -> Result<String, crate::CoreError> {
+fn render(
+    info: &SessionInfo,
+    paths: &SessionPaths,
+) -> Result<SessionInspectResult, crate::CoreError> {
     let transcript = std::path::absolute(&paths.transcript)?;
     let sidecar = std::path::absolute(&paths.sidecar)?;
     let mut inventory = Inventory::default();
@@ -71,8 +90,10 @@ fn render(info: &SessionInfo, paths: &SessionPaths) -> Result<String, crate::Cor
         let path = sidecar.join(name);
         if !inventory.groups.iter().any(|group| group.path == path) {
             inventory.groups.push(Group {
+                key: name.to_owned(),
                 label: group_label(name),
                 path,
+                resource_uri: group_resource_uri(name),
                 space: Space {
                     incomplete: inventory.own.incomplete,
                     ..Space::default()
@@ -80,13 +101,14 @@ fn render(info: &SessionInfo, paths: &SessionPaths) -> Result<String, crate::Cor
             });
         }
     }
-    let (log, log_state) = match fs::symlink_metadata(&transcript) {
+    let (log, transcript_state, log_state) = match fs::symlink_metadata(&transcript) {
         Ok(metadata) if metadata.is_file() => (
             Space {
                 files: 1,
                 bytes: metadata.len(),
                 incomplete: false,
             },
+            SessionLogState::Present,
             "".into(),
         ),
         Ok(_) => (
@@ -94,16 +116,20 @@ fn render(info: &SessionInfo, paths: &SessionPaths) -> Result<String, crate::Cor
                 incomplete: true,
                 ..Space::default()
             },
+            SessionLogState::NotFile,
             t!("core.inspect.log_not_file"),
         ),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            (Space::default(), t!("core.inspect.log_not_written"))
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (
+            Space::default(),
+            SessionLogState::NotWritten,
+            t!("core.inspect.log_not_written"),
+        ),
         Err(_) => (
             Space {
                 incomplete: true,
                 ..Space::default()
             },
+            SessionLogState::Unreadable,
             t!("core.inspect.log_unreadable"),
         ),
     };
@@ -209,7 +235,36 @@ fn render(info: &SessionInfo, paths: &SessionPaths) -> Result<String, crate::Cor
         let _ = writeln!(text, "{}", t!("core.inspect.cache_hint"));
     }
     text.push_str(&t!("core.inspect.footer"));
-    Ok(text)
+    let groups = inventory
+        .groups
+        .into_iter()
+        .map(|group| SessionInspectGroup {
+            key: group.key,
+            label: group.label,
+            path: group.path.display().to_string(),
+            resource_uri: group.resource_uri.map(str::to_owned),
+            space: group.space.to_dto(),
+        })
+        .collect();
+    Ok(SessionInspectResult {
+        text,
+        id: info.id.clone(),
+        title: info.title.clone(),
+        cwd: info.cwd.clone(),
+        created_at_ms: info.created_at_ms,
+        updated_at_ms: info.updated_at_ms,
+        parent_session_id: info.parent_session_id.clone(),
+        forked_from: info.forked_from.clone(),
+        transcript_path: transcript.display().to_string(),
+        transcript_bytes: log.bytes,
+        transcript_state,
+        compressed: paths.compressed(),
+        sidecar_dir: sidecar.display().to_string(),
+        groups,
+        own: inventory.own.to_dto(),
+        children: inventory.children.to_dto(),
+        cache: inventory.cache.to_dto(),
+    })
 }
 
 fn sidecar_inventory(root: &Path, child: bool, inventory: &mut Inventory) {
@@ -281,11 +336,26 @@ fn sidecar_inventory(root: &Path, child: bool, inventory: &mut Inventory) {
         }
         if !child && !child_log {
             inventory.groups.push(Group {
+                key: name.to_string(),
                 label: group_label(&name),
                 path,
+                resource_uri: group_resource_uri(&name),
                 space,
             });
         }
+    }
+}
+
+fn group_resource_uri(name: &str) -> Option<&'static str> {
+    match name {
+        "plans" => Some("local://"),
+        "artifacts" => Some("artifact://artifacts"),
+        "widgets" => Some("artifact://widgets"),
+        "outputs" => Some("artifact://outputs"),
+        "jobs" => Some("artifact://jobs"),
+        "browser" => Some("artifact://browser"),
+        "history" => Some("history://"),
+        _ => None,
     }
 }
 

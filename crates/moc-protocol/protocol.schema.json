@@ -5893,6 +5893,40 @@
       ],
       "type": "object"
     },
+    "SessionDebugInfoResult": {
+      "additionalProperties": false,
+      "description": "`/debuginfo` 响应：包含面向终端的本地化纯文本与面向富前端的结构化统计。",
+      "properties": {
+        "compactions": {
+          "description": "上下文压缩次数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "本地化纯文本报告（供 TUI/CLI 输出与纯文本复制）。",
+          "type": "string"
+        },
+        "tools": {
+          "description": "按调用次数降序、名称升序排列的工具统计行。",
+          "items": {
+            "$ref": "#/$defs/ToolUsageRow"
+          },
+          "type": "array"
+        },
+        "total": {
+          "$ref": "#/$defs/ToolUsageCounts",
+          "description": "全部工具的汇总统计。"
+        }
+      },
+      "required": [
+        "text",
+        "tools",
+        "total",
+        "compactions"
+      ],
+      "type": "object"
+    },
     "SessionDeleteParams": {
       "additionalProperties": false,
       "description": "`session/delete` 的参数。",
@@ -6252,6 +6286,41 @@
       ],
       "type": "object"
     },
+    "SessionInspectGroup": {
+      "additionalProperties": false,
+      "description": "会话附属目录分组。",
+      "properties": {
+        "key": {
+          "description": "原始目录名（如 `plans`、`artifacts`、`outputs`、`jobs`）。",
+          "type": "string"
+        },
+        "label": {
+          "description": "本地化展示标签（如 `Plans · local://`）。",
+          "type": "string"
+        },
+        "path": {
+          "description": "磁盘绝对路径。",
+          "type": "string"
+        },
+        "resource_uri": {
+          "description": "对应的会话资源命名空间 URI（存在时前端可直接定位到会话文件树）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "space": {
+          "$ref": "#/$defs/SessionSpaceStats"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "path",
+        "space"
+      ],
+      "type": "object"
+    },
     "SessionInspectParams": {
       "additionalProperties": false,
       "properties": {
@@ -6261,6 +6330,97 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionInspectResult": {
+      "additionalProperties": false,
+      "description": "`/session` 响应：包含面向终端的本地化纯文本与面向富前端的结构化元数据。",
+      "properties": {
+        "cache": {
+          "$ref": "#/$defs/SessionSpaceStats"
+        },
+        "children": {
+          "$ref": "#/$defs/SessionSpaceStats"
+        },
+        "compressed": {
+          "type": "boolean"
+        },
+        "created_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "forked_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "groups": {
+          "items": {
+            "$ref": "#/$defs/SessionInspectGroup"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "own": {
+          "$ref": "#/$defs/SessionSpaceStats"
+        },
+        "parent_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sidecar_dir": {
+          "type": "string"
+        },
+        "text": {
+          "description": "本地化纯文本报告（供 TUI/CLI 输出与纯文本复制）。",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "transcript_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcript_path": {
+          "type": "string"
+        },
+        "transcript_state": {
+          "$ref": "#/$defs/SessionLogState"
+        },
+        "updated_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text",
+        "id",
+        "title",
+        "cwd",
+        "created_at_ms",
+        "updated_at_ms",
+        "transcript_path",
+        "transcript_bytes",
+        "transcript_state",
+        "compressed",
+        "sidecar_dir",
+        "groups",
+        "own",
+        "children",
+        "cache"
       ],
       "type": "object"
     },
@@ -6552,6 +6712,16 @@
         "acquired_at_ms"
       ],
       "type": "object"
+    },
+    "SessionLogState": {
+      "description": "会话日志文件的磁盘状态。",
+      "enum": [
+        "present",
+        "not_written",
+        "not_file",
+        "unreadable"
+      ],
+      "type": "string"
     },
     "SessionModelOverflowAction": {
       "description": "目标模型容不下当前上下文时 [`SessionSetModel`] 执行的动作。",
@@ -7188,6 +7358,31 @@
       "required": [
         "session_id",
         "permission"
+      ],
+      "type": "object"
+    },
+    "SessionSpaceStats": {
+      "additionalProperties": false,
+      "description": "某一类存储空间的统计。",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "incomplete": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "bytes"
       ],
       "type": "object"
     },
@@ -9293,6 +9488,68 @@
         }
       ]
     },
+    "ToolUsageCounts": {
+      "additionalProperties": false,
+      "description": "单个工具或总计的执行结果计数。",
+      "properties": {
+        "calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cancelled": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "completed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "denied": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "calls",
+        "completed",
+        "error",
+        "denied",
+        "cancelled",
+        "pending"
+      ],
+      "type": "object"
+    },
+    "ToolUsageRow": {
+      "additionalProperties": false,
+      "description": "单个工具的调用统计行。",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/ToolUsageCounts"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "counts"
+      ],
+      "type": "object"
+    },
     "TranscriptChildCall": {
       "additionalProperties": false,
       "description": "PTC 中由 JavaScript 发起的嵌套工具调用。",
@@ -11202,7 +11459,7 @@
           "$ref": "#/$defs/SessionDebugInfoParams"
         },
         "result": {
-          "type": "string"
+          "$ref": "#/$defs/SessionDebugInfoResult"
         },
         "type": "SessionDebugInfo"
       },
@@ -11247,7 +11504,7 @@
           "$ref": "#/$defs/SessionInspectParams"
         },
         "result": {
-          "type": "string"
+          "$ref": "#/$defs/SessionInspectResult"
         },
         "type": "SessionInspect"
       },

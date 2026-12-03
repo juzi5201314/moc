@@ -194,9 +194,14 @@ it("草稿技能状态原位更新，结束后保留且后续失败不覆盖先�
   expect(finished).not.toBe(first);
   expect(finished).toMatchObject({
     id: first.id,
-    kind: "status",
-    localCommand: true,
+    kind: "note",
+    command: "/compact-skills",
     tone: "info",
+    loading: false,
+    body: {
+      kind: "skills-compact",
+      data: { phase: "done" },
+    },
   });
   expect(useUi.getState().skillsWorking).toBeNull();
   expect(unsubscribe).toHaveBeenCalledOnce();
@@ -205,7 +210,12 @@ it("草稿技能状态原位更新，结束后保留且后续失败不覆盖先�
   const blocks = useTranscript.getState().bySession[draft.id].blocks;
   expect(blocks).toHaveLength(2);
   expect(blocks[0]).toEqual(finished);
-  expect(blocks[1]).toMatchObject({ kind: "status", localCommand: true, tone: "error" });
+  expect(blocks[1]).toMatchObject({
+    kind: "note",
+    command: "/compact-skills force",
+    tone: "error",
+    loading: false,
+  });
   expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
   expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
   expect(useTabs.getState().active).toBe(draft.id);

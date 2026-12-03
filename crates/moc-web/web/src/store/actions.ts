@@ -126,12 +126,10 @@ export function dispatchNext(sessionId: string): void {
 async function materialize(sessionId: string): Promise<string> {
   if (sessionId !== "draft-session") return sessionId;
   const draft = useSessions.getState().draftSession;
-  const localCommands =
+  const localNotes =
     useTranscript
       .getState()
-      .bySession[sessionId]?.blocks.filter(
-        (block) => block.kind === "status" && block.localCommand,
-      ) ?? [];
+      .bySession[sessionId]?.blocks.filter((block) => block.kind === "note") ?? [];
   const info = await newSession({
     cwd: draft?.cwd,
     model: draft?.model,
@@ -155,9 +153,9 @@ async function materialize(sessionId: string): Promise<string> {
     }
   }
   // 草稿升格时只迁移本地显示块，不把命令结果加入发送给模型的 input。
-  if (localCommands.length > 0) {
+  if (localNotes.length > 0) {
     useTranscript.getState().mutate(info.id, (view) => {
-      view.blocks.unshift(...localCommands);
+      view.blocks.unshift(...localNotes);
     });
   }
   useSessions.getState().setDraftSession(null);

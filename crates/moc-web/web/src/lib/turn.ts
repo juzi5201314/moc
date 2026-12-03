@@ -6,7 +6,7 @@
 import { firstChangedBlock } from "@/lib/block-changes";
 import { type MsgKey, t } from "@/lib/i18n";
 import { jobNeedsAttention } from "@/lib/job-view";
-import type { Block } from "@/lib/transcript-model";
+import type { Block, NoteBlock } from "@/lib/transcript-model";
 
 type UserBlock = Extract<Block, { kind: "user" }>;
 type TextBlock = Extract<Block, { kind: "text" }>;
@@ -20,12 +20,17 @@ export type Segment =
   | { kind: "text"; id: string; block: TextBlock }
   | { kind: "plan"; id: string; block: PlanBlock }
   | { kind: "notice"; id: string; block: StatusBlock }
+  | { kind: "compaction"; id: string; block: StatusBlock }
   | { kind: "job-notice"; id: string; blocks: Extract<Block, { kind: "job-notice" }>[] };
 
 export type Turn = {
-  /** 轮次 id：优先用用户块，续接轮（开头没有用户块）退回首个块的 id。 */
+  /** 轮次 id：优先用用户块或独立 note 块，续接轮退回首个块的 id。 */
   id: string;
   user?: UserBlock;
+  /** 独立成行的本地命令 Note（空闲态或前轮已收尾时触发）。 */
+  note?: NoteBlock;
+  /** 进行中回合期间触发的本地命令 Note：外置在 AssistantTurn 下方，不劈裂正在运行的轮次。 */
+  notes?: NoteBlock[];
   /** 思考 / 命令 / 工具 / 状态 / 计划等非正文块，按原顺序。 */
   activity: Block[];
   texts: TextBlock[];
@@ -52,8 +57,12 @@ function pushSegment(turn: Turn, block: Block): void {
     else turn.segments.push({ kind: "job-notice", id: block.id, blocks: [block] });
     return;
   }
+  if (block.kind === "status" && block.compaction) {
+    turn.segments.push({ kind: "compaction", id: block.id, block });
+    return;
+  }
   // 告警与错误不藏进折叠组：用户必须一眼看到。
-  if (block.kind === "status" && (block.tone !== "info" || block.localCommand)) {
+  if (block.kind === "status" && block.tone !== "info") {
     turn.segments.push({ kind: "notice", id: block.id, block });
     return;
   }
@@ -62,19 +71,43 @@ function pushSegment(turn: Turn, block: Block): void {
   else turn.segments.push({ kind: "activity", id: block.id, blocks: [block] });
 }
 
-export function groupTurns(blocks: Block[]): Turn[] {
+function groupTurnsWithStarts(blocks: Block[]): { turns: Turn[]; starts: number[] } {
   const turns: Turn[] = [];
+  const starts: number[] = [];
   let current: Turn | null = null;
 
-  for (const block of blocks) {
+  for (let offset = 0; offset < blocks.length; offset++) {
+    const block = blocks[offset];
     if (block.kind === "user") {
       current = { id: block.id, user: block, activity: [], texts: [], segments: [] };
       turns.push(current);
+      starts.push(offset);
+      continue;
+    }
+    if (block.kind === "note") {
+      // 进行中的模型轮次尚未收到 footer 时，不劈裂该轮，将 note 附挂到该轮外部末尾；
+      // 空闲态、空会话或上一轮已收尾（含独立 bash/note）时自成独立 Turn。
+      const attachToOpenTurn =
+        current !== null &&
+        !current.footer &&
+        current.activity[0]?.kind !== "bash" &&
+        (Boolean(current.user) ||
+          current.texts.length > 0 ||
+          current.activity.some((item) => item.kind !== "status"));
+      if (attachToOpenTurn && current) {
+        if (!current.notes) current.notes = [];
+        current.notes.push(block);
+      } else {
+        turns.push({ id: block.id, note: block, activity: [], texts: [], segments: [] });
+        starts.push(offset);
+        current = null;
+      }
       continue;
     }
     if (!current || block.kind === "bash") {
       current = { id: block.id, activity: [], texts: [], segments: [] };
       turns.push(current);
+      starts.push(offset);
     }
     if (block.kind === "footer") {
       current.footer = block;
@@ -90,7 +123,11 @@ export function groupTurns(blocks: Block[]): Turn[] {
     pushSegment(current, block);
   }
 
-  return turns;
+  return { turns, starts };
+}
+
+export function groupTurns(blocks: Block[]): Turn[] {
+  return groupTurnsWithStarts(blocks).turns;
 }
 
 /**
@@ -122,7 +159,7 @@ export function createTurnGrouper(): TurnGrouper {
       let index = Math.max(0, starts.length - 1);
       while (index > 0 && starts[index] > changed) index--;
       const begin = starts[index] ?? 0;
-      const tail = groupTurns(blocks.slice(begin));
+      const { turns: tail, starts: tailStarts } = groupTurnsWithStarts(blocks.slice(begin));
       if (
         index + tail.length !== turns.length ||
         tail.some((turn, offset) => group.ids[index + offset] !== turn.id)
@@ -133,10 +170,8 @@ export function createTurnGrouper(): TurnGrouper {
       for (const turn of tail) next.push(turn);
       turns = next;
       starts.length = index;
-      for (let offset = begin; offset < blocks.length; offset++) {
-        if (offset === begin || blocks[offset].kind === "user" || blocks[offset].kind === "bash") {
-          starts.push(offset);
-        }
+      for (const offset of tailStarts) {
+        starts.push(begin + offset);
       }
       group.changedIndex = index;
       previous = blocks;
@@ -363,9 +398,9 @@ export function workDurationMs(turn: Turn, final: TextBlock | undefined): number
   return turnDurationMs(turn);
 }
 
-/** 常显片段仅含计划卡与会话告警；后台任务异常随工作流折叠。 */
+/** 常显片段含计划卡、会话告警与上下文压缩分隔条；后台任务异常随工作流折叠。 */
 export function pinnedSegment(segment: Segment): boolean {
-  return segment.kind === "plan" || segment.kind === "notice";
+  return segment.kind === "plan" || segment.kind === "notice" || segment.kind === "compaction";
 }
 
 /** 「工作了」段：两段正文之间的全部活动与常显片段。 */
@@ -461,6 +496,7 @@ export function activitySnippet(block: Block, limit = 80): string {
     case "agent-result":
       return clip(block.body);
     case "status":
+    case "note":
       return clip(block.text);
     default:
       return "";

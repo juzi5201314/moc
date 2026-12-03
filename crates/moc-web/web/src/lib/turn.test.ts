@@ -140,6 +140,40 @@ describe("groupTurns", () => {
     expect(turns[0]?.user).toBeUndefined();
     expect(turns[0]?.id).toBe("t1");
   });
+
+  it("本地命令 Note 在空闲态独立成轮，进行中轮次外置不劈裂且增量分组一致", () => {
+    const group = createTurnGrouper();
+    const note = (id: string, command = "/debuginfo"): Block => ({
+      kind: "note",
+      id,
+      command,
+      tone: "info",
+      text: command,
+      atMs: 10,
+    });
+    const stream: Block[] = [
+      userBlock("u1"),
+      tool("read", { id: "t1", atMs: 2 }),
+      note("n-live"),
+      { kind: "text", id: "txt1", text: "完成", startMs: 3, endMs: 4 },
+      { kind: "footer", id: "f1", atMs: 5 },
+      note("n-idle", "/session"),
+      note("n-idle-2"),
+    ];
+    for (let end = 1; end <= stream.length; end++) {
+      const slice = stream.slice(0, end);
+      expect(group(slice)).toEqual(groupTurns(slice));
+    }
+    const turns = group(stream);
+    expect(turns.map((turn) => turn.id)).toEqual(["u1", "n-idle", "n-idle-2"]);
+    expect(turns[0]?.notes?.map((item) => item.id)).toEqual(["n-live"]);
+    expect(turns[1]?.note?.id).toBe("n-idle");
+    expect(turns[2]?.note?.id).toBe("n-idle-2");
+    // 清除中间独立 Note 后增量分组仍与全量一致。
+    const dismissed = stream.filter((block) => block.id !== "n-idle");
+    expect(group(dismissed)).toEqual(groupTurns(dismissed));
+    expect(group(dismissed).map((turn) => turn.id)).toEqual(["u1", "n-idle-2"]);
+  });
 });
 
 describe("summarizeActivity", () => {

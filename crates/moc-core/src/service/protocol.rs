@@ -869,7 +869,7 @@ impl AgentService for Core {
         &self,
         _ctx: RequestContext,
         params: moc_protocol::SessionDebugInfoParams,
-    ) -> Result<String, RpcError> {
+    ) -> Result<moc_protocol::SessionDebugInfoResult, RpcError> {
         debug_info::report(&self.inner, &params.session_id).await
     }
 
@@ -885,7 +885,7 @@ impl AgentService for Core {
         &self,
         _ctx: RequestContext,
         params: moc_protocol::SessionInspectParams,
-    ) -> Result<String, RpcError> {
+    ) -> Result<moc_protocol::SessionInspectResult, RpcError> {
         inspect::report(&self.inner, &params.session_id).await
     }
 

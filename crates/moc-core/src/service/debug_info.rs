@@ -3,12 +3,18 @@
 use super::{CoreInner, to_rpc};
 use crate::session::{entries::Entry, stored::StoredEntry};
 use moc_i18n::t;
-use moc_protocol::{RpcError, ToolStatus, TranscriptChildCall, TranscriptEntry};
+use moc_protocol::{
+    RpcError, SessionDebugInfoResult, ToolStatus, ToolUsageCounts, ToolUsageRow,
+    TranscriptChildCall, TranscriptEntry,
+};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
-pub(super) async fn report(inner: &CoreInner, session_id: &str) -> Result<String, RpcError> {
+pub(super) async fn report(
+    inner: &CoreInner,
+    session_id: &str,
+) -> Result<SessionDebugInfoResult, RpcError> {
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
     let (transcript, children, compactions) = {
         let state = record.state.lock().await;
@@ -24,7 +30,7 @@ pub(super) async fn report(inner: &CoreInner, session_id: &str) -> Result<String
     // 冻结的消息可能需要解码；不占用异步执行线程或持有会话状态锁。
     tokio::task::spawn_blocking(move || {
         let stats = collect(&transcript, &children);
-        render(stats, compactions)
+        build_result(stats, compactions)
     })
     .await
     .map_err(|error| to_rpc(crate::CoreError::Session(error.to_string())))
@@ -60,6 +66,17 @@ impl Counts {
         self.denied += other.denied;
         self.cancelled += other.cancelled;
         self.pending += other.pending;
+    }
+
+    fn to_dto(&self) -> ToolUsageCounts {
+        ToolUsageCounts {
+            calls: self.calls(),
+            completed: self.completed,
+            error: self.error,
+            denied: self.denied,
+            cancelled: self.cancelled,
+            pending: self.pending,
+        }
     }
 
     fn rate(&self) -> String {
@@ -119,7 +136,7 @@ fn collect<'a>(
     groups
 }
 
-fn render(groups: HashMap<&str, Counts>, compactions: usize) -> String {
+fn build_result(groups: HashMap<&str, Counts>, compactions: usize) -> SessionDebugInfoResult {
     let mut rows: Vec<_> = groups.into_iter().collect();
     rows.sort_unstable_by(|(left_name, left), (right_name, right)| {
         right
@@ -129,13 +146,23 @@ fn render(groups: HashMap<&str, Counts>, compactions: usize) -> String {
     });
     let mut text = t!("core.debug.title").into_owned();
     let mut total = Counts::default();
+    let mut tools = Vec::with_capacity(rows.len());
     for (name, counts) in rows {
         append_counts(&mut text, name, &counts);
+        tools.push(ToolUsageRow {
+            name: name.to_owned(),
+            counts: counts.to_dto(),
+        });
         total.merge(&counts);
     }
     append_counts(&mut text, &t!("core.debug.total"), &total);
     let _ = write!(text, "\n{}", t!("core.debug.compactions", n = compactions));
-    text
+    SessionDebugInfoResult {
+        text,
+        tools,
+        total: total.to_dto(),
+        compactions: compactions as u64,
+    }
 }
 
 fn append_counts(text: &mut String, name: &str, counts: &Counts) {
@@ -255,5 +282,12 @@ mod tests {
             .rate(),
             "—"
         );
+        let result = build_result(stats, 2);
+        assert_eq!(result.compactions, 2);
+        assert_eq!(result.tools.len(), 1);
+        assert_eq!(result.tools[0].name, "read");
+        assert_eq!(result.tools[0].counts.calls, 7);
+        assert_eq!(result.total.completed, 3);
+        assert!(result.text.contains("read: 7 calls"));
     }
 }

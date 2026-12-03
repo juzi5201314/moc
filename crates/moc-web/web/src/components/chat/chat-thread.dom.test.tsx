@@ -1136,3 +1136,77 @@ it.each([false, true])("中断原因与 Retry 常显，过程保持折叠，历�
     thread.unmount();
   }
 });
+
+it("本地命令 Note 渲染结构化视图，支持折叠/关闭，且不隐藏上一轮 Retry 与压缩分隔条", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  useI18n.setState({ locale: "zh" });
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u1", text: "分析代码", images: [], atMs: 1000 },
+    {
+      kind: "status",
+      id: "cmp-1",
+      tone: "info",
+      text: "Context 已压缩",
+      compaction: { phase: "done", method: "auto", tokensBefore: 120_000, tokensAfter: 24_000 },
+    },
+    { kind: "footer", id: "f1", atMs: 2000, finishReason: "Cancelled" },
+    {
+      kind: "note",
+      id: "note-debug",
+      command: "/debuginfo",
+      tone: "info",
+      text: "Tool Usage\nedit: 10 calls",
+      atMs: 3000,
+      refreshable: "debuginfo",
+      body: {
+        kind: "debug-info",
+        data: {
+          text: "Tool Usage\nedit: 10 calls",
+          compactions: 1,
+          tools: [
+            {
+              name: "edit",
+              counts: { calls: 10, completed: 7, error: 3, denied: 0, cancelled: 0, pending: 0 },
+            },
+          ],
+          total: { calls: 10, completed: 7, error: 3, denied: 0, cancelled: 0, pending: 0 },
+        },
+      },
+    },
+  ];
+  view.running = false;
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  // 上下文压缩分隔条常显，且独立 Note 不影响上一轮异常结束的 Retry 入口。
+  expect(thread.getByText("上下文已压缩")).toBeTruthy();
+  expect(thread.getByText(/120k → 24k/)).toBeTruthy();
+  expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
+  // `/debuginfo` 结构化表展示工具、成功率与压缩数，且无非零 Denied 时不显示 Denied 列。
+  expect(thread.getByText("/debuginfo")).toBeTruthy();
+  expect(thread.getByText("edit")).toBeTruthy();
+  expect(thread.getAllByText("70.0%").length).toBeGreaterThanOrEqual(1);
+  expect(thread.queryByText("Denied")).toBeNull();
+  // 折叠后隐藏表格并显示单行摘要，点击关闭从视图移除。
+  fireEvent.click(thread.getByRole("button", { name: /\/debuginfo/ }));
+  expect(thread.queryByText("edit")).toBeNull();
+  expect(thread.getByText(/10 calls · 70.0% success/)).toBeTruthy();
+  fireEvent.click(thread.getByRole("button", { name: "Dismiss" }));
+  expect(thread.queryByText("/debuginfo")).toBeNull();
+  expect(
+    useTranscript.getState().bySession[info.id].blocks.some((b) => b.id === "note-debug"),
+  ).toBe(false);
+  thread.unmount();
+});

@@ -1329,7 +1329,7 @@ export function ActivityGroup({
             return (
               <RowHeader
                 key={block.id}
-                verb={t("verb.status")}
+                verb={block.label ?? t("verb.status")}
                 target={block.text}
                 interactive={false}
                 open={false}

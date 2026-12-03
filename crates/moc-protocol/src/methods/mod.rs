@@ -64,7 +64,11 @@ pub mod workspace;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use session::{SessionDebugInfo, SessionDebugInfoParams, SessionInspect, SessionInspectParams};
+pub use session::{
+    SessionDebugInfo, SessionDebugInfoParams, SessionDebugInfoResult, SessionInspect,
+    SessionInspectGroup, SessionInspectParams, SessionInspectResult, SessionLogState,
+    SessionSpaceStats, ToolUsageCounts, ToolUsageRow,
+};
 pub use session::{SessionExport, SessionExportParams, SessionExportResult};
 
 pub use agent::{

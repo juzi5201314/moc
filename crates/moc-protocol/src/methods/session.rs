@@ -237,8 +237,10 @@ pub struct SessionUsage;
 
 mod inspection;
 pub use inspection::{
-    SessionDebugInfo, SessionDebugInfoParams, SessionExport, SessionExportParams,
-    SessionExportResult, SessionInspect, SessionInspectParams,
+    SessionDebugInfo, SessionDebugInfoParams, SessionDebugInfoResult, SessionExport,
+    SessionExportParams, SessionExportResult, SessionInspect, SessionInspectGroup,
+    SessionInspectParams, SessionInspectResult, SessionLogState, SessionSpaceStats,
+    ToolUsageCounts, ToolUsageRow,
 };
 
 mod context;

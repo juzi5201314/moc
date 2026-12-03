@@ -378,6 +378,21 @@ export function openFile(
   }
 }
 
+/** 会话空间命名空间定位：切到 Files Explorer 的 Session 根并展开对应 URI 目录。 */
+export function revealSessionNamespace(sessionId: string, uri: string): void {
+  usePanel.getState().setExplorer(sessionId, "files");
+  patch(sessionId, (current) => ({
+    ...current,
+    root: "session",
+    stackedView: "tree",
+    expanded: { ...current.expanded, [uri]: true },
+  }));
+  const root: FileRoot = { kind: "session", sessionId };
+  const files = session(useFiles.getState(), sessionId);
+  if (!files.nodes[""]?.children) void loadDir(sessionId, root, "");
+  void loadDir(sessionId, root, uri);
+}
+
 /** 目录引用：不开文件页签（read_path 拒绝目录），展开检查面板的 Files Explorer 并定位。 */
 export function revealDir(sessionId: string, path: string): void {
   usePanel.getState().setExplorer(sessionId, "files");
