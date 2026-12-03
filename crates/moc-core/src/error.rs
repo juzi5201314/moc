@@ -22,6 +22,8 @@ pub enum CoreError {
     Protocol(String),
     /// 无法在模型上下文窗口内安全继续。
     ContextOverflow(String),
+    /// 用户提交了当前模型不支持的图片输入。
+    UnsupportedImageInput,
     /// 操作已取消。
     Cancelled,
 }
@@ -37,6 +39,9 @@ impl std::fmt::Display for CoreError {
             Self::Protocol(text) => write!(f, "{}{text}", t!("core.err.prefix_protocol")),
             Self::ContextOverflow(text) => {
                 write!(f, "{}{text}", t!("core.err.prefix_overflow"))
+            }
+            Self::UnsupportedImageInput => {
+                f.write_str(t!("core.err.model_no_image_input").as_ref())
             }
             Self::Cancelled => f.write_str(t!("core.err.cancelled").as_ref()),
         }

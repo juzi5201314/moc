@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
@@ -8,6 +9,7 @@ import * as actions from "@/store/actions";
 import { buildAskResult, useAsk } from "@/store/ask";
 import { askDraftKey, useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
+import * as transcript from "@/store/transcript";
 import { useTranscript } from "@/store/transcript";
 import { ComposerBar } from "./composer-bar";
 
@@ -73,6 +75,11 @@ beforeEach(() => {
   if (!Element.prototype.scrollIntoView) {
     Element.prototype.scrollIntoView = () => {};
   }
+  // jsdom 不实现 Range 几何测量；异步图片读取期间 CodeMirror 会触发布局测量。
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
   useTranscript.setState((state) => ({
     ...state,
     bySession: { ...state.bySession, [SESSION_ID]: createView(sessionInfo()) },
@@ -101,6 +108,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   useAsk.setState({ byRequest: {} });
   useComposer.setState({ drafts: {}, pending: {} });
+  useConnection.setState({ config: null });
   useTranscript.setState((state) => {
     const bySession = { ...state.bySession };
     const asks = { ...state.asks };
@@ -344,4 +352,117 @@ it("Ask 补充文本引用隔离保存，删除后不带入回答", () => {
     buildAskResult(request, {}, useComposer.getState().drafts).answers[0].custom,
   ).toBeUndefined();
   expect(view.queryByRole("button", { name: "粘贴文本 #1" })).toBeNull();
+});
+
+it.each([false, true])("纯文本模型发送时保留图片，附带文字：%s", async (withText) => {
+  const send = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
+  const warning = vi.spyOn(toast, "warning").mockReturnValue("warning");
+  const setImageSupport = (supported: boolean) =>
+    useConnection.setState({
+      config: {
+        cwd: "/tmp/demo",
+        agents: [],
+        default_model: "gpt-test",
+        models: [
+          {
+            id: "gpt-test",
+            display_name: "测试模型",
+            inputs: supported ? ["text", "image"] : ["text"],
+          },
+        ],
+      },
+    });
+  setImageSupport(false);
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  const editor = view.container.querySelector(".cm-content") as HTMLElement;
+  // 纯文本模型下粘贴仍建立图片草稿，不上传为普通文件。
+  fireEvent.paste(editor, {
+    clipboardData: {
+      getData: () => "",
+      files: [new File(["image"], "shot.png", { type: "image/png" })],
+    },
+  });
+  await waitFor(() => expect(useComposer.getState().drafts[SESSION_ID]?.images).toHaveLength(1));
+  const image = useComposer.getState().drafts[SESSION_ID].images[0];
+  expect(useComposer.getState().drafts[SESSION_ID].files).toEqual([]);
+  expect(view.getByRole("alert").textContent).toBe(t("cb.images_disabled"));
+  expect(view.getByRole("alert").className).toContain("bg-warn/10");
+  expect(view.getByRole("button", { name: t("th.image_preview") }).className).toContain(
+    "grayscale",
+  );
+  expect(view.getByTitle(t("cb.model_no_images"))).toBeTruthy();
+  act(() => useComposer.getState().setText(SESSION_ID, withText ? "查看 #1" : "#1"));
+  fireEvent.click(view.getByRole("button", { name: t("cb.send") }));
+  if (withText) {
+    expect(send).toHaveBeenCalledWith(SESSION_ID, [{ type: "text", text: "查看" }], {});
+  } else {
+    expect(send).not.toHaveBeenCalled();
+  }
+  expect(warning).toHaveBeenCalledWith(t("cb.images_retained"));
+  expect(useComposer.getState().drafts[SESSION_ID].images).toEqual([image]);
+  expect(useComposer.getState().drafts[SESSION_ID].text).toBe("#1");
+
+  act(() => setImageSupport(true));
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(view.getByRole("button", { name: t("th.image_preview") }).className).not.toContain(
+    "grayscale",
+  );
+  fireEvent.click(view.getByRole("button", { name: t("cb.send") }));
+  expect(send).toHaveBeenLastCalledWith(
+    SESSION_ID,
+    [
+      { type: "text", text: "#1" },
+      { type: "image", source: image.source },
+    ],
+    {},
+  );
+  expect(useComposer.getState().drafts[SESSION_ID].images).toEqual([]);
+});
+
+it("Ask 回车不提交纯图片回答，有文字时提交回答并将图片留在普通输入框", () => {
+  const resolve = vi.spyOn(transcript, "resolveAsk");
+  const warning = vi.spyOn(toast, "warning").mockReturnValue("warning");
+  const request = multiAsk();
+  request.questions = request.questions.slice(0, 1);
+  useConnection.setState({
+    config: {
+      cwd: "/tmp/demo",
+      agents: [],
+      default_model: "gpt-test",
+      models: [{ id: "gpt-test", display_name: "纯文本模型", inputs: ["text"] }],
+    },
+  });
+  useTranscript.setState({ asks: { [SESSION_ID]: [request] } });
+  const key = askDraftKey(request.request_id, request.questions[0].id);
+  const image = {
+    id: "ask-image",
+    name: "shot.png",
+    source: { Url: "https://example.invalid/shot.png" },
+  };
+  useComposer.getState().restore(key, { text: "#1", images: [image], files: [] });
+  useComposer.getState().setText(SESSION_ID, "原有草稿");
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  const editor = view.container.querySelector(".cm-content") as HTMLElement;
+  fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+  expect(resolve).not.toHaveBeenCalled();
+  expect(warning).toHaveBeenCalledWith(t("cb.images_retained"));
+  expect(useComposer.getState().drafts[key].images).toEqual([image]);
+  act(() => useComposer.getState().setText(key, "补充文字 #1"));
+  fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+  expect(resolve).toHaveBeenCalledWith(SESSION_ID, request.request_id, {
+    answers: [{ id: request.questions[0].id, selected: [], custom: "补充文字" }],
+  });
+  expect(useComposer.getState().drafts[key]).toBeUndefined();
+  expect(useComposer.getState().drafts[SESSION_ID].text).toBe("原有草稿");
+  expect(useComposer.getState().drafts[SESSION_ID].images).toMatchObject([
+    { source: image.source },
+  ]);
 });

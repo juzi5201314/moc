@@ -44,7 +44,7 @@ vi.mock("./prefs", () => ({
 }));
 
 import { rpc } from "@/protocol/client";
-import { sendPrompt } from "./actions";
+import { dispatchNext, sendPrompt } from "./actions";
 import { toInput, useComposer } from "./composer";
 import { useConnection } from "./connection";
 import {
@@ -121,6 +121,59 @@ it("回退编辑保留图片及文件引用，重发时仍包含附件", async (
     { type: "image", source },
     { type: "file", path: "/tmp/notes.txt", name: "notes.txt" },
   ]);
+});
+
+it("新会话首次发送迁移保留图片，切换为纯文本模型后队列图片回到草稿", async () => {
+  useConnection.setState({
+    config: {
+      ...config,
+      models: [{ id: "p/old", display_name: "纯文本模型", inputs: ["text"] }],
+    },
+  });
+  const draft = createQuickSession();
+  const image = {
+    id: "image",
+    name: "shot.png",
+    source: { Url: "https://example.invalid/shot.png" },
+  };
+  useComposer.getState().restore(draft.id, { text: "#1", images: [image], files: [] });
+  vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/new") return previous;
+    if (method === "session/history")
+      return { type: "page", page: { entries: [], has_more: false } };
+    if (method === "session/list") return { sessions: [previous] };
+    return { jobs: [], plugins: [], agents: [], servers: [] };
+  });
+  await sendPrompt(draft.id, [{ type: "text", text: "只发送文字" }]);
+  expect(useComposer.getState().drafts[draft.id]).toBeUndefined();
+  expect(useComposer.getState().drafts[previous.id]).toMatchObject({ text: "#1", images: [image] });
+  vi.mocked(rpc.call).mockClear();
+  useComposer.getState().pushPending(previous.id, {
+    key: "queued-image",
+    kind: "queue",
+    text: "#1",
+    images: [image],
+    files: [],
+  });
+  useComposer.getState().pushPending(previous.id, {
+    key: "queued-text",
+    kind: "queue",
+    text: "下一条文字",
+    images: [],
+    files: [],
+  });
+  dispatchNext(previous.id);
+  await vi.waitFor(() =>
+    expect(rpc.call).toHaveBeenCalledWith("session/prompt", {
+      session_id: previous.id,
+      input: [{ type: "text", text: "下一条文字" }],
+    }),
+  );
+  expect(
+    vi.mocked(rpc.call).mock.calls.filter(([method]) => method === "session/prompt"),
+  ).toHaveLength(1);
+  expect(useComposer.getState().drafts[previous.id].images).toEqual([image]);
+  expect(useComposer.getState().pending[previous.id]).toEqual([]);
 });
 
 it("打开旧会话后新建草稿仍使用 core 的最近模型", () => {

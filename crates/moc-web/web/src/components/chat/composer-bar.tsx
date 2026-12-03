@@ -15,6 +15,7 @@ import {
   PenToolIcon,
   SquareIcon,
   Trash2Icon,
+  TriangleAlertIcon,
 } from "lucide-react";
 import { nanoid } from "nanoid";
 import { type DragEvent, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -28,6 +29,7 @@ import {
 } from "@/components/ai-elements/attachments";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import type { SketchResult } from "@/components/sketch/types";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import {
@@ -92,6 +94,8 @@ import {
   type Attachment as ComposerAttachment,
   type ComposerFile,
   type PendingItem,
+  retainDraftImages,
+  splitDraftImages,
   toInput,
   useComposer,
 } from "@/store/composer";
@@ -336,8 +340,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const isDraft = sessionId === "draft-session";
   const bashMode = !askExpanded && text.startsWith("!");
   const model = parseSelector(leadSelector(info?.model ?? ""), models).model;
-  // 模型没声明 inputs 时不拦，交给 core 校验。
-  const acceptsImages = !model?.inputs || model.inputs.includes("image");
+  // 目录尚未加载时交给 core 校验；已知模型未声明图片能力时按纯文本处理。
+  const acceptsImages = !model || Boolean(model.inputs?.includes("image"));
 
   const askAnsweredCount = useMemo(() => {
     if (!activeAsk) return 0;
@@ -831,10 +835,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     return id;
   };
 
-  /** 图片（模型支持时）作为图片输入并插入 `#N`；其余文件上传到会话目录、按路径引用。
+  /** 图片始终作为图片草稿并插入 `#N`；其余文件上传到会话目录、按路径引用。
    * 草稿会话还没有会话目录，文件留在浏览器里，发送时建出会话后再上传。 */
   const addFiles = async (selected: File[], targetKey = draftKey) => {
-    const pictures = acceptsImages ? selected.filter(isSupportedImageFile) : [];
+    const pictures = selected.filter(isSupportedImageFile);
     for (const file of selected) {
       if (pictures.includes(file)) continue;
       if (file.size > UPLOAD_MAX_BYTES) {
@@ -890,10 +894,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处。 */
   const applySketchResult = (result: SketchResult, replaceId?: string, targetKey = draftKey) => {
-    if (!acceptsImages) {
-      void addFiles([result.file], targetKey);
-      return;
-    }
     const source: ImageSource = {
       Base64: { media_type: result.mediaType, data: result.base64 },
     };
@@ -1046,8 +1046,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     alternate = false,
     mode: "queue" | "active" = alternate !== queueOnEnter ? "queue" : "active",
   ) => {
-    const trimmed = expandPastes(text.trim(), pastes);
     if (!canSend) return;
+    const outgoing = splitDraftImages({ text, images, files, pastes }, acceptsImages);
+    if (outgoing.keep.images.length > 0) toast.warning(t("cb.images_retained"));
+    const trimmed = expandPastes(outgoing.send.text.trim(), pastes);
+    const sendingImages = outgoing.send.images;
+    if (!trimmed && sendingImages.length === 0 && files.length === 0) return;
 
     if (bashMode && !attached) {
       const exclude = trimmed.startsWith("!!");
@@ -1074,8 +1078,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const dispatch = trimmed === "." ? "/retry" : trimmed;
     if (!attached && runSlash(sessionId, dispatch, commands, features)) return;
 
-    const input = toInput(trimmed, images, files);
-    useComposer.getState().clearDraft(sessionId);
+    const input = toInput(trimmed, sendingImages, files);
+    useComposer.getState().restore(sessionId, outgoing.keep);
     if (!running) {
       const uploads = files.filter((file) => !file.path);
       void sendPrompt(
@@ -1093,7 +1097,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       key: nanoid(),
       kind: queue ? "queue" : "steer",
       text: trimmed,
-      images,
+      images: sendingImages,
       files,
     };
     useComposer.getState().pushPending(sessionId, item);
@@ -1123,8 +1127,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         if (composer.pending[sessionId]?.some((entry) => entry.key === item.key)) {
           composer.removePending(sessionId, item.key);
           const current = composer.drafts[sessionId];
-          if (!current?.text && !current?.images.length && !current?.files.length)
-            composer.restore(sessionId, { text: trimmed, images, files });
+          if (current === outgoing.keep)
+            composer.restore(sessionId, { text, images, files, pastes });
         }
         toast.error(t("cb.steer_failed", { error: errorText(error) }));
       });
@@ -1164,14 +1168,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   /** 立即发送：空闲时直接发；运行中移到队首并中断当前轮，轮到后由 dispatchNext 发出。 */
   const sendPendingNow = (item: PendingItem) => {
     const composer = useComposer.getState();
+    const outgoing = splitDraftImages(item, acceptsImages);
+    if (outgoing.keep.images.length > 0) {
+      retainDraftImages(sessionId, outgoing.keep.images);
+      toast.warning(t("cb.images_retained"));
+    }
     composer.removePending(sessionId, item.key);
+    if (!outgoing.send.text && outgoing.send.images.length === 0 && item.files.length === 0) return;
+    composer.pushPending(sessionId, { ...item, ...outgoing.send, kind: "queue" }, true);
     if (!running) {
-      void sendPrompt(sessionId, toInput(item.text, item.images, item.files), {
-        mode: item.mode,
-      });
+      dispatchNext(sessionId);
       return;
     }
-    composer.pushPending(sessionId, item, true);
     void rpc
       .call("session/cancel", { session_id: sessionId })
       .catch((error) => toast.error(t("cb.interrupt_failed", { error: errorText(error) })));
@@ -1198,8 +1206,27 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   // ---------- Ask 作答动作 ----------
 
   const submitAsk = () => {
-    if (!activeAsk || !askAllAnswered || askUploading || reading) return;
-    const result = buildAskResult(activeAsk, askState.selected, useComposer.getState().drafts);
+    if (!activeAsk || reading) return;
+    const currentState = useAsk.getState().byRequest[activeAsk.request_id] ?? EMPTY_ASK_STATE;
+    const drafts = { ...useComposer.getState().drafts };
+    if (hasUploadingAskFiles(activeAsk, drafts)) return;
+    const retained: ComposerAttachment[] = [];
+    for (const question of activeAsk.questions) {
+      const key = askDraftKey(activeAsk.request_id, question.id);
+      const current = drafts[key];
+      if (!current) continue;
+      const outgoing = splitDraftImages(current, acceptsImages);
+      drafts[key] = outgoing.send;
+      retained.push(...outgoing.keep.images);
+    }
+    if (retained.length > 0) toast.warning(t("cb.images_retained"));
+    const missing = firstUnansweredIndex(activeAsk, currentState.selected, drafts);
+    if (missing !== -1) {
+      useAsk.getState().setIndex(activeAsk.request_id, missing);
+      return;
+    }
+    const result = buildAskResult(activeAsk, currentState.selected, drafts);
+    retainDraftImages(sessionId, retained);
     cleanupAskSession(activeAsk);
     resolveAsk(sessionId, activeAsk.request_id, result);
   };
@@ -1236,11 +1263,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const currentDrafts = useComposer.getState().drafts;
     const missing = firstUnansweredIndex(activeAsk, currentState.selected, currentDrafts);
     if (missing === -1) {
-      if (!hasUploadingAskFiles(activeAsk, currentDrafts) && !reading) {
-        const result = buildAskResult(activeAsk, currentState.selected, currentDrafts);
-        cleanupAskSession(activeAsk);
-        resolveAsk(sessionId, activeAsk.request_id, result);
-      }
+      submitAsk();
       return;
     }
     const nextIndex = askIndex + 1 < activeAsk.questions.length ? askIndex + 1 : missing;
@@ -1705,6 +1728,19 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
             />
 
+            {images.length > 0 && !acceptsImages && (
+              <div className="px-3 pt-3">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Alert variant="warning" className="px-3 py-2" tabIndex={0}>
+                      <TriangleAlertIcon />
+                      <AlertDescription>{t("cb.images_disabled")}</AlertDescription>
+                    </Alert>
+                  </TooltipTrigger>
+                  <TooltipContent>{t("cb.model_no_images")}</TooltipContent>
+                </Tooltip>
+              </div>
+            )}
             {images.length > 0 && (
               <Attachments variant="grid" className="px-3 pt-3">
                 {images.map((image, index) => (
@@ -1720,12 +1756,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                           url: imageUrl(image.source),
                         }}
                         onRemove={() => useComposer.getState().removeImage(draftKey, image.id)}
+                        data-disabled={!acceptsImages || undefined}
+                        title={!acceptsImages ? t("cb.model_no_images") : undefined}
                       >
                         <button
                           type="button"
                           onClick={() => setPreviewImage(image)}
                           aria-label={t("th.image_preview")}
-                          className="size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand"
+                          className={cn(
+                            "size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand",
+                            !acceptsImages && "opacity-40 grayscale",
+                          )}
                         >
                           <AttachmentPreview />
                         </button>

@@ -1433,6 +1433,7 @@ model_unknown_model = { zh = "model selector `%{selector}` 引用了不存在的
 provider_disabled = { zh = "model selector `%{selector}` 所属 provider `%{provider}` 已停用", en = "Provider `%{provider}` referenced by `%{selector}` is disabled" }
 model_disabled = { zh = "model selector `%{selector}` 中的 model `%{model}` 已停用", en = "Model `%{model}` referenced by `%{selector}` is disabled" }
 model_is_image_gen = { zh = "model `%{selector}` 已标记为 Image Gen，仅可在 Image Playground 中使用", en = "Model `%{selector}` is marked as Image Gen and can only be used in Image Playground" }
+model_no_image_input = { zh = "当前模型不支持图片输入，请切换到支持图片的模型或移除图片后重试。", en = "The current model does not support image input. Switch to a model that supports images or remove the images and try again." }
 model_unsupported_level = { zh = "model %{selector} 不支持 thinking 等级 %{level}；可在该 model 的 Thinking Levels 中调整", en = "Model %{selector} does not support thinking level %{level}; adjust it under Thinking Levels" }
 image_model_unknown_provider = { zh = "图片 model `%{selector}` 引用了不存在的 provider `%{provider}`", en = "Image model `%{selector}` references unknown provider `%{provider}`" }
 image_model_unknown_model = { zh = "图片 model `%{selector}` 引用了不存在的 model `%{model}`", en = "Image model `%{selector}` references unknown model `%{model}`" }

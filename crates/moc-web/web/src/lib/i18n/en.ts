@@ -188,6 +188,11 @@ export const en: Record<MsgKey, string> = {
   "cb.upload_failed": "Failed to upload {name}: {error}",
   "cb.too_large": "{name} exceeds the 512 MiB upload limit.",
   "cb.read_failed": "Failed to read {n} image(s).",
+  "cb.model_no_images":
+    "The current model does not support image input. Switch to a model that supports images to send them.",
+  "cb.images_disabled": "Images will stay in the composer and won't be sent",
+  "cb.images_retained":
+    "The current model does not support image input. Images were not sent and remain in the composer.",
   "cb.pasted_image": "pasted image",
   "cb.pasted_text": "粘贴文本",
   "cb.paste_stats": "{lines} 行 · {characters} 字符",

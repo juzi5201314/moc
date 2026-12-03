@@ -29,7 +29,11 @@ pub(crate) fn to_rpc(error: CoreError) -> RpcError {
         RpcErrorCode::SessionBusy
     } else if message.contains("SESSION_LOCKED") {
         RpcErrorCode::SessionLocked
-    } else if matches!(error, CoreError::Config(_)) || message.contains("INVALID_PARAMS") {
+    } else if matches!(
+        error,
+        CoreError::Config(_) | CoreError::UnsupportedImageInput
+    ) || message.contains("INVALID_PARAMS")
+    {
         RpcErrorCode::InvalidParams
     } else if message.contains("NotSupported") {
         RpcErrorCode::NotSupported

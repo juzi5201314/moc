@@ -251,6 +251,35 @@ export function askDraftKey(requestId: string, questionId: string): string {
   return `ask:${requestId}:${questionId}`;
 }
 
+/** 拆出本次可发送的内容；图片引用只从发送副本移除，原始图片留在草稿。 */
+export function splitDraftImages(
+  draft: Draft,
+  acceptsImages: boolean,
+): { send: Draft; keep: Draft } {
+  if (acceptsImages || draft.images.length === 0) return { send: draft, keep: EMPTY };
+  return {
+    send: {
+      ...draft,
+      text: remapImageRefs(draft.text, draft.images.length, () => null).trim(),
+      images: [],
+    },
+    keep: {
+      text: draft.images.map((_, index) => `#${index + 1}`).join(" "),
+      images: draft.images,
+      files: [],
+    },
+  };
+}
+
+/** 队列或 Ask 留下的图片并入普通草稿，保留已有正文、附件和图片编号。 */
+export function retainDraftImages(sessionId: string, images: Attachment[]): void {
+  if (images.length === 0) return;
+  const composer = useComposer.getState();
+  const current = composer.drafts[sessionId] ?? EMPTY;
+  const merged = absorbRefs(current, { text: "", images, files: [] });
+  composer.restore(sessionId, { ...merged, text: current.text });
+}
+
 /** 打包图片与已上传的按路径引用文件；Ask 补充附件与普通消息共用同一协议片段。 */
 export function toAttachments(images: Attachment[], files: ComposerFile[]): InputPart[] {
   const parts: InputPart[] = [];

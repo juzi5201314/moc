@@ -35,20 +35,16 @@ pub(crate) async fn project_input(
                 .await?;
             }
             InputPart::Image { source, detail } => {
+                if !accepts_image {
+                    return Err(crate::CoreError::UnsupportedImageInput);
+                }
                 images += 1;
                 content.push(ContentPart::Text(
                     crate::resources::attach::wrap_image_label(images),
                 ));
-                content.push(if accepts_image {
-                    ContentPart::Image {
-                        source: normalize_image_source(source, cwd).await?,
-                        detail,
-                    }
-                } else {
-                    ContentPart::Text(
-                        "[The user provided an image, but the current model does not support image input]"
-                            .into(),
-                    )
+                content.push(ContentPart::Image {
+                    source: normalize_image_source(source, cwd).await?,
+                    detail,
                 });
             }
             InputPart::File { path, name } => {
@@ -63,6 +59,9 @@ pub(crate) async fn project_input(
                             path.display()
                         ))
                     })?;
+                if !accepts_image && image_media_type(&path.to_string_lossy()).is_some() {
+                    return Err(crate::CoreError::UnsupportedImageInput);
+                }
                 content.push(ContentPart::Text(crate::resources::attach::wrap_reference(
                     &path.display().to_string(),
                     &name,
@@ -100,7 +99,7 @@ async fn normalize_image_source(
     cwd: &Path,
 ) -> Result<moc_llm::ImageSource, crate::CoreError> {
     match source {
-        moc_llm::ImageSource::Url(url) if url.starts_with('@') => load_local_image(&url, cwd)
+        moc_llm::ImageSource::Url(url) if url.starts_with('@') => load_local_image(&url, cwd, true)
             .await?
             .ok_or_else(|| crate::CoreError::Tool(format!("image file not found: {}", &url[1..]))),
         source => Ok(source),
@@ -145,7 +144,7 @@ async fn append_text_with_references(
         index = end;
         let token = &text[start..end];
         // 图片附件沿用原逻辑：token 从正文移除，换成图片块。
-        if accepts_image && let Some(image) = load_local_image(token, cwd).await? {
+        if let Some(image) = load_local_image(token, cwd, accepts_image).await? {
             push_text(content, &text[cursor..start]);
             content.push(ContentPart::Image {
                 source: image,
@@ -269,6 +268,7 @@ fn push_text(content: &mut Vec<ContentPart>, text: &str) {
 async fn load_local_image(
     token: &str,
     cwd: &Path,
+    accepts_image: bool,
 ) -> Result<Option<moc_llm::ImageSource>, crate::CoreError> {
     let raw_path = token.strip_prefix('@').unwrap_or_default();
     let Some(media_type) = image_media_type(raw_path) else {
@@ -290,6 +290,9 @@ async fn load_local_image(
             )));
         }
     };
+    if !accepts_image {
+        return Err(crate::CoreError::UnsupportedImageInput);
+    }
     if metadata.len() > crate::tools::read::MAX_IMAGE_FILE_BYTES {
         return Err(crate::CoreError::Tool(format!(
             "{}: image is {} bytes and exceeds the 20 MiB image input limit; crop or downscale it first",
@@ -710,7 +713,9 @@ thinkingBudget = 0
         .expect("写入配置");
         let config = crate::ResolvedConfig::load(&boot).expect("加载配置");
         // 未指定等级时沿用默认关闭（thinkingBudget = 0）。
-        let default_model = config.resolve_model("g/gemini-2.5-flash").expect("解析默认");
+        let default_model = config
+            .resolve_model("g/gemini-2.5-flash")
+            .expect("解析默认");
         assert_eq!(default_model.thinking_level, crate::ThinkingLevel::Off);
 
         // 会话显式开启思考时，必须切到 thinkingBudget = -1 而非发送 Gemini 2.5 不支持的 thinkingLevel。
@@ -758,7 +763,7 @@ thinkingBudget = 0
     }
 
     #[tokio::test]
-    async fn unsupported_images_become_text_and_local_paths_become_base64() {
+    async fn unsupported_images_are_rejected_and_local_paths_become_base64() {
         let image = || InputPart::Image {
             source: ImageSource::Url("https://example.invalid/image.png".into()),
             detail: None,
@@ -767,15 +772,13 @@ thinkingBudget = 0
         let cwd = dir.path().join("repo");
         let unsupported = project_input(vec![image()], false, &cwd, &anchors, &config)
             .await
-            .expect("图片投影成功");
+            .expect_err("不支持图片时应拒绝输入");
+        assert!(matches!(
+            unsupported,
+            crate::CoreError::UnsupportedImageInput
+        ));
         // 每张图前面紧挨一个 `#N` 标签块，正文里的 `#N` 由此对上第 N 张图。
         let label = crate::resources::attach::wrap_image_label(1);
-        assert!(matches!(&unsupported.content[0], ContentPart::Text(text) if *text == label));
-        assert!(matches!(
-            &unsupported.content[1],
-            ContentPart::Text(text)
-                if text == "[The user provided an image, but the current model does not support image input]"
-        ));
         let supported = project_input(vec![image(), image()], true, &cwd, &anchors, &config)
             .await
             .expect("图片投影成功");

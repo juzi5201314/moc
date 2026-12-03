@@ -601,3 +601,80 @@ async fn invalid_image_is_rejected_before_persisting_user_message() {
     );
     h.close().await;
 }
+
+/// 纯文本模型拒绝整条含图片的输入，错误可见且不会落库或请求上游。
+#[tokio::test]
+async fn unsupported_image_is_rejected_before_persisting_user_message() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(text_stream("文本可继续"), "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    std::fs::write(h.root.path().join("work/shot.png"), b"png-bytes").unwrap();
+    for part in [
+        InputPart::Image {
+            source: moc_llm::ImageSource::Url("https://example.invalid/image.png".into()),
+            detail: None,
+        },
+        InputPart::Image {
+            source: moc_llm::ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: "cG5nLWJ5dGVz".into(),
+            },
+            detail: None,
+        },
+        InputPart::Text {
+            text: "@shot.png".into(),
+        },
+        InputPart::File {
+            path: "shot.png".into(),
+            name: "截图.png".into(),
+        },
+    ] {
+        let error = h
+            .client
+            .call::<SessionPrompt>(PromptParams {
+                session_id: id.clone(),
+                input: vec![
+                    InputPart::Text {
+                        text: "查看这张图片".into(),
+                    },
+                    part,
+                ],
+                mode: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+            .expect_err("不支持图片时必须拒绝整条输入");
+        let moc_protocol::RpcCallError::Rpc(error) = error else {
+            panic!("应收到明确的 RPC 错误");
+        };
+        assert_eq!(error.code, RpcErrorCode::InvalidParams.code());
+        assert!(
+            error.message.contains("当前模型不支持图片输入"),
+            "{error:?}"
+        );
+        assert!(h.load(&id).await.entries.is_empty(), "被拒绝的消息不得落库");
+        assert!(
+            upstream.received_requests().await.unwrap().is_empty(),
+            "不得请求上游"
+        );
+    }
+    assert_eq!(
+        h.prompt(&id, "仅发送文字").await.message.text(),
+        "文本可继续"
+    );
+    h.close().await;
+}

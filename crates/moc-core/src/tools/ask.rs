@@ -16,10 +16,6 @@ use crate::session::state::SessionState;
 
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, schema};
 
-/// 模型不支持图片输入时 `project_input` 插入的降级占位文本。
-const UNSUPPORTED_IMAGE_TEXT: &str =
-    "[The user provided an image, but the current model does not support image input]";
-
 /// `run_ask` 投影 `@` 路径与多模态附件所需的会话上下文。
 pub(crate) struct AskRunContext<'a> {
     pub cwd: &'a Path,
@@ -229,7 +225,8 @@ async fn format_ask_answers(
             continue;
         }
 
-        let mut parts = Vec::with_capacity(answer.attachments.len() + usize::from(custom.is_some()));
+        let mut parts =
+            Vec::with_capacity(answer.attachments.len() + usize::from(custom.is_some()));
         if let Some(text) = custom {
             parts.push(InputPart::Text {
                 text: text.to_owned(),
@@ -255,7 +252,6 @@ async fn format_ask_answers(
                 let mut blocks = Vec::new();
                 let mut file_refs = Vec::new();
                 let mut image_indices = Vec::new();
-                let mut dropped_images = 0usize;
 
                 for part in message.content.iter() {
                     match part {
@@ -274,8 +270,6 @@ async fn format_ask_answers(
                                     file_refs.push(reference.to_owned());
                                 }
                                 blocks.push(text.clone());
-                            } else if text == UNSUPPORTED_IMAGE_TEXT {
-                                dropped_images += 1;
                             } else {
                                 plain_parts.push(text.as_str());
                             }
@@ -303,12 +297,6 @@ async fn format_ask_answers(
                     };
                     note_parts.push(marker);
                 }
-                if dropped_images > 0 {
-                    note_parts.push(
-                        "[Image unavailable: current model does not support image input]"
-                            .to_owned(),
-                    );
-                }
                 if note_parts.is_empty() && !file_refs.is_empty() {
                     note_parts.push(file_refs.join(", "));
                 }
@@ -329,10 +317,15 @@ async fn format_ask_answers(
                     let mapping = image_indices
                         .iter()
                         .enumerate()
-                        .map(|(local, global)| format!("#{} -> tool result image #{global}", local + 1))
+                        .map(|(local, global)| {
+                            format!("#{} -> tool result image #{global}", local + 1)
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    blocks.push(format!("[Image references for \"{}\": {mapping}]", question.id));
+                    blocks.push(format!(
+                        "[Image references for \"{}\": {mapping}]",
+                        question.id
+                    ));
                 }
 
                 if !blocks.is_empty() {
@@ -343,6 +336,9 @@ async fn format_ask_answers(
                         attached_sections.push(format!("[{}]\n{joined}", question.id));
                     }
                 }
+            }
+            Err(error @ crate::CoreError::UnsupportedImageInput) => {
+                return ToolError::new("E_IMAGE_UNSUPPORTED", error.to_string()).into_outcome();
             }
             Err(error) => {
                 let note = match custom {
@@ -876,7 +872,10 @@ mod tests {
         let crate::tools::ToolOutput::Text(text) = outcome.content else {
             panic!("预期文本输出");
         };
-        assert!(text.contains("q1: A (按 #1 与 @note.txt 调整 [Image #1])"), "{text}");
+        assert!(
+            text.contains("q1: A (按 #1 与 @note.txt 调整 [Image #1])"),
+            "{text}"
+        );
         assert!(text.contains("q2: 看 #1 和 #spec.md [Image #2]"), "{text}");
         assert!(text.contains("Attached context:"), "{text}");
         assert!(text.contains("referenced via at"), "{text}");

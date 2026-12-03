@@ -5,6 +5,7 @@
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
+import { leadSelector, parseSelector } from "@/lib/models";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
 import { RpcError } from "@/protocol/errors";
@@ -18,7 +19,15 @@ import type {
   SessionLoadResult,
   SessionPlanApproveResult,
 } from "@/protocol/types";
-import { type ComposerFile, type Draft, toInput, useComposer } from "./composer";
+import {
+  type ComposerFile,
+  type Draft,
+  retainDraftImages,
+  splitDraftImages,
+  toInput,
+  useComposer,
+} from "./composer";
+import { selectModels, useConnection } from "./connection";
 import {
   newSession,
   openSession,
@@ -114,12 +123,25 @@ export function dispatchNext(sessionId: string): void {
   if (dispatchPaused(useUi.getState()) || ownPrompts.has(sessionId)) return;
   const view = useTranscript.getState().bySession[sessionId];
   if (!view || view.running || view.readOnly) return;
-  const next = (useComposer.getState().pending[sessionId] ?? []).find(
-    (item) => item.kind === "queue",
-  );
-  if (!next) return;
-  useComposer.getState().removePending(sessionId, next.key);
-  void sendPrompt(sessionId, toInput(next.text, next.images, next.files), { mode: next.mode });
+  const model = parseSelector(
+    leadSelector(view.info.model),
+    selectModels(useConnection.getState()),
+  ).model;
+  const acceptsImages = !model || Boolean(model.inputs?.includes("image"));
+  for (const next of useComposer.getState().pending[sessionId] ?? []) {
+    if (next.kind !== "queue") continue;
+    useComposer.getState().removePending(sessionId, next.key);
+    const outgoing = splitDraftImages(next, acceptsImages);
+    if (outgoing.keep.images.length > 0) {
+      retainDraftImages(sessionId, outgoing.keep.images);
+      toast.warning(t("cb.images_retained"));
+    }
+    const { text, images, files } = outgoing.send;
+    const input = toInput(text, images, files);
+    if (input.length === 0) continue;
+    void sendPrompt(sessionId, input, { mode: next.mode });
+    return;
+  }
 }
 
 /** 草稿会话首次发送时向 core 创建真实会话，返回可用的会话 id。 */
@@ -157,6 +179,12 @@ async function materialize(sessionId: string): Promise<string> {
     useTranscript.getState().mutate(info.id, (view) => {
       view.blocks.unshift(...localNotes);
     });
+  }
+  const composer = useComposer.getState();
+  const remaining = composer.drafts[sessionId];
+  if (remaining) {
+    composer.restore(info.id, remaining);
+    composer.deleteDrafts([sessionId]);
   }
   useSessions.getState().setDraftSession(null);
   useTabs.getState().replace("draft-session", info.id);
