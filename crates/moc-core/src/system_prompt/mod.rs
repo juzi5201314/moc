@@ -35,7 +35,9 @@ use crate::config::model::ResolvedModel;
 const DEFAULT_INTRO: &str = "You are a precise software-engineering agent working in the user's local workspace through tools.";
 /// 全局渲染契约独立于身份；主会话与旁路问答共用，自定义身份不覆盖它。
 const VISUAL_GUIDE: &str = "Use inline ```mermaid for flows/sequences/states/dependencies; ```svg for layouts/mockups/geometry Mermaid cannot express. Don't repeat diagrams in prose.\nSVG: colors only currentColor or var(--NAME), NAME=fg/muted/border/surface/accent/success/warning/error; no background/scripts/animation/foreignObject/external hrefs.";
-/// WebUI 嵌入式交互组件能力声明：仅在启用了组件的顶层 webui 会话作为 Project 片段注入。
+/// WebUI 媒体渲染基础能力声明：只要处于顶层 webui 会话即注入，与是否启用 widget 无关。
+pub const WEBUI_MEDIA_PIECE: &str = "WebUI renders local and session images inline in Markdown (`![alt](path)` for workspace/absolute paths or `![alt](artifact://...)` for session artifacts); embed images directly when showing screenshots or visual output, and link audio/video/files with `[label](path)` or `artifact://...` to open in the inspector.";
+/// WebUI 嵌入式交互组件能力声明：仅在启用了组件的顶层 webui 会话追加到 `webui render` 片段。
 /// 详细语法、沙盒与主题契约按需由 `tool://widget` 提供，避免在普通编码对话里常驻整段规范。
 pub const WEB_WIDGET_PIECE: &str = "WebUI renders interactive HTML/CSS/JS widgets flush inside the chat stream (inline fenced `widget` blocks or session files at `artifact://widgets/<name>.html`). Use only when interactivity, live simulation, visual comparison, calculation, data exploration, or a runnable UI demo adds clear value over text, tables, `mermaid`, or `svg` (or when requested); never wrap static diagrams or plain code examples. Read `tool://widget` before emitting your first widget for the syntax, local Tailwind v4 runtime, theme tokens, bridge API, and layout contract.";
 /// 模型写给用户看的文本的语言要求；语言名按 `language` 配置解析后拼接。
@@ -91,7 +93,7 @@ pub const PIECE_REPO_RULES: &str = "repo rules";
 pub const PIECE_SKILLS: &str = "skills";
 pub const PIECE_PLUGINS: &str = "plugins";
 pub const PIECE_SUBAGENT: &str = "subagent";
-pub const PIECE_WEB_WIDGET: &str = "web widget";
+pub const PIECE_WEBUI_RENDER: &str = "webui render";
 pub const PIECE_ENVIRONMENT: &str = "environment";
 pub const PIECE_APPEND: &str = "append";
 
@@ -135,6 +137,7 @@ pub fn build(
     tool_declarations: &str,
     plugins: &str,
     subagent: Option<&str>,
+    webui: bool,
     web_widgets: bool,
 ) -> SystemPrompt {
     compose(pieces(
@@ -147,6 +150,7 @@ pub fn build(
         tool_declarations,
         plugins,
         subagent,
+        webui,
         web_widgets,
     ))
 }
@@ -184,6 +188,7 @@ pub fn pieces(
     tool_declarations: &str,
     plugins: &str,
     subagent: Option<&str>,
+    webui: bool,
     web_widgets: bool,
 ) -> Vec<PromptPiece> {
     let mut sections = Vec::new();
@@ -286,12 +291,17 @@ pub fn pieces(
             text: subagent.to_owned(),
         });
     }
-    if web_widgets && subagent.is_none() {
+    if webui && subagent.is_none() {
+        let text = if web_widgets {
+            format!("{WEBUI_MEDIA_PIECE}\n\n{WEB_WIDGET_PIECE}")
+        } else {
+            WEBUI_MEDIA_PIECE.to_owned()
+        };
         sections.push(PromptPiece {
             title: "system",
-            name: PIECE_WEB_WIDGET,
+            name: PIECE_WEBUI_RENDER,
             scope: PieceScope::Project,
-            text: WEB_WIDGET_PIECE.to_owned(),
+            text,
         });
     }
     sections.push(environment_piece(config, model, cwd));
@@ -566,6 +576,7 @@ mod tests {
             "",
             None,
             false,
+            false,
         )
         .into_iter()
         .find(|piece| piece.name == PIECE_TOOL_POLICY)
@@ -620,6 +631,7 @@ mod tests {
             "",
             None,
             false,
+            false,
         );
         assert_eq!(off_prompt.static_prefix, vec![4]);
         assert!(!prompt_text(&off_prompt).contains(MOC_CO_AUTHOR_TRAILER));
@@ -636,6 +648,7 @@ mod tests {
             "",
             "",
             None,
+            false,
             false,
         );
         assert_eq!(on_prompt.static_prefix, vec![5]);
@@ -700,6 +713,7 @@ mod tests {
             "",
             None,
             false,
+            false,
         );
         let text = prompt_text(&prompt);
         assert!(text.starts_with(DEFAULT_INTRO));
@@ -743,6 +757,7 @@ mod tests {
                 "",
                 None,
                 false,
+                false,
             );
             let text = prompt_text(&prompt);
             assert!(
@@ -771,6 +786,7 @@ mod tests {
             "",
             "",
             None,
+            false,
             false,
         );
         let blocks = blocks(&prompt);
@@ -801,6 +817,7 @@ mod tests {
             "",
             None,
             false,
+            false,
         );
         let blocks = blocks(&prompt);
         let declarations = blocks
@@ -811,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn web_widget_piece_is_project_scoped_and_omitted_for_subagents() {
+    fn webui_render_piece_is_project_scoped_and_omitted_for_subagents() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let cwd = directory.path().join("repo");
         let home = directory.path().join("home");
@@ -829,8 +846,35 @@ mod tests {
             "",
             None,
             false,
+            false,
         );
+        assert!(!prompt_text(&off).contains(WEBUI_MEDIA_PIECE));
         assert!(!prompt_text(&off).contains("tool://widget"));
+
+        let media_only = build(
+            &config,
+            &model,
+            &cwd,
+            &[],
+            &crate::skills::SkillIndex::empty(),
+            "",
+            "",
+            "",
+            None,
+            true,
+            false,
+        );
+        assert_eq!(media_only.static_prefix, off.static_prefix);
+        let media_blocks = blocks(&media_only);
+        let media_idx = media_blocks
+            .iter()
+            .position(|block| block == WEBUI_MEDIA_PIECE)
+            .expect("webui render 媒体片段");
+        assert!(
+            media_idx >= media_only.static_prefix[0],
+            "webui render 必须落在 Project 作用域，不能分裂静态前缀缓存"
+        );
+        assert!(!prompt_text(&media_only).contains("tool://widget"));
 
         let on = build(
             &config,
@@ -843,16 +887,17 @@ mod tests {
             "",
             None,
             true,
+            true,
         );
         assert_eq!(on.static_prefix, off.static_prefix);
         let on_blocks = blocks(&on);
         let widget_idx = on_blocks
             .iter()
-            .position(|block| block == WEB_WIDGET_PIECE)
-            .expect("web widget 片段");
+            .position(|block| block.contains(WEBUI_MEDIA_PIECE) && block.contains(WEB_WIDGET_PIECE))
+            .expect("webui render 完整片段");
         assert!(
             widget_idx >= on.static_prefix[0],
-            "web widget 必须落在 Project 作用域，不能分裂静态前缀缓存"
+            "webui render 必须落在 Project 作用域，不能分裂静态前缀缓存"
         );
 
         let subagent = build(
@@ -866,7 +911,9 @@ mod tests {
             "",
             Some("<subagent>child</subagent>"),
             true,
+            true,
         );
+        assert!(!prompt_text(&subagent).contains(WEBUI_MEDIA_PIECE));
         assert!(!prompt_text(&subagent).contains("tool://widget"));
     }
 
@@ -897,6 +944,7 @@ mod tests {
             "",
             "",
             None,
+            false,
             false,
         );
         let text = prompt_text(&prompt);
