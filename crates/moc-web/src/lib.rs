@@ -201,6 +201,7 @@ fn routes(state: AppState) -> Router {
 }
 
 /// 页面只加载自身资源；连接层放行回环 WebSocket（`ws` 直连在 'self' 之外的兜底）。
+/// IPv6 回环 `[::1]` 不写入主机源：CSP 主机名只允许字母、数字与连字符，写进去会被浏览器整条忽略并在控制台报错。
 /// `frame-src 'self'` 仅允许内嵌同源 `/widget-host` 沙盒宿主页；`frame-ancestors 'none'` 禁止被外站嵌套。
 const CSP: &str = concat!(
     "default-src 'self'",
@@ -208,7 +209,7 @@ const CSP: &str = concat!(
     "; style-src 'self' 'unsafe-inline'",
     "; img-src 'self' data: blob: https: http:",
     "; font-src 'self' data:",
-    "; connect-src 'self' ws://127.0.0.1:* ws://localhost:* ws://[::1]:* wss://127.0.0.1:* wss://localhost:* wss://[::1]:*",
+    "; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:*",
     "; object-src 'none'",
     "; frame-src 'self'",
     "; base-uri 'self'",
