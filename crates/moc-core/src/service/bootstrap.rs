@@ -56,7 +56,7 @@ impl Core {
     ///
     /// rewind/reask 共用——孤儿代理的收尾投递会污染截断后的历史、也会作废
     /// 前滚尾部；redo 接回引用后标记摘除，但已停的代理不会复活。
-    pub(super) async fn stop_orphaned_agents(&self, ctx: &RequestContext, session_id: &str) {
+    pub(super) async fn stop_orphaned_agents(&self, session_id: &str) {
         let orphaned = self.inner.sessions.orphan_marks(session_id).await;
         if orphaned.is_empty() {
             return;
@@ -78,17 +78,15 @@ impl Core {
         };
         // 与 finish 的正常收尾同样推送状态变化，前端能立刻看到停杀结果。
         for info in stopped {
-            let _ = ctx
-                .updates()
-                .emit(
-                    session_id.to_owned(),
-                    SessionUpdate::AgentStatusChanged {
-                        agent_id: info.id,
-                        status: info.status,
-                        last_message: info.last_message,
-                    },
-                )
-                .await;
+            self.inner.publish_session_update(
+                session_id,
+                None,
+                SessionUpdate::AgentStatusChanged {
+                    agent_id: info.id,
+                    status: info.status,
+                    last_message: info.last_message,
+                },
+            );
         }
     }
 
@@ -234,45 +232,132 @@ impl Core {
         let sessions = Arc::new(SessionTable::new(resolved.session.dir.clone(), true));
         let browser =
             moc_browser::BrowserManager::new(resolved.tools.browser.to_runtime_config(&resolved.home));
-        Ok(Arc::new(Self {
-            inner: Arc::new(CoreInner {
-                config: RwLock::new(resolved),
-                boot: config.clone(),
-                config_write: Mutex::new(()),
-                config_epoch: tokio::sync::RwLock::new(()),
-                provider_gates: RwLock::new(HashMap::new()),
-                client: config.client,
-                context_views: parking_lot::Mutex::new(context::Views::default()),
-                history_transfers: parking_lot::Mutex::new(history::Transfers::default()),
-                sessions,
-                tools: ToolRegistry::new(),
-                capabilities: RwLock::new(HashMap::new()),
-                runtimes: Mutex::new(HashMap::new()),
-                project_configs: RwLock::new(HashMap::new()),
-                mcp_managers: Mutex::new(HashMap::new()),
-                mcp_config_errors: RwLock::new(HashMap::new()),
-                mcp_status_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
-                mcp_watchers: Mutex::new(tokio::task::JoinSet::new()),
-                skill_indexes: RwLock::new(HashMap::new()),
-                plugin_hosts: Mutex::new(HashMap::new()),
-                ptc_host: Mutex::new(None),
-                agents: Mutex::new(crate::agents::AgentRegistry::default()),
-                agent_presets: crate::agents::PresetRegistry::with_builtins(),
-                agent_tasks: Mutex::new(tokio::task::JoinSet::new()),
-                prompts: Mutex::new(tokio::task::JoinSet::new()),
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                sandbox_support,
-                web_state_sinks: parking_lot::Mutex::new(HashMap::new()),
-                git_switch_lock: Mutex::new(()),
-                browser,
-                browser_fanout_started: std::sync::atomic::AtomicBool::new(false),
-            }),
-        }))
+        let inner = Arc::new(CoreInner {
+            config: RwLock::new(resolved),
+            boot: config.clone(),
+            config_write: Mutex::new(()),
+            config_epoch: tokio::sync::RwLock::new(()),
+            provider_gates: RwLock::new(HashMap::new()),
+            client: config.client,
+            context_views: parking_lot::Mutex::new(context::Views::default()),
+            history_transfers: parking_lot::Mutex::new(history::Transfers::default()),
+            sessions,
+            tools: ToolRegistry::new(),
+            next_connection: std::sync::atomic::AtomicU64::new(1),
+            capabilities: RwLock::new(HashMap::new()),
+            clients: RwLock::new(HashMap::new()),
+            global_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            session_hubs: parking_lot::Mutex::new(HashMap::new()),
+            session_epochs: parking_lot::Mutex::new(HashMap::new()),
+            operations: Arc::new(super::operation::OperationRegistry::default()),
+            interactions: Arc::new(super::interactions::InteractionRegistry::default()),
+            skills_compact: parking_lot::Mutex::new(None),
+            runtimes: Mutex::new(HashMap::new()),
+            project_configs: RwLock::new(HashMap::new()),
+            mcp_managers: Mutex::new(HashMap::new()),
+            mcp_config_errors: RwLock::new(HashMap::new()),
+            mcp_status_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            mcp_watchers: Mutex::new(tokio::task::JoinSet::new()),
+            skill_indexes: RwLock::new(HashMap::new()),
+            plugin_hosts: Mutex::new(HashMap::new()),
+            ptc_host: Mutex::new(None),
+            agents: Mutex::new(crate::agents::AgentRegistry::default()),
+            agent_presets: crate::agents::PresetRegistry::with_builtins(),
+            agent_tasks: Mutex::new(tokio::task::JoinSet::new()),
+            prompts: Mutex::new(tokio::task::JoinSet::new()),
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            sandbox_support,
+            web_state_sinks: parking_lot::Mutex::new(HashMap::new()),
+            git_switch_lock: Mutex::new(()),
+            browser,
+            browser_fanout_started: std::sync::atomic::AtomicBool::new(false),
+        });
+        let weak_inner = Arc::downgrade(&inner);
+        inner.sessions.set_commit_hook(Arc::new(move |session_id, state, event| {
+            let Some(inner) = weak_inner.upgrade() else {
+                return;
+            };
+            let Some(hub) = inner.session_hub_if_present(session_id) else {
+                return;
+            };
+            let pending_plans = state
+                .plans
+                .iter()
+                .filter(|plan| plan.status == moc_protocol::methods::PlanStatus::Submitted)
+                .count() as u32;
+            hub.sync_metadata(
+                Some(state.session.title.clone()),
+                Some(state.session.updated_at_ms),
+                pending_plans,
+            );
+            let active_op = inner.active_main_operation_id(session_id);
+            match event {
+                crate::session::SessionCommitEvent::Appended(entry) => {
+                    if let Some(te) = entry.transcript_entry() {
+                        match te.message.role {
+                            moc_llm::Role::User
+                                if te.bash.is_none()
+                                    && te.agent.is_none()
+                                    && te.goal_round.is_none()
+                                    && te.reminder.is_none()
+                                    && te.job_notice.is_none() =>
+                            {
+                                hub.publish(
+                                    active_op,
+                                    SessionUpdate::UserMessageCommitted {
+                                        entry: Box::new(te),
+                                    },
+                                );
+                            }
+                            moc_llm::Role::Assistant => {
+                                hub.publish(
+                                    active_op,
+                                    SessionUpdate::AssistantResponseCommitted {
+                                        prompt_id: crate::ids::prompt_id(state.prompt_sequence),
+                                        entry: Box::new(te),
+                                    },
+                                );
+                            }
+                            _ => {}
+                        }
+                    } else if matches!(entry, crate::session::entries::Entry::Compaction { .. }) {
+                        hub.publish(
+                            active_op,
+                            SessionUpdate::HistoryReset {
+                                reason: moc_protocol::methods::HistoryResetReason::Compacted,
+                            },
+                        );
+                    }
+                }
+                crate::session::SessionCommitEvent::Rewritten(Some(reason)) => {
+                    hub.publish(active_op, SessionUpdate::HistoryReset { reason });
+                }
+                crate::session::SessionCommitEvent::Rewritten(None) => {}
+            }
+        }));
+        Ok(Arc::new(Self { inner }))
     }
 
-    /// 取消并等待所有提示结束，终止后台进程组和 MCP 连接，释放运行时状态。
+    /// 取消并等待所有提示与 workflow 结束，终止后台进程组和 MCP 连接，释放运行时状态。
     pub async fn shutdown(&self) {
         self.inner.shutdown.cancel();
+        let hubs: Vec<_> = self
+            .inner
+            .session_hubs
+            .lock()
+            .keys()
+            .cloned()
+            .collect();
+        for sid in &hubs {
+            self.inner.interactions.cancel_all_for_session(sid);
+        }
+        let runtimes_for_workflows: Vec<_> =
+            self.inner.runtimes.lock().await.values().cloned().collect();
+        for runtime in &runtimes_for_workflows {
+            if let Some(workflows) = runtime.workflows.get() {
+                workflows.shutdown().await;
+            }
+        }
         let mut agents = std::mem::take(&mut *self.inner.agent_tasks.lock().await);
         while let Some(result) = agents.join_next().await {
             if let Err(error) = result {
@@ -300,6 +385,9 @@ impl Core {
         }
         let runtimes: Vec<_> = self.inner.runtimes.lock().await.values().cloned().collect();
         for runtime in runtimes {
+            if let Some(workflows) = runtime.workflows.get() {
+                workflows.shutdown().await;
+            }
             runtime.jobs.kill_all().await;
         }
         if let Some(host) = self.inner.ptc_host.lock().await.take() {
@@ -307,6 +395,8 @@ impl Core {
         }
         self.inner.browser.shutdown().await;
         self.inner.runtimes.lock().await.clear();
+        self.inner.session_hubs.lock().clear();
+        self.inner.global_sinks.lock().clear();
         // 丢掉宿主句柄：插件线程收到退出信号后自己走 deactivate 并释放 Runtime。
         self.inner.plugin_hosts.lock().await.clear();
         self.inner.sessions.clear_history_views();
@@ -345,13 +435,13 @@ impl Core {
         runtime.anchors.flush().await?;
         Ok(output)
     }
-    /// 把长操作挂在 Core 上运行，前端断开后也能完成进程回收和会话提交。
+    /// 把 Core 托管的长操作挂在 `CoreInner.prompts` 上运行：
+    /// 发起 RPC 的连接断开只会丢弃结果接收端，操作本身继续完成直至终态或显式取消 / `Core::shutdown`。
     pub(super) async fn run_operation<T: Send + 'static>(
         &self,
         cancel: tokio_util::sync::CancellationToken,
         running: impl Future<Output = Result<T, RpcError>> + Send + 'static,
     ) -> Result<T, RpcError> {
-        let _cancel_on_drop = cancel.clone().drop_guard();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let inner = Arc::clone(&self.inner);
         {

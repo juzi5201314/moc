@@ -480,6 +480,11 @@ export const en: Record<MsgKey, string> = {
   "hd.readonly": "Read-only",
   "hd.readonly_by": "Read-only · {frontend}",
   "hd.readonly_tip": "Read-only: you can view history, not send messages.",
+  "hd.disconnected": "Disconnected",
+  "hd.disconnected_tip":
+    "Connection lost. Tasks in Core continue running and will resync automatically once reconnected.",
+  "hd.syncing": "Syncing",
+  "hd.syncing_tip": "Resyncing live session state from Core…",
   "hd.lease_by": "Active editor: {name} (PID {pid}).",
   "hd.jobs": "Jobs",
   "hd.more": "More",

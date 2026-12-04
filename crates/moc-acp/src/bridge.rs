@@ -1,6 +1,7 @@
-//! moc → ACP 方向的胶合：会话更新转发，以及 core 反向请求到 ACP 客户端的桥接。
+//! moc → ACP 方向的胶合：会话更新转发，以及 Core 统一交互到 ACP 客户端的桥接。
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use agent_client_protocol::schema::v1::{
     CreateElicitationRequest, ElicitationAcceptAction, ElicitationAction, ElicitationContentValue,
@@ -10,27 +11,25 @@ use agent_client_protocol::schema::v1::{
     RequestPermissionOutcome, RequestPermissionRequest, StringPropertySchema, ToolCallUpdate,
     ToolCallUpdateFields,
 };
-use moc_protocol::error::{RpcError, RpcErrorCode};
+use moc_protocol::ClientBuilder;
 use moc_protocol::methods::{
     AskAnswer, AskParams, AskQuestion, AskResult, ClientCapabilities, ClientInfo,
+    InteractionAnswer, InteractionPayload, InteractionResolution, PendingInteraction,
     PermissionOptionKind as MocPermissionKind, PermissionRequestParams, PermissionResult,
-    PlanAction, SessionPlanApprove, SessionPlanApproveParams, SessionRequestAsk,
-    SessionRequestPermission, SessionUpdate as MocUpdate, SessionUpdateMethod, SessionUpdateParams,
+    SessionInteractionReply, SessionInteractionReplyParams, SessionUpdate as MocUpdate,
+    SessionUpdateMethod, SessionUpdateParams,
 };
-use moc_protocol::{ClientBuilder, ClientRequestContext};
 
 use crate::backend::Backend;
 use crate::{Bridge, translate};
 
 impl<B: Backend> Bridge<B> {
-    /// 进程内 core 客户端：注册会话更新通知与权限 / ask 反向请求处理器。
+    /// 进程内 core 客户端：注册 2.0 会话更新通知处理器。
     ///
-    /// 通知到达早于 `connect` 返回——更新处理器只依赖 `Bridge` 内部槽位，
-    /// `session/new` 响应写入会话投影前不可能有该会话的更新。
-    pub(crate) fn moc_client_builder(self: &std::sync::Arc<Self>) -> ClientBuilder {
+    /// 初始能力保守声明 `ask_requests: false`，待 ACP `initialize` 协商完成后通过
+    /// `client/update_capabilities` 同步客户端真实的 form elicitation 能力。
+    pub(crate) fn moc_client_builder(self: &Arc<Self>) -> ClientBuilder {
         let update_bridge = self.clone();
-        let permission_bridge = self.clone();
-        let ask_bridge = self.clone();
         ClientBuilder::new(ClientInfo {
             name: "moc-acp".into(),
             version: env!("CARGO_PKG_VERSION").into(),
@@ -38,62 +37,79 @@ impl<B: Backend> Bridge<B> {
         })
         .capabilities(ClientCapabilities {
             permission_requests: true,
-            ask_requests: true,
+            ask_requests: false,
         })
         .on_notification::<SessionUpdateMethod, _, _>(move |params, _ctx| {
             update_bridge.forward_update(params);
             std::future::ready(())
         })
-        .on_request::<SessionRequestPermission, _, _>(move |params, ctx| {
-            let bridge = permission_bridge.clone();
-            async move { bridge.request_permission(params, ctx).await }
-        })
-        .on_request::<SessionRequestAsk, _, _>(move |params, ctx| {
-            let bridge = ask_bridge.clone();
-            async move { bridge.request_ask(params, ctx).await }
-        })
     }
 
-    /// `session/update` 通知 → 0..n 条 ACP `session/update` 通知。
+    /// `session/update` 通知 → 0..n 条 ACP `session/update` 通知或交互桥接。
     ///
-    /// 同步处理：更新只排队进 ACP 的出站通道，不占住 moc 侧的 dispatch。
-    fn forward_update(&self, params: SessionUpdateParams) {
-        // 无人值守档位的计划提交由这里自动批准——与 REPL 的语义一致。
-        if let MocUpdate::PlanSubmitted { plan } = &params.update
-            && self
-                .projection(&params.session_id)
-                .is_some_and(|p| p.autonomy == moc_protocol::methods::SessionAutonomy::Unattended)
-            && let Some(moc) = self.moc()
-        {
-            let session_id = params.session_id.clone();
-            let plan_id = plan.plan_id.clone();
-            tokio::spawn(async move {
-                let _ = moc
-                    .call::<SessionPlanApprove>(SessionPlanApproveParams {
-                        session_id,
-                        plan_id,
-                        action: PlanAction::ExecuteCompacted,
-                        execution_engine: None,
-                        execution_model: None,
-                    })
-                    .await;
-            });
+    /// 同步处理：更新只排队进 ACP 的出站通道，交互请求交给独立任务，不占住 moc 侧 dispatch。
+    fn forward_update(self: &Arc<Self>, params: SessionUpdateParams) {
+        match params.update {
+            MocUpdate::InteractionRequested { interaction } => {
+                self.handle_interaction_requested(*interaction);
+                return;
+            }
+            MocUpdate::InteractionResolved { interaction_id, .. } => {
+                self.take_interaction_cancel(&interaction_id);
+                return;
+            }
+            _ => {}
         }
         let updates = self.translate_update(&params.session_id, &params.update);
         self.emit(&params.session_id, updates);
     }
 
-    /// `session/request_permission`（core→前端）→ ACP `session/request_permission`。
-    ///
-    /// moc 的 dispatch 任务与 ACP 的 dispatch 各自独立，这里直接 `block_task()`
-    /// 等客户端答复是安全的；连接级取消转 `RequestCancelled`，core 按拒绝处理。
-    async fn request_permission(
+    /// 把 Core 托管的待决交互桥接到 ACP 客户端，并经 `session/interaction_reply` 提交结构化结算。
+    fn handle_interaction_requested(self: &Arc<Self>, interaction: PendingInteraction) {
+        let Some(moc) = self.moc() else { return };
+        let bridge = Arc::clone(self);
+        let interaction_id = interaction.interaction_id.clone();
+        let session_id = interaction.session_id.clone();
+        let operation_id = interaction.operation_id.clone();
+        let cancel_rx = self.register_interaction_cancel(interaction_id.clone());
+        tokio::spawn(async move {
+            let resolution = match interaction.payload {
+                InteractionPayload::Permission { params } => {
+                    bridge.resolve_permission(params, cancel_rx).await
+                }
+                InteractionPayload::Ask { params } => bridge.resolve_ask(params, cancel_rx).await,
+                InteractionPayload::WorkflowApproval { .. } => {
+                    Some(InteractionResolution::Unavailable {
+                        reason: Some("ACP client does not support workflow approvals".into()),
+                    })
+                }
+            };
+            bridge.finish_interaction(&interaction_id);
+            let Some(resolution) = resolution else {
+                // Core 已通过 InteractionResolved 提前结算或取消，不再回发冗余回复。
+                return;
+            };
+            let _ = moc
+                .call::<SessionInteractionReply>(SessionInteractionReplyParams {
+                    session_id,
+                    operation_id: Some(operation_id),
+                    interaction_id,
+                    resolution,
+                })
+                .await;
+        });
+    }
+
+    /// Core 权限交互 → ACP `session/request_permission`；收到取消信号时返回 `None`。
+    async fn resolve_permission(
         &self,
         params: PermissionRequestParams,
-        ctx: ClientRequestContext,
-    ) -> Result<PermissionResult, RpcError> {
+        mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Option<InteractionResolution> {
         let Some(cx) = self.acp() else {
-            return Err(RpcError::of(RpcErrorCode::MethodNotFound));
+            return Some(InteractionResolution::Unavailable {
+                reason: Some("ACP connection is not attached".into()),
+            });
         };
         let mut content = Vec::new();
         if let Some(body) = &params.body {
@@ -131,40 +147,48 @@ impl<B: Backend> Bridge<B> {
             .collect();
         let request = RequestPermissionRequest::new(params.session_id.clone(), tool_call, options);
         let response = tokio::select! {
-            _ = ctx.cancel.cancelled() => return Err(RpcError::of(RpcErrorCode::RequestCancelled)),
+            biased;
+            _ = &mut cancel_rx => return None,
             response = cx.send_request(request).block_task() => response,
         };
-        match response {
+        let resolution = match response {
             Ok(response) => match response.outcome {
-                RequestPermissionOutcome::Selected(selected) => Ok(PermissionResult {
-                    option_id: selected.option_id.0.to_string(),
-                }),
-                _ => Err(RpcError::of(RpcErrorCode::RequestCancelled)),
+                RequestPermissionOutcome::Selected(selected) => InteractionResolution::Answered {
+                    answer: InteractionAnswer::Permission {
+                        result: PermissionResult {
+                            option_id: selected.option_id.0.to_string(),
+                        },
+                    },
+                },
+                _ => InteractionResolution::Cancelled,
             },
-            Err(error) => Err(RpcError::new(i32::from(error.code), error.message)),
-        }
+            Err(error) => InteractionResolution::Unavailable {
+                reason: Some(error.message),
+            },
+        };
+        Some(resolution)
     }
 
-    /// `session/request_ask`（core→前端）→ ACP `elicit`。
-    ///
-    /// 客户端不支持 form elicitation 时明确 MethodNotFound——core 据此前端无 ask
-    /// 能力自动降级。回答映射回 `AskAnswer`：选项答案进 `selected`，表单里
-    /// 手填的非选项值进 `custom`。
-    async fn request_ask(
+    /// Core ask 交互 → ACP `elicit`；客户端不支持 form elicitation 时明确回 `Unavailable`。
+    async fn resolve_ask(
         &self,
         params: AskParams,
-        ctx: ClientRequestContext,
-    ) -> Result<AskResult, RpcError> {
+        mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Option<InteractionResolution> {
         let form_supported = self
             .client_caps()
             .elicitation
             .and_then(|e| e.form)
             .is_some();
         if !form_supported {
-            return Err(RpcError::of(RpcErrorCode::MethodNotFound));
+            return Some(InteractionResolution::Unavailable {
+                reason: Some("ACP client does not support form elicitation".into()),
+            });
         }
         let Some(cx) = self.acp() else {
-            return Err(RpcError::of(RpcErrorCode::MethodNotFound));
+            return Some(InteractionResolution::Unavailable {
+                reason: Some("ACP connection is not attached".into()),
+            });
         };
         let (message, schema) = ask_elicitation(&params.questions);
         let request = CreateElicitationRequest::new(
@@ -175,18 +199,26 @@ impl<B: Backend> Bridge<B> {
             message,
         );
         let response = tokio::select! {
-            _ = ctx.cancel.cancelled() => return Err(RpcError::of(RpcErrorCode::RequestCancelled)),
+            biased;
+            _ = &mut cancel_rx => return None,
             response = cx.send_request(request).block_task() => response,
         };
-        match response {
+        let resolution = match response {
             Ok(response) => match response.action {
                 ElicitationAction::Accept(ElicitationAcceptAction { content, .. }) => {
-                    Ok(ask_result(&params.questions, content.as_ref()))
+                    InteractionResolution::Answered {
+                        answer: InteractionAnswer::Ask {
+                            result: ask_result(&params.questions, content.as_ref()),
+                        },
+                    }
                 }
-                _ => Err(RpcError::of(RpcErrorCode::RequestCancelled)),
+                _ => InteractionResolution::Dismissed,
             },
-            Err(error) => Err(RpcError::new(i32::from(error.code), error.message)),
-        }
+            Err(error) => InteractionResolution::Unavailable {
+                reason: Some(error.message),
+            },
+        };
+        Some(resolution)
     }
 }
 

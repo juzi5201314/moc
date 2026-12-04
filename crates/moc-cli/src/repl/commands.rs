@@ -100,6 +100,7 @@ pub(super) async fn run_command(
             let result = client
                 .call::<SessionCancel>(SessionCancelParams {
                     session_id: session.id.clone(),
+                    operation_id: None,
                 })
                 .await?;
             println!(

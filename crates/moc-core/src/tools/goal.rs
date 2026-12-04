@@ -110,7 +110,7 @@ impl Tool for GetGoalTool {
         Box::pin(async move {
             let goal = crate::goal::apply_action(
                 &ctx.core,
-                &ctx.request,
+                &ctx.op.capabilities,
                 &ctx.session_id,
                 moc_protocol::methods::GoalAction::Show,
             )
@@ -177,7 +177,7 @@ impl Tool for CreateGoalTool {
             }
             let goal = crate::goal::apply_tool_create(
                 &ctx.core,
-                &ctx.request,
+                &ctx.op.capabilities,
                 &ctx.session_id,
                 &args.objective,
             )
@@ -292,7 +292,7 @@ impl Tool for UpdateGoalTool {
             };
             let goal = crate::goal::apply_tool_update(
                 &ctx.core,
-                &ctx.request,
+                &ctx.op.capabilities,
                 &ctx.session_id,
                 &args.goal_id,
                 args.revision,

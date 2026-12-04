@@ -84,6 +84,7 @@ impl App {
         // 批次暂存只服务于当前视图的流：转写里已有批次归属的完整形态，
         // 换会话后旧的批次表中的调用既无块可续、也可能被兜底补建误用。
         self.tool_batches.clear();
+        self.seen_user_entries.clear();
         for (index, entry) in self.blocks.iter().enumerate() {
             if let Block::Tool(tool) = &entry.block {
                 self.tool_indices.insert(tool.id.clone(), index);

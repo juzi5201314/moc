@@ -1,17 +1,22 @@
 //! 会话引擎与执行模式的判定、plan 模式切换、计划批准与只读工作区约束。
 
+use std::sync::Arc;
+
 use moc_protocol::methods::{
-    PlanAction, PlanAnnotation, PlanInfo, PlanStatus, PromptMode, SessionAutonomy, SessionEngine,
+    InputPart, OperationKind, OperationOutcomeSummary, OperationPhase, PlanAction, PlanAnnotation,
+    PlanInfo, PlanStatus, PromptMode, PromptParams, SessionAutonomy, SessionEngine,
     SessionPlanApproveParams, SessionPlanApproveResult, SessionPlanDiffParams,
     SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams, SessionPlanReviseResult,
     SessionUpdate, ToolDiff, ToolFileDiff,
 };
 use moc_protocol::{RequestContext, RpcError, RpcErrorCode, build_hunks};
 
-use super::{CoreInner, protocol_to_rpc, to_rpc};
+use super::operation::{OperationContext, OperationGuard};
+use super::{CoreInner, to_rpc};
 use crate::compact;
 use crate::error::CoreError;
 use crate::session::entries::{EntryPayload, SessionOrigin};
+use crate::session::store::now_ms;
 use moc_i18n::t;
 
 /// 执行模式：与引擎正交，只收紧工具许可。
@@ -90,7 +95,7 @@ pub async fn plan_mode(
         .map_err(to_rpc)?;
     info.lock = None;
     info.permission = inner.effective_permission(info.permission);
-    emit_plan_change(&ctx, &params.session_id, params.active).await?;
+    emit_plan_change(inner, &params.session_id, params.active);
     let state = record.state.lock().await.metadata();
     super::emit_session_config_changed(
         inner,
@@ -104,54 +109,28 @@ pub async fn plan_mode(
 }
 
 /// 推送引擎变化；引擎与模型独立。
-pub async fn emit_engine_change(
-    ctx: &RequestContext,
-    session_id: &str,
-    engine: SessionEngine,
-) -> Result<(), RpcError> {
-    ctx.updates()
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::EngineChanged { engine },
-        )
-        .await
-        .map_err(protocol_to_rpc)
+pub fn emit_engine_change(inner: &CoreInner, session_id: &str, engine: SessionEngine) {
+    inner.publish_session_update(session_id, None, SessionUpdate::EngineChanged { engine });
 }
 
 /// 推送自主程度变化。
-pub async fn emit_autonomy_change(
-    ctx: &RequestContext,
-    session_id: &str,
-    autonomy: SessionAutonomy,
-) -> Result<(), RpcError> {
-    ctx.updates()
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::AutonomyChanged { autonomy },
-        )
-        .await
-        .map_err(protocol_to_rpc)
+pub fn emit_autonomy_change(inner: &CoreInner, session_id: &str, autonomy: SessionAutonomy) {
+    inner.publish_session_update(
+        session_id,
+        None,
+        SessionUpdate::AutonomyChanged { autonomy },
+    );
 }
 
 /// 推送计划模式变化。
-pub async fn emit_plan_change(
-    ctx: &RequestContext,
-    session_id: &str,
-    active: bool,
-) -> Result<(), RpcError> {
-    ctx.updates()
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::PlanModeChanged { active },
-        )
-        .await
-        .map_err(protocol_to_rpc)
+pub fn emit_plan_change(inner: &CoreInner, session_id: &str, active: bool) {
+    inner.publish_session_update(session_id, None, SessionUpdate::PlanModeChanged { active });
 }
 
 /// 写入计划状态并推送最新投影；前端按 `plan_id` 覆盖本地视图，不再自己推断迁移。
 async fn set_plan_status(
     inner: &CoreInner,
-    ctx: &RequestContext,
+    op: &OperationContext,
     session_id: &str,
     plan: &PlanInfo,
     status: PlanStatus,
@@ -163,21 +142,16 @@ async fn set_plan_status(
         .append(session_id, EntryPayload::plan(&updated, status))
         .await
         .map_err(to_rpc)?;
-    ctx.updates()
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::PlanUpdated {
-                plan: updated.clone(),
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+    op.emit(SessionUpdate::PlanUpdated {
+        plan: updated.clone(),
+    });
     Ok(updated)
 }
 
-pub async fn approve_plan(
-    inner: &CoreInner,
-    ctx: RequestContext,
+pub(crate) async fn run_plan_approve(
+    inner: Arc<CoreInner>,
+    op: OperationContext,
+    guard: OperationGuard,
     params: SessionPlanApproveParams,
 ) -> Result<SessionPlanApproveResult, RpcError> {
     let record = inner
@@ -185,10 +159,183 @@ pub async fn approve_plan(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
+    run_plan_approve_with_lock(inner, op, guard, params, record, prompt_lock).await
+}
+
+pub(crate) async fn run_plan_approve_with_lock(
+    inner: Arc<CoreInner>,
+    op: OperationContext,
+    mut guard: OperationGuard,
+    params: SessionPlanApproveParams,
+    record: Arc<crate::session::SessionRecord>,
+    prompt_lock: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<SessionPlanApproveResult, RpcError> {
+    op.emit(SessionUpdate::OperationStarted {
+        operation_id: op.operation_id.clone(),
+        kind: OperationKind::PlanApprove,
+        prompt_id: None,
+        started_at_ms: now_ms(),
+    });
+    let action_name = match params.action {
+        PlanAction::Execute => "execute",
+        PlanAction::ExecuteCompacted => "execute_compacted",
+        PlanAction::ExecuteNewSession => "execute_new_session",
+        PlanAction::Reject => "reject",
+    };
+    let plan_id = params.plan_id.clone();
+    let auto_execute = params.auto_execute;
+    let source_session_id = params.session_id.clone();
+
+    let approve_result = approve_plan_body(&inner, &op, &record, params).await;
+    let mut result = match approve_result {
+        Ok(res) => res,
+        Err(error) => {
+            op.emit(SessionUpdate::OperationFinished {
+                outcome: OperationOutcomeSummary {
+                    operation_id: op.operation_id.clone(),
+                    kind: OperationKind::PlanApprove,
+                    phase: if op.cancel.is_cancelled() {
+                        OperationPhase::Cancelled
+                    } else {
+                        OperationPhase::Failed
+                    },
+                    prompt_id: None,
+                    finish_reason: None,
+                    error: Some(error.message.clone()),
+                    finished_at_ms: now_ms(),
+                },
+            });
+            return Err(error);
+        }
+    };
+
+    if let Ok(target_record) = inner.sessions.get(&result.session_id).await {
+        let state = target_record.state.lock().await.metadata();
+        if let Some(host) =
+            super::plugin_events::host_for(&inner, std::path::Path::new(&state.session.cwd)).await
+        {
+            let context = super::plugin_events::context(
+                &result.session_id,
+                &state.session.cwd,
+                state.engine,
+                Mode::effective(state.plan_active, None),
+                state.permission,
+                &state.model,
+                state.session.is_subagent(),
+            );
+            super::plugin_events::plan_decided(&host, &context, &plan_id, action_name).await;
+        }
+    }
+
+    op.emit(SessionUpdate::OperationFinished {
+        outcome: OperationOutcomeSummary {
+            operation_id: op.operation_id.clone(),
+            kind: OperationKind::PlanApprove,
+            phase: OperationPhase::Completed,
+            prompt_id: None,
+            finish_reason: None,
+            error: None,
+            finished_at_ms: now_ms(),
+        },
+    });
+
+    if auto_execute && let Some(prompt_text) = result.auto_prompt.clone() {
+        let target_sid = result.session_id.clone();
+        let effective_caps = inner
+            .effective_session_capabilities(&source_session_id, &op.capabilities)
+            .await;
+        if target_sid == source_session_id {
+            if let Ok(next_guard) = inner.operations.handoff_main_op(
+                target_sid.clone(),
+                &mut guard,
+                OperationKind::Prompt,
+                &inner.shutdown,
+            ) {
+                let next_op_id = next_guard.operation_id.clone();
+                let next_op = OperationContext::new(
+                    next_op_id.clone(),
+                    target_sid.clone(),
+                    next_guard.cancel.clone(),
+                    effective_caps,
+                    Arc::clone(&op.events),
+                );
+                CoreInner::spawn_detached_prompt(
+                    &inner,
+                    next_op,
+                    next_guard,
+                    PromptParams {
+                        session_id: target_sid,
+                        input: vec![InputPart::Text { text: prompt_text }],
+                        mode: None,
+                        agent_message: None,
+                        goal_round: None,
+                        max_turns: None,
+                    },
+                    record,
+                    prompt_lock,
+                    super::prompt::PromptRun::Normal,
+                )
+                .await;
+                result.started_operation_id = Some(next_op_id);
+            }
+        } else if let Ok(fork_record) = inner.sessions.get(&target_sid).await {
+            let _ = inner
+                .sessions
+                .ensure_write_lease(&target_sid, &fork_record, &effective_caps.frontend)
+                .await;
+            inner
+                .remember_control_capabilities(&target_sid, effective_caps.clone())
+                .await;
+            if let Ok(fork_guard) = inner.operations.try_admit_main_internal(
+                target_sid.clone(),
+                OperationKind::Prompt,
+                &inner.shutdown,
+            ) && let Ok(fork_prompt_lock) = fork_record.try_prompt_lock()
+            {
+                let next_op_id = fork_guard.operation_id.clone();
+                let fork_hub = inner.session_hub(&target_sid);
+                let next_op = OperationContext::new(
+                    next_op_id.clone(),
+                    target_sid.clone(),
+                    fork_guard.cancel.clone(),
+                    effective_caps,
+                    fork_hub,
+                );
+                CoreInner::spawn_detached_prompt(
+                    &inner,
+                    next_op,
+                    fork_guard,
+                    PromptParams {
+                        session_id: target_sid,
+                        input: vec![InputPart::Text { text: prompt_text }],
+                        mode: None,
+                        agent_message: None,
+                        goal_round: None,
+                        max_turns: None,
+                    },
+                    fork_record,
+                    fork_prompt_lock,
+                    super::prompt::PromptRun::Normal,
+                )
+                .await;
+                result.started_operation_id = Some(next_op_id);
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+async fn approve_plan_body(
+    inner: &CoreInner,
+    op: &OperationContext,
+    record: &Arc<crate::session::SessionRecord>,
+    params: SessionPlanApproveParams,
+) -> Result<SessionPlanApproveResult, RpcError> {
     inner
         .sessions
-        .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+        .ensure_write_lease(&params.session_id, record, &op.capabilities.frontend)
         .await
         .map_err(to_rpc)?;
     let (state, plan) = {
@@ -215,7 +362,7 @@ pub async fn approve_plan(
     if params.action == PlanAction::ExecuteCompacted {
         compact::manual(
             inner,
-            &ctx,
+            op,
             &params.session_id,
             Some("Preserve the plan and key decisions"),
             Some(&execution_model.selector),
@@ -226,7 +373,7 @@ pub async fn approve_plan(
     }
 
     if params.action == PlanAction::Reject {
-        set_plan_status(inner, &ctx, &params.session_id, &plan, PlanStatus::Rejected).await?;
+        set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Rejected).await?;
         let info = record.state.lock().await.session_info();
         return Ok(SessionPlanApproveResult {
             session_id: params.session_id,
@@ -234,6 +381,7 @@ pub async fn approve_plan(
             plan_active: info.plan_active,
             auto_prompt: None,
             plan_markdown: None,
+            started_operation_id: None,
         });
     }
 
@@ -260,7 +408,7 @@ pub async fn approve_plan(
             .await
             .map_err(to_rpc)?;
         if params.execution_model.is_some()
-            && matches!(ctx.client().frontend.as_str(), "tui" | "webui" | "acp")
+            && matches!(op.capabilities.frontend.as_str(), "tui" | "webui" | "acp")
         {
             config.remember_model(&execution_model).map_err(to_rpc)?;
         }
@@ -328,17 +476,18 @@ pub async fn approve_plan(
             )
             .await
             .map_err(to_rpc)?;
-        set_plan_status(inner, &ctx, &params.session_id, &plan, PlanStatus::Approved).await?;
+        set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
         return Ok(SessionPlanApproveResult {
             session_id: fork.id,
             engine: fork_engine,
             plan_active: false,
             auto_prompt: Some("Execute the approved plan.".into()),
             plan_markdown: Some(plan.markdown),
+            started_operation_id: None,
         });
     }
 
-    set_plan_status(inner, &ctx, &params.session_id, &plan, PlanStatus::Approved).await?;
+    set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
     inner
         .sessions
         .append_message(
@@ -358,13 +507,14 @@ pub async fn approve_plan(
         .set_plan_active(&params.session_id, false)
         .await
         .map_err(to_rpc)?;
-    emit_plan_change(&ctx, &params.session_id, false).await?;
+    emit_plan_change(inner, &params.session_id, false);
     Ok(SessionPlanApproveResult {
         session_id: params.session_id,
         engine: state.engine,
         plan_active: false,
         auto_prompt: Some("Execute the approved plan.".into()),
         plan_markdown: None,
+        started_operation_id: None,
     })
 }
 
@@ -446,13 +596,11 @@ pub async fn revise_plan(
         .find(|candidate| candidate.plan_id == plan.plan_id)
         .cloned();
     if let Some(updated) = updated {
-        ctx.updates()
-            .emit(
-                params.session_id.clone(),
-                SessionUpdate::PlanUpdated { plan: updated },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        inner.publish_session_update(
+            &params.session_id,
+            None,
+            SessionUpdate::PlanUpdated { plan: updated },
+        );
     }
     Ok(SessionPlanReviseResult {
         session_id: params.session_id,

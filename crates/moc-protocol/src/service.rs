@@ -19,7 +19,6 @@
 //! 任务，future 被直接丢弃。因此不要在 `await` 之间留下「半个会话状态」——
 //! 需要跨 `await` 的一致状态要么放进 core 自己的状态机，要么用 Drop guard 收拾。
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
@@ -33,19 +32,21 @@ use crate::methods::{
     AgentSpawnResult, AgentStopParams, AgentStopResult, AgentWaitParams, AgentWaitResult,
     BrowserControlParams, BrowserControlResult, BrowserProbeParams, BrowserProbeResult,
     BrowserResetProfileParams, BrowserResetProfileResult, BrowserTestParams, BrowserTestResult,
-    BtwParams, BtwResult, BtwUpdate, BtwUpdateMethod, BtwUpdateParams, ChartAnalyzeParams,
-    ChartAnalyzeResult, CompactResult, ConfigGetParams, ConfigGetResult, ContextContentResult,
-    ContextUsageResult, Empty, FsCreateDirParams, FsCreateDirResult, FsCreateFileParams,
-    FsCreateFileResult, FsDeleteParams, FsListDirParams, FsListDirResult, FsReadFileParams,
-    FsReadFileResult, FsRenameParams, FsRenameResult, FsWriteFileParams, FsWriteFileResult,
-    InitializeParams, InitializeResult, JobListParams, JobListResult, JobOutputParams,
-    JobOutputResult, JobResult, JobTarget, McpListParams, McpReconnectParams, McpStatusSnapshot,
-    PermissionRequestParams, PermissionResult, PluginListParams, PluginListResult,
+    BtwCancelParams, BtwCancelResult, BtwParams, BtwResult, ChartAnalyzeParams,
+    ChartAnalyzeResult, ClientUpdateCapabilitiesParams, CompactResult, ConfigGetParams,
+    ConfigGetResult, ContextContentResult, ContextUsageResult, Empty, EmptyParams,
+    FsCreateDirParams, FsCreateDirResult, FsCreateFileParams, FsCreateFileResult, FsDeleteParams,
+    FsListDirParams, FsListDirResult, FsReadFileParams, FsReadFileResult, FsRenameParams,
+    FsRenameResult, FsWriteFileParams, FsWriteFileResult, InitializeParams, InitializeResult,
+    JobListParams, JobListResult, JobOutputParams, JobOutputResult, JobResult, JobTarget,
+    McpListParams, McpReconnectParams, McpStatusSnapshot, PluginListParams, PluginListResult,
     PluginReloadParams, PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult,
     PromptParams, PromptResult, ResourceCompleteParams, ResourceCompleteResult,
     ResourceInspectParams, ResourceInspectResult, ResourceListParams, ResourceListResult,
-    ResourceReadParams, ResourceReadResult, SessionCompactParams, SessionContextContentParams,
-    SessionContextParams, SessionDeleteParams, SessionGoalParams, SessionGoalResult, SessionInfo,
+    ResourceReadParams, ResourceReadResult, SessionAttachParams, SessionAttachResult,
+    SessionCancelParams, SessionCancelResult, SessionCompactParams, SessionContextContentParams,
+    SessionContextParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
+    SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
     SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
     SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApproveParams,
     SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
@@ -60,17 +61,150 @@ use crate::methods::{
     WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
 };
 
+/// 协议读循环向 Core 申请长操作准入的结果。
+pub enum Admission {
+    /// 不是需要读循环预占位的长操作，或缺少索引字段（交由常规参数校验处理）。
+    NotOperation,
+    /// 准入成功：Core 已同步登记操作身份与取消令牌，返回带自动回滚守卫的凭据。
+    Admitted(AdmittedOperation),
+    /// 目标会话或全局操作位已被占用，读循环直接回 `-32011`。
+    Busy,
+}
+
+/// 读循环同步准入凭据：未移交给 Core 执行体前若因参数错误或断线提前 drop，自动释放占位。
+pub struct AdmittedOperation {
+    pub operation_id: String,
+    pub cancel: CancellationToken,
+    release: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl AdmittedOperation {
+    /// 构造带回滚回调的准入凭据。
+    pub fn new(
+        operation_id: String,
+        cancel: CancellationToken,
+        release: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        Self {
+            operation_id,
+            cancel,
+            release: Some(Box::new(release)),
+        }
+    }
+
+    /// 解除自动回滚守卫：表示 Core 执行任务已正式接管该操作的生命周期与清理责任。
+    pub fn disarm(&mut self) {
+        self.release = None;
+    }
+
+    /// 取出 `(operation_id, cancel)` 并解除自动回滚守卫。
+    pub fn into_owned(mut self) -> (String, CancellationToken) {
+        self.release = None;
+        (self.operation_id.clone(), self.cancel.clone())
+    }
+}
+
+impl Drop for AdmittedOperation {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
+
 /// core 实现的接口：每方法一个 async 方法。
 ///
 /// 用 Rust 2024 的 RPITIT（返回位置 impl Trait）而不是 `async-trait`：两者都要
 /// `+ Send` 约束，但 RPITIT 不引入动态派发、不要求额外的 crate 依赖。
 pub trait AgentService: Send + Sync + 'static {
+    /// 为新建立的连接分配全局唯一的连接编号；返回 `None` 时由单个 `Server` 自行递增。
+    fn alloc_connection_id(&self) -> Option<u64> {
+        None
+    }
+
+    /// 连接彻底关闭时回调；Core 据此同步清理连接能力、订阅和临时传输句柄。
+    fn on_connection_closed(&self, _connection_id: u64) {}
+
+    /// 读循环同步准入入口：在 `Handshake::Ready` 之后调用，不可阻塞读循环。
+    /// Core 在此处同步登记操作身份与取消令牌，保证紧随其后的取消报文不落空。
+    fn admit_operation(
+        &self,
+        _connection_id: u64,
+        _method: &str,
+        _params: Option<&serde_json::Value>,
+    ) -> Admission {
+        Admission::NotOperation
+    }
+
     /// 握手：协商版本并登记前端能力。返回的 `protocol_version` 应当回当前版本。
     fn initialize(
         &self,
         ctx: RequestContext,
         params: InitializeParams,
     ) -> impl Future<Output = Result<InitializeResult, RpcError>> + Send;
+
+    /// 握手后动态更新连接能力（例如 `moc-acp` 在 ACP 客户端握手完成后同步真实能力）。
+    fn client_update_capabilities(
+        &self,
+        _ctx: RequestContext,
+        _params: ClientUpdateCapabilitiesParams,
+    ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 订阅会话实时更新并原子取得同游标冻结快照。
+    fn session_attach(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionAttachParams,
+    ) -> impl Future<Output = Result<SessionAttachResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 解除本连接的会话订阅，不取消正在执行的操作或卸载会话。
+    fn session_detach(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionDetachParams,
+    ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 提交待处理交互的结构化结算（ask / 权限确认 / workflow approval）。
+    fn session_interaction_reply(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionInteractionReplyParams,
+    ) -> impl Future<Output = Result<SessionInteractionReplyResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 取消目标会话的运行中主操作（可按 `operation_id` 定向取消）。
+    fn session_cancel(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionCancelParams,
+    ) -> impl Future<Output = Result<SessionCancelResult, RpcError>> + Send {
+        async { Ok(SessionCancelResult { cancelled: false }) }
+    }
+
+    /// 定向取消一条运行中的旁路问答。
+    fn session_btw_cancel(
+        &self,
+        _ctx: RequestContext,
+        _params: BtwCancelParams,
+    ) -> impl Future<Output = Result<BtwCancelResult, RpcError>> + Send {
+        async { Ok(BtwCancelResult { cancelled: false }) }
+    }
+
+    /// 取消全局技能摘要压缩操作。
+    fn skills_cancel(
+        &self,
+        _ctx: RequestContext,
+        _params: EmptyParams,
+    ) -> impl Future<Output = Result<SessionCancelResult, RpcError>> + Send {
+        async { Ok(SessionCancelResult { cancelled: false }) }
+    }
 
     /// 只读配置：模型 / agent 候选集与默认值。
     fn config_get(
@@ -792,9 +926,10 @@ pub trait AgentService: Send + Sync + 'static {
     }
 }
 
-/// 一次请求的上下文，按值传入服务方法。
+/// 一次请求的协议边界上下文，按值传入服务方法。
 ///
-/// 全部字段都是廉价克隆的句柄，因此可以直接搬进 core 自己的任务里。
+/// 连接级取消令牌、出站句柄与读循环准入凭据仅在协议边界使用；Core 托管的长操作
+/// 受理后会取出准入凭据并转入独立的 `OperationContext`，不再持有发起连接的 `Traffic`。
 #[derive(Clone)]
 pub struct RequestContext {
     connection_id: u64,
@@ -802,28 +937,7 @@ pub struct RequestContext {
     updates: UpdateSink,
     requester: Requester,
     cancel: CancellationToken,
-    prompts: Arc<Mutex<HashMap<String, Arc<CancellationToken>>>>,
-}
-
-/// 脱离 RPC 的提示登记守卫，任务结束或被丢弃时自动摘除自己的取消令牌。
-#[must_use]
-pub struct DetachedPromptGuard {
-    prompts: Arc<Mutex<HashMap<String, Arc<CancellationToken>>>>,
-    session_id: String,
-    cancel: Arc<CancellationToken>,
-}
-
-impl Drop for DetachedPromptGuard {
-    fn drop(&mut self) {
-        let mut prompts = self.prompts.lock().unwrap_or_else(PoisonError::into_inner);
-        // 后续提示可能已接力登记，迟到的收尾只能摘除自己，不能误删新令牌。
-        if prompts
-            .get(&self.session_id)
-            .is_some_and(|cancel| Arc::ptr_eq(cancel, &self.cancel))
-        {
-            prompts.remove(&self.session_id);
-        }
-    }
+    admitted: Arc<Mutex<Option<AdmittedOperation>>>,
 }
 
 impl RequestContext {
@@ -833,7 +947,7 @@ impl RequestContext {
         client: crate::methods::ClientInfo,
         traffic: Arc<Traffic>,
         cancel: CancellationToken,
-        prompts: Arc<Mutex<HashMap<String, Arc<CancellationToken>>>>,
+        admitted: Option<AdmittedOperation>,
     ) -> Self {
         Self {
             connection_id,
@@ -844,14 +958,13 @@ impl RequestContext {
             requester: Requester {
                 traffic,
                 cancel: cancel.clone(),
-                interactions: None,
             },
             cancel,
-            prompts,
+            admitted: Arc::new(Mutex::new(admitted)),
         }
     }
 
-    /// 复用连接与前端信息，但替换当前操作取消令牌；core 内部用于脱离父请求的子代理。
+    /// 复用连接与前端信息，但替换当前请求取消令牌。
     pub fn with_cancel(&self, cancel: CancellationToken) -> Self {
         Self {
             connection_id: self.connection_id,
@@ -860,44 +973,21 @@ impl RequestContext {
             requester: Requester {
                 traffic: Arc::clone(&self.requester.traffic),
                 cancel: cancel.clone(),
-                interactions: self.requester.interactions.clone(),
             },
             cancel,
-            prompts: Arc::clone(&self.prompts),
+            admitted: Arc::clone(&self.admitted),
         }
     }
 
-    /// 登记脱离 RPC 的提示，让 `session/cancel` 能取消它。
-    ///
-    /// 调用方必须先取得该会话的提示锁，再登记，并持有返回的守卫直到提示函数结束；
-    /// 拿不到锁的任务不得触碰注册表。锁内可直接覆盖已结束提示的残留条目，
-    /// 旧守卫按令牌身份清理，不会误删接力提示的登记。
-    pub fn claim_detached_prompt(
-        &self,
-        session_id: String,
-        cancel: Arc<CancellationToken>,
-    ) -> DetachedPromptGuard {
-        self.prompts
+    /// 取出读循环提前登记的操作准入凭据；未调用此方法或未解除守卫时，凭据会在请求结束时自动释放占位。
+    pub fn take_admitted(&self) -> Option<AdmittedOperation> {
+        self.admitted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(session_id.clone(), Arc::clone(&cancel));
-        DetachedPromptGuard {
-            prompts: Arc::clone(&self.prompts),
-            session_id,
-            cancel,
-        }
+            .take()
     }
 
-    /// 仅观察本次上下文里的用户提问/授权等待；不改变线上协议或请求取消语义。
-    pub fn with_interaction_observer(
-        mut self,
-        observer: tokio::sync::mpsc::UnboundedSender<(bool, tokio::time::Instant)>,
-    ) -> Self {
-        self.requester.interactions = Some(observer);
-        self
-    }
-
-    /// 连接号；用于日志关联（前端侧恒为 `0`）。
+    /// 连接号；由 Core 统一分配，用于能力、订阅与临时传输资源归属。
     pub fn connection_id(&self) -> u64 {
         self.connection_id
     }
@@ -907,41 +997,23 @@ impl RequestContext {
         &self.client
     }
 
-    /// 更新通知出口。
+    /// 更新通知出口（仅协议边界或连接级独立传输任务消费）。
     pub fn updates(&self) -> UpdateSink {
         self.updates.clone()
     }
 
-    /// 反向请求出口。
+    /// 反向请求出口（协议层通用双向机制）。
     pub fn requester(&self) -> Requester {
         self.requester.clone()
     }
 
-    /// 取消令牌：任一条取消路径触发（前端 `session/cancel`、连接断开、server 关闭）。
+    /// 传输请求取消令牌：连接断开或 server 关闭时触发。
     pub fn cancel(&self) -> CancellationToken {
         self.cancel.clone()
-    }
-
-    /// 向发起该请求的前端要一次授权。
-    ///
-    /// 等价于 `requester().request::<SessionRequestPermission>(params)`；独立成方法
-    /// 是因为这是 core 最常用的反向请求。前端未注册处理器、连接断开、提示被取消时
-    /// 都以 `Err` 返回，core 应当按「未授权」处理。
-    pub async fn ask_permission(
-        &self,
-        params: PermissionRequestParams,
-    ) -> Result<PermissionResult, RpcCallError> {
-        self.requester
-            .request::<crate::methods::SessionRequestPermission>(params)
-            .await
     }
 }
 
 /// 更新通知出口。
-///
-/// 出站队列满时 `emit` 会 `await`：背压直接传回 core 的 LLM 流读取，天然限速，
-/// 不会在协议层堆出无界缓冲。连接已死时返回 [`ProtocolError::ConnectionClosed`]，
-/// core 据此中止本次提示。
 #[derive(Clone)]
 pub struct UpdateSink {
     traffic: Arc<Traffic>,
@@ -953,16 +1025,18 @@ impl UpdateSink {
         self.traffic.closed().cancelled().await;
     }
 
-    /// 推送一条 `session/update` 通知。
-    pub async fn emit(
-        &self,
-        session_id: impl Into<String>,
-        update: crate::methods::SessionUpdate,
-    ) -> Result<(), ProtocolError> {
-        let params = SessionUpdateParams {
-            session_id: session_id.into(),
-            update,
-        };
+    /// 连接是否已关闭。
+    pub fn is_closed(&self) -> bool {
+        self.traffic.closed().is_cancelled()
+    }
+
+    /// 主动关闭底层连接（慢连接写堵超时兜底）。
+    pub fn close(&self) {
+        self.traffic.close();
+    }
+
+    /// 推送一条带 2.0 订阅封装的 `session/update` 通知。
+    pub async fn emit(&self, params: SessionUpdateParams) -> Result<(), ProtocolError> {
         let value = SessionUpdateMethod::encode_params(params)
             .map_err(|error| ProtocolError::Encode(error.to_string()))?;
         self.traffic
@@ -973,35 +1047,7 @@ impl UpdateSink {
             .await
     }
 
-    /// 推送一条 `session/btw_update` 通知。
-    ///
-    /// 与 [`UpdateSink::emit`] 分开方法名，避免旁路增量误进主转写 reducer；
-    /// 背压与连接关闭语义完全相同。
-    pub async fn emit_btw(
-        &self,
-        session_id: impl Into<String>,
-        request_id: u64,
-        update: BtwUpdate,
-    ) -> Result<(), ProtocolError> {
-        let params = BtwUpdateParams {
-            session_id: session_id.into(),
-            request_id,
-            update,
-        };
-        let value = BtwUpdateMethod::encode_params(params)
-            .map_err(|error| ProtocolError::Encode(error.to_string()))?;
-        self.traffic
-            .send(Outbound::Notification(Notification::new(
-                <BtwUpdateMethod as Method>::NAME,
-                Some(value),
-            )))
-            .await
-    }
-
-    /// 推送一条任意服务端通知（如 `web/state_updated`）。
-    ///
-    /// `emit`/`emit_btw` 是转写高频路径的具名特化；低频通知走这里，
-    /// 背压与连接关闭语义完全相同。
+    /// 推送一条任意服务端通知（如 `web/state_updated`、`mcp/status_updated`、`session/status_updated`）。
     pub async fn notify<M: crate::method::ServerNotification>(
         &self,
         params: M::Params,
@@ -1015,6 +1061,20 @@ impl UpdateSink {
             )))
             .await
     }
+
+    /// 非阻塞尝试入队一条高优先级服务端通知（如 `session/subscription_lagged`）。
+    pub fn try_notify<M: crate::method::ServerNotification>(
+        &self,
+        params: M::Params,
+    ) -> Result<(), ProtocolError> {
+        let value =
+            M::encode_params(params).map_err(|error| ProtocolError::Encode(error.to_string()))?;
+        self.traffic
+            .try_send(Outbound::Notification(Notification::new(
+                <M as Method>::NAME,
+                Some(value),
+            )))
+    }
 }
 
 /// 反向请求出口。
@@ -1022,40 +1082,14 @@ impl UpdateSink {
 pub struct Requester {
     traffic: Arc<Traffic>,
     cancel: CancellationToken,
-    interactions: Option<tokio::sync::mpsc::UnboundedSender<(bool, tokio::time::Instant)>>,
-}
-
-struct InteractionWait<'a>(
-    Option<&'a tokio::sync::mpsc::UnboundedSender<(bool, tokio::time::Instant)>>,
-);
-
-impl Drop for InteractionWait<'_> {
-    fn drop(&mut self) {
-        if let Some(observer) = self.0 {
-            let _ = observer.send((false, tokio::time::Instant::now()));
-        }
-    }
 }
 
 impl Requester {
     /// 发起一次反向请求。
-    ///
-    /// - 客户端回错（如未注册处理器时的 `-32601`）→ [`RpcCallError::Rpc`]。
-    /// - 提示被取消、连接关闭、前端始终不回 → [`RpcCallError::Cancelled`]。
     pub async fn request<M: crate::method::ServerRequest>(
         &self,
         params: M::Params,
     ) -> Result<M::Result, RpcCallError> {
-        let observer = self.interactions.as_ref().filter(|_| {
-            matches!(
-                M::NAME,
-                "session/request_ask" | "session/request_permission"
-            )
-        });
-        if let Some(observer) = observer {
-            let _ = observer.send((true, tokio::time::Instant::now()));
-        }
-        let _waiting = InteractionWait(observer);
         self.traffic
             .reverse_request::<M>(params, &self.cancel)
             .await

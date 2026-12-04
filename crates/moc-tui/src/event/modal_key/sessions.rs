@@ -4,7 +4,7 @@ use moc_i18n::t;
 
 use super::Actions;
 use crate::app::App;
-use crate::event::load_display_session;
+use crate::event::load_and_attach_session;
 use crate::modal::Modal;
 use crate::protocol::AppEvent;
 use crate::protocol::EmbeddedConnection;
@@ -91,7 +91,9 @@ pub(super) fn handle(
                     let session_id = session.id.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
-                        let first = load_display_session(&client, session_id.clone(), false).await;
+                        let first =
+                            load_and_attach_session(&client, &events, session_id.clone(), false)
+                                .await;
                         // 被另一个 core 进程持有写租约时降级为只读打开，让用户至少能看历史。
                         let (loaded, read_only) = match first {
                             Ok(loaded) => (Ok(loaded), false),
@@ -99,7 +101,9 @@ pub(super) fn handle(
                                 if error.code()
                                     == Some(moc_protocol::RpcErrorCode::SessionLocked.code()) =>
                             {
-                                let retry = load_display_session(&client, session_id, true).await;
+                                let retry =
+                                    load_and_attach_session(&client, &events, session_id, true)
+                                        .await;
                                 (retry, true)
                             }
                             Err(error) => (Err(error), false),

@@ -185,6 +185,9 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
         .await
         .unwrap();
     let id = session.id.clone();
+    super::bootstrap::attach_session(&connection.client, &id, false)
+        .await
+        .unwrap();
     let mut app = App::new(Theme::global(), events);
     app.session = Some(session);
     app.tool_detail = DetailLevel::Full;
@@ -207,9 +210,8 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
                 completed += 1;
             }
             while let Ok(update) = connection.updates.try_recv() {
-                if let crate::protocol::UiUpdate::Session(update) = update {
-                    apply_update(&mut app, update.update);
-                }
+                let crate::protocol::UiUpdate::Session(update) = update;
+                apply_update(&mut app, update.update);
             }
             if let event @ (AppEvent::PromptReturned { .. } | AppEvent::SteerReturned { .. }) =
                 event
@@ -218,9 +220,8 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
             }
         }
         while let Ok(update) = connection.updates.try_recv() {
-            if let crate::protocol::UiUpdate::Session(update) = update {
-                apply_update(&mut app, update.update);
-            }
+            let crate::protocol::UiUpdate::Session(update) = update;
+            apply_update(&mut app, update.update);
         }
     })
     .await

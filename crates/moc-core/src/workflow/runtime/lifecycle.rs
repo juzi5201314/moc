@@ -12,8 +12,8 @@ use crate::workflow::engine::Engine;
 use crate::workflow::engine::EngineConfig;
 use crate::workflow::engine::FileJournal;
 use crate::workflow::engine::RunMode;
+use moc_protocol::SessionUpdate;
 use moc_protocol::WorkflowRunSummary;
-use moc_protocol::{SessionUpdate, UpdateSink};
 use moc_ptc_protocol::wire::WorkflowHostMessage;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -31,10 +31,9 @@ impl WorkflowManager {
         self: &Arc<Self>,
         meta: RunMeta,
         compiled: CompiledWorkflow,
-        request: moc_protocol::RequestContext,
+        capabilities: crate::service::operation::ClientCapabilitySnapshot,
         cwd: PathBuf,
         policy: crate::sandbox::SandboxPolicy,
-        sink: UpdateSink,
         cancel_parent: CancellationToken,
     ) -> Result<Arc<RunHandle>, CoreError> {
         let run_id = meta.run_id.clone();
@@ -75,20 +74,19 @@ impl WorkflowManager {
         let engine = Engine::new(Box::new(journal), config);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (workflow_events, mut workflow_rx) = mpsc::unbounded_channel();
-        let workflow_sink = sink.clone();
+        let workflow_inner = Arc::clone(&self.inner);
         let workflow_session_id = self.session_id.clone();
         let workflow_run_id = run_id.clone();
         tokio::spawn(async move {
             while let Some(event) = workflow_rx.recv().await {
-                let _ = workflow_sink
-                    .emit(
-                        workflow_session_id.clone(),
-                        SessionUpdate::Workflow {
-                            run_id: workflow_run_id.clone(),
-                            event,
-                        },
-                    )
-                    .await;
+                workflow_inner.publish_session_update(
+                    &workflow_session_id,
+                    None,
+                    SessionUpdate::Workflow {
+                        run_id: workflow_run_id.clone(),
+                        event,
+                    },
+                );
             }
         });
         let handle = Arc::new(RunHandle {
@@ -110,7 +108,7 @@ impl WorkflowManager {
             finished: AtomicBool::new(false),
             finish_notify: Notify::new(),
             cwd,
-            request,
+            capabilities,
             policy: Mutex::new(Some(policy)),
             to_worker: tx,
         });
@@ -130,7 +128,7 @@ impl WorkflowManager {
         let manager = Arc::clone(self);
         let handle2 = Arc::clone(&handle);
         self.spawn_run(Arc::clone(&handle), async move {
-            if let Err(error) = manager.run_loop(&handle2, compiled, rx, sink).await {
+            if let Err(error) = manager.run_loop(&handle2, compiled, rx).await {
                 manager.fail_run(&handle2, &format!("{error}"));
             }
         });

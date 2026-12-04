@@ -72,6 +72,8 @@ pub(super) async fn plugin_run_command(
     ctx: RequestContext,
     params: PluginRunCommandParams,
 ) -> Result<PluginRunCommandResult, RpcError> {
+    core.inner
+        .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let record = core
         .inner
         .sessions
@@ -98,7 +100,7 @@ pub(super) async fn plugin_run_command(
         Ok(text) => text,
         Err(error) => {
             // 命令失败通常意味着插件刚被停用：先把失败通知送到前端与下一轮提醒再报错。
-            flush_plugin_notices(&host, &record.state, &ctx.updates(), &params.session_id).await?;
+            flush_plugin_notices(&host, &record.state, &core.inner, &params.session_id).await;
             return Err(RpcError::new(
                 RpcErrorCode::InvalidParams.code(),
                 error.to_string(),

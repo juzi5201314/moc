@@ -670,11 +670,16 @@ async fn skills_compaction_updates_inline_without_modal_or_dismissal() {
     use crate::transcript::Block;
     let (core, connection, mut app) = setup_test_app().await;
     app.start_skills_compaction(moc_protocol::SkillsCompactAction::Missing);
-    app.update_skills_compaction(&moc_protocol::SkillsProgressParams {
-        phase: moc_protocol::SkillsProgressPhase::Generating,
+    app.update_skills_compaction(&moc_protocol::SkillsCompactSnapshot {
+        operation_id: "op_skills_1".into(),
+        session_id: None,
+        action: moc_protocol::SkillsCompactAction::Missing,
+        phase: moc_protocol::SkillsCompactStatePhase::Generating,
         completed: 7,
         total: 39,
         skipped: 2,
+        result: None,
+        error: None,
     });
     assert!(app.modal.is_none());
     assert_eq!(app.blocks.len(), 1);

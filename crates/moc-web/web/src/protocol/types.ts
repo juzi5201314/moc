@@ -18,7 +18,7 @@ import type {
 
 export * from "./types.gen";
 
-export const PROTOCOL_VERSION = "1.5";
+export const PROTOCOL_VERSION = "2.0";
 
 // ---------- /commands.json（HTTP 面，不走 RPC，不进 schema；参数类型复用 schema 生成物） ----------
 
@@ -60,6 +60,15 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   agent_result: true,
   tool_progress: true,
   tool_batch_started: true,
+  operation_started: true,
+  operation_finished: true,
+  user_message_committed: true,
+  assistant_response_committed: true,
+  history_reset: true,
+  interaction_requested: true,
+  interaction_resolved: true,
+  btw_event: true,
+  session_unloaded: true,
   prompt_started: true,
   assistant_delta: true,
   mcp_connecting: true,
@@ -112,6 +121,8 @@ export const BTW_UPDATE_TYPES: Record<BtwUpdate["type"], true> = {
   generating: true,
   text_delta: true,
   reasoning_delta: true,
+  finished: true,
+  failed: true,
 };
 
 export const MAX_BTW_HISTORY_TURNS = 20;

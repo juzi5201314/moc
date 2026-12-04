@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
-use moc_protocol::RequestContext;
 use moc_protocol::methods::{
     ModelSwitchOverflow, SessionEngine, SessionInfo, SessionModelOverflowAction, SessionUpdate,
 };
+use tokio_util::sync::CancellationToken;
 
 use super::CoreInner;
+use super::operation::{ClientCapabilitySnapshot, OperationContext};
 use crate::ResolvedModel;
 use crate::compact::{self, CompactReason};
 use crate::error::CoreError;
@@ -27,7 +28,8 @@ pub(crate) struct SwitchOutcome {
 /// 避免前端收到通知立即重读 `config/get` 时读到旧记忆。
 pub(crate) async fn switch(
     inner: &CoreInner,
-    ctx: &RequestContext,
+    caps: &ClientCapabilitySnapshot,
+    cancel: &CancellationToken,
     session_id: &str,
     model: &ResolvedModel,
     action: SessionModelOverflowAction,
@@ -47,7 +49,7 @@ pub(crate) async fn switch(
         });
     }
     let overflow = if config.compaction.enabled && state.engine != SessionEngine::ClmExperimental {
-        let tokens = compact::model_context(inner, ctx, &state, &config, model)
+        let tokens = compact::model_context(inner, caps, &state, &config, model)
             .await?
             .tokens;
         let context_window = model.context_window;
@@ -77,31 +79,38 @@ pub(crate) async fn switch(
     if remember {
         config.remember_model(model)?;
     }
-    ctx.updates()
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::ModelChanged {
-                model: model.selector.clone(),
-            },
-        )
-        .await
-        .map_err(|error| CoreError::Protocol(error.to_string()))?;
+    inner.publish_session_update(
+        session_id,
+        None,
+        SessionUpdate::ModelChanged {
+            model: model.selector.clone(),
+        },
+    );
     // 模型变了，旧模型提前生成的摘要（含 NOTE₁）不能再用。
     inner.runtime(session_id).await.grok_prefire.clear();
     // 必须先切换再压缩：checkpoint 由新模型生成，避免沿用旧模型的摘要基线。
     let compaction_error = match action {
-        SessionModelOverflowAction::Compact if overflow.is_some() => compact::compact(
-            inner,
-            ctx,
-            session_id,
-            CompactReason::Switch,
-            None,
-            None,
-            None,
-        )
-        .await
-        .err()
-        .map(|error| error.to_string()),
+        SessionModelOverflowAction::Compact if overflow.is_some() => {
+            let op = OperationContext::new(
+                format!("op_{}", crate::ids::entry_id()),
+                session_id.to_owned(),
+                cancel.clone(),
+                caps.clone(),
+                inner.session_hub(session_id),
+            );
+            compact::compact(
+                inner,
+                &op,
+                session_id,
+                CompactReason::Switch,
+                None,
+                None,
+                None,
+            )
+            .await
+            .err()
+            .map(|error| error.to_string())
+        }
         _ => None,
     };
     Ok(SwitchOutcome {

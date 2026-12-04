@@ -3,28 +3,30 @@ use super::execution::run_prompt_locked;
 use super::guard::PromptGuard;
 use super::tools::repair_pending_calls;
 use crate::service::CoreInner;
-use crate::service::protocol_to_rpc;
+use crate::service::operation::{ClientCapabilitySnapshot, OperationContext, OperationGuard};
 use crate::service::to_rpc;
+use crate::session::store::now_ms;
 use moc_llm::FinishReason;
 use moc_llm::Message;
 use moc_llm::Usage;
-use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
-use moc_protocol::methods::PromptResult;
-use moc_protocol::methods::SessionUpdate;
+use moc_protocol::methods::{
+    GoalPhase, GoalRoundMeta, InputPart, OperationKind, OperationOutcomeSummary, OperationPhase,
+    PlanAction, PlanStatus, PromptParams, PromptResult, SessionAutonomy, SessionPlanApproveParams,
+    SessionUpdate,
+};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// 主会话的后台任务完成时唤醒新一轮。
+/// 主会话的后台任务完成时唤醒新一轮（会话空闲时调用）。
 ///
 /// 子代理会话无空闲唤醒：notices 留在原地，下次提示自然送达。前台提示仍在运行时也不唤醒，
-/// 一次提示结束后才重新检查是否有任务完成待通知。
+/// 一次提示结束后由收尾原子续跑路径直接接力。
 pub(crate) async fn wake_for_jobs(
     inner: Arc<CoreInner>,
-    request: RequestContext,
+    capabilities: ClientCapabilitySnapshot,
     session_id: String,
 ) {
-    // 只唤醒顶层会话；运行期间再完成的任务，由结尾再检。
     let Ok(record) = inner.sessions.get(&session_id).await else {
         return;
     };
@@ -42,15 +44,30 @@ pub(crate) async fn wake_for_jobs(
     if !runtime.jobs.wants_wake() {
         return;
     }
-    // 会话空闲时才唤醒，正跑着的提示结束后自己检查 wants_wake 不再轮询。
+    let Ok(guard) = inner.operations.try_admit_main_internal(
+        session_id.clone(),
+        OperationKind::Prompt,
+        &inner.shutdown,
+    ) else {
+        return;
+    };
     let Ok(prompt_lock) = record.try_prompt_lock() else {
         return;
     };
+    let hub = inner.session_hub(&session_id);
+    let op_ctx = OperationContext::new(
+        guard.operation_id.clone(),
+        session_id.clone(),
+        guard.cancel.clone(),
+        capabilities,
+        hub,
+    );
     crate::service::CoreInner::spawn_detached_prompt(
         &inner,
-        request,
-        moc_protocol::methods::PromptParams {
-            session_id: session_id.clone(),
+        op_ctx,
+        guard,
+        PromptParams {
+            session_id,
             input: Vec::new(),
             mode: None,
             agent_message: None,
@@ -66,8 +83,9 @@ pub(crate) async fn wake_for_jobs(
 
 pub(super) async fn run_prompt_entry(
     inner: Arc<CoreInner>,
-    ctx: RequestContext,
-    params: moc_protocol::methods::PromptParams,
+    op_ctx: OperationContext,
+    guard: OperationGuard,
+    params: PromptParams,
     run: PromptRun,
 ) -> Result<PromptResult, RpcError> {
     let record = inner
@@ -88,49 +106,72 @@ pub(super) async fn run_prompt_entry(
         )));
     }
     let prompt = record.try_prompt_lock().map_err(to_rpc)?;
-    run_prompt_with_lock(inner, ctx, params, record, prompt, run, false).await
+    run_prompt_with_lock(inner, op_ctx, guard, params, record, prompt, run).await
 }
 
-/// 用调用方已经拿到的提示锁跑一次提示。
+/// 用调用方已经拿到的提示锁与操作守卫跑一次提示。
 ///
-/// 代理唤醒会在派发前先抢提示锁：抢不到说明该会话还有提示没结束，调用方就把消息
-/// 放进收件箱，而不是和那个提示争同一个会话。输入处理由 [`PromptRun`] 决定，
-/// 重试与后台任务唤醒都不写用户消息。
-/// 仅脱离 RPC 的提示需要在持锁后登记取消令牌，登记守卫保留到本函数结束。
+/// 代理唤醒、计划自动执行与目标续跑都在调用前持有主操作槽位与提示锁；
+/// 本函数收尾时按固定优先级（Unattended 计划批准 → 后台任务唤醒 → 目标续跑）
+/// 在释放提示锁前原子交接给下一个 Core 操作，不产生空闲窗口。
 pub(crate) async fn run_prompt_with_lock(
     inner: Arc<CoreInner>,
-    ctx: RequestContext,
-    params: moc_protocol::methods::PromptParams,
+    op_ctx: OperationContext,
+    mut op_guard: OperationGuard,
+    params: PromptParams,
     record: Arc<crate::session::SessionRecord>,
-    prompt: tokio::sync::OwnedMutexGuard<()>,
+    prompt_lock: tokio::sync::OwnedMutexGuard<()>,
     run: PromptRun,
-    detached: bool,
 ) -> Result<PromptResult, RpcError> {
     let session_id = params.session_id.clone();
-    let _prompt = prompt;
-    let _registration = detached
-        .then(|| ctx.claim_detached_prompt(session_id.clone(), Arc::new(ctx.cancel().clone())));
+    let op_kind = if run == PromptRun::Retry {
+        OperationKind::Retry
+    } else {
+        OperationKind::Prompt
+    };
     let _epoch = inner.config_epoch.read().await;
     let started = Instant::now();
-    inner
+    let started_at_ms = now_ms();
+    op_ctx.emit(SessionUpdate::OperationStarted {
+        operation_id: op_ctx.operation_id.clone(),
+        kind: op_kind,
+        prompt_id: None,
+        started_at_ms,
+    });
+    let lease_result = inner
         .sessions
-        .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+        .ensure_write_lease(&session_id, &record, &op_ctx.capabilities.frontend)
         .await
-        .map_err(to_rpc)?;
-    let update = ctx.updates();
-    update
-        .emit(
-            params.session_id.clone(),
-            SessionUpdate::LockChanged {
-                lock: inner.sessions.lease_info(&params.session_id, &record),
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+        .map_err(to_rpc);
+    if let Err(error) = lease_result {
+        emit_operation_finished(
+            &op_ctx,
+            op_kind,
+            None,
+            OperationPhase::Failed,
+            None,
+            Some(error.message.clone()),
+        );
+        return Err(error);
+    }
+    op_ctx.emit(SessionUpdate::LockChanged {
+        lock: inner.sessions.lease_info(&session_id, &record),
+    });
 
-    repair_pending_calls(&inner, &session_id, &record)
+    if let Err(error) = repair_pending_calls(&inner, &session_id, &record)
         .await
-        .map_err(to_rpc)?;
+        .map_err(to_rpc)
+    {
+        emit_operation_finished(
+            &op_ctx,
+            op_kind,
+            None,
+            OperationPhase::Failed,
+            None,
+            Some(error.message.clone()),
+        );
+        return Err(error);
+    }
     let runtime = inner.runtime(&session_id).await;
     runtime.steering.lock().await.accepting = true;
     runtime.agent_inbox.lock().await.accepting = true;
@@ -139,27 +180,27 @@ pub(crate) async fn run_prompt_with_lock(
         Some(parent_id) => inner.runtime(&parent_id).await.guard.lock().clone(),
         None => None,
     };
-    let guard = PromptGuard::new(ctx.cancel().child_token(), parent_guard);
+    let guard = PromptGuard::new(op_ctx.cancel.child_token(), parent_guard);
     *runtime.guard.lock() = Some(Arc::clone(&guard));
     // `/goal pause` 按这个标记识别该不该中止当前提示；仅续跑轮有值。
     *runtime.goal_active_round.lock() = params.goal_round.clone();
     // 本轮期间的 armed 代际：收尾摘 armed 只在没别的目标动作插过手时生效，
     // 否则 pause 取消后轮还没收完就 resume，会被晚到的摘位盖掉续跑状态。
     let goal_armed_snapshot = runtime.goal_armed.snapshot();
-    let scoped_ctx = ctx.with_cancel(guard.cancel.clone());
+    let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let sequence_before = record.state.lock().await.prompt_sequence;
     let result = run_prompt_locked(
         Arc::clone(&inner),
-        &scoped_ctx,
+        &scoped_op,
         params,
         Arc::clone(&record),
         run,
     )
     .await;
     // 用户取消 lead 的提示时，后台（block=false）仍在跑的 sidekick 一并停掉；
-    // 这里必须用外层 ctx 的取消令牌（guard/scoped 令牌不代表用户取消）。
+    // 这里必须用外层 op_ctx 的取消令牌（guard/scoped 令牌不代表用户取消）。
     // 普通 spawn_agent 子代理行为不变。
-    if ctx.cancel().is_cancelled() {
+    if op_ctx.cancel.is_cancelled() {
         crate::agents::sidekick::stop_running(&inner, &session_id).await;
     }
     let result = if let Some(violation) = guard.violation() {
@@ -177,18 +218,12 @@ pub(crate) async fn run_prompt_with_lock(
                 .append_message(&session_id, message.clone(), None, Some(reason.clone()))
                 .await
                 .map_err(to_rpc)?;
-            update
-                .emit(
-                    session_id.clone(),
-                    SessionUpdate::GuardNotice {
-                        prompt_id: prompt_id.clone(),
-                        message: message.text(),
-                        terminal: true,
-                        transient: false,
-                    },
-                )
-                .await
-                .map_err(protocol_to_rpc)?;
+            op_ctx.emit(SessionUpdate::GuardNotice {
+                prompt_id: prompt_id.clone(),
+                message: message.text(),
+                terminal: true,
+                transient: false,
+            });
             let usage = result
                 .as_ref()
                 .map_or(Usage::default(), |result| result.usage);
@@ -208,46 +243,32 @@ pub(crate) async fn run_prompt_with_lock(
     *runtime.goal_active_round.lock() = None;
     let finish_reason = match &result {
         Ok(outcome) => outcome.finish_reason.clone(),
-        Err(_) if ctx.cancel().is_cancelled() => FinishReason::Cancelled,
+        Err(_) if op_ctx.cancel.is_cancelled() => FinishReason::Cancelled,
         Err(_) => FinishReason::Other("error".into()),
     };
-    // 推送失败只影响前端能否看到，不能跳过后面的清理：steering 复位、修复工具调用配对、
-    // 写入补充消息和广播解锁都必须执行。
-    let finished = match &result {
-        Ok(result) => update
-            .emit(
-                session_id.clone(),
-                SessionUpdate::PromptFinished {
-                    prompt_id: result.prompt_id.clone(),
-                    message: result.message.clone(),
-                    finish_reason: result.finish_reason.clone(),
-                    usage: result.usage,
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)
-            .err(),
-        Err(_) => update
-            .emit(
-                session_id.clone(),
-                SessionUpdate::PromptFinished {
-                    prompt_id: crate::ids::prompt_id(record.state.lock().await.prompt_sequence),
-                    message: Message::default(),
-                    finish_reason: finish_reason.clone(),
-                    usage: Usage::default(),
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)
-            .err(),
+    let final_prompt_id = match &result {
+        Ok(result) => result.prompt_id.clone(),
+        Err(_) => crate::ids::prompt_id(record.state.lock().await.prompt_sequence),
     };
-    inner
-        .runtime(&session_id)
-        .await
-        .steering
-        .lock()
-        .await
-        .accepting = false;
+    match &result {
+        Ok(result) => {
+            op_ctx.emit(SessionUpdate::PromptFinished {
+                prompt_id: result.prompt_id.clone(),
+                message: result.message.clone(),
+                finish_reason: result.finish_reason.clone(),
+                usage: result.usage,
+            });
+        }
+        Err(_) => {
+            op_ctx.emit(SessionUpdate::PromptFinished {
+                prompt_id: final_prompt_id.clone(),
+                message: Message::default(),
+                finish_reason: finish_reason.clone(),
+                usage: Usage::default(),
+            });
+        }
+    }
+    runtime.steering.lock().await.accepting = false;
     repair_pending_calls(&inner, &session_id, &record)
         .await
         .map_err(to_rpc)?;
@@ -272,7 +293,7 @@ pub(crate) async fn run_prompt_with_lock(
                     content: Vec::new().into(),
                 },
                 None,
-                Some(finish_reason),
+                Some(finish_reason.clone()),
             )
             .await
             .map_err(to_rpc)?;
@@ -281,28 +302,16 @@ pub(crate) async fn run_prompt_with_lock(
         .await
         .map_err(to_rpc)?
     {
-        // 收尾阶段的推送失败只影响前端能否看到，不能跳过后面的清理与解锁。
-        let _ = update
-            .emit(
-                session_id.clone(),
-                SessionUpdate::SteeringApplied {
-                    id: entry.id,
-                    text: entry.text,
-                    entry_id: Some(entry.entry_id),
-                },
-            )
-            .await;
+        op_ctx.emit(SessionUpdate::SteeringApplied {
+            id: entry.id,
+            text: entry.text,
+            entry_id: Some(entry.entry_id),
+        });
     }
     // 结束阶段收到的代理消息照样写入会话：模型这轮看不到，但界面和下次唤醒要能看到。
-    crate::agents::drain_inbox(&inner, &update, &session_id, true)
+    crate::agents::drain_inbox(&inner, &op_ctx, &session_id, true)
         .await
         .map_err(to_rpc)?;
-    // 写租约不随提示结束释放：它属于「这个 core 进程打开了该会话」，由 unload 或进程
-    // 退出释放，否则另一个进程可以在两次提示之间抢走会话。
-    let result = match result {
-        Err(error) => Err(error),
-        Ok(outcome) => finished.map_or(Ok(outcome), Err),
-    };
     // `afterPrompt` 在清理之后触发：失败、取消与循环终止的路径同样能被插件观察到。
     let plugin_state = record.state.lock().await.metadata();
     if let Some(host) = crate::service::plugin_events::host_for(
@@ -320,7 +329,7 @@ pub(crate) async fn run_prompt_with_lock(
             &plugin_state.model,
             plugin_state.session.is_subagent(),
         );
-        let (prompt_id, finish_reason, usage, error) = match &result {
+        let (prompt_id, finish_reason_opt, usage, error) = match &result {
             Ok(outcome) => (
                 outcome.prompt_id.clone(),
                 Some(outcome.finish_reason.clone()),
@@ -328,18 +337,18 @@ pub(crate) async fn run_prompt_with_lock(
                 None,
             ),
             Err(error) => (
-                crate::ids::prompt_id(plugin_state.prompt_sequence),
+                final_prompt_id.clone(),
                 None,
                 Usage::default(),
                 Some(format!("{error}")),
             ),
         };
-        let loop_detected = matches!(finish_reason, Some(FinishReason::LoopDetected));
+        let loop_detected = matches!(finish_reason_opt, Some(FinishReason::LoopDetected));
         crate::service::plugin_events::after_prompt(
             &host,
             &context,
             &prompt_id,
-            finish_reason.as_ref(),
+            finish_reason_opt.as_ref(),
             usage,
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             loop_detected,
@@ -347,19 +356,33 @@ pub(crate) async fn run_prompt_with_lock(
         )
         .await;
     }
-    // 提示成功结束：如果期间又有任务完成，再次唤醒；失败则不再自动重试，避免循环。
-    // 用户取消时抑制唤醒，等用户下次输入重新激活。
-    if result.is_ok() && ctx.cancel().is_cancelled() {
+    let (phase, error_text) = match &result {
+        Ok(outcome) if outcome.finish_reason == FinishReason::Cancelled => {
+            (OperationPhase::Cancelled, None)
+        }
+        Ok(_) => (OperationPhase::Completed, None),
+        Err(error) if op_ctx.cancel.is_cancelled() => {
+            (OperationPhase::Cancelled, Some(error.message.clone()))
+        }
+        Err(error) => (OperationPhase::Failed, Some(error.message.clone())),
+    };
+    emit_operation_finished(
+        &op_ctx,
+        op_kind,
+        Some(final_prompt_id),
+        phase,
+        Some(finish_reason.clone()),
+        error_text,
+    );
+
+    // 提示成功结束：决定是否抑制唤醒以及是否原子交接给下一个 Core 内建续跑。
+    if result.is_ok() && op_ctx.cancel.is_cancelled() {
         runtime.jobs.suppress_wake(true);
     } else if result.is_ok() {
         runtime.jobs.suppress_wake(false);
-        // 插件元数据只是快照、不持锁；仍在成功且未取消时于提示解锁前释放，保持原收尾时点。
-        drop(plugin_state);
     }
-    // 目标续跑只在一切正常时接力：用户取消、循环终止、RPC 错误、length/cancelled
-    // 收场一律摘掉 armed，需要 `/goal resume`（或工具的 update/resume）才恢复。
     let finished_normally = result.as_ref().is_ok_and(|outcome| {
-        !ctx.cancel().is_cancelled()
+        !op_ctx.cancel.is_cancelled()
             && !matches!(
                 outcome.finish_reason,
                 FinishReason::Cancelled | FinishReason::LoopDetected | FinishReason::Length
@@ -367,13 +390,197 @@ pub(crate) async fn run_prompt_with_lock(
     });
     if !finished_normally {
         runtime.goal_armed.disarm_if_unchanged(goal_armed_snapshot);
+        return result;
     }
-    // 必须先释放提示锁再评估后台任务补唤醒和目标续跑：本轮收尾持有 `_prompt` 时
-    // try_prompt_lock 必失败，两种续跑都会被自己挡掉。
-    drop(_prompt);
-    if finished_normally && runtime.jobs.wants_wake() {
-        wake_for_jobs(Arc::clone(&inner), ctx.clone(), session_id.clone()).await;
+
+    // 固定优先级原子续跑（不释放 prompt_lock 与主操作槽，避免空闲窗口被外部插队）：
+    // 1. Unattended 待审计划自动批准与执行
+    // 2. 后台任务完成唤醒
+    // 3. 目标自动续跑
+    let is_subagent = plugin_state.session.is_subagent();
+    let effective_caps = inner
+        .effective_session_capabilities(&session_id, &op_ctx.capabilities)
+        .await;
+
+    // 优先级 1：Unattended 自动批准最新待审计划并原子衔接执行。
+    if !is_subagent && plugin_state.session.autonomy == SessionAutonomy::Unattended {
+        let submitted_plan_id = {
+            let state = record.state.lock().await;
+            state
+                .plans
+                .iter()
+                .rev()
+                .find(|plan| plan.status == PlanStatus::Submitted)
+                .map(|plan| plan.plan_id.clone())
+        };
+        if let Some(plan_id) = submitted_plan_id
+            && let Ok(next_guard) = inner.operations.handoff_main_op(
+                session_id.clone(),
+                &mut op_guard,
+                OperationKind::PlanApprove,
+                &inner.shutdown,
+            )
+        {
+            let next_op = OperationContext::new(
+                next_guard.operation_id.clone(),
+                session_id.clone(),
+                next_guard.cancel.clone(),
+                effective_caps.clone(),
+                Arc::clone(&op_ctx.events),
+            );
+            let task_inner = Arc::clone(&inner);
+            let task_record = Arc::clone(&record);
+            let task_sid = session_id.clone();
+            let cancel = next_guard.cancel.clone();
+            let mut prompts = inner.prompts.lock().await;
+            if !inner.shutdown.is_cancelled() {
+                prompts.spawn(async move {
+                    let running = crate::service::mode::run_plan_approve_with_lock(
+                        Arc::clone(&task_inner),
+                        next_op,
+                        next_guard,
+                        SessionPlanApproveParams {
+                            session_id: task_sid.clone(),
+                            plan_id,
+                            action: PlanAction::ExecuteCompacted,
+                            execution_engine: None,
+                            execution_model: None,
+                            auto_execute: true,
+                        },
+                        task_record,
+                        prompt_lock,
+                    );
+                    tokio::pin!(running);
+                    let outcome = tokio::select! {
+                        biased;
+                        _ = task_inner.shutdown.cancelled() => {
+                            cancel.cancel();
+                            running.await
+                        }
+                        outcome = &mut running => outcome,
+                    };
+                    if let Err(error) = outcome {
+                        tracing::warn!(session_id = %task_sid, %error, "Unattended 自动批准并执行计划失败");
+                    }
+                });
+                return result;
+            }
+        }
     }
-    crate::goal::maybe_continue(&inner, &ctx, &session_id).await;
+
+    // 优先级 2：后台任务完成唤醒。
+    if !is_subagent && runtime.jobs.wants_wake() {
+        if let Ok(next_guard) = inner.operations.handoff_main_op(
+            session_id.clone(),
+            &mut op_guard,
+            OperationKind::Prompt,
+            &inner.shutdown,
+        ) {
+            let next_op = OperationContext::new(
+                next_guard.operation_id.clone(),
+                session_id.clone(),
+                next_guard.cancel.clone(),
+                effective_caps.clone(),
+                Arc::clone(&op_ctx.events),
+            );
+            CoreInner::spawn_detached_prompt(
+                &inner,
+                next_op,
+                next_guard,
+                PromptParams {
+                    session_id,
+                    input: Vec::new(),
+                    mode: None,
+                    agent_message: None,
+                    goal_round: None,
+                    max_turns: None,
+                },
+                record,
+                prompt_lock,
+                PromptRun::Wake,
+            )
+            .await;
+            return result;
+        }
+    }
+
+    // 优先级 3：目标自动续跑。
+    if runtime.goal_armed.is_armed() {
+        let next_goal = {
+            let state = record.state.lock().await;
+            state
+                .goal
+                .as_ref()
+                .filter(|goal| goal.phase == GoalPhase::Active)
+                .map(|goal| {
+                    (
+                        GoalRoundMeta {
+                            goal_id: goal.id.clone(),
+                            revision: goal.revision,
+                            round: state.goal_rounds_started.saturating_add(1),
+                        },
+                        goal.objective.clone(),
+                    )
+                })
+        };
+        if let Some((meta, objective)) = next_goal
+            && let Ok(next_guard) = inner.operations.handoff_main_op(
+                session_id.clone(),
+                &mut op_guard,
+                OperationKind::Prompt,
+                &inner.shutdown,
+            )
+        {
+            let next_op = OperationContext::new(
+                next_guard.operation_id.clone(),
+                session_id.clone(),
+                next_guard.cancel.clone(),
+                effective_caps.clone(),
+                Arc::clone(&op_ctx.events),
+            );
+            CoreInner::spawn_detached_prompt(
+                &inner,
+                next_op,
+                next_guard,
+                PromptParams {
+                    session_id,
+                    input: vec![InputPart::Text {
+                        text: crate::goal::round_prompt(&objective, meta.round),
+                    }],
+                    mode: None,
+                    agent_message: None,
+                    goal_round: Some(meta),
+                    max_turns: None,
+                },
+                record,
+                prompt_lock,
+                PromptRun::Normal,
+            )
+            .await;
+            return result;
+        }
+    }
+
     result
+}
+
+fn emit_operation_finished(
+    op_ctx: &OperationContext,
+    kind: OperationKind,
+    prompt_id: Option<String>,
+    phase: OperationPhase,
+    finish_reason: Option<FinishReason>,
+    error: Option<String>,
+) {
+    op_ctx.emit(SessionUpdate::OperationFinished {
+        outcome: OperationOutcomeSummary {
+            operation_id: op_ctx.operation_id.clone(),
+            kind,
+            phase,
+            prompt_id,
+            finish_reason,
+            error,
+            finished_at_ms: now_ms(),
+        },
+    });
 }

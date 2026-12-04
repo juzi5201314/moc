@@ -1,11 +1,10 @@
 //! 模型流到临时工具预览的投影；执行参数始终由 LLM 累加器提供。
 mod json;
 
+use crate::service::operation::OperationContext;
 use json::JsonPreview;
 use moc_llm::StreamEvent;
-use moc_protocol::{
-    ProtocolError, SessionUpdate, ToolPreviewContent, ToolPreviewResolution, UpdateSink,
-};
+use moc_protocol::{SessionUpdate, ToolPreviewContent, ToolPreviewResolution};
 use std::collections::BTreeMap;
 
 pub(super) const INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -71,12 +70,7 @@ impl Previews {
         block.last.is_none()
     }
 
-    pub(super) async fn flush(
-        &mut self,
-        update: &UpdateSink,
-        session: &str,
-        prompt: &str,
-    ) -> Result<(), ProtocolError> {
+    pub(super) fn flush(&mut self, op: &OperationContext, prompt: &str) {
         for block in self.blocks.values_mut().filter(|block| block.dirty) {
             block.dirty = false;
             let current = (
@@ -89,35 +83,28 @@ impl Previews {
             if block.last.as_ref() == Some(&current) {
                 continue;
             }
-            update
-                .emit(
-                    session.to_owned(),
-                    SessionUpdate::ToolPreview {
-                        prompt_id: prompt.to_owned(),
-                        preview_id: block.preview_id.clone(),
-                        tool_call_id: block.id.clone(),
-                        name: block.name.clone(),
-                        preview: current.2.clone(),
-                    },
-                )
-                .await?;
+            op.emit(SessionUpdate::ToolPreview {
+                prompt_id: prompt.to_owned(),
+                preview_id: block.preview_id.clone(),
+                tool_call_id: block.id.clone(),
+                name: block.name.clone(),
+                preview: current.2.clone(),
+            });
             block.last = Some(current);
         }
-        Ok(())
     }
 
-    pub(super) async fn resolve(
+    pub(super) fn resolve(
         &mut self,
-        update: &UpdateSink,
-        session: &str,
+        op: &OperationContext,
         prompt: &str,
         identities: &[(usize, String)],
-    ) -> Result<(), ProtocolError> {
+    ) {
         if self.blocks.is_empty() {
-            return Ok(());
+            return;
         }
         if !identities.is_empty() {
-            self.flush(update, session, prompt).await?;
+            self.flush(op, prompt);
         }
         let calls = identities
             .iter()
@@ -128,17 +115,11 @@ impl Previews {
                 })
             })
             .collect();
-        update
-            .emit(
-                session.to_owned(),
-                SessionUpdate::ToolPreviewsResolved {
-                    prompt_id: prompt.to_owned(),
-                    calls,
-                },
-            )
-            .await?;
+        op.emit(SessionUpdate::ToolPreviewsResolved {
+            prompt_id: prompt.to_owned(),
+            calls,
+        });
         self.blocks.clear();
-        Ok(())
     }
 }
 

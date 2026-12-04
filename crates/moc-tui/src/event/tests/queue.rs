@@ -25,9 +25,8 @@ async fn authentication_failure_does_not_leave_tui_prompt_running() {
         );
     }
     while let Ok(update) = h.connection.updates.try_recv() {
-        if let crate::protocol::UiUpdate::Session(update) = update {
-            apply_update(&mut h.app, update.update);
-        }
+        let crate::protocol::UiUpdate::Session(update) = update;
+        apply_update(&mut h.app, update.update);
     }
     crate::interaction::handle_event(&mut h.app, &h.connection, event);
     assert!(!h.app.prompt_running);

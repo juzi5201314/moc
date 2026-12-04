@@ -501,7 +501,6 @@ pub(super) async fn ask_permission(
     dangerous: bool,
     options: Vec<moc_protocol::methods::PermissionOption>,
 ) -> Result<PermissionAnswer, CoreError> {
-    let request = &ctx.request;
     let request_id = crate::ids::entry_id();
     // 插件有机会在询问用户之前代答，但只能代替一次：会话级授权仍由人选择。
     let plugin_context = ctx.plugin_call_context();
@@ -529,55 +528,59 @@ pub(super) async fn ask_permission(
         .await;
         return Ok(PermissionAnswer::Selected(option));
     }
-    if !ctx
+    let caps = ctx
         .core
-        .capabilities
-        .read()
-        .get(&request.connection_id())
-        .is_some_and(|caps| caps.permission_requests)
-    {
+        .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
+        .await;
+    if !caps.permission_requests {
         return Ok(PermissionAnswer::Unavailable);
     }
-    request
-        .updates()
-        .emit(
-            ctx.session_id.clone(),
-            SessionUpdate::PermissionRequested {
+    ctx.op.emit(SessionUpdate::PermissionRequested {
+        prompt_id: ctx.prompt_id.clone(),
+        request_id: request_id.clone(),
+        tool_call_id: tool_call_id.to_owned(),
+    });
+    let op = ctx.op.with_cancel(ctx.cancel.clone());
+    let outcome = ctx
+        .core
+        .request_permission_interaction(
+            &op,
+            moc_protocol::methods::PermissionRequestParams {
+                session_id: ctx.session_id.clone(),
                 prompt_id: ctx.prompt_id.clone(),
                 request_id: request_id.clone(),
                 tool_call_id: tool_call_id.to_owned(),
+                tool_name: tool_name.to_owned(),
+                title,
+                body,
+                details,
+                diff,
+                dangerous,
+                options,
             },
         )
-        .await
-        .map_err(|error| CoreError::Protocol(error.to_string()))?;
-    let answer = request
-        .ask_permission(moc_protocol::methods::PermissionRequestParams {
-            session_id: ctx.session_id.clone(),
-            prompt_id: ctx.prompt_id.clone(),
-            request_id: request_id.clone(),
-            tool_call_id: tool_call_id.to_owned(),
-            tool_name: tool_name.to_owned(),
-            title,
-            body,
-            details,
-            diff,
-            dangerous,
-            options,
-        })
         .await;
-    let selected = answer.ok().map(|answer| answer.option_id);
-    request
-        .updates()
-        .emit(
-            ctx.session_id.clone(),
-            SessionUpdate::PermissionResolved {
-                prompt_id: ctx.prompt_id.clone(),
-                request_id: request_id.clone(),
-                option_id: selected.clone(),
-            },
-        )
-        .await
-        .map_err(|error| CoreError::Protocol(error.to_string()))?;
+    let (selected, answer) = match outcome {
+        crate::service::interactions::InteractionOutcome::Answered(
+            moc_protocol::methods::InteractionAnswer::Permission { result },
+        ) => (
+            Some(result.option_id.clone()),
+            PermissionAnswer::Selected(result.option_id),
+        ),
+        crate::service::interactions::InteractionOutcome::Unavailable(_) => {
+            (None, PermissionAnswer::Unavailable)
+        }
+        crate::service::interactions::InteractionOutcome::Dismissed
+        | crate::service::interactions::InteractionOutcome::Cancelled
+        | crate::service::interactions::InteractionOutcome::Answered(_) => {
+            (None, PermissionAnswer::Dismissed)
+        }
+    };
+    ctx.op.emit(SessionUpdate::PermissionResolved {
+        prompt_id: ctx.prompt_id.clone(),
+        request_id: request_id.clone(),
+        option_id: selected.clone(),
+    });
     crate::service::plugin_events::permission_resolved(
         &ctx.plugins,
         &plugin_context,
@@ -586,8 +589,5 @@ pub(super) async fn ask_permission(
         selected.as_deref(),
     )
     .await;
-    Ok(match selected {
-        None => PermissionAnswer::Dismissed,
-        Some(option) => PermissionAnswer::Selected(option),
-    })
+    Ok(answer)
 }

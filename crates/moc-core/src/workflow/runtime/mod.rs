@@ -24,7 +24,7 @@ use moc_ptc_protocol::wire::WorkflowHostMessage;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::CoreError;
@@ -56,15 +56,13 @@ pub(crate) fn worker_command(
     Ok((worker.program.clone(), args))
 }
 
-/// 会话级 workflow 管理器：run 注册表 + 待决审批。
+/// 会话级 workflow 管理器：run 注册表。
 pub(crate) struct WorkflowManager {
     inner: Arc<CoreInner>,
     session_id: String,
     paths: SessionPaths,
     /// 本进程持有的运行中 run。
     runs: Mutex<HashMap<String, Arc<RunHandle>>>,
-    /// request_id → 审批决策通道。
-    approvals: Mutex<HashMap<String, oneshot::Sender<moc_protocol::WorkflowDecision>>>,
     /// run_id → role_id → 模型覆盖：approve→launch 窗口内 set_role_model
     /// 落到此表（run.json 与注册表都还不可见），launch 落盘前合并进 meta。
     pending_role_models: Mutex<HashMap<String, HashMap<String, String>>>,
@@ -160,8 +158,8 @@ pub(crate) struct RunHandle {
     finish_notify: Notify,
     /// 工作区 cwd（world/files/git 基准）。
     pub cwd: PathBuf,
-    /// run 发起时的反向请求上下文（子代理 spawn/message 用）。
-    pub request: moc_protocol::RequestContext,
+    /// run 发起时的客户端能力快照（子代理 spawn/message 用，与具体连接解耦）。
+    pub capabilities: crate::service::operation::ClientCapabilitySnapshot,
     /// world.run 沙箱策略快照（run 启动时冻结）。
     pub policy: Mutex<Option<crate::sandbox::SandboxPolicy>>,
     /// 发给 worker stdin 的帧。
@@ -180,13 +178,29 @@ impl WorkflowManager {
             session_id: session_id.to_string(),
             paths,
             runs: Mutex::new(HashMap::new()),
-            approvals: Mutex::new(HashMap::new()),
             pending_role_models: Mutex::new(HashMap::new()),
             seq: Mutex::new(0),
             orphan_marked: AtomicBool::new(false),
             orphan_marking: StdMutex::new(()),
             orphan_epoch: AtomicU64::new(0),
         })
+    }
+
+    pub fn has_active_runs(&self) -> bool {
+        !self.runs.lock().is_empty()
+    }
+
+    /// 返回当前本进程运行中 workflow run 的实时快照（供 `session/attach` 附着恢复）。
+    pub fn active_snapshots(&self) -> Vec<moc_protocol::WorkflowRunSnapshot> {
+        let handles: Vec<Arc<RunHandle>> = self.runs.lock().values().cloned().collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                let meta = handle.meta.lock().clone();
+                let view = handle.view.lock();
+                snapshot_of(&meta, Some(&view), &handle.dir)
+            })
+            .collect()
     }
 
     /// 只有本进程持有写租约，才能确认磁盘上的 running run 已无其它进程执行。

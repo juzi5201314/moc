@@ -1,14 +1,15 @@
-// 跨组件共享的会话动作：发送提示、续跑（session/retry）、手动 Bash、计划审批，以及提示结束后的续发。
+// 跨组件共享的会话动作：发送提示、续跑（session/retry）、重答（session/reask）、手动 Bash、
+// 计划审批，以及提示结束后的待发队列续发。
 //
-// core 在 session/prompt 的 RPC 返回前才释放提示锁，prompt_finished 推送时锁可能还没放；
-// 所以本端发起的提示一律等 RPC 返回再续发队列或自动批准计划，否则会撞上 SESSION_BUSY。
+// 2.0：Unattended 自动批准、`reask → retry`、`plan_approve → execute` 全部收口到 Core 内置原子交接；
+// RPC 因断线失败时绝不伪造本地错误或中断运行态，也不在离线/同步未完成时误发待发队列。
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
 import { leadSelector, parseSelector } from "@/lib/models";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
-import { RpcError } from "@/protocol/errors";
+import { ErrorCode, RpcError } from "@/protocol/errors";
 import type {
   BashResult,
   InputPart,
@@ -31,7 +32,6 @@ import { selectModels, useConnection } from "./connection";
 import {
   newSession,
   openSession,
-  reopenWith,
   setSessionAutonomy,
   setSessionPermission,
   syncEntryIds,
@@ -39,6 +39,7 @@ import {
 import { usePanel } from "./panel";
 import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
+import { isSessionSyncing } from "./subscriptions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 import { dispatchPaused, useUi } from "./ui";
@@ -55,25 +56,22 @@ function errorText(error: unknown): string {
   return error instanceof RpcError || error instanceof Error ? error.message : String(error);
 }
 
+function isTransportClosed(error: unknown): boolean {
+  return error instanceof RpcError && error.code === ErrorCode.ConnectionClosed;
+}
+
 /** 本端发起、RPC 尚未返回的提示所在会话。 */
 const ownPrompts = new Set<string>();
-/** unattended 下本端提示期间提交的计划：会话 → plan_id，等提示 RPC 返回后自动批准。 */
-const autoApprovals = new Map<string, string>();
 
 /** 该会话是否有本端发起、尚未返回的提示。 */
 export function hasOwnPrompt(sessionId: string): boolean {
   return ownPrompts.has(sessionId);
 }
 
-/** 记下本端提示期间提交的计划，提示结束后按 unattended 自动批准「压缩并执行」。 */
-export function deferAutoApproval(sessionId: string, planId: string): void {
-  autoApprovals.set(sessionId, planId);
-}
-
-/** 发起本端提示；RPC 返回（锁已释放）后先处理待自动批准的计划，否则续发队列。 */
+/** 发起本端提示；正常返回后补齐持久化 ID 并续发队列，断线时不伪造失败或误发队列。 */
 async function ownPrompt(
   sessionId: string,
-  call: (reportError: (text: string) => void) => Promise<unknown>,
+  call: (reportError: (text: string) => void) => Promise<void>,
 ): Promise<void> {
   const previousErrors = new Set(
     useTranscript
@@ -84,6 +82,7 @@ async function ownPrompt(
       .map((block) => block.id),
   );
   ownPrompts.add(sessionId);
+  let disconnected = false;
   try {
     await call((text) => {
       const transcript = useTranscript.getState();
@@ -94,33 +93,26 @@ async function ownPrompt(
       if (!reported) transcript.localStatus(sessionId, "error", text);
       transcript.failPrompt(sessionId);
     });
-  } finally {
-    // 请求失败时用户消息仍可能已经落库，回退入口也必须补齐持久化 ID。
-    afterPrompt(sessionId);
-    ownPrompts.delete(sessionId);
-    const planId = autoApprovals.get(sessionId);
-    autoApprovals.delete(sessionId);
-    if (planId) void autoApprove(sessionId, planId);
-    else dispatchNext(sessionId);
-  }
-}
-
-/** 与 TUI 的临时提示对应：成功只弹 toast，失败才写进转写，用户需要手动审阅。 */
-async function autoApprove(sessionId: string, planId: string): Promise<void> {
-  try {
-    await approvePlan(sessionId, planId, "execute_compacted");
-    toast(t("act.auto_approved"), { description: t("act.auto_approved_desc") });
   } catch (error) {
-    useTranscript
-      .getState()
-      .localStatus(sessionId, "error", t("act.auto_approve_failed", { error: errorText(error) }));
-    dispatchNext(sessionId);
+    if (isTransportClosed(error)) {
+      disconnected = true;
+    } else {
+      throw error;
+    }
+  } finally {
+    ownPrompts.delete(sessionId);
+    if (!disconnected) {
+      afterPrompt(sessionId);
+      dispatchNext(sessionId);
+    }
   }
 }
 
-/** 会话空闲、没有本端提示在跑且未暂停时，发出队首的队列项。 */
+/** 会话在线、同步完成、空闲、没有本端提示在跑且未暂停时，发出队首的队列项。 */
 export function dispatchNext(sessionId: string): void {
   if (dispatchPaused(useUi.getState()) || ownPrompts.has(sessionId)) return;
+  const conn = useConnection.getState();
+  if ((conn.everOnline && conn.status !== "online") || isSessionSyncing(sessionId)) return;
   const view = useTranscript.getState().bySession[sessionId];
   if (!view || view.running || view.readOnly) return;
   const model = parseSelector(
@@ -144,7 +136,7 @@ export function dispatchNext(sessionId: string): void {
   }
 }
 
-/** 草稿会话首次发送时向 core 创建真实会话，返回可用的会话 id。 */
+/** 草稿会话首次发送时向 core 创建真实会话并立即订阅，返回可用的会话 id。 */
 async function materialize(sessionId: string): Promise<string> {
   if (sessionId !== "draft-session") return sessionId;
   const draft = useSessions.getState().draftSession;
@@ -216,7 +208,7 @@ function ensureListed(sessionId: string): void {
 
 /**
  * 发送一条提示。本地先插入用户块（`echo` 默认 true），流式内容走 session/update；
- * 返回时提示已结束，再补 entry id 并刷新侧栏。
+ * 若断线导致 RPC 失败，绝不生成本地假错误，等待重连 attach 恢复权威状态。
  */
 export async function sendPrompt(
   sessionId: string,
@@ -227,15 +219,18 @@ export async function sendPrompt(
     toast(t("act.skills_busy_send"));
     return;
   }
+  if (isSessionSyncing(sessionId)) return;
   if (prompt.length === 0 && !options.uploads?.files.length) return;
   let input = prompt;
   let target: string;
   try {
     target = await materialize(sessionId);
   } catch (error) {
-    useTranscript
-      .getState()
-      .localStatus(sessionId, "error", t("act.create_failed", { error: errorText(error) }));
+    if (!isTransportClosed(error)) {
+      useTranscript
+        .getState()
+        .localStatus(sessionId, "error", t("act.create_failed", { error: errorText(error) }));
+    }
     return;
   }
 
@@ -279,6 +274,7 @@ export async function sendPrompt(
         ...(options.mode ? { mode: options.mode } : {}),
       });
     } catch (error) {
+      if (isTransportClosed(error)) throw error;
       reportError(t("act.send_failed", { error: errorText(error) }));
     }
   });
@@ -290,21 +286,23 @@ export async function retrySession(sessionId: string): Promise<void> {
     toast(t("act.skills_busy_retry"));
     return;
   }
+  if (isSessionSyncing(sessionId)) return;
   await ownPrompt(sessionId, async (reportError) => {
     try {
       await rpc.call<PromptResult>("session/retry", { session_id: sessionId });
     } catch (error) {
+      if (isTransportClosed(error)) throw error;
       reportError(t("act.retry_failed", { error: errorText(error) }));
     }
   });
 }
 
 /**
- * 重新作答：core 把该 ask 调用截回未回答状态、按原参数重新弹出提问卡片
- * （本调用会挂起直到作答收场）。答案落库后接着 `session/retry` 让模型带着
- * 新答案续跑；用户再次跳过/取消时按「未回答」落库，同样续跑交给模型。
+ * 重新作答：core 截回未回答状态、弹出提问并在作答落库后原子接力 `retry`（`auto_retry: true`），
+ * 前端不再单独补发 `session/retry`，避免发起端离线后无人续跑。
  */
 export async function reanswerAsk(sessionId: string, toolCallId: string): Promise<void> {
+  if (isSessionSyncing(sessionId)) return;
   await ownPrompt(sessionId, async (reportError) => {
     try {
       await rpc.call<SessionLoadResult>("session/reask", {
@@ -312,10 +310,10 @@ export async function reanswerAsk(sessionId: string, toolCallId: string): Promis
         tool_call_id: toolCallId,
         max_entries: 0,
         omit_auxiliary: true,
+        auto_retry: true,
       });
-      await reopenWith(sessionId);
-      await rpc.call<PromptResult>("session/retry", { session_id: sessionId });
     } catch (error) {
+      if (isTransportClosed(error)) throw error;
       reportError(t("act.reask_failed", { error: errorText(error) }));
     }
   });
@@ -323,20 +321,23 @@ export async function reanswerAsk(sessionId: string, toolCallId: string): Promis
 
 /**
  * 手动执行 Bash：`!cmd` 写入 agent 上下文，`!!cmd` 只在界面显示。
- * 输出由 bash_started / tool_finished 事件落进转写。
+ * 输出由 bash_started / tool_finished 事件落进转写；断线时不伪造本地失败。
  */
 export async function runBash(
   sessionId: string,
   command: string,
   excludeFromContext: boolean,
 ): Promise<void> {
+  if (isSessionSyncing(sessionId)) return;
   let target: string;
   try {
     target = await materialize(sessionId);
   } catch (error) {
-    useTranscript
-      .getState()
-      .localStatus(sessionId, "error", t("act.create_failed", { error: errorText(error) }));
+    if (!isTransportClosed(error)) {
+      useTranscript
+        .getState()
+        .localStatus(sessionId, "error", t("act.create_failed", { error: errorText(error) }));
+    }
     return;
   }
   ensureListed(target);
@@ -346,6 +347,7 @@ export async function runBash(
       command: { command, exclude_from_context: excludeFromContext },
     });
   } catch (error) {
+    if (isTransportClosed(error)) return;
     useTranscript
       .getState()
       .localStatus(target, "error", t("act.bash_failed", { error: errorText(error) }));
@@ -357,8 +359,8 @@ export async function runBash(
 }
 
 /**
- * 审批计划：`execute_new_session` 切到新会话，core 给出 `auto_prompt` 时立即发出执行提示。
- * 失败时抛出，由调用方决定展示位置。
+ * 审批计划：`auto_execute: true` 让 Core 在压缩/新建会话后原子拉起后续执行操作，
+ * 前端在 `execute_new_session` 时切到新会话并订阅，仅在 Core 未启动操作时兼容补发 `auto_prompt`。
  */
 export async function approvePlan(
   sessionId: string,
@@ -374,6 +376,7 @@ export async function approvePlan(
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。
     ...(executionModel ? { execution_model: executionModel } : {}),
+    auto_execute: action !== "reject",
   });
   useTranscript.getState().mutate(sessionId, (view) => {
     const current = view.plans.find((item) => item.plan_id === planId);
@@ -389,7 +392,7 @@ export async function approvePlan(
       );
   }
   if (action === "execute_new_session") await openSession(result.session_id);
-  if (result.auto_prompt) {
+  if (!result.started_operation_id && result.auto_prompt) {
     void sendPrompt(result.session_id, [{ type: "text", text: result.auto_prompt }]);
   }
 }

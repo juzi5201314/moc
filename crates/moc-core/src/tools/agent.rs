@@ -189,7 +189,7 @@ impl Tool for SpawnAgentTool {
                 };
                 match crate::agents::spawn(
                     std::sync::Arc::clone(&ctx.core),
-                    ctx.request.clone(),
+                    ctx.op.capabilities.clone(),
                     ctx.session_id.clone(),
                     spec,
                 )
@@ -293,7 +293,7 @@ impl Tool for MessageAgentTool {
                 .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
             let result = crate::agents::message(
                 std::sync::Arc::clone(&ctx.core),
-                ctx.request.clone(),
+                ctx.op.capabilities.clone(),
                 ctx.session_id.clone(),
                 text(&args.target, "target")?,
                 text(&args.message, "message")?,
@@ -410,8 +410,7 @@ impl Tool for WaitAgentTool {
                 ));
             }
             let progress = crate::agents::WaitProgress {
-                updates: ctx.request.updates(),
-                session_id: ctx.session_id.clone(),
+                op: ctx.op.clone(),
                 prompt_id: ctx.prompt_id.clone(),
                 tool_call_id: ctx.tool_call_id.clone(),
             };
@@ -518,14 +517,13 @@ impl Tool for SidekickTool {
                 .resolve_model(&fusion.sidekick)
                 .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?;
             let progress = crate::agents::WaitProgress {
-                updates: ctx.request.updates(),
-                session_id: ctx.session_id.clone(),
+                op: ctx.op.clone(),
                 prompt_id: ctx.prompt_id.clone(),
                 tool_call_id: ctx.tool_call_id.clone(),
             };
             match crate::agents::sidekick::handoff(
                 &ctx.core,
-                &ctx.request,
+                &ctx.op.capabilities,
                 &ctx.session_id,
                 &sidekick,
                 mode,

@@ -2,9 +2,9 @@
 
 use moc_i18n::t;
 use moc_llm::{FinishReason, Message};
-use moc_protocol::{
-    RequestContext, SkillsCompactAction, SkillsCompactParams, SkillsCompactResult, SkillsProgress,
-    SkillsProgressParams, SkillsProgressPhase,
+use moc_protocol::methods::{
+    SkillsCompactAction, SkillsCompactParams, SkillsCompactResult, SkillsCompactSnapshot,
+    SkillsCompactStatePhase,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -20,13 +20,89 @@ use crate::{
     compact::estimate_tokens,
     service::{
         CoreInner,
+        operation::OperationGuard,
         prompt::request::{CacheAnchors, build_request},
     },
 };
 
 pub(crate) async fn run(
     inner: Arc<CoreInner>,
-    ctx: RequestContext,
+    guard: OperationGuard,
+    params: SkillsCompactParams,
+) -> Result<SkillsCompactResult, CoreError> {
+    let op_id = guard.operation_id.clone();
+    let cancel = guard.cancel.clone();
+    let session_id = params.session_id.clone();
+    let action = params.action;
+    let initial_phase = match action {
+        SkillsCompactAction::Cleanup | SkillsCompactAction::Clear => {
+            SkillsCompactStatePhase::Cleaning
+        }
+        SkillsCompactAction::Missing | SkillsCompactAction::Force => {
+            SkillsCompactStatePhase::Preparing
+        }
+    };
+    inner.broadcast_skills_progress(SkillsCompactSnapshot {
+        operation_id: op_id.clone(),
+        session_id: session_id.clone(),
+        action,
+        phase: initial_phase,
+        completed: 0,
+        total: 0,
+        skipped: 0,
+        result: None,
+        error: None,
+    });
+    let outcome = run_inner(Arc::clone(&inner), &op_id, &cancel, params).await;
+    match &outcome {
+        Ok(result) => {
+            inner.broadcast_skills_progress(SkillsCompactSnapshot {
+                operation_id: op_id,
+                session_id,
+                action,
+                phase: SkillsCompactStatePhase::Done,
+                completed: result.compressed,
+                total: result.compressed,
+                skipped: result.skipped,
+                result: Some(result.clone()),
+                error: None,
+            });
+        }
+        Err(CoreError::Cancelled) => {
+            inner.broadcast_skills_progress(SkillsCompactSnapshot {
+                operation_id: op_id,
+                session_id,
+                action,
+                phase: SkillsCompactStatePhase::Cancelled,
+                completed: 0,
+                total: 0,
+                skipped: 0,
+                result: None,
+                error: None,
+            });
+        }
+        Err(error) => {
+            inner.broadcast_skills_progress(SkillsCompactSnapshot {
+                operation_id: op_id,
+                session_id,
+                action,
+                phase: SkillsCompactStatePhase::Failed,
+                completed: 0,
+                total: 0,
+                skipped: 0,
+                result: None,
+                error: Some(error.to_string()),
+            });
+        }
+    }
+    drop(guard);
+    outcome
+}
+
+async fn run_inner(
+    inner: Arc<CoreInner>,
+    op_id: &str,
+    cancel: &CancellationToken,
     params: SkillsCompactParams,
 ) -> Result<SkillsCompactResult, CoreError> {
     let _epoch = inner.config_epoch.read().await;
@@ -71,8 +147,7 @@ pub(crate) async fn run(
         None => config.last_model()?,
     };
     let context_window = model.as_ref().map_or(0, |model| model.context_window);
-    let cancel = ctx.cancel();
-    check_cancel(&cancel)?;
+    check_cancel(cancel)?;
     // 这个文件锁是缓存操作的写租约，不占用会话状态锁；普通读取一直看到旧快照。
     let writer = Writer::acquire(&config.home)?;
     let mut cache = Cache::load(&config.home)?;
@@ -88,6 +163,7 @@ pub(crate) async fn run(
         message: String::new(),
         warnings: Vec::new(),
     };
+    let session_id_ref = params.session_id.as_deref();
     match params.action {
         SkillsCompactAction::Cleanup => {
             (result.removed, result.warnings) = cache.cleanup();
@@ -107,14 +183,16 @@ pub(crate) async fn run(
             result.skipped =
                 index.list().filter(|skill| skill.model_invocable).count() - candidates.len();
             push_progress(
-                &ctx,
-                &cancel,
-                SkillsProgressPhase::Generating,
+                &inner,
+                op_id,
+                session_id_ref,
+                params.action,
+                cancel,
+                SkillsCompactStatePhase::Generating,
                 0,
                 candidates.len(),
                 result.skipped,
-            )
-            .await?;
+            )?;
             let mut start = 0;
             while start < candidates.len() {
                 let model = model.as_ref().ok_or_else(|| {
@@ -127,7 +205,7 @@ pub(crate) async fn run(
                     .context_window
                     .saturating_sub(estimate_tokens(PROMPT) + u64::from(output_budget) + 256)
                     / 2;
-                check_cancel(&cancel)?;
+                check_cancel(cancel)?;
                 let mut batch = BTreeMap::new();
                 let mut cost = 0;
                 let mut end = start;
@@ -164,7 +242,7 @@ pub(crate) async fn run(
                     CacheAnchors::default(),
                 );
                 request.max_output_tokens = Some(output_budget);
-                let _permit = inner.provider_permit(model, &cancel).await?;
+                let _permit = inner.provider_permit(model, cancel).await?;
                 let response = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(CoreError::Cancelled),
@@ -194,14 +272,16 @@ pub(crate) async fn run(
                 }
                 start = end;
                 push_progress(
-                    &ctx,
-                    &cancel,
-                    SkillsProgressPhase::Generating,
+                    &inner,
+                    op_id,
+                    session_id_ref,
+                    params.action,
+                    cancel,
+                    SkillsCompactStatePhase::Generating,
                     start,
                     candidates.len(),
                     result.skipped,
-                )
-                .await?;
+                )?;
             }
             result.compressed = candidates.len();
             // 只验证本次候选，未处理的其它项目不影响原子提交。
@@ -220,15 +300,17 @@ pub(crate) async fn run(
         }
     }
     push_progress(
-        &ctx,
-        &cancel,
-        SkillsProgressPhase::Committing,
+        &inner,
+        op_id,
+        session_id_ref,
+        params.action,
+        cancel,
+        SkillsCompactStatePhase::Committing,
         result.compressed,
         result.compressed,
         result.skipped,
-    )
-    .await?;
-    check_cancel(&cancel)?;
+    )?;
+    check_cancel(cancel)?;
     if result.compressed > 0 || result.removed > 0 {
         // 同步发布区间不再检查取消：rename 完成意味着提交成功，不能随后报告回滚。
         writer.commit(&cache)?;
@@ -274,23 +356,32 @@ pub(crate) async fn run(
     Ok(result)
 }
 
-/// 通知发生在发布之前；取消或连接背压不会让半成品变成可见缓存。
-async fn push_progress(
-    ctx: &RequestContext,
+/// 通知发生在发布之前；同步更新全局槽并广播给所有在线前端，单个前端断连不中断压缩。
+#[allow(clippy::too_many_arguments)]
+fn push_progress(
+    inner: &CoreInner,
+    operation_id: &str,
+    session_id: Option<&str>,
+    action: SkillsCompactAction,
     cancel: &CancellationToken,
-    phase: SkillsProgressPhase,
+    phase: SkillsCompactStatePhase,
     completed: usize,
     total: usize,
     skipped: usize,
 ) -> Result<(), CoreError> {
-    let updates = ctx.updates();
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(CoreError::Cancelled),
-        sent = updates.notify::<SkillsProgress>(SkillsProgressParams { phase, completed, total, skipped }) => {
-            sent.map_err(|error| CoreError::Protocol(error.to_string()))
-        }
-    }
+    check_cancel(cancel)?;
+    inner.broadcast_skills_progress(SkillsCompactSnapshot {
+        operation_id: operation_id.to_owned(),
+        session_id: session_id.map(str::to_owned),
+        action,
+        phase,
+        completed,
+        total,
+        skipped,
+        result: None,
+        error: None,
+    });
+    Ok(())
 }
 
 fn discover(

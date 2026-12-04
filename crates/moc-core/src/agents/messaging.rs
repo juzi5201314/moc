@@ -20,18 +20,13 @@ use super::workflow_scope;
 use crate::agents::child_cancel;
 use crate::error::CoreError;
 use crate::service::CoreInner;
+use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use crate::service::prompt::PromptRun;
 use moc_llm::Message;
-use moc_protocol::RequestContext;
-use moc_protocol::UpdateSink;
-use moc_protocol::methods::AgentMessageMeta;
-use moc_protocol::methods::AgentMessageOutcome;
-use moc_protocol::methods::AgentMessageReceipt;
-use moc_protocol::methods::AgentMessageResult;
-use moc_protocol::methods::AgentStatus;
-use moc_protocol::methods::InputPart;
-use moc_protocol::methods::PromptParams;
-use moc_protocol::methods::SessionUpdate;
+use moc_protocol::methods::{
+    AgentMessageMeta, AgentMessageOutcome, AgentMessageReceipt, AgentMessageResult, AgentStatus,
+    InputPart, OperationKind, PromptParams, SessionUpdate,
+};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -92,19 +87,28 @@ pub(super) fn resolve_targets(
 /// `agent/message`：给其它代理投递消息；目标在运行就注入，空闲就唤醒。
 pub(crate) async fn message(
     inner: Arc<CoreInner>,
-    request: RequestContext,
+    capabilities: ClientCapabilitySnapshot,
     session_id: String,
     target: String,
     text: String,
     from_user: bool,
 ) -> Result<AgentMessageResult, CoreError> {
-    message_scoped(inner, request, session_id, target, text, from_user, None).await
+    message_scoped(
+        inner,
+        capabilities,
+        session_id,
+        target,
+        text,
+        from_user,
+        None,
+    )
+    .await
 }
 
 /// 仅 workflow driver 持有此入口，run 身份不会暴露为模型可传参数。
 pub(crate) async fn message_workflow(
     inner: Arc<CoreInner>,
-    request: RequestContext,
+    capabilities: ClientCapabilitySnapshot,
     session_id: String,
     run_id: &str,
     target: String,
@@ -112,7 +116,7 @@ pub(crate) async fn message_workflow(
 ) -> Result<AgentMessageResult, CoreError> {
     message_scoped(
         inner,
-        request,
+        capabilities,
         session_id,
         target,
         text,
@@ -124,7 +128,7 @@ pub(crate) async fn message_workflow(
 
 pub(super) async fn message_scoped(
     inner: Arc<CoreInner>,
-    request: RequestContext,
+    capabilities: ClientCapabilitySnapshot,
     session_id: String,
     target: String,
     text: String,
@@ -161,7 +165,7 @@ pub(super) async fn message_scoped(
     }
     let mut receipts = Vec::with_capacity(targets.len());
     for target in targets {
-        receipts.push(deliver(&inner, &request, from.as_ref(), &target, &text).await);
+        receipts.push(deliver(&inner, &capabilities, from.as_ref(), &target, &text).await);
     }
     Ok(AgentMessageResult { receipts })
 }
@@ -183,7 +187,7 @@ pub(super) fn receipt(
 /// `from` 为 `None` 表示人类用户直发，作为普通用户消息落盘且不包装 `<agent-message>`。
 pub(super) async fn deliver(
     inner: &Arc<CoreInner>,
-    request: &RequestContext,
+    capabilities: &ClientCapabilitySnapshot,
     from: Option<&AgentMessageMeta>,
     target: &MessageTarget,
     text: &str,
@@ -232,7 +236,7 @@ pub(super) async fn deliver(
             prepare_agent(inner, &info, cancel.clone()).await;
             if let Err(error) = activate(
                 Arc::clone(inner),
-                request.clone(),
+                capabilities.clone(),
                 parent_id.clone(),
                 target.session.id.clone(),
                 text.to_owned(),
@@ -250,9 +254,35 @@ pub(super) async fn deliver(
             }
         }
         None => {
+            let Ok(guard) = inner.operations.try_admit_main_internal(
+                target.session.id.clone(),
+                OperationKind::Prompt,
+                &inner.shutdown,
+            ) else {
+                return match session_runtime.agent_inbox.lock().await {
+                    mut inbox if inbox.accepting => push_inbox(&mut inbox, from, text, target),
+                    _ => receipt(
+                        target,
+                        AgentMessageOutcome::Failed,
+                        Some("target session is busy; retry shortly".into()),
+                    ),
+                };
+            };
+            let effective_caps = inner
+                .effective_session_capabilities(&target.session.id, capabilities)
+                .await;
+            let hub = inner.session_hub(&target.session.id);
+            let op_ctx = OperationContext::new(
+                guard.operation_id.clone(),
+                target.session.id.clone(),
+                guard.cancel.clone(),
+                effective_caps,
+                hub,
+            );
             CoreInner::spawn_detached_prompt(
                 inner,
-                request.clone(),
+                op_ctx,
+                guard,
                 PromptParams {
                     session_id: target.session.id.clone(),
                     input: vec![InputPart::Text {
@@ -306,7 +336,7 @@ pub(super) fn push_inbox(
 /// 把收件箱里的消息写入会话，并推送 `SessionUpdate::AgentMessage`（用户直发则推送 `SteeringApplied`）。
 pub(crate) async fn drain_inbox(
     inner: &CoreInner,
-    updates: &UpdateSink,
+    op: &OperationContext,
     session: &str,
     closing: bool,
 ) -> Result<usize, CoreError> {
@@ -382,37 +412,21 @@ pub(crate) async fn drain_inbox(
                     .sessions
                     .append_agent_message(session, message.clone(), meta.clone())
                     .await?;
-                if let Err(error) = updates
-                    .emit(
-                        session,
-                        SessionUpdate::AgentMessage {
-                            meta,
-                            body: message.text(),
-                        },
-                    )
-                    .await
-                {
-                    tracing::warn!(session = %session, %error, "代理消息卡片推送失败");
-                }
+                op.emit(SessionUpdate::AgentMessage {
+                    meta,
+                    body: message.text(),
+                });
             }
             None => {
                 let appended = inner
                     .sessions
                     .append_message(session, message.clone(), None, None)
                     .await?;
-                if let Err(error) = updates
-                    .emit(
-                        session,
-                        SessionUpdate::SteeringApplied {
-                            id: 0,
-                            text: message.text(),
-                            entry_id: Some(appended.id().to_owned()),
-                        },
-                    )
-                    .await
-                {
-                    tracing::warn!(session = %session, %error, "用户直发子代理消息推送失败");
-                }
+                op.emit(SessionUpdate::SteeringApplied {
+                    id: 0,
+                    text: message.text(),
+                    entry_id: Some(appended.id().to_owned()),
+                });
             }
         }
     }

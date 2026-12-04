@@ -53,12 +53,21 @@ impl Method for SessionUpdateMethod {
 // 通知不返回结果；`Result` 只是 `Method` 的形状要求。
 impl ServerNotification for SessionUpdateMethod {}
 
-/// `session/update` 的参数。
+/// `session/update` 的参数（协议 2.0 封装：带订阅身份、epoch、单调 seq 与可选操作 ID）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionUpdateParams {
     /// 会话 ID。
     pub session_id: String,
+    /// 目标订阅 ID。
+    pub subscription_id: String,
+    /// 会话 runtime 代际；runtime 重建时递增。
+    pub epoch: u64,
+    /// 同 epoch 内严格递增的事件序号。
+    pub seq: u64,
+    /// 操作相关事件携带 Core 分配的操作 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     /// 本次更新。
     pub update: SessionUpdate,
 }
@@ -443,6 +452,52 @@ pub enum SessionUpdate {
     BrowserActionHint {
         hint: super::browser::BrowserActionHint,
     },
+    /// Core 受理并开始执行一项操作。
+    OperationStarted {
+        operation_id: String,
+        kind: super::lifecycle::OperationKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
+        started_at_ms: u64,
+    },
+    /// Core 托管的操作完成持久化与清理后的终态通知。
+    OperationFinished {
+        outcome: super::lifecycle::OperationOutcomeSummary,
+    },
+    /// 用户消息已提交落库（多端在线观察者据此同步另一端发出的输入，发起端按 `entry.id` 合并）。
+    UserMessageCommitted {
+        entry: Box<super::session::TranscriptEntry>,
+    },
+    /// 单轮 assistant 模型响应已提交落库（完成多轮工具调用中间轮次 live → 持久化交接）。
+    AssistantResponseCommitted {
+        prompt_id: String,
+        entry: Box<super::session::TranscriptEntry>,
+    },
+    /// 历史被截断或重写（rewind / redo / reask / compacted），通知在线观察者同步最新历史。
+    HistoryReset {
+        reason: super::lifecycle::HistoryResetReason,
+    },
+    /// Core 登记了一条待处理用户交互（ask / 权限确认 / workflow approval）。
+    InteractionRequested {
+        interaction: Box<super::lifecycle::PendingInteraction>,
+    },
+    /// 待处理用户交互已原子结算（作答、跳过、取消或前端不支持），所有前端应关闭对应交互界面。
+    InteractionResolved {
+        interaction_id: String,
+        source_session_id: String,
+        operation_id: String,
+        resolution: super::lifecycle::InteractionResolution,
+    },
+    /// 旁路问答事件（统一进入带 `epoch`/`seq` 的有序会话事件流）。
+    BtwEvent {
+        operation_id: String,
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<String>,
+        update: super::btw::BtwUpdate,
+    },
+    /// 会话已被显式卸载或删除，旧订阅随之失效。
+    SessionUnloaded,
 }
 
 /// 一处「本地请求值 ≠ 上游回显值」。
@@ -532,6 +587,10 @@ mod tests {
         assert_eq!(<SessionUpdateMethod as Method>::NAME, "session/update");
         let params = SessionUpdateParams {
             session_id: "ses_7f3a".into(),
+            subscription_id: "sub_1".into(),
+            epoch: 1,
+            seq: 2,
+            operation_id: Some("op_1".into()),
             update: SessionUpdate::delta(
                 "prompt_1",
                 AssistantDelta::Text {
@@ -543,6 +602,10 @@ mod tests {
             serde_json::to_value(&params).expect("可序列化"),
             json!({
                 "session_id": "ses_7f3a",
+                "subscription_id": "sub_1",
+                "epoch": 1,
+                "seq": 2,
+                "operation_id": "op_1",
                 "update": {
                     "type": "assistant_delta",
                     "prompt_id": "prompt_1",

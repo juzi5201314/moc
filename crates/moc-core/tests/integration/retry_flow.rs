@@ -182,6 +182,7 @@ async fn retry_drops_the_interrupted_turn_before_asking_again() {
     h.client
         .call::<SessionCancel>(SessionCancelParams {
             session_id: id.clone(),
+            operation_id: None,
         })
         .await
         .unwrap();
@@ -285,6 +286,7 @@ async fn retry_replays_tools_that_never_ran_without_asking_the_model() {
     h.client
         .call::<SessionCancel>(SessionCancelParams {
             session_id: id.clone(),
+            operation_id: None,
         })
         .await
         .unwrap();

@@ -1,0 +1,528 @@
+//! 会话共享生命周期方法：订阅附着（`session/attach` / `session/detach`）、
+//! 统一交互结算（`session/interaction_reply`）、工作区状态推送（`session/status_updated`）、
+//! 慢订阅重同步通知（`session/subscription_lagged`）与运行时能力更新（`client/update_capabilities`）。
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::agent::{AgentInfo, ToolProgressRow};
+use super::ask::{AskParams, AskResult};
+use super::btw::BtwResult;
+use super::initialize::ClientCapabilities;
+use super::job::JobInfo;
+use super::permission::{PermissionRequestParams, PermissionResult};
+use super::session::{
+    PlanPageParams, RedoPageParams, SessionInfo, SessionLoadPageResult,
+};
+use super::skills::{SkillsCompactAction, SkillsCompactResult};
+use super::update::ToolPreviewContent;
+use super::workflow::{WorkflowApproval, WorkflowDecision, WorkflowRunSnapshot, WorkflowRunSummary};
+use crate::FinishReason;
+use crate::method::{ClientRequest, Method, ServerNotification};
+
+/// Core 托管的长操作类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationKind {
+    Prompt,
+    Retry,
+    Bash,
+    Compact,
+    Reask,
+    PlanApprove,
+    Btw,
+    SkillsCompact,
+}
+
+/// Core 托管操作的当前阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationPhase {
+    Queued,
+    Running,
+    WaitingInteraction,
+    Compacting,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// 历史重写原因；在线观察者收到 `HistoryReset` 后按需重同步快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryResetReason {
+    Rewind,
+    Redo,
+    Reask,
+    Compacted,
+}
+
+/// 正在执行的模型请求自动重试倒计时快照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveRetryNotice {
+    pub message: String,
+    pub retry_in_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub at_ms: u64,
+}
+
+/// 正在进行中的循环护栏或慢请求提示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveGuardNotice {
+    pub message: String,
+    pub terminal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transient: bool,
+}
+
+/// 尚未落库的运行中工具调用状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveToolStatus {
+    /// 正在流式生成参数预览，尚未进入正式执行。
+    Previewing,
+    /// 工具已进入执行阶段。
+    Running,
+}
+
+/// 尚未落库或正在运行中的工具调用快照（含流式预览与进度行）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveToolSnapshot {
+    pub tool_call_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
+    pub arguments: String,
+    pub status: LiveToolStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<ToolPreviewContent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress: Vec<ToolProgressRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+}
+
+/// 正在执行的主操作投影（用于 `session/attach` 恢复未落库状态）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveOperationSnapshot {
+    pub operation_id: String,
+    pub kind: OperationKind,
+    pub phase: OperationPhase,
+    pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pending_text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pending_reasoning: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_started_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_connecting: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compacting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_notice: Option<LiveRetryNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_notice: Option<LiveGuardNotice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_tools: Vec<LiveToolSnapshot>,
+}
+
+/// 最近一次已完成操作的有限终态摘要；正文归入持久化历史或旁路投影。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OperationOutcomeSummary {
+    pub operation_id: String,
+    pub kind: OperationKind,
+    pub phase: OperationPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<FinishReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub finished_at_ms: u64,
+}
+
+/// 旁路问答单轮状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BtwTurnStatus {
+    Waiting,
+    Generating,
+    Done,
+    Cancelled,
+    Failed,
+}
+
+/// Core 内存中保留的有界旁路问答轮次投影（`btw` 不写入 JSONL，靠它跨断线恢复完整问答）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BtwTurnSnapshot {
+    pub operation_id: String,
+    pub request_id: u64,
+    pub question: String,
+    #[serde(default)]
+    pub answer: String,
+    #[serde(default)]
+    pub reasoning: String,
+    pub status: BtwTurnStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<FinishReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<BtwResult>,
+}
+
+/// 全局技能摘要压缩阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillsCompactStatePhase {
+    Preparing,
+    Generating,
+    Committing,
+    Cleaning,
+    Done,
+    Cancelled,
+    Failed,
+}
+
+/// 全局 `skills/compact` 投影快照与进度载荷。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsCompactSnapshot {
+    pub operation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub action: SkillsCompactAction,
+    pub phase: SkillsCompactStatePhase,
+    #[serde(default)]
+    pub completed: usize,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub skipped: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<SkillsCompactResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Core 持有的待处理交互载荷。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InteractionPayload {
+    Ask {
+        params: AskParams,
+    },
+    Permission {
+        params: PermissionRequestParams,
+    },
+    WorkflowApproval {
+        approval: Box<WorkflowApproval>,
+    },
+}
+
+/// Core 持有的一条待处理用户交互记录。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PendingInteraction {
+    pub interaction_id: String,
+    /// 挂载展示的会话 ID（主会话交互为自身；子代理交互上浮到顶层根会话）。
+    pub session_id: String,
+    /// 实际发起该交互的会话 ID（主会话时与 `session_id` 相同，子代理时为子代理会话 ID）。
+    pub source_session_id: String,
+    pub operation_id: String,
+    pub created_at_ms: u64,
+    pub payload: InteractionPayload,
+}
+
+/// 正常作答的结构化答案载荷。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InteractionAnswer {
+    Ask { result: AskResult },
+    Permission { result: PermissionResult },
+    WorkflowApproval { decision: WorkflowDecision },
+}
+
+/// 交互结算形态：区分正常作答、用户跳过/取消与前端能力不支持。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum InteractionResolution {
+    Answered {
+        answer: InteractionAnswer,
+    },
+    Dismissed,
+    Cancelled,
+    Unavailable {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+/// `session/interaction_reply`：向 Core 提交结构化交互结算。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionInteractionReply;
+
+impl Method for SessionInteractionReply {
+    const NAME: &'static str = "session/interaction_reply";
+    type Params = SessionInteractionReplyParams;
+    type Result = SessionInteractionReplyResult;
+    crate::method::json_codec!();
+}
+impl ClientRequest for SessionInteractionReply {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionInteractionReplyParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    pub interaction_id: String,
+    pub resolution: InteractionResolution,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionInteractionReplyResult {
+    /// 本次回复是否成为该交互的唯一有效结算。
+    pub settled: bool,
+    /// 交互已由其他连接或取消路径先行结算。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_settled: bool,
+}
+
+/// `session/attach` 的访问模式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionAttachMode {
+    /// 请求控制权（写租约 + 允许取消/回复交互/发提示）。
+    #[default]
+    Control,
+    /// 仅只读观察（不抢写租约，不允许提交控制动作）。
+    Observe,
+}
+
+/// `session/attach`：订阅会话实时事件并原子获取同一游标时刻的冻结快照。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionAttach;
+
+impl Method for SessionAttach {
+    const NAME: &'static str = "session/attach";
+    type Params = SessionAttachParams;
+    type Result = SessionAttachResult;
+    crate::method::json_codec!();
+}
+impl ClientRequest for SessionAttach {}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionAttachParams {
+    pub session_id: String,
+    #[serde(default)]
+    pub mode: SessionAttachMode,
+    /// 请求 `Control` 但写租约被其他进程持有时，自动降级为只读 `Observe` 订阅而非报错。
+    #[serde(default)]
+    pub fallback_observe: bool,
+    /// 是否包含同一时点的历史页；`false` 仅获取运行态投影并建立订阅。
+    #[serde(default = "default_true")]
+    pub include_history: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entries: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_message_bytes: Option<u32>,
+    #[serde(default)]
+    pub full_messages: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_page: Option<RedoPageParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_page: Option<PlanPageParams>,
+}
+
+/// 同一一致性边界冻结的完整会话快照。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSnapshot {
+    pub session: SessionInfo,
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Box<SessionLoadPageResult>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_operation: Option<LiveOperationSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<OperationOutcomeSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub btw_turns: Vec<BtwTurnSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_interactions: Vec<PendingInteraction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<JobInfo>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub job_outputs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow_runs: Vec<WorkflowRunSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_workflows: Vec<WorkflowRunSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_compact: Option<SkillsCompactSnapshot>,
+}
+
+/// 冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SessionAttachSnapshotPayload {
+    Inline {
+        snapshot: Box<SessionSnapshot>,
+    },
+    /// `data` 与后续 `session/history(read)` 块按序拼接后反序列化为 `SessionSnapshot`。
+    Chunk {
+        transfer_id: String,
+        offset: u64,
+        data: String,
+        next_offset: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionAttachResult {
+    pub subscription_id: String,
+    pub epoch: u64,
+    pub seq: u64,
+    pub read_only: bool,
+    pub snapshot: SessionAttachSnapshotPayload,
+}
+
+/// `session/detach`：注销本连接的会话订阅，不影响正在执行的 Core 操作与写租约。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionDetach;
+
+impl Method for SessionDetach {
+    const NAME: &'static str = "session/detach";
+    type Params = SessionDetachParams;
+    type Result = super::Empty;
+    crate::method::json_codec!();
+}
+impl ClientRequest for SessionDetach {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDetachParams {
+    pub session_id: String,
+    pub subscription_id: String,
+}
+
+/// `session/subscription_lagged`：订阅队列溢出被注销，提示前端仅重附着该会话。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionSubscriptionLagged;
+
+impl Method for SessionSubscriptionLagged {
+    const NAME: &'static str = "session/subscription_lagged";
+    type Params = SessionSubscriptionLaggedParams;
+    type Result = super::Empty;
+    crate::method::json_codec!();
+}
+impl ServerNotification for SessionSubscriptionLagged {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSubscriptionLaggedParams {
+    pub session_id: String,
+    pub subscription_id: String,
+    pub epoch: u64,
+    pub expected_seq: u64,
+    pub latest_seq: u64,
+}
+
+/// 会话简要运行态（供侧栏感知未打开会话）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRunState {
+    #[default]
+    Idle,
+    Running,
+    WaitingInteraction,
+    Deleted,
+}
+
+/// 单个会话带单调版本号的简要运行状态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStatusSummary {
+    pub session_id: String,
+    /// 按 `session_id` 单调递增的状态版本，防止晚返回的 `session/list` 覆盖较新通知。
+    pub version: u64,
+    pub state: SessionRunState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_operation_kind: Option<OperationKind>,
+    #[serde(default)]
+    pub pending_interactions: u32,
+    #[serde(default)]
+    pub pending_plans: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<u64>,
+}
+
+/// `session/status_updated`：工作区会话简要状态推送。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionStatusUpdated;
+
+impl Method for SessionStatusUpdated {
+    const NAME: &'static str = "session/status_updated";
+    type Params = SessionStatusSummary;
+    type Result = super::Empty;
+    crate::method::json_codec!();
+}
+impl ServerNotification for SessionStatusUpdated {}
+
+/// `client/update_capabilities`：连接建立后更新动态协商出的客户端能力（供 `moc-acp` 等桥接使用）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClientUpdateCapabilities;
+
+impl Method for ClientUpdateCapabilities {
+    const NAME: &'static str = "client/update_capabilities";
+    type Params = ClientUpdateCapabilitiesParams;
+    type Result = super::Empty;
+    crate::method::json_codec!();
+}
+impl ClientRequest for ClientUpdateCapabilities {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientUpdateCapabilitiesParams {
+    pub capabilities: ClientCapabilities,
+}

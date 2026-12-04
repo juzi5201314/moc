@@ -105,11 +105,21 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
     })
 }
 
-pub(crate) async fn list(
+/// 仅列出当前会话相关的子代理信息，不扫描插件宿主或计算可用角色，供 `session/attach` 快照复用。
+pub(crate) async fn list_agents_only(
     inner: &CoreInner,
-    session_id: String,
-) -> Result<AgentListResult, CoreError> {
-    let peers = peers(inner, &session_id).await?;
+    session_id: &str,
+) -> Result<Vec<AgentInfo>, CoreError> {
+    list_with_peers(inner, session_id)
+        .await
+        .map(|(_, agents)| agents)
+}
+
+async fn list_with_peers(
+    inner: &CoreInner,
+    session_id: &str,
+) -> Result<(Peers, Vec<AgentInfo>), CoreError> {
+    let peers = peers(inner, session_id).await?;
     // 子代理的可通信面是兄弟；能再委托的子代理还要能看到自己的直接子代理。
     let related: Vec<&AgentEntry> = if peers.is_subagent() {
         peers.siblings.iter().chain(peers.children.iter()).collect()
@@ -138,6 +148,14 @@ pub(crate) async fn list(
             .cmp(&left.updated_at_ms)
             .then_with(|| left.id.cmp(&right.id))
     });
+    Ok((peers, agents))
+}
+
+pub(crate) async fn list(
+    inner: &CoreInner,
+    session_id: String,
+) -> Result<AgentListResult, CoreError> {
+    let (peers, agents) = list_with_peers(inner, &session_id).await?;
     let config = inner.project_config(Path::new(&peers.me.cwd))?;
     let plugins = inner.project_plugins(Path::new(&peers.me.cwd)).await?;
     let record = inner.sessions.get(&session_id).await?;

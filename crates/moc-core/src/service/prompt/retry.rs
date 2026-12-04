@@ -2,12 +2,12 @@ use super::RetryTrim;
 use super::tools::NOT_EXECUTED;
 use super::tools::persist_tool_result_with_images;
 use crate::service::CoreInner;
+use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
 use crate::session::entries::Entry;
 use crate::tools::ToolOutput;
 use moc_llm::FinishReason;
 use moc_llm::Role;
-use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
 use moc_protocol::methods::ToolStatus;
 use serde_json::Value;
@@ -22,7 +22,7 @@ use std::time::Instant;
 /// 「等模型续跑」的状态，前端随后用 `session/retry` 让模型带着新答案继续。
 pub(crate) async fn run_reask(
     inner: &Arc<CoreInner>,
-    ctx: &RequestContext,
+    op: &OperationContext,
     session_id: &str,
     record: &Arc<crate::session::SessionRecord>,
     tool_call_id: &str,
@@ -32,7 +32,7 @@ pub(crate) async fn run_reask(
         .prepare_reask(session_id, tool_call_id)
         .await
         .map_err(to_rpc)?;
-    // 参数原样取自落库调用，反向请求走与首次提问完全相同的管线。`prompt_id`
+    // 参数原样取自落库调用，走与首次提问完全相同的 Core 交互协调器管线。`prompt_id`
     // 只给前端标记请求归属；重放不在提示轮次里，用独立前缀避免误并入某个
     // live turn。
     let meta = record.state.lock().await.metadata();
@@ -53,9 +53,9 @@ pub(crate) async fn run_reask(
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let started = Instant::now();
     let outcome = match crate::tools::ask::run_ask(
+        inner,
         &record.state,
-        &ctx.requester(),
-        session_id,
+        op,
         &format!("reask_{}", crate::ids::entry_id()),
         args,
         true,

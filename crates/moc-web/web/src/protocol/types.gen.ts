@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 673a360c14312f63
+// schema sha256: 54f960087e77b0df
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -286,7 +286,14 @@ export type BrowserControlMode = "agent" | "human" | "waiting_for_user";
  */
 export type BrowserWslMode = "not_wsl" | "mirrored" | "nat";
 /**
- * 旁路生成的一步。
+ * 旁路问答单轮状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BtwTurnStatus".
+ */
+export type BtwTurnStatus = "waiting" | "generating" | "done" | "cancelled" | "failed";
+/**
+ * 旁路生成的一步（经 `SessionUpdate::BtwEvent` 随有序会话事件流推送）。
  *
  * 与 [`super::update::SessionUpdate`] 一样是会增长的枚举：前端遇到不认识的
  * `type` 必须整条丢弃，不能报错或断开连接。
@@ -311,6 +318,14 @@ export type BtwUpdate =
   | {
       text: string;
       type: "reasoning_delta";
+    }
+  | {
+      result: BtwResult;
+      type: "finished";
+    }
+  | {
+      message: string;
+      type: "failed";
     };
 /**
  * 运行时动态参数来源：前端从已有状态实时供给候选与状态标记。
@@ -540,6 +555,101 @@ export type GoalAction =
  */
 export type GoalPhase = "active" | "paused" | "blocked" | "complete";
 /**
+ * 历史重写原因；在线观察者收到 `HistoryReset` 后按需重同步快照。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryResetReason".
+ */
+export type HistoryResetReason = "rewind" | "redo" | "reask" | "compacted";
+/**
+ * 正常作答的结构化答案载荷。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InteractionAnswer".
+ */
+export type InteractionAnswer =
+  | {
+      kind: "ask";
+      result: AskResult;
+    }
+  | {
+      kind: "permission";
+      result: PermissionResult;
+    }
+  | {
+      decision: WorkflowDecision;
+      kind: "workflow_approval";
+    };
+/**
+ * 审批决策：批准可携带每 role 模型与 ModelRef 重映射覆盖。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowDecision".
+ */
+export type WorkflowDecision =
+  | {
+      action: "approve";
+      /**
+       * `model()` 声明 ref → 模型 selector。
+       */
+      model_ref_map?: {
+        [k: string]: string;
+      } | null;
+      /**
+       * role_id → 模型 selector；未覆盖的 role 用审批窗默认。
+       */
+      role_models?: {
+        [k: string]: string;
+      } | null;
+    }
+  | {
+      action: "reject";
+      /**
+       * 回给模型的拒绝反馈。
+       */
+      feedback?: string | null;
+    };
+/**
+ * Core 持有的待处理交互载荷。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InteractionPayload".
+ */
+export type InteractionPayload =
+  | {
+      kind: "ask";
+      params: AskParams;
+    }
+  | {
+      kind: "permission";
+      params: PermissionRequestParams;
+    }
+  | {
+      approval: WorkflowApproval;
+      kind: "workflow_approval";
+    };
+/**
+ * 交互结算形态：区分正常作答、用户跳过/取消与前端能力不支持。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InteractionResolution".
+ */
+export type InteractionResolution =
+  | {
+      answer: InteractionAnswer;
+      status: "answered";
+    }
+  | {
+      status: "dismissed";
+    }
+  | {
+      status: "cancelled";
+    }
+  | {
+      reason?: string | null;
+      status: "unavailable";
+    };
+/**
  * 任务生命周期：monitored 会自然结束并回报；persistent 是常驻服务，只能被终止。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -560,6 +670,42 @@ export type JobOrigin = "foreground" | "explicit" | "auto_background" | "user_ba
  * via the `definition` "JobStatus".
  */
 export type JobStatus = ("running" | "exited" | "killed" | "timed_out") | "killing";
+/**
+ * 尚未落库的运行中工具调用状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "LiveToolStatus".
+ */
+export type LiveToolStatus = "previewing" | "running";
+/**
+ * Core 托管的长操作类型。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OperationKind".
+ */
+export type OperationKind =
+  | "prompt"
+  | "retry"
+  | "bash"
+  | "compact"
+  | "reask"
+  | "plan_approve"
+  | "btw"
+  | "skills_compact";
+/**
+ * Core 托管操作的当前阶段。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OperationPhase".
+ */
+export type OperationPhase =
+  | "queued"
+  | "running"
+  | "waiting_interaction"
+  | "compacting"
+  | "completed"
+  | "cancelled"
+  | "failed";
 /**
  * 单个 MCP server 的连接阶段。
  *
@@ -614,6 +760,83 @@ export type PromptMode = "ask";
  * via the `definition` "Role".
  */
 export type Role = "System" | "Developer" | "User" | "Assistant" | "Tool" | "Custom";
+/**
+ * `session/attach` 的访问模式。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionAttachMode".
+ */
+export type SessionAttachMode = "control" | "observe";
+/**
+ * 冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionAttachSnapshotPayload".
+ */
+export type SessionAttachSnapshotPayload =
+  | {
+      snapshot: SessionSnapshot;
+      type: "inline";
+    }
+  | {
+      data: string;
+      next_offset?: number | null;
+      offset: number;
+      transfer_id: string;
+      type: "chunk";
+    };
+/**
+ * run 状态（对齐 journal 终态机）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowRunStatus".
+ */
+export type WorkflowRunStatus =
+  | {
+      state: "pending";
+    }
+  | {
+      state: "running";
+    }
+  | {
+      state: "completed";
+    }
+  | {
+      state: "errored";
+    }
+  | {
+      /**
+       * user | interrupted | provider。
+       */
+      reason: "user" | "interrupted" | "provider";
+      state: "stopped";
+    };
+/**
+ * Todo 任务状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoStatus".
+ */
+export type TodoStatus = "pending" | "in_progress" | "completed" | "blocked" | "abandoned";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillsCompactAction".
+ */
+export type SkillsCompactAction = "missing" | "force" | "cleanup" | "clear";
+/**
+ * 全局技能摘要压缩阶段。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillsCompactStatePhase".
+ */
+export type SkillsCompactStatePhase =
+  | "preparing"
+  | "generating"
+  | "committing"
+  | "cleaning"
+  | "done"
+  | "cancelled"
+  | "failed";
 /**
  * 会话自主程度：哪些确认由系统代答而不打扰用户。
  *
@@ -678,19 +901,19 @@ export type SessionHistoryResult =
       type: "closed";
     };
 /**
- * Todo 任务状态。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoStatus".
- */
-export type TodoStatus = "pending" | "in_progress" | "completed" | "blocked" | "abandoned";
-/**
  * 会话日志文件的磁盘状态。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionLogState".
  */
 export type SessionLogState = "present" | "not_written" | "not_file" | "unreadable";
+/**
+ * 会话简要运行态（供侧栏感知未打开会话）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionRunState".
+ */
+export type SessionRunState = "idle" | "running" | "waiting_interaction" | "deleted";
 /**
  * 目标模型容不下当前上下文时 [`SessionSetModel`] 执行的动作。
  *
@@ -1186,6 +1409,51 @@ export type SessionUpdate =
   | {
       hint: BrowserActionHint;
       type: "browser_action_hint";
+    }
+  | {
+      kind: OperationKind;
+      operation_id: string;
+      prompt_id?: string | null;
+      started_at_ms: number;
+      type: "operation_started";
+    }
+  | {
+      outcome: OperationOutcomeSummary;
+      type: "operation_finished";
+    }
+  | {
+      entry: TranscriptEntry;
+      type: "user_message_committed";
+    }
+  | {
+      entry: TranscriptEntry;
+      prompt_id: string;
+      type: "assistant_response_committed";
+    }
+  | {
+      reason: HistoryResetReason;
+      type: "history_reset";
+    }
+  | {
+      interaction: PendingInteraction;
+      type: "interaction_requested";
+    }
+  | {
+      interaction_id: string;
+      operation_id: string;
+      resolution: InteractionResolution;
+      source_session_id: string;
+      type: "interaction_resolved";
+    }
+  | {
+      operation_id: string;
+      question?: string | null;
+      request_id: number;
+      type: "btw_event";
+      update: BtwUpdate;
+    }
+  | {
+      type: "session_unloaded";
     };
 /**
  * `SessionUpdate::Workflow{run_id, event}` 的事件载荷。
@@ -1247,73 +1515,6 @@ export type WorkflowEvent =
       kind: "usage";
       usage: unknown;
     };
-/**
- * run 状态（对齐 journal 终态机）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowRunStatus".
- */
-export type WorkflowRunStatus =
-  | {
-      state: "pending";
-    }
-  | {
-      state: "running";
-    }
-  | {
-      state: "completed";
-    }
-  | {
-      state: "errored";
-    }
-  | {
-      /**
-       * user | interrupted | provider。
-       */
-      reason: "user" | "interrupted" | "provider";
-      state: "stopped";
-    };
-/**
- * 审批决策：批准可携带每 role 模型与 ModelRef 重映射覆盖。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowDecision".
- */
-export type WorkflowDecision =
-  | {
-      action: "approve";
-      /**
-       * `model()` 声明 ref → 模型 selector。
-       */
-      model_ref_map?: {
-        [k: string]: string;
-      } | null;
-      /**
-       * role_id → 模型 selector；未覆盖的 role 用审批窗默认。
-       */
-      role_models?: {
-        [k: string]: string;
-      } | null;
-    }
-  | {
-      action: "reject";
-      /**
-       * 回给模型的拒绝反馈。
-       */
-      feedback?: string | null;
-    };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SkillsCompactAction".
- */
-export type SkillsCompactAction = "missing" | "force" | "cleanup" | "clear";
-/**
- * 仅发送到发起连接的临时进度，不属于 session/update，不写入会话。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SkillsProgressPhase".
- */
-export type SkillsProgressPhase = "generating" | "committing";
 /**
  * 可能被上游静默改写的请求字段。
  *
@@ -2006,9 +2207,13 @@ export interface BrowserTestResult {
  */
 export interface BtwCancelParams {
   /**
-   * 要取消的旁路请求；不匹配时是成功的空操作。
+   * Core 分配的操作 ID；优先于 `request_id` 定位。
    */
-  request_id: number;
+  operation_id?: string | null;
+  /**
+   * 要取消的旁路请求（按前端请求号定位；省略时可按 `operation_id` 或当前在飞旁路取消）。
+   */
+  request_id?: number | null;
   /**
    * 目标会话。
    */
@@ -2143,41 +2348,22 @@ export interface Usage1 {
   total_tokens?: number | null;
 }
 /**
- * `session/btw_update` 的参数。
+ * Core 内存中保留的有界旁路问答轮次投影（`btw` 不写入 JSONL，靠它跨断线恢复完整问答）。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "BtwUpdateParams".
+ * via the `definition` "BtwTurnSnapshot".
  */
-export interface BtwUpdateParams {
-  /**
-   * 与请求相同的身份；旧请求的迟到更新据此丢弃。
-   */
+export interface BtwTurnSnapshot {
+  answer?: string;
+  error?: string | null;
+  finish_reason?: FinishReason | null;
+  model?: string | null;
+  operation_id: string;
+  question: string;
+  reasoning?: string;
   request_id: number;
-  /**
-   * 会话 ID。
-   */
-  session_id: string;
-  /**
-   * 本次增量。
-   */
-  update:
-    | {
-        type: "started";
-      }
-    | {
-        type: "waiting";
-      }
-    | {
-        type: "generating";
-      }
-    | {
-        text: string;
-        type: "text_delta";
-      }
-    | {
-        text: string;
-        type: "reasoning_delta";
-      };
+  result?: BtwResult | null;
+  status: BtwTurnStatus;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -2310,6 +2496,13 @@ export interface ClientInfo {
    * 前端版本。
    */
   version: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ClientUpdateCapabilitiesParams".
+ */
+export interface ClientUpdateCapabilitiesParams {
+  capabilities: ClientCapabilities;
 }
 /**
  * 可序列化的结构化参数元数据（内置 `/commands.json` 与插件 `plugin/list` 共用）。
@@ -3139,7 +3332,10 @@ export interface InitializeParams {
   protocol_version: string;
 }
 /**
- * 前端能力；缺省视为「无任何能力」（core 不会向它发权限询问）。
+ * 前端能力。
+ *
+ * `permission_requests = false` 表示这个前端弹不出权限询问（如无交互的 `webui`
+ * 后台任务），core 应改走自身策略而不是发反向请求。
  */
 export interface ClientCapabilities1 {
   /**
@@ -3215,6 +3411,228 @@ export interface ServerInfo {
    * 版本。
    */
   version: string;
+}
+/**
+ * `session/request_permission` 的结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionResult".
+ */
+export interface PermissionResult {
+  /**
+   * 前端选中的 `PermissionOption::id`。
+   */
+  option_id: string;
+}
+/**
+ * `session/request_permission` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionRequestParams".
+ */
+export interface PermissionRequestParams {
+  /**
+   * 详细内容（命令全文等）；`None` 表示无可展示的细节。
+   */
+  body?: string | null;
+  /**
+   * 是否由危险命令护栏触发；前端可据此弱化允许引导，CLI `--allow-tools` 不自动放行。
+   */
+  dangerous?: boolean;
+  /**
+   * 结构化展示详情；存在时富交互前端按自然语言、代码、路径与元信息分层渲染，
+   * 缺失时回退到 `title` / `body`。
+   */
+  details?: PermissionDetails | null;
+  /**
+   * `edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；
+   * `None` 表示无 diff 可展示。
+   *
+   * 该字段在 v1.1 加入。字段在旧前端的 `deny_unknown_fields` 下无法解析，
+   * 反向请求会失败并被 core 按拒绝处理——core 与前端同仓库同步升级。
+   */
+  diff?: ToolDiff | null;
+  /**
+   * 可选答案；前端必须回其中一个 `id`。
+   */
+  options: PermissionOption[];
+  /**
+   * prompt ID。
+   */
+  prompt_id: string;
+  /**
+   * 本次询问的 ID；与 [`super::update::SessionUpdate::PermissionRequested`] 一致。
+   */
+  request_id: string;
+  /**
+   * 会话 ID。
+   */
+  session_id: string;
+  /**
+   * 一行标题，如「执行命令：cargo test」。
+   */
+  title: string;
+  /**
+   * 需要授权的调用 ID。
+   */
+  tool_call_id: string;
+  /**
+   * 工具名。
+   */
+  tool_name: string;
+}
+/**
+ * 权限请求的结构化展示详情，使 Web 等富交互前端无需解析 `body` 纯文本。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionDetails".
+ */
+export interface PermissionDetails {
+  /**
+   * 简短风险/权限分类胶囊（如「删除动态/未知路径」或目标权限模式）。
+   */
+  category?: string | null;
+  /**
+   * 待执行命令全文；存在时前端以独立等宽代码卡呈现。
+   */
+  command?: string | null;
+  /**
+   * 精炼主标题（不含括号分类与命令片段，由 `category` 与 `command` 独立呈现）。
+   */
+  heading?: string | null;
+  /**
+   * 命中的危险子句片段，用于在 `command` 内局部高亮。
+   */
+  highlight?: string | null;
+  /**
+   * 补充附注（如生效后的权限约束说明）。
+   */
+  note?: string | null;
+  /**
+   * 涉及的越界文件路径列表。
+   */
+  paths?: string[];
+  /**
+   * 规则来源或策略标识（如 `safety_guard:posix_rm`），按低优先级元信息展示。
+   */
+  source?: string | null;
+  /**
+   * 面向人类的自然语言说明（风险原因或申请理由）。
+   */
+  summary?: string | null;
+}
+/**
+ * 一次文件变更的结构化 diff。
+ *
+ * 通常只含一个文件；`edit` 同时携带 `move` 时是两个（源 + 目标）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolDiff".
+ */
+export interface ToolDiff {
+  /**
+   * 涉及的文件，按变更顺序排列。
+   */
+  files: ToolFileDiff[];
+  /**
+   * 变更超出上限被截断时为 `true`；此时 hunks 只覆盖前缀。
+   */
+  truncated: boolean;
+}
+/**
+ * 单个文件的 diff。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolFileDiff".
+ */
+export interface ToolFileDiff {
+  /**
+   * 连续变更段（含上下文行），按文件顺序排列。
+   */
+  hunks: DiffHunk[];
+  /**
+   * 目标文件路径（绝对路径）。
+   */
+  path: string;
+}
+/**
+ * 一个可选答案。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionOption".
+ */
+export interface PermissionOption {
+  /**
+   * 选项 ID，由 core 定义（如 `allow_once`）。
+   */
+  id: string;
+  /**
+   * 选项语义分类，前端可据此决定默认高亮与颜色。
+   */
+  kind: "allow_once" | "allow_session" | "reject_once";
+  /**
+   * 展示文案。
+   */
+  label: string;
+}
+/**
+ * 审批请求载荷（`approval_requested` 事件内容；§8）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowApproval".
+ */
+export interface WorkflowApproval {
+  /**
+   * 脚本 `args` 值。
+   */
+  args?: {
+    [k: string]: unknown;
+  };
+  defaults: WorkflowApprovalDefaults;
+  /**
+   * launch | amend | hole_fill。
+   */
+  kind: "launch" | "amend" | "hole_fill";
+  max_concurrency?: number;
+  /**
+   * `hole_fill` 时新增（未批准的）world.run 命令列表。
+   */
+  new_commands?: string[] | null;
+  /**
+   * 编译产物 `WorkflowPlan`（sites/phases/edges/roles/model_refs/commands/schemas）。
+   */
+  plan: {
+    [k: string]: unknown;
+  };
+  /**
+   * 审批请求 id：`session/workflow_approve` 用同一 id 回传决策。
+   */
+  request_id: string;
+  /**
+   * 已分配的 run id（批准后 run 以该 id 启动）。
+   */
+  run_id: string;
+  /**
+   * 脚本全文（前端可查看）。
+   */
+  script: string;
+}
+/**
+ * 默认选择：role_models（脚本字面量模型否则当前会话模型）+ model_ref_map。
+ */
+export interface WorkflowApprovalDefaults {
+  /**
+   * `model()` 声明 ref → 默认模型。
+   */
+  model_ref_map?: {
+    [k: string]: string;
+  };
+  /**
+   * role_id → 默认模型。
+   */
+  role_models?: {
+    [k: string]: string;
+  };
 }
 /**
  * 一个任务的快照。
@@ -3326,6 +3744,104 @@ export interface JobResult {
 export interface JobTarget {
   job_id: string;
   session_id: string;
+}
+/**
+ * 正在进行中的循环护栏或慢请求提示。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "LiveGuardNotice".
+ */
+export interface LiveGuardNotice {
+  message: string;
+  terminal: boolean;
+  transient?: boolean;
+}
+/**
+ * 正在执行的主操作投影（用于 `session/attach` 恢复未落库状态）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "LiveOperationSnapshot".
+ */
+export interface LiveOperationSnapshot {
+  active_tools?: LiveToolSnapshot[];
+  compacting?: boolean;
+  guard_notice?: LiveGuardNotice | null;
+  kind: OperationKind;
+  mcp_connecting?: string[];
+  model?: string | null;
+  operation_id: string;
+  pending_reasoning?: string;
+  pending_text?: string;
+  phase: OperationPhase;
+  prompt_id?: string | null;
+  reasoning_started_at_ms?: number | null;
+  retry_notice?: LiveRetryNotice | null;
+  started_at_ms: number;
+  user_entry_id?: string | null;
+}
+/**
+ * 尚未落库或正在运行中的工具调用快照（含流式预览与进度行）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "LiveToolSnapshot".
+ */
+export interface LiveToolSnapshot {
+  arguments: string;
+  batch_id?: string | null;
+  name: string;
+  parent_tool_call_id?: string | null;
+  preview?: ToolPreviewContent | null;
+  preview_id?: string | null;
+  progress?: ToolProgressRow[];
+  started_at_ms?: number | null;
+  status: LiveToolStatus;
+  tool_call_id: string;
+}
+/**
+ * 已解码的临时工具预览；正文与元数据有界，不代表工具已经执行。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolPreviewContent".
+ */
+export interface ToolPreviewContent {
+  body: string;
+  language?: string | null;
+  summary: string;
+  target: string;
+  truncated: boolean;
+}
+/**
+ * 运行中 `wait_agent` 的进度行（`session/update` 的 `tool_progress` 使用）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolProgressRow".
+ */
+export interface ToolProgressRow {
+  /**
+   * 最近一次工具调用的一行摘要（工具名 + 关键参数首行）；仅在代理运行期间提供。
+   */
+  activity?: string | null;
+  agent_id: string;
+  /**
+   * 自进入当前运行起的毫秒数；非运行状态为 0（渲染时不显示）。
+   */
+  elapsed_ms: number;
+  status: AgentStatus;
+  title: string;
+}
+/**
+ * 正在执行的模型请求自动重试倒计时快照。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "LiveRetryNotice".
+ */
+export interface LiveRetryNotice {
+  at_ms: number;
+  attempt?: number | null;
+  max_attempts?: number | null;
+  message: string;
+  reason?: string | null;
+  retry_in_ms: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3498,167 +4014,39 @@ export interface ModelUsageSummary {
   ttft_ms?: number;
 }
 /**
- * 权限请求的结构化展示详情，使 Web 等富交互前端无需解析 `body` 纯文本。
+ * 最近一次已完成操作的有限终态摘要；正文归入持久化历史或旁路投影。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PermissionDetails".
+ * via the `definition` "OperationOutcomeSummary".
  */
-export interface PermissionDetails {
-  /**
-   * 简短风险/权限分类胶囊（如「删除动态/未知路径」或目标权限模式）。
-   */
-  category?: string | null;
-  /**
-   * 待执行命令全文；存在时前端以独立等宽代码卡呈现。
-   */
-  command?: string | null;
-  /**
-   * 精炼主标题（不含括号分类与命令片段，由 `category` 与 `command` 独立呈现）。
-   */
-  heading?: string | null;
-  /**
-   * 命中的危险子句片段，用于在 `command` 内局部高亮。
-   */
-  highlight?: string | null;
-  /**
-   * 补充附注（如生效后的权限约束说明）。
-   */
-  note?: string | null;
-  /**
-   * 涉及的越界文件路径列表。
-   */
-  paths?: string[];
-  /**
-   * 规则来源或策略标识（如 `safety_guard:posix_rm`），按低优先级元信息展示。
-   */
-  source?: string | null;
-  /**
-   * 面向人类的自然语言说明（风险原因或申请理由）。
-   */
-  summary?: string | null;
+export interface OperationOutcomeSummary {
+  error?: string | null;
+  finish_reason?: FinishReason | null;
+  finished_at_ms: number;
+  kind: OperationKind;
+  operation_id: string;
+  phase: OperationPhase;
+  prompt_id?: string | null;
 }
 /**
- * 一个可选答案。
+ * Core 持有的一条待处理用户交互记录。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PermissionOption".
+ * via the `definition` "PendingInteraction".
  */
-export interface PermissionOption {
+export interface PendingInteraction {
+  created_at_ms: number;
+  interaction_id: string;
+  operation_id: string;
+  payload: InteractionPayload;
   /**
-   * 选项 ID，由 core 定义（如 `allow_once`）。
-   */
-  id: string;
-  /**
-   * 选项语义分类，前端可据此决定默认高亮与颜色。
-   */
-  kind: "allow_once" | "allow_session" | "reject_once";
-  /**
-   * 展示文案。
-   */
-  label: string;
-}
-/**
- * `session/request_permission` 的参数。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PermissionRequestParams".
- */
-export interface PermissionRequestParams {
-  /**
-   * 详细内容（命令全文等）；`None` 表示无可展示的细节。
-   */
-  body?: string | null;
-  /**
-   * 是否由危险命令护栏触发；前端可据此弱化允许引导，CLI `--allow-tools` 不自动放行。
-   */
-  dangerous?: boolean;
-  /**
-   * 结构化展示详情；存在时富交互前端按自然语言、代码、路径与元信息分层渲染，
-   * 缺失时回退到 `title` / `body`。
-   */
-  details?: PermissionDetails | null;
-  /**
-   * `edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；
-   * `None` 表示无 diff 可展示。
-   *
-   * 该字段在 v1.1 加入。字段在旧前端的 `deny_unknown_fields` 下无法解析，
-   * 反向请求会失败并被 core 按拒绝处理——core 与前端同仓库同步升级。
-   */
-  diff?: ToolDiff | null;
-  /**
-   * 可选答案；前端必须回其中一个 `id`。
-   */
-  options: PermissionOption[];
-  /**
-   * prompt ID。
-   */
-  prompt_id: string;
-  /**
-   * 本次询问的 ID；与 [`super::update::SessionUpdate::PermissionRequested`] 一致。
-   */
-  request_id: string;
-  /**
-   * 会话 ID。
+   * 挂载展示的会话 ID（主会话交互为自身；子代理交互上浮到顶层根会话）。
    */
   session_id: string;
   /**
-   * 一行标题，如「执行命令：cargo test」。
+   * 实际发起该交互的会话 ID（主会话时与 `session_id` 相同，子代理时为子代理会话 ID）。
    */
-  title: string;
-  /**
-   * 需要授权的调用 ID。
-   */
-  tool_call_id: string;
-  /**
-   * 工具名。
-   */
-  tool_name: string;
-}
-/**
- * 一次文件变更的结构化 diff。
- *
- * 通常只含一个文件；`edit` 同时携带 `move` 时是两个（源 + 目标）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolDiff".
- */
-export interface ToolDiff {
-  /**
-   * 涉及的文件，按变更顺序排列。
-   */
-  files: ToolFileDiff[];
-  /**
-   * 变更超出上限被截断时为 `true`；此时 hunks 只覆盖前缀。
-   */
-  truncated: boolean;
-}
-/**
- * 单个文件的 diff。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolFileDiff".
- */
-export interface ToolFileDiff {
-  /**
-   * 连续变更段（含上下文行），按文件顺序排列。
-   */
-  hunks: DiffHunk[];
-  /**
-   * 目标文件路径（绝对路径）。
-   */
-  path: string;
-}
-/**
- * `session/request_permission` 的结果。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PermissionResult".
- */
-export interface PermissionResult {
-  /**
-   * 前端选中的 `PermissionOption::id`。
-   */
-  option_id: string;
+  source_session_id: string;
 }
 /**
  * `ping` 的结果。
@@ -4258,231 +4646,148 @@ export interface ServerInfo1 {
   version: string;
 }
 /**
- * `session/cancel` 的参数。
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionCancelParams".
+ * via the `definition` "SessionAttachParams".
  */
-export interface SessionCancelParams {
+export interface SessionAttachParams {
   /**
-   * 目标会话。
+   * 请求 `Control` 但写租约被其他进程持有时，自动降级为只读 `Observe` 订阅而非报错。
    */
-  session_id: string;
-}
-/**
- * `session/cancel` 的结果。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionCancelResult".
- */
-export interface SessionCancelResult {
-  /**
-   * 是否真的取消了进行中的提示。
-   */
-  cancelled: boolean;
-}
-/**
- * `session/compact` 的参数。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionCompactParams".
- */
-export interface SessionCompactParams {
-  instructions?: string | null;
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionContextCloseParams".
- */
-export interface SessionContextCloseParams {
-  session_id: string;
-  view_id: string;
-}
-/**
- * 打开当前上下文；指定 view_id 时只读取已冻结视图的后续目录页。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionContextContentParams".
- */
-export interface SessionContextContentParams {
-  cursor?: number | null;
-  limit?: number | null;
-  session_id: string;
-  view_id?: string | null;
-}
-/**
- * `session/context` 的参数。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionContextParams".
- */
-export interface SessionContextParams {
-  /**
-   * 目标会话。
-   */
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionContextReadParams".
- */
-export interface SessionContextReadParams {
-  cursor?: number | null;
-  limit?: number | null;
-  node_id: string;
-  session_id: string;
-  view_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionDebugInfoParams".
- */
-export interface SessionDebugInfoParams {
-  session_id: string;
-}
-/**
- * `/debuginfo` 响应：包含面向终端的本地化纯文本与面向富前端的结构化统计。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionDebugInfoResult".
- */
-export interface SessionDebugInfoResult {
-  /**
-   * 上下文压缩次数。
-   */
-  compactions: number;
-  /**
-   * 本地化纯文本报告（供 TUI/CLI 输出与纯文本复制）。
-   */
-  text: string;
-  /**
-   * 按调用次数降序、名称升序排列的工具统计行。
-   */
-  tools: ToolUsageRow[];
-  total: ToolUsageCounts1;
-}
-/**
- * 单个工具的调用统计行。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolUsageRow".
- */
-export interface ToolUsageRow {
-  counts: ToolUsageCounts;
-  name: string;
-}
-/**
- * 单个工具或总计的执行结果计数。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolUsageCounts".
- */
-export interface ToolUsageCounts {
-  calls: number;
-  cancelled: number;
-  completed: number;
-  denied: number;
-  error: number;
-  pending: number;
-}
-/**
- * 单个工具或总计的执行结果计数。
- */
-export interface ToolUsageCounts1 {
-  calls: number;
-  cancelled: number;
-  completed: number;
-  denied: number;
-  error: number;
-  pending: number;
-}
-/**
- * `session/delete` 的参数。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionDeleteParams".
- */
-export interface SessionDeleteParams {
-  /**
-   * 目标会话。
-   */
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionExportParams".
- */
-export interface SessionExportParams {
-  /**
-   * 绝对路径或相对于会话工作区的路径；省略时自动命名，已有文件不覆盖。
-   */
-  path?: string | null;
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionExportResult".
- */
-export interface SessionExportResult {
-  /**
-   * 正文的 JSON 编码超过 8 MiB 时省略，文件仍完整保存。
-   */
-  content?: string | null;
-  path: string;
-}
-/**
- * `session/goal` 的参数。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionGoalParams".
- */
-export interface SessionGoalParams {
-  action: GoalAction;
-  /**
-   * 目标会话。
-   */
-  session_id: string;
-}
-/**
- * `session/goal` 的结果：变更后的当前目标（clear 或无目标时为 `None`）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionGoalResult".
- */
-export interface SessionGoalResult {
-  goal?: GoalView | null;
-}
-/**
- * `session/load_page` 的参数。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionLoadPageParams".
- */
-export interface SessionLoadPageParams {
-  /**
-   * 只返回该条目之前的历史；省略时返回最新一页。
-   */
-  before_entry_id?: string | null;
-  /**
-   * 保留完整正文、图片和关联子工具结果，忽略单条投影预算；页预算按父调用组计量。
-   * 单个超大条目独占一页；需要跨帧读取时使用 `session/history`。
-   */
+  fallback_observe?: boolean;
   full_messages?: boolean;
   /**
-   * 返回条目数；core 会限制到安全范围。
+   * 是否包含同一时点的历史页；`false` 仅获取运行态投影并建立订阅。
    */
-  max_entries: number;
-  /**
-   * 单条消息展示投影的字节预算；不影响 transcript 原文。
-   */
+  include_history?: boolean;
+  max_entries?: number | null;
   max_message_bytes?: number | null;
-  plan_page?: PlanPageParams | null;
   /**
-   * 显式指定时前滚候选受分页预算限制；省略保持旧返回形状。
+   * `session/attach` 的访问模式。
    */
+  mode?: "control" | "observe";
+  plan_page?: PlanPageParams | null;
   redo_page?: RedoPageParams | null;
   session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionAttachResult".
+ */
+export interface SessionAttachResult {
+  epoch: number;
+  read_only: boolean;
+  seq: number;
+  snapshot: SessionAttachSnapshotPayload;
+  subscription_id: string;
+}
+/**
+ * 同一一致性边界冻结的完整会话快照。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionSnapshot".
+ */
+export interface SessionSnapshot {
+  active_operation?: LiveOperationSnapshot | null;
+  active_workflows?: WorkflowRunSnapshot[];
+  agents?: AgentInfo[];
+  btw_turns?: BtwTurnSnapshot[];
+  history?: SessionLoadPageResult | null;
+  job_outputs?: {
+    [k: string]: string;
+  };
+  jobs?: JobInfo[];
+  last_outcome?: OperationOutcomeSummary | null;
+  pending_interactions?: PendingInteraction[];
+  read_only: boolean;
+  session: SessionInfo;
+  skills_compact?: SkillsCompactSnapshot | null;
+  workflow_runs?: WorkflowRunSummary[];
+}
+/**
+ * run 完整快照（审批图与运行面板共用）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowRunSnapshot".
+ */
+export interface WorkflowRunSnapshot {
+  /**
+   * 已发布 artifact 条目（id/member/version/spec）。
+   */
+  artifacts?: unknown[];
+  /**
+   * 已批准的 world.run 命令集。
+   */
+  commands?: string[];
+  created_at_ms?: number | null;
+  error?: string | null;
+  finished_at_ms?: number | null;
+  /**
+   * 打开的 hole（name/prompt/schema/site）。
+   */
+  holes?: unknown[];
+  phases?: WorkflowPhaseState[];
+  /**
+   * 编译出的 plan（sites/phases/edges/roles/model_refs/commands/schemas）。
+   */
+  plan?: {
+    [k: string]: unknown;
+  };
+  reports?: unknown[];
+  result?: unknown;
+  resumed_from?: string | null;
+  roles?: WorkflowRoleState[];
+  run_id: string;
+  /**
+   * 草稿脚本落盘路径。
+   */
+  script_path?: string | null;
+  status: WorkflowRunStatus;
+  title?: string | null;
+  usage?: {
+    [k: string]: unknown;
+  };
+}
+/**
+ * phase 节点运行态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowPhaseState".
+ */
+export interface WorkflowPhaseState {
+  /**
+   * 该 phase 下已完成的 ask/world 计数（运行中更新）。
+   */
+  asks_done?: number;
+  entered_at_ms?: number | null;
+  id: string;
+  name: string;
+  /**
+   * pending | running | done | failed | cancelled。
+   */
+  status: string;
+  world_done?: number;
+}
+/**
+ * role（actor 实例）运行态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowRoleState".
+ */
+export interface WorkflowRoleState {
+  asks_done?: number;
+  asks_in_flight?: number;
+  fan_out?: boolean;
+  /**
+   * 解析后的实际模型 selector。
+   */
+  model?: string | null;
+  name?: string | null;
+  role_id: string;
+  spent_tokens?: number;
+  /**
+   * pending | running | done | failed | cancelled。
+   */
+  status: string;
 }
 /**
  * `session/load_page` 的结果。
@@ -4770,6 +5075,294 @@ export interface TodoItem {
   task: string;
 }
 /**
+ * 全局 `skills/compact` 投影快照与进度载荷。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillsCompactSnapshot".
+ */
+export interface SkillsCompactSnapshot {
+  action: SkillsCompactAction;
+  completed?: number;
+  error?: string | null;
+  operation_id: string;
+  phase: SkillsCompactStatePhase;
+  result?: SkillsCompactResult | null;
+  session_id?: string | null;
+  skipped?: number;
+  total?: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillsCompactResult".
+ */
+export interface SkillsCompactResult {
+  compressed: number;
+  /**
+   * 只用于临时命令结果，不追加到 transcript。
+   */
+  message: string;
+  removed: number;
+  skipped: number;
+  tokens_after: number;
+  tokens_before: number;
+  warnings: string[];
+}
+/**
+ * run 摘要（列表项）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowRunSummary".
+ */
+export interface WorkflowRunSummary {
+  created_at_ms?: number | null;
+  error?: string | null;
+  finished_at_ms?: number | null;
+  result?: unknown;
+  resumed_from?: string | null;
+  run_id: string;
+  status: WorkflowRunStatus;
+  title?: string | null;
+}
+/**
+ * `session/cancel` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionCancelParams".
+ */
+export interface SessionCancelParams {
+  /**
+   * 定向取消的目标操作 ID；省略时取消该会话当前主操作。
+   */
+  operation_id?: string | null;
+  /**
+   * 目标会话。
+   */
+  session_id: string;
+}
+/**
+ * `session/cancel` 的结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionCancelResult".
+ */
+export interface SessionCancelResult {
+  /**
+   * 是否真的取消了进行中的提示。
+   */
+  cancelled: boolean;
+}
+/**
+ * `session/compact` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionCompactParams".
+ */
+export interface SessionCompactParams {
+  instructions?: string | null;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionContextCloseParams".
+ */
+export interface SessionContextCloseParams {
+  session_id: string;
+  view_id: string;
+}
+/**
+ * 打开当前上下文；指定 view_id 时只读取已冻结视图的后续目录页。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionContextContentParams".
+ */
+export interface SessionContextContentParams {
+  cursor?: number | null;
+  limit?: number | null;
+  session_id: string;
+  view_id?: string | null;
+}
+/**
+ * `session/context` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionContextParams".
+ */
+export interface SessionContextParams {
+  /**
+   * 目标会话。
+   */
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionContextReadParams".
+ */
+export interface SessionContextReadParams {
+  cursor?: number | null;
+  limit?: number | null;
+  node_id: string;
+  session_id: string;
+  view_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDebugInfoParams".
+ */
+export interface SessionDebugInfoParams {
+  session_id: string;
+}
+/**
+ * `/debuginfo` 响应：包含面向终端的本地化纯文本与面向富前端的结构化统计。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDebugInfoResult".
+ */
+export interface SessionDebugInfoResult {
+  /**
+   * 上下文压缩次数。
+   */
+  compactions: number;
+  /**
+   * 本地化纯文本报告（供 TUI/CLI 输出与纯文本复制）。
+   */
+  text: string;
+  /**
+   * 按调用次数降序、名称升序排列的工具统计行。
+   */
+  tools: ToolUsageRow[];
+  total: ToolUsageCounts1;
+}
+/**
+ * 单个工具的调用统计行。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolUsageRow".
+ */
+export interface ToolUsageRow {
+  counts: ToolUsageCounts;
+  name: string;
+}
+/**
+ * 单个工具或总计的执行结果计数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolUsageCounts".
+ */
+export interface ToolUsageCounts {
+  calls: number;
+  cancelled: number;
+  completed: number;
+  denied: number;
+  error: number;
+  pending: number;
+}
+/**
+ * 单个工具或总计的执行结果计数。
+ */
+export interface ToolUsageCounts1 {
+  calls: number;
+  cancelled: number;
+  completed: number;
+  denied: number;
+  error: number;
+  pending: number;
+}
+/**
+ * `session/delete` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDeleteParams".
+ */
+export interface SessionDeleteParams {
+  /**
+   * 目标会话。
+   */
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDetachParams".
+ */
+export interface SessionDetachParams {
+  session_id: string;
+  subscription_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionExportParams".
+ */
+export interface SessionExportParams {
+  /**
+   * 绝对路径或相对于会话工作区的路径；省略时自动命名，已有文件不覆盖。
+   */
+  path?: string | null;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionExportResult".
+ */
+export interface SessionExportResult {
+  /**
+   * 正文的 JSON 编码超过 8 MiB 时省略，文件仍完整保存。
+   */
+  content?: string | null;
+  path: string;
+}
+/**
+ * `session/goal` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionGoalParams".
+ */
+export interface SessionGoalParams {
+  action: GoalAction;
+  /**
+   * 目标会话。
+   */
+  session_id: string;
+}
+/**
+ * `session/goal` 的结果：变更后的当前目标（clear 或无目标时为 `None`）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionGoalResult".
+ */
+export interface SessionGoalResult {
+  goal?: GoalView | null;
+}
+/**
+ * `session/load_page` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionLoadPageParams".
+ */
+export interface SessionLoadPageParams {
+  /**
+   * 只返回该条目之前的历史；省略时返回最新一页。
+   */
+  before_entry_id?: string | null;
+  /**
+   * 保留完整正文、图片和关联子工具结果，忽略单条投影预算；页预算按父调用组计量。
+   * 单个超大条目独占一页；需要跨帧读取时使用 `session/history`。
+   */
+  full_messages?: boolean;
+  /**
+   * 返回条目数；core 会限制到安全范围。
+   */
+  max_entries: number;
+  /**
+   * 单条消息展示投影的字节预算；不影响 transcript 原文。
+   */
+  max_message_bytes?: number | null;
+  plan_page?: PlanPageParams | null;
+  /**
+   * 显式指定时前滚候选受分页预算限制；省略保持旧返回形状。
+   */
+  redo_page?: RedoPageParams | null;
+  session_id: string;
+}
+/**
  * 会话附属目录分组。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4841,6 +5434,30 @@ export interface SessionInspectResult {
   updated_at_ms: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionInteractionReplyParams".
+ */
+export interface SessionInteractionReplyParams {
+  interaction_id: string;
+  operation_id?: string | null;
+  resolution: InteractionResolution;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionInteractionReplyResult".
+ */
+export interface SessionInteractionReplyResult {
+  /**
+   * 交互已由其他连接或取消路径先行结算。
+   */
+  already_settled?: boolean;
+  /**
+   * 本次回复是否成为该交互的唯一有效结算。
+   */
+  settled: boolean;
+}
+/**
  * `session/list` 的参数：空对象。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4858,6 +5475,30 @@ export interface SessionListResult {
    * 会话列表；core 按 `updated_at_ms` 降序排列。
    */
   sessions: SessionInfo[];
+  /**
+   * 带版本号的运行状态摘要，与 `session/status_updated` 按版本合并。
+   */
+  statuses?: SessionStatusSummary[];
+}
+/**
+ * 单个会话带单调版本号的简要运行状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionStatusSummary".
+ */
+export interface SessionStatusSummary {
+  active_operation_id?: string | null;
+  active_operation_kind?: OperationKind | null;
+  pending_interactions?: number;
+  pending_plans?: number;
+  session_id: string;
+  state: SessionRunState;
+  title?: string | null;
+  updated_at_ms?: number | null;
+  /**
+   * 按 `session_id` 单调递增的状态版本，防止晚返回的 `session/list` 覆盖较新通知。
+   */
+  version: number;
 }
 /**
  * `session/load` 的参数。
@@ -5039,6 +5680,10 @@ export interface SessionNewParams {
 export interface SessionPlanApproveParams {
   action: PlanAction;
   /**
+   * 批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。
+   */
+  auto_execute?: boolean;
+  /**
    * `execute_new_session` 的目标会话引擎；缺省沿用源会话引擎。
    * 其他动作下忽略。
    */
@@ -5077,6 +5722,10 @@ export interface SessionPlanApproveResult {
   plan_active: boolean;
   plan_markdown?: string | null;
   session_id: string;
+  /**
+   * 当 `auto_execute = true` 且 Core 已直接在目标会话启动执行时给出该操作 ID；前端不应重复发送 `session/prompt`。
+   */
+  started_operation_id?: string | null;
 }
 /**
  * 计划版本 diff 参数。
@@ -5187,6 +5836,10 @@ export interface SessionPlanReviseResult {
  * via the `definition` "SessionReaskParams".
  */
 export interface SessionReaskParams {
+  /**
+   * 重答落库后由 Core 直接原子接力 `retry`；默认 `true`。
+   */
+  auto_retry?: boolean;
   /**
    * 返回的历史条数；`Some(0)` 只取元信息，省略保持完整返回。
    */
@@ -5593,6 +6246,17 @@ export interface SessionSetPermissionParams {
   session_id: string;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionSubscriptionLaggedParams".
+ */
+export interface SessionSubscriptionLaggedParams {
+  epoch: number;
+  expected_seq: number;
+  latest_seq: number;
+  session_id: string;
+  subscription_id: string;
+}
+/**
  * `session/tools`：返回当前会话下一轮请求的工具定义。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5642,25 +6306,6 @@ export interface AgentMessageMeta1 {
   from_title: string;
 }
 /**
- * 运行中 `wait_agent` 的进度行（`session/update` 的 `tool_progress` 使用）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolProgressRow".
- */
-export interface ToolProgressRow {
-  /**
-   * 最近一次工具调用的一行摘要（工具名 + 关键参数首行）；仅在代理运行期间提供。
-   */
-  activity?: string | null;
-  agent_id: string;
-  /**
-   * 自进入当前运行起的毫秒数；非运行状态为 0（渲染时不显示）。
-   */
-  elapsed_ms: number;
-  status: AgentStatus;
-  title: string;
-}
-/**
  * 同一模型响应返回的一批工具调用。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5675,19 +6320,6 @@ export interface ToolBatchCall {
    * 调用 ID。
    */
   tool_call_id: string;
-}
-/**
- * 已解码的临时工具预览；正文与元数据有界，不代表工具已经执行。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolPreviewContent".
- */
-export interface ToolPreviewContent {
-  body: string;
-  language?: string | null;
-  summary: string;
-  target: string;
-  truncated: boolean;
 }
 /**
  * 本轮临时身份到权威调用身份的映射。
@@ -5775,107 +6407,6 @@ export interface Usage3 {
   total_tokens?: number | null;
 }
 /**
- * 审批请求载荷（`approval_requested` 事件内容；§8）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowApproval".
- */
-export interface WorkflowApproval {
-  /**
-   * 脚本 `args` 值。
-   */
-  args?: {
-    [k: string]: unknown;
-  };
-  defaults: WorkflowApprovalDefaults;
-  /**
-   * launch | amend | hole_fill。
-   */
-  kind: "launch" | "amend" | "hole_fill";
-  max_concurrency?: number;
-  /**
-   * `hole_fill` 时新增（未批准的）world.run 命令列表。
-   */
-  new_commands?: string[] | null;
-  /**
-   * 编译产物 `WorkflowPlan`（sites/phases/edges/roles/model_refs/commands/schemas）。
-   */
-  plan: {
-    [k: string]: unknown;
-  };
-  /**
-   * 审批请求 id：`session/workflow_approve` 用同一 id 回传决策。
-   */
-  request_id: string;
-  /**
-   * 已分配的 run id（批准后 run 以该 id 启动）。
-   */
-  run_id: string;
-  /**
-   * 脚本全文（前端可查看）。
-   */
-  script: string;
-}
-/**
- * 默认选择：role_models（脚本字面量模型否则当前会话模型）+ model_ref_map。
- */
-export interface WorkflowApprovalDefaults {
-  /**
-   * `model()` 声明 ref → 默认模型。
-   */
-  model_ref_map?: {
-    [k: string]: string;
-  };
-  /**
-   * role_id → 默认模型。
-   */
-  role_models?: {
-    [k: string]: string;
-  };
-}
-/**
- * phase 节点运行态。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowPhaseState".
- */
-export interface WorkflowPhaseState {
-  /**
-   * 该 phase 下已完成的 ask/world 计数（运行中更新）。
-   */
-  asks_done?: number;
-  entered_at_ms?: number | null;
-  id: string;
-  name: string;
-  /**
-   * pending | running | done | failed | cancelled。
-   */
-  status: string;
-  world_done?: number;
-}
-/**
- * role（actor 实例）运行态。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowRoleState".
- */
-export interface WorkflowRoleState {
-  asks_done?: number;
-  asks_in_flight?: number;
-  fan_out?: boolean;
-  /**
-   * 解析后的实际模型 selector。
-   */
-  model?: string | null;
-  name?: string | null;
-  role_id: string;
-  spent_tokens?: number;
-  /**
-   * pending | running | done | failed | cancelled。
-   */
-  status: string;
-}
-/**
  * 一轮 goal 续跑的落库标记：写进该轮用户消息条目，回放时按它累计
  * [`GoalView::rounds_started`]。与 [`super::agent::AgentMessageMeta`] 同层，
  * 都是「这条用户消息不是人直接敲的」的来源标注。
@@ -5958,16 +6489,32 @@ export interface UpstreamFieldMismatch {
   requested: string;
 }
 /**
- * `session/update` 的参数。
+ * `session/update` 的参数（协议 2.0 封装：带订阅身份、epoch、单调 seq 与可选操作 ID）。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionUpdateParams".
  */
 export interface SessionUpdateParams {
   /**
+   * 会话 runtime 代际；runtime 重建时递增。
+   */
+  epoch: number;
+  /**
+   * 操作相关事件携带 Core 分配的操作 ID。
+   */
+  operation_id?: string | null;
+  /**
+   * 同 epoch 内严格递增的事件序号。
+   */
+  seq: number;
+  /**
    * 会话 ID。
    */
   session_id: string;
+  /**
+   * 目标订阅 ID。
+   */
+  subscription_id: string;
   /**
    * 本次更新。
    */
@@ -6446,6 +6993,51 @@ export interface SessionUpdateParams {
     | {
         hint: BrowserActionHint;
         type: "browser_action_hint";
+      }
+    | {
+        kind: OperationKind;
+        operation_id: string;
+        prompt_id?: string | null;
+        started_at_ms: number;
+        type: "operation_started";
+      }
+    | {
+        outcome: OperationOutcomeSummary;
+        type: "operation_finished";
+      }
+    | {
+        entry: TranscriptEntry;
+        type: "user_message_committed";
+      }
+    | {
+        entry: TranscriptEntry;
+        prompt_id: string;
+        type: "assistant_response_committed";
+      }
+    | {
+        reason: HistoryResetReason;
+        type: "history_reset";
+      }
+    | {
+        interaction: PendingInteraction;
+        type: "interaction_requested";
+      }
+    | {
+        interaction_id: string;
+        operation_id: string;
+        resolution: InteractionResolution;
+        source_session_id: string;
+        type: "interaction_resolved";
+      }
+    | {
+        operation_id: string;
+        question?: string | null;
+        request_id: number;
+        type: "btw_event";
+        update: BtwUpdate;
+      }
+    | {
+        type: "session_unloaded";
       };
 }
 /**
@@ -6583,22 +7175,6 @@ export interface SessionWorkflowRunsResult {
   runs?: WorkflowRunSummary[];
 }
 /**
- * run 摘要（列表项）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowRunSummary".
- */
-export interface WorkflowRunSummary {
-  created_at_ms?: number | null;
-  error?: string | null;
-  finished_at_ms?: number | null;
-  result?: unknown;
-  resumed_from?: string | null;
-  run_id: string;
-  status: WorkflowRunStatus;
-  title?: string | null;
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionWorkflowSetRoleModelParams".
  */
@@ -6623,35 +7199,6 @@ export interface SkillsCompactParams {
    * 已有会话使用其模型与目录；留空时只使用草稿参数，不创建会话。
    */
   session_id?: string | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SkillsCompactResult".
- */
-export interface SkillsCompactResult {
-  compressed: number;
-  /**
-   * 只用于临时命令结果，不追加到 transcript。
-   */
-  message: string;
-  removed: number;
-  skipped: number;
-  tokens_after: number;
-  tokens_before: number;
-  warnings: string[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SkillsProgressParams".
- */
-export interface SkillsProgressParams {
-  /**
-   * 已完成生成并通过校验的数量，尚未发布缓存。
-   */
-  completed: number;
-  phase: SkillsProgressPhase;
-  skipped: number;
-  total: number;
 }
 /**
  * Steering 在下一安全工具边界加入当前提示；队列由前端等待前一次提示完成后提交。
@@ -6907,50 +7454,6 @@ export interface WorkflowArtifactResult {
     [k: string]: unknown;
   };
   version: number;
-}
-/**
- * run 完整快照（审批图与运行面板共用）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowRunSnapshot".
- */
-export interface WorkflowRunSnapshot {
-  /**
-   * 已发布 artifact 条目（id/member/version/spec）。
-   */
-  artifacts?: unknown[];
-  /**
-   * 已批准的 world.run 命令集。
-   */
-  commands?: string[];
-  created_at_ms?: number | null;
-  error?: string | null;
-  finished_at_ms?: number | null;
-  /**
-   * 打开的 hole（name/prompt/schema/site）。
-   */
-  holes?: unknown[];
-  phases?: WorkflowPhaseState[];
-  /**
-   * 编译出的 plan（sites/phases/edges/roles/model_refs/commands/schemas）。
-   */
-  plan?: {
-    [k: string]: unknown;
-  };
-  reports?: unknown[];
-  result?: unknown;
-  resumed_from?: string | null;
-  roles?: WorkflowRoleState[];
-  run_id: string;
-  /**
-   * 草稿脚本落盘路径。
-   */
-  script_path?: string | null;
-  status: WorkflowRunStatus;
-  title?: string | null;
-  usage?: {
-    [k: string]: unknown;
-  };
 }
 /**
  * 当前工作目录。

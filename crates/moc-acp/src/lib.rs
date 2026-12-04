@@ -20,7 +20,9 @@ use agent_client_protocol::{Client, ConnectionTo};
 use moc_core::Core;
 use moc_protocol::error::RpcCallError;
 use moc_protocol::methods::{
-    ConfigGet, ConfigGetParams, ConfigGetResult, SessionInfo, SessionUpdate as MocUpdate,
+    ConfigGet, ConfigGetParams, ConfigGetResult, SessionAttach, SessionAttachMode,
+    SessionAttachParams, SessionDetach, SessionDetachParams, SessionInfo,
+    SessionUpdate as MocUpdate,
 };
 use moc_protocol::{ClientRequest, ServerOptions};
 
@@ -53,11 +55,14 @@ pub(crate) struct Bridge<B> {
     /// `config/get` 结果：模型表给 config_option 与 usage 上下文用；失败时为空。
     config: OnceLock<Option<ConfigGetResult>>,
     sessions: Mutex<SessionState>,
+    /// Core 托管的待决交互取消句柄：`interaction_id -> cancel_tx`（零额外依赖）。
+    active_interactions: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
 }
 
 #[derive(Default)]
 struct SessionState {
     sessions: HashMap<String, SessionProjection>,
+    subscriptions: HashMap<String, String>,
     dropped_ids: HashSet<String>,
 }
 
@@ -70,6 +75,7 @@ impl<B: Backend> Bridge<B> {
             client_caps: Mutex::new(ClientCapabilities::default()),
             config: OnceLock::new(),
             sessions: Mutex::new(SessionState::default()),
+            active_interactions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -135,6 +141,7 @@ impl<B: Backend> Bridge<B> {
         proj
     }
 
+    #[cfg(test)]
     fn projection(&self, session_id: &str) -> Option<SessionProjection> {
         self.sessions
             .lock()
@@ -147,6 +154,7 @@ impl<B: Backend> Bridge<B> {
     fn drop_session(&self, session_id: &str) {
         let mut state = self.sessions.lock().expect("会话投影");
         state.sessions.remove(session_id);
+        state.subscriptions.remove(session_id);
         if !state.dropped_ids.contains(session_id)
             && state.dropped_ids.len() >= DROPPED_TOMBSTONE_CAP
         {
@@ -154,6 +162,86 @@ impl<B: Backend> Bridge<B> {
             state.dropped_ids.clear();
         }
         state.dropped_ids.insert(session_id.to_owned());
+    }
+
+    /// 订阅目标会话的实时事件流；若此前已存在旧订阅则顺手注销，避免重复投递。
+    async fn attach_session(&self, session_id: &str) -> Result<(), RpcCallError> {
+        let attached = self
+            .moc_call::<SessionAttach>(SessionAttachParams {
+                session_id: session_id.to_owned(),
+                mode: SessionAttachMode::Control,
+                fallback_observe: false,
+                include_history: false,
+                max_entries: None,
+                max_message_bytes: None,
+                full_messages: false,
+                redo_page: None,
+                plan_page: None,
+            })
+            .await?;
+        let old_sub = {
+            let mut state = self.sessions.lock().expect("会话投影");
+            state
+                .subscriptions
+                .insert(session_id.to_owned(), attached.subscription_id.clone())
+        };
+        if let Some(old_sub) = old_sub
+            && old_sub != attached.subscription_id
+        {
+            let _ = self
+                .moc_call::<SessionDetach>(SessionDetachParams {
+                    session_id: session_id.to_owned(),
+                    subscription_id: old_sub,
+                })
+                .await;
+        }
+        Ok(())
+    }
+
+    /// 注销已记录的会话订阅（用于 `session/close`）。
+    async fn detach_session(&self, session_id: &str) {
+        let sub_id = {
+            let mut state = self.sessions.lock().expect("会话投影");
+            state.subscriptions.remove(session_id)
+        };
+        if let Some(subscription_id) = sub_id {
+            let _ = self
+                .moc_call::<SessionDetach>(SessionDetachParams {
+                    session_id: session_id.to_owned(),
+                    subscription_id,
+                })
+                .await;
+        }
+    }
+
+    fn register_interaction_cancel(
+        &self,
+        interaction_id: String,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.active_interactions
+            .lock()
+            .expect("活跃交互表")
+            .insert(interaction_id, tx);
+        rx
+    }
+
+    fn take_interaction_cancel(&self, interaction_id: &str) {
+        if let Some(tx) = self
+            .active_interactions
+            .lock()
+            .expect("活跃交互表")
+            .remove(interaction_id)
+        {
+            let _ = tx.send(());
+        }
+    }
+
+    fn finish_interaction(&self, interaction_id: &str) {
+        self.active_interactions
+            .lock()
+            .expect("活跃交互表")
+            .remove(interaction_id);
     }
 
     /// 会话的 config_options 列表（当前只有模型项；拿不到模型表则为空）。

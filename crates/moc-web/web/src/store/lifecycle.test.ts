@@ -4,7 +4,6 @@ import type {
   SessionInfo,
   SessionPermission,
   SkillsCompactResult,
-  SkillsProgressParams,
 } from "@/protocol/types";
 
 const prefsMock = vi.hoisted(() => {
@@ -48,6 +47,7 @@ import { dispatchNext, sendPrompt } from "./actions";
 import { toInput, useComposer } from "./composer";
 import { useConnection } from "./connection";
 import {
+  applySkillsSnapshot,
   compactSkills,
   createQuickSession,
   redo,
@@ -56,6 +56,7 @@ import {
   setSessionPermission,
 } from "./lifecycle";
 import { allSessions, useSessions } from "./sessions";
+import { resetSubscriptionsForTest } from "./subscriptions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 import { useUi } from "./ui";
@@ -83,7 +84,8 @@ const previous: SessionInfo = {
 };
 
 afterEach(() => {
-  useSessions.setState({ list: [], extra: {}, draftSession: null });
+  resetSubscriptionsForTest();
+  useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
   useTabs.setState({ active: null, open: [] });
   useTranscript.setState({ bySession: {} });
   useComposer.setState({ drafts: {}, pending: {} });
@@ -220,18 +222,19 @@ it("草稿技能状态原位更新，结束后保留且后续失败不覆盖先�
   useConnection.setState({ config });
   const draft = createQuickSession();
   const deferred = Promise.withResolvers<SkillsCompactResult>();
-  const unsubscribe = vi.fn();
-  vi.mocked(rpc.on).mockReturnValue(unsubscribe);
   vi.mocked(rpc.call).mockReturnValue(deferred.promise);
   const running = compactSkills(draft.id, "missing");
   const first = useTranscript.getState().bySession[draft.id].blocks[0];
   expect(useUi.getState().skillsWorking).toBe(draft.id);
-  const callback = vi
-    .mocked(rpc.on)
-    .mock.calls.find(([name]) => name === "skills/progress")?.[1] as (
-    p: SkillsProgressParams,
-  ) => void;
-  callback({ phase: "generating", completed: 7, total: 39, skipped: 2 });
+  applySkillsSnapshot({
+    operation_id: "skills_op_1",
+    session_id: draft.id,
+    action: "missing",
+    phase: "generating",
+    completed: 7,
+    total: 39,
+    skipped: 2,
+  });
   expect(useTranscript.getState().bySession[draft.id].blocks.map((b) => b.id)).toEqual([first.id]);
   deferred.resolve({
     compressed: 39,
@@ -257,7 +260,6 @@ it("草稿技能状态原位更新，结束后保留且后续失败不覆盖先�
     },
   });
   expect(useUi.getState().skillsWorking).toBeNull();
-  expect(unsubscribe).toHaveBeenCalledOnce();
   vi.mocked(rpc.call).mockRejectedValueOnce(new Error("upstream failure"));
   await compactSkills(draft.id, "force");
   const blocks = useTranscript.getState().bySession[draft.id].blocks;
@@ -332,8 +334,21 @@ it("回退首条消息隐藏空会话，重发后立即重新出现在侧栏且�
 
   vi.mocked(rpc.call).mockImplementation((method) => {
     if (method === "session/rewind") return Promise.resolve({ session: rewoundInfo });
-    if (method === "session/load") {
-      return Promise.resolve({ session: rewoundInfo, entries: [], truncated: false });
+    if (method === "session/attach") {
+      return Promise.resolve({
+        subscription_id: "sub_rewind",
+        epoch: 1,
+        seq: 1,
+        read_only: false,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: rewoundInfo,
+            read_only: false,
+            history: { session: rewoundInfo, entries: [], has_more: false },
+          },
+        },
+      });
     }
     if (method === "session/history") {
       return Promise.resolve({
@@ -406,13 +421,20 @@ it("回退首条消息后撤销前滚会立即把会话恢复到侧栏，且旧�
 
   vi.mocked(rpc.call).mockImplementation((method) => {
     if (method === "session/redo") return Promise.resolve({ session: previous });
-    if (method === "session/load") {
-      return Promise.resolve({ session: previous, entries: [], truncated: false });
-    }
-    if (method === "session/history") {
+    if (method === "session/attach") {
       return Promise.resolve({
-        type: "page",
-        page: { session: previous, entries: [restoredEntry], has_more: false },
+        subscription_id: "sub_redo",
+        epoch: 1,
+        seq: 1,
+        read_only: false,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: previous,
+            read_only: false,
+            history: { session: previous, entries: [restoredEntry], has_more: false },
+          },
+        },
       });
     }
     if (method === "session/list") {

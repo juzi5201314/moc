@@ -1,11 +1,15 @@
 use crate::{
     compact,
     compact::replay::model_messages,
-    service::{CoreInner, to_rpc},
+    service::{
+        CoreInner,
+        operation::{OperationContext, OperationGuard},
+        to_rpc,
+    },
     system_prompt::reminder::{self, Reminder},
 };
 use moc_llm::Message;
-use moc_protocol::{RequestContext, RpcError, methods::PromptResult};
+use moc_protocol::{RpcError, methods::PromptResult};
 use std::sync::Arc;
 
 pub(crate) mod guard;
@@ -39,12 +43,13 @@ pub(crate) enum PromptRun {
     Wake,
 }
 
-pub async fn run_prompt(
+pub(crate) async fn run_prompt(
     inner: Arc<CoreInner>,
-    ctx: RequestContext,
+    op_ctx: OperationContext,
+    guard: OperationGuard,
     params: moc_protocol::methods::PromptParams,
 ) -> Result<PromptResult, RpcError> {
-    run_prompt_entry(inner, ctx, params, PromptRun::Normal).await
+    run_prompt_entry(inner, op_ctx, guard, params, PromptRun::Normal).await
 }
 
 /// 思维链重复后最多纠偏几次；再重复就按循环终止。
@@ -55,9 +60,10 @@ const MAX_THINKING_REDIRECTS: usize = 3;
 /// 内部仍走同一套提示循环：提示锁、取消、工具执行、压缩与收尾完全复用。重试类型只
 /// 改变输入段：先把上一轮没跑完的尾巴剪掉（见 [`trim_failed_tail`]），然后既不解析
 /// 也不落库新的用户消息，直接把当前 transcript 交给模型。
-pub async fn run_retry(
+pub(crate) async fn run_retry(
     inner: Arc<CoreInner>,
-    ctx: RequestContext,
+    op_ctx: OperationContext,
+    guard: OperationGuard,
     params: moc_protocol::methods::SessionRetryParams,
 ) -> Result<PromptResult, RpcError> {
     let params = moc_protocol::methods::PromptParams {
@@ -68,7 +74,7 @@ pub async fn run_retry(
         goal_round: None,
         max_turns: None,
     };
-    run_prompt_entry(inner, ctx, params, PromptRun::Retry).await
+    run_prompt_entry(inner, op_ctx, guard, params, PromptRun::Retry).await
 }
 
 /// 一轮请求需要的会话状态副本。

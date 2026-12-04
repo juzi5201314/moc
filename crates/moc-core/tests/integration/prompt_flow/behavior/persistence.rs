@@ -82,6 +82,7 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
         })
         .await
         .expect("create session");
+    support::attach_control(&client, &session.id).await;
     let result = client
         .call::<SessionPrompt>(PromptParams {
             session_id: session.id.clone(),

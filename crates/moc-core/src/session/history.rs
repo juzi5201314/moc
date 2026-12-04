@@ -1,18 +1,302 @@
+use super::RewindTail;
+use super::SessionRecord;
 use super::SessionTable;
 use super::archive;
 use super::cache_budget::serialized_bytes;
 use super::entries::Entry;
+use super::entries::GoalSnapshot;
 use super::lock;
 use super::projection::page_plans;
 use super::projection::project_message;
 use super::projection::truncate_text;
+use super::state::SessionState;
 use super::stored::StoredEntry;
 use crate::error::CoreError;
 use moc_i18n::t;
+use moc_protocol::methods::PlanInfo;
+use moc_protocol::methods::SessionInfo;
 use moc_protocol::methods::SessionLoadPageResult;
 use moc_protocol::methods::SessionLoadResult;
+use moc_protocol::methods::TodoPhase;
 use moc_protocol::methods::TranscriptChildCall;
 use moc_protocol::methods::TranscriptEntry;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// 锁内 O(1) 冻结的分页引用快照：只克隆 `Arc` 句柄与小元数据，展开、截断与序列化全在锁外执行。
+pub(crate) struct FrozenPageRefs {
+    session: SessionInfo,
+    lock_file: PathBuf,
+    transcript: Arc<Vec<Arc<TranscriptEntry>>>,
+    transcript_positions: Arc<HashMap<String, usize>>,
+    transcript_ids_unique: bool,
+    plans: Arc<Vec<PlanInfo>>,
+    child_calls: Arc<Vec<TranscriptChildCall>>,
+    child_calls_by_parent: Arc<HashMap<String, Vec<usize>>>,
+    todos: Vec<TodoPhase>,
+    goal: Option<GoalSnapshot>,
+    goal_rounds_started: u32,
+    goal_armed: bool,
+    rewind_tail: Option<Arc<RewindTail>>,
+}
+
+impl FrozenPageRefs {
+    fn transcript_position(&self, id: &str) -> Option<usize> {
+        if !self.transcript_ids_unique {
+            return self.transcript.iter().rposition(|entry| entry.id == id);
+        }
+        let position = self.transcript_positions.get(id).copied()?;
+        debug_assert!(position < self.transcript.len());
+        debug_assert_eq!(self.transcript[position].id, id);
+        Some(position)
+    }
+
+    fn child_call_indices(&self, parents: &HashSet<&str>, limit: usize) -> Vec<usize> {
+        let mut indices: Vec<_> = parents
+            .iter()
+            .filter_map(|parent| self.child_calls_by_parent.get(*parent))
+            .flat_map(|indices| indices.iter().take(limit).copied())
+            .collect();
+        indices.sort_unstable();
+        indices.truncate(limit);
+        debug_assert!(indices.iter().all(|index| *index < self.child_calls.len()));
+        indices
+    }
+}
+
+/// 分页投影选项，供 `session/load_page` 与 `session/attach` 复用。
+pub(crate) struct LoadPageOptions {
+    pub before_entry_id: Option<String>,
+    pub max_entries: u32,
+    pub max_message_bytes: Option<u32>,
+    pub redo_page: Option<moc_protocol::methods::session::RedoPageParams>,
+    pub plan_page: Option<moc_protocol::methods::session::PlanPageParams>,
+    pub full_messages: bool,
+}
+
+/// 在已持有 `record.state` 锁时 O(1) 冻结分页所需引用，供锁外展开投影。
+pub(crate) fn freeze_page_refs(
+    record: &SessionRecord,
+    state: &SessionState,
+    session_id: &str,
+    goal_armed: bool,
+) -> FrozenPageRefs {
+    let tip = state.entries.last().map(StoredEntry::id);
+    let rewind_tail = {
+        let stash = record.rewind_stash.lock();
+        stash
+            .last()
+            .filter(|tail| tail.first().is_some_and(|first| first.parent_id() == tip))
+            .cloned()
+    };
+    FrozenPageRefs {
+        session: state.session_info(),
+        lock_file: record.paths.lock_file(session_id),
+        transcript: Arc::clone(&state.transcript),
+        transcript_positions: Arc::clone(&state.transcript_positions),
+        transcript_ids_unique: state.transcript_ids_unique,
+        plans: Arc::clone(&state.plans),
+        child_calls: Arc::clone(&state.child_calls),
+        child_calls_by_parent: Arc::clone(&state.child_calls_by_parent),
+        todos: state.todos.clone(),
+        goal: state.goal.clone(),
+        goal_rounds_started: state.goal_rounds_started,
+        goal_armed,
+        rewind_tail,
+    }
+}
+
+/// 在锁外把冻结引用投影为可序列化的 `SessionLoadPageResult`。
+pub(crate) fn build_load_page_result(
+    frozen: FrozenPageRefs,
+    options: LoadPageOptions,
+) -> Result<SessionLoadPageResult, CoreError> {
+    const MAX_PAGE_ENTRIES: usize = 128;
+    const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+    const DEFAULT_MESSAGE_BYTES: usize = 64 * 1024;
+    const DEFAULT_MESSAGE_BYTES_U32: u32 = 64 * 1024;
+    const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+
+    let redo_page = options.redo_page.as_ref();
+    let plan_page = options.plan_page.as_ref();
+    let full_messages = options.full_messages;
+
+    let end = match options.before_entry_id.as_deref() {
+        Some(id) => frozen.transcript_position(id).ok_or_else(|| {
+            CoreError::Session(t!("core.err.transcript_msg_missing", id = id).into_owned())
+        })?,
+        None => frozen.transcript.len(),
+    };
+    let limit = usize::try_from(options.max_entries)
+        .unwrap_or(MAX_PAGE_ENTRIES)
+        .clamp(usize::from(plan_page.is_none()), MAX_PAGE_ENTRIES);
+    let start = end.saturating_sub(limit);
+    let budget = usize::try_from(
+        options
+            .max_message_bytes
+            .unwrap_or(DEFAULT_MESSAGE_BYTES_U32),
+    )
+    .unwrap_or(DEFAULT_MESSAGE_BYTES)
+    .clamp(1024, MAX_MESSAGE_BYTES);
+    let mut entries = Vec::with_capacity(end - start);
+    let mut content_truncated = false;
+    // 预算计入 JSON 转义和条目元数据；单个超大旧条目保持完整附加信息。
+    let mut full_children = Vec::new();
+    let mut page_bytes = if full_messages { 4usize } else { 2usize };
+    let history_budget = if redo_page.is_some_and(|page| page.max_entries > 0) {
+        MAX_PAGE_BYTES / 2
+    } else {
+        MAX_PAGE_BYTES
+    };
+    for entry in frozen.transcript[start..end].iter().rev() {
+        let remaining = history_budget.saturating_sub(page_bytes);
+        if remaining == 0 {
+            break;
+        }
+        let entry_budget = budget.min(remaining);
+        let (message, truncated) = if full_messages {
+            (entry.message.clone(), false)
+        } else {
+            project_message(&entry.message, entry_budget)
+        };
+        let projected = TranscriptEntry {
+            id: entry.id.clone(),
+            at_ms: entry.at_ms,
+            message,
+            tool: entry.tool.clone(),
+            bash: entry.bash.clone(),
+            agent: entry.agent.clone(),
+            agent_result: entry.agent_result.clone(),
+            goal_round: entry.goal_round.clone(),
+            reminder: entry.reminder.clone(),
+            job_notice: entry.job_notice.clone(),
+            response: entry.response.clone(),
+            finish_reason: entry.finish_reason.clone(),
+        };
+        let mut size = serialized_bytes(&projected).saturating_add(1);
+        let children = if full_messages {
+            let ids = entry.message.content.tool_call_ids().collect();
+            frozen.child_call_indices(&ids, usize::MAX)
+        } else {
+            Vec::new()
+        };
+        for &index in &children {
+            size = size
+                .saturating_add(serialized_bytes(&frozen.child_calls[index]))
+                .saturating_add(1);
+        }
+        if !entries.is_empty() && size > remaining {
+            break;
+        }
+        content_truncated |= truncated;
+        page_bytes = page_bytes.saturating_add(size);
+        full_children.extend(children);
+        entries.push(projected);
+    }
+    entries.reverse();
+    let child_calls = if full_messages {
+        // 一个旧日志可重复引用父调用 ID；输出仍按子调用原顺序去重。
+        full_children.sort_unstable();
+        full_children.dedup();
+        full_children
+            .into_iter()
+            .map(|index| frozen.child_calls[index].clone())
+            .collect()
+    } else {
+        let ids: HashSet<&str> = entries
+            .iter()
+            .flat_map(|entry| entry.message.content.tool_call_ids())
+            .collect();
+        let child_budget = budget.min(8 * 1024);
+        frozen
+            .child_call_indices(&ids, 64)
+            .into_iter()
+            .map(|index| &frozen.child_calls[index])
+            .map(|call| TranscriptChildCall {
+                id: truncate_text(&call.id, child_budget).0,
+                parent_tool_call_id: truncate_text(&call.parent_tool_call_id, child_budget).0,
+                name: truncate_text(&call.name, child_budget).0,
+                arguments: truncate_text(&call.arguments, child_budget).0,
+                result: truncate_text(&call.result, child_budget).0,
+                status: call.status,
+                duration_ms: call.duration_ms,
+                diff: call.diff.clone(),
+            })
+            .collect()
+    };
+    let has_more = start > 0 || entries.len() < end.saturating_sub(start);
+    let mut redo_has_more = false;
+    let mut redo_tip_entry_id = None;
+    let redo_entries = match frozen.rewind_tail.as_deref() {
+        None => Vec::new(),
+        Some(tail) => match redo_page {
+            None => tail.iter().filter_map(Entry::transcript_entry).collect(),
+            Some(page) => {
+                redo_tip_entry_id = tail.message_tip.clone();
+                let end = match &page.before_entry_id {
+                    Some(id) => tail.position(id).ok_or_else(|| {
+                        CoreError::Session(
+                            t!("core.err.rollforward_msg_missing", id = id).into_owned(),
+                        )
+                    })?,
+                    None => tail.len(),
+                };
+                let mut candidates = tail[..end]
+                    .iter()
+                    .rev()
+                    .filter(|entry| matches!(entry, Entry::Message { .. }))
+                    .peekable();
+                let limit = (page.max_entries as usize).min(MAX_PAGE_ENTRIES);
+                let mut entries = Vec::with_capacity(limit);
+                let mut redo_bytes = 2usize;
+                let redo_budget = MAX_PAGE_BYTES
+                    .saturating_sub(page_bytes)
+                    .max(MAX_PAGE_BYTES / 2);
+                while entries.len() < limit && redo_bytes < redo_budget {
+                    let Some(entry) = candidates.peek() else {
+                        break;
+                    };
+                    let bytes = serialized_bytes(*entry);
+                    if !entries.is_empty() && bytes > redo_budget.saturating_sub(redo_bytes) {
+                        break;
+                    }
+                    // 单条超预算独占候选页，保持既有的完整详情；协议原帧上限仍适用。
+                    let entry = candidates.next().expect("已确认候选存在");
+                    redo_bytes = redo_bytes.saturating_add(bytes).saturating_add(1);
+                    entries.push(entry.transcript_entry().expect("已筛选消息条目"));
+                }
+                redo_has_more = candidates.peek().is_some();
+                entries.reverse();
+                entries
+            }
+        },
+    };
+    let (plans, plans_before) = match plan_page {
+        None => (frozen.plans.as_ref().clone(), None),
+        Some(page) => page_plans(&frozen.plans, page)?,
+    };
+    let mut session = frozen.session;
+    session.lock = lock::read(frozen.lock_file);
+    Ok(SessionLoadPageResult {
+        session,
+        entries,
+        has_more,
+        todos: frozen.todos,
+        plans,
+        plans_before,
+        child_calls,
+        content_truncated,
+        redo_entries,
+        redo_has_more,
+        redo_tip_entry_id,
+        goal: crate::goal::view(
+            frozen.goal.as_ref(),
+            frozen.goal_rounds_started,
+            frozen.goal_armed,
+        ),
+    })
+}
 
 impl SessionTable {
     /// 加载可展示的消息；不进入 transcript 的 entry 只更新会话状态，不出现在列表里。
@@ -107,201 +391,30 @@ impl SessionTable {
         plan_page: Option<&moc_protocol::methods::session::PlanPageParams>,
         full_messages: bool,
     ) -> Result<SessionLoadPageResult, CoreError> {
-        const MAX_PAGE_ENTRIES: usize = 128;
-        const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
-        const DEFAULT_MESSAGE_BYTES: usize = 64 * 1024;
-        const DEFAULT_MESSAGE_BYTES_U32: u32 = 64 * 1024;
-        const MAX_MESSAGE_BYTES: usize = 256 * 1024;
-
         let record = self.get(session_id).await?;
-        let before_entry_id = before_entry_id.map(str::to_owned);
-        let redo_page = redo_page.cloned();
-        let plan_page = plan_page.cloned();
-        let session_id = session_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let redo_page = redo_page.as_ref();
-            let plan_page = plan_page.as_ref();
-            let state = record.state.blocking_lock();
-            let end = match before_entry_id.as_deref() {
-                Some(id) => state.transcript_position(id).ok_or_else(|| {
-                    CoreError::Session(t!("core.err.transcript_msg_missing", id = id).into_owned())
-                })?,
-                None => state.transcript.len(),
-            };
-            let limit = usize::try_from(max_entries)
-                .unwrap_or(MAX_PAGE_ENTRIES)
-                .clamp(usize::from(plan_page.is_none()), MAX_PAGE_ENTRIES);
-            let start = end.saturating_sub(limit);
-            let budget = usize::try_from(max_message_bytes.unwrap_or(DEFAULT_MESSAGE_BYTES_U32))
-                .unwrap_or(DEFAULT_MESSAGE_BYTES)
-                .clamp(1024, MAX_MESSAGE_BYTES);
-            let mut entries = Vec::with_capacity(end - start);
-            let mut content_truncated = false;
-            // 预算计入 JSON 转义和条目元数据；单个超大旧条目保持完整附加信息。
-            let mut full_children = Vec::new();
-            let mut page_bytes = if full_messages { 4usize } else { 2usize };
-            let history_budget = if redo_page.is_some_and(|page| page.max_entries > 0) {
-                MAX_PAGE_BYTES / 2
-            } else {
-                MAX_PAGE_BYTES
-            };
-            for entry in state.transcript[start..end].iter().rev() {
-                let remaining = history_budget.saturating_sub(page_bytes);
-                if remaining == 0 {
-                    break;
-                }
-                let entry_budget = budget.min(remaining);
-                let (message, truncated) = if full_messages {
-                    (entry.message.clone(), false)
-                } else {
-                    project_message(&entry.message, entry_budget)
-                };
-                let projected = TranscriptEntry {
-                    id: entry.id.clone(),
-                    at_ms: entry.at_ms,
-                    message,
-                    tool: entry.tool.clone(),
-                    bash: entry.bash.clone(),
-                    agent: entry.agent.clone(),
-                    agent_result: entry.agent_result.clone(),
-                    goal_round: entry.goal_round.clone(),
-                    reminder: entry.reminder.clone(),
-                    job_notice: entry.job_notice.clone(),
-                    response: entry.response.clone(),
-                    finish_reason: entry.finish_reason.clone(),
-                };
-                let mut size = serialized_bytes(&projected).saturating_add(1);
-                let children = if full_messages {
-                    let ids = entry.message.content.tool_call_ids().collect();
-                    state.child_call_indices(&ids, usize::MAX)
-                } else {
-                    Vec::new()
-                };
-                for &index in &children {
-                    size = size
-                        .saturating_add(serialized_bytes(&state.child_calls[index]))
-                        .saturating_add(1);
-                }
-                if !entries.is_empty() && size > remaining {
-                    break;
-                }
-                content_truncated |= truncated;
-                page_bytes = page_bytes.saturating_add(size);
-                full_children.extend(children);
-                entries.push(projected);
-            }
-            entries.reverse();
-            let child_calls = if full_messages {
-                // 一个旧日志可重复引用父调用 ID；输出仍按子调用原顺序去重。
-                full_children.sort_unstable();
-                full_children.dedup();
-                full_children
-                    .into_iter()
-                    .map(|index| state.child_calls[index].clone())
-                    .collect()
-            } else {
-                let ids: std::collections::HashSet<&str> = entries
-                    .iter()
-                    .flat_map(|entry| entry.message.content.tool_call_ids())
-                    .collect();
-                let child_budget = budget.min(8 * 1024);
-                state
-                    .child_call_indices(&ids, 64)
-                    .into_iter()
-                    .map(|index| &state.child_calls[index])
-                    .map(|call| TranscriptChildCall {
-                        id: truncate_text(&call.id, child_budget).0,
-                        parent_tool_call_id: truncate_text(&call.parent_tool_call_id, child_budget)
-                            .0,
-                        name: truncate_text(&call.name, child_budget).0,
-                        arguments: truncate_text(&call.arguments, child_budget).0,
-                        result: truncate_text(&call.result, child_budget).0,
-                        status: call.status,
-                        duration_ms: call.duration_ms,
-                        diff: call.diff.clone(),
-                    })
-                    .collect()
-            };
-            let has_more = start > 0 || entries.len() < end.saturating_sub(start);
-            // 前滚列表只暴露 transcript 条目；非消息 entry 会随目标一并接回，但不在选择器里占位。
-            let tip = state.entries.last().map(StoredEntry::id);
-            let mut redo_has_more = false;
-            let mut redo_tip_entry_id = None;
-            let redo_entries = {
-                let stash = record.rewind_stash.lock();
-                match stash
-                    .last()
-                    .filter(|tail| tail.first().is_some_and(|first| first.parent_id() == tip))
-                {
-                    None => Vec::new(),
-                    Some(tail) => match redo_page {
-                        None => tail.iter().filter_map(Entry::transcript_entry).collect(),
-                        Some(page) => {
-                            redo_tip_entry_id = tail.message_tip.clone();
-                            let end = match &page.before_entry_id {
-                                Some(id) => tail.position(id).ok_or_else(|| {
-                                    CoreError::Session(
-                                        t!("core.err.rollforward_msg_missing", id = id)
-                                            .into_owned(),
-                                    )
-                                })?,
-                                None => tail.len(),
-                            };
-                            let mut candidates = tail[..end]
-                                .iter()
-                                .rev()
-                                .filter(|entry| matches!(entry, Entry::Message { .. }))
-                                .peekable();
-                            let limit = (page.max_entries as usize).min(MAX_PAGE_ENTRIES);
-                            let mut entries = Vec::with_capacity(limit);
-                            let mut redo_bytes = 2usize;
-                            let redo_budget = MAX_PAGE_BYTES
-                                .saturating_sub(page_bytes)
-                                .max(MAX_PAGE_BYTES / 2);
-                            while entries.len() < limit && redo_bytes < redo_budget {
-                                let Some(entry) = candidates.peek() else {
-                                    break;
-                                };
-                                let bytes = serialized_bytes(*entry);
-                                if !entries.is_empty()
-                                    && bytes > redo_budget.saturating_sub(redo_bytes)
-                                {
-                                    break;
-                                }
-                                // 单条超预算独占候选页，保持既有的完整详情；协议原帧上限仍适用。
-                                let entry = candidates.next().expect("已确认候选存在");
-                                redo_bytes = redo_bytes.saturating_add(bytes).saturating_add(1);
-                                entries.push(entry.transcript_entry().expect("已筛选消息条目"));
-                            }
-                            redo_has_more = candidates.peek().is_some();
-                            entries.reverse();
-                            entries
-                        }
-                    },
-                }
-            };
-            let (plans, plans_before) = match plan_page {
-                None => (state.plans.as_ref().clone(), None),
-                Some(page) => page_plans(&state.plans, page)?,
-            };
-            let mut session = state.session_info();
-            session.lock = lock::read(record.paths.lock_file(&session_id));
-            Ok(SessionLoadPageResult {
-                session,
-                entries,
-                has_more,
-                todos: state.todos.clone(),
-                plans,
-                plans_before,
-                child_calls,
-                content_truncated,
-                redo_entries,
-                redo_has_more,
-                redo_tip_entry_id,
-                goal: crate::goal::view(state.goal.as_ref(), state.goal_rounds_started, false),
-            })
-        })
-        .await
-        .map_err(|error| CoreError::Session(error.to_string()))?
+        let frozen = {
+            let state = record.state.lock().await;
+            freeze_page_refs(&record, &state, session_id, false)
+        };
+        let options = LoadPageOptions {
+            before_entry_id: before_entry_id.map(str::to_owned),
+            max_entries,
+            max_message_bytes,
+            redo_page: redo_page.cloned(),
+            plan_page: plan_page.cloned(),
+            full_messages,
+        };
+        tokio::task::spawn_blocking(move || build_load_page_result(frozen, options))
+            .await
+            .map_err(|error| CoreError::Session(error.to_string()))?
+    }
+
+    pub(crate) fn freeze_page_refs(
+        record: &SessionRecord,
+        state: &SessionState,
+        session_id: &str,
+        goal_armed: bool,
+    ) -> FrozenPageRefs {
+        freeze_page_refs(record, state, session_id, goal_armed)
     }
 }

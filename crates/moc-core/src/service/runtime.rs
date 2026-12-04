@@ -1,6 +1,10 @@
 use super::CoreInner;
 use super::SessionRuntime;
+use super::events::{
+    SessionEventHub, broadcast_skills_progress_to_sinks, broadcast_status_to_sinks,
+};
 use super::management;
+use super::operation::{ClientCapabilitySnapshot, OperationContext, OperationGuard};
 use super::plugin_persistence;
 use super::prompt;
 use crate::config::ResolvedConfig;
@@ -8,9 +12,10 @@ use crate::error::CoreError;
 use crate::service::plugin_tools_of;
 use crate::tools::JobManager;
 use moc_protocol::RequestContext;
-use moc_protocol::methods::SessionAutonomy;
-use moc_protocol::methods::SessionEngine;
-use moc_protocol::methods::SessionPermission;
+use moc_protocol::methods::{
+    SessionAutonomy, SessionEngine, SessionPermission, SessionStatusSummary, SessionUpdate,
+    SkillsCompactSnapshot,
+};
 use parking_lot::RwLock;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,6 +50,7 @@ impl SessionRuntime {
             sandbox_grants: Arc::new(RwLock::new(crate::sandbox::SandboxGrants::default())),
             sandbox_scratch: scratch,
             workflows: tokio::sync::OnceCell::new(),
+            last_control_caps: parking_lot::Mutex::new(None),
         }
     }
 
@@ -71,13 +77,203 @@ impl CoreInner {
 
     /// 当前请求所属会话是否启用 WebUI 嵌入式交互组件（仅顶层 webui 会话且 `web.toml` 的 `widgets = true`）。
     pub(crate) fn web_widgets_enabled(&self, ctx: &RequestContext, subagent: bool) -> bool {
-        if subagent || ctx.client().frontend != "webui" {
+        let caps = self.capability_snapshot_for_connection(
+            ctx.connection_id(),
+            &ctx.client().frontend,
+        );
+        self.effective_web_widgets_enabled(&caps, subagent)
+    }
+
+    pub(crate) fn effective_web_widgets_enabled(
+        &self,
+        caps: &ClientCapabilitySnapshot,
+        subagent: bool,
+    ) -> bool {
+        if subagent || !caps.web_widgets {
             return false;
         }
         let home = self.config().home.clone();
         crate::config::web::load(&home)
             .map(|doc| doc.state.widgets)
             .unwrap_or(true)
+    }
+
+    /// 获取或创建会话的有序事件中心；卸载后重新创建时保证 `epoch` 严格递增。
+    pub(crate) fn session_hub(&self, session_id: &str) -> Arc<SessionEventHub> {
+        let mut hubs = self.session_hubs.lock();
+        if let Some(existing) = hubs.get(session_id) {
+            return Arc::clone(existing);
+        }
+        let epoch = {
+            let mut epochs = self.session_epochs.lock();
+            let entry = epochs.entry(session_id.to_owned()).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
+        let sinks = Arc::clone(&self.global_sinks);
+        let broadcaster = Arc::new(move |summary: SessionStatusSummary| {
+            broadcast_status_to_sinks(&sinks, summary);
+        });
+        let hub = SessionEventHub::new(session_id.to_owned(), epoch, broadcaster);
+        hubs.insert(session_id.to_owned(), Arc::clone(&hub));
+        hub
+    }
+
+    pub(crate) fn session_hub_if_present(&self, session_id: &str) -> Option<Arc<SessionEventHub>> {
+        self.session_hubs.lock().get(session_id).cloned()
+    }
+
+    pub(crate) fn active_main_operation_id(&self, session_id: &str) -> Option<String> {
+        self.operations.active_main_operation_id(session_id)
+    }
+
+    /// 向指定会话的有序事件流发布一条更新（自动分配 `epoch`/`seq` 并更新运行态投影）。
+    pub(crate) fn publish_session_update(
+        &self,
+        session_id: &str,
+        operation_id: Option<String>,
+        update: SessionUpdate,
+    ) -> u64 {
+        self.session_hub(session_id).publish(operation_id, update)
+    }
+
+    /// 卸载或删除会话时停用事件中心、撤销挂起交互并清理旧订阅。
+    pub(crate) fn unload_session_hub(&self, session_id: &str, deleted: bool) {
+        self.interactions.cancel_all_for_session(session_id);
+        if let Some(hub) = self.session_hubs.lock().remove(session_id) {
+            hub.mark_unloaded(deleted);
+        }
+    }
+
+    /// 刷新并向所有在线连接广播全局 `skills/compact` 投影快照。
+    pub(crate) fn broadcast_skills_progress(&self, snapshot: SkillsCompactSnapshot) {
+        *self.skills_compact.lock() = Some(snapshot.clone());
+        broadcast_skills_progress_to_sinks(&self.global_sinks, snapshot);
+    }
+
+    /// 返回当前内存中所有活跃会话的简要状态摘要（供 `session/list` 带回初始态）。
+    pub(crate) fn all_session_statuses(&self) -> Vec<SessionStatusSummary> {
+        let hubs: Vec<Arc<SessionEventHub>> = self.session_hubs.lock().values().cloned().collect();
+        hubs.into_iter()
+            .filter_map(|hub| hub.status_summary())
+            .collect()
+    }
+
+    /// 连接彻底关闭时回收全部连接级资源，不影响正在运行的 Core 操作。
+    pub(crate) fn on_connection_closed(&self, connection_id: u64) {
+        self.capabilities.write().remove(&connection_id);
+        self.clients.write().remove(&connection_id);
+        self.global_sinks.lock().remove(&connection_id);
+        self.mcp_status_sinks.lock().remove(&connection_id);
+        self.web_state_sinks.lock().remove(&connection_id);
+        self.history_transfers
+            .lock()
+            .remove_connection(connection_id);
+        self.context_views.lock().remove_connection(connection_id);
+        let hubs: Vec<Arc<SessionEventHub>> = self.session_hubs.lock().values().cloned().collect();
+        for hub in hubs {
+            hub.remove_connection(connection_id);
+        }
+    }
+
+    /// 构造指定连接当前的能力快照。
+    pub(crate) fn capability_snapshot_for_connection(
+        &self,
+        connection_id: u64,
+        frontend_fallback: &str,
+    ) -> ClientCapabilitySnapshot {
+        let caps = self
+            .capabilities
+            .read()
+            .get(&connection_id)
+            .copied()
+            .unwrap_or_default();
+        let frontend = self
+            .clients
+            .read()
+            .get(&connection_id)
+            .map(|info| info.frontend.clone())
+            .unwrap_or_else(|| frontend_fallback.to_owned());
+        let web_widgets = frontend == "webui";
+        ClientCapabilitySnapshot {
+            ask_requests: caps.ask_requests,
+            permission_requests: caps.permission_requests,
+            frontend,
+            web_widgets,
+        }
+    }
+
+    /// 解析当前会话生效的客户端能力：优先合并根会话在线 `control` 连接能力，
+    /// 全部离线时回退到最近一次 `control` 能力或发起操作时的快照。
+    pub(crate) async fn effective_session_capabilities(
+        &self,
+        session_id: &str,
+        fallback: &ClientCapabilitySnapshot,
+    ) -> ClientCapabilitySnapshot {
+        let root_id = self.root_session_id(session_id).await;
+        if let Some(hub) = self.session_hub_if_present(&root_id) {
+            let conn_ids = hub.active_control_connections();
+            if !conn_ids.is_empty() {
+                let caps_table = self.capabilities.read();
+                let clients_table = self.clients.read();
+                let mut merged = ClientCapabilitySnapshot {
+                    ask_requests: false,
+                    permission_requests: false,
+                    frontend: fallback.frontend.clone(),
+                    web_widgets: false,
+                };
+                let mut picked_frontend = false;
+                for conn_id in conn_ids {
+                    if let Some(caps) = caps_table.get(&conn_id) {
+                        merged.ask_requests |= caps.ask_requests;
+                        merged.permission_requests |= caps.permission_requests;
+                    }
+                    if let Some(client) = clients_table.get(&conn_id) {
+                        if !picked_frontend {
+                            merged.frontend = client.frontend.clone();
+                            picked_frontend = true;
+                        }
+                        if client.frontend == "webui" {
+                            merged.web_widgets = true;
+                        }
+                    }
+                }
+                return merged;
+            }
+        }
+        if let Some(runtime) = self.runtimes.lock().await.get(&root_id).cloned()
+            && let Some(cached) = runtime.last_control_caps.lock().clone()
+        {
+            return cached;
+        }
+        fallback.clone()
+    }
+
+    /// 记住某会话最近一次 `control` 能力快照，供离线后台续跑参考。
+    pub(crate) async fn remember_control_capabilities(
+        &self,
+        session_id: &str,
+        caps: ClientCapabilitySnapshot,
+    ) {
+        let runtime = self.runtime(session_id).await;
+        *runtime.last_control_caps.lock() = Some(caps);
+    }
+
+    /// 校验该连接是否被允许对 `session_id` 执行控制/写动作（纯 `observe` 订阅者被拒）。
+    pub(crate) fn ensure_control_allowed(
+        &self,
+        connection_id: u64,
+        session_id: &str,
+    ) -> Result<(), moc_protocol::RpcError> {
+        if let Some(hub) = self.session_hub_if_present(session_id)
+            && hub.is_observe_only(connection_id)
+        {
+            return Err(moc_protocol::RpcError::new(
+                moc_protocol::RpcErrorCode::SessionLocked.code(),
+                "read-only observer subscription cannot control this session",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) async fn provider_permit(
@@ -118,13 +314,14 @@ impl CoreInner {
         }
     }
 
-    /// 在后台跑一次提示：任务挂在 `prompts` JoinSet 上，结果只记日志。
+    /// 在后台跑一次由 Core 托管的提示：任务挂在 `prompts` JoinSet 上，结果只记日志。
     ///
-    /// 用于代理消息、后台任务唤醒顶层会话与目标续跑。和 [`Core::run_operation`]
-    /// 的区别：不返回结果（前端通过更新通知观察），并且调用方已经持有该会话的提示锁。
+    /// 用于代理消息、后台任务唤醒顶层会话、Unattended 自动批准执行与目标续跑。
+    /// 调用方必须先完成操作准入（持有 [`OperationGuard`]）并持有该会话的 `prompt_lock`。
     pub(crate) fn spawn_detached_prompt(
         inner: &Arc<CoreInner>,
-        ctx: RequestContext,
+        op_ctx: OperationContext,
+        guard: OperationGuard,
         params: moc_protocol::methods::PromptParams,
         record: Arc<crate::session::SessionRecord>,
         prompt_lock: tokio::sync::OwnedMutexGuard<()>,
@@ -132,8 +329,7 @@ impl CoreInner {
     ) -> futures_util::future::BoxFuture<'_, ()> {
         Box::pin(async move {
             let session_id = params.session_id.clone();
-            let cancel = inner.shutdown.child_token();
-            let ctx = ctx.with_cancel(cancel.clone());
+            let cancel = guard.cancel.clone();
             let task_inner = Arc::clone(inner);
             let mut prompts = inner.prompts.lock().await;
             if inner.shutdown.is_cancelled() {
@@ -147,12 +343,12 @@ impl CoreInner {
             prompts.spawn(async move {
                 let running = prompt::run_prompt_with_lock(
                     Arc::clone(&task_inner),
-                    ctx,
+                    op_ctx,
+                    guard,
                     params,
                     record,
                     prompt_lock,
                     run,
-                    true,
                 );
                 tokio::pin!(running);
                 let result = tokio::select! {
@@ -164,7 +360,7 @@ impl CoreInner {
                     result = &mut running => result,
                 };
                 if let Err(error) = result {
-                    tracing::warn!(session_id = %session_id, %error, "代理消息唤醒的提示执行失败");
+                    tracing::warn!(session_id = %session_id, %error, "后台续跑提示执行失败");
                 }
             });
         })
@@ -181,6 +377,54 @@ impl CoreInner {
     /// 自己代答（Don't Ask 及以上——提问根本不会送到前端）。
     pub(crate) fn ask_available(&self, connection_id: u64, autonomy: SessionAutonomy) -> bool {
         self.client_supports_ask(connection_id) || autonomy >= SessionAutonomy::DontAsk
+    }
+
+    pub(crate) fn ask_available_for_caps(
+        &self,
+        caps: &ClientCapabilitySnapshot,
+        autonomy: SessionAutonomy,
+    ) -> bool {
+        caps.ask_requests || autonomy >= SessionAutonomy::DontAsk
+    }
+
+    /// 发起一次托管在 Core 的 Ask 类用户交互（自动冒泡到根会话并遵守取消与 PTC 时钟暂停）。
+    pub(crate) async fn request_ask_interaction(
+        &self,
+        op: &OperationContext,
+        params: moc_protocol::methods::AskParams,
+    ) -> super::interactions::InteractionOutcome {
+        let root_id = self.root_session_id(&op.session_id).await;
+        let target_hub = self.session_hub(&root_id);
+        self.interactions
+            .request(
+                target_hub,
+                op.session_id.clone(),
+                op.operation_id.clone(),
+                moc_protocol::methods::InteractionPayload::Ask { params },
+                &op.cancel,
+                op.interaction_observer.as_ref(),
+            )
+            .await
+    }
+
+    /// 发起一次托管在 Core 的权限确认交互（自动冒泡到根会话并遵守取消与 PTC 时钟暂停）。
+    pub(crate) async fn request_permission_interaction(
+        &self,
+        op: &OperationContext,
+        params: moc_protocol::methods::PermissionRequestParams,
+    ) -> super::interactions::InteractionOutcome {
+        let root_id = self.root_session_id(&op.session_id).await;
+        let target_hub = self.session_hub(&root_id);
+        self.interactions
+            .request(
+                target_hub,
+                op.session_id.clone(),
+                op.operation_id.clone(),
+                moc_protocol::methods::InteractionPayload::Permission { params },
+                &op.cancel,
+                op.interaction_observer.as_ref(),
+            )
+            .await
     }
 
     /// 获取该项目的 MCP 管理器，没有就创建。这里不建立连接，连接在执行提示或预热时才启动。
@@ -264,6 +508,18 @@ impl CoreInner {
         });
     }
 
+    /// 登记接收全局通知（`mcp/status_updated`、`session/status_updated`、`skills/progress`）的连接。
+    pub(crate) fn register_connection_sinks(
+        &self,
+        connection_id: u64,
+        sink: moc_protocol::UpdateSink,
+    ) {
+        self.mcp_status_sinks
+            .lock()
+            .insert(connection_id, sink.clone());
+        self.global_sinks.lock().insert(connection_id, sink);
+    }
+
     /// 登记接收 `mcp/status_updated` 通知的连接。
     pub(crate) fn register_mcp_sink(&self, connection_id: u64, sink: moc_protocol::UpdateSink) {
         self.mcp_status_sinks.lock().insert(connection_id, sink);
@@ -314,58 +570,13 @@ impl CoreInner {
         self.browser.config()
     }
 
-    /// 向发起连接与其它在线连接广播一条会话更新（如异步生成的标题），死连接惰性清理。
-    pub(crate) async fn broadcast_session_update(
+    /// 向指定会话的所有在线订阅者广播更新（兼容既有调用点，内部统一走有序 `SessionEventHub`）。
+    pub(crate) fn broadcast_session_update(
         &self,
-        primary_conn: u64,
-        primary_sink: &moc_protocol::UpdateSink,
-        session_id: String,
+        session_id: &str,
         update: moc_protocol::methods::SessionUpdate,
     ) {
-        let _ = primary_sink.emit(session_id.clone(), update.clone()).await;
-        self.broadcast_session_update_others(primary_conn, session_id, update)
-            .await;
-    }
-
-    /// 仅向除 `exclude_conn` 外的其它在线连接扇出会话更新。
-    pub(crate) async fn broadcast_session_update_others(
-        &self,
-        exclude_conn: u64,
-        session_id: String,
-        update: moc_protocol::methods::SessionUpdate,
-    ) {
-        let others: Vec<(u64, moc_protocol::UpdateSink)> = self
-            .mcp_status_sinks
-            .lock()
-            .iter()
-            .filter(|(id, _)| **id != exclude_conn)
-            .map(|(id, sink)| (*id, sink.clone()))
-            .collect();
-        if others.is_empty() {
-            return;
-        }
-        let dead: Vec<u64> =
-            futures_util::future::join_all(others.into_iter().map(|(id, sink)| {
-                let session_id = session_id.clone();
-                let update = update.clone();
-                async move {
-                    matches!(
-                        sink.emit(session_id, update).await,
-                        Err(moc_protocol::ProtocolError::ConnectionClosed)
-                    )
-                    .then_some(id)
-                }
-            }))
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-        if !dead.is_empty() {
-            let mut table = self.mcp_status_sinks.lock();
-            for id in dead {
-                table.remove(&id);
-            }
-        }
+        self.publish_session_update(session_id, None, update);
     }
 
     /// 在后台拉起该项目的 MCP 连接而不等待，让首次握手与用户输入重叠，首条提示不必干等。

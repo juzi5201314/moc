@@ -1,4 +1,4 @@
-//! 服务端：路由器、握手门禁、提示注册表与生命周期。
+//! 服务端：路由器、握手门禁、读循环同步准入与连接生命周期。
 //!
 //! 路由用**显式 `match`**（不用宏、不做字符串反射）：方法表就是 crate 文档里那张表，
 //! 新增方法时读代码的人能一眼看全所有分支。
@@ -6,20 +6,16 @@
 //! 每个请求的处理顺序：
 //!
 //! 1. 并发门禁：[`ServerOptions::max_in_flight`] 个许可用尽 → `-32000`，
-//!    拒绝响应入队失败则关闭连接；`session/cancel` 同样可能被此门禁拒绝。
+//!    拒绝响应入队失败则关闭连接。
 //! 2. 握手门禁：除 `initialize` / `ping` 外的请求在握手完成前 → `-32002`；
 //!    重复 `initialize` → `-32600`；major 版本不一致 → `-32003`（附 `server_version`）。
-//! 3. params 反序列化失败 → `-32602`，**不调用 core**。
-//! 4. 分发：`ping` 与 `session/cancel` 由协议层自答；其余进 [`AgentService`]。
-//!    取消的「即时」仅指获准后 trip 令牌不排在出站队列后面，响应仍需入队。
-//! 5. 结果序列化失败 → `-32603`。
-//!
-//! `session/prompt` / `session/retry` 额外过提示注册表：同一会话已有进行中的提示 →
-//! `-32011`（入队失败则关闭连接），同样**不调用 core**。该注册表同时是 `session/cancel`
-//! 的落点，也是协议层唯一持有的「会话相关」状态——它只记「谁在飞」，不记任何会话内容。
+//! 3. 读循环同步准入：已握手连接调用 [`AgentService::admit_operation`]，由 Core 同步登记
+//!    操作身份与取消令牌，避免紧随其后的取消报文因调度顺序落空；占位冲突立即回 `-32011`。
+//! 4. params 反序列化失败 → `-32602`，准入凭据随上下文 drop 自动释放占位，**不调用 core**。
+//! 5. 分发：`ping` 由协议层自答；其余全部（含取消方法）进 [`AgentService`]。
+//! 6. 结果序列化失败 → `-32603`。
 
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::net::TcpListener;
@@ -36,7 +32,7 @@ use crate::frame::{DEFAULT_MAX_FRAME_BYTES, Framing};
 use crate::message::{Notification, Request};
 use crate::method::Method;
 use crate::methods::{ClientInfo, Initialize, Ping, PingResult};
-use crate::service::{AgentService, RequestContext};
+use crate::service::{Admission, AdmittedOperation, AgentService, RequestContext};
 use crate::transport::Transport;
 use crate::{PROTOCOL_VERSION, major_version};
 
@@ -199,7 +195,10 @@ impl<S: AgentService> Server<S> {
         token: CancellationToken,
     ) -> ServerConnection {
         let (reader, writer) = tokio::io::split(stream);
-        let id = self.next_connection.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = self
+            .service
+            .alloc_connection_id()
+            .unwrap_or_else(|| self.next_connection.fetch_add(1, Ordering::Relaxed) + 1);
         let (connection, outbound) =
             Connection::new(id, self.options.connection_options(), token.clone());
         let dispatch = Arc::new(ServerDispatch::new(
@@ -209,9 +208,23 @@ impl<S: AgentService> Server<S> {
         let finished = CancellationToken::new();
         let finished_signal = finished.clone();
         let task_closed = token.clone();
+        let server_for_close = Arc::clone(self);
         tokio::spawn(async move {
-            // 守卫先建立：`run` 会被处理器 panic 打断，没有它完成信号就永不触发
+            struct CloseNotify<S: AgentService> {
+                server: Arc<Server<S>>,
+                id: u64,
+            }
+            impl<S: AgentService> Drop for CloseNotify<S> {
+                fn drop(&mut self) {
+                    self.server.service.on_connection_closed(self.id);
+                }
+            }
+            // 守卫先建立：无论正常退出还是 panic，先触发连接关闭清理再发完成信号。
             let _finish = FinishGuard::new(task_closed, finished_signal);
+            let _notify = CloseNotify {
+                server: server_for_close,
+                id,
+            };
             connection.run(reader, writer, outbound, dispatch).await;
         });
         ServerConnection {
@@ -247,21 +260,12 @@ impl ServerConnection {
     }
 }
 
-/// 连接内的服务端状态：握手、并发门禁、提示与旁路注册表。
+/// 连接内的服务端状态：握手与并发门禁；长操作登记全部委托给 Core 共享状态。
 struct ServerDispatch<S: AgentService> {
     server: Arc<Server<S>>,
     connection: Arc<Connection>,
     handshake: Mutex<Handshake>,
     in_flight: Arc<Semaphore>,
-    prompts: Arc<Mutex<HashMap<String, Arc<CancellationToken>>>>,
-    /// 在飞的旁路请求；与 `prompts` 完全独立，主提示的 busy / 取消互不波及。
-    btw_flights: Arc<Mutex<HashMap<String, BtwFlight>>>,
-}
-
-/// 一条在飞的旁路请求。
-struct BtwFlight {
-    request_id: u64,
-    cancel: CancellationToken,
 }
 
 /// 握手状态机。
@@ -277,78 +281,6 @@ enum Handshake {
     Ready(ClientInfo),
 }
 
-const SKILLS_FLIGHT: &str = "\0skills-compact";
-
-/// 提示注册表的摘除守卫：任务正常结束、被取消、被 abort 都会摘除，绝不留脏记录。
-struct PromptGuard {
-    prompts: Arc<Mutex<HashMap<String, Arc<CancellationToken>>>>,
-    session_id: String,
-    cancel: Arc<CancellationToken>,
-    skills: bool,
-}
-
-/// RPC 提示类请求在读循环中的占位结果；后台提示取得提示锁后另行登记。
-enum PromptClaim {
-    /// 不是提示，或参数里读不出 `session_id`（后者交给任务报 `-32602`）。
-    NotPrompt,
-    /// 占位成功，守卫按令牌身份摘除，避免误删已持锁接力的后台提示。
-    Claimed(String, Arc<CancellationToken>),
-    /// 技能压缩占位成功，同时占用全局标记与可选的会话条目。
-    Skills(String, Arc<CancellationToken>),
-    /// 已有会话或全局占位阻止本请求。
-    Busy,
-}
-
-/// `session/btw` 的占位结果。
-enum BtwClaim {
-    /// 不是旁路请求，或参数里读不出身份（后者交给任务报 `-32602`）。
-    NotBtw,
-    /// 占位成功；守卫按这两个字段摘除。
-    Claimed { session_id: String, request_id: u64 },
-    /// 同一会话已有进行中的旁路。
-    Busy,
-}
-
-impl Drop for PromptGuard {
-    fn drop(&mut self) {
-        let mut prompts = self.prompts.lock().unwrap_or_else(PoisonError::into_inner);
-        // RPC 返回前后台提示可能已接力，只摘除本次请求登记的令牌。
-        if prompts
-            .get(&self.session_id)
-            .is_some_and(|cancel| Arc::ptr_eq(cancel, &self.cancel))
-        {
-            prompts.remove(&self.session_id);
-        }
-        if self.skills
-            && prompts
-                .get(SKILLS_FLIGHT)
-                .is_some_and(|cancel| Arc::ptr_eq(cancel, &self.cancel))
-        {
-            prompts.remove(SKILLS_FLIGHT);
-        }
-    }
-}
-
-/// 旁路注册表的摘除守卫：只摘自己那一条，迟到任务不会误删新请求。
-struct BtwGuard {
-    flights: Arc<Mutex<HashMap<String, BtwFlight>>>,
-    session_id: String,
-    request_id: u64,
-}
-
-impl Drop for BtwGuard {
-    fn drop(&mut self) {
-        let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-        if flights
-            .get(&self.session_id)
-            .is_some_and(|flight| flight.request_id == self.request_id)
-        {
-            flights.remove(&self.session_id);
-        }
-    }
-}
-
-mod flights;
 mod routing;
 
 impl<S: AgentService> ServerDispatch<S> {
@@ -359,8 +291,6 @@ impl<S: AgentService> ServerDispatch<S> {
             connection,
             handshake: Mutex::new(Handshake::Fresh),
             in_flight,
-            prompts: Arc::new(Mutex::new(HashMap::new())),
-            btw_flights: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -378,14 +308,19 @@ impl<S: AgentService> ServerDispatch<S> {
         }
     }
 
-    /// 构造请求上下文。
-    fn context(&self, client: ClientInfo, cancel: CancellationToken) -> RequestContext {
+    /// 构造协议边界请求上下文。
+    fn context(
+        &self,
+        client: ClientInfo,
+        cancel: CancellationToken,
+        admitted: Option<AdmittedOperation>,
+    ) -> RequestContext {
         RequestContext::new(
             self.connection.id(),
             client,
             Arc::clone(self.connection.traffic()),
             cancel,
-            Arc::clone(&self.prompts),
+            admitted,
         )
     }
 
@@ -394,40 +329,8 @@ impl<S: AgentService> ServerDispatch<S> {
         self: &Arc<Self>,
         request: Request,
         cancel: CancellationToken,
-        claim: PromptClaim,
-        btw: BtwClaim,
+        admitted: Option<AdmittedOperation>,
     ) {
-        // 守卫在读循环占位之后立刻建立：未握手被拒、方法未知、参数解析失败等任何
-        // 提前返回路径都会摘掉占位，只有真正跑进 core 的提示才持占到结束。
-        let _guard = match claim {
-            PromptClaim::Claimed(session_id, cancel) => Some(PromptGuard {
-                prompts: Arc::clone(&self.prompts),
-                session_id,
-                cancel,
-                skills: false,
-            }),
-            PromptClaim::Skills(session_id, cancel) => Some(PromptGuard {
-                prompts: Arc::clone(&self.prompts),
-                session_id,
-                cancel,
-                skills: true,
-            }),
-            // 无占位：非提示类请求，或参数里读不出 `session_id`
-            PromptClaim::NotPrompt => None,
-            // 占位冲突在读循环里就回了 `-32011`，不会走到这里
-            PromptClaim::Busy => None,
-        };
-        let _btw_guard = match btw {
-            BtwClaim::Claimed {
-                session_id,
-                request_id,
-            } => Some(BtwGuard {
-                flights: Arc::clone(&self.btw_flights),
-                session_id,
-                request_id,
-            }),
-            BtwClaim::NotBtw | BtwClaim::Busy => None,
-        };
         let Request { id, method, params } = request;
         let payload = match method.as_ref() {
             <Initialize as Method>::NAME => self.initialize(params).await,
@@ -435,7 +338,10 @@ impl<S: AgentService> ServerDispatch<S> {
                 server_time_ms: now_ms(),
             }),
             _ => match self.ready_client() {
-                Some(client) => self.route(client, method.as_ref(), params, cancel).await,
+                Some(client) => {
+                    let ctx = self.context(client, cancel, admitted);
+                    self.route(ctx, method.as_ref(), params).await
+                }
                 None => Err(RpcError::of(RpcErrorCode::ServerNotInitialized)),
             },
         };
@@ -467,7 +373,7 @@ impl<S: AgentService> ServerDispatch<S> {
         let outcome = self
             .server
             .service
-            .initialize(self.context(params.client.clone(), cancel), params)
+            .initialize(self.context(params.client.clone(), cancel, None), params)
             .await;
         match outcome {
             Ok(result) => {
@@ -490,26 +396,36 @@ impl<S: AgentService> Inbound for ServerDispatch<S> {
                 .try_respond_error(Some(request.id), RpcError::of(RpcErrorCode::ServerBusy));
             return;
         };
-        // 每请求令牌与提示 / 旁路的占位都在读循环里完成：`session/cancel` 与
-        // `session/btw_cancel` 是同一连接上的后续报文，因此「先请求后取消」的顺序
-        // 是确定的，获准的取消不会因为任务调度顺序而落空。
         let cancel = self.connection.closed().child_token();
-        let claim = self.claim_prompt(&request, &cancel);
-        let btw = if matches!(&claim, PromptClaim::Busy) {
-            BtwClaim::NotBtw
+        // 先校验握手门禁再向 Core 申请准入，防止未握手连接污染共享会话占位。
+        // 准入在读循环同步完成，保证紧随其后的取消报文总能命中已登记的令牌。
+        let method = request.method.as_ref();
+        let admitted = if method != <Initialize as Method>::NAME
+            && method != <Ping as Method>::NAME
+            && self.ready_client().is_some()
+        {
+            match self.server.service.admit_operation(
+                self.connection.id(),
+                method,
+                request.params.as_ref(),
+            ) {
+                Admission::NotOperation => None,
+                Admission::Admitted(op) => Some(op),
+                Admission::Busy => {
+                    self.connection.try_respond_error(
+                        Some(request.id),
+                        RpcError::of(RpcErrorCode::SessionBusy),
+                    );
+                    drop(permit);
+                    return;
+                }
+            }
         } else {
-            self.claim_btw(&request, &cancel)
+            None
         };
-        if matches!(&claim, PromptClaim::Busy) || matches!(&btw, BtwClaim::Busy) {
-            self.connection
-                .try_respond_error(Some(request.id), RpcError::of(RpcErrorCode::SessionBusy));
-            // 同步尝试发送结束后归还许可，拒绝路径不占用在飞任务。
-            drop(permit);
-            return;
-        }
         tasks.spawn(async move {
             let _permit = permit;
-            self.dispatch(request, cancel, claim, btw).await;
+            self.dispatch(request, cancel, admitted).await;
         });
     }
 

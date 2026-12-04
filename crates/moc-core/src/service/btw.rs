@@ -3,20 +3,63 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::operation::{OperationContext, OperationGuard};
 use super::prompt::execution::{
     blocked_response_notice, count_request_images, empty_response_error,
 };
 use super::prompt::request::{CacheAnchors, build_request};
-use super::{CoreInner, invalid_params, protocol_to_rpc, to_rpc};
+use super::{CoreInner, invalid_params, to_rpc};
 use crate::compact::{self, replay::model_messages};
 use moc_i18n::t;
 use moc_llm::{ContentPart, FinishReason, Message, Role, StreamEvent, Usage};
-use moc_protocol::methods::{BtwExchange, BtwParams, BtwResult, BtwUpdate, MAX_BTW_HISTORY_TURNS};
-use moc_protocol::{RequestContext, RpcError, RpcErrorCode};
+use moc_protocol::methods::{
+    BtwExchange, BtwParams, BtwResult, BtwUpdate, MAX_BTW_HISTORY_TURNS, SessionUpdate,
+};
+use moc_protocol::{RpcError, RpcErrorCode};
 
 pub(crate) async fn run(
     inner: Arc<CoreInner>,
-    ctx: RequestContext,
+    op: OperationContext,
+    _guard: OperationGuard,
+    params: BtwParams,
+) -> Result<BtwResult, RpcError> {
+    let request_id = params.request_id;
+    let question = params.question.clone();
+    op.emit(SessionUpdate::BtwEvent {
+        operation_id: op.operation_id.clone(),
+        request_id,
+        question: Some(question.clone()),
+        update: BtwUpdate::Started,
+    });
+    let outcome = run_inner(inner, &op, params).await;
+    match &outcome {
+        Ok(result) => {
+            op.emit(SessionUpdate::BtwEvent {
+                operation_id: op.operation_id.clone(),
+                request_id,
+                question: Some(question),
+                update: BtwUpdate::Finished {
+                    result: Box::new(result.clone()),
+                },
+            });
+        }
+        Err(error) => {
+            op.emit(SessionUpdate::BtwEvent {
+                operation_id: op.operation_id.clone(),
+                request_id,
+                question: Some(question),
+                update: BtwUpdate::Failed {
+                    message: error.message.clone(),
+                },
+            });
+        }
+    }
+    outcome
+}
+
+async fn run_inner(
+    inner: Arc<CoreInner>,
+    op: &OperationContext,
     params: BtwParams,
 ) -> Result<BtwResult, RpcError> {
     if params.question.trim().is_empty() {
@@ -91,7 +134,7 @@ pub(crate) async fn run(
     ] {
         llm.extra_body.remove(key);
     }
-    let cancel = ctx.cancel();
+    let cancel = op.cancel.clone();
     let mut result = BtwResult {
         session_id: params.session_id.clone(),
         request_id: params.request_id,
@@ -101,18 +144,19 @@ pub(crate) async fn run(
         usage: Usage::default(),
         history_turns_used,
     };
-    let updates = ctx.updates();
     let request_images = count_request_images(&request.messages);
     let mut budget = moc_llm::retry::RetryBudget::default();
+    let emit_btw = |question: Option<String>, update: BtwUpdate| {
+        op.emit(SessionUpdate::BtwEvent {
+            operation_id: op.operation_id.clone(),
+            request_id: params.request_id,
+            question,
+            update,
+        });
+    };
+    let mut question_once = Some(params.question.clone());
     let response = 'attempts: loop {
-        updates
-            .emit_btw(
-                params.session_id.clone(),
-                params.request_id,
-                BtwUpdate::Waiting,
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        emit_btw(question_once.take(), BtwUpdate::Waiting);
         let permit = match inner.provider_permit(&model, &cancel).await {
             Ok(permit) => permit,
             Err(crate::CoreError::Cancelled) => return Ok(result),
@@ -131,14 +175,7 @@ pub(crate) async fn run(
             }
             Err(error) => return Err(llm_error(error)),
         };
-        updates
-            .emit_btw(
-                params.session_id.clone(),
-                params.request_id,
-                BtwUpdate::Generating,
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        emit_btw(None, BtwUpdate::Generating);
         let response = loop {
             tokio::select! {
                 biased;
@@ -161,8 +198,7 @@ pub(crate) async fn run(
                             _ => None,
                         };
                         if let Some(update) = update {
-                            updates.emit_btw(params.session_id.clone(), params.request_id, update)
-                                .await.map_err(protocol_to_rpc)?;
+                            emit_btw(None, update);
                         }
                     }
                     Some(Err(moc_llm::LlmError::Guard(_))) => {
@@ -188,14 +224,7 @@ pub(crate) async fn run(
             Ok(response) => break 'attempts response,
             Err(error) => {
                 let delay = budget.next_delay(&llm.retry, error).map_err(llm_error)?;
-                updates
-                    .emit_btw(
-                        params.session_id.clone(),
-                        params.request_id,
-                        BtwUpdate::Waiting,
-                    )
-                    .await
-                    .map_err(protocol_to_rpc)?;
+                emit_btw(None, BtwUpdate::Waiting);
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Ok(result),

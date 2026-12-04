@@ -13,7 +13,9 @@ import type {
   GoalView,
   ImageSource,
   JobInfo,
+  LiveOperationSnapshot,
   Message,
+  OperationKind,
   PlanInfo,
   PluginInfo,
   SessionDebugInfoResult,
@@ -258,6 +260,9 @@ export type SessionView = {
   beforeEntryId?: string;
   loadingOlder: boolean;
   running: boolean;
+  /** Core 当前正在执行的主操作 ID（用于跨连接定向 `session/cancel`）。 */
+  activeOperationId: string | null;
+  activeOperationKind: OperationKind | null;
   live: LiveTurn | null;
   /** 最近结束的 generation；只由 prompt_rewound 消费。 */
   rewindable: RewindableGeneration | null;
@@ -286,6 +291,8 @@ export function createView(info: SessionInfo): SessionView {
     hasMore: false,
     loadingOlder: false,
     running: false,
+    activeOperationId: null,
+    activeOperationKind: null,
     live: null,
     rewindable: null,
     todos: [],
@@ -1109,6 +1116,74 @@ function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] =
 /** 把一条 `session/update` 折进视图；未知类型保持不变。`now` 便于测试注入。 */
 export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date.now()): void {
   switch (update.type) {
+    case "operation_started":
+      view.running = true;
+      view.activeOperationId = update.operation_id;
+      view.activeOperationKind = update.kind;
+      break;
+    case "operation_finished":
+      if (!view.activeOperationId || view.activeOperationId === update.outcome.operation_id) {
+        view.activeOperationId = null;
+        view.activeOperationKind = null;
+        if (!view.live) view.running = false;
+      }
+      break;
+    case "user_message_committed": {
+      if (!isPlainUserEntry(update.entry)) break;
+      const already = view.blocks.some(
+        (block) => block.kind === "user" && block.entryId === update.entry.id,
+      );
+      if (already) break;
+      const converted = entriesToBlocks([update.entry], [], `c${update.entry.id}-`);
+      const userBlock = converted.find(
+        (block): block is Extract<Block, { kind: "user" }> => block.kind === "user",
+      );
+      if (!userBlock) break;
+      // 优先回填本端乐观插入的未绑定用户块，避免双份渲染。
+      let bound = false;
+      for (let index = view.blocks.length - 1; index >= 0; index -= 1) {
+        const block = view.blocks[index];
+        if (block.kind === "footer") break;
+        if (block.kind !== "user") continue;
+        if (!block.entryId && fingerprint(block.text) === fingerprint(userBlock.text)) {
+          block.entryId = update.entry.id;
+          if (userBlock.attachments && userBlock.attachments.length > 0) {
+            block.attachments = userBlock.attachments;
+          }
+          bound = true;
+        }
+        break;
+      }
+      if (!bound) view.blocks.push(userBlock);
+      break;
+    }
+    case "assistant_response_committed": {
+      if (view.live) {
+        view.live.generationCommitted = true;
+        const already = view.blocks.some(
+          (block) => block.kind === "text" && block.entryId === update.entry.id,
+        );
+        if (!already) {
+          for (let index = view.blocks.length - 1; index >= 0; index -= 1) {
+            const block = view.blocks[index];
+            if (block.kind === "text" && !block.entryId) {
+              block.entryId = update.entry.id;
+              break;
+            }
+          }
+        }
+      } else {
+        const already = view.blocks.some(
+          (block) =>
+            (block.kind === "text" || block.kind === "user") && block.entryId === update.entry.id,
+        );
+        if (!already) {
+          const converted = entriesToBlocks([update.entry], [], `c${update.entry.id}-`);
+          view.blocks.push(...converted);
+        }
+      }
+      break;
+    }
     case "prompt_started":
       clearRetryNotice(view);
       clearTransientNotice(view);
@@ -1622,6 +1697,12 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       });
       break;
     case "steering_applied":
+      if (
+        update.entry_id &&
+        view.blocks.some((block) => block.kind === "user" && block.entryId === update.entry_id)
+      ) {
+        break;
+      }
       view.blocks.push({
         kind: "user",
         id: nextId(view),
@@ -1681,7 +1762,163 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
   }
 }
 
-/** 断线时收尾：core 已经随连接取消了提示。 */
+/** 用 `session/attach` 的 `LiveOperationSnapshot` 重建尚未落库的实时运行态块。 */
+export function hydrateLiveOperation(
+  view: SessionView,
+  op: LiveOperationSnapshot | null | undefined,
+  now = Date.now(),
+): void {
+  view.live = null;
+  view.rewindable = null;
+  view.compactingId = null;
+  if (!op) {
+    view.running = false;
+    view.activeOperationId = null;
+    view.activeOperationKind = null;
+    return;
+  }
+  view.running = true;
+  view.activeOperationId = op.operation_id;
+  view.activeOperationKind = op.kind;
+
+  if (op.kind === "bash") {
+    for (const tool of op.active_tools ?? []) {
+      let command = tool.arguments;
+      let excludeFromContext = false;
+      try {
+        const parsed = JSON.parse(tool.arguments) as {
+          command?: string;
+          exclude_from_context?: boolean;
+        };
+        if (typeof parsed.command === "string") command = parsed.command;
+        excludeFromContext = Boolean(parsed.exclude_from_context);
+      } catch {
+        // 原始参数文本兜底
+      }
+      view.blocks.push({
+        kind: "bash",
+        id: nextId(view),
+        toolCallId: tool.tool_call_id,
+        command,
+        excludeFromContext,
+        status: "running",
+        atMs: tool.started_at_ms ?? op.started_at_ms,
+      });
+    }
+    return;
+  }
+
+  if (op.compacting) {
+    const id = nextId(view);
+    view.compactingId = id;
+    view.blocks.push({
+      kind: "status",
+      id,
+      tone: "info",
+      text: t("tm.compacting"),
+      compaction: { phase: "running" },
+    });
+  }
+
+  if (op.kind !== "prompt" && op.kind !== "retry") return;
+
+  const promptId = op.prompt_id ?? op.operation_id;
+  const live: LiveTurn = {
+    promptId,
+    model: op.model ?? view.info.model,
+    startedAt: op.started_at_ms,
+    generationBlockIds: [],
+    batchOf: {},
+    mcpConnecting:
+      op.mcp_connecting && op.mcp_connecting.length > 0 ? op.mcp_connecting : undefined,
+  };
+  view.live = live;
+
+  if (op.pending_reasoning) {
+    const id = nextId(view);
+    view.blocks.push({
+      kind: "reasoning",
+      id,
+      text: op.pending_reasoning,
+      startedAt: op.reasoning_started_at_ms ?? op.started_at_ms,
+      atMs: op.reasoning_started_at_ms ?? op.started_at_ms,
+    });
+    live.reasoningId = id;
+    live.reasoningIndex = view.blocks.length - 1;
+    live.lastReasoningId = id;
+    live.generationBlockIds.push(id);
+  }
+
+  if (op.pending_text) {
+    if (op.pending_text.trim()) {
+      const id = nextId(view);
+      view.blocks.push({
+        kind: "text",
+        id,
+        text: op.pending_text,
+        startMs: op.started_at_ms,
+        endMs: now,
+      });
+      live.textId = id;
+      live.textIndex = view.blocks.length - 1;
+      live.generationBlockIds.push(id);
+    } else {
+      live.pendingText = op.pending_text;
+    }
+  }
+
+  for (const tool of op.active_tools ?? []) {
+    if (tool.batch_id) live.batchOf[tool.tool_call_id] = tool.batch_id;
+    const block = newTool(
+      nextId(view),
+      tool.tool_call_id,
+      tool.name,
+      tool.arguments,
+      tool.started_at_ms ?? now,
+      tool.batch_id ?? undefined,
+    );
+    block.status = tool.status === "previewing" ? "generating" : "running";
+    if (tool.preview) block.preview = tool.preview;
+    if (tool.progress && tool.progress.length > 0) block.progress = tool.progress;
+    const parent = tool.parent_tool_call_id
+      ? findTool(view.blocks, tool.parent_tool_call_id)
+      : undefined;
+    if (parent) parent.children.push(block);
+    else view.blocks.push(block);
+    live.generationBlockIds.push(block.id);
+  }
+
+  if (op.retry_notice) {
+    view.blocks.push({
+      kind: "status",
+      id: nextId(view),
+      tone: "warn",
+      text: op.retry_notice.message,
+      retryWait: {
+        promptId,
+        startedAt: now,
+        deadline: now + (op.retry_notice.retry_in_ms ?? 0),
+        attempt: op.retry_notice.attempt ?? undefined,
+        maxAttempts: op.retry_notice.max_attempts ?? undefined,
+        reason: op.retry_notice.reason ?? undefined,
+      },
+    });
+  }
+
+  if (op.guard_notice) {
+    view.blocks.push({
+      kind: "status",
+      id: nextId(view),
+      tone: op.guard_notice.terminal ? "error" : "warn",
+      text: op.guard_notice.message,
+      ...(op.guard_notice.transient && !op.guard_notice.terminal
+        ? { transient: { promptId } }
+        : {}),
+    });
+  }
+}
+
+/** 断线时收尾：仅用于单元测试或明确本地中止场景；正常断线不再调用此函数。 */
 export function interruptLive(view: SessionView): void {
   clearRetryNotice(view);
   clearTransientNotice(view);

@@ -2,7 +2,8 @@
 //!
 //! 连接样板与 moc-cli REPL 共用 `CoreServer` + `ClientBuilder`，区别只在：
 //! 通知处理器不做渲染，只把事件转投 UI 队列；
-//! 反向请求（授权 / 提问）通过 oneshot 把答复权交给主循环。
+//! 2.0 协议下授权与提问经 `SessionUpdate::InteractionRequested` 进入主循环，
+//! 答复通过 `session/interaction_reply` 回传 Core。
 
 use std::sync::Arc;
 
@@ -10,25 +11,20 @@ use anyhow::Context;
 use moc_core::Core;
 use moc_i18n::t;
 use moc_protocol::{
-    ClientBuilder, ClientHandle, ClientInfo, ClientRequestContext, RpcError, RpcErrorCode,
-    ServerConnection, ServerOptions,
+    ClientBuilder, ClientHandle, ClientInfo, RpcError, ServerConnection, ServerOptions,
     methods::{
         AskParams, AskResult, ClientCapabilities, ContextUsageResult, PermissionRequestParams,
-        PermissionResult, SessionRequestAsk, SessionRequestPermission, SessionUpdateMethod,
-        SessionUpdateParams,
+        PermissionResult, SessionUpdateMethod, SessionUpdateParams,
     },
 };
 use tokio::sync::mpsc::{Receiver, Sender, UnboundedSender, channel};
-use tokio_util::sync::CancellationToken;
 
-/// 主流与旁路共用有界背压队列，不把旁路混入 SessionUpdate。
+/// 会话更新有界背压队列；2.0 起旁路问答事件统一经 `SessionUpdate::BtwEvent` 下发。
 ///
-/// 两路共用容量 256 的有界队列；`SessionUpdateParams` 是热路径上的逐 delta 消息，
+/// 队列容量固定为 256；`SessionUpdateParams` 是热路径上的逐 delta 消息，
 /// 装箱会让每次增量多一次分配，因此按值存放。队列上界固定，整体内存有界。
-#[allow(clippy::large_enum_variant)]
 pub enum UiUpdate {
     Session(SessionUpdateParams),
-    Btw(moc_protocol::BtwUpdateParams),
 }
 
 /// UI 事件队列承载的消息。
@@ -36,7 +32,13 @@ pub enum AppEvent {
     /// 长消息后台布局完成，唤醒下一帧读取其结果。
     LayoutReady,
     SkillsCompacted(anyhow::Result<moc_protocol::SkillsCompactResult>),
-    SkillsProgress(moc_protocol::SkillsProgressParams),
+    SkillsProgress(moc_protocol::SkillsCompactSnapshot),
+    /// 会话 `session/attach` 订阅已建立；先于 `Loaded`/`FocusLoaded` 投递以登记订阅 ID。
+    SessionAttached {
+        session_id: String,
+        subscription_id: String,
+        pending_interactions: Vec<moc_protocol::PendingInteraction>,
+    },
     BtwReturned {
         session_id: String,
         request_id: u64,
@@ -311,7 +313,7 @@ pub async fn connect_embedded(
 
     // 通知处理器在协议读循环内被顺序 await（保证事件有序），必须保持轻量：
     // 入队即返回，重活全部留给主循环。
-    let update_events: Sender<UiUpdate> = update_tx.clone();
+    let update_events: Sender<UiUpdate> = update_tx;
     let builder = builder.on_notification::<SessionUpdateMethod, _, _>(move |params, _ctx| {
         let events = update_events.clone();
         async move {
@@ -320,15 +322,6 @@ pub async fn connect_embedded(
             }
         }
     });
-    let builder =
-        builder.on_notification::<moc_protocol::BtwUpdateMethod, _, _>(move |params, _ctx| {
-            let events = update_tx.clone();
-            async move {
-                if let Err(error) = events.send(UiUpdate::Btw(params)).await {
-                    tracing::debug!(%error, "旁路更新队列已关闭，丢弃通知");
-                }
-            }
-        });
 
     let skills_events = events.clone();
     let builder =
@@ -339,7 +332,7 @@ pub async fn connect_embedded(
             }
         });
 
-    let mcp_events = events.clone();
+    let mcp_events = events;
     let builder = builder.on_notification::<moc_protocol::methods::McpStatusUpdated, _, _>(
         move |params, _ctx| {
             let events = mcp_events.clone();
@@ -348,47 +341,6 @@ pub async fn connect_embedded(
             }
         },
     );
-
-    let permission_events = events.clone();
-    let builder = builder.on_request::<SessionRequestPermission, _, _>(
-        move |params, ctx: ClientRequestContext| {
-            let events = permission_events.clone();
-            let cancel = ctx.cancel;
-            async move {
-                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-                if events
-                    .send(AppEvent::Permission {
-                        params,
-                        reply: reply_tx,
-                    })
-                    .is_err()
-                {
-                    return Err(RpcError::of(RpcErrorCode::RequestCancelled));
-                }
-                select_reply(reply_rx, cancel).await
-            }
-        },
-    );
-
-    let ask_events = events.clone();
-    let builder =
-        builder.on_request::<SessionRequestAsk, _, _>(move |params, ctx: ClientRequestContext| {
-            let events = ask_events.clone();
-            let cancel = ctx.cancel;
-            async move {
-                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-                if events
-                    .send(AppEvent::Ask {
-                        params,
-                        reply: reply_tx,
-                    })
-                    .is_err()
-                {
-                    return Err(RpcError::of(RpcErrorCode::RequestCancelled));
-                }
-                select_reply(reply_rx, cancel).await
-            }
-        });
 
     let (client, handshake) = builder
         .connect(frontend_side)
@@ -408,18 +360,4 @@ pub async fn connect_embedded(
         sandbox_modes,
         server_connection,
     })
-}
-
-/// 等待 UI 答复或取消：取消（前端 cancel、连接断开、server 关闭）时回协议取消码。
-async fn select_reply<T>(
-    reply_rx: tokio::sync::oneshot::Receiver<Result<T, RpcError>>,
-    cancel: CancellationToken,
-) -> Result<T, RpcError> {
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(RpcError::of(RpcErrorCode::RequestCancelled)),
-        answer = reply_rx => {
-            answer.unwrap_or_else(|_| Err(RpcError::of(RpcErrorCode::RequestCancelled)))
-        }
-    }
 }

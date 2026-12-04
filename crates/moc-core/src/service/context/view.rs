@@ -273,6 +273,10 @@ impl Views {
     pub(crate) fn remove_session(&mut self, session: &str) {
         self.entries.retain(|(_, id), _| id != session);
     }
+    pub(crate) fn remove_connection(&mut self, connection: u64) {
+        self.entries.retain(|(owner, _), _| *owner != connection);
+        self.connections.remove(&connection);
+    }
 }
 pub(super) async fn install(
     inner: &Arc<CoreInner>,

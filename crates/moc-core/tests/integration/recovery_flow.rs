@@ -142,7 +142,8 @@ async fn cancel_persists_partial_output_and_repairs_unexecuted_calls() {
     assert!(
         h.client
             .call::<SessionCancel>(SessionCancelParams {
-                session_id: id.clone()
+                session_id: id.clone(),
+                operation_id: None,
             })
             .await
             .unwrap()
@@ -390,6 +391,7 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                 action,
                 execution_engine: None,
                 execution_model: None,
+                auto_execute: false,
             })
             .await
             .unwrap();
@@ -441,6 +443,7 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
             action: PlanAction::ExecuteCompacted,
             execution_engine: None,
             execution_model: None,
+            auto_execute: false,
         })
         .await;
     assert!(error.is_err(), "空摘要不能批准计划");
@@ -1094,7 +1097,8 @@ async fn cancellation_during_compaction_finishes_without_waiting_for_the_upstrea
     assert!(
         h.client
             .call::<SessionCancel>(SessionCancelParams {
-                session_id: id.clone()
+                session_id: id.clone(),
+                operation_id: None,
             })
             .await
             .unwrap()
@@ -1649,6 +1653,7 @@ async fn automatic_retry_wait_is_cancellable() {
     h.client
         .call::<SessionCancel>(SessionCancelParams {
             session_id: id.clone(),
+            operation_id: None,
         })
         .await
         .unwrap();

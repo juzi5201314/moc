@@ -1,11 +1,20 @@
 // 旁路问答（BTW）：每会话一条内存线程，最多 20 轮；不进主转写、不落盘。
+// 2.0：流式更新与终态通过统一 `session/update`（`btw_event`）推送，断线后由
+// `session/attach` 快照 `btw_turns` 完整恢复，断线本身不标失败或丢弃正在进行的回答。
 
 import { produce } from "immer";
 import { create } from "zustand";
 import { t } from "@/lib/i18n";
 import { rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
-import type { BtwExchange, BtwResult, BtwUpdateParams, FinishReason } from "@/protocol/types";
+import type {
+  BtwExchange,
+  BtwResult,
+  BtwTurnSnapshot,
+  BtwUpdate,
+  FinishReason,
+} from "@/protocol/types";
+import { subscribeSessionUpdate } from "./subscriptions";
 
 export const MAX_BTW_TURNS = 20;
 
@@ -13,6 +22,7 @@ export type BtwStatus = "waiting" | "generating" | "done" | "cancelled" | "faile
 
 export type BtwTurn = {
   requestId: number;
+  operationId?: string;
   question: string;
   answer: string;
   reasoning: string;
@@ -29,6 +39,7 @@ export type BtwState = {
   ask: (sessionId: string, question: string) => boolean;
   cancel: (sessionId: string) => void;
   clear: (sessionId: string) => void;
+  hydrate: (sessionId: string, turns: BtwTurnSnapshot[]) => void;
 };
 
 let nextRequestId = 1;
@@ -37,6 +48,25 @@ const EMPTY_THREAD: BtwThread = { turns: [], inflight: null };
 
 function isCancelled(reason: FinishReason): boolean {
   return reason === "Cancelled" || reason === "Interrupted";
+}
+
+function statusFromResult(result: BtwResult): BtwStatus {
+  if (isCancelled(result.finish_reason)) return "cancelled";
+  return result.finish_reason === "Stop" ? "done" : "failed";
+}
+
+function fromSnapshot(item: BtwTurnSnapshot): BtwTurn {
+  if (item.request_id >= nextRequestId) nextRequestId = item.request_id + 1;
+  return {
+    requestId: item.request_id,
+    operationId: item.operation_id,
+    question: item.question,
+    answer: item.answer ?? "",
+    reasoning: item.reasoning ?? "",
+    status: item.status,
+    model: item.model ?? undefined,
+    error: item.error ?? undefined,
+  };
 }
 
 export const useBtw = create<BtwState>()((set, get) => {
@@ -78,17 +108,15 @@ export const useBtw = create<BtwState>()((set, get) => {
             if (turn) {
               turn.answer = result.text;
               turn.model = result.model;
-              turn.status = isCancelled(result.finish_reason)
-                ? "cancelled"
-                : result.finish_reason === "Stop"
-                  ? "done"
-                  : "failed";
-              if (turn.status === "failed") turn.error = t("btw.incomplete");
+              turn.status = statusFromResult(result);
+              if (turn.status === "failed" && !turn.error) turn.error = t("btw.incomplete");
             }
             if (draft.inflight === requestId) draft.inflight = null;
           });
         })
         .catch((error: unknown) => {
+          // 传输断线不代表 Core 侧 btw 失败：保留当前进度，等重连 attach 的快照恢复真实状态。
+          if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) return;
           const message = error instanceof RpcError ? error.message : String(error);
           const busy = error instanceof RpcError && error.code === ErrorCode.SessionBusy;
           mutate(sessionId, (draft) => {
@@ -103,10 +131,16 @@ export const useBtw = create<BtwState>()((set, get) => {
       return true;
     },
     cancel: (sessionId) => {
-      const inflight = get().threads[sessionId]?.inflight;
-      if (inflight == null) return;
+      const thread = get().threads[sessionId];
+      if (!thread || thread.inflight == null) return;
+      const inflight = thread.inflight;
+      const turn = thread.turns.find((item) => item.requestId === inflight);
       void rpc
-        .call("session/btw_cancel", { session_id: sessionId, request_id: inflight })
+        .call("session/btw_cancel", {
+          session_id: sessionId,
+          ...(turn?.operationId ? { operation_id: turn.operationId } : {}),
+          request_id: inflight,
+        })
         .catch(() => {});
     },
     clear: (sessionId) => {
@@ -117,41 +151,102 @@ export const useBtw = create<BtwState>()((set, get) => {
         draft.inflight = null;
       });
     },
+    hydrate: (sessionId, snapshots) => {
+      const turns = snapshots.slice(-MAX_BTW_TURNS).map(fromSnapshot);
+      const active = [...turns]
+        .reverse()
+        .find((turn) => turn.status === "waiting" || turn.status === "generating");
+      set(
+        produce((state: BtwState) => {
+          state.threads[sessionId] = {
+            turns,
+            inflight: active ? active.requestId : null,
+          };
+        }),
+      );
+    },
   };
 });
 
-rpc.on("session/btw_update", (params: BtwUpdateParams) => {
-  const thread = useBtw.getState().threads[params.session_id];
-  if (!thread?.turns.some((turn) => turn.requestId === params.request_id)) return;
+function applyBtwEvent(
+  sessionId: string,
+  operationId: string,
+  requestId: number,
+  question: string | null | undefined,
+  update: BtwUpdate,
+): void {
+  if (requestId >= nextRequestId) nextRequestId = requestId + 1;
   useBtw.setState(
     produce((state: BtwState) => {
-      const turn = state.threads[params.session_id]?.turns.find(
-        (item) => item.requestId === params.request_id,
+      state.threads[sessionId] ??= { turns: [], inflight: null };
+      const thread = state.threads[sessionId];
+      let turn = thread.turns.find(
+        (item) =>
+          (item.operationId && item.operationId === operationId) || item.requestId === requestId,
       );
-      if (!turn) return;
-      const update = params.update;
+      if (!turn) {
+        // 另一端发起或刷新后收到的旁路事件：自动补建条目。
+        turn = {
+          requestId,
+          operationId,
+          question: question ?? "",
+          answer: "",
+          reasoning: "",
+          status: "waiting",
+        };
+        thread.turns.push(turn);
+        if (thread.turns.length > MAX_BTW_TURNS) {
+          thread.turns.splice(0, thread.turns.length - MAX_BTW_TURNS);
+        }
+      }
+      turn.operationId = operationId;
+      if (question) turn.question = question;
+
       switch (update.type) {
         case "started":
           turn.status = "waiting";
+          thread.inflight = turn.requestId;
           break;
         case "waiting":
           turn.answer = "";
           turn.reasoning = "";
           turn.status = "waiting";
+          thread.inflight = turn.requestId;
           break;
         case "generating":
           turn.status = "generating";
+          thread.inflight = turn.requestId;
           break;
         case "text_delta":
           turn.status = "generating";
           turn.answer += update.text;
+          thread.inflight = turn.requestId;
           break;
         case "reasoning_delta":
+          turn.status = "generating";
           turn.reasoning += update.text;
+          thread.inflight = turn.requestId;
+          break;
+        case "finished":
+          turn.answer = update.result.text;
+          turn.model = update.result.model;
+          turn.status = statusFromResult(update.result);
+          if (turn.status === "failed" && !turn.error) turn.error = t("btw.incomplete");
+          if (thread.inflight === turn.requestId) thread.inflight = null;
+          break;
+        case "failed":
+          turn.status = "failed";
+          turn.error = update.message;
+          if (thread.inflight === turn.requestId) thread.inflight = null;
           break;
         default:
           break;
       }
     }),
   );
+}
+
+subscribeSessionUpdate(({ session_id: sessionId, update }) => {
+  if (update.type !== "btw_event") return;
+  applyBtwEvent(sessionId, update.operation_id, update.request_id, update.question, update.update);
 });

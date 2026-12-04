@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use moc_i18n::t;
 use moc_protocol::{
-    BtwCancelParams, BtwExchange, BtwParams, BtwResult, BtwUpdate, BtwUpdateParams, FinishReason,
+    BtwCancelParams, BtwExchange, BtwParams, BtwResult, BtwUpdate, FinishReason,
     MAX_BTW_HISTORY_TURNS, SessionBtw, SessionBtwCancel, Usage,
 };
 use ratatui::layout::Rect;
@@ -75,6 +75,7 @@ impl Thread {
 pub struct Flight {
     pub session_id: String,
     pub request_id: u64,
+    pub operation_id: Option<String>,
     started: bool,
     cancel_pending: bool,
     cancel_sent: bool,
@@ -125,6 +126,7 @@ impl BtwState {
         self.flight = Some(Flight {
             session_id: session_id.clone(),
             request_id,
+            operation_id: None,
             started: false,
             cancel_pending: false,
             cancel_sent: false,
@@ -183,23 +185,46 @@ impl BtwState {
         flight.cancel_sent = true;
         Some(BtwCancelParams {
             session_id: flight.session_id.clone(),
-            request_id: flight.request_id,
+            operation_id: flight.operation_id.clone(),
+            request_id: Some(flight.request_id),
         })
     }
 
-    pub fn apply_update(&mut self, params: BtwUpdateParams) {
-        let Some(flight) = self.flight.as_mut().filter(|flight| {
-            flight.session_id == params.session_id && flight.request_id == params.request_id
-        }) else {
+    pub fn apply_update(
+        &mut self,
+        session_id: &str,
+        operation_id: &str,
+        request_id: u64,
+        update: BtwUpdate,
+    ) {
+        let Some(flight) = self
+            .flight
+            .as_mut()
+            .filter(|flight| flight.session_id == session_id && flight.request_id == request_id)
+        else {
             return;
         };
-        if matches!(params.update, BtwUpdate::Started) {
+        if flight.operation_id.is_none() && !operation_id.is_empty() {
+            flight.operation_id = Some(operation_id.to_owned());
+        }
+        if matches!(update, BtwUpdate::Started) {
             flight.started = true;
         }
-        let Some(turn) = self.turn_mut(&params.session_id, params.request_id) else {
+        match update {
+            BtwUpdate::Finished { result } => {
+                self.finish(session_id, request_id, Ok(*result));
+                return;
+            }
+            BtwUpdate::Failed { message } => {
+                self.finish(session_id, request_id, Err(anyhow::anyhow!(message)));
+                return;
+            }
+            _ => {}
+        }
+        let Some(turn) = self.turn_mut(session_id, request_id) else {
             return;
         };
-        match params.update {
+        match update {
             BtwUpdate::Started => turn.status = Status::Waiting,
             BtwUpdate::Waiting => {
                 turn.status = Status::Waiting;
@@ -209,6 +234,7 @@ impl BtwState {
             BtwUpdate::Generating => turn.status = Status::Generating,
             BtwUpdate::TextDelta { text } => turn.answer.push_str(&text),
             BtwUpdate::ReasoningDelta { text } => turn.reasoning.push_str(&text),
+            BtwUpdate::Finished { .. } | BtwUpdate::Failed { .. } => unreachable!(),
         }
     }
 

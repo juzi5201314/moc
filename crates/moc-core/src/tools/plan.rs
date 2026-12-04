@@ -467,29 +467,15 @@ impl Tool for ExitPlanTool {
                     )
                     .await
                     .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
-                ctx.request
-                    .updates()
-                    .emit(
-                        ctx.session_id.clone(),
-                        SessionUpdate::PlanUpdated { plan: previous },
-                    )
-                    .await
-                    .map_err(|error| ToolError::new("E_UPDATE", error.to_string()))?;
+                ctx.op.emit(SessionUpdate::PlanUpdated { plan: previous });
             }
             let summary = format!(
                 "Plan {} (v{}) is ready for review at {}.",
                 submitted.plan_id, submitted.version, submitted.path
             );
-            ctx.request
-                .updates()
-                .emit(
-                    ctx.session_id.clone(),
-                    SessionUpdate::PlanSubmitted {
-                        plan: submitted.clone(),
-                    },
-                )
-                .await
-                .map_err(|error| ToolError::new("E_UPDATE", error.to_string()))?;
+            ctx.op.emit(SessionUpdate::PlanSubmitted {
+                plan: submitted.clone(),
+            });
             Ok(ToolOutcome::end_prompt(summary))
         })
     }

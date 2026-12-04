@@ -83,6 +83,14 @@ pub struct SessionRedoParams {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionReask;
 
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// `session/reask` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +105,9 @@ pub struct SessionReaskParams {
     /// 省略 todo、计划、子工具和目标正文；界面随后通过 `session/history` 获取完整状态。
     #[serde(default, skip_serializing_if = "is_false")]
     pub omit_auxiliary: bool,
+    /// 重答落库后由 Core 直接原子接力 `retry`；默认 `true`。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub auto_retry: bool,
 }
 
 /// `session/unload`：释放会话的常驻资源（不删除会话、不影响列表）。
@@ -432,6 +443,9 @@ pub struct SessionListParams {}
 pub struct SessionListResult {
     /// 会话列表；core 按 `updated_at_ms` 降序排列。
     pub sessions: Vec<SessionInfo>,
+    /// 带版本号的运行状态摘要，与 `session/status_updated` 按版本合并。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<super::lifecycle::SessionStatusSummary>,
 }
 
 /// `session/search`：跨会话正文子串搜索（消息 `Text` 块，大小写不敏感）。

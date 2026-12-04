@@ -235,7 +235,6 @@ async fn execute_tool(
     let name = call.name.as_str();
     let arguments = call.arguments.as_str();
     let config = &ctx.config;
-    let request = &ctx.request;
     if !ctx.nested && name.starts_with("mcp__") {
         return Ok(ToolOutcome::failure(
             "E_MODE",
@@ -301,13 +300,13 @@ async fn execute_tool(
             return Ok(ToolOutcome::failure("E_MODE", message));
         }
     }
+    let caps = inner
+        .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
+        .await;
     if !crate::service::mode::tool_enabled(
         name,
         tool.origin(),
-        inner.ask_available(
-            request.connection_id(),
-            ctx.state.lock().await.session.autonomy,
-        ),
+        inner.ask_available_for_caps(&caps, ctx.state.lock().await.session.autonomy),
         config,
     ) {
         return Ok(ToolOutcome::failure(

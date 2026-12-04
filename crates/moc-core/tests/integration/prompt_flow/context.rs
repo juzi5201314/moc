@@ -542,6 +542,7 @@ async fn plan_approval_keeps_current_model_for_compaction_and_execution() {
                 action,
                 execution_engine: None,
                 execution_model: None,
+                auto_execute: false,
             })
             .await
             .expect("指定执行模型审批");
@@ -955,8 +956,9 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
 #[tokio::test]
 async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
     use moc_protocol::{
-        AskAnswer, AskResult, McpList, McpListParams, McpReconnect, McpReconnectParams,
-        McpServerPhase, SessionRequestAsk,
+        AskAnswer, AskResult, InteractionAnswer, InteractionPayload, InteractionResolution, McpList,
+        McpListParams, McpReconnect, McpReconnectParams, McpServerPhase, SessionInteractionReply,
+        SessionInteractionReplyParams,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1101,11 +1103,10 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
         }
     };
 
-    // 主测试连接：支持 ask，并在收到 ask 时切换 MCP 工具名（数量同为 2，但工具名变了）。
+    // 主测试连接：支持 ask，并在收到 ask 交互事件时切换 MCP 工具名（数量同为 2，但工具名变了）。
     let (server_side, client_side) = moc_protocol::transport::duplex(65536);
     let conn = h.server.spawn(server_side);
-    let ask_phase = Arc::clone(&mcp_phase);
-    let ask_admin = admin_client.clone();
+    let (ask_tx, mut ask_rx) = tokio::sync::mpsc::unbounded_channel();
     let (client, _) = moc_protocol::ClientBuilder::new(moc_protocol::ClientInfo {
         name: "mcp-test".into(),
         version: "1".into(),
@@ -1115,12 +1116,25 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
         permission_requests: true,
         ask_requests: true,
     })
-    .on_request::<SessionRequestAsk, _, _>(move |_params, _ctx| {
-        let phase = Arc::clone(&ask_phase);
-        let admin = ask_admin.clone();
-        async move {
-            phase.store(2, Ordering::SeqCst);
-            admin
+    .on_notification::<SessionUpdateMethod, _, _>(move |params, _| {
+        if let SessionUpdate::InteractionRequested { interaction } = params.update
+            && matches!(interaction.payload, InteractionPayload::Ask { .. })
+        {
+            let _ = ask_tx.send(interaction);
+        }
+        std::future::ready(())
+    })
+    .connect(client_side)
+    .await
+    .expect("connect ask client");
+
+    let ask_phase = Arc::clone(&mcp_phase);
+    let ask_admin = admin_client.clone();
+    let ask_client = client.clone();
+    let ask_responder = tokio::spawn(async move {
+        while let Some(interaction) = ask_rx.recv().await {
+            ask_phase.store(2, Ordering::SeqCst);
+            ask_admin
                 .call::<McpReconnect>(McpReconnectParams {
                     server: Some("tavily".into()),
                     ..Default::default()
@@ -1129,7 +1143,7 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
                 .expect("mid-prompt mcp reconnect");
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
-                let snapshot = admin
+                let snapshot = ask_admin
                     .call::<McpList>(McpListParams::default())
                     .await
                     .expect("mcp/list");
@@ -1143,19 +1157,27 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
                 assert!(std::time::Instant::now() < deadline);
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
-            Ok(AskResult {
-                answers: vec![AskAnswer {
-                    id: "q1".into(),
-                    selected: vec!["Yes".into()],
-                    custom: None,
-                    attachments: Vec::new(),
-                }],
-            })
+            let _ = ask_client
+                .call::<SessionInteractionReply>(SessionInteractionReplyParams {
+                    session_id: interaction.session_id,
+                    interaction_id: interaction.interaction_id,
+                    operation_id: Some(interaction.operation_id),
+                    resolution: InteractionResolution::Answered {
+                        answer: InteractionAnswer::Ask {
+                            result: AskResult {
+                                answers: vec![AskAnswer {
+                                    id: "q1".into(),
+                                    selected: vec!["Yes".into()],
+                                    custom: None,
+                                    attachments: Vec::new(),
+                                }],
+                            },
+                        },
+                    },
+                })
+                .await;
         }
-    })
-    .connect(client_side)
-    .await
-    .expect("connect ask client");
+    });
 
     // 预热并确认首轮开始前 tavily 已就绪（1 tool）。
     wait_connected(admin_client.clone(), 1).await;
@@ -1171,6 +1193,8 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
         })
         .await
         .expect("new session");
+    support::attach_control(&client, &session.id).await;
+    let _ask_responder = ask_responder;
 
     let send = |text: &str| {
         let client = client.clone();

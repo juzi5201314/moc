@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use moc_protocol::RequestContext;
 use moc_protocol::methods::{
     AgentMessageMeta, AgentMessageOutcome, AgentSpawnResult, AgentStatus, SessionInfo,
     SessionModelOverflowAction,
@@ -18,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use super::{SpawnProfile, SpawnSpec, WaitProgress, live, peers, preset, status_word, terminal};
 use crate::error::CoreError;
 use crate::service::CoreInner;
+use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 
 /// handoff 的两种收口。
 pub(crate) enum Handoff {
@@ -113,14 +113,14 @@ fn finishing_error() -> CoreError {
 /// 创建 sidekick 会话：sidekick preset + 内置报告 schema + 指定的执行侧模型。
 async fn spawn_sidekick(
     inner: &Arc<CoreInner>,
-    request: &RequestContext,
+    capabilities: &ClientCapabilitySnapshot,
     session_id: &str,
     task: &str,
     model: &str,
 ) -> Result<AgentSpawnResult, CoreError> {
     super::spawn(
         Arc::clone(inner),
-        request.clone(),
+        capabilities.clone(),
         session_id.to_owned(),
         SpawnSpec {
             task: task.to_owned(),
@@ -140,7 +140,8 @@ async fn spawn_sidekick(
 /// note 交给结果 JSON（切换已生效，问题在压缩）。
 async fn switch_to_desired(
     inner: &CoreInner,
-    request: &RequestContext,
+    capabilities: &ClientCapabilitySnapshot,
+    cancel: &CancellationToken,
     record: &Arc<crate::session::SessionRecord>,
     child: &SessionInfo,
     sidekick: &crate::ResolvedModel,
@@ -150,11 +151,12 @@ async fn switch_to_desired(
     }
     inner
         .sessions
-        .ensure_write_lease(&child.id, record, &request.client().frontend)
+        .ensure_write_lease(&child.id, record, &capabilities.frontend)
         .await?;
     let outcome = crate::service::model::switch(
         inner,
-        request,
+        capabilities,
+        cancel,
         &child.id,
         sidekick,
         SessionModelOverflowAction::Compact,
@@ -174,7 +176,7 @@ async fn switch_to_desired(
 /// 重投一次，等待期间 lead 取消则不再投递。
 async fn deliver_handoff(
     inner: &Arc<CoreInner>,
-    request: &RequestContext,
+    capabilities: &ClientCapabilitySnapshot,
     lead: &SessionInfo,
     target: &SessionInfo,
     message: &str,
@@ -189,7 +191,7 @@ async fn deliver_handoff(
     let target = super::MessageTarget {
         session: target.clone(),
     };
-    let mut receipt = super::deliver(inner, request, Some(&from), &target, message).await;
+    let mut receipt = super::deliver(inner, capabilities, Some(&from), &target, message).await;
     if receipt.outcome == AgentMessageOutcome::Failed {
         // 「正在收尾」窗口：注册表里还是运行态。等它落定后再投一次；
         // 等待期间 lead 取消就不再投递。
@@ -213,7 +215,7 @@ async fn deliver_handoff(
             if cancel.is_cancelled() {
                 return Ok(Delivery::Cancelled);
             }
-            receipt = super::deliver(inner, request, Some(&from), &target, message).await;
+            receipt = super::deliver(inner, capabilities, Some(&from), &target, message).await;
         }
     }
     if receipt.outcome == AgentMessageOutcome::Failed {
@@ -233,7 +235,7 @@ async fn deliver_handoff(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handoff(
     inner: &Arc<CoreInner>,
-    request: &RequestContext,
+    capabilities: &ClientCapabilitySnapshot,
     session_id: &str,
     sidekick: &crate::ResolvedModel,
     mode: HandoffMode,
@@ -263,7 +265,7 @@ pub(crate) async fn handoff(
             {
                 return Err(busy_error());
             }
-            let spawned = spawn_sidekick(inner, request, session_id, message, desired).await?;
+            let spawned = spawn_sidekick(inner, capabilities, session_id, message, desired).await?;
             (spawned.agent.id, "spawned")
         }
         HandoffMode::Retry => {
@@ -288,13 +290,13 @@ pub(crate) async fn handoff(
             };
             // 失败后用户可能已换 sidekick 模型：先同步，再带新模型重跑。
             let (target, note) =
-                switch_to_desired(inner, request, &record, &child, sidekick).await?;
+                switch_to_desired(inner, capabilities, cancel, &record, &child, sidekick).await?;
             if let Some(note) = note {
                 notes.push(note);
             }
             super::retry_wakeup(
                 Arc::clone(inner),
-                request.clone(),
+                capabilities.clone(),
                 session_id.to_owned(),
                 &target,
                 prompt_lock,
@@ -305,7 +307,8 @@ pub(crate) async fn handoff(
         HandoffMode::Compact => match existing {
             // 没有既有 sidekick：等同首次 spawn。
             None => {
-                let spawned = spawn_sidekick(inner, request, session_id, message, desired).await?;
+                let spawned =
+                    spawn_sidekick(inner, capabilities, session_id, message, desired).await?;
                 (spawned.agent.id, "spawned")
             }
             Some(child) => {
@@ -317,19 +320,42 @@ pub(crate) async fn handoff(
                     return Err(finishing_error());
                 };
                 let (target, note) =
-                    switch_to_desired(inner, request, &record, &child, sidekick).await?;
+                    switch_to_desired(inner, capabilities, cancel, &record, &child, sidekick)
+                        .await?;
                 if let Some(note) = note {
                     notes.push(note);
                 }
                 let instructions = format!(
                     "The lead's next handoff follows. Keep what is relevant to it; drop the rest.\n\n<next-handoff>\n{message}\n</next-handoff>"
                 );
+                let compact_op = OperationContext::new(
+                    format!("op_{}", crate::ids::entry_id()),
+                    child.id.clone(),
+                    cancel.clone(),
+                    capabilities.clone(),
+                    inner.session_hub(&child.id),
+                );
                 // 压缩失败（如 compaction 被禁用）直接作为工具错误返回。
-                crate::compact::manual(inner, request, &child.id, Some(&instructions), None, None)
-                    .await?;
+                crate::compact::manual(
+                    inner,
+                    &compact_op,
+                    &child.id,
+                    Some(&instructions),
+                    None,
+                    None,
+                )
+                .await?;
                 drop(prompt_lock);
-                match deliver_handoff(inner, request, &lead, &target, message, progress, cancel)
-                    .await?
+                match deliver_handoff(
+                    inner,
+                    capabilities,
+                    &lead,
+                    &target,
+                    message,
+                    progress,
+                    cancel,
+                )
+                .await?
                 {
                     Delivery::Cancelled => return Ok(Handoff::Cancelled),
                     Delivery::Word(_) => (child.id, "compacted"),
@@ -338,7 +364,8 @@ pub(crate) async fn handoff(
         },
         HandoffMode::Keep => match existing {
             None => {
-                let spawned = spawn_sidekick(inner, request, session_id, message, desired).await?;
+                let spawned =
+                    spawn_sidekick(inner, capabilities, session_id, message, desired).await?;
                 (spawned.agent.id, "spawned")
             }
             Some(child) => {
@@ -351,9 +378,15 @@ pub(crate) async fn handoff(
                     });
                     match locked {
                         Some((record, _lock)) => {
-                            let (switched, note) =
-                                switch_to_desired(inner, request, &record, &child, sidekick)
-                                    .await?;
+                            let (switched, note) = switch_to_desired(
+                                inner,
+                                capabilities,
+                                cancel,
+                                &record,
+                                &child,
+                                sidekick,
+                            )
+                            .await?;
                             if let Some(note) = note {
                                 notes.push(note);
                             }
@@ -365,8 +398,16 @@ pub(crate) async fn handoff(
                         )),
                     }
                 }
-                match deliver_handoff(inner, request, &lead, &target, message, progress, cancel)
-                    .await?
+                match deliver_handoff(
+                    inner,
+                    capabilities,
+                    &lead,
+                    &target,
+                    message,
+                    progress,
+                    cancel,
+                )
+                .await?
                 {
                     Delivery::Cancelled => return Ok(Handoff::Cancelled),
                     Delivery::Word(word) => (child.id, word),

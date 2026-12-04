@@ -11,14 +11,15 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use moc_protocol::RpcError;
 use moc_protocol::methods::{
-    GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, InputPart, PromptParams,
-    SessionUpdate,
+    GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, InputPart, OperationKind,
+    PromptParams, SessionUpdate,
 };
-use moc_protocol::{RequestContext, RpcError};
 
+use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use crate::service::prompt::PromptRun;
-use crate::service::{CoreInner, invalid_params, protocol_to_rpc, to_rpc};
+use crate::service::{CoreInner, invalid_params, to_rpc};
 use crate::session::entries::GoalSnapshot;
 
 /// goal 续跑轮里允许 `blocked` 的最小轮号：前三轮必须先推进过工作，
@@ -107,7 +108,7 @@ fn current_view(
 /// `session/goal` 的动作语义；模型工具的 `update_goal` 走 [`apply_tool_update`]。
 pub(crate) async fn apply_action(
     inner: &Arc<CoreInner>,
-    ctx: &RequestContext,
+    caps: &ClientCapabilitySnapshot,
     session_id: &str,
     action: GoalAction,
 ) -> Result<Option<GoalView>, RpcError> {
@@ -125,7 +126,7 @@ pub(crate) async fn apply_action(
     if !matches!(action, GoalAction::Show) {
         inner
             .sessions
-            .ensure_write_lease(session_id, &record, &ctx.client().frontend)
+            .ensure_write_lease(session_id, &record, &caps.frontend)
             .await
             .map_err(to_rpc)?;
     }
@@ -284,22 +285,20 @@ pub(crate) async fn apply_action(
     let current = current_view(&*record.state.lock().await, &runtime);
     // 无变更的幂等动作（对已 paused 的 pause、对已 active+armed 的 resume）不发事件。
     if changed {
-        ctx.updates()
-            .emit(
-                session_id.to_owned(),
-                SessionUpdate::GoalChanged {
-                    goal: current.clone(),
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        inner.publish_session_update(
+            session_id,
+            None,
+            SessionUpdate::GoalChanged {
+                goal: current.clone(),
+            },
+        );
     }
     // create/edit/resume 之后立即评估续跑；提示在跑时抢不到锁，由那一轮的收尾接力。
     if matches!(
         action,
         GoalAction::Create { .. } | GoalAction::Edit { .. } | GoalAction::Resume
     ) {
-        maybe_continue(inner, ctx, session_id).await;
+        maybe_continue(inner, caps, session_id).await;
     }
     Ok(current)
 }
@@ -331,7 +330,7 @@ pub(crate) enum ToolUpdate {
 /// durable paused 的 `resume` 一律拒绝（那是用户语义，走 `/goal resume`）。
 pub(crate) async fn apply_tool_update(
     inner: &Arc<CoreInner>,
-    ctx: &RequestContext,
+    caps: &ClientCapabilitySnapshot,
     session_id: &str,
     goal_id: &str,
     revision: u32,
@@ -480,18 +479,16 @@ pub(crate) async fn apply_tool_update(
         ToolUpdate::Resume | ToolUpdate::Edit { .. } => runtime.goal_armed.set(true),
     }
     let current = current_view(&*record.state.lock().await, &runtime);
-    ctx.updates()
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::GoalChanged {
-                goal: current.clone(),
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+    inner.publish_session_update(
+        session_id,
+        None,
+        SessionUpdate::GoalChanged {
+            goal: current.clone(),
+        },
+    );
     // edit/resume 之后评估续跑；complete/blocked/pause 不再续。
     if matches!(update, ToolUpdate::Edit { .. } | ToolUpdate::Resume) {
-        maybe_continue(inner, ctx, session_id).await;
+        maybe_continue(inner, caps, session_id).await;
     }
     Ok(current)
 }
@@ -499,13 +496,13 @@ pub(crate) async fn apply_tool_update(
 /// `create_goal` 工具：模型在人类直发轮里从请求推断出目标。
 pub(crate) async fn apply_tool_create(
     inner: &Arc<CoreInner>,
-    ctx: &RequestContext,
+    caps: &ClientCapabilitySnapshot,
     session_id: &str,
     objective: &str,
 ) -> Result<Option<GoalView>, RpcError> {
     apply_action(
         inner,
-        ctx,
+        caps,
         session_id,
         GoalAction::Create {
             objective: objective.to_owned(),
@@ -536,7 +533,11 @@ pub(crate) async fn apply_tool_create(
 /// 所有提示路径（用户提示、agent 唤醒、retry、上一轮 goal round、detached 投递）
 /// 在 `run_prompt_with_lock` 收尾共用本函数，续跑因此自动成链，直到相位离开
 /// active 或 armed 被摘掉。抢不到锁说明有提示在跑，它的收尾会重新评估。
-pub(crate) async fn maybe_continue(inner: &Arc<CoreInner>, ctx: &RequestContext, session_id: &str) {
+pub(crate) async fn maybe_continue(
+    inner: &Arc<CoreInner>,
+    caps: &ClientCapabilitySnapshot,
+    session_id: &str,
+) {
     let Ok(record) = inner.sessions.get(session_id).await else {
         return;
     };
@@ -554,6 +555,13 @@ pub(crate) async fn maybe_continue(inner: &Arc<CoreInner>, ctx: &RequestContext,
             .map(|goal| (goal.id.clone(), goal.revision, goal.objective.clone()))
     };
     let Some((goal_id, revision, objective)) = reservation else {
+        return;
+    };
+    let Ok(guard) = inner.operations.try_admit_main_internal(
+        session_id.to_owned(),
+        OperationKind::Prompt,
+        &inner.shutdown,
+    ) else {
         return;
     };
     let Ok(prompt_lock) = record.try_prompt_lock() else {
@@ -576,9 +584,19 @@ pub(crate) async fn maybe_continue(inner: &Arc<CoreInner>, ctx: &RequestContext,
             round: state.goal_rounds_started.saturating_add(1),
         }
     };
+    let effective_caps = inner.effective_session_capabilities(session_id, caps).await;
+    let hub = inner.session_hub(session_id);
+    let op_ctx = OperationContext::new(
+        guard.operation_id.clone(),
+        session_id.to_owned(),
+        guard.cancel.clone(),
+        effective_caps,
+        hub,
+    );
     CoreInner::spawn_detached_prompt(
         inner,
-        ctx.clone(),
+        op_ctx,
+        guard,
         PromptParams {
             session_id: session_id.to_owned(),
             input: vec![InputPart::Text {

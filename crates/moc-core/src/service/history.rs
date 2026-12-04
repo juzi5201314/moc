@@ -6,7 +6,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use moc_protocol::methods::{SessionHistoryParams, SessionHistoryResult, SessionLoadPageResult};
+use moc_protocol::methods::{
+    SessionAttachSnapshotPayload, SessionHistoryParams, SessionHistoryResult, SessionSnapshot,
+};
 use moc_protocol::{AgentService, RequestContext, RpcError, RpcErrorCode};
 
 use super::{Core, CoreInner};
@@ -53,6 +55,10 @@ impl Transfers {
     fn close(&mut self, connection: u64, id: String) {
         self.entries.remove(&(connection, id));
     }
+    pub(crate) fn remove_connection(&mut self, connection: u64) {
+        self.entries.retain(|(owner, _), _| *owner != connection);
+        self.connections.remove(&connection);
+    }
 }
 
 /// 小页只使用最多 INLINE 字节的暂存区；溢出后转移到文件，不先创建完整 JSON Vec。
@@ -86,9 +92,9 @@ impl Write for Spool {
     }
 }
 
-fn freeze(page: &SessionLoadPageResult) -> Result<Option<Transfer>, RpcError> {
+fn freeze<T: serde::Serialize>(value: &T) -> Result<Option<Transfer>, RpcError> {
     let mut writer = std::io::BufWriter::new(Spool::default());
-    serde_json::to_writer(&mut writer, page).map_err(io_error)?;
+    serde_json::to_writer(&mut writer, value).map_err(io_error)?;
     let spool = writer.into_inner().map_err(io_error)?;
     Ok(spool.file.map(|file| Transfer {
         file,
@@ -96,6 +102,71 @@ fn freeze(page: &SessionLoadPageResult) -> Result<Option<Transfer>, RpcError> {
         touched: Instant::now(),
         slot: None,
     }))
+}
+
+/// 冻结 `session/attach` 快照：小快照直接内联，超 `INLINE` 时复用 `session/history` 分块通道。
+pub(super) async fn freeze_snapshot(
+    core: &Core,
+    ctx: &RequestContext,
+    snapshot: SessionSnapshot,
+) -> Result<SessionAttachSnapshotPayload, RpcError> {
+    let connection = ctx.connection_id();
+    let slot = Arc::clone(&core.inner.history_transfers.lock().slots)
+        .try_acquire_owned()
+        .map_err(|_| RpcError::new(RpcErrorCode::SessionBusy.code(), t!("core.history.busy")))?;
+    let prepared = tokio::task::spawn_blocking(move || {
+        let Some(mut transfer) = freeze(&snapshot)? else {
+            return Ok::<_, RpcError>((
+                SessionAttachSnapshotPayload::Inline {
+                    snapshot: Box::new(snapshot),
+                },
+                None,
+            ));
+        };
+        drop(snapshot);
+        transfer.slot = Some(slot);
+        let id = uuid::Uuid::now_v7().to_string();
+        let SessionHistoryResult::Chunk {
+            transfer_id,
+            offset,
+            data,
+            next_offset,
+        } = transfer.read(id.clone(), 0)?
+        else {
+            unreachable!("Transfer::read 恒返回 Chunk");
+        };
+        Ok((
+            SessionAttachSnapshotPayload::Chunk {
+                transfer_id,
+                offset,
+                data,
+                next_offset,
+            },
+            Some((id, transfer)),
+        ))
+    })
+    .await
+    .map_err(io_error)??;
+    let (payload, transfer) = prepared;
+    if ctx.cancel().is_cancelled() {
+        return Err(invalid(&t!("core.history.cancelled")));
+    }
+    let Some((id, transfer)) = transfer else {
+        return Ok(payload);
+    };
+    let fresh = {
+        let mut transfers = core.inner.history_transfers.lock();
+        transfers.entries.insert(
+            (connection, id),
+            Arc::new(parking_lot::Mutex::new(transfer)),
+        );
+        debug_assert!(transfers.entries.len() <= MAX_TRANSFERS);
+        transfers.connections.insert(connection)
+    };
+    if fresh {
+        watch(&core.inner, ctx);
+    }
+    Ok(payload)
 }
 impl Transfer {
     fn read(&mut self, id: String, offset: u64) -> Result<SessionHistoryResult, RpcError> {
@@ -243,6 +314,7 @@ fn io_error(error: impl std::fmt::Display) -> RpcError {
 mod tests {
     use super::*;
     use crate::session::{SessionTable, entries::SessionOrigin};
+    use moc_protocol::methods::SessionLoadPageResult;
     use moc_protocol::{Message, SessionEngine, SessionPermission};
 
     #[tokio::test]

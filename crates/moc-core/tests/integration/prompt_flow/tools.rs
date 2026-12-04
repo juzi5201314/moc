@@ -124,6 +124,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
         })
         .await
         .expect("create plan session");
+    support::attach_control(&client, &session.id).await;
     let submitted = client
         .call::<SessionPrompt>(PromptParams {
             session_id: session.id.clone(),
@@ -204,6 +205,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             action: PlanAction::ExecuteNewSession,
             execution_engine: None,
             execution_model: None,
+            auto_execute: false,
         })
         .await
         .expect("approve into new session");
@@ -417,6 +419,7 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
         })
         .await
         .expect("create session");
+    support::attach_control(&client, &session.id).await;
     let result = client
         .call::<SessionPrompt>(PromptParams {
             session_id: session.id.clone(),
@@ -683,6 +686,7 @@ async fn prompt_keeps_arguments_when_tool_name_precedes_call_id() {
         })
         .await
         .expect("create session");
+    support::attach_control(&client, &session.id).await;
     let result = client
         .call::<SessionPrompt>(PromptParams {
             session_id: session.id.clone(),

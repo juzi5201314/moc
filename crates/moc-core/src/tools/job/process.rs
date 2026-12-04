@@ -141,8 +141,7 @@ impl JobManager {
             permit,
             attached,
             announce: Announce {
-                updates: ctx.request.updates(),
-                session_id: ctx.session_id.clone(),
+                events: Arc::clone(&ctx.op.events),
             },
             log: spec.log.clone(),
             read_cursor: 0,
@@ -479,7 +478,7 @@ impl JobManager {
                 if should_wake {
                     crate::service::prompt::wake_for_jobs(
                         Arc::clone(&ctx.core),
-                        ctx.request.clone(),
+                        ctx.op.capabilities.clone(),
                         ctx.session_id.clone(),
                     )
                     .await;

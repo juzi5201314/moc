@@ -1,77 +1,74 @@
 use super::WorkflowManager;
 use crate::error::CoreError;
+use crate::service::interactions::InteractionOutcome;
+use crate::service::operation::OperationContext;
 use crate::workflow::compile::CompiledWorkflow;
 use crate::workflow::compile::Diagnostic;
 use crate::workflow::compile::compile;
-use moc_protocol::UpdateSink;
-use moc_protocol::WorkflowEvent;
-use tokio::sync::oneshot;
+use moc_protocol::methods::{
+    InteractionAnswer, InteractionPayload, SessionUpdate, WorkflowApproval, WorkflowDecision,
+    WorkflowEvent,
+};
 
 impl WorkflowManager {
-    /// 待决审批：注册并发出 `approval_requested` 事件。
-    pub fn request_approval(
+    /// 待决审批：挂载到 Core 统一交互协调器并同步广播 `WorkflowEvent::ApprovalRequested`，
+    /// 支持 `session/interaction_reply` 与 `session/workflow_approve` 共用原子结算。
+    pub async fn request_approval(
         &self,
-        approval: moc_protocol::WorkflowApproval,
-        sink: &UpdateSink,
-    ) -> oneshot::Receiver<moc_protocol::WorkflowDecision> {
-        let (tx, rx) = oneshot::channel();
-        let request_id = approval.request_id.clone();
+        op: &OperationContext,
+        approval: WorkflowApproval,
+    ) -> Result<WorkflowDecision, CoreError> {
         let run_id = approval.run_id.clone();
-        self.approvals.lock().insert(request_id, tx);
-        let session_id = self.session_id.clone();
-        let sink = sink.clone();
-        tokio::spawn(async move {
-            let _ = sink
-                .emit(
-                    session_id,
-                    moc_protocol::SessionUpdate::Workflow {
-                        run_id,
-                        event: WorkflowEvent::ApprovalRequested {
-                            request: Box::new(approval),
-                        },
-                    },
-                )
-                .await;
-        });
-        rx
+        let hub = self.inner.session_hub(&self.session_id);
+        hub.publish(
+            Some(op.operation_id.clone()),
+            SessionUpdate::Workflow {
+                run_id,
+                event: WorkflowEvent::ApprovalRequested {
+                    request: Box::new(approval.clone()),
+                },
+            },
+        );
+        let outcome = self
+            .inner
+            .interactions
+            .request(
+                hub,
+                op.session_id.clone(),
+                op.operation_id.clone(),
+                InteractionPayload::WorkflowApproval {
+                    approval: Box::new(approval),
+                },
+                &op.cancel,
+                op.interaction_observer.as_ref(),
+            )
+            .await;
+        match outcome {
+            InteractionOutcome::Answered(InteractionAnswer::WorkflowApproval { decision }) => {
+                Ok(decision)
+            }
+            InteractionOutcome::Dismissed | InteractionOutcome::Cancelled => {
+                Err(CoreError::Cancelled)
+            }
+            InteractionOutcome::Unavailable(reason) => Err(CoreError::Session(
+                reason.unwrap_or_else(|| "workflow approval is unavailable".into()),
+            )),
+            InteractionOutcome::Answered(_) => {
+                Err(CoreError::Session("unexpected interaction answer".into()))
+            }
+        }
     }
 
-    /// `session/workflow_approve` 决策落地。
+    /// `session/workflow_approve` 兼容入口：直接委托 Core 统一交互协调器原子结算。
     pub fn resolve_approval(
         &self,
         request_id: &str,
-        decision: moc_protocol::WorkflowDecision,
-        sink: &UpdateSink,
+        decision: WorkflowDecision,
     ) -> Result<String, CoreError> {
-        let Some(tx) = self.approvals.lock().remove(request_id) else {
-            return Err(CoreError::Session(
-                moc_i18n::t!("core.err.workflow_approval_missing", id = request_id).into_owned(),
-            ));
-        };
-        let approved = matches!(decision, moc_protocol::WorkflowDecision::Approve { .. });
-        let feedback = match &decision {
-            moc_protocol::WorkflowDecision::Reject { feedback } => feedback.clone(),
-            _ => None,
-        };
-        let _ = tx.send(decision);
-        let session_id = self.session_id.clone();
-        let sink = sink.clone();
-        let request_id = request_id.to_string();
-        tokio::spawn(async move {
-            let _ = sink
-                .emit(
-                    session_id,
-                    moc_protocol::SessionUpdate::Workflow {
-                        run_id: String::new(),
-                        event: WorkflowEvent::ApprovalResolved {
-                            request_id,
-                            approved,
-                            feedback,
-                        },
-                    },
-                )
-                .await;
-        });
+        self.inner
+            .interactions
+            .resolve_workflow(&self.session_id, request_id, decision)
+            .map_err(|err| CoreError::Session(err.message))?;
         Ok(String::new())
     }
 

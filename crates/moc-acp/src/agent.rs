@@ -19,11 +19,13 @@ use agent_client_protocol::schema::v1::{
 use agent_client_protocol::{Agent, Responder, Stdio, on_receive_notification, on_receive_request};
 use moc_protocol::error::{RpcCallError, RpcErrorCode};
 use moc_protocol::methods::{
-    PromptParams, PromptResult, SessionAutonomy, SessionCancel, SessionCancelParams, SessionDelete,
-    SessionDeleteParams, SessionInfo, SessionList, SessionListParams, SessionLoad,
-    SessionLoadParams, SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPlanMode,
-    SessionPlanModeParams, SessionPrompt, SessionSetAutonomy, SessionSetAutonomyParams,
-    SessionSetModel, SessionSetModelParams, SessionUnload, SessionUnloadParams,
+    ClientCapabilities as MocClientCapabilities, ClientUpdateCapabilities,
+    ClientUpdateCapabilitiesParams, PromptParams, PromptResult, SessionAutonomy, SessionCancel,
+    SessionCancelParams, SessionDelete, SessionDeleteParams, SessionInfo, SessionList,
+    SessionListParams, SessionLoad, SessionLoadParams, SessionModelOverflowAction, SessionNew,
+    SessionNewParams, SessionPlanMode, SessionPlanModeParams, SessionPrompt, SessionSetAutonomy,
+    SessionSetAutonomyParams, SessionSetModel, SessionSetModelParams, SessionUnload,
+    SessionUnloadParams,
 };
 
 use crate::Bridge;
@@ -75,7 +77,7 @@ async fn serve_with<B: Backend>(
             {
                 let bridge = bridge.clone();
                 async move |req: InitializeRequest, responder, _cx| {
-                    bridge.initialize(req, responder)
+                    bridge.initialize(req, responder).await
                 }
             },
             on_receive_request!(),
@@ -208,7 +210,7 @@ async fn serve_with<B: Backend>(
 }
 
 impl<B: Backend> Bridge<B> {
-    fn initialize(
+    async fn initialize(
         &self,
         req: InitializeRequest,
         responder: Responder<InitializeResponse>,
@@ -218,7 +220,25 @@ impl<B: Backend> Bridge<B> {
             version = ?req.client_info.as_ref().map(|i| i.version.as_str()),
             "ACP 客户端已初始化"
         );
+        let ask_requests = req
+            .client_capabilities
+            .elicitation
+            .as_ref()
+            .and_then(|e| e.form.as_ref())
+            .is_some();
         self.set_client_caps(req.client_capabilities);
+        if self.moc().is_some()
+            && let Err(error) = self
+                .moc_call::<ClientUpdateCapabilities>(ClientUpdateCapabilitiesParams {
+                    capabilities: MocClientCapabilities {
+                        permission_requests: true,
+                        ask_requests,
+                    },
+                })
+                .await
+        {
+            tracing::debug!(?error, "client/update_capabilities 调用失败");
+        }
         responder.respond(
             InitializeResponse::new(ProtocolVersion::V1)
                 .agent_info(Implementation::new("moc", env!("CARGO_PKG_VERSION")))
@@ -244,6 +264,9 @@ impl<B: Backend> Bridge<B> {
             })
             .await
             .map_err(|e| rpc_err(&e, None))?;
+        self.attach_session(&info.id)
+            .await
+            .map_err(|e| rpc_err(&e, Some(&info.id)))?;
         let proj = self.track_session(&info);
         Ok(NewSessionResponse::new(info.id.clone())
             .modes(translate::mode_state(&proj))
@@ -274,6 +297,9 @@ impl<B: Backend> Bridge<B> {
             Ok(result) => result,
             Err(error) => return (Err(rpc_err(&error, Some(&session_id))), Vec::new()),
         };
+        if let Err(error) = self.attach_session(&session_id).await {
+            return (Err(rpc_err(&error, Some(&session_id))), Vec::new());
+        }
         let proj = self.track_session(&result.session);
         let response = LoadSessionResponse::new()
             .modes(translate::mode_state(&proj))
@@ -310,6 +336,9 @@ impl<B: Backend> Bridge<B> {
                 max_entries: Some(0),
                 read_only: false,
             })
+            .await
+            .map_err(|e| rpc_err(&e, Some(&session_id)))?;
+        self.attach_session(&session_id)
             .await
             .map_err(|e| rpc_err(&e, Some(&session_id)))?;
         let proj = self.track_session(&result.session);
@@ -361,6 +390,7 @@ impl<B: Backend> Bridge<B> {
         req: CloseSessionRequest,
     ) -> Result<CloseSessionResponse, acp::Error> {
         let session_id = req.session_id.0.to_string();
+        self.detach_session(&session_id).await;
         self.moc_call::<SessionUnload>(SessionUnloadParams {
             session_id: session_id.clone(),
         })
@@ -497,7 +527,10 @@ impl<B: Backend> Bridge<B> {
         let session_id = notif.session_id.0.to_string();
         tokio::spawn(async move {
             let result = moc
-                .call::<SessionCancel>(SessionCancelParams { session_id })
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id,
+                    operation_id: None,
+                })
                 .await;
             if let Err(error) = result {
                 tracing::debug!(?error, "session/cancel 调用失败");
@@ -536,7 +569,8 @@ mod tests {
 
     use agent_client_protocol::schema::v1::{ContentBlock, SessionUpdate, StopReason, TextContent};
     use moc_protocol::methods::{
-        SessionEngine, SessionListResult, SessionLoadResult, SessionPermission,
+        Empty, SessionAttach, SessionAttachResult, SessionAttachSnapshotPayload, SessionEngine,
+        SessionListResult, SessionLoadResult, SessionPermission, SessionSnapshot,
         SessionUpdate as MocUpdate, TranscriptEntry,
     };
     use moc_protocol::{FinishReason, Message, Usage};
@@ -592,10 +626,37 @@ mod tests {
         }
     }
 
+    fn attach_result(id: &str) -> SessionAttachResult {
+        SessionAttachResult {
+            subscription_id: format!("sub_{id}"),
+            epoch: 1,
+            seq: 0,
+            read_only: false,
+            snapshot: SessionAttachSnapshotPayload::Inline {
+                snapshot: Box::new(SessionSnapshot {
+                    session: session_info(id),
+                    read_only: false,
+                    history: None,
+                    active_operation: None,
+                    last_outcome: None,
+                    btw_turns: Vec::new(),
+                    pending_interactions: Vec::new(),
+                    jobs: Vec::new(),
+                    job_outputs: std::collections::BTreeMap::new(),
+                    agents: Vec::new(),
+                    workflow_runs: Vec::new(),
+                    active_workflows: Vec::new(),
+                    skills_compact: None,
+                }),
+            },
+        }
+    }
+
     #[tokio::test]
     async fn new_session_maps_id_modes_and_records_call() {
         let (bridge, backend) = bridge();
         backend.push::<SessionNew>(session_info("ses_1"));
+        backend.push::<SessionAttach>(attach_result("ses_1"));
         let response = bridge
             .new_session(NewSessionRequest::new(PathBuf::from("/tmp")))
             .await
@@ -607,6 +668,7 @@ mod tests {
         let calls = backend.calls.lock().unwrap();
         assert_eq!(calls[0].0, "session/new");
         assert_eq!(calls[0].1["cwd"], "/tmp");
+        assert_eq!(calls[1].0, "session/attach");
     }
 
     #[tokio::test]
@@ -769,6 +831,7 @@ mod tests {
         use agent_client_protocol::{Channel, RawJsonRpcMessage, TransportFrame};
 
         let (bridge, backend) = bridge();
+        backend.push::<ClientUpdateCapabilities>(Empty {});
         backend.push::<SessionLoad>(SessionLoadResult {
             session: session_info("ses_1"),
             entries: vec![
@@ -781,6 +844,7 @@ mod tests {
             child_calls: Vec::new(),
             goal: None,
         });
+        backend.push::<SessionAttach>(attach_result("ses_1"));
         let (agent, mut client) = Channel::duplex();
         let connection = serve_with(&bridge, agent);
         let exchange = async move {
@@ -873,6 +937,7 @@ mod tests {
             child_calls: Vec::new(),
             goal: None,
         });
+        backend.push::<SessionAttach>(attach_result("ses_1"));
         let (result, replay) = bridge
             .load_session(LoadSessionRequest::new("ses_1", PathBuf::from("/tmp")))
             .await;
@@ -907,6 +972,7 @@ mod tests {
             child_calls: Vec::new(),
             goal: None,
         });
+        backend.push::<SessionAttach>(attach_result("ses_1"));
         let (result, replay) = bridge
             .load_session(LoadSessionRequest::new("ses_1", PathBuf::from("/tmp")))
             .await;
@@ -939,6 +1005,7 @@ mod tests {
                     ..session_info("ses_b")
                 },
             ],
+            statuses: Vec::new(),
         });
         let mut req = ListSessionsRequest::new();
         req.cwd = Some(PathBuf::from("/tmp"));
@@ -957,6 +1024,7 @@ mod tests {
                     ..session_info("ses")
                 })
                 .collect(),
+            statuses: Vec::new(),
         };
         backend.push::<SessionList>(result.clone());
         backend.push::<SessionList>(result);

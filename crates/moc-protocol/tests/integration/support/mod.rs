@@ -9,37 +9,103 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Ready;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use moc_protocol::method::{Method, ServerRequest};
 use moc_protocol::methods::{
     AgentProfile, AskOption, AskParams, AskQuestion, AskResult, AssistantDelta, ClientInfo,
     ConfigGetParams, ConfigGetResult, ContextContentResult, Empty, InitializeParams,
     InitializeResult, InputPart, ModelInfo, ModelInput, PermissionRequestParams, PermissionResult,
     PluginListParams, PluginListResult, PluginRunCommandParams, PluginRunCommandResult,
     PromptParams, PromptResult, ServerCapabilities, ServerInfo, SessionAutonomy,
-    SessionCompactParams, SessionContextContentParams, SessionContextParams, SessionDeleteParams,
-    SessionEngine, SessionGoalParams, SessionGoalResult, SessionInfo, SessionListParams,
-    SessionListResult, SessionLoadParams, SessionLoadResult, SessionLockInfo, SessionNewParams,
-    SessionPermission, SessionPlanApproveParams, SessionPlanApproveResult, SessionPlanDiffParams,
-    SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams, SessionPlanReviseResult,
-    SessionRenameParams, SessionRequestAsk, SessionRetryParams, SessionSetAutonomyParams,
-    SessionSetEngineParams, SessionSetFastModeParams, SessionSetModelParams,
-    SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdate,
-    SessionUpdateParams, ToolExecution, ToolStatus, TranscriptEntry, default_options,
+    SessionCancelParams, SessionCancelResult, SessionCompactParams, SessionContextContentParams,
+    SessionContextParams, SessionDeleteParams, SessionEngine, SessionGoalParams, SessionGoalResult,
+    SessionInfo, SessionListParams, SessionListResult, SessionLoadParams, SessionLoadResult,
+    SessionLockInfo, SessionNewParams, SessionPermission, SessionPlanApproveParams,
+    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
+    SessionPlanReviseParams, SessionPlanReviseResult, SessionRenameParams, SessionRetryParams,
+    SessionSetAutonomyParams, SessionSetEngineParams, SessionSetFastModeParams,
+    SessionSetModelParams, SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams,
+    SessionUpdate, SessionUpdateParams, ToolExecution, ToolStatus, TranscriptEntry,
+    default_options,
 };
 use moc_protocol::{
-    AgentService, ClientBuilder, ClientHandle, ClientRequestContext, ContentPart, FinishReason,
-    FrameDecoder, FrameEncoder, Framing, Id, Message, Notification, PROTOCOL_VERSION,
-    ProtocolError, ReasoningBlock, Request, RequestContext, Response, Role, RpcError, RpcErrorCode,
-    RpcMessage, Server, ServerConnection, ServerOptions, ToolCall, ToolResult, Usage, transport,
+    Admission, AdmittedOperation, AgentService, ClientBuilder, ClientHandle, ClientRequestContext,
+    ContentPart, FinishReason, FrameDecoder, FrameEncoder, Framing, Id, Message, Notification,
+    PROTOCOL_VERSION, ProtocolError, ReasoningBlock, Request, RequestContext, Response, Role,
+    RpcError, RpcErrorCode, RpcMessage, Server, ServerConnection, ServerOptions, ToolCall,
+    ToolResult, UpdateSink, Usage, transport,
 };
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+/// 测试专用反向请求：验证协议层通用 `ServerRequest` 双向调用与重复注册检查。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TestRequestPermission;
+
+impl Method for TestRequestPermission {
+    const NAME: &'static str = "test/request_permission";
+    type Params = PermissionRequestParams;
+    type Result = PermissionResult;
+    fn encode_params(params: Self::Params) -> Result<Value, serde_json::Error> {
+        serde_json::to_value(params)
+    }
+    fn decode_params(value: Value) -> Result<Self::Params, serde_json::Error> {
+        serde_json::from_value(value)
+    }
+    fn decode_result(value: Value) -> Result<Self::Result, serde_json::Error> {
+        serde_json::from_value(value)
+    }
+}
+impl ServerRequest for TestRequestPermission {}
+
+/// 测试专用反向请求：验证协议层通用 `ServerRequest` 问答往返。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TestRequestAsk;
+
+impl Method for TestRequestAsk {
+    const NAME: &'static str = "test/request_ask";
+    type Params = AskParams;
+    type Result = AskResult;
+    fn encode_params(params: Self::Params) -> Result<Value, serde_json::Error> {
+        serde_json::to_value(params)
+    }
+    fn decode_params(value: Value) -> Result<Self::Params, serde_json::Error> {
+        serde_json::from_value(value)
+    }
+    fn decode_result(value: Value) -> Result<Self::Result, serde_json::Error> {
+        serde_json::from_value(value)
+    }
+}
+impl ServerRequest for TestRequestAsk {}
+
+static TEST_UPDATE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 构造 2.0 封装并发送 `session/update` 通知。
+async fn emit(
+    updates: &UpdateSink,
+    session_id: &str,
+    update: SessionUpdate,
+) -> Result<(), RpcError> {
+    let seq = TEST_UPDATE_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    updates
+        .emit(SessionUpdateParams {
+            session_id: session_id.to_owned(),
+            subscription_id: "sub_test".to_owned(),
+            epoch: 1,
+            seq,
+            operation_id: None,
+            update,
+        })
+        .await
+        .map_err(emit_error)
+}
 
 /// 读超时：超过它说明协议层该回的东西没回。
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -111,6 +177,8 @@ pub struct State {
     /// 会话 / 提示计数器。
     next_session: u32,
     next_prompt: u32,
+    /// 模拟 Core 读循环同步准入表（session_id → (operation_id, cancel)）。
+    admitted: HashMap<String, (String, CancellationToken)>,
 }
 
 /// 脚本化 core。
@@ -223,6 +291,7 @@ impl ScriptedService {
                     config_padding: 0,
                     next_session: 0,
                     next_prompt: 0,
+                    admitted: HashMap::new(),
                 }),
             }),
         }
@@ -331,13 +400,12 @@ impl ScriptedService {
         };
         let tool_call_id = "call_9";
 
-        updates
-            .emit(
-                session_id,
-                SessionUpdate::prompt_started(prompt_id, "deepseek-flash", 1_700_000_000_000),
-            )
-            .await
-            .map_err(emit_error)?;
+        emit(
+            &updates,
+            session_id,
+            SessionUpdate::prompt_started(prompt_id, "deepseek-flash", 1_700_000_000_000),
+        )
+        .await?;
         for update in [
             AssistantDelta::Text {
                 delta: "好的".to_owned(),
@@ -346,38 +414,34 @@ impl ScriptedService {
                 delta: "先看 README".to_owned(),
             },
         ] {
-            updates
-                .emit(session_id, SessionUpdate::delta(prompt_id, update))
-                .await
-                .map_err(emit_error)?;
+            emit(&updates, session_id, SessionUpdate::delta(prompt_id, update)).await?;
         }
-        updates
-            .emit(
-                session_id,
-                SessionUpdate::ToolStarted {
-                    prompt_id: prompt_id.to_owned(),
-                    tool_call_id: tool_call_id.to_owned(),
-                    name: "bash".to_owned(),
-                    parent_tool_call_id: None,
-                    arguments: "{\"cmd\":\"cargo test\"}".to_owned(),
-                },
-            )
-            .await
-            .map_err(emit_error)?;
-        updates
-            .emit(
-                session_id,
-                SessionUpdate::PermissionRequested {
-                    prompt_id: prompt_id.to_owned(),
-                    request_id: "perm_1".to_owned(),
-                    tool_call_id: tool_call_id.to_owned(),
-                },
-            )
-            .await
-            .map_err(emit_error)?;
+        emit(
+            &updates,
+            session_id,
+            SessionUpdate::ToolStarted {
+                prompt_id: prompt_id.to_owned(),
+                tool_call_id: tool_call_id.to_owned(),
+                name: "bash".to_owned(),
+                parent_tool_call_id: None,
+                arguments: "{\"cmd\":\"cargo test\"}".to_owned(),
+            },
+        )
+        .await?;
+        emit(
+            &updates,
+            session_id,
+            SessionUpdate::PermissionRequested {
+                prompt_id: prompt_id.to_owned(),
+                request_id: "perm_1".to_owned(),
+                tool_call_id: tool_call_id.to_owned(),
+            },
+        )
+        .await?;
 
         let asked = ctx
-            .ask_permission(PermissionRequestParams {
+            .requester()
+            .request::<TestRequestPermission>(PermissionRequestParams {
                 session_id: session_id.to_owned(),
                 prompt_id: prompt_id.to_owned(),
                 request_id: "perm_1".to_owned(),
@@ -404,56 +468,53 @@ impl ScriptedService {
                 Err(error) => Err(error.code().unwrap_or(0)),
             });
         });
-        updates
-            .emit(
-                session_id,
-                SessionUpdate::PermissionResolved {
-                    prompt_id: prompt_id.to_owned(),
-                    request_id: "perm_1".to_owned(),
-                    option_id,
-                },
-            )
-            .await
-            .map_err(emit_error)?;
+        emit(
+            &updates,
+            session_id,
+            SessionUpdate::PermissionResolved {
+                prompt_id: prompt_id.to_owned(),
+                request_id: "perm_1".to_owned(),
+                option_id,
+            },
+        )
+        .await?;
 
         let status = if allowed {
             ToolStatus::Completed
         } else {
             ToolStatus::Denied
         };
-        updates
-            .emit(
-                session_id,
-                SessionUpdate::ToolFinished {
-                    prompt_id: prompt_id.to_owned(),
+        emit(
+            &updates,
+            session_id,
+            SessionUpdate::ToolFinished {
+                prompt_id: prompt_id.to_owned(),
+                tool_call_id: tool_call_id.to_owned(),
+                name: "bash".to_owned(),
+                parent_tool_call_id: None,
+                arguments: "{\"cmd\":\"cargo test\"}".to_owned(),
+                status,
+                result: ToolResult {
                     tool_call_id: tool_call_id.to_owned(),
-                    name: "bash".to_owned(),
-                    parent_tool_call_id: None,
-                    arguments: "{\"cmd\":\"cargo test\"}".to_owned(),
-                    status,
-                    result: ToolResult {
-                        tool_call_id: tool_call_id.to_owned(),
-                        content: if allowed {
-                            "退出码 0".to_owned()
-                        } else {
-                            "未获授权".to_owned()
-                        },
-                        is_error: !allowed,
-                        images: Vec::new(),
+                    content: if allowed {
+                        "退出码 0".to_owned()
+                    } else {
+                        "未获授权".to_owned()
                     },
-                    duration_ms: Some(12),
-                    diff: None,
+                    is_error: !allowed,
+                    images: Vec::new(),
                 },
-            )
-            .await
-            .map_err(emit_error)?;
-        updates
-            .emit(
-                session_id,
-                SessionUpdate::delta(prompt_id, AssistantDelta::Usage { usage }),
-            )
-            .await
-            .map_err(emit_error)?;
+                duration_ms: Some(12),
+                diff: None,
+            },
+        )
+        .await?;
+        emit(
+            &updates,
+            session_id,
+            SessionUpdate::delta(prompt_id, AssistantDelta::Usage { usage }),
+        )
+        .await?;
 
         let message = Message {
             role: Role::Assistant,
@@ -474,18 +535,17 @@ impl ScriptedService {
             finish_reason: FinishReason::ToolCalls,
             usage,
         };
-        updates
-            .emit(
-                session_id,
-                SessionUpdate::PromptFinished {
-                    prompt_id: prompt_id.to_owned(),
-                    message,
-                    finish_reason: result.finish_reason.clone(),
-                    usage,
-                },
-            )
-            .await
-            .map_err(emit_error)?;
+        emit(
+            &updates,
+            session_id,
+            SessionUpdate::PromptFinished {
+                prompt_id: prompt_id.to_owned(),
+                message,
+                finish_reason: result.finish_reason.clone(),
+                usage,
+            },
+        )
+        .await?;
         self.with(|state| {
             if let Some(record) = state.sessions.get_mut(session_id) {
                 record.info.updated_at_ms = 400;
@@ -526,6 +586,69 @@ impl ScriptedService {
 }
 
 impl AgentService for ScriptedService {
+    fn admit_operation(
+        &self,
+        _connection_id: u64,
+        method: &str,
+        params: Option<&serde_json::Value>,
+    ) -> Admission {
+        let starts = matches!(
+            method,
+            "session/prompt" | "session/retry" | "session/bash" | "session/compact"
+        );
+        if !starts {
+            return Admission::NotOperation;
+        }
+        let Some(session_id) = params
+            .and_then(|v| v.get("session_id"))
+            .and_then(Value::as_str)
+        else {
+            return Admission::NotOperation;
+        };
+        let mut state = self.state();
+        if state.admitted.contains_key(session_id) {
+            return Admission::Busy;
+        }
+        let op_id = format!("op_{}_{}", session_id, state.next_prompt + 1);
+        let cancel = CancellationToken::new();
+        state
+            .admitted
+            .insert(session_id.to_owned(), (op_id.clone(), cancel.clone()));
+        let inner = Arc::clone(&self.inner);
+        let sid = session_id.to_owned();
+        let release_id = op_id.clone();
+        Admission::Admitted(AdmittedOperation::new(op_id, cancel, move || {
+            let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state
+                .admitted
+                .get(&sid)
+                .is_some_and(|(id, _)| id == &release_id)
+            {
+                state.admitted.remove(&sid);
+            }
+        }))
+    }
+
+    async fn session_cancel(
+        &self,
+        _ctx: RequestContext,
+        params: SessionCancelParams,
+    ) -> Result<SessionCancelResult, RpcError> {
+        let state = self.state();
+        match state.admitted.get(&params.session_id) {
+            Some((id, cancel))
+                if params
+                    .operation_id
+                    .as_deref()
+                    .is_none_or(|target| target == id) =>
+            {
+                cancel.cancel();
+                Ok(SessionCancelResult { cancelled: true })
+            }
+            _ => Ok(SessionCancelResult { cancelled: false }),
+        }
+    }
+
     async fn initialize(
         &self,
         _ctx: RequestContext,
@@ -654,7 +777,10 @@ impl AgentService for ScriptedService {
             .map(|record| record.info.clone())
             .collect();
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at_ms));
-        Ok(SessionListResult { sessions })
+        Ok(SessionListResult {
+            sessions,
+            statuses: Vec::new(),
+        })
     }
 
     async fn session_load(
@@ -726,15 +852,14 @@ impl AgentService for ScriptedService {
             record.info.updated_at_ms = 500;
             record.info.clone()
         };
-        ctx.updates()
-            .emit(
-                info.id.as_str(),
-                SessionUpdate::TitleChanged {
-                    title: params.title,
-                },
-            )
-            .await
-            .map_err(emit_error)?;
+        emit(
+            &ctx.updates(),
+            info.id.as_str(),
+            SessionUpdate::TitleChanged {
+                title: params.title,
+            },
+        )
+        .await?;
         Ok(info)
     }
 
@@ -784,13 +909,12 @@ impl AgentService for ScriptedService {
             }
         };
         if unlocked {
-            ctx.updates()
-                .emit(
-                    params.session_id.as_str(),
-                    SessionUpdate::LockChanged { lock: None },
-                )
-                .await
-                .map_err(emit_error)?;
+            emit(
+                &ctx.updates(),
+                params.session_id.as_str(),
+                SessionUpdate::LockChanged { lock: None },
+            )
+            .await?;
         }
         Ok(Empty {})
     }
@@ -946,7 +1070,7 @@ impl AgentService for ScriptedService {
                         }],
                     }],
                 };
-                match ctx.requester().request::<SessionRequestAsk>(request).await {
+                match ctx.requester().request::<TestRequestAsk>(request).await {
                     Ok(answer) => {
                         self.with(|state| state.ask_results.push(answer));
                         self.run_full_prompt(&ctx, session_id, &prompt_id).await
@@ -955,7 +1079,19 @@ impl AgentService for ScriptedService {
                 }
             }
             PromptMode::UntilCancelled => {
-                ctx.cancel().cancelled().await;
+                let admitted = ctx.take_admitted();
+                let op_cancel = admitted.as_ref().map(|op| op.cancel.clone());
+                let req_cancel = ctx.cancel();
+                tokio::select! {
+                    () = req_cancel.cancelled() => {}
+                    () = async {
+                        if let Some(cancel) = op_cancel {
+                            cancel.cancelled().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                }
                 self.with(|state| state.cancel_seen += 1);
                 Ok(PromptResult {
                     session_id: params.session_id.clone(),
@@ -1100,6 +1236,15 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::GoalRoundMessage { .. } => "goal_round_message",
         SessionUpdate::BrowserStateChanged { .. } => "browser_state_changed",
         SessionUpdate::BrowserActionHint { .. } => "browser_action_hint",
+        SessionUpdate::OperationStarted { .. } => "operation_started",
+        SessionUpdate::OperationFinished { .. } => "operation_finished",
+        SessionUpdate::UserMessageCommitted { .. } => "user_message_committed",
+        SessionUpdate::AssistantResponseCommitted { .. } => "assistant_response_committed",
+        SessionUpdate::HistoryReset { .. } => "history_reset",
+        SessionUpdate::InteractionRequested { .. } => "interaction_requested",
+        SessionUpdate::InteractionResolved { .. } => "interaction_resolved",
+        SessionUpdate::BtwEvent { .. } => "btw_event",
+        SessionUpdate::SessionUnloaded => "session_unloaded",
     }
 }
 
@@ -1227,7 +1372,7 @@ pub async fn recv_with_auto_permission(
             RpcMessage::Response(other) => panic!("收到意外响应：{other:?}"),
             RpcMessage::Notification(notification) => updates.push(update_of(&notification)),
             RpcMessage::Request(request) => {
-                assert_eq!(request.method, "session/request_permission");
+                assert_eq!(request.method, "test/request_permission");
                 peer.send(&RpcMessage::Response(Response::result(
                     request.id,
                     serde_json::json!({ "option_id": option_id }),

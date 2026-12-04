@@ -6,10 +6,10 @@ mod plugin_persistence;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use moc_llm::Client;
-use moc_protocol::methods::ClientCapabilities;
+use moc_protocol::methods::{ClientCapabilities, ClientInfo, SkillsCompactSnapshot};
 use moc_protocol::{RpcError, UpdateSink};
 use parking_lot::RwLock;
 use tokio::sync::Mutex;
@@ -59,8 +59,13 @@ pub(crate) struct SessionRuntime {
     pub sandbox_scratch: Option<Arc<crate::sandbox::SandboxScratch>>,
     /// workflow run 管理器（激活后惰性建立）。
     pub workflows: tokio::sync::OnceCell<Arc<crate::workflow::runtime::WorkflowManager>>,
+    /// 最近一次在线 `control` 连接的能力快照，供离线后台续跑参考。
+    pub last_control_caps: parking_lot::Mutex<Option<operation::ClientCapabilitySnapshot>>,
 }
 
+pub(crate) mod events;
+pub(crate) mod interactions;
+pub(crate) mod operation;
 mod plugin_support;
 pub(crate) use plugin_support::emit_session_config_changed;
 pub(crate) use plugin_support::flush_plugin_notices;
@@ -85,7 +90,22 @@ pub(crate) struct CoreInner {
     pub history_transfers: parking_lot::Mutex<history::Transfers>,
     pub sessions: Arc<SessionTable>,
     pub tools: ToolRegistry,
+    /// 进程内全局单调递增的连接号分配器，确保多 `CoreServer` 或重连下 ID 不碰撞。
+    pub next_connection: AtomicU64,
     pub capabilities: RwLock<HashMap<u64, ClientCapabilities>>,
+    pub clients: RwLock<HashMap<u64, ClientInfo>>,
+    /// 接收全局通知（`session/status_updated`、`skills/progress`）的连接表。
+    pub global_sinks: Arc<parking_lot::Mutex<HashMap<u64, UpdateSink>>>,
+    /// 每会话事件中心与运行投影（同步锁访问，避免提交钩子与附着阻塞）。
+    pub session_hubs: parking_lot::Mutex<HashMap<String, Arc<events::SessionEventHub>>>,
+    /// 每个会话曾经分配过的最大 epoch，确保卸载再加载时 epoch 严格递增。
+    pub session_epochs: parking_lot::Mutex<HashMap<String, u64>>,
+    /// Core 同步操作注册表（准入、取消、原子交接）。
+    pub operations: Arc<operation::OperationRegistry>,
+    /// Core 统一待决交互协调器（ask / 权限确认 / workflow approval）。
+    pub interactions: Arc<interactions::InteractionRegistry>,
+    /// 进程级 `skills/compact` 当前/最近投影快照。
+    pub skills_compact: parking_lot::Mutex<Option<SkillsCompactSnapshot>>,
     pub runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
     pub project_configs: RwLock<HashMap<PathBuf, Arc<ResolvedConfig>>>,
     /// 每个项目（cwd）一个 MCP 管理器，键与 `project_configs` 相同。

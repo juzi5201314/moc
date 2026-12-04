@@ -1,23 +1,9 @@
-//! `session/request_ask` 反向请求：core 向前端询问用户。
+//! 结构化提问 DTO（经 `session/update` 广播与 `session/interaction_reply` 结算）。
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::method::{Method, ServerRequest};
 use crate::methods::InputPart;
-
-/// `session/request_ask` 的方法标记。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SessionRequestAsk;
-
-impl Method for SessionRequestAsk {
-    const NAME: &'static str = "session/request_ask";
-    type Params = AskParams;
-    type Result = AskResult;
-    crate::method::json_codec!();
-}
-
-impl ServerRequest for SessionRequestAsk {}
 
 /// 一次或多次用户提问。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -81,11 +67,9 @@ pub struct AskAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::method::Method;
 
     #[test]
     fn ask_request_and_answer_shapes() {
-        assert_eq!(<SessionRequestAsk as Method>::NAME, "session/request_ask");
         let params = AskParams {
             session_id: "ses_1".into(),
             prompt_id: "prompt_2".into(),

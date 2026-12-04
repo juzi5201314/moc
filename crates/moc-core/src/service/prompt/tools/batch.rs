@@ -6,7 +6,6 @@ use super::note_protocol_fault;
 use super::run_step;
 use crate::service::CoreInner;
 use crate::service::flush_plugin_notices;
-use crate::service::protocol_to_rpc;
 use crate::service::to_rpc;
 use crate::tools::ToolCtx;
 use crate::tools::ToolOutcome;
@@ -26,10 +25,8 @@ async fn finish_committed_tool(
     tool_ctx: &ToolCtx,
     session_id: &str,
     prompt_id: &str,
-    update: &crate::service::UpdateSink,
     call: &moc_llm::ToolCall,
     committed: CommittedTool,
-    stop_reason: &mut Option<RpcError>,
     observations: &mut Vec<(u128, bool, bool)>,
     end_prompt: &mut bool,
 ) -> Result<(), RpcError> {
@@ -57,26 +54,17 @@ async fn finish_committed_tool(
     if call.name != "todo" {
         tool_ctx.state.lock().await.tool_calls_since_todo += 1;
     }
-    if let Err(error) = update
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::ToolFinished {
-                prompt_id: prompt_id.to_owned(),
-                tool_call_id: call.id.clone(),
-                name: call.name.clone(),
-                parent_tool_call_id: None,
-                arguments: call.arguments.clone(),
-                status,
-                result: tool_result,
-                duration_ms: Some(duration_ms),
-                diff,
-            },
-        )
-        .await
-        && stop_reason.is_none()
-    {
-        *stop_reason = Some(protocol_to_rpc(error));
-    }
+    tool_ctx.op.emit(SessionUpdate::ToolFinished {
+        prompt_id: prompt_id.to_owned(),
+        tool_call_id: call.id.clone(),
+        name: call.name.clone(),
+        parent_tool_call_id: None,
+        arguments: call.arguments.clone(),
+        status,
+        result: tool_result,
+        duration_ms: Some(duration_ms),
+        diff,
+    });
     *end_prompt |= end_turn;
     Ok(())
 }
@@ -92,27 +80,20 @@ pub(in super::super) async fn execute_tool_batch(
     debug_assert!(parallel_limit > 0);
     let session_id = tool_ctx.session_id.as_str();
     let prompt_id = tool_ctx.prompt_id.as_str();
-    let update = tool_ctx.request.updates();
     let mut observations = Vec::with_capacity(calls.len());
     let progress_before = tool_ctx.guard.progress();
     if calls.len() > 1 {
-        update
-            .emit(
-                session_id.to_owned(),
-                SessionUpdate::ToolBatchStarted {
-                    prompt_id: prompt_id.to_owned(),
-                    batch_id: crate::ids::entry_id(),
-                    calls: calls
-                        .iter()
-                        .map(|call| moc_protocol::methods::ToolBatchCall {
-                            tool_call_id: call.id.clone(),
-                            name: call.name.clone(),
-                        })
-                        .collect(),
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        tool_ctx.op.emit(SessionUpdate::ToolBatchStarted {
+            prompt_id: prompt_id.to_owned(),
+            batch_id: crate::ids::entry_id(),
+            calls: calls
+                .iter()
+                .map(|call| moc_protocol::methods::ToolBatchCall {
+                    tool_call_id: call.id.clone(),
+                    name: call.name.clone(),
+                })
+                .collect(),
+        });
     }
     // 每一步在自身完成时就提交到磁盘并立即推送 ToolFinished，
     // 批次里先完成的工具不再等待后续慢工具结束。
@@ -139,10 +120,8 @@ pub(in super::super) async fn execute_tool_batch(
                     tool_ctx,
                     session_id,
                     prompt_id,
-                    &update,
                     &calls[done],
                     committed,
-                    &mut stop_reason,
                     &mut observations,
                     &mut end_prompt,
                 )
@@ -152,22 +131,13 @@ pub(in super::super) async fn execute_tool_batch(
         started[index] = true;
         // 子代理的最近一次工具调用记进注册表，wait/sidekick 的进度行据此展示。
         crate::agents::note_activity(inner, session_id, call).await;
-        if let Err(error) = update
-            .emit(
-                session_id.to_owned(),
-                SessionUpdate::ToolStarted {
-                    prompt_id: prompt_id.to_owned(),
-                    tool_call_id: call.id.clone(),
-                    name: call.name.clone(),
-                    parent_tool_call_id: None,
-                    arguments: call.arguments.clone(),
-                },
-            )
-            .await
-        {
-            stop_reason = Some(protocol_to_rpc(error));
-            break 'calls;
-        }
+        tool_ctx.op.emit(SessionUpdate::ToolStarted {
+            prompt_id: prompt_id.to_owned(),
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            parent_tool_call_id: None,
+            arguments: call.arguments.clone(),
+        });
         let start = Instant::now();
         if parallel {
             pending.push(Box::pin(async move {
@@ -184,10 +154,8 @@ pub(in super::super) async fn execute_tool_batch(
                     tool_ctx,
                     session_id,
                     prompt_id,
-                    &update,
                     &calls[done],
                     committed,
-                    &mut stop_reason,
                     &mut observations,
                     &mut end_prompt,
                 )
@@ -204,10 +172,8 @@ pub(in super::super) async fn execute_tool_batch(
                 tool_ctx,
                 session_id,
                 prompt_id,
-                &update,
                 call,
                 committed,
-                &mut stop_reason,
                 &mut observations,
                 &mut end_prompt,
             )
@@ -228,10 +194,8 @@ pub(in super::super) async fn execute_tool_batch(
                 tool_ctx,
                 session_id,
                 prompt_id,
-                &update,
                 &calls[done],
                 committed,
-                &mut stop_reason,
                 &mut observations,
                 &mut end_prompt,
             )
@@ -243,22 +207,14 @@ pub(in super::super) async fn execute_tool_batch(
         if finished[index] {
             continue;
         }
-        if !started[index]
-            && stop_reason.is_none()
-            && let Err(error) = update
-                .emit(
-                    session_id.to_owned(),
-                    SessionUpdate::ToolStarted {
-                        prompt_id: prompt_id.to_owned(),
-                        tool_call_id: call.id.clone(),
-                        name: call.name.clone(),
-                        parent_tool_call_id: None,
-                        arguments: call.arguments.clone(),
-                    },
-                )
-                .await
-        {
-            stop_reason = Some(protocol_to_rpc(error));
+        if !started[index] && stop_reason.is_none() {
+            tool_ctx.op.emit(SessionUpdate::ToolStarted {
+                prompt_id: prompt_id.to_owned(),
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                parent_tool_call_id: None,
+                arguments: call.arguments.clone(),
+            });
         }
         // 没执行到的调用在这里补一条结果并提交，保证每个工具调用都有配对结果。
         let (code, message) = if stop_reason.is_some() {
@@ -276,10 +232,8 @@ pub(in super::super) async fn execute_tool_batch(
             tool_ctx,
             session_id,
             prompt_id,
-            &update,
             call,
             committed,
-            &mut stop_reason,
             &mut observations,
             &mut end_prompt,
         )
@@ -287,7 +241,7 @@ pub(in super::super) async fn execute_tool_batch(
     }
 
     // 批次里刚被停用的插件要立刻让模型与前端看到，不能等到下一次提示。
-    flush_plugin_notices(&tool_ctx.plugins, &record.state, &update, session_id).await?;
+    flush_plugin_notices(&tool_ctx.plugins, &record.state, inner, session_id).await;
     if let Some(error) = stop_reason {
         return Err(error);
     }

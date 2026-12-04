@@ -4,16 +4,21 @@ use moc_i18n::t;
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
 use moc_llm::ToolResult;
-use moc_protocol::{
-    BashParams, BashResult, RequestContext, RpcError, SessionUpdate, ToolExecution, ToolStatus,
+use moc_protocol::methods::{
+    OperationKind, OperationOutcomeSummary, OperationPhase, SessionUpdate, ToolExecution,
+    ToolStatus,
 };
+use moc_protocol::{BashParams, BashResult, RpcError};
 
-use super::{CoreInner, invalid_params, protocol_to_rpc, to_rpc};
+use super::operation::{OperationContext, OperationGuard};
+use super::{CoreInner, invalid_params, to_rpc};
 use crate::session::entries::EntryPayload;
+use crate::session::store::now_ms;
 
 pub(super) async fn run(
     inner: Arc<CoreInner>,
-    ctx: RequestContext,
+    op: OperationContext,
+    _guard: OperationGuard,
     params: BashParams,
 ) -> Result<BashResult, RpcError> {
     if params.command.command.trim().is_empty() {
@@ -23,27 +28,40 @@ pub(super) async fn run(
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
     let _operation = record.try_prompt_lock().map_err(to_rpc)?;
     let _epoch = inner.config_epoch.read().await;
-    inner
+    op.emit(SessionUpdate::OperationStarted {
+        operation_id: op.operation_id.clone(),
+        kind: OperationKind::Bash,
+        prompt_id: None,
+        started_at_ms: now_ms(),
+    });
+    if let Err(error) = inner
         .sessions
-        .ensure_write_lease(session_id, &record, &ctx.client().frontend)
+        .ensure_write_lease(session_id, &record, &op.capabilities.frontend)
         .await
-        .map_err(to_rpc)?;
+        .map_err(to_rpc)
+    {
+        op.emit(SessionUpdate::OperationFinished {
+            outcome: OperationOutcomeSummary {
+                operation_id: op.operation_id.clone(),
+                kind: OperationKind::Bash,
+                phase: OperationPhase::Failed,
+                prompt_id: None,
+                finish_reason: None,
+                error: Some(error.message.clone()),
+                finished_at_ms: now_ms(),
+            },
+        });
+        return Err(error);
+    }
     let cwd = PathBuf::from(&record.state.lock().await.session.cwd);
     let config = inner.project_config(&cwd).map_err(to_rpc)?;
     let call_id = format!("bash_{}", crate::ids::entry_id());
-    let update = ctx.updates();
-    update
-        .emit(
-            session_id.clone(),
-            SessionUpdate::BashStarted {
-                tool_call_id: call_id.clone(),
-                command: params.command.clone(),
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+    op.emit(SessionUpdate::BashStarted {
+        tool_call_id: call_id.clone(),
+        command: params.command.clone(),
+    });
     let started = Instant::now();
-    let cancel = ctx.cancel();
+    let cancel = op.cancel.clone();
     let skills = {
         let state = record.state.lock().await;
         inner
@@ -110,23 +128,17 @@ pub(super) async fn run(
         )
         .await
         .map_err(to_rpc)?;
-    update
-        .emit(
-            session_id.clone(),
-            SessionUpdate::ToolFinished {
-                prompt_id: call_id.clone(),
-                tool_call_id: call_id,
-                name: "bash".to_owned(),
-                parent_tool_call_id: None,
-                arguments,
-                status,
-                result: result.clone(),
-                duration_ms: Some(duration_ms),
-                diff: None,
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+    op.emit(SessionUpdate::ToolFinished {
+        prompt_id: call_id.clone(),
+        tool_call_id: call_id,
+        name: "bash".to_owned(),
+        parent_tool_call_id: None,
+        arguments,
+        status,
+        result: result.clone(),
+        duration_ms: Some(duration_ms),
+        diff: None,
+    });
     let state = record.state.lock().await.metadata();
     if let Some(host) =
         crate::service::plugin_events::host_for(&inner, std::path::Path::new(&state.session.cwd))
@@ -156,6 +168,22 @@ pub(super) async fn run(
         )
         .await;
     }
+    let phase = if status == ToolStatus::Cancelled {
+        OperationPhase::Cancelled
+    } else {
+        OperationPhase::Completed
+    };
+    op.emit(SessionUpdate::OperationFinished {
+        outcome: OperationOutcomeSummary {
+            operation_id: op.operation_id.clone(),
+            kind: OperationKind::Bash,
+            phase,
+            prompt_id: None,
+            finish_reason: None,
+            error: None,
+            finished_at_ms: now_ms(),
+        },
+    });
     Ok(BashResult {
         result,
         status,

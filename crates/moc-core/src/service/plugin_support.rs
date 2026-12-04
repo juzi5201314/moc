@@ -1,8 +1,6 @@
 use super::CoreInner;
 use super::plugin_events;
-use crate::service::protocol_to_rpc;
 use moc_i18n::t;
-use moc_protocol::RpcError;
 use moc_protocol::commands::{CommandParamMeta, ParamChoiceMeta, ParamKind};
 use moc_protocol::methods::PluginCommandInfo;
 use moc_protocol::methods::PluginInfo;
@@ -150,12 +148,12 @@ pub(super) fn plugin_notice_prefix(plugin: &str) -> String {
 pub(crate) async fn flush_plugin_notices(
     host: &moc_plugin::PluginHost,
     state: &Mutex<crate::session::state::SessionState>,
-    updates: &moc_protocol::UpdateSink,
+    inner: &CoreInner,
     session_id: &str,
-) -> Result<(), RpcError> {
+) {
     let notices = host.drain_notices();
     if notices.is_empty() {
-        return Ok(());
+        return;
     }
     {
         // 锁只圈住 push：通知里可能带多行 JS 栈，不能让格式化或 emit 拖住会话状态。
@@ -171,17 +169,14 @@ pub(crate) async fn flush_plugin_notices(
         }
     }
     for notice in notices {
-        updates
-            .emit(
-                session_id.to_owned(),
-                SessionUpdate::PluginNotice {
-                    plugin: notice.plugin,
-                    code: notice.code,
-                    message: notice.message,
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        inner.publish_session_update(
+            session_id,
+            None,
+            SessionUpdate::PluginNotice {
+                plugin: notice.plugin,
+                code: notice.code,
+                message: notice.message,
+            },
+        );
     }
-    Ok(())
 }

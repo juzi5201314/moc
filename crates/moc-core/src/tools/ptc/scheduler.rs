@@ -83,21 +83,15 @@ async fn perform(
         let call_id = format!("{}:{id}", ctx.tool_call_id);
         let arguments = arguments.to_string();
         let started = Instant::now();
-        let update = ctx.request.updates();
         // 沙盒内的嵌套调用和模型直接发起的调用推送同样的开始/结束更新：`parent_tool_call_id`
         // 指明它属于哪个 `execute`，参数就是马上要执行的那一份。
-        let start_result = update
-            .emit(
-                ctx.session_id.clone(),
-                SessionUpdate::ToolStarted {
-                    prompt_id: ctx.prompt_id.clone(),
-                    tool_call_id: call_id.clone(),
-                    name: name.clone(),
-                    parent_tool_call_id: Some(ctx.tool_call_id.clone()),
-                    arguments: arguments.clone(),
-                },
-            )
-            .await;
+        ctx.op.emit(SessionUpdate::ToolStarted {
+            prompt_id: ctx.prompt_id.clone(),
+            tool_call_id: call_id.clone(),
+            name: name.clone(),
+            parent_tool_call_id: Some(ctx.tool_call_id.clone()),
+            arguments: arguments.clone(),
+        });
         let call = moc_llm::ToolCall {
             id: call_id.clone(),
             name: name.clone(),
@@ -108,8 +102,6 @@ async fn perform(
                 ToolOutcome::failure(code, "code execution terminated; this call was cancelled");
             outcome.status = Some(ToolStatus::Cancelled);
             outcome
-        } else if let Err(err) = start_result {
-            ToolOutcome::failure("E_UPDATE", err.to_string())
         } else {
             crate::service::prompt::tools::execute_nested_tool(&ctx.core, ctx, &call, true)
                 .await
@@ -149,31 +141,25 @@ async fn perform(
                 },
             )
             .await;
-        let sent = update
-            .emit(
-                ctx.session_id.clone(),
-                SessionUpdate::ToolFinished {
-                    prompt_id: ctx.prompt_id.clone(),
-                    tool_call_id: call_id.clone(),
-                    name,
-                    parent_tool_call_id: Some(ctx.tool_call_id.clone()),
-                    arguments: call.arguments,
-                    status,
-                    result: moc_llm::ToolResult {
-                        tool_call_id: call_id,
-                        content,
-                        is_error: outcome.is_error,
-                        images: outcome.images.clone(),
-                    },
-                    duration_ms,
-                    diff: outcome.diff.clone(),
-                },
-            )
-            .await;
-        let result = match (audit, sent) {
-            (Err(err), _) => Err(error("E_STATE_WRITE", err)),
-            (_, Err(err)) => Err(error("E_UPDATE", err)),
-            _ => script_result(ctx, &outcome).await.and_then(|result| {
+        ctx.op.emit(SessionUpdate::ToolFinished {
+            prompt_id: ctx.prompt_id.clone(),
+            tool_call_id: call_id.clone(),
+            name,
+            parent_tool_call_id: Some(ctx.tool_call_id.clone()),
+            arguments: call.arguments,
+            status,
+            result: moc_llm::ToolResult {
+                tool_call_id: call_id,
+                content,
+                is_error: outcome.is_error,
+                images: outcome.images.clone(),
+            },
+            duration_ms,
+            diff: outcome.diff.clone(),
+        });
+        let result = match audit {
+            Err(err) => Err(error("E_STATE_WRITE", err)),
+            Ok(_) => script_result(ctx, &outcome).await.and_then(|result| {
                 serde_json::to_value(result).map_err(|err| error("E_SERIALIZE", err))
             }),
         };
@@ -182,10 +168,13 @@ async fn perform(
         let result = if cancelled.is_some() {
             Err(error("E_CANCELLED", "code execution terminated"))
         } else {
-            let ask = ctx.core.ask_available(
-                ctx.request.connection_id(),
-                ctx.state.lock().await.session.autonomy,
-            );
+            let caps = ctx
+                .core
+                .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
+                .await;
+            let ask = ctx
+                .core
+                .ask_available_for_caps(&caps, ctx.state.lock().await.session.autonomy);
             match request.operation {
                 Operation::Servers => {
                     Ok(ctx.catalog.servers(ctx.engine, ctx.mode, ask, &ctx.config))
@@ -239,8 +228,8 @@ pub(super) async fn run(
     let mut child = ctx.clone();
     child.cancel = ctx.cancel.child_token();
     let (interactions, events) = tokio::sync::mpsc::unbounded_channel();
-    child.request = ctx
-        .request
+    child.op = ctx
+        .op
         .with_cancel(child.cancel.clone())
         .with_interaction_observer(interactions);
     let mut clock = ExecutionClock {

@@ -96,6 +96,22 @@ impl PrintResult {
     }
 }
 
+/// `stream-json` 兼容外层行结构：固定只输出 `session_id` 与 `update`，不透出 2.0 订阅信封字段。
+#[derive(Serialize)]
+struct StreamJsonLine<'a> {
+    session_id: &'a str,
+    update: &'a SessionUpdate,
+}
+
+/// 把协议更新格式化为 `stream-json` 单行 NDJSON，保持与 1.x 兼容的字段形状。
+fn format_stream_json_line(params: &SessionUpdateParams) -> Option<String> {
+    serde_json::to_string(&StreamJsonLine {
+        session_id: &params.session_id,
+        update: &params.update,
+    })
+    .ok()
+}
+
 /// 提示过程中的事件收集器；`stream-json` 同时把每条更新即时落到 stdout。
 pub struct PrintCollector {
     format: OutputFormat,
@@ -161,7 +177,7 @@ impl PrintCollector {
     /// 处理一条 `session/update`：stream-json 先落行，再按需累计。
     pub fn handle(&mut self, params: &SessionUpdateParams) {
         if self.format == OutputFormat::StreamJson
-            && let Ok(line) = serde_json::to_string(params)
+            && let Some(line) = format_stream_json_line(params)
         {
             let stdout = std::io::stdout();
             let mut out = stdout.lock();
@@ -479,6 +495,10 @@ mod tests {
         let mut collector = PrintCollector::new(OutputFormat::Json);
         let update = |update: SessionUpdate| SessionUpdateParams {
             session_id: "ses_1".into(),
+            subscription_id: "sub_1".into(),
+            epoch: 1,
+            seq: 1,
+            operation_id: Some("op_1".into()),
             update,
         };
         collector.handle(&update(SessionUpdate::GenerationStarted {
@@ -507,5 +527,29 @@ mod tests {
             prompt_id: "p1".into(),
         }));
         assert_eq!(collector.report().num_turns, 2);
+    }
+
+    #[test]
+    fn stream_json_line_keeps_backward_compatible_envelope() {
+        let params = SessionUpdateParams {
+            session_id: "ses_compat".into(),
+            subscription_id: "sub_internal".into(),
+            epoch: 3,
+            seq: 42,
+            operation_id: Some("op_99".into()),
+            update: SessionUpdate::GenerationStarted {
+                prompt_id: "p1".into(),
+            },
+        };
+        let line = format_stream_json_line(&params).expect("stream-json 序列化");
+        let parsed: serde_json::Value = serde_json::from_str(&line).expect("合法 JSON");
+        let object = parsed.as_object().expect("JSON 对象");
+        assert_eq!(object.len(), 2, "只应包含 session_id 与 update: {line}");
+        assert_eq!(object.get("session_id").and_then(|v| v.as_str()), Some("ses_compat"));
+        assert!(object.contains_key("update"));
+        assert!(!object.contains_key("subscription_id"));
+        assert!(!object.contains_key("epoch"));
+        assert!(!object.contains_key("seq"));
+        assert!(!object.contains_key("operation_id"));
     }
 }

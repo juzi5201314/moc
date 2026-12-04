@@ -40,7 +40,7 @@ use crate::session::state::SessionState;
 use crate::session::store::SessionPaths;
 use futures_util::future::BoxFuture;
 use moc_llm::ToolDef;
-use moc_protocol::{RequestContext, SessionEngine, SessionPermission};
+use moc_protocol::{SessionEngine, SessionPermission};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -172,7 +172,7 @@ pub struct ToolCtx {
     pub config: Arc<ResolvedConfig>,
     pub state: Arc<tokio::sync::Mutex<SessionState>>,
     pub anchors: Arc<AnchorStore>,
-    pub request: RequestContext,
+    pub(crate) op: crate::service::operation::OperationContext,
     pub sessions: Arc<SessionTable>,
     pub(crate) core: Arc<crate::service::CoreInner>,
     pub catalog: Arc<catalog::ToolCatalog>,
@@ -248,6 +248,10 @@ impl ToolCtx {
         policy
     }
     pub async fn resource_context(&self) -> crate::resources::ResourceContext<'_> {
+        let caps = self
+            .core
+            .effective_session_capabilities(&self.session_id, &self.op.capabilities)
+            .await;
         crate::resources::ResourceContext {
             session_id: &self.session_id,
             cwd: &self.cwd,
@@ -259,11 +263,11 @@ impl ToolCtx {
                 config: Arc::clone(&self.config),
                 engine: self.engine,
                 mode: self.mode,
-                ask_supported: self.core.ask_available(
-                    self.request.connection_id(),
+                ask_supported: self.core.ask_available_for_caps(
+                    &caps,
                     self.state.lock().await.session.autonomy,
                 ),
-                web_widgets: self.core.web_widgets_enabled(&self.request, self.subagent),
+                web_widgets: self.core.effective_web_widgets_enabled(&caps, self.subagent),
             }),
         }
     }

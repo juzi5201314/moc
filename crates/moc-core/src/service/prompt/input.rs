@@ -6,10 +6,9 @@ use super::request::project_input;
 use super::retry::trim_failed_tail;
 use super::skills::apply_skill_invocation;
 use crate::service::CoreInner;
-use crate::service::protocol_to_rpc;
+use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
 use moc_llm::Message;
-use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
 use moc_protocol::RpcErrorCode;
 use moc_protocol::methods::SessionUpdate;
@@ -36,12 +35,11 @@ pub(super) struct Prepared {
 
 pub(super) async fn prepare(
     inner: &Arc<CoreInner>,
-    ctx: &RequestContext,
+    op: &OperationContext,
     params: &mut moc_protocol::methods::PromptParams,
     record: &Arc<crate::session::SessionRecord>,
     run: PromptRun,
 ) -> Result<Prepared, RpcError> {
-    let update = ctx.updates();
     let state_snapshot = record.state.lock().await.metadata();
     let project_config = inner
         .project_config(std::path::Path::new(&state_snapshot.session.cwd))
@@ -84,26 +82,14 @@ pub(super) async fn prepare(
             match trim_failed_tail(inner, &params.session_id).await? {
                 RetryTrim::Nothing => {}
                 RetryTrim::Dropped => {
-                    update
-                        .emit(
-                            params.session_id.clone(),
-                            SessionUpdate::PromptRewound {
-                                replayed_tools: false,
-                            },
-                        )
-                        .await
-                        .map_err(protocol_to_rpc)?;
+                    op.emit(SessionUpdate::PromptRewound {
+                        replayed_tools: false,
+                    });
                 }
                 RetryTrim::Replay(calls) => {
-                    update
-                        .emit(
-                            params.session_id.clone(),
-                            SessionUpdate::PromptRewound {
-                                replayed_tools: true,
-                            },
-                        )
-                        .await
-                        .map_err(protocol_to_rpc)?;
+                    op.emit(SessionUpdate::PromptRewound {
+                        replayed_tools: true,
+                    });
                     replay_calls = Some(calls);
                 }
             }
@@ -210,16 +196,10 @@ pub(super) async fn prepare(
                     .append_agent_message(&params.session_id, user_message.clone(), meta.clone())
                     .await
                     .map_err(to_rpc)?;
-                update
-                    .emit(
-                        params.session_id.clone(),
-                        SessionUpdate::AgentMessage {
-                            meta: meta.clone(),
-                            body: user_message.text(),
-                        },
-                    )
-                    .await
-                    .map_err(protocol_to_rpc)?;
+                op.emit(SessionUpdate::AgentMessage {
+                    meta: meta.clone(),
+                    body: user_message.text(),
+                });
             }
             None => match &goal_meta {
                 Some(meta) => {
@@ -228,16 +208,10 @@ pub(super) async fn prepare(
                         .append_goal_message(&params.session_id, user_message.clone(), meta.clone())
                         .await
                         .map_err(to_rpc)?;
-                    update
-                        .emit(
-                            params.session_id.clone(),
-                            SessionUpdate::GoalRoundMessage {
-                                meta: meta.clone(),
-                                body: user_message.text(),
-                            },
-                        )
-                        .await
-                        .map_err(protocol_to_rpc)?;
+                    op.emit(SessionUpdate::GoalRoundMessage {
+                        meta: meta.clone(),
+                        body: user_message.text(),
+                    });
                 }
                 None => {
                     let entry = inner
@@ -247,17 +221,11 @@ pub(super) async fn prepare(
                         .map_err(to_rpc)?;
                     let entry_id = entry.id().to_owned();
                     if run == PromptRun::AgentUserWake {
-                        update
-                            .emit(
-                                params.session_id.clone(),
-                                SessionUpdate::SteeringApplied {
-                                    id: 0,
-                                    text: user_message.text(),
-                                    entry_id: Some(entry_id.clone()),
-                                },
-                            )
-                            .await
-                            .map_err(protocol_to_rpc)?;
+                        op.emit(SessionUpdate::SteeringApplied {
+                            id: 0,
+                            text: user_message.text(),
+                            entry_id: Some(entry_id.clone()),
+                        });
                     }
                     user_entry_id = Some(entry_id);
                 }
@@ -266,7 +234,7 @@ pub(super) async fn prepare(
         if let Some(title_input) = title_input {
             super::title::apply_and_spawn(
                 inner,
-                ctx,
+                op,
                 &params.session_id,
                 &state_snapshot.model,
                 &project_config,

@@ -111,20 +111,11 @@ pub(super) async fn push_progress(progress: Option<&WaitProgress>, rows: &[WaitR
             activity: row.activity.clone(),
         })
         .collect();
-    if let Err(error) = progress
-        .updates
-        .emit(
-            progress.session_id.clone(),
-            SessionUpdate::ToolProgress {
-                prompt_id: progress.prompt_id.clone(),
-                tool_call_id: progress.tool_call_id.clone(),
-                rows,
-            },
-        )
-        .await
-    {
-        tracing::warn!(%error, "子代理等待进度推送失败");
-    }
+    progress.op.emit(SessionUpdate::ToolProgress {
+        prompt_id: progress.prompt_id.clone(),
+        tool_call_id: progress.tool_call_id.clone(),
+        rows,
+    });
 }
 
 pub(super) fn wait_result(

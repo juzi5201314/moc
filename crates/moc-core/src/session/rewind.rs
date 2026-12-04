@@ -106,9 +106,17 @@ impl SessionTable {
                 .cloned()
                 .collect()
         };
-        self.rewrite(session_id, kept).await?;
+        self.rewrite_with_reason(
+            session_id,
+            kept,
+            moc_protocol::methods::HistoryResetReason::Rewind,
+        )
+        .await?;
         if !tail.is_empty() {
-            record.rewind_stash.lock().push(tail.into());
+            record
+                .rewind_stash
+                .lock()
+                .push(std::sync::Arc::new(tail.into()));
         }
         if !new_orphans.is_empty() {
             let ids = {
@@ -167,11 +175,17 @@ impl SessionTable {
             if remainder.is_empty() {
                 stash.pop();
             } else {
-                *stash.last_mut().expect("栈顶已校验非空") = remainder.into();
+                *stash.last_mut().expect("栈顶已校验非空") =
+                    std::sync::Arc::new(remainder.into());
             }
             restored
         };
-        self.rewrite(session_id, entries.clone()).await?;
+        self.rewrite_with_reason(
+            session_id,
+            entries.clone(),
+            moc_protocol::methods::HistoryResetReason::Redo,
+        )
+        .await?;
         // 接回来的条目重新引用了子代理，摘掉对应孤儿标记；剩余仍被截断的继续标记。
         let ids = {
             let refs = entries::referenced_agent_ids(&entries);
@@ -274,7 +288,12 @@ impl SessionTable {
                 .cloned()
                 .collect()
         };
-        self.rewrite(session_id, kept).await?;
+        self.rewrite_with_reason(
+            session_id,
+            kept,
+            moc_protocol::methods::HistoryResetReason::Reask,
+        )
+        .await?;
         if !new_orphans.is_empty() {
             let ids = {
                 let mut marks = record.orphaned_agents.lock();

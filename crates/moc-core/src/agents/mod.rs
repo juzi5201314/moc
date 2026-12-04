@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use moc_llm::{FinishReason, Message};
-use moc_protocol::UpdateSink;
 use moc_protocol::methods::{
     AgentInfo, AgentMessageMeta, AgentStatus, AgentWaitEntry, SessionInfo,
 };
@@ -174,6 +173,7 @@ mod waiting;
 pub(crate) use waiting::wait;
 mod roster;
 pub(crate) use roster::list;
+pub(crate) use roster::list_agents_only;
 use roster::peers;
 pub(crate) use roster::status_word;
 pub(crate) use roster::stop;
@@ -293,8 +293,7 @@ struct WaitSnapshot {
 
 /// 运行中 `wait_agent` 的进度推送目标。
 pub(crate) struct WaitProgress {
-    pub updates: UpdateSink,
-    pub session_id: String,
+    pub op: crate::service::operation::OperationContext,
     pub prompt_id: String,
     pub tool_call_id: String,
 }

@@ -41,7 +41,7 @@ pub struct SkillsCompactParams {
     pub action: SkillsCompactAction,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillsCompactResult {
     pub compressed: usize,
     pub skipped: usize,
@@ -73,30 +73,15 @@ impl Method for SkillsCancel {
 }
 impl ClientRequest for SkillsCancel {}
 
-/// 仅发送到发起连接的临时进度，不属于 session/update，不写入会话。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SkillsProgressPhase {
-    Generating,
-    Committing,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SkillsProgressParams {
-    pub phase: SkillsProgressPhase,
-    /// 已完成生成并通过校验的数量，尚未发布缓存。
-    pub completed: usize,
-    pub total: usize,
-    pub skipped: usize,
-}
+/// 全局技能摘要压缩进度与终态广播载荷（复用 [`super::lifecycle::SkillsCompactSnapshot`]）。
+pub type SkillsProgressParams = super::lifecycle::SkillsCompactSnapshot;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SkillsProgress;
 impl Method for SkillsProgress {
     const NAME: &'static str = "skills/progress";
     type Params = SkillsProgressParams;
-    type Result = ();
+    type Result = super::Empty;
     crate::method::json_codec!();
 }
 impl ServerNotification for SkillsProgress {}

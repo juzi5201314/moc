@@ -25,6 +25,7 @@ async fn message_routes_running_as_injected_and_idle_as_woken() {
     let harness = harness(&upstream).await;
     let parent_id = harness.session(moc_protocol::SessionEngine::Standard).await;
     let child_id = spawn_child(&harness, &parent_id, "SLOW_TASK").await;
+    support::attach_control(&harness.client, &child_id).await;
 
     let first = message_agent(&harness, &parent_id, &child_id, "INJECT_TEXT")
         .await
@@ -237,6 +238,7 @@ async fn injected_message_during_closing_window_is_answered() {
     let harness = harness(&upstream).await;
     let parent_id = harness.session(moc_protocol::SessionEngine::Standard).await;
     let child_id = spawn_child(&harness, &parent_id, "SLOW_TASK").await;
+    support::attach_control(&harness.client, &child_id).await;
 
     let receipt = message_agent(&harness, &parent_id, &child_id, "PARENT_LATE")
         .await
@@ -340,6 +342,7 @@ async fn from_user_message_writes_plain_user_entries_and_rejects_broadcast() {
     let harness = harness(&upstream).await;
     let parent_id = harness.session(moc_protocol::SessionEngine::Standard).await;
     let child_id = spawn_child(&harness, &parent_id, "SLOW_TASK").await;
+    support::attach_control(&harness.client, &child_id).await;
 
     // from_user 不允许广播或发往 parent。
     assert!(

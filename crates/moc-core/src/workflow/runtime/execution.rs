@@ -12,7 +12,6 @@ use crate::workflow::engine::EngineRequest;
 use crate::workflow::engine::ScriptState;
 use crate::workflow::engine::Step;
 use crate::workflow::runtime::WorkflowDriver;
-use moc_protocol::UpdateSink;
 use moc_ptc_protocol::wire::HostCompletion;
 use moc_ptc_protocol::wire::WorkflowGuestMessage;
 use moc_ptc_protocol::wire::WorkflowHostMessage;
@@ -35,7 +34,6 @@ impl WorkflowManager {
         handle: &Arc<RunHandle>,
         compiled: CompiledWorkflow,
         mut rx: tokio::sync::mpsc::UnboundedReceiver<WorkflowHostMessage>,
-        sink: UpdateSink,
     ) -> Result<(), CoreError> {
         // —— spawn worker ——
         let (program, args) = worker_command(&self.inner)?;
@@ -170,7 +168,6 @@ impl WorkflowManager {
         let _ = writer.await;
         // 终态落盘 + 主会话投递。
         self.persist_terminal(handle);
-        let _ = sink;
         Ok(())
     }
 

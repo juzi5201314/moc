@@ -167,7 +167,7 @@ pub(super) fn task_message(state: &SessionState, end: usize) -> Option<Message> 
 pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
     let SoftInput {
         inner,
-        ctx,
+        op,
         state,
         config,
         model,
@@ -266,7 +266,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
             ));
         }
         let raw = sampler
-            .sample(&ctx.cancel(), &messages, &prompt, Some(output_tokens))
+            .sample(&op.cancel, &messages, &prompt, Some(output_tokens))
             .await?;
         match accept(&raw, recap_budget) {
             Ok(mut summary) => {

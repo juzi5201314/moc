@@ -371,10 +371,11 @@ impl FillHoleTool {
                         kind: moc_protocol::WorkflowApprovalKind::HoleFill,
                         new_commands: Some(new_commands),
                     };
-                    let rx = manager.request_approval(approval, &ctx.request.updates());
-                    let decision = rx
+                    let op = ctx.op.with_cancel(ctx.cancel.clone());
+                    let decision = manager
+                        .request_approval(&op, approval)
                         .await
-                        .map_err(|_| ToolError::new("E_CANCELLED", "approval channel closed"))?;
+                        .map_err(|_| ToolError::new("E_CANCELLED", "approval cancelled"))?;
                     match decision {
                         moc_protocol::WorkflowDecision::Approve { .. } => {}
                         moc_protocol::WorkflowDecision::Reject { feedback } => {
@@ -798,10 +799,11 @@ async fn launch_flow(
         new_commands: None,
     };
     let defaults = approval.defaults.clone();
-    let rx = manager.request_approval(approval, &ctx.request.updates());
-    let decision = rx
+    let op = ctx.op.with_cancel(ctx.cancel.clone());
+    let decision = manager
+        .request_approval(&op, approval)
         .await
-        .map_err(|_| ToolError::new("E_CANCELLED", "approval channel closed"))?;
+        .map_err(|_| ToolError::new("E_CANCELLED", "approval cancelled"))?;
     // 决策落地：TUI 回传完整 defaults、Web 只回传改动项——服务端统一只保留
     // 与 defaults 不同的条目（未改动的 role 不能被钉死，否则 persona.model /
     // subagent_model / ref 重映射全部失效）；"inherit" 视为无覆盖。
@@ -866,13 +868,15 @@ async fn launch_flow(
     drop(state);
     let policy = ctx.sandbox_policy();
     let cwd = ctx.cwd.clone();
-    let request = ctx.request.clone();
-    let updates = ctx.request.updates();
+    let capabilities = ctx
+        .core
+        .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
+        .await;
     // run 的取消父级必须挂在 shutdown/会话级：`ctx.cancel` 是请求级 token，
     // create_workflow 所在的 prompt 一返回就会误杀后台 run（与 spawn_agent 同坑）。
     let cancel = ctx.core.shutdown.child_token();
     manager
-        .launch(meta, compiled, request, cwd, policy, updates, cancel)
+        .launch(meta, compiled, capabilities, cwd, policy, cancel)
         .await
         .map_err(tool_err)?;
     wf_outcome(json!({
@@ -891,16 +895,12 @@ async fn resume_run(
     let (meta, compiled) = manager.prepare_resume(run_id).map_err(tool_err)?;
     let policy = ctx.sandbox_policy();
     let cancel = ctx.core.shutdown.child_token();
+    let capabilities = ctx
+        .core
+        .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
+        .await;
     manager
-        .launch(
-            meta,
-            compiled,
-            ctx.request.clone(),
-            ctx.cwd.clone(),
-            policy,
-            ctx.request.updates(),
-            cancel,
-        )
+        .launch(meta, compiled, capabilities, ctx.cwd.clone(), policy, cancel)
         .await
         .map_err(tool_err)?;
     wf_outcome(json!({"run_id": run_id, "status": "running", "resumed": true}))

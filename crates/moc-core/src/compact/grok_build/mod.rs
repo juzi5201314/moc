@@ -11,7 +11,7 @@ pub(crate) mod reminder;
 use std::time::Duration;
 
 use moc_llm::{Message, Role, ToolDef};
-use moc_protocol::RequestContext;
+use crate::service::operation::OperationContext;
 
 use crate::ResolvedModel;
 use crate::config::ResolvedConfig;
@@ -48,7 +48,7 @@ fn retry_delay(model: &ResolvedModel) -> Duration {
 
 pub(crate) struct GrokBuildContext<'a> {
     pub inner: &'a CoreInner,
-    pub ctx: &'a RequestContext,
+    pub op: &'a OperationContext,
     pub state: &'a SessionState,
     pub config: &'a ResolvedConfig,
     pub model: &'a ResolvedModel,
@@ -65,7 +65,7 @@ pub(crate) async fn compact(
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
     let GrokBuildContext {
         inner,
-        ctx,
+        op,
         state,
         config,
         model,
@@ -75,7 +75,7 @@ pub(crate) async fn compact(
         instructions,
         budget,
     } = input;
-    let cancel = ctx.cancel();
+    let cancel = op.cancel.clone();
     let messages = super::replay::model_messages(state, None, Some(model));
     if messages.is_empty() && state.summary.is_none() {
         return Err(CoreError::ContextOverflow(

@@ -27,13 +27,18 @@ impl App {
         self.scroll_offset = 0;
     }
 
-    pub fn update_skills_compaction(&mut self, progress: &moc_protocol::SkillsProgressParams) {
+    pub fn update_skills_compaction(&mut self, progress: &moc_protocol::SkillsCompactSnapshot) {
         if !self.skills_compacting || self.cancel_requested {
             return;
         }
         let stage = match progress.phase {
-            moc_protocol::SkillsProgressPhase::Generating => t!("tui.skills.phase_generate"),
-            moc_protocol::SkillsProgressPhase::Committing => t!("tui.skills.phase_commit"),
+            moc_protocol::SkillsCompactStatePhase::Preparing => t!("tui.skills.op_prepare"),
+            moc_protocol::SkillsCompactStatePhase::Generating => t!("tui.skills.phase_generate"),
+            moc_protocol::SkillsCompactStatePhase::Committing => t!("tui.skills.phase_commit"),
+            moc_protocol::SkillsCompactStatePhase::Cleaning => t!("tui.skills.op_cleanup"),
+            moc_protocol::SkillsCompactStatePhase::Done
+            | moc_protocol::SkillsCompactStatePhase::Cancelled
+            | moc_protocol::SkillsCompactStatePhase::Failed => return,
         };
         self.replace_skills_note(
             t!(

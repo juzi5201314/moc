@@ -394,6 +394,7 @@ async fn background_job_during_last_request(
             .client
             .call::<SessionCancel>(SessionCancelParams {
                 session_id: id.clone(),
+                operation_id: None,
             })
             .await
             .unwrap();
@@ -489,7 +490,8 @@ async fn cancel_manual_bash_reaps_process_and_unlocks_session() {
         harness
             .client
             .call::<SessionCancel>(SessionCancelParams {
-                session_id: id.clone()
+                session_id: id.clone(),
+                operation_id: None,
             })
             .await
             .unwrap()

@@ -78,7 +78,7 @@ pub(super) async fn session_workflow_approve(
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     let manager = workflow_manager(&core.inner, &record).await;
     manager
-        .resolve_approval(&params.request_id, params.decision, &ctx.updates())
+        .resolve_approval(&params.request_id, params.decision)
         .map_err(to_rpc)?;
     Ok(moc_protocol::WorkflowAck {
         session_id: params.session_id,
@@ -189,14 +189,16 @@ pub(super) async fn session_workflow_resume(
             runtime.sandbox_scratch.clone(),
         )
     };
+    let capabilities = core
+        .inner
+        .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
     manager
         .launch(
             meta,
             compiled,
-            ctx.clone(),
+            capabilities,
             cwd_path,
             policy,
-            ctx.updates(),
             core.inner.shutdown.child_token(),
         )
         .await

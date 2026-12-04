@@ -106,6 +106,9 @@ pub async fn run(core: Arc<Core>, opts: TuiOptions) -> anyhow::Result<()> {
 mod bootstrap;
 use bootstrap::bootstrap;
 use bootstrap::init_logging;
+pub(crate) use bootstrap::attach_and_notify;
+use bootstrap::load_and_attach_session;
+#[cfg(test)]
 use bootstrap::load_display_session;
 use bootstrap::load_mutation_page;
 use bootstrap::refresh_git_branch;
@@ -534,6 +537,33 @@ async fn event_loop(
                     }
                     Some(AppEvent::Notice(message)) => app.set_notice(message),
                     Some(AppEvent::SkillsProgress(update)) => app.update_skills_compaction(&update),
+                    Some(AppEvent::SessionAttached {
+                        session_id,
+                        subscription_id,
+                        pending_interactions,
+                    }) => {
+                        if let Some(old_sub) = app
+                            .attached_sessions
+                            .insert(session_id.clone(), subscription_id.clone())
+                            && old_sub != subscription_id
+                        {
+                            let client = connection.client.clone();
+                            let sid = session_id.clone();
+                            tokio::spawn(async move {
+                                let _ = client
+                                    .call::<moc_protocol::SessionDetach>(
+                                        moc_protocol::SessionDetachParams {
+                                            session_id: sid,
+                                            subscription_id: old_sub,
+                                        },
+                                    )
+                                    .await;
+                            });
+                        }
+                        for interaction in pending_interactions {
+                            updates::enqueue_interaction(app, connection, interaction);
+                        }
+                    }
                     Some(AppEvent::SkillsCompacted(result)) => {
                         let succeeded = result.is_ok();
                         app.finish_skills_compaction(result);
@@ -657,6 +687,7 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     let id = info.id.clone();
     let lock_holder = info.lock.clone();
     app.switch_session(info, blocks);
+    bootstrap::detach_unused_subscriptions(app, connection);
     app.goal = goal;
     app.read_only = read_only;
     if read_only {
@@ -722,6 +753,7 @@ fn apply_request_modal(app: &mut App, event: AppEvent) {
 }
 
 fn apply_session_closed(app: &mut App, session_id: &str) {
+    app.attached_sessions.remove(session_id);
     app.cancel_session_modals(session_id);
     app.btw.clear(session_id);
     if app

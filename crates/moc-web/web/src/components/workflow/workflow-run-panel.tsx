@@ -35,6 +35,8 @@ import type { WorkflowRunView } from "@/store/workflow";
 import {
   openWorkflowRun,
   refreshWorkflowRun,
+  selectSessionWorkflow,
+  setWorkflowRunList,
   useWorkflow,
   workflowArtifact,
   workflowResume,
@@ -285,14 +287,14 @@ ${source}
 export function WorkflowRunsPanel({ sessionId }: { sessionId: string }) {
   const t = useT();
   const isDraft = sessionId === "draft-session";
-  const runList = useWorkflow((s) => s.runList);
+  const runList = useWorkflow((s) => selectSessionWorkflow(s, sessionId).runList);
   const [loading, setLoading] = useState(false);
 
   const reload = () => {
     if (isDraft) return;
     setLoading(true);
     void workflowRuns(sessionId)
-      .then((runs) => useWorkflow.setState({ runList: runs }))
+      .then((runs) => setWorkflowRunList(sessionId, runs))
       .catch((error) => toast.error(t("slash.runs_failed", { error: String(error) })))
       .finally(() => setLoading(false));
   };
@@ -343,7 +345,7 @@ export function WorkflowRunTabView({ sessionId, runId }: { sessionId: string; ru
   const t = useT();
   const isDraft = sessionId === "draft-session";
   const readOnly = useTranscript((s) => s.bySession[sessionId]?.readOnly ?? true);
-  const view = useWorkflow((s) => s.runs[runId]);
+  const view = useWorkflow((s) => selectSessionWorkflow(s, sessionId).runs[runId]);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(!view);
   const [error, setError] = useState<string | null>(null);
@@ -361,7 +363,7 @@ export function WorkflowRunTabView({ sessionId, runId }: { sessionId: string; ru
   // biome-ignore lint/correctness/useExhaustiveDependencies: 恢复持久化标签或打开新 run 时拉快照
   useEffect(() => {
     if (isDraft) return;
-    if (!useWorkflow.getState().runs[runId]) loadSnapshot();
+    if (!selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId]) loadSnapshot();
     else setLoading(false);
   }, [isDraft, sessionId, runId]);
 

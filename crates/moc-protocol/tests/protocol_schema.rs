@@ -50,6 +50,7 @@ where
     out.insert(M::NAME.into(), entry::<M>(generator));
 }
 
+#[allow(dead_code)]
 fn server_request<M>(generator: &mut SchemaGenerator, out: &mut BTreeMap<String, Value>)
 where
     M: Method + ServerRequest,
@@ -72,7 +73,7 @@ where
 fn register_all(
     generator: &mut SchemaGenerator,
     client_map: &mut BTreeMap<String, Value>,
-    server_req: &mut BTreeMap<String, Value>,
+    _server_req: &mut BTreeMap<String, Value>,
     server_ntf: &mut BTreeMap<String, Value>,
 ) {
     // agent.rs
@@ -81,8 +82,6 @@ fn register_all(
     client::<AgentMessage>(generator, client_map);
     client::<AgentStop>(generator, client_map);
     client::<AgentWait>(generator, client_map);
-    // ask.rs
-    server_request::<SessionRequestAsk>(generator, server_req);
     // bash.rs
     client::<SessionBash>(generator, client_map);
     // browser.rs
@@ -93,7 +92,6 @@ fn register_all(
     // btw.rs
     client::<SessionBtw>(generator, client_map);
     client::<SessionBtwCancel>(generator, client_map);
-    server_notification::<BtwUpdateMethod>(generator, server_ntf);
     // chart.rs
     client::<ChartAnalyze>(generator, client_map);
     // config.rs
@@ -116,14 +114,19 @@ fn register_all(
     client::<JobReadOutput>(generator, client_map);
     client::<JobBackground>(generator, client_map);
     client::<JobKill>(generator, client_map);
+    // lifecycle.rs
+    client::<ClientUpdateCapabilities>(generator, client_map);
+    client::<SessionAttach>(generator, client_map);
+    client::<SessionDetach>(generator, client_map);
+    client::<SessionInteractionReply>(generator, client_map);
+    server_notification::<SessionSubscriptionLagged>(generator, server_ntf);
+    server_notification::<SessionStatusUpdated>(generator, server_ntf);
     // management.rs
     client::<ConfigManage>(generator, client_map);
     // mcp.rs
     client::<McpList>(generator, client_map);
     client::<McpReconnect>(generator, client_map);
     server_notification::<McpStatusUpdated>(generator, server_ntf);
-    // permission.rs
-    server_request::<SessionRequestPermission>(generator, server_req);
     // plan.rs
     client::<SessionPlanMode>(generator, client_map);
     client::<SessionPlanApprove>(generator, client_map);
@@ -617,12 +620,32 @@ fn build_schema() -> (Value, BTreeMap<String, (String, &'static str)>) {
     (schema, scanned)
 }
 
+fn sort_json(value: Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(sort_json).collect()),
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map
+                .into_iter()
+                .map(|(k, v)| (k, sort_json(v)))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut out = serde_json::Map::with_capacity(entries.len());
+            for (k, v) in entries {
+                out.insert(k, v);
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
 #[test]
 fn protocol_schema_is_fresh() {
     let (schema, _) = build_schema();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(SCHEMA);
     if std::env::var_os("MOC_UPDATE_SCHEMA").is_some() {
-        let generated = serde_json::to_string_pretty(&schema).expect("JSON") + "\n";
+        let sorted = sort_json(schema);
+        let generated = serde_json::to_string_pretty(&sorted).expect("JSON") + "\n";
         fs::write(&path, &generated).expect("schema 可写");
         return;
     }

@@ -34,7 +34,7 @@ import { useSessionMeta } from "@/store/session-meta";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
-import { useWorkflow } from "@/store/workflow";
+import { selectSessionWorkflow, setWorkflowApprovalOpen, useWorkflow } from "@/store/workflow";
 import "@/store/browser";
 import "@/store/connection";
 import "@/store/dispatch";
@@ -55,11 +55,10 @@ export function App() {
   const featuresOpen = useUi((state) => state.features);
   const doctorOpen = useUi((state) => state.doctor);
   const monitorOpen = useUi((state) => state.monitor);
-  const wfApproval = useWorkflow((s) => s.approvals[0] ?? null);
-  const wfApprovalOpen = useWorkflow((s) => s.approvalOpen);
-
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
+  const wfApproval = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvals[0] ?? null);
+  const wfApprovalOpen = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvalOpen);
   const focusedStack = useUi((state) => state.focusedAgents[sessionId]) ?? EMPTY_FOCUS_STACK;
   const focusedAgentId = focusedStack.at(-1) ?? null;
   const focusedParentId =
@@ -188,7 +187,7 @@ export function App() {
             sessionId={sessionId}
             approval={wfApproval}
             open={wfApprovalOpen && wfApproval !== null}
-            onOpenChange={(open) => useWorkflow.setState({ approvalOpen: open })}
+            onOpenChange={(open) => setWorkflowApprovalOpen(sessionId, open)}
           />
           <WorkspacePicker />
           <CommandPalette />

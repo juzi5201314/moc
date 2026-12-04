@@ -797,6 +797,15 @@ impl Modal {
         }
     }
 
+    /// 授权与提问对应的 `request_id`，用于 `InteractionResolved` 精准定位并收起。
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Permission { params, .. } => Some(&params.request_id),
+            Self::Ask { params, .. } => Some(&params.request_id),
+            _ => None,
+        }
+    }
+
     /// 标题行。
     pub fn title(&self) -> String {
         match self {

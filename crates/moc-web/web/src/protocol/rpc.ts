@@ -7,18 +7,15 @@
 import { t } from "@/lib/i18n";
 import { ErrorCode, RpcError } from "./errors";
 import {
-  type AskParams,
-  type AskResult,
   BTW_UPDATE_TYPES,
-  type BtwUpdateParams,
   type InitializeResult,
   type McpStatusSnapshot,
-  type PermissionRequestParams,
-  type PermissionResult,
   PROTOCOL_VERSION,
   SESSION_UPDATE_TYPES,
+  type SessionStatusSummary,
+  type SessionSubscriptionLaggedParams,
   type SessionUpdateParams,
-  type SkillsProgressParams,
+  type SkillsCompactSnapshot,
   type WebStateDocument,
 } from "./types";
 
@@ -42,15 +39,16 @@ const RECONNECT_MAX_MS = 8000;
 
 type NotificationMap = {
   "session/update": SessionUpdateParams;
-  "session/btw_update": BtwUpdateParams;
-  "skills/progress": SkillsProgressParams;
+  "session/status_updated": SessionStatusSummary;
+  "session/subscription_lagged": SessionSubscriptionLaggedParams;
+  "skills/progress": SkillsCompactSnapshot;
   "web/state_updated": WebStateDocument;
   "mcp/status_updated": McpStatusSnapshot;
 };
 
+// 2.0 协议已取消服务端→前端反向请求；保留空索引签名供 `schema.test.ts` 双向对账。
 type RequestMap = {
-  "session/request_permission": [PermissionRequestParams, PermissionResult];
-  "session/request_ask": [AskParams, AskResult];
+  [method: string]: [unknown, unknown];
 };
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: RpcError) => void };
@@ -133,7 +131,7 @@ export class RpcClient {
     return () => handlers.delete(entry);
   }
 
-  onRequest<M extends keyof RequestMap>(
+  onRequest<M extends keyof RequestMap & string>(
     method: M,
     handler: (params: RequestMap[M][0]) => Promise<RequestMap[M][1]>,
   ): void {
@@ -257,15 +255,25 @@ export class RpcClient {
   private dispatchNotification(method: string, params: unknown): void {
     const handlers = this.notificationHandlers.get(method);
     if (!handlers || !params || typeof params !== "object") return;
-    const update = "update" in params ? params.update : undefined;
-    const type =
-      update && typeof update === "object" && "type" in update && typeof update.type === "string"
-        ? update.type
-        : null;
-    if (method === "session/update" && (!type || !Object.hasOwn(SESSION_UPDATE_TYPES, type)))
-      return;
-    if (method === "session/btw_update" && (!type || !Object.hasOwn(BTW_UPDATE_TYPES, type)))
-      return;
+    if (method === "session/update") {
+      const update = "update" in params ? params.update : undefined;
+      const type =
+        update && typeof update === "object" && "type" in update && typeof update.type === "string"
+          ? update.type
+          : null;
+      if (!type || !Object.hasOwn(SESSION_UPDATE_TYPES, type)) return;
+      if (type === "btw_event") {
+        const inner =
+          "update" in (update as Record<string, unknown>)
+            ? (update as { update?: unknown }).update
+            : undefined;
+        const innerType =
+          inner && typeof inner === "object" && "type" in inner && typeof inner.type === "string"
+            ? inner.type
+            : null;
+        if (!innerType || !Object.hasOwn(BTW_UPDATE_TYPES, innerType)) return;
+      }
+    }
     for (const handler of handlers) (handler as (params: unknown) => void)(params);
   }
 

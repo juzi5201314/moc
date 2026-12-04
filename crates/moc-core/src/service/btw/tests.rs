@@ -4,8 +4,8 @@ use super::*;
 use crate::Core;
 use crate::session::entries::SessionOrigin;
 use moc_protocol::methods::{
-    BtwCancelParams, BtwUpdateMethod, BtwUpdateParams, ClientInfo, SessionBtw, SessionBtwCancel,
-    SessionEngine, SessionPermission, SessionUpdateMethod,
+    BtwCancelParams, ClientInfo, SessionAttach, SessionAttachMode, SessionAttachParams, SessionBtw,
+    SessionBtwCancel, SessionEngine, SessionPermission, SessionUpdate, SessionUpdateMethod,
 };
 use moc_protocol::{ClientBuilder, ClientHandle, Server, ServerConnection, transport};
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ struct Harness {
     connection: ServerConnection,
     record: Arc<crate::session::SessionRecord>,
     session_id: String,
-    updates: tokio::sync::mpsc::UnboundedReceiver<BtwUpdateParams>,
+    updates: tokio::sync::mpsc::UnboundedReceiver<(String, u64, BtwUpdate)>,
     main_updates: Arc<parking_lot::Mutex<Vec<moc_protocol::methods::SessionUpdate>>>,
 }
 
@@ -77,17 +77,36 @@ impl Harness {
             version: "1".into(),
             frontend: "test".into(),
         })
-        .on_notification::<BtwUpdateMethod, _, _>(move |params, _| {
-            sender.send(params).unwrap();
-            std::future::ready(())
-        })
         .on_notification::<SessionUpdateMethod, _, _>(move |params, _| {
-            main_sink.lock().push(params.update);
+            match params.update {
+                SessionUpdate::BtwEvent {
+                    request_id, update, ..
+                } => {
+                    let _ = sender.send((params.session_id, request_id, update));
+                }
+                other => {
+                    main_sink.lock().push(other);
+                }
+            }
             std::future::ready(())
         })
         .connect(client_side)
         .await
         .unwrap();
+        client
+            .call::<SessionAttach>(SessionAttachParams {
+                session_id: info.id.clone(),
+                mode: SessionAttachMode::Observe,
+                fallback_observe: false,
+                include_history: false,
+                max_entries: None,
+                max_message_bytes: None,
+                redo_page: None,
+                plan_page: None,
+                full_messages: false,
+            })
+            .await
+            .unwrap();
         Self {
             _root: root,
             core,
@@ -126,13 +145,14 @@ impl Harness {
     }
 
     async fn event(&mut self) -> BtwUpdate {
-        let update = tokio::time::timeout(Duration::from_secs(3), self.updates.recv())
-            .await
-            .expect("旁路应及时推送更新")
-            .expect("通知通道应保持连接");
-        assert_eq!(update.session_id, self.session_id);
-        assert_eq!(update.request_id, 7);
-        update.update
+        let (session_id, request_id, update) =
+            tokio::time::timeout(Duration::from_secs(3), self.updates.recv())
+                .await
+                .expect("旁路应及时推送更新")
+                .expect("通知通道应保持连接");
+        assert_eq!(session_id, self.session_id);
+        assert_eq!(request_id, 7);
+        update
     }
 
     async fn cancel(&self) {
@@ -140,7 +160,8 @@ impl Harness {
             .client
             .call::<SessionBtwCancel>(BtwCancelParams {
                 session_id: self.session_id.clone(),
-                request_id: 7,
+                operation_id: None,
+                request_id: Some(7),
             })
             .await
             .unwrap();
@@ -221,6 +242,8 @@ async fn readonly_snapshot_works_while_main_lock_is_held_and_never_loads_hosts()
             "不得消费的主提醒".into(),
         ));
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     // 新建会话时会预热该目录的 MCP；旁路本身不得再加载任何管理器。
     let mcp_before = h.core.inner.mcp_managers.lock().await.len();
     let lock = h.record.try_prompt_lock().expect("模拟主提示占用");
@@ -291,6 +314,8 @@ async fn rejects_empty_or_excess_history_before_calling_provider() {
     let upstream = MockServer::builder().start().await;
     let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     for mut params in [h.params(" \n\t"), h.params("正常问题")] {
         if !params.question.trim().is_empty() {
             params.history = (0..=MAX_BTW_HISTORY_TURNS)
@@ -346,6 +371,8 @@ async fn budget_drops_whole_oldest_turns_and_never_compacts_main_context() {
     // 真实请求的主视图溢出同样在发 HTTP 之前失败，且不更新状态。
     h.append(Message::user_text("长".repeat(100_000))).await;
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     let error = h
         .client
         .call::<SessionBtw>(h.params("简问"))
@@ -369,6 +396,8 @@ async fn clm_snapshot_uses_live_context_instead_of_raw_transcript() {
         state.clm_context = Some("当前 CLM 工作视图".into());
     }
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     h.client
         .call::<SessionBtw>(h.params("当前在做什么"))
         .await
@@ -400,6 +429,8 @@ async fn tool_calls_fail_explicitly_without_execution_or_retry() {
         .await;
     let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     let error = h
         .client
         .call::<SessionBtw>(h.params("写入文件"))
@@ -429,6 +460,8 @@ async fn provider_wait_is_cancellable_without_releasing_the_main_permit() {
         .await
         .unwrap();
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     let params = h.params("等待中的旁路");
     let client = h.client.clone();
     let running = tokio::spawn(async move { client.call::<SessionBtw>(params).await.unwrap() });
@@ -513,6 +546,8 @@ async fn stream_cancel_returns_partial_text_and_releases_provider_slot() {
     });
     let mut h = Harness::new(&url, "openai_chat", "").await;
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     let client = h.client.clone();
     let params = h.params("持续回答");
     let running = tokio::spawn(async move { client.call::<SessionBtw>(params).await.unwrap() });
@@ -577,7 +612,8 @@ async fn same_session_second_btw_is_busy_and_wrong_cancel_is_ignored() {
         .client
         .call::<SessionBtwCancel>(BtwCancelParams {
             session_id: h.session_id.clone(),
-            request_id: 99,
+            operation_id: None,
+            request_id: Some(99),
         })
         .await
         .unwrap();
@@ -615,6 +651,8 @@ async fn stream_guard_discards_loop_without_touching_main_guard_or_retrying() {
     );
     *runtime.guard.lock() = Some(Arc::clone(&guard));
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     let result = h
         .client
         .call::<SessionBtw>(h.params("产生循环"))
@@ -647,6 +685,8 @@ async fn automatic_retry_replaces_partial_btw_without_main_updates() {
     let mut h = Harness::new(&upstream.uri(), "openai_chat", &extra).await;
     h.record.state.lock().await.model = "retry/model:off".into();
     let before = h.unchanged_snapshot().await;
+    // 清空前置 `h.append` 夹具写入触发的提交通知，只验证 `session/btw` 本身不发主会话更新。
+    h.main_updates.lock().clear();
     let result = h
         .client
         .call::<SessionBtw>(h.params("重试旁路"))
@@ -656,8 +696,8 @@ async fn automatic_retry_replaces_partial_btw_without_main_updates() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let mut preview = String::new();
     let mut reset_after_partial = false;
-    while let Ok(update) = h.updates.try_recv() {
-        match update.update {
+    while let Ok((_, _, update)) = h.updates.try_recv() {
+        match update {
             BtwUpdate::Waiting => {
                 reset_after_partial |= preview == "失败草稿";
                 preview.clear();

@@ -548,7 +548,16 @@ impl Renderer {
             | SessionUpdate::JobOutput { .. }
             | SessionUpdate::ToolPreview { .. }
             | SessionUpdate::ToolPreviewsResolved { .. }
-            | SessionUpdate::BrowserActionHint { .. } => {}
+            | SessionUpdate::BrowserActionHint { .. }
+            | SessionUpdate::OperationStarted { .. }
+            | SessionUpdate::OperationFinished { .. }
+            | SessionUpdate::UserMessageCommitted { .. }
+            | SessionUpdate::AssistantResponseCommitted { .. }
+            | SessionUpdate::HistoryReset { .. }
+            | SessionUpdate::InteractionRequested { .. }
+            | SessionUpdate::InteractionResolved { .. }
+            | SessionUpdate::BtwEvent { .. }
+            | SessionUpdate::SessionUnloaded => {}
         }
     }
 }

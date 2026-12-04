@@ -7,10 +7,11 @@ use moc_core::{Core, CoreConfig, PtcWorkerCommand, resolve_models};
 use moc_i18n::t;
 use moc_protocol::features::FeatureStates;
 use moc_protocol::methods::{
-    ClientCapabilities, ClientInfo, ConfigGet, ConfigGetParams, McpServerPhase, McpStatusUpdated,
-    PlanAction, SessionAutonomy, SessionInfo, SessionList, SessionListParams, SessionLoad,
-    SessionLoadParams, SessionModelOverflowAction, SessionNew, SessionNewParams,
-    SessionPlanApprove, SessionPlanApproveParams, SessionRequestAsk, SessionRequestPermission,
+    ClientCapabilities, ClientInfo, ConfigGet, ConfigGetParams, InteractionAnswer,
+    InteractionPayload, InteractionResolution, McpServerPhase, McpStatusUpdated, SessionAttach,
+    SessionAttachMode, SessionAttachParams, SessionDetach, SessionDetachParams, SessionInfo,
+    SessionInteractionReply, SessionInteractionReplyParams, SessionList, SessionListParams,
+    SessionLoad, SessionLoadParams, SessionModelOverflowAction, SessionNew, SessionNewParams,
     SessionSetModel, SessionSetModelParams, SessionUpdate, SessionUpdateMethod,
 };
 use moc_protocol::{ClientBuilder, ClientHandle, RpcError, RpcErrorCode, ServerOptions};
@@ -309,6 +310,11 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
     // 通知回调在 client 建立前注册；槽位在握手完成后填充。
     let notification_client = Arc::new(std::sync::Mutex::new(Option::<ClientHandle>::None));
     let update_client = Arc::clone(&notification_client);
+    let active_interactions = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+        String,
+        tokio::sync::oneshot::Sender<()>,
+    >::new()));
+    let update_interactions = Arc::clone(&active_interactions);
     // 交互 REPL 下对首次出现的 MCP 配置错误或连接失败做一次去重提示；print 模式静默，不污染输出流。
     let mcp_reported = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
         String,
@@ -320,41 +326,134 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
         frontend: if args.print { "print" } else { "tui" }.into(),
     })
     .capabilities(ClientCapabilities {
-        // print 默认弹不出权限询问（未注册处理器等效拒绝）；给了 --allow-tools 或
-        // --allow-dangerous 就换成非交互的自动应答，按各自边界放行或拒绝。
+        // print 默认弹不出权限询问；给了 --allow-tools 或 --allow-dangerous 就换成非交互自动应答。
         permission_requests: !args.print || !args.allow_tools.is_empty() || args.allow_dangerous,
         ask_requests: !args.print,
     })
     .on_notification::<SessionUpdateMethod, _, _>(move |params, _ctx| {
-        // unattended：计划提交后直接自动批准「压缩并执行」，不等 /approve。
-        if let SessionUpdate::PlanSubmitted { plan } = &params.update
-            && let Some(client) = update_client.lock().expect("notify client slot").clone()
-        {
-            let session_id = params.session_id.clone();
-            let plan_id = plan.plan_id.clone();
-            tokio::spawn(async move {
-                let unattended = client
-                    .call::<SessionLoad>(SessionLoadParams {
-                        omit_auxiliary: false,
-                        session_id: session_id.clone(),
-                        max_entries: Some(0),
-                        read_only: true,
-                    })
-                    .await
-                    .map(|loaded| loaded.session.autonomy == SessionAutonomy::Unattended)
-                    .unwrap_or(false);
-                if unattended {
-                    let _ = client
-                        .call::<SessionPlanApprove>(SessionPlanApproveParams {
-                            session_id,
-                            plan_id,
-                            action: PlanAction::ExecuteCompacted,
-                            execution_engine: None,
-                            execution_model: None,
-                        })
-                        .await;
+        match &params.update {
+            SessionUpdate::InteractionRequested { interaction } => {
+                if let Some(client) = update_client.lock().expect("notify client slot").clone() {
+                    let interaction = (**interaction).clone();
+                    let interaction_id = interaction.interaction_id.clone();
+                    let session_id = interaction.session_id.clone();
+                    let operation_id = interaction.operation_id.clone();
+                    match interaction.payload {
+                        InteractionPayload::Permission { params } => {
+                            let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
+                            update_interactions
+                                .lock()
+                                .expect("活跃交互表")
+                                .insert(interaction_id.clone(), cancel_tx);
+                            let interactions = Arc::clone(&update_interactions);
+                            let input = Arc::clone(&permission_input);
+                            let allow = allow_tools.clone();
+                            tokio::spawn(async move {
+                                let resolution = if print_mode {
+                                    Some(InteractionResolution::Answered {
+                                        answer: InteractionAnswer::Permission {
+                                            result: crate::print::auto_permission(
+                                                &params,
+                                                &allow,
+                                                allow_dangerous,
+                                            ),
+                                        },
+                                    })
+                                } else {
+                                    tokio::select! {
+                                        biased;
+                                        _ = &mut cancel_rx => None,
+                                        _ = tokio::signal::ctrl_c() => Some(InteractionResolution::Cancelled),
+                                        result = permission_prompt(input, params) => Some(match result {
+                                            Ok(result) => InteractionResolution::Answered {
+                                                answer: InteractionAnswer::Permission { result },
+                                            },
+                                            Err(_) => InteractionResolution::Cancelled,
+                                        }),
+                                    }
+                                };
+                                interactions
+                                    .lock()
+                                    .expect("活跃交互表")
+                                    .remove(&interaction_id);
+                                if let Some(resolution) = resolution {
+                                    let _ = client
+                                        .call::<SessionInteractionReply>(
+                                            SessionInteractionReplyParams {
+                                                session_id,
+                                                operation_id: Some(operation_id),
+                                                interaction_id,
+                                                resolution,
+                                            },
+                                        )
+                                        .await;
+                                }
+                            });
+                        }
+                        InteractionPayload::Ask { params } => {
+                            let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
+                            update_interactions
+                                .lock()
+                                .expect("活跃交互表")
+                                .insert(interaction_id.clone(), cancel_tx);
+                            let interactions = Arc::clone(&update_interactions);
+                            let input = Arc::clone(&ask_input);
+                            tokio::spawn(async move {
+                                let resolution = if print_mode {
+                                    Some(InteractionResolution::Unavailable {
+                                        reason: Some(
+                                            "print mode does not support interactive ask".into(),
+                                        ),
+                                    })
+                                } else {
+                                    tokio::select! {
+                                        biased;
+                                        _ = &mut cancel_rx => None,
+                                        _ = tokio::signal::ctrl_c() => Some(InteractionResolution::Cancelled),
+                                        result = ask_prompt(input, params) => Some(match result {
+                                            Ok(result) if result.answers.is_empty() => {
+                                                InteractionResolution::Dismissed
+                                            }
+                                            Ok(result) => InteractionResolution::Answered {
+                                                answer: InteractionAnswer::Ask { result },
+                                            },
+                                            Err(_) => InteractionResolution::Cancelled,
+                                        }),
+                                    }
+                                };
+                                interactions
+                                    .lock()
+                                    .expect("活跃交互表")
+                                    .remove(&interaction_id);
+                                if let Some(resolution) = resolution {
+                                    let _ = client
+                                        .call::<SessionInteractionReply>(
+                                            SessionInteractionReplyParams {
+                                                session_id,
+                                                operation_id: Some(operation_id),
+                                                interaction_id,
+                                                resolution,
+                                            },
+                                        )
+                                        .await;
+                                }
+                            });
+                        }
+                        // WorkflowApproval 仍由 renderer 中的 WorkflowEvent::ApprovalRequested 处理。
+                        InteractionPayload::WorkflowApproval { .. } => {}
+                    }
                 }
-            });
+            }
+            SessionUpdate::InteractionResolved { interaction_id, .. } => {
+                if let Some(cancel_tx) = update_interactions
+                    .lock()
+                    .expect("活跃交互表")
+                    .remove(interaction_id)
+                {
+                    let _ = cancel_tx.send(());
+                }
+            }
+            _ => {}
         }
         update_renderer.handle(params);
         std::future::ready(())
@@ -388,34 +487,6 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
             }
         }
         std::future::ready(())
-    })
-    .on_request::<SessionRequestPermission, _, _>(move |params, ctx| {
-        let input = Arc::clone(&permission_input);
-        let allow = allow_tools.clone();
-        async move {
-            if print_mode {
-                return Ok(crate::print::auto_permission(
-                    &params,
-                    &allow,
-                    allow_dangerous,
-                ));
-            }
-            tokio::select! {
-                _ = ctx.cancel.cancelled() => Err(RpcError::of(RpcErrorCode::RequestCancelled)),
-                _ = tokio::signal::ctrl_c() => Err(RpcError::of(RpcErrorCode::RequestCancelled)),
-                result = permission_prompt(input, params) => result,
-            }
-        }
-    })
-    .on_request::<SessionRequestAsk, _, _>(move |params, ctx| {
-        let input = Arc::clone(&ask_input);
-        async move {
-            tokio::select! {
-                _ = ctx.cancel.cancelled() => Err(RpcError::of(RpcErrorCode::RequestCancelled)),
-                _ = tokio::signal::ctrl_c() => Err(RpcError::of(RpcErrorCode::RequestCancelled)),
-                result = ask_prompt(input, params) => result,
-            }
-        }
     });
 
     let (client, handshake) = match builder.connect(frontend_side).await {
@@ -487,6 +558,11 @@ async fn run_repl(
             })
             .await?
     };
+    // 订阅当前会话实时事件流（含 `--print` 模式，确保 `stream-json` 与权限/提问交互可达）。
+    let mut attached_subscription = Some((
+        session.id.clone(),
+        attach_repl_session(client, &session.id).await?,
+    ));
     // 路径归一按会话工作目录而非 CLI cwd：`--resume` 恢复的会话可能在别的目录。
     renderer.bind_workflow(
         client.clone(),
@@ -575,8 +651,30 @@ async fn run_repl(
             continue;
         }
         if let Some(command) = line.strip_prefix('/') {
+            let prev_id = session.id.clone();
             match run_command(client, &registry, &features, command, &mut session, input).await {
-                Ok(CommandResult::Continue) => continue,
+                Ok(CommandResult::Continue) => {
+                    if session.id != prev_id {
+                        if let Some((old_sid, old_sub)) = attached_subscription.take() {
+                            let _ = client
+                                .call::<SessionDetach>(SessionDetachParams {
+                                    session_id: old_sid,
+                                    subscription_id: old_sub,
+                                })
+                                .await;
+                        }
+                        if let Ok(sub_id) = attach_repl_session(client, &session.id).await {
+                            attached_subscription = Some((session.id.clone(), sub_id));
+                        }
+                        renderer.bind_workflow(
+                            client.clone(),
+                            session.id.clone(),
+                            std::path::PathBuf::from(&session.cwd),
+                            input.clone(),
+                        );
+                    }
+                    continue;
+                }
                 Ok(CommandResult::Quit) => break,
                 Err(error) => eprintln!("{}: {error:#}", t!("cli.repl.command_failed")),
             }
@@ -653,6 +751,26 @@ use display::state_label;
 
 fn rpc_io_error(error: std::io::Error) -> RpcError {
     RpcError::new(RpcErrorCode::InternalError.code(), error.to_string())
+}
+
+pub(super) async fn attach_repl_session(
+    client: &ClientHandle,
+    session_id: &str,
+) -> anyhow::Result<String> {
+    let attached = client
+        .call::<SessionAttach>(SessionAttachParams {
+            session_id: session_id.to_owned(),
+            mode: SessionAttachMode::Control,
+            fallback_observe: false,
+            include_history: false,
+            max_entries: None,
+            max_message_bytes: None,
+            full_messages: false,
+            redo_page: None,
+            plan_page: None,
+        })
+        .await?;
+    Ok(attached.subscription_id)
 }
 
 enum CommandResult {

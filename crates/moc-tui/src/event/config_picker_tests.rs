@@ -455,6 +455,9 @@ async fn session_fusion_pair_applies_and_closes() {
         })
         .await
         .unwrap();
+    super::bootstrap::attach_session(&connection.client, &session.id, false)
+        .await
+        .unwrap();
     app.session = Some(session);
 
     // 选择器首位是 Fusion 特殊项 → → 进入详情卡（Lead 沿用当前模型）。
@@ -567,6 +570,9 @@ async fn session_level_pick_applies_inline_and_stays_open() {
             plan_active: false,
             fast_mode: false,
         })
+        .await
+        .unwrap();
+    super::bootstrap::attach_session(&connection.client, &session.id, false)
         .await
         .unwrap();
     app.session = Some(session);
@@ -687,6 +693,9 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
             plan_active: false,
             fast_mode: false,
         })
+        .await
+        .unwrap();
+    super::bootstrap::attach_session(&connection.client, &session.id, false)
         .await
         .unwrap();
     app.session = Some(session);

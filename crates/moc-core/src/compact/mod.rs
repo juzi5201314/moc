@@ -16,7 +16,7 @@ pub mod soft;
 mod tail;
 
 use moc_llm::{ContentPart, Message, ToolDef};
-use moc_protocol::RequestContext;
+use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use moc_protocol::methods::{CompactResult, SessionUpdate};
 
 use crate::config::{CompactionMethod, ResolvedConfig};
@@ -150,7 +150,7 @@ pub(crate) struct ModelContext {
 /// 组装指定模型的系统提示和工具定义，并按提示执行时的算法估算当前上下文。
 pub(crate) async fn model_context(
     inner: &CoreInner,
-    ctx: &RequestContext,
+    caps: &ClientCapabilitySnapshot,
     state: &crate::session::state::SessionState,
     config: &ResolvedConfig,
     model: &crate::ResolvedModel,
@@ -167,13 +167,12 @@ pub(crate) async fn model_context(
         config,
         crate::agents::roles::descriptions(inner, config, &plugins),
     );
+    let effective_caps = inner
+        .effective_session_capabilities(&state.session.id, caps)
+        .await;
+    let ask_supported = inner.ask_available_for_caps(&effective_caps, state.session.autonomy);
     let tool_declarations = inner
-        .tool_declarations(
-            state.engine,
-            config,
-            inner.ask_available(ctx.connection_id(), state.session.autonomy),
-            tool_scope.clone(),
-        )
+        .tool_declarations(state.engine, config, ask_supported, tool_scope.clone())
         .await?;
     let context_files = inner.project_context_files(&state.session.id, cwd).await;
     let plugin_prompt = plugins
@@ -181,8 +180,9 @@ pub(crate) async fn model_context(
         .await;
     // 子代理的身份与任务块在普通请求里进系统提示；压缩请求必须复用同一段前缀。
     let subagent = crate::agents::subagent_prompt(inner, &state.session.id).await;
-    let webui = !state.session.is_subagent() && ctx.client().frontend == "webui";
-    let web_widgets = inner.web_widgets_enabled(ctx, state.session.is_subagent());
+    let webui = !state.session.is_subagent() && effective_caps.frontend == "webui";
+    let web_widgets =
+        inner.effective_web_widgets_enabled(&effective_caps, state.session.is_subagent());
     let prompt = crate::system_prompt::build(
         config,
         model,
@@ -200,7 +200,7 @@ pub(crate) async fn model_context(
     let plugins = inner.plugin_tools(cwd).await;
     let tools = inner.tools.definitions(
         state.engine,
-        inner.ask_available(ctx.connection_id(), state.session.autonomy),
+        ask_supported,
         config,
         tool_scope,
         &plugins,
@@ -288,7 +288,7 @@ fn required_tokens(config: &ResolvedConfig, context_window: u64, reason: Compact
 /// 按配置依次尝试各压缩方法；用户给的压缩指令只交给摘要模型。
 pub(crate) async fn manual(
     inner: &CoreInner,
-    ctx: &RequestContext,
+    op: &OperationContext,
     session_id: &str,
     instructions: Option<&str>,
     model_selector: Option<&str>,
@@ -296,7 +296,7 @@ pub(crate) async fn manual(
 ) -> Result<CompactResult, CoreError> {
     compact(
         inner,
-        ctx,
+        op,
         session_id,
         CompactReason::Manual,
         instructions,
@@ -309,7 +309,7 @@ pub(crate) async fn manual(
 
 pub(crate) async fn compact(
     inner: &CoreInner,
-    ctx: &RequestContext,
+    op: &OperationContext,
     session_id: &str,
     reason: CompactReason,
     instructions: Option<&str>,
@@ -327,7 +327,7 @@ pub(crate) async fn compact(
     let model = config
         .resolve_model(model_selector.unwrap_or(&state.model))?
         .with_fast_mode(state.session.fast_mode);
-    let measured = model_context(inner, ctx, &state, &config, &model).await?;
+    let measured = model_context(inner, &op.capabilities, &state, &config, &model).await?;
     let budget = CompactionBudget {
         tokens_before: measured.tokens,
         fixed_tokens: measured.fixed_tokens,
@@ -367,11 +367,11 @@ pub(crate) async fn compact(
     let mut started = false;
     let outcome: Result<CompactReport, CoreError> = async {
         if instructions.is_some() || config.compaction.method != CompactionMethod::Moc {
-            emit_compaction_started(ctx, session_id).await?;
+            op.emit(SessionUpdate::ContextCompactionStarted);
             started = true;
             let result = summarize(SoftInput {
                 inner,
-                ctx,
+                op,
                 state: &state,
                 config: &config,
                 model: &model,
@@ -398,7 +398,7 @@ pub(crate) async fn compact(
             // 裁剪，不该先闪一条“压缩中”。
             let waits_for_model = matches!(step, PipelineStep::Summarize);
             if waits_for_model && !started {
-                emit_compaction_started(ctx, session_id).await?;
+                op.emit(SessionUpdate::ContextCompactionStarted);
                 started = true;
             }
             let result = match step {
@@ -408,7 +408,7 @@ pub(crate) async fn compact(
                 PipelineStep::Summarize => {
                     summarize(SoftInput {
                         inner,
-                        ctx,
+                        op,
                         state: &state,
                         config: &config,
                         model: &model,
@@ -461,28 +461,17 @@ pub(crate) async fn compact(
     // 不提前替换进行中提示，等最终结果出来再收尾。
     match &outcome {
         Ok(report) => {
-            let update = SessionUpdate::ContextCompacted {
+            op.emit(SessionUpdate::ContextCompacted {
                 method: report.result.method.clone(),
                 tokens_before: report.result.tokens_before,
                 tokens_after: report.result.tokens_after,
                 full: report.result.full,
-            };
-            if let Err(emit_error) = ctx.updates().emit(session_id.to_owned(), update).await {
-                tracing::warn!(session_id, %emit_error, "上下文压缩完成事件下发失败");
-            }
+            });
         }
         Err(error) if started => {
-            let message = error.to_string();
-            if let Err(emit_error) = ctx
-                .updates()
-                .emit(
-                    session_id.to_owned(),
-                    SessionUpdate::ContextCompactionFailed { message },
-                )
-                .await
-            {
-                tracing::warn!(session_id, %emit_error, "上下文压缩失败事件下发失败");
-            }
+            op.emit(SessionUpdate::ContextCompactionFailed {
+                message: error.to_string(),
+            });
         }
         Err(_) => {}
     }
@@ -522,21 +511,10 @@ pub(crate) async fn compact(
     outcome
 }
 
-/// 通知前端压缩已进入等待上游模型的阶段；本地裁剪不调用它。
-async fn emit_compaction_started(ctx: &RequestContext, session_id: &str) -> Result<(), CoreError> {
-    ctx.updates()
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::ContextCompactionStarted,
-        )
-        .await
-        .map_err(|error| CoreError::Protocol(error.to_string()))
-}
-
 /// 各摘要算法的公共输入；具体实现决定历史保留方式与提示词。
 pub(crate) struct SoftInput<'a> {
     pub inner: &'a CoreInner,
-    pub ctx: &'a RequestContext,
+    pub op: &'a OperationContext,
     pub state: &'a crate::session::state::SessionState,
     pub config: &'a ResolvedConfig,
     pub model: &'a crate::ResolvedModel,
@@ -562,7 +540,7 @@ enum PipelineStep {
 async fn summarize(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
     let SoftInput {
         inner,
-        ctx,
+        op,
         state,
         config,
         model,
@@ -578,7 +556,7 @@ async fn summarize(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
         CompactionMethod::Moc => {
             soft::compact(soft::SoftContext {
                 inner,
-                ctx,
+                op,
                 state,
                 config,
                 model,
@@ -594,7 +572,7 @@ async fn summarize(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
         CompactionMethod::GrokBuild => {
             grok_build::compact(grok_build::GrokBuildContext {
                 inner,
-                ctx,
+                op,
                 state,
                 config,
                 model,

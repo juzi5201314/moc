@@ -34,6 +34,7 @@ import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { AgentStatus } from "@/protocol/types";
+import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import {
   createQuickSession,
@@ -47,6 +48,7 @@ import {
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { dockSubagentToPanel } from "@/store/panel-actions";
 import { workspaceName } from "@/store/sessions";
+import { useSubscriptions } from "@/store/subscriptions";
 import { attentionCount, refreshAgents, useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
 import { GitBranchPicker } from "./git-branch-picker";
@@ -259,6 +261,9 @@ export function SubagentFocusHeader({
 export function SessionHeader({ sessionId }: { sessionId: string }) {
   const t = useT();
   const view = useTranscript((state) => state.bySession[sessionId]);
+  const connStatus = useConnection((state) => state.status);
+  const everOnline = useConnection((state) => state.everOnline);
+  const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
   const parentId = view?.info.parent_session_id ?? null;
   const parentTitle = useTranscript((state) =>
     parentId ? state.bySession[parentId]?.info.title : undefined,
@@ -349,6 +354,30 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             }
           />
         </div>
+
+        {!isDraft && everOnline && connStatus !== "online" && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="flex shrink-0 items-center gap-1 rounded-md bg-accent px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                <Loader2Icon className="size-3 animate-spin" />
+                {t("hd.disconnected")}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{t("hd.disconnected_tip")}</TooltipContent>
+          </Tooltip>
+        )}
+
+        {!isDraft && connStatus === "online" && syncing && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="flex shrink-0 items-center gap-1 rounded-md bg-accent px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                <Loader2Icon className="size-3 animate-spin" />
+                {t("hd.syncing")}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{t("hd.syncing_tip")}</TooltipContent>
+          </Tooltip>
+        )}
 
         {view.readOnly && (
           <Tooltip>

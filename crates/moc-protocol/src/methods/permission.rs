@@ -1,14 +1,9 @@
-//! `session/request_permission` 反向请求：core 向前端要一次授权。
-//!
-//! 方向是 服务端→客户端：只有 core 能发起，前端必须用
-//! [`crate::ClientBuilder::on_request`] 注册处理器。
+//! 工具权限确认 DTO（经 `session/update` 广播与 `session/interaction_reply` 结算）。
 //!
 //! 契约：
 //!
 //! - `options` 与 `title` / `body` 由 core 生成，前端只负责展示与回选。
 //! - 前端返回的 `option_id` 必须命中 `options`，否则 core 按拒绝处理。
-//! - 前端未注册处理器时协议层回 [`crate::RpcErrorCode::MethodNotFound`]，
-//!   core 同样按拒绝处理，并把 `permission_resolved.option_id` 记为 `None`。
 //! - `title` / `body` 里的文本是给用户看的，core 负责把工具名、命令、路径
 //!   等细节拼进去（协议层不做任何本地化）。
 
@@ -16,20 +11,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::diff::ToolDiff;
-use crate::method::{Method, ServerRequest};
-
-/// `session/request_permission` 的方法标记。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SessionRequestPermission;
-
-impl Method for SessionRequestPermission {
-    const NAME: &'static str = "session/request_permission";
-    type Params = PermissionRequestParams;
-    type Result = PermissionResult;
-    crate::method::json_codec!();
-}
-
-impl ServerRequest for SessionRequestPermission {}
 
 /// `session/request_permission` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

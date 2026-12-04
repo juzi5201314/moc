@@ -9,6 +9,7 @@ import type {
   SessionInfo,
   SessionListResult,
   SessionPermission,
+  SessionStatusSummary,
 } from "@/protocol/types";
 import { applyManualOrder, applySessionOrder, useSessionMeta } from "./session-meta";
 
@@ -39,8 +40,12 @@ export type SessionsState = {
   extra: Record<string, SessionInfo>;
   /** 本地空白新会话（未发送首条提示前不写 core，离开即丢弃） */
   draftSession: DraftSession | null;
+  /** Core 实时推送的侧栏会话状态摘要，严格按 `(session_id, version)` 单调合并。 */
+  statuses: Record<string, SessionStatusSummary>;
 
   refresh: () => Promise<void>;
+  applyStatus: (summary: SessionStatusSummary) => void;
+  mergeStatuses: (summaries: SessionStatusSummary[]) => void;
   upsert: (info: SessionInfo) => void;
   /** 仅更新列表或 extra 中已存在的会话，不把空会话重新插进侧栏。 */
   patch: (info: SessionInfo) => void;
@@ -53,10 +58,26 @@ export type SessionsState = {
 /** 刷新序号：丢弃晚到的旧 `session/list` 响应，避免覆盖新发送后的列表状态。 */
 let refreshSeq = 0;
 
+function mergeStatusMap(
+  current: Record<string, SessionStatusSummary>,
+  incoming: SessionStatusSummary[],
+): Record<string, SessionStatusSummary> {
+  if (incoming.length === 0) return current;
+  let next: Record<string, SessionStatusSummary> | null = null;
+  for (const summary of incoming) {
+    const existing = (next ?? current)[summary.session_id];
+    if (existing && existing.version > summary.version) continue;
+    next ??= { ...current };
+    next[summary.session_id] = summary;
+  }
+  return next ?? current;
+}
+
 export const useSessions = create<SessionsState>()((set, get) => ({
   list: [],
   extra: {},
   draftSession: null,
+  statuses: {},
 
   refresh: async () => {
     const seq = ++refreshSeq;
@@ -64,7 +85,8 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     if (seq !== refreshSeq) return;
     const listed = new Set(result.sessions.map((session) => session.id));
     const extra = Object.fromEntries(Object.entries(get().extra).filter(([id]) => !listed.has(id)));
-    set({ list: result.sessions, extra });
+    const statuses = mergeStatusMap(get().statuses, result.statuses ?? []);
+    set({ list: result.sessions, extra, statuses });
     // 以服务端全量列表 + 本地尚未落盘的 extra 为权威存活集，自动清理陈旧排序与未读记录。
     const liveIds = new Set<string>();
     const liveCwdById = new Map<string, string>();
@@ -74,6 +96,42 @@ export const useSessions = create<SessionsState>()((set, get) => ({
       liveCwdById.set(session.id, session.cwd);
     }
     useSessionMeta.getState().prune(liveIds, liveCwdById);
+  },
+
+  applyStatus: (summary) => {
+    const { statuses, list, extra } = get();
+    const existing = statuses[summary.session_id];
+    if (existing && existing.version > summary.version) return;
+    const nextStatuses = { ...statuses, [summary.session_id]: summary };
+    const patchInfo = (session: SessionInfo): SessionInfo => ({
+      ...session,
+      ...(summary.title ? { title: summary.title } : {}),
+      ...(summary.updated_at_ms
+        ? { updated_at_ms: Math.max(session.updated_at_ms, summary.updated_at_ms) }
+        : {}),
+      pending_plans: summary.pending_plans,
+    });
+    const inList = list.some((session) => session.id === summary.session_id);
+    if (inList) {
+      set({
+        statuses: nextStatuses,
+        list: list.map((session) =>
+          session.id === summary.session_id ? patchInfo(session) : session,
+        ),
+      });
+    } else if (extra[summary.session_id]) {
+      set({
+        statuses: nextStatuses,
+        extra: { ...extra, [summary.session_id]: patchInfo(extra[summary.session_id]) },
+      });
+    } else {
+      set({ statuses: nextStatuses });
+    }
+  },
+
+  mergeStatuses: (summaries) => {
+    const next = mergeStatusMap(get().statuses, summaries);
+    if (next !== get().statuses) set({ statuses: next });
   },
 
   upsert: (info) => {
@@ -121,18 +179,29 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   },
 
   remove: (id) => {
-    const { list, extra } = get();
+    const { list, extra, statuses } = get();
     const inList = list.some((session) => session.id === id);
     const inExtra = id in extra;
-    if (inList || inExtra) {
+    const inStatus = id in statuses;
+    if (inList || inExtra || inStatus) {
       const { [id]: _removed, ...rest } = extra;
-      set({ list: inList ? list.filter((session) => session.id !== id) : list, extra: rest });
+      const { [id]: _removedStatus, ...restStatuses } = statuses;
+      set({
+        list: inList ? list.filter((session) => session.id !== id) : list,
+        extra: rest,
+        statuses: restStatuses,
+      });
     }
     useSessionMeta.getState().removeSession(id);
   },
 
   setDraftSession: (draft) => set({ draftSession: draft }),
 }));
+
+// 先监听 `session/status_updated`，再与 `session/list` 按 `(session_id, version)` 合并。
+rpc.on("session/status_updated", (summary) => {
+  useSessions.getState().applyStatus(summary);
+});
 
 /** 全部顶层会话（list ∪ extra），按更新时间降序。 */
 export function allSessions(state: Pick<SessionsState, "list" | "extra">): SessionInfo[] {

@@ -1111,11 +1111,21 @@
       "additionalProperties": false,
       "description": "`session/btw_cancel` 的参数。",
       "properties": {
+        "operation_id": {
+          "description": "Core 分配的操作 ID；优先于 `request_id` 定位。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "request_id": {
-          "description": "要取消的旁路请求；不匹配时是成功的空操作。",
+          "description": "要取消的旁路请求（按前端请求号定位；省略时可按 `operation_id` 或当前在飞旁路取消）。",
           "format": "uint64",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "session_id": {
           "description": "目标会话。",
@@ -1123,8 +1133,7 @@
         }
       },
       "required": [
-        "session_id",
-        "request_id"
+        "session_id"
       ],
       "type": "object"
     },
@@ -1242,11 +1251,89 @@
       ],
       "type": "object"
     },
+    "BtwTurnSnapshot": {
+      "additionalProperties": false,
+      "description": "Core 内存中保留的有界旁路问答轮次投影（`btw` 不写入 JSONL，靠它跨断线恢复完整问答）。",
+      "properties": {
+        "answer": {
+          "default": "",
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finish_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FinishReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "reasoning": {
+          "default": "",
+          "type": "string"
+        },
+        "request_id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BtwResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/BtwTurnStatus"
+        }
+      },
+      "required": [
+        "operation_id",
+        "request_id",
+        "question",
+        "status"
+      ],
+      "type": "object"
+    },
+    "BtwTurnStatus": {
+      "description": "旁路问答单轮状态。",
+      "enum": [
+        "waiting",
+        "generating",
+        "done",
+        "cancelled",
+        "failed"
+      ],
+      "type": "string"
+    },
     "BtwUpdate": {
-      "description": "旁路生成的一步。\n\n与 [`super::update::SessionUpdate`] 一样是会增长的枚举：前端遇到不认识的\n`type` 必须整条丢弃，不能报错或断开连接。",
+      "description": "旁路生成的一步（经 `SessionUpdate::BtwEvent` 随有序会话事件流推送）。\n\n与 [`super::update::SessionUpdate`] 一样是会增长的枚举：前端遇到不认识的\n`type` 必须整条丢弃，不能报错或断开连接。",
       "oneOf": [
         {
-          "description": "协议层已登记请求，可以安全地发定向取消。",
+          "description": "Core 已登记请求，可以安全地发定向取消。",
           "properties": {
             "type": {
               "const": "started",
@@ -1317,34 +1404,42 @@
             "text"
           ],
           "type": "object"
+        },
+        {
+          "description": "旁路生成结束（含权威正文与用量；不落盘的旁路结果据此同步给所有订阅者）。",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/BtwResult"
+            },
+            "type": {
+              "const": "finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "旁路生成失败。",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
         }
       ]
-    },
-    "BtwUpdateParams": {
-      "additionalProperties": false,
-      "description": "`session/btw_update` 的参数。",
-      "properties": {
-        "request_id": {
-          "description": "与请求相同的身份；旧请求的迟到更新据此丢弃。",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "session_id": {
-          "description": "会话 ID。",
-          "type": "string"
-        },
-        "update": {
-          "$ref": "#/$defs/BtwUpdate",
-          "description": "本次增量。"
-        }
-      },
-      "required": [
-        "session_id",
-        "request_id",
-        "update"
-      ],
-      "type": "object"
     },
     "CatalogModel": {
       "properties": {
@@ -1509,6 +1604,18 @@
         "name",
         "version",
         "frontend"
+      ],
+      "type": "object"
+    },
+    "ClientUpdateCapabilitiesParams": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/ClientCapabilities"
+        }
+      },
+      "required": [
+        "capabilities"
       ],
       "type": "object"
     },
@@ -3422,6 +3529,16 @@
       ],
       "type": "object"
     },
+    "HistoryResetReason": {
+      "description": "历史重写原因；在线观察者收到 `HistoryReset` 后按需重同步快照。",
+      "enum": [
+        "rewind",
+        "redo",
+        "reask",
+        "compacted"
+      ],
+      "type": "string"
+    },
     "ImageDetail": {
       "description": "图片精度提示。",
       "oneOf": [
@@ -3627,6 +3744,175 @@
             "type",
             "path",
             "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InteractionAnswer": {
+      "description": "正常作答的结构化答案载荷。",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "ask",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/AskResult"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "permission",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/PermissionResult"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/WorkflowDecision"
+            },
+            "kind": {
+              "const": "workflow_approval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "decision"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InteractionPayload": {
+      "description": "Core 持有的待处理交互载荷。",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "ask",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/AskParams"
+            }
+          },
+          "required": [
+            "kind",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "permission",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/PermissionRequestParams"
+            }
+          },
+          "required": [
+            "kind",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "approval": {
+              "$ref": "#/$defs/WorkflowApproval"
+            },
+            "kind": {
+              "const": "workflow_approval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "approval"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InteractionResolution": {
+      "description": "交互结算形态：区分正常作答、用户跳过/取消与前端能力不支持。",
+      "oneOf": [
+        {
+          "properties": {
+            "answer": {
+              "$ref": "#/$defs/InteractionAnswer"
+            },
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "dismissed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
           ],
           "type": "object"
         }
@@ -3883,6 +4169,249 @@
         "job_id"
       ],
       "type": "object"
+    },
+    "LiveGuardNotice": {
+      "additionalProperties": false,
+      "description": "正在进行中的循环护栏或慢请求提示。",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "boolean"
+        },
+        "transient": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "message",
+        "terminal"
+      ],
+      "type": "object"
+    },
+    "LiveOperationSnapshot": {
+      "additionalProperties": false,
+      "description": "正在执行的主操作投影（用于 `session/attach` 恢复未落库状态）。",
+      "properties": {
+        "active_tools": {
+          "items": {
+            "$ref": "#/$defs/LiveToolSnapshot"
+          },
+          "type": "array"
+        },
+        "compacting": {
+          "type": "boolean"
+        },
+        "guard_notice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveGuardNotice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/OperationKind"
+        },
+        "mcp_connecting": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "pending_reasoning": {
+          "type": "string"
+        },
+        "pending_text": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/OperationPhase"
+        },
+        "prompt_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasoning_started_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retry_notice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveRetryNotice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_entry_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "operation_id",
+        "kind",
+        "phase",
+        "started_at_ms"
+      ],
+      "type": "object"
+    },
+    "LiveRetryNotice": {
+      "additionalProperties": false,
+      "description": "正在执行的模型请求自动重试倒计时快照。",
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retry_in_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message",
+        "retry_in_ms",
+        "at_ms"
+      ],
+      "type": "object"
+    },
+    "LiveToolSnapshot": {
+      "additionalProperties": false,
+      "description": "尚未落库或正在运行中的工具调用快照（含流式预览与进度行）。",
+      "properties": {
+        "arguments": {
+          "type": "string"
+        },
+        "batch_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent_tool_call_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolPreviewContent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preview_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "items": {
+            "$ref": "#/$defs/ToolProgressRow"
+          },
+          "type": "array"
+        },
+        "started_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/LiveToolStatus"
+        },
+        "tool_call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "name",
+        "arguments",
+        "status"
+      ],
+      "type": "object"
+    },
+    "LiveToolStatus": {
+      "description": "尚未落库的运行中工具调用状态。",
+      "oneOf": [
+        {
+          "const": "previewing",
+          "description": "正在流式生成参数预览，尚未进入正式执行。",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "工具已进入执行阶段。",
+          "type": "string"
+        }
+      ]
     },
     "MaintenanceReport": {
       "properties": {
@@ -4348,6 +4877,82 @@
       ],
       "type": "object"
     },
+    "OperationKind": {
+      "description": "Core 托管的长操作类型。",
+      "enum": [
+        "prompt",
+        "retry",
+        "bash",
+        "compact",
+        "reask",
+        "plan_approve",
+        "btw",
+        "skills_compact"
+      ],
+      "type": "string"
+    },
+    "OperationOutcomeSummary": {
+      "additionalProperties": false,
+      "description": "最近一次已完成操作的有限终态摘要；正文归入持久化历史或旁路投影。",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finish_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FinishReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finished_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/OperationKind"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/OperationPhase"
+        },
+        "prompt_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "operation_id",
+        "kind",
+        "phase",
+        "finished_at_ms"
+      ],
+      "type": "object"
+    },
+    "OperationPhase": {
+      "description": "Core 托管操作的当前阶段。",
+      "enum": [
+        "queued",
+        "running",
+        "waiting_interaction",
+        "compacting",
+        "completed",
+        "cancelled",
+        "failed"
+      ],
+      "type": "string"
+    },
     "ParamChoiceMeta": {
       "additionalProperties": false,
       "description": "可序列化的静态枚举 / 子命令候选元数据（内置命令零拷贝借用，插件命令持有所有权）。",
@@ -4411,6 +5016,43 @@
           "type": "string"
         }
       ]
+    },
+    "PendingInteraction": {
+      "additionalProperties": false,
+      "description": "Core 持有的一条待处理用户交互记录。",
+      "properties": {
+        "created_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interaction_id": {
+          "type": "string"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/InteractionPayload"
+        },
+        "session_id": {
+          "description": "挂载展示的会话 ID（主会话交互为自身；子代理交互上浮到顶层根会话）。",
+          "type": "string"
+        },
+        "source_session_id": {
+          "description": "实际发起该交互的会话 ID（主会话时与 `session_id` 相同，子代理时为子代理会话 ID）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "interaction_id",
+        "session_id",
+        "source_session_id",
+        "operation_id",
+        "created_at_ms",
+        "payload"
+      ],
+      "type": "object"
     },
     "PermissionDetails": {
       "additionalProperties": false,
@@ -5708,6 +6350,177 @@
       ],
       "type": "object"
     },
+    "SessionAttachMode": {
+      "description": "`session/attach` 的访问模式。",
+      "oneOf": [
+        {
+          "const": "control",
+          "description": "请求控制权（写租约 + 允许取消/回复交互/发提示）。",
+          "type": "string"
+        },
+        {
+          "const": "observe",
+          "description": "仅只读观察（不抢写租约，不允许提交控制动作）。",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionAttachParams": {
+      "additionalProperties": false,
+      "properties": {
+        "fallback_observe": {
+          "default": false,
+          "description": "请求 `Control` 但写租约被其他进程持有时，自动降级为只读 `Observe` 订阅而非报错。",
+          "type": "boolean"
+        },
+        "full_messages": {
+          "default": false,
+          "type": "boolean"
+        },
+        "include_history": {
+          "default": true,
+          "description": "是否包含同一时点的历史页；`false` 仅获取运行态投影并建立订阅。",
+          "type": "boolean"
+        },
+        "max_entries": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_message_bytes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionAttachMode",
+          "default": "control"
+        },
+        "plan_page": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPageParams"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "redo_page": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RedoPageParams"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionAttachResult": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/SessionAttachSnapshotPayload"
+        },
+        "subscription_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "subscription_id",
+        "epoch",
+        "seq",
+        "read_only",
+        "snapshot"
+      ],
+      "type": "object"
+    },
+    "SessionAttachSnapshotPayload": {
+      "description": "冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "snapshot": {
+              "$ref": "#/$defs/SessionSnapshot"
+            },
+            "type": {
+              "const": "inline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`data` 与后续 `session/history(read)` 块按序拼接后反序列化为 `SessionSnapshot`。",
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "next_offset": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "offset": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "transfer_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "chunk",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "transfer_id",
+            "offset",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "SessionAutonomy": {
       "description": "会话自主程度：哪些确认由系统代答而不打扰用户。\n\n档位从低到高单向收紧人工介入；`session/set_autonomy` 随时可改，随会话持久化。",
       "oneOf": [
@@ -5732,6 +6545,13 @@
       "additionalProperties": false,
       "description": "`session/cancel` 的参数。",
       "properties": {
+        "operation_id": {
+          "description": "定向取消的目标操作 ID；省略时取消该会话当前主操作。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_id": {
           "description": "目标会话。",
           "type": "string"
@@ -5938,6 +6758,22 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionDetachParams": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "subscription_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "subscription_id"
       ],
       "type": "object"
     },
@@ -6424,6 +7260,49 @@
       ],
       "type": "object"
     },
+    "SessionInteractionReplyParams": {
+      "additionalProperties": false,
+      "properties": {
+        "interaction_id": {
+          "type": "string"
+        },
+        "operation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolution": {
+          "$ref": "#/$defs/InteractionResolution"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "interaction_id",
+        "resolution"
+      ],
+      "type": "object"
+    },
+    "SessionInteractionReplyResult": {
+      "additionalProperties": false,
+      "properties": {
+        "already_settled": {
+          "description": "交互已由其他连接或取消路径先行结算。",
+          "type": "boolean"
+        },
+        "settled": {
+          "description": "本次回复是否成为该交互的唯一有效结算。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "settled"
+      ],
+      "type": "object"
+    },
     "SessionListParams": {
       "additionalProperties": false,
       "description": "`session/list` 的参数：空对象。",
@@ -6437,6 +7316,13 @@
           "description": "会话列表；core 按 `updated_at_ms` 降序排列。",
           "items": {
             "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        },
+        "statuses": {
+          "description": "带版本号的运行状态摘要，与 `session/status_updated` 按版本合并。",
+          "items": {
+            "$ref": "#/$defs/SessionStatusSummary"
           },
           "type": "array"
         }
@@ -6810,6 +7696,10 @@
         "action": {
           "$ref": "#/$defs/PlanAction"
         },
+        "auto_execute": {
+          "description": "批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。",
+          "type": "boolean"
+        },
         "execution_engine": {
           "anyOf": [
             {
@@ -6868,6 +7758,13 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "started_operation_id": {
+          "description": "当 `auto_execute = true` 且 Core 已直接在目标会话启动执行时给出该操作 ID；前端不应重复发送 `session/prompt`。",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -7002,6 +7899,10 @@
       "additionalProperties": false,
       "description": "`session/reask` 的参数。",
       "properties": {
+        "auto_retry": {
+          "description": "重答落库后由 Core 直接原子接力 `retry`；默认 `true`。",
+          "type": "boolean"
+        },
         "max_entries": {
           "description": "返回的历史条数；`Some(0)` 只取元信息，省略保持完整返回。",
           "format": "uint32",
@@ -7126,6 +8027,16 @@
         "entry_id"
       ],
       "type": "object"
+    },
+    "SessionRunState": {
+      "description": "会话简要运行态（供侧栏感知未打开会话）。",
+      "enum": [
+        "idle",
+        "running",
+        "waiting_interaction",
+        "deleted"
+      ],
+      "type": "string"
     },
     "SessionSearchHit": {
       "additionalProperties": false,
@@ -7361,6 +8272,105 @@
       ],
       "type": "object"
     },
+    "SessionSnapshot": {
+      "additionalProperties": false,
+      "description": "同一一致性边界冻结的完整会话快照。",
+      "properties": {
+        "active_operation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveOperationSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_workflows": {
+          "items": {
+            "$ref": "#/$defs/WorkflowRunSnapshot"
+          },
+          "type": "array"
+        },
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/AgentInfo"
+          },
+          "type": "array"
+        },
+        "btw_turns": {
+          "items": {
+            "$ref": "#/$defs/BtwTurnSnapshot"
+          },
+          "type": "array"
+        },
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionLoadPageResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_outputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/JobInfo"
+          },
+          "type": "array"
+        },
+        "last_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperationOutcomeSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pending_interactions": {
+          "items": {
+            "$ref": "#/$defs/PendingInteraction"
+          },
+          "type": "array"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo"
+        },
+        "skills_compact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillsCompactSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workflow_runs": {
+          "items": {
+            "$ref": "#/$defs/WorkflowRunSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session",
+        "read_only"
+      ],
+      "type": "object"
+    },
     "SessionSpaceStats": {
       "additionalProperties": false,
       "description": "某一类存储空间的统计。",
@@ -7383,6 +8393,106 @@
       "required": [
         "files",
         "bytes"
+      ],
+      "type": "object"
+    },
+    "SessionStatusSummary": {
+      "additionalProperties": false,
+      "description": "单个会话带单调版本号的简要运行状态。",
+      "properties": {
+        "active_operation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_operation_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperationKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pending_interactions": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending_plans": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionRunState"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "按 `session_id` 单调递增的状态版本，防止晚返回的 `session/list` 覆盖较新通知。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "version",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SessionSubscriptionLaggedParams": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expected_seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latest_seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "subscription_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "subscription_id",
+        "epoch",
+        "expected_seq",
+        "latest_seq"
       ],
       "type": "object"
     },
@@ -8690,15 +9800,235 @@
             "hint"
           ],
           "type": "object"
+        },
+        {
+          "description": "Core 受理并开始执行一项操作。",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/OperationKind"
+            },
+            "operation_id": {
+              "type": "string"
+            },
+            "prompt_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "started_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "operation_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "operation_id",
+            "kind",
+            "started_at_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Core 托管的操作完成持久化与清理后的终态通知。",
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/OperationOutcomeSummary"
+            },
+            "type": {
+              "const": "operation_finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "用户消息已提交落库（多端在线观察者据此同步另一端发出的输入，发起端按 `entry.id` 合并）。",
+          "properties": {
+            "entry": {
+              "$ref": "#/$defs/TranscriptEntry"
+            },
+            "type": {
+              "const": "user_message_committed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entry"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "单轮 assistant 模型响应已提交落库（完成多轮工具调用中间轮次 live → 持久化交接）。",
+          "properties": {
+            "entry": {
+              "$ref": "#/$defs/TranscriptEntry"
+            },
+            "prompt_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "assistant_response_committed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "prompt_id",
+            "entry"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "历史被截断或重写（rewind / redo / reask / compacted），通知在线观察者同步最新历史。",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/HistoryResetReason"
+            },
+            "type": {
+              "const": "history_reset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Core 登记了一条待处理用户交互（ask / 权限确认 / workflow approval）。",
+          "properties": {
+            "interaction": {
+              "$ref": "#/$defs/PendingInteraction"
+            },
+            "type": {
+              "const": "interaction_requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "interaction"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "待处理用户交互已原子结算（作答、跳过、取消或前端不支持），所有前端应关闭对应交互界面。",
+          "properties": {
+            "interaction_id": {
+              "type": "string"
+            },
+            "operation_id": {
+              "type": "string"
+            },
+            "resolution": {
+              "$ref": "#/$defs/InteractionResolution"
+            },
+            "source_session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "interaction_resolved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "interaction_id",
+            "source_session_id",
+            "operation_id",
+            "resolution"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "旁路问答事件（统一进入带 `epoch`/`seq` 的有序会话事件流）。",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "question": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "btw_event",
+              "type": "string"
+            },
+            "update": {
+              "$ref": "#/$defs/BtwUpdate"
+            }
+          },
+          "required": [
+            "type",
+            "operation_id",
+            "request_id",
+            "update"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "会话已被显式卸载或删除，旧订阅随之失效。",
+          "properties": {
+            "type": {
+              "const": "session_unloaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },
     "SessionUpdateParams": {
       "additionalProperties": false,
-      "description": "`session/update` 的参数。",
+      "description": "`session/update` 的参数（协议 2.0 封装：带订阅身份、epoch、单调 seq 与可选操作 ID）。",
       "properties": {
+        "epoch": {
+          "description": "会话 runtime 代际；runtime 重建时递增。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "operation_id": {
+          "description": "操作相关事件携带 Core 分配的操作 ID。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "同 epoch 内严格递增的事件序号。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "session_id": {
           "description": "会话 ID。",
+          "type": "string"
+        },
+        "subscription_id": {
+          "description": "目标订阅 ID。",
           "type": "string"
         },
         "update": {
@@ -8708,6 +10038,9 @@
       },
       "required": [
         "session_id",
+        "subscription_id",
+        "epoch",
+        "seq",
         "update"
       ],
       "type": "object"
@@ -9038,42 +10371,77 @@
       ],
       "type": "object"
     },
-    "SkillsProgressParams": {
+    "SkillsCompactSnapshot": {
       "additionalProperties": false,
+      "description": "全局 `skills/compact` 投影快照与进度载荷。",
       "properties": {
+        "action": {
+          "$ref": "#/$defs/SkillsCompactAction"
+        },
         "completed": {
-          "description": "已完成生成并通过校验的数量，尚未发布缓存。",
+          "default": 0,
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "type": "string"
+        },
         "phase": {
-          "$ref": "#/$defs/SkillsProgressPhase"
+          "$ref": "#/$defs/SkillsCompactStatePhase"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillsCompactResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "skipped": {
+          "default": 0,
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
         "total": {
+          "default": 0,
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         }
       },
       "required": [
-        "phase",
-        "completed",
-        "total",
-        "skipped"
+        "operation_id",
+        "action",
+        "phase"
       ],
       "type": "object"
     },
-    "SkillsProgressPhase": {
-      "description": "仅发送到发起连接的临时进度，不属于 session/update，不写入会话。",
+    "SkillsCompactStatePhase": {
+      "description": "全局技能摘要压缩阶段。",
       "enum": [
+        "preparing",
         "generating",
-        "committing"
+        "committing",
+        "cleaning",
+        "done",
+        "cancelled",
+        "failed"
       ],
       "type": "string"
     },
@@ -11157,6 +12525,15 @@
         },
         "type": "ChartAnalyze"
       },
+      "client/update_capabilities": {
+        "params": {
+          "$ref": "#/$defs/ClientUpdateCapabilitiesParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "ClientUpdateCapabilities"
+      },
       "config/get": {
         "params": {
           "$ref": "#/$defs/ConfigGetParams"
@@ -11373,6 +12750,15 @@
         },
         "type": "ResourceRead"
       },
+      "session/attach": {
+        "params": {
+          "$ref": "#/$defs/SessionAttachParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionAttachResult"
+        },
+        "type": "SessionAttach"
+      },
       "session/bash": {
         "params": {
           "$ref": "#/$defs/BashParams"
@@ -11472,6 +12858,15 @@
         },
         "type": "SessionDelete"
       },
+      "session/detach": {
+        "params": {
+          "$ref": "#/$defs/SessionDetachParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "SessionDetach"
+      },
       "session/export": {
         "params": {
           "$ref": "#/$defs/SessionExportParams"
@@ -11507,6 +12902,15 @@
           "$ref": "#/$defs/SessionInspectResult"
         },
         "type": "SessionInspect"
+      },
+      "session/interaction_reply": {
+        "params": {
+          "$ref": "#/$defs/SessionInteractionReplyParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionInteractionReplyResult"
+        },
+        "type": "SessionInteractionReply"
       },
       "session/list": {
         "params": {
@@ -11891,14 +13295,23 @@
         },
         "type": "McpStatusUpdated"
       },
-      "session/btw_update": {
+      "session/status_updated": {
         "params": {
-          "$ref": "#/$defs/BtwUpdateParams"
+          "$ref": "#/$defs/SessionStatusSummary"
         },
         "result": {
           "$ref": "#/$defs/Empty"
         },
-        "type": "BtwUpdateMethod"
+        "type": "SessionStatusUpdated"
+      },
+      "session/subscription_lagged": {
+        "params": {
+          "$ref": "#/$defs/SessionSubscriptionLaggedParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "SessionSubscriptionLagged"
       },
       "session/update": {
         "params": {
@@ -11911,10 +13324,10 @@
       },
       "skills/progress": {
         "params": {
-          "$ref": "#/$defs/SkillsProgressParams"
+          "$ref": "#/$defs/SkillsCompactSnapshot"
         },
         "result": {
-          "type": "null"
+          "$ref": "#/$defs/Empty"
         },
         "type": "SkillsProgress"
       },
@@ -11928,27 +13341,8 @@
         "type": "WebStateUpdated"
       }
     },
-    "server_request": {
-      "session/request_ask": {
-        "params": {
-          "$ref": "#/$defs/AskParams"
-        },
-        "result": {
-          "$ref": "#/$defs/AskResult"
-        },
-        "type": "SessionRequestAsk"
-      },
-      "session/request_permission": {
-        "params": {
-          "$ref": "#/$defs/PermissionRequestParams"
-        },
-        "result": {
-          "$ref": "#/$defs/PermissionResult"
-        },
-        "type": "SessionRequestPermission"
-      }
-    }
+    "server_request": {}
   },
-  "protocolVersion": "1.5",
+  "protocolVersion": "2.0",
   "title": "moc protocol"
 }

@@ -29,7 +29,7 @@ import type { PanelTab, TabRef } from "@/store/panel";
 import { useSessions } from "@/store/sessions";
 import { useTerminals } from "@/store/terminal";
 import { useTranscript } from "@/store/transcript";
-import { useWorkflow } from "@/store/workflow";
+import { selectSessionWorkflow, useWorkflow } from "@/store/workflow";
 
 // 终端整页懒加载：xterm 依赖大，不进主包。
 const TerminalTabView = lazy(() =>
@@ -110,15 +110,19 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
     return Object.values(jobs).filter((job) => job.status === "running").length;
   });
 
-  // workflow 状态
+  // workflow 状态（按会话隔离）
   const runId = ref.kind === "workflow" ? ref.runId : null;
-  const workflowRun = useWorkflow((state) => (runId ? state.runs[runId] : undefined));
+  const workflowRun = useWorkflow((state) =>
+    runId ? selectSessionWorkflow(state, sessionId).runs[runId] : undefined,
+  );
   const workflowSummary = useWorkflow((state) =>
-    runId ? state.runList.find((item) => item.run_id === runId) : undefined,
+    runId
+      ? selectSessionWorkflow(state, sessionId).runList.find((item) => item.run_id === runId)
+      : undefined,
   );
   const workflowsActive = useWorkflow((state) => {
     if (ref.kind !== "workflows") return 0;
-    return Object.values(state.runs).filter(
+    return Object.values(selectSessionWorkflow(state, sessionId).runs).filter(
       (v) => v.status?.state === "running" || v.status?.state === "pending",
     ).length;
   });

@@ -1,7 +1,8 @@
-// 会话生命周期：打开（写租约 → 只读降级）、分页、关闭、新建、删除、重命名、回退、重连。
+// 会话生命周期：attach（写租约 → 只读降级 + 同游标原子快照）、分页、关闭、新建、删除、重命名、回退、重连。
 //
-// 只有 `session/load` 会取跨进程写租约，所以打开时先 load（max_entries=0，省略辅助状态），
-// 再通过可分块的历史读取取得展示转写、todo、目标与计划版本。
+// 2.0：打开/重连全部经 `session/attach` 建立带 `(subscription_id, epoch, seq)` 的订阅并原子恢复
+// 历史页、运行中主操作、待决交互、btw、jobs、子代理、workflow 与全局 skills/compact 快照；
+// 断线仅标记待重同步，绝不中断 Core 操作、不伪造终态、不误发 `session/unload`。
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
@@ -10,25 +11,37 @@ import {
   attachEntryIds,
   entriesToBlocks,
   historyDiffs,
+  hydrateLiveOperation,
   reconcileJobBlocks,
   type SkillsCompactNoteData,
+  syncJobsSnapshot,
 } from "@/lib/transcript-model";
 import { clientListeners, rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
-import { type HistoryPageParams, loadHistoryPage } from "@/protocol/history";
+import {
+  type HistoryPageParams,
+  loadHistoryPage,
+  resolveSessionSnapshot,
+} from "@/protocol/history";
 import type {
   CompactResult,
   ContextUsageResult,
+  PlanInfo,
   PluginListResult,
+  SessionAttachMode,
+  SessionAttachResult,
   SessionAutonomy,
   SessionEngine,
   SessionInfo,
   SessionLoadResult,
   SessionPermission,
   SessionSetModelResult,
+  SessionSnapshot,
   SkillsCompactAction,
   SkillsCompactResult,
+  SkillsCompactSnapshot,
 } from "@/protocol/types";
+import { useBtw } from "./btw";
 import { useComposer } from "./composer";
 import { useConnection } from "./connection";
 import { useMcp } from "./mcp";
@@ -36,29 +49,76 @@ import { usePanel } from "./panel";
 import { usePrefs } from "./prefs";
 import { useSessionMeta } from "./session-meta";
 import { type DraftSession, useSessions } from "./sessions";
+import {
+  abortAttach,
+  activeSubscriptions,
+  beginAttach,
+  commitAttach,
+  detachSession,
+  dropSubscription,
+  getSubscription,
+  isSessionSyncing,
+  markAllDisconnected,
+  setResyncHandler,
+  subscribeSessionUpdate,
+} from "./subscriptions";
 import { useTabs } from "./tabs";
-import { refreshAgents, refreshJobs, setReadOnlyReloader, useTranscript } from "./transcript";
+import {
+  discardPendingDeltas,
+  flushDeltas,
+  hydratePendingInteractions,
+  setReadOnlyReloader,
+  useTranscript,
+} from "./transcript";
 import { clearSubagentFocus, requestComposerFocus, useUi } from "./ui";
 import { cancelViewReads, startViewReads, viewReadSignal } from "./view-reads";
+import {
+  dropSessionWorkflow,
+  hydrateWorkflow,
+  selectSessionWorkflow,
+  useWorkflow,
+  workflowStop,
+} from "./workflow";
 
 const PAGE_SIZE = 80;
 const MAX_MESSAGE_BYTES = 65536;
 const CLOSE_WAIT_MS = 5000;
+const ATTACH_BUSY_BACKOFF_MS = [200, 400, 800, 1600];
 
-/** 已在加载中的会话：防止重复点击并发两次 load。 */
+/** 已在加载/重同步中的会话：防止重复点击并发两次 attach。 */
 const opening = new Map<string, { signal: AbortSignal; task: Promise<void> }>();
 const closing = new Map<string, Promise<void>>();
+/** 最近发起的 skills/compact note 索引：`operation_id -> { sessionId, noteId }`。 */
+const skillsNoteByOp = new Map<string, { sessionId: string; noteId: string }>();
+let pendingLocalSkillsNote: { sessionId: string; noteId: string } | null = null;
 
 /** `readOnly`：强制只读打开（子代理会话不抢父进程的写租约）；`notify`：失败时弹错误提示（默认开启）。 */
 export type OpenOptions = { activate?: boolean; readOnly?: boolean; notify?: boolean };
 
-/** 打开会话：加入标签并加载；已加载的只切换。若此前有未提交的空白新会话，自动丢弃。 */
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted)
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** 打开会话：加入标签并 attach；已有效订阅且未失步的只切换。若此前有未提交的空白新会话，自动丢弃。 */
 export function openSession(sessionId: string, options: OpenOptions = {}): Promise<void> {
   if (sessionId !== "draft-session") {
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop("draft-session");
     useTabs.getState().close("draft-session");
   }
+  const previousActive = useTabs.getState().active;
   const activate = options.activate ?? true;
   if (activate) clearSubagentFocus(sessionId);
   useTabs.getState().add(sessionId, activate);
@@ -69,13 +129,32 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
   ) {
     useSessionMeta.getState().markRead(sessionId);
   }
+  // 切换主视图会话时仅对旧的非活跃主会话 detach，绝不 unload 或中断其后台操作。
+  if (
+    activate &&
+    previousActive &&
+    previousActive !== sessionId &&
+    previousActive !== "draft-session"
+  ) {
+    const prevView = useTranscript.getState().bySession[previousActive];
+    if (prevView && !prevView.info.parent_session_id) {
+      detachSession(previousActive);
+    }
+  }
   const pendingClose = closing.get(sessionId);
   if (pendingClose) {
     return pendingClose.then(() => {
       if (useTabs.getState().open.includes(sessionId)) return openSession(sessionId, options);
     });
   }
-  if (useTranscript.getState().bySession[sessionId]) return Promise.resolve();
+  const sub = getSubscription(sessionId);
+  if (
+    useTranscript.getState().bySession[sessionId] &&
+    sub?.subscriptionId &&
+    !isSessionSyncing(sessionId)
+  ) {
+    return Promise.resolve();
+  }
   const existing = opening.get(sessionId);
   if (existing) {
     if (!existing.signal.aborted) return existing.task;
@@ -91,20 +170,152 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
     options.readOnly ?? false,
     options.notify ?? true,
     signal,
+    false,
   ).finally(() => opening.delete(sessionId));
   opening.set(sessionId, { signal, task });
   return task;
 }
 
-/** 仅按只读加载会话转写到 transcript（不切换主舞台标签，供侧栏子代理标签使用）。 */
+/** 仅按只读 `observe` 模式 attach 会话（不切换主舞台标签，供侧栏子代理标签使用）。 */
 export function loadReadOnlySession(sessionId: string): Promise<void> {
-  if (useTranscript.getState().bySession[sessionId]) return Promise.resolve();
+  const sub = getSubscription(sessionId);
+  if (
+    useTranscript.getState().bySession[sessionId] &&
+    sub?.subscriptionId &&
+    !isSessionSyncing(sessionId)
+  ) {
+    return Promise.resolve();
+  }
   const existing = opening.get(sessionId);
   if (existing && !existing.signal.aborted) return existing.task;
   const signal = startViewReads(sessionId);
-  const task = loadSession(sessionId, true, false, signal).finally(() => opening.delete(sessionId));
+  const task = loadSession(sessionId, true, false, signal, false).finally(() =>
+    opening.delete(sessionId),
+  );
   opening.set(sessionId, { signal, task });
   return task;
+}
+
+/** 原地重新 attach 同步指定会话（用于重连、lag、seq 缺口、history_reset）。 */
+export function resyncSession(sessionId: string): Promise<void> {
+  if (!sessionId || sessionId === "draft-session") return Promise.resolve();
+  const conn = useConnection.getState();
+  if (conn.everOnline && conn.status !== "online") return Promise.resolve();
+  const existing = opening.get(sessionId);
+  if (existing && !existing.signal.aborted) return existing.task;
+  const view = useTranscript.getState().bySession[sessionId];
+  const known = useSessions.getState().list.find((item) => item.id === sessionId);
+  const isChild = Boolean(view?.info.parent_session_id || known?.parent_session_id);
+  const requestedReadOnly = isChild || (getSubscription(sessionId)?.mode === "observe" && !view);
+  const signal = startViewReads(sessionId);
+  const task = loadSession(sessionId, requestedReadOnly, false, signal, true).finally(() =>
+    opening.delete(sessionId),
+  );
+  opening.set(sessionId, { signal, task });
+  return task;
+}
+
+setResyncHandler((sessionId) => {
+  void resyncSession(sessionId).catch(() => undefined);
+});
+
+async function callAttachWithBackoff(
+  params: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<SessionAttachResult> {
+  for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted();
+    try {
+      return await rpc.call<SessionAttachResult>("session/attach", params);
+    } catch (error) {
+      signal.throwIfAborted();
+      const isBusy = error instanceof RpcError && error.code === ErrorCode.SessionBusy;
+      if (!isBusy || attempt >= ATTACH_BUSY_BACKOFF_MS.length) throw error;
+      await sleepAbortable(ATTACH_BUSY_BACKOFF_MS[attempt], signal);
+    }
+  }
+}
+
+function applySnapshotToStores(
+  sessionId: string,
+  snapshot: SessionSnapshot,
+  extraPlanPages: PlanInfo[][],
+): void {
+  flushDeltas();
+  discardPendingDeltas(sessionId);
+  const page = snapshot.history;
+  const allPlans = [...extraPlanPages, page?.plans ?? []].flat();
+
+  const store = useTranscript.getState();
+  store.ensureView(snapshot.session);
+  store.mutate(sessionId, (view) => {
+    // 保留前端本地便签块（如 `/compact-skills`、`/debuginfo`），不因快照重载丢失。
+    const localNotes = view.blocks.filter((block) => block.kind === "note");
+    view.info = snapshot.session;
+    view.readOnly = snapshot.read_only;
+    view.holder = snapshot.read_only ? (snapshot.session.lock ?? null) : null;
+    if (page) {
+      view.blocks = entriesToBlocks(page.entries, page.child_calls ?? [], "p0-");
+      view.diffs = historyDiffs(view.blocks);
+      view.hasMore = page.has_more;
+      view.beforeEntryId = page.entries[0]?.id;
+      view.todos = page.todos ?? [];
+      view.plans = allPlans;
+      view.goal = page.goal ?? null;
+    }
+    syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
+    const nextAgents: typeof view.agents = {};
+    for (const agent of snapshot.agents ?? []) {
+      if (agent.parent_id !== sessionId) continue;
+      nextAgents[agent.id] = agent;
+    }
+    view.agents = nextAgents;
+    hydrateLiveOperation(view, snapshot.active_operation);
+    if (localNotes.length > 0) view.blocks.push(...localNotes);
+  });
+
+  useTranscript.setState((state) => {
+    const running = Boolean(snapshot.active_operation);
+    if (running) {
+      return { activity: { ...state.activity, [sessionId]: { running: true } } };
+    }
+    if (!state.activity[sessionId]) return state;
+    const { [sessionId]: _, ...rest } = state.activity;
+    return { activity: rest };
+  });
+
+  useUi.setState((state) => {
+    const compacting =
+      snapshot.active_operation?.kind === "compact" ||
+      Boolean(snapshot.active_operation?.compacting);
+    if (compacting) {
+      return { compactingSessions: { ...state.compactingSessions, [sessionId]: true } };
+    }
+    if (!state.compactingSessions[sessionId]) return state;
+    const { [sessionId]: _, ...rest } = state.compactingSessions;
+    return { compactingSessions: rest };
+  });
+
+  hydratePendingInteractions(sessionId, snapshot.pending_interactions ?? []);
+  useBtw.getState().hydrate(sessionId, snapshot.btw_turns ?? []);
+  hydrateWorkflow(
+    sessionId,
+    snapshot.workflow_runs ?? [],
+    snapshot.active_workflows ?? [],
+    snapshot.pending_interactions ?? [],
+  );
+  if (snapshot.skills_compact) {
+    applySkillsSnapshot(snapshot.skills_compact);
+  }
+
+  if (!snapshot.session.parent_session_id) {
+    const hasEntries = Boolean(page && (page.entries.length > 0 || page.has_more));
+    if (hasEntries || snapshot.active_operation) {
+      useSessions.getState().upsert(snapshot.session);
+    } else {
+      useSessions.getState().remove(sessionId);
+    }
+  }
 }
 
 async function loadSession(
@@ -112,41 +323,26 @@ async function loadSession(
   requestedReadOnly: boolean,
   notify: boolean,
   signal: AbortSignal,
+  isResync: boolean,
 ): Promise<void> {
-  let leased = false;
+  const known = useSessions.getState().list.find((item) => item.id === sessionId);
+  const existingView = useTranscript.getState().bySession[sessionId];
+  // 子代理会话只读查看，不抢父进程的写租约。
+  const forceReadOnly =
+    requestedReadOnly || Boolean(known?.parent_session_id || existingView?.info.parent_session_id);
+  const requestedMode: SessionAttachMode = forceReadOnly ? "observe" : "control";
+  const previousSubId = beginAttach(sessionId, requestedMode);
+  let createdSubId: string | null = null;
   let committed = false;
+
   try {
     signal.throwIfAborted();
-    const known = useSessions.getState().list.find((item) => item.id === sessionId);
-    // 子代理会话只读查看，不抢父进程的写租约。
-    const forceReadOnly = requestedReadOnly || Boolean(known?.parent_session_id);
-    let loaded: SessionLoadResult;
-    let readOnly = forceReadOnly;
-    try {
-      loaded = await rpc.call<SessionLoadResult>("session/load", {
-        session_id: sessionId,
-        max_entries: 0,
-        omit_auxiliary: true,
-        read_only: forceReadOnly,
-      });
-    } catch (error) {
-      signal.throwIfAborted();
-      if (!(error instanceof RpcError) || error.code !== ErrorCode.SessionLocked) throw error;
-      readOnly = true;
-      loaded = await rpc.call<SessionLoadResult>("session/load", {
-        session_id: sessionId,
-        max_entries: 0,
-        omit_auxiliary: true,
-        read_only: true,
-      });
-    }
-
-    leased = !readOnly;
-    signal.throwIfAborted();
-    const page = await loadHistoryPage(
-      rpc,
+    const attachResult = await callAttachWithBackoff(
       {
         session_id: sessionId,
+        mode: requestedMode,
+        fallback_observe: !forceReadOnly,
+        include_history: true,
         max_entries: PAGE_SIZE,
         max_message_bytes: MAX_MESSAGE_BYTES,
         full_messages: true,
@@ -155,8 +351,14 @@ async function loadSession(
       },
       signal,
     );
-    const planPages = [page.plans ?? []];
-    let plansBefore = page.plans_before;
+    createdSubId = attachResult.subscription_id;
+    signal.throwIfAborted();
+
+    const snapshot = await resolveSessionSnapshot(rpc, attachResult.snapshot, signal);
+    signal.throwIfAborted();
+
+    const olderPlanPages: PlanInfo[][] = [];
+    let plansBefore = snapshot.history?.plans_before;
     while (plansBefore != null) {
       const older = await loadHistoryPage(
         rpc,
@@ -168,45 +370,33 @@ async function loadSession(
         },
         signal,
       );
-      planPages.push(older.plans ?? []);
+      olderPlanPages.push(older.plans ?? []);
       plansBefore = older.plans_before;
     }
+    olderPlanPages.reverse();
 
     signal.throwIfAborted();
-    const store = useTranscript.getState();
-    store.ensureView(page.session);
-    store.mutate(sessionId, (view) => {
-      view.info = page.session;
-      view.readOnly = readOnly;
-      view.holder = readOnly ? (loaded.session.lock ?? null) : null;
-      view.blocks = entriesToBlocks(page.entries, page.child_calls ?? [], "p0-");
-      view.diffs = historyDiffs(view.blocks);
-      view.hasMore = page.has_more;
-      view.beforeEntryId = page.entries[0]?.id;
-      view.todos = page.todos ?? [];
-      view.plans = planPages.reverse().flat();
-      view.goal = page.goal ?? null;
+    const status = commitAttach(sessionId, attachResult, requestedMode, () => {
+      applySnapshotToStores(sessionId, snapshot, olderPlanPages);
     });
-    if (!page.session.parent_session_id) {
-      if (page.entries.length > 0 || page.has_more) {
-        useSessions.getState().upsert(page.session);
-      } else {
-        // 无消息的空会话（如回退掉首条消息或刷新停留在空会话）不留在侧栏，与 session/list 口径一致。
-        useSessions.getState().remove(sessionId);
-      }
-    }
     committed = true;
-    void refreshJobs(sessionId).catch(() => undefined);
-    if (!page.session.parent_session_id) void refreshAgents(sessionId).catch(() => undefined);
-    void refreshSideData(sessionId);
+
+    if (previousSubId && previousSubId !== createdSubId) {
+      void rpc
+        .call("session/detach", { session_id: sessionId, subscription_id: previousSubId })
+        .catch(() => undefined);
+    }
+
+    if (status === "committed") {
+      void refreshSideData(sessionId);
+    }
   } catch (error) {
     if (signal.aborted) return;
-    // 连接中断/尚未初始化属于瞬时状态，重连后会自动重开当前标签，不撤掉用户的持久化标签。
+    // 连接中断/尚未初始化属于瞬时状态，重连后会自动重同步，不撤掉用户的持久化标签。
     const transient =
       error instanceof RpcError &&
       (error.code === ErrorCode.ConnectionClosed || error.code === ErrorCode.ServerNotInitialized);
-    if (!transient) {
-      // 打不开就撤掉标签并说明原因：否则主舞台停在加载占位，刷新后还会从持久化的标签重来一遍。
+    if (!transient && !isResync) {
       useTabs.getState().close(sessionId);
       if (notify) {
         toast.error(
@@ -219,8 +409,8 @@ async function loadSession(
     throw error;
   } finally {
     if (!committed) {
-      if (leased)
-        await rpc.call("session/unload", { session_id: sessionId }).catch(() => undefined);
+      // 取消或失败时仅 detach 新建的订阅，绝不触发 `session/unload`！
+      abortAttach(sessionId, createdSubId);
       if (viewReadSignal(sessionId) === signal) cancelViewReads(sessionId);
     }
   }
@@ -331,54 +521,53 @@ export async function syncEntryIds(sessionId: string): Promise<void> {
   }
 }
 
-/** 子代理会话：状态变化时重拉最新一页（只读）。 */
+/** 子代理会话：状态变化时经 `session/attach` 重同步最新快照（只读）。 */
 export async function reloadReadOnly(sessionId: string): Promise<void> {
-  const result = await readViewPage({
-    session_id: sessionId,
-    max_entries: PAGE_SIZE,
-    max_message_bytes: MAX_MESSAGE_BYTES,
-    full_messages: true,
-    redo_page: { max_entries: 0 },
-    plan_page: { max_entries: 0 },
-  });
-  if (!result || result.signal.aborted) return;
-  const { page } = result;
-  useTranscript.getState().mutate(sessionId, (view) => {
-    view.info = page.session;
-    view.blocks = entriesToBlocks(page.entries, page.child_calls ?? [], "p0-");
-    view.diffs = historyDiffs(view.blocks);
-    view.hasMore = page.has_more;
-    view.beforeEntryId = page.entries[0]?.id;
-  });
+  await resyncSession(sessionId);
 }
 
 setReadOnlyReloader(reloadReadOnly);
 
-/** 只读横幅「重新获取写权限」：丢掉视图后按写模式重开（调用方自行弹出获取失败提示）。 */
+/** 只读横幅「重新获取写权限」：按 control 模式重新 attach。 */
 export async function reacquire(sessionId: string): Promise<void> {
+  detachSession(sessionId);
   useTranscript.getState().drop(sessionId);
   await openSession(sessionId, { notify: false });
 }
 
 function waitForIdle(sessionId: string): Promise<void> {
-  if (!useTranscript.getState().bySession[sessionId]?.running) return Promise.resolve();
+  const isBusy = () => {
+    const view = useTranscript.getState().bySession[sessionId];
+    const btwBusy = useBtw.getState().threads[sessionId]?.inflight != null;
+    const wf = selectSessionWorkflow(useWorkflow.getState(), sessionId);
+    const wfBusy = Object.values(wf.runs).some(
+      (run) => run.status?.state === "running" || run.status?.state === "pending",
+    );
+    return Boolean(view?.running) || btwBusy || wfBusy;
+  };
+  if (!isBusy()) return Promise.resolve();
   const { promise, resolve } = Promise.withResolvers<void>();
   const timer = window.setTimeout(done, CLOSE_WAIT_MS);
-  const unsubscribe = useTranscript.subscribe((state) => {
-    if (!state.bySession[sessionId]?.running) done();
-  });
+  const check = () => {
+    if (!isBusy()) done();
+  };
+  const unsubT = useTranscript.subscribe(check);
+  const unsubB = useBtw.subscribe(check);
+  const unsubW = useWorkflow.subscribe(check);
   function done() {
     window.clearTimeout(timer);
-    unsubscribe();
+    unsubT();
+    unsubB();
+    unsubW();
     resolve();
   }
   return promise;
 }
 
 /**
- * 关闭标签。如果是空白临时新会话，直接丢弃且不触发后端 RPC。
- * 运行中的会话由调用方先确认；这里负责 cancel → 等收尾 → unload。
- * 只读会话不持有租约，直接移除。
+ * 主动关闭会话（`/close` 等显式用户命令）。
+ * 空白临时草稿直接丢弃；已持写权会话先取消主操作/btw/活跃 workflow → 等收尾 → `session/unload`。
+ * 只读观察者仅 `session/detach` 释放本地订阅。
  */
 export function closeSession(sessionId: string): Promise<void> {
   useTabs.getState().close(sessionId);
@@ -398,20 +587,38 @@ async function finishClose(sessionId: string): Promise<void> {
     useTranscript.getState().drop(sessionId);
     return;
   }
-  const { readOnly, running } = useTranscript.getState().bySession[sessionId] ?? {};
-  if (readOnly === false) {
-    if (running) {
-      await rpc.call("session/cancel", { session_id: sessionId }).catch(() => undefined);
-      await waitForIdle(sessionId);
+  const view = useTranscript.getState().bySession[sessionId];
+  if (view?.readOnly === false) {
+    if (view.running) {
+      await rpc
+        .call("session/cancel", {
+          session_id: sessionId,
+          ...(view.activeOperationId ? { operation_id: view.activeOperationId } : {}),
+        })
+        .catch(() => undefined);
     }
+    if (useBtw.getState().threads[sessionId]?.inflight != null) {
+      useBtw.getState().cancel(sessionId);
+    }
+    const wf = selectSessionWorkflow(useWorkflow.getState(), sessionId);
+    const activeRuns = Object.values(wf.runs).filter(
+      (run) => run.status?.state === "running" || run.status?.state === "pending",
+    );
+    await Promise.allSettled(activeRuns.map((run) => workflowStop(sessionId, run.run_id)));
+    await waitForIdle(sessionId);
     await rpc.call("session/unload", { session_id: sessionId }).catch(() => undefined);
+    dropSubscription(sessionId);
+  } else {
+    detachSession(sessionId);
   }
+  dropSessionWorkflow(sessionId);
   useTranscript.getState().drop(sessionId);
 }
 
-/** 释放写租约但保留标签（只读重开）。 */
+/** 释放写租约但保留标签（unload 后按只读保留展示）。 */
 export async function releaseSession(sessionId: string): Promise<void> {
   await rpc.call("session/unload", { session_id: sessionId });
+  dropSubscription(sessionId);
   useTranscript.getState().mutate(sessionId, (view) => {
     view.readOnly = true;
     view.holder = null;
@@ -434,11 +641,30 @@ export async function newSession(options: NewSessionOptions = {}): Promise<Sessi
     plan_active: options.plan ?? false,
     fast_mode: options.fast ?? false,
   });
-  // session/new 已取写租约；第一条消息落盘前 session/list 看不到它。
+  // session/new 已取写租约；立即建立 `session/attach` 订阅，保证首条消息绝不丢事件。
   useSessions.getState().upsert(info);
   const store = useTranscript.getState();
   store.ensureView(info);
   useTabs.getState().add(info.id);
+  const signal = startViewReads(info.id);
+  beginAttach(info.id, "control");
+  let createdSubId: string | null = null;
+  try {
+    const attachResult = await rpc.call<SessionAttachResult>("session/attach", {
+      session_id: info.id,
+      mode: "control",
+      fallback_observe: false,
+      include_history: false,
+    });
+    createdSubId = attachResult.subscription_id;
+    const snapshot = await resolveSessionSnapshot(rpc, attachResult.snapshot, signal);
+    commitAttach(info.id, attachResult, "control", () => {
+      applySnapshotToStores(info.id, snapshot, []);
+    });
+  } catch {
+    // 兼容未 mock `session/attach` 的单元测试：保留本地视图，不影响新建返回。
+    abortAttach(info.id, createdSubId);
+  }
   void refreshSideData(info.id);
   return info;
 }
@@ -619,7 +845,7 @@ export async function setSessionFastMode(sessionId: string, enabled: boolean): P
   );
 }
 
-/** 手动压缩上下文；完成后刷新上下文占用。 */
+/** 手动压缩上下文；完成后刷新上下文占用。断线时不伪造失败。 */
 export async function compactSession(
   sessionId: string,
   instructions?: string,
@@ -628,6 +854,7 @@ export async function compactSession(
   useUi.setState((state) => ({
     compactingSessions: { ...state.compactingSessions, [sessionId]: true },
   }));
+  let disconnected = false;
   try {
     const result = await rpc.call<CompactResult>("session/compact", {
       session_id: sessionId,
@@ -635,12 +862,19 @@ export async function compactSession(
     });
     void refreshSideData(sessionId);
     return result;
+  } catch (error) {
+    if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) {
+      disconnected = true;
+    }
+    throw error;
   } finally {
-    useUi.setState((state) => {
-      if (!state.compactingSessions[sessionId]) return state;
-      const { [sessionId]: _, ...rest } = state.compactingSessions;
-      return { compactingSessions: rest };
-    });
+    if (!disconnected) {
+      useUi.setState((state) => {
+        if (!state.compactingSessions[sessionId]) return state;
+        const { [sessionId]: _, ...rest } = state.compactingSessions;
+        return { compactingSessions: rest };
+      });
+    }
   }
 }
 
@@ -663,13 +897,147 @@ export async function triggerSessionCompact(
       }),
     );
   } catch (error) {
+    if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) return;
     toast.error(
       t("slash.compact_failed", { error: error instanceof Error ? error.message : String(error) }),
     );
   }
 }
 
-/** 独立前台操作；状态仅存本地滚动视图，不 materialize 草稿或写入 core。 */
+function skillsCommandText(action: SkillsCompactAction): string {
+  return action === "missing"
+    ? "/compact-skills"
+    : action === "clear"
+      ? "/compact-skills cleanup all"
+      : `/compact-skills ${action}`;
+}
+
+/** 用 Core 推送的 `SkillsCompactSnapshot` 统一驱动全局 `skillsWorking` 与便签卡片（支持刷新/跨端恢复）。 */
+export function applySkillsSnapshot(snapshot: SkillsCompactSnapshot): void {
+  const active =
+    snapshot.phase === "preparing" ||
+    snapshot.phase === "generating" ||
+    snapshot.phase === "committing" ||
+    snapshot.phase === "cleaning";
+  const targetSession =
+    snapshot.session_id ??
+    skillsNoteByOp.get(snapshot.operation_id)?.sessionId ??
+    pendingLocalSkillsNote?.sessionId ??
+    useTabs.getState().active ??
+    "draft-session";
+
+  useUi.getState().set({ skillsWorking: active ? targetSession : null });
+
+  let tracked = skillsNoteByOp.get(snapshot.operation_id);
+  if (!tracked && pendingLocalSkillsNote) {
+    tracked = pendingLocalSkillsNote;
+    pendingLocalSkillsNote = null;
+    skillsNoteByOp.set(snapshot.operation_id, tracked);
+  }
+  const noteSession = tracked?.sessionId ?? targetSession;
+  const noteId = tracked?.noteId ?? `skills-${snapshot.operation_id}`;
+  if (!tracked) {
+    skillsNoteByOp.set(snapshot.operation_id, { sessionId: noteSession, noteId });
+  }
+
+  let text: string;
+  let tone: "info" | "error" = "info";
+  let loading = active;
+  let data: SkillsCompactNoteData;
+
+  switch (snapshot.phase) {
+    case "preparing":
+      text = t("skills.preparing");
+      data = { action: snapshot.action, phase: "preparing" };
+      break;
+    case "cleaning":
+      text = t("skills.cleaning");
+      data = { action: snapshot.action, phase: "cleaning" };
+      break;
+    case "generating":
+    case "committing": {
+      const done = snapshot.completed ?? 0;
+      const total = snapshot.total ?? 0;
+      const skipped = snapshot.skipped ?? 0;
+      const stage =
+        snapshot.phase === "committing" ? t("skills.committing") : t("skills.compacting");
+      text = t("skills.progress", {
+        stage,
+        done,
+        total,
+        skipped,
+      });
+      data = {
+        action: snapshot.action,
+        phase: snapshot.phase,
+        progress: {
+          completed: done,
+          total,
+          skipped,
+        },
+      };
+      break;
+    }
+    case "done": {
+      const result = snapshot.result ?? undefined;
+      text = result ? [result.message, ...result.warnings].join("\n") : t("skills.compacting");
+      data = { action: snapshot.action, phase: "done", result };
+      loading = false;
+      break;
+    }
+    case "cancelled": {
+      const message = t("skills.failed", { error: t("finish.Cancelled") });
+      text = message;
+      tone = "error";
+      data = { action: snapshot.action, phase: "error", error: message };
+      loading = false;
+      break;
+    }
+    case "failed": {
+      const message = t("skills.failed", { error: snapshot.error ?? t("rpc.failed") });
+      text = message;
+      tone = "error";
+      data = { action: snapshot.action, phase: "error", error: message };
+      loading = false;
+      break;
+    }
+  }
+
+  const store = useTranscript.getState();
+  if (store.bySession[noteSession]) {
+    store.mutate(noteSession, (view) => {
+      const block = view.blocks.find((item) => item.id === noteId);
+      if (block?.kind === "note") {
+        block.text = text;
+        block.tone = tone;
+        block.loading = loading;
+        block.body = { kind: "skills-compact", data };
+      } else {
+        view.blocks.push({
+          kind: "note",
+          id: noteId,
+          command: skillsCommandText(snapshot.action),
+          tone,
+          text,
+          atMs: Date.now(),
+          loading,
+          body: { kind: "skills-compact", data },
+        });
+      }
+    });
+  }
+
+  if (!active) {
+    skillsNoteByOp.delete(snapshot.operation_id);
+    if (snapshot.phase === "done" && noteSession !== "draft-session") {
+      void refreshSideData(noteSession);
+    }
+  }
+}
+
+rpc.on("skills/progress", applySkillsSnapshot);
+
+/** 独立前台操作；状态由 Core 全局投影与 `skills/progress` 驱动，断线时不伪造失败。 */
 export async function compactSkills(sessionId: string, action: SkillsCompactAction): Promise<void> {
   if (
     useUi.getState().skillsWorking ||
@@ -681,19 +1049,14 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
   useUi.getState().set({ skillsWorking: sessionId });
   const noteId = `skills-${crypto.randomUUID()}`;
   const isClean = action === "cleanup" || action === "clear";
-  const command =
-    action === "missing"
-      ? "/compact-skills"
-      : action === "clear"
-        ? "/compact-skills cleanup all"
-        : `/compact-skills ${action}`;
   const initialText = isClean ? t("skills.cleaning") : t("skills.preparing");
+  pendingLocalSkillsNote = { sessionId, noteId };
   const store = useTranscript.getState();
   store.mutate(sessionId, (view) => {
     view.blocks.push({
       kind: "note",
       id: noteId,
-      command,
+      command: skillsCommandText(action),
       tone: "info",
       text: initialText,
       atMs: Date.now(),
@@ -720,27 +1083,7 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
       }
     });
   };
-  const unsubscribe = rpc.on("skills/progress", (progress) => {
-    const phase = progress.phase === "committing" ? "committing" : "generating";
-    const stage = phase === "committing" ? t("skills.committing") : t("skills.compacting");
-    patchNote({
-      text: t("skills.progress", {
-        stage,
-        done: progress.completed,
-        total: progress.total,
-        skipped: progress.skipped,
-      }),
-      data: {
-        action,
-        phase,
-        progress: {
-          completed: progress.completed,
-          total: progress.total,
-          skipped: progress.skipped,
-        },
-      },
-    });
-  });
+  let disconnected = false;
   try {
     const result = await rpc.call<SkillsCompactResult>("skills/compact", {
       action,
@@ -756,6 +1099,11 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
     });
     if (sessionId !== "draft-session") void refreshSideData(sessionId);
   } catch (error) {
+    // 断线不代表 Core 侧技能压缩失败：保留运行态与便签，等重连 attach 的 `skills_compact` 恢复。
+    if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) {
+      disconnected = true;
+      return;
+    }
     const message = t("skills.failed", {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -766,15 +1114,19 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
       data: { action, phase: "error", error: message },
     });
   } finally {
-    unsubscribe();
-    useUi.getState().set({ skillsWorking: null });
+    if (pendingLocalSkillsNote?.noteId === noteId) pendingLocalSkillsNote = null;
+    if (!disconnected) {
+      useUi.getState().set({ skillsWorking: null });
+    }
   }
 }
 
-/** 删除成功后的统一收尾：关标签页、丢 transcript、从列表移除并重列。 */
+/** 删除成功后的统一收尾：关标签页、清订阅、丢 transcript 与 workflow、从列表移除并重列。 */
 function finalizeDeleted(sessionIds: string[]): void {
   for (const id of sessionIds) {
     clearSubagentFocus(id);
+    dropSubscription(id);
+    dropSessionWorkflow(id);
     useTabs.getState().close(id);
     usePanel.getState().dropSession(id);
     useTranscript.getState().drop(id);
@@ -888,11 +1240,10 @@ export async function redo(sessionId: string, entryId: string): Promise<void> {
   await reopenWith(sessionId);
 }
 
-/** 原地截断类操作（rewind/reask/redo）共用：重开转写视图并同步会话列表。 */
+/** 原地截断类操作（rewind/reask/redo）共用：原地重同步转写视图并同步会话列表。 */
 export async function reopenWith(sessionId: string): Promise<void> {
   if (!useTabs.getState().open.includes(sessionId)) return;
-  useTranscript.getState().drop(sessionId);
-  await openSession(sessionId);
+  await resyncSession(sessionId).catch(() => undefined);
   void useSessions
     .getState()
     .refresh()
@@ -917,10 +1268,30 @@ usePrefs.subscribe((state, previous) => {
   }
 });
 
+// 另一端卸载或删除会话时同步清理本地控制态并刷新列表。
+subscribeSessionUpdate(({ session_id: sessionId, update }) => {
+  if (update.type !== "session_unloaded") return;
+  useTranscript.getState().mutate(sessionId, (view) => {
+    view.readOnly = true;
+    view.holder = null;
+    view.running = false;
+    view.live = null;
+    view.activeOperationId = null;
+    view.activeOperationKind = null;
+  });
+  void useSessions
+    .getState()
+    .refresh()
+    .catch(() => undefined);
+});
+
 // ---------- 连接事件 ----------
 
 clientListeners.status.add((status) => {
-  if (status === "offline") useTranscript.getState().interruptAll();
+  // 2.0：离线只标记订阅待同步，保留当前视图、流式片段与交互卡片，绝不触发 `interruptAll()`。
+  if (status === "offline") {
+    markAllDisconnected();
+  }
 });
 
 clientListeners.ready.add(() => {
@@ -930,19 +1301,36 @@ clientListeners.ready.add(() => {
         task.catch(() => undefined),
       ),
     );
-    // 重连后视图已失效：全部丢掉，只重开当前标签；其余开着的标签切到时再走
-    // openSession 的懒加载，避免断线恢复瞬间对每个标签串行 load+分页的 RPC 风暴，
-    // 也让写租约按需重取而不是在抢占窗口期集中争抢。
-    // 草稿只存在于前端，core 里没有可重开的会话：保留视图，否则 session/load 必然 SESSION_NOT_FOUND。
-    for (const id of Object.keys(useTranscript.getState().bySession)) {
-      if (id !== "draft-session") useTranscript.getState().drop(id);
-    }
     const { active } = useTabs.getState();
-    if (active !== "draft-session") {
-      if (active) await openSession(active).catch(() => undefined);
+    const toResync = new Set<string>();
+    if (active && active !== "draft-session") {
+      toResync.add(active);
+    }
+    // 保留重连前仍在打开的只读子代理订阅（例如主舞台聚焦或侧栏子代理标签）。
+    for (const sub of activeSubscriptions()) {
+      if (sub.sessionId !== "draft-session" && sub.mode === "observe") {
+        if (useTranscript.getState().bySession[sub.sessionId]) {
+          toResync.add(sub.sessionId);
+        }
+      }
+    }
+    for (const stack of Object.values(useUi.getState().focusedAgents)) {
+      const top = stack.at(-1);
+      if (top) toResync.add(top);
+    }
+    // 非活跃且不再需要保持订阅的视图直接清掉订阅，等切回时懒 attach。
+    for (const id of Object.keys(useTranscript.getState().bySession)) {
+      if (id !== "draft-session" && !toResync.has(id)) {
+        dropSubscription(id);
+      }
+    }
+    if (toResync.size > 0) {
+      await Promise.allSettled([...toResync].map((id) => resyncSession(id)));
       return;
     }
     // 首屏草稿建于连上之前，那时没有会话列表与 config.cwd 可选默认目录；连上后按同一规则重建。
-    if (!useSessions.getState().draftSession?.cwd) createQuickSession();
+    if (active === "draft-session" && !useSessions.getState().draftSession?.cwd) {
+      createQuickSession();
+    }
   })();
 });

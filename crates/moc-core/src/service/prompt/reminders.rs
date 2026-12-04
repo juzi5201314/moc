@@ -2,7 +2,7 @@
 
 use super::flush_reminders;
 use crate::service::CoreInner;
-use crate::service::protocol_to_rpc;
+use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
 use crate::session::entries::EntryPayload;
 use crate::system_prompt::engine_reminder;
@@ -18,7 +18,7 @@ pub(super) struct Scope<'a> {
     pub(super) inner: &'a Arc<CoreInner>,
     pub(super) record: &'a Arc<crate::session::SessionRecord>,
     pub(super) runtime: &'a Arc<crate::service::SessionRuntime>,
-    pub(super) update: &'a moc_protocol::UpdateSink,
+    pub(super) op: &'a OperationContext,
     pub(super) session_id: &'a str,
     pub(super) prompt_id: &'a String,
     pub(super) project_config: &'a crate::ResolvedConfig,
@@ -39,7 +39,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         inner,
         record,
         runtime,
-        update,
+        op,
         session_id,
         prompt_id,
         project_config,
@@ -87,16 +87,10 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
                     "{open_items} todo items open. Mark finished tasks done now, or keep working."
                 ),
             ));
-            update
-                .emit(
-                    session_id.to_owned(),
-                    SessionUpdate::TodoReminder {
-                        prompt_id: prompt_id.clone(),
-                        open_items,
-                    },
-                )
-                .await
-                .map_err(protocol_to_rpc)?;
+            op.emit(SessionUpdate::TodoReminder {
+                prompt_id: prompt_id.clone(),
+                open_items,
+            });
         }
     }
     candidates.push(Reminder::durable(
@@ -230,18 +224,12 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             )
             .await
             .map_err(to_rpc)?;
-        update
-            .emit(
-                session_id.to_owned(),
-                SessionUpdate::JobNotified {
-                    entry_id: entry.id().to_owned(),
-                    at_ms: entry.at_ms(),
-                    job,
-                    body,
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        op.emit(SessionUpdate::JobNotified {
+            entry_id: entry.id().to_owned(),
+            at_ms: entry.at_ms(),
+            job,
+            body,
+        });
     }
     {
         let mut reminder_state = runtime.reminders.lock().await;

@@ -107,7 +107,12 @@ impl PlanHarness {
             })
             .await
             .expect("计划会话");
+        let attached = super::bootstrap::attach_session(&connection.client, &session.id, false)
+            .await
+            .expect("订阅计划会话");
         let mut app = App::new(Theme::global(), tx);
+        app.attached_sessions
+            .insert(session.id.clone(), attached.subscription_id);
         app.models = connection
             .client
             .call::<ConfigGet>(ConfigGetParams::default())
@@ -791,31 +796,41 @@ async fn plan_review_approval_loads_new_session() {
         h.app.session.as_ref().expect("执行会话").engine,
         SessionEngine::Standard
     );
-    assert!(h.app.blocks.iter().any(|entry| matches!(&entry.block, crate::transcript::Block::User { text } if text.contains("<active-plan"))));
-    assert!(h.app.inflight_prompts.contains(&child));
-    assert!(!h.app.inflight_prompts.contains(&parent));
-    loop {
-        let event = tokio::time::timeout(std::time::Duration::from_secs(3), h.events.recv())
-            .await
-            .expect("执行完成")
-            .expect("事件");
-        if let AppEvent::PromptReturned { session, result } = event {
-            assert_eq!(session, child);
-            result.expect("执行成功");
-            break;
+    // 2.0 `auto_execute: true` 由 Core 直接在新会话原子启动执行：等待该会话历史落盘执行回复。
+    let loaded = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            h.updates();
+            let loaded = h
+                .connection
+                .client
+                .call::<SessionLoad>(SessionLoadParams {
+                    omit_auxiliary: false,
+                    session_id: child.clone(),
+                    max_entries: None,
+                    read_only: false,
+                })
+                .await
+                .expect("执行历史");
+            if loaded
+                .entries
+                .last()
+                .is_some_and(|entry| entry.message.text() == "执行完成")
+            {
+                break loaded;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
-    }
-    let loaded = h
-        .connection
-        .client
-        .call::<SessionLoad>(SessionLoadParams {
-            omit_auxiliary: false,
-            session_id: child,
-            max_entries: None,
-            read_only: false,
-        })
-        .await
-        .expect("执行历史");
+    })
+    .await
+    .expect("新会话执行完成");
+    assert!(
+        loaded
+            .entries
+            .iter()
+            .any(|entry| entry.message.text().contains("<active-plan")),
+        "新会话历史应包含计划执行提示"
+    );
+    assert!(!h.app.inflight_prompts.contains(&parent));
     assert_eq!(
         loaded.entries.last().expect("执行回复").message.text(),
         "执行完成"
@@ -920,6 +935,12 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
         })
         .await
         .expect("卸载后恢复实体计划");
+    let reattached = super::bootstrap::attach_session(&h.connection.client, &session.id, false)
+        .await
+        .expect("卸载后重新订阅会话");
+    h.app
+        .attached_sessions
+        .insert(session.id.clone(), reattached.subscription_id);
     execute_command(&mut h.app, &h.connection, "/confirm-plan".into());
     loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(3), h.events.recv())
@@ -949,7 +970,14 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
         })
         .await
         .expect("离开计划状态");
-    h.updates();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while h.app.session.as_ref().expect("标准会话").plan_active {
+            let update = h.connection.updates.recv().await.expect("收到计划模式更新");
+            apply_ui_update(&mut h.app, &h.connection, update);
+        }
+    })
+    .await
+    .expect("PlanModeChanged(false) 应到达 TUI");
     execute_command(&mut h.app, &h.connection, "/confirm-plan".into());
     assert!(h.app.modal.is_none());
     assert!(!h.app.session.as_ref().expect("标准会话").plan_active);
@@ -1159,19 +1187,34 @@ async fn unattended_autonomy_auto_approves_submitted_plan() {
         !matches!(h.app.modal, Some(Modal::Plan { .. })),
         "unattended 不得弹审阅窗"
     );
-    h.approval().await;
-
-    let loaded = h
-        .connection
-        .client
-        .call::<SessionLoad>(SessionLoadParams {
-            omit_auxiliary: false,
-            session_id,
-            max_entries: None,
-            read_only: false,
-        })
-        .await
-        .expect("批准后加载");
+    // 2.0 起 Unattended 计划自动批准与执行由 Core 原子完成，前端不再补发 SessionPlanApprove。
+    let loaded = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            h.updates();
+            let loaded = h
+                .connection
+                .client
+                .call::<SessionLoad>(SessionLoadParams {
+                    omit_auxiliary: false,
+                    session_id: session_id.clone(),
+                    max_entries: None,
+                    read_only: false,
+                })
+                .await
+                .expect("批准后加载");
+            if loaded
+                .plans
+                .first()
+                .is_some_and(|p| p.status == PlanStatus::Approved)
+                && !loaded.session.plan_active
+            {
+                break loaded;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("Core 应在 Unattended 下自动批准计划");
     assert_eq!(loaded.plans[0].plan_id, plan.plan_id);
     assert_eq!(
         loaded.plans[0].status,

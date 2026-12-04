@@ -1,0 +1,505 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  PendingInteraction,
+  SessionAttachResult,
+  SessionInfo,
+  SessionStatusSummary,
+  SessionSubscriptionLaggedParams,
+  SessionUpdateParams,
+  SkillsCompactSnapshot,
+  WorkflowRunSnapshot,
+  WorkflowRunStatus,
+} from "@/protocol/types";
+
+const rpcState = vi.hoisted(() => ({
+  handlers: new Map<string, (params: unknown) => void>(),
+  ready: new Set<() => void>(),
+  status: new Set<(status: "connecting" | "online" | "offline") => void>(),
+  handshakeError: new Set<(error: string | null) => void>(),
+}));
+
+vi.mock("@/protocol/client", () => ({
+  rpc: {
+    on: (name: string, handler: (params: unknown) => void) => {
+      rpcState.handlers.set(name, handler);
+      return () => rpcState.handlers.delete(name);
+    },
+    onRequest: vi.fn(),
+    call: vi.fn(),
+  },
+  clientListeners: {
+    ready: rpcState.ready,
+    status: rpcState.status,
+    handshakeError: rpcState.handshakeError,
+  },
+}));
+
+vi.mock("./prefs", () => ({
+  usePrefs: {
+    getState: () => ({ workspaces: [], permission: "full", set: vi.fn() }),
+    subscribe: vi.fn(),
+  },
+}));
+
+import { rpc } from "@/protocol/client";
+import { useBtw } from "./btw";
+import { useConnection } from "./connection";
+import { openSession, resyncSession } from "./lifecycle";
+import { useSessions } from "./sessions";
+import {
+  isSessionSyncing,
+  resetSubscriptionsForTest,
+  setResyncHandler,
+  subscribeSessionUpdate,
+} from "./subscriptions";
+import { useTabs } from "./tabs";
+import { resolveAsk, resolvePermission, useTranscript } from "./transcript";
+import { useUi } from "./ui";
+import { selectWorkflowBadges, useWorkflow } from "./workflow";
+
+function makeSession(id: string): SessionInfo {
+  return {
+    id,
+    title: `会话 ${id}`,
+    model: "test/m",
+    cwd: "/tmp",
+    engine: "standard",
+    autonomy: "default",
+    permission: "full",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 1,
+    updated_at_ms: 1,
+  };
+}
+
+function makeAttachResult(
+  session: SessionInfo,
+  opts: {
+    subscriptionId?: string;
+    epoch?: number;
+    seq?: number;
+    pendingText?: string;
+    pendingInteractions?: PendingInteraction[];
+    skillsCompact?: SkillsCompactSnapshot;
+    activeWorkflows?: WorkflowRunSnapshot[];
+  } = {},
+): SessionAttachResult {
+  return {
+    subscription_id: opts.subscriptionId ?? `sub_${session.id}`,
+    epoch: opts.epoch ?? 1,
+    seq: opts.seq ?? 10,
+    read_only: false,
+    snapshot: {
+      type: "inline",
+      snapshot: {
+        session,
+        read_only: false,
+        history: {
+          session,
+          entries: [],
+          has_more: false,
+          todos: [],
+          plans: [],
+          child_calls: [],
+          redo_entries: [],
+        },
+        active_operation: opts.pendingText
+          ? {
+              operation_id: "op_live",
+              kind: "prompt",
+              phase: "running",
+              started_at_ms: 100,
+              prompt_id: "p_live",
+              pending_text: opts.pendingText,
+              pending_reasoning: "",
+              mcp_connecting: [],
+              compacting: false,
+              active_tools: [],
+            }
+          : undefined,
+        btw_turns: [
+          {
+            operation_id: "op_btw_1",
+            request_id: 1,
+            question: "旁路问题",
+            answer: "旁路回答",
+            reasoning: "",
+            status: "generating",
+          },
+        ],
+        pending_interactions: opts.pendingInteractions ?? [],
+        jobs: [],
+        job_outputs: {},
+        agents: [],
+        workflow_runs: [],
+        active_workflows: opts.activeWorkflows ?? [],
+        skills_compact: opts.skillsCompact,
+      },
+    },
+  };
+}
+
+afterEach(() => {
+  resetSubscriptionsForTest();
+  setResyncHandler((sessionId) => {
+    void resyncSession(sessionId).catch(() => undefined);
+  });
+  useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
+  useTabs.setState({ active: null, open: [] });
+  useTranscript.setState({
+    bySession: {},
+    activity: {},
+    permissions: {},
+    asks: {},
+  });
+  useBtw.setState({ threads: {} });
+  useWorkflow.setState({ bySession: {} });
+  useConnection.setState({ config: null, status: "offline", everOnline: false });
+  useUi.setState({ skillsWorking: null });
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+describe("2.0 订阅同步与断线恢复", () => {
+  it("忽略旧 subscription_id、旧 epoch 与重复 seq，出现 seq 缺口或 lagged 仅重同步目标会话", async () => {
+    const resynced: string[] = [];
+    setResyncHandler((sid) => resynced.push(sid));
+    const received: number[] = [];
+    const unsubscribe = subscribeSessionUpdate((params) => received.push(params.seq));
+
+    const session = makeSession("ses_sub");
+    vi.mocked(rpc.call).mockImplementation(async (method) => {
+      if (method === "session/attach") {
+        return makeAttachResult(session, { subscriptionId: "sub_v1", epoch: 2, seq: 5 });
+      }
+      if (method === "session/context") {
+        return { context_window: 1000, total_tokens: 0, sections: [] };
+      }
+      return { jobs: [], plugins: [], agents: [], servers: [] };
+    });
+
+    await openSession(session.id);
+    expect(isSessionSyncing(session.id)).toBe(false);
+
+    const push = (partial: Partial<SessionUpdateParams>) => {
+      rpcState.handlers.get("session/update")?.({
+        session_id: session.id,
+        subscription_id: "sub_v1",
+        epoch: 2,
+        seq: 6,
+        update: { type: "assistant_delta", prompt_id: "p1", delta: { type: "text", delta: "a" } },
+        ...partial,
+      } satisfies SessionUpdateParams);
+    };
+
+    // 旧订阅、旧 epoch 与 <=5 的重复 seq 都必须忽略。
+    push({ subscription_id: "sub_old", seq: 6 });
+    push({ epoch: 1, seq: 6 });
+    push({ seq: 5 });
+    expect(received).toEqual([]);
+
+    // 连续 seq=6 正常投递；重复 seq=6 被忽略。
+    push({ seq: 6 });
+    push({ seq: 6 });
+    expect(received).toEqual([6]);
+
+    // 出现 seq 缺口（6 -> 8）触发该会话定向重同步。
+    push({ seq: 8 });
+    expect(resynced).toEqual([session.id]);
+    expect(isSessionSyncing(session.id)).toBe(true);
+
+    // 收到 session/subscription_lagged 同样仅触发目标会话重同步。
+    const lagged: SessionSubscriptionLaggedParams = {
+      session_id: session.id,
+      subscription_id: "sub_v1",
+      epoch: 2,
+      expected_seq: 9,
+      latest_seq: 50,
+    };
+    rpcState.handlers.get("session/subscription_lagged")?.(lagged);
+    expect(resynced).toEqual([session.id, session.id]);
+    unsubscribe();
+  });
+
+  it("offline 保留运行态视图并标记 syncing，不触发伪中断；ready 重连后恢复 live 投影与交互", async () => {
+    const session = makeSession("ses_reconnect");
+    const askInteraction: PendingInteraction = {
+      interaction_id: "int_ask_1",
+      session_id: session.id,
+      source_session_id: session.id,
+      operation_id: "op_live",
+      created_at_ms: 10,
+      payload: {
+        kind: "ask",
+        params: {
+          session_id: session.id,
+          prompt_id: "p_live",
+          request_id: "req_1",
+          questions: [
+            {
+              id: "q1",
+              header: "确认",
+              question: "继续吗？",
+              options: [{ label: "是" }],
+              multi: false,
+            },
+          ],
+        },
+      },
+    };
+    const skillsSnap: SkillsCompactSnapshot = {
+      operation_id: "op_skills",
+      session_id: session.id,
+      action: "missing",
+      phase: "generating",
+      completed: 2,
+      total: 5,
+      skipped: 0,
+    };
+    let attachCount = 0;
+    vi.mocked(rpc.call).mockImplementation(async (method) => {
+      if (method === "session/attach") {
+        attachCount += 1;
+        return makeAttachResult(session, {
+          subscriptionId: `sub_${attachCount}`,
+          epoch: 1,
+          seq: attachCount * 10,
+          pendingText: attachCount === 1 ? "前半段" : "前半段+断线期间续写",
+          pendingInteractions: attachCount === 1 ? [] : [askInteraction],
+          skillsCompact: skillsSnap,
+        });
+      }
+      if (method === "session/list") return { sessions: [session], statuses: [] };
+      if (method === "config/get") return { models: [], agents: [], cwd: "/tmp" };
+      if (method === "session/context") {
+        return { context_window: 1000, total_tokens: 0, sections: [] };
+      }
+      if (method === "web/state_get") return { workspaces: [], pinned: [], collapsed: [] };
+      return { jobs: [], plugins: [], agents: [], servers: [] };
+    });
+
+    useConnection.setState({ status: "online", everOnline: true });
+    await openSession(session.id);
+    expect(useTranscript.getState().bySession[session.id]?.running).toBe(true);
+    expect(useBtw.getState().threads[session.id]?.turns[0]?.status).toBe("generating");
+
+    // 模拟断线：视图仍保留运行态与旁路生成态，不插伪错误，但订阅进入 syncing。
+    for (const listener of rpcState.status) listener("offline");
+    expect(isSessionSyncing(session.id)).toBe(true);
+    expect(useTranscript.getState().bySession[session.id]?.running).toBe(true);
+    expect(
+      useTranscript
+        .getState()
+        .bySession[session.id]?.blocks.some((b) => b.kind === "status" && b.tone === "error"),
+    ).toBe(false);
+    expect(useBtw.getState().threads[session.id]?.turns[0]?.status).toBe("generating");
+    expect(useUi.getState().skillsWorking).toBe(session.id);
+    expect(
+      useTranscript
+        .getState()
+        .bySession[session.id]?.blocks.some(
+          (b) => b.kind === "note" && b.body?.kind === "skills-compact" && b.loading === true,
+        ),
+    ).toBe(true);
+
+    // 模拟重连：先置回 online，再触发 ready，自动重新 session/attach 恢复断线期间内容与交互。
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => [] }));
+    for (const listener of rpcState.status) listener("online");
+    for (const listener of rpcState.ready) listener();
+    await vi.waitFor(() => expect(attachCount).toBeGreaterThanOrEqual(2));
+    await vi.waitFor(() =>
+      expect(useTranscript.getState().asks[session.id]?.[0]?.request_id).toBe("req_1"),
+    );
+    const liveText = useTranscript
+      .getState()
+      .bySession[session.id]?.blocks.filter((b) => b.kind === "text")
+      .map((b) => b.text)
+      .join("");
+    expect(liveText).toContain("前半段+断线期间续写");
+    expect(isSessionSyncing(session.id)).toBe(false);
+  });
+
+  it("session/status_updated 按单调 version 合并，不被陈旧 session/list 覆盖", async () => {
+    const s = makeSession("ses_ver");
+    const newer: SessionStatusSummary = {
+      session_id: s.id,
+      version: 5,
+      state: "running",
+      active_operation_id: "op_5",
+      active_operation_kind: "prompt",
+      pending_interactions: 1,
+      pending_plans: 0,
+      title: "新标题",
+    };
+    const older: SessionStatusSummary = {
+      session_id: s.id,
+      version: 2,
+      state: "idle",
+      pending_interactions: 0,
+      pending_plans: 0,
+      title: "旧标题",
+    };
+
+    rpcState.handlers.get("session/status_updated")?.(newer);
+    expect(useSessions.getState().statuses[s.id]?.version).toBe(5);
+    expect(useSessions.getState().statuses[s.id]?.state).toBe("running");
+
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      sessions: [s],
+      statuses: [older],
+    });
+    await useSessions.getState().refresh();
+    expect(useSessions.getState().statuses[s.id]?.version).toBe(5);
+    expect(useSessions.getState().statuses[s.id]?.state).toBe("running");
+  });
+
+  it("workflow 状态严格按 sessionId 隔离，切换会话不串台", () => {
+    rpcState.handlers.get("session/update")?.({
+      session_id: "ses_a",
+      subscription_id: "sub_a",
+      epoch: 1,
+      seq: 1,
+      update: {
+        type: "workflow",
+        run_id: "run_a",
+        event: {
+          kind: "run_status",
+          status: { state: "running" } as WorkflowRunStatus,
+        },
+      },
+    } satisfies SessionUpdateParams);
+    rpcState.handlers.get("session/update")?.({
+      session_id: "ses_b",
+      subscription_id: "sub_b",
+      epoch: 1,
+      seq: 1,
+      update: {
+        type: "workflow",
+        run_id: "run_b",
+        event: {
+          kind: "run_status",
+          status: { state: "completed" } as WorkflowRunStatus,
+        },
+      },
+    } satisfies SessionUpdateParams);
+
+    expect(selectWorkflowBadges(useWorkflow.getState(), "ses_a").runs).toBe(1);
+    expect(selectWorkflowBadges(useWorkflow.getState(), "ses_b").runs).toBe(0);
+  });
+
+  it("resolvePermission / resolveAsk 发送 session/interaction_reply 并在 interaction_resolved 后关闭", async () => {
+    const session = makeSession("ses_int");
+    useTranscript.getState().ensureView(session);
+    vi.mocked(rpc.call).mockResolvedValue({ settled: true, already_settled: false });
+
+    rpcState.handlers.get("session/update")?.({
+      session_id: session.id,
+      subscription_id: "sub_i",
+      epoch: 1,
+      seq: 1,
+      update: {
+        type: "interaction_requested",
+        interaction: {
+          interaction_id: "int_perm_1",
+          session_id: session.id,
+          source_session_id: session.id,
+          operation_id: "op_1",
+          created_at_ms: 1,
+          payload: {
+            kind: "permission",
+            params: {
+              session_id: session.id,
+              prompt_id: "p1",
+              request_id: "req_perm",
+              tool_call_id: "tc_1",
+              tool_name: "bash",
+              title: "执行命令",
+              dangerous: false,
+              options: [{ id: "allow_once", label: "允许", kind: "allow_once" }],
+            },
+          },
+        },
+      },
+    } satisfies SessionUpdateParams);
+
+    expect(useTranscript.getState().permissions[session.id]?.[0]?.request_id).toBe("req_perm");
+    resolvePermission(session.id, "req_perm", "allow_once");
+    expect(rpc.call).toHaveBeenCalledWith("session/interaction_reply", {
+      session_id: session.id,
+      operation_id: "op_1",
+      interaction_id: "int_perm_1",
+      resolution: {
+        status: "answered",
+        answer: { kind: "permission", result: { option_id: "allow_once" } },
+      },
+    });
+
+    // 另一条 ask 交互经 interaction_resolved 通知自动关闭。
+    rpcState.handlers.get("session/update")?.({
+      session_id: session.id,
+      subscription_id: "sub_i",
+      epoch: 1,
+      seq: 2,
+      update: {
+        type: "interaction_requested",
+        interaction: {
+          interaction_id: "int_ask_2",
+          session_id: session.id,
+          source_session_id: session.id,
+          operation_id: "op_1",
+          created_at_ms: 2,
+          payload: {
+            kind: "ask",
+            params: {
+              session_id: session.id,
+              prompt_id: "p1",
+              request_id: "req_ask_2",
+              questions: [
+                {
+                  id: "q1",
+                  header: "确认",
+                  question: "方案？",
+                  options: [{ label: "A" }],
+                  multi: false,
+                },
+              ],
+            },
+          },
+        },
+      },
+    } satisfies SessionUpdateParams);
+    expect(useTranscript.getState().asks[session.id]?.[0]?.request_id).toBe("req_ask_2");
+
+    // 确认 resolveAsk 提交结构化回答；未应答的也可由 interaction_resolved 清除。
+    resolveAsk(session.id, "req_ask_2", { answers: [{ id: "q1", selected: ["A"] }] });
+    expect(rpc.call).toHaveBeenCalledWith("session/interaction_reply", {
+      session_id: session.id,
+      operation_id: "op_1",
+      interaction_id: "int_ask_2",
+      resolution: {
+        status: "answered",
+        answer: {
+          kind: "ask",
+          result: { answers: [{ id: "q1", selected: ["A"] }] },
+        },
+      },
+    });
+
+    rpcState.handlers.get("session/update")?.({
+      session_id: session.id,
+      subscription_id: "sub_i",
+      epoch: 1,
+      seq: 3,
+      update: {
+        type: "interaction_resolved",
+        interaction_id: "int_ask_2",
+        source_session_id: session.id,
+        operation_id: "op_1",
+        resolution: { status: "cancelled" },
+      },
+    } satisfies SessionUpdateParams);
+    expect(useTranscript.getState().asks[session.id] ?? []).toHaveLength(0);
+  });
+});

@@ -11,16 +11,26 @@ use anyhow::Context;
 use moc_protocol::ClientHandle;
 use moc_protocol::ConfigGet;
 use moc_protocol::ConfigGetParams;
+use moc_protocol::SessionAttach;
+use moc_protocol::SessionAttachMode;
+use moc_protocol::SessionAttachParams;
+use moc_protocol::SessionAttachResult;
+use moc_protocol::SessionAttachSnapshotPayload;
 use moc_protocol::SessionContext;
+use moc_protocol::SessionDetach;
+use moc_protocol::SessionDetachParams;
 use moc_protocol::SessionInfo;
 use moc_protocol::SessionList;
 use moc_protocol::SessionListParams;
+#[cfg(test)]
 use moc_protocol::SessionLoad;
 use moc_protocol::SessionLoadPageParams;
+#[cfg(test)]
 use moc_protocol::SessionLoadParams;
 use moc_protocol::SessionLoadResult;
 use moc_protocol::SessionNew;
 use moc_protocol::SessionNewParams;
+use tokio::sync::mpsc::UnboundedSender;
 
 /// TUI 独占 stdout / stderr，日志只能落文件；初始化失败时静默（日志非关键路径）。
 pub(super) fn init_logging() {
@@ -123,6 +133,21 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     .await;
     match outcome {
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
+            if let Ok(attached) = attach_session(client, &info.id, false).await {
+                let pending = match attached.snapshot {
+                    SessionAttachSnapshotPayload::Inline { snapshot } => {
+                        snapshot.pending_interactions
+                    }
+                    SessionAttachSnapshotPayload::Chunk { .. } => Vec::new(),
+                };
+                let _ = app.events.send(AppEvent::SessionAttached {
+                    session_id: info.id.clone(),
+                    subscription_id: attached.subscription_id.clone(),
+                    pending_interactions: pending,
+                });
+                app.attached_sessions
+                    .insert(info.id.clone(), attached.subscription_id);
+            }
             refresh_git_branch(app, &info.cwd);
             app.switch_session(info, blocks);
             load_context(client, app).await;
@@ -139,7 +164,94 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     }
 }
 
+/// 订阅会话实时事件流（不含历史正文，轻量建链并按需获取写租约）。
+pub(crate) async fn attach_session(
+    client: &ClientHandle,
+    session_id: &str,
+    read_only: bool,
+) -> Result<SessionAttachResult, moc_protocol::RpcCallError> {
+    client
+        .call::<SessionAttach>(SessionAttachParams {
+            session_id: session_id.to_owned(),
+            mode: if read_only {
+                SessionAttachMode::Observe
+            } else {
+                SessionAttachMode::Control
+            },
+            fallback_observe: read_only,
+            include_history: false,
+            max_entries: None,
+            max_message_bytes: None,
+            full_messages: false,
+            redo_page: None,
+            plan_page: None,
+        })
+        .await
+}
+
+/// 订阅会话并向主循环投递 `SessionAttached`（需先于 `Loaded`/`FocusLoaded` 投递）。
+pub(crate) async fn attach_and_notify(
+    client: &ClientHandle,
+    events: &UnboundedSender<AppEvent>,
+    session_id: &str,
+    read_only: bool,
+) -> Result<(), moc_protocol::RpcCallError> {
+    let attached = attach_session(client, session_id, read_only).await?;
+    let pending_interactions = match attached.snapshot {
+        SessionAttachSnapshotPayload::Inline { snapshot } => snapshot.pending_interactions,
+        SessionAttachSnapshotPayload::Chunk { .. } => Vec::new(),
+    };
+    let _ = events.send(AppEvent::SessionAttached {
+        session_id: session_id.to_owned(),
+        subscription_id: attached.subscription_id,
+        pending_interactions,
+    });
+    Ok(())
+}
+
+/// 订阅并拉取会话显示页；合并写租约申请、实时订阅与分页读取。
+pub(crate) async fn load_and_attach_session(
+    client: &ClientHandle,
+    events: &UnboundedSender<AppEvent>,
+    session_id: String,
+    read_only: bool,
+) -> Result<SessionLoadResult, moc_protocol::RpcCallError> {
+    attach_and_notify(client, events, &session_id, read_only).await?;
+    load_display_page(client, session_id).await
+}
+
+/// 注销不再显示的旧会话订阅；聚焦子代理时保留主会话订阅以维持侧栏名册更新。
+pub(crate) fn detach_unused_subscriptions(
+    app: &mut App,
+    connection: &crate::protocol::EmbeddedConnection,
+) {
+    let keep_current = app.session.as_ref().map(|s| s.id.clone());
+    let keep_root = app.agents_root_id();
+    let stale: Vec<(String, String)> = app
+        .attached_sessions
+        .iter()
+        .filter(|(sid, _)| {
+            keep_current.as_deref() != Some(sid.as_str())
+                && keep_root.as_deref() != Some(sid.as_str())
+        })
+        .map(|(sid, sub)| (sid.clone(), sub.clone()))
+        .collect();
+    for (session_id, subscription_id) in stale {
+        app.attached_sessions.remove(&session_id);
+        let client = connection.client.clone();
+        tokio::spawn(async move {
+            let _ = client
+                .call::<SessionDetach>(SessionDetachParams {
+                    session_id,
+                    subscription_id,
+                })
+                .await;
+        });
+    }
+}
+
 /// 显示会话只取一页正文；租约请求不携带可能超帧的消息。
+#[cfg(test)]
 pub(super) async fn load_display_session(
     client: &ClientHandle,
     session_id: String,

@@ -376,6 +376,17 @@ fn take_unresolved_steer_by_text(app: &mut App, session: &str, text: &str) -> Op
 
 /// core 已把补充消息写入会话：移出待发送区，并在当前会话补一条用户消息。
 pub fn steering_applied(app: &mut App, session: &str, id: u64, text: &str, current: bool) {
+    steering_applied_with_entry(app, session, id, text, None, current);
+}
+
+pub fn steering_applied_with_entry(
+    app: &mut App,
+    session: &str,
+    id: u64,
+    text: &str,
+    entry_id: Option<&str>,
+    current: bool,
+) {
     if !app
         .resolved_steers
         .entry(session.to_owned())
@@ -383,6 +394,11 @@ pub fn steering_applied(app: &mut App, session: &str, id: u64, text: &str, curre
         .insert(id)
     {
         return;
+    }
+    let already_shown = current
+        && entry_id.is_some_and(|eid| app.seen_user_entries.contains(eid));
+    if current && let Some(eid) = entry_id {
+        app.seen_user_entries.insert(eid.to_owned());
     }
     let mut pending = take_steer_by_core(app, session, id);
     if pending.is_none() {
@@ -393,7 +409,7 @@ pub fn steering_applied(app: &mut App, session: &str, id: u64, text: &str, curre
             if entry.withdrawal.is_some() {
                 app.set_notice(t!("tui.queue.too_late"));
             }
-            if current {
+            if current && !already_shown {
                 let body = if entry.display_text.is_empty() {
                     text.to_owned()
                 } else {
@@ -406,7 +422,7 @@ pub fn steering_applied(app: &mut App, session: &str, id: u64, text: &str, curre
                 });
             }
         }
-        None if current => {
+        None if current && !already_shown => {
             let body = if text.is_empty() {
                 t!("tui.queue.image").into_owned()
             } else {

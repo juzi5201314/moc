@@ -14,7 +14,7 @@ use futures_util::future::BoxFuture;
 use moc_browser::{BrowserError, BrowserSession, CapturedScreenshot, PAGE_FACADE_JS, UploadGuard};
 use moc_i18n::t;
 use moc_llm::ToolDef;
-use moc_protocol::{AskOption, AskParams, AskQuestion, AskResult, SessionRequestAsk};
+use moc_protocol::{AskOption, AskParams, AskQuestion, AskResult};
 use moc_ptc_protocol::wire::{GuestState, HostCompletion, Operation, ScriptError, StartRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -758,13 +758,10 @@ async fn confirm_browser_resume(ctx: &ToolCtx, reason: &str) -> Result<(), ToolE
             ],
         }],
     };
-    // 人工操作完成不能由 Don't Ask 策略代答，必须收到用户明确确认。
-    let result = super::ask::ask_settled(
-        ctx.request
-            .requester()
-            .request::<SessionRequestAsk>(params)
-            .await,
-    )?;
+    // 人工操作完成不能由 Don't Ask 策略代答，必须收到用户明确确认；
+    // 挂靠在 Core 交互协调器上并带有 Drop 守卫，当用户通过浏览器栏交还控制权时自动撤卡。
+    let op = ctx.op.with_cancel(ctx.cancel.clone());
+    let result = super::ask::ask_settled(ctx.core.request_ask_interaction(&op, params).await)?;
     if confirmed_browser_resume(&result, &done) {
         Ok(())
     } else {
@@ -835,11 +832,12 @@ impl Tool for BrowserPauseForUserTool {
                 return Err(ToolError::new("E_ARGUMENT", "reason must not be empty"));
             }
             let effective_cfg = effective_browser_config(ctx);
-            let confirm_in_frontend = pause_uses_confirmation(
-                &ctx.request.client().frontend,
-                &effective_cfg,
-                ctx.core.client_supports_ask(ctx.request.connection_id()),
-            )?;
+            let caps = ctx
+                .core
+                .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
+                .await;
+            let confirm_in_frontend =
+                pause_uses_confirmation(&caps.frontend, &effective_cfg, caps.ask_requests)?;
             let session = ensure_browser_session(ctx).await?;
             let timeout_secs = args
                 .timeout_secs

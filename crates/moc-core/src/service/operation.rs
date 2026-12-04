@@ -1,0 +1,509 @@
+//! Core 托管操作的同步准入注册表、原子续跑交接与连接无关的 `OperationContext`。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use moc_protocol::methods::{OperationKind, SessionUpdate};
+use moc_protocol::{AdmittedOperation, Admission, RpcError, RpcErrorCode};
+use parking_lot::Mutex;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::events::SessionEventHub;
+
+/// 同一会话允许并发执行的旁路问答上限（单会话单飞，避免旁路流冲突）。
+const MAX_CONCURRENT_BTW_PER_SESSION: usize = 1;
+
+/// 客户端交互与 UI 能力快照（随在线控制连接动态刷新，断连时保留最近一次快照）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClientCapabilitySnapshot {
+    pub ask_requests: bool,
+    pub permission_requests: bool,
+    pub frontend: String,
+    pub web_widgets: bool,
+}
+
+impl Default for ClientCapabilitySnapshot {
+    fn default() -> Self {
+        Self {
+            ask_requests: false,
+            permission_requests: false,
+            frontend: "moc-core".into(),
+            web_widgets: false,
+        }
+    }
+}
+
+/// Core 内部操作执行上下文：完全解耦于发起连接的 `RequestContext` 与 `UpdateSink`。
+#[derive(Clone)]
+pub(crate) struct OperationContext {
+    pub operation_id: String,
+    pub session_id: String,
+    pub cancel: CancellationToken,
+    pub capabilities: ClientCapabilitySnapshot,
+    pub events: Arc<SessionEventHub>,
+    pub interaction_observer: Option<UnboundedSender<(bool, Instant)>>,
+}
+
+impl OperationContext {
+    pub(crate) fn new(
+        operation_id: String,
+        session_id: String,
+        cancel: CancellationToken,
+        capabilities: ClientCapabilitySnapshot,
+        events: Arc<SessionEventHub>,
+    ) -> Self {
+        Self {
+            operation_id,
+            session_id,
+            cancel,
+            capabilities,
+            events,
+            interaction_observer: None,
+        }
+    }
+
+    /// 同步向本会话事件中心发布事件；绝不因前端断连失败。
+    pub(crate) fn emit(&self, update: SessionUpdate) -> u64 {
+        self.events
+            .publish(Some(self.operation_id.clone()), update)
+    }
+
+    /// 派生带独立子取消令牌的上下文（如 `PromptGuard` 或 PTC 子调用）。
+    pub(crate) fn with_cancel(&self, cancel: CancellationToken) -> Self {
+        let mut next = self.clone();
+        next.cancel = cancel;
+        next
+    }
+
+    /// 绑定用户交互等待观察器（PTC `ExecutionClock` 用来在等待用户回答期间暂停脚本计时）。
+    pub(crate) fn with_interaction_observer(
+        &self,
+        observer: UnboundedSender<(bool, Instant)>,
+    ) -> Self {
+        let mut next = self.clone();
+        next.interaction_observer = Some(observer);
+        next
+    }
+}
+
+struct ActiveMainOp {
+    operation_id: String,
+    #[allow(dead_code)]
+    kind: OperationKind,
+    cancel: CancellationToken,
+}
+
+struct ActiveBtwOp {
+    operation_id: String,
+    request_id: u64,
+    cancel: CancellationToken,
+}
+
+struct ActiveSkillsOp {
+    operation_id: String,
+    session_id: Option<String>,
+    cancel: CancellationToken,
+}
+
+#[derive(Default)]
+struct RegistryInner {
+    main_ops: HashMap<String, ActiveMainOp>,
+    btw_ops: HashMap<String, HashMap<String, ActiveBtwOp>>,
+    skills_op: Option<ActiveSkillsOp>,
+}
+
+/// Core 同步操作注册表：供协议读循环同步准入、跨连接取消路由与原子续跑交接共用。
+#[derive(Default)]
+pub(crate) struct OperationRegistry {
+    inner: Mutex<RegistryInner>,
+}
+
+/// 槽位守卫：持有一个已准入操作的释放责任，支持 `disarm()` 移交或原子交接。
+pub(crate) struct OperationGuard {
+    pub operation_id: String,
+    pub cancel: CancellationToken,
+    inner: AdmittedOperation,
+}
+
+impl OperationGuard {
+    pub(crate) fn from_admitted(admitted: AdmittedOperation) -> Self {
+        let operation_id = admitted.operation_id.clone();
+        let cancel = admitted.cancel.clone();
+        Self {
+            operation_id,
+            cancel,
+            inner: admitted,
+        }
+    }
+
+    pub(crate) fn new(
+        operation_id: String,
+        cancel: CancellationToken,
+        release: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        let inner = AdmittedOperation::new(operation_id.clone(), cancel.clone(), release);
+        Self {
+            operation_id,
+            cancel,
+            inner,
+        }
+    }
+
+    pub(crate) fn into_admitted(self) -> AdmittedOperation {
+        self.inner
+    }
+
+    /// 解除守卫的自动释放（在已通过 `handoff_main_op` 原子替换槽位后调用）。
+    pub(crate) fn disarm(&mut self) {
+        self.inner.disarm();
+    }
+}
+
+impl OperationRegistry {
+    /// 同步准入主会话操作（供协议读循环 `admit_operation` 调用）。
+    pub(crate) fn admit_main_rpc(
+        self: &Arc<Self>,
+        session_id: String,
+        kind: OperationKind,
+        shutdown: &CancellationToken,
+    ) -> Admission {
+        match self.try_admit_main_internal(session_id, kind, shutdown) {
+            Ok(guard) => Admission::Admitted(guard.into_admitted()),
+            Err(error) if error.code == RpcErrorCode::SessionBusy.code() => Admission::Busy,
+            Err(_) => Admission::NotOperation,
+        }
+    }
+
+    /// 同步准入主会话操作（供 Core 内部后台唤醒/续跑调用，返回 RAII `OperationGuard`）。
+    pub(crate) fn try_admit_main_internal(
+        self: &Arc<Self>,
+        session_id: String,
+        kind: OperationKind,
+        shutdown: &CancellationToken,
+    ) -> Result<OperationGuard, RpcError> {
+        self.try_admit_main_with_cancel(session_id, kind, shutdown.child_token(), shutdown)
+    }
+
+    /// 同步准入主会话操作并绑定调用方提供的取消令牌（供子代理复用父级/workflow 取消树）。
+    pub(crate) fn try_admit_main_with_cancel(
+        self: &Arc<Self>,
+        session_id: String,
+        kind: OperationKind,
+        cancel: CancellationToken,
+        shutdown: &CancellationToken,
+    ) -> Result<OperationGuard, RpcError> {
+        if shutdown.is_cancelled() {
+            return Err(RpcError::of(RpcErrorCode::RequestCancelled));
+        }
+        let mut inner = self.inner.lock();
+        if inner
+            .skills_op
+            .as_ref()
+            .is_some_and(|op| op.session_id.as_deref() == Some(session_id.as_str()))
+        {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
+        if inner.main_ops.contains_key(&session_id) {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
+        let operation_id = format!("op_{}", crate::ids::entry_id());
+        inner.main_ops.insert(
+            session_id.clone(),
+            ActiveMainOp {
+                operation_id: operation_id.clone(),
+                kind,
+                cancel: cancel.clone(),
+            },
+        );
+        drop(inner);
+
+        let registry = Arc::clone(self);
+        let release_sid = session_id;
+        let release_op = operation_id.clone();
+        Ok(OperationGuard::new(operation_id, cancel, move || {
+            registry.release_main(&release_sid, &release_op);
+        }))
+    }
+
+    /// 在不释放主操作槽的前提下，把 `old_guard` 原子交接为同一会话的下一个主操作。
+    ///
+    /// 调用后 `old_guard` 被 `disarm()`，外部请求在交接窗口内不可能插队。
+    pub(crate) fn handoff_main_op(
+        self: &Arc<Self>,
+        session_id: String,
+        old_guard: &mut OperationGuard,
+        new_kind: OperationKind,
+        shutdown: &CancellationToken,
+    ) -> Result<OperationGuard, RpcError> {
+        if shutdown.is_cancelled() {
+            return Err(RpcError::of(RpcErrorCode::RequestCancelled));
+        }
+        let operation_id = format!("op_{}", crate::ids::entry_id());
+        let cancel = shutdown.child_token();
+        {
+            let mut inner = self.inner.lock();
+            inner.main_ops.insert(
+                session_id.clone(),
+                ActiveMainOp {
+                    operation_id: operation_id.clone(),
+                    kind: new_kind,
+                    cancel: cancel.clone(),
+                },
+            );
+        }
+        old_guard.disarm();
+        let registry = Arc::clone(self);
+        let release_sid = session_id;
+        let release_op = operation_id.clone();
+        Ok(OperationGuard::new(operation_id, cancel, move || {
+            registry.release_main(&release_sid, &release_op);
+        }))
+    }
+
+    /// 同步准入旁路问答操作（与主操作并行，不互斥）。
+    pub(crate) fn try_admit_btw_internal(
+        self: &Arc<Self>,
+        session_id: String,
+        request_id: u64,
+        shutdown: &CancellationToken,
+    ) -> Result<OperationGuard, RpcError> {
+        if shutdown.is_cancelled() {
+            return Err(RpcError::of(RpcErrorCode::RequestCancelled));
+        }
+        let mut inner = self.inner.lock();
+        let bucket = inner.btw_ops.entry(session_id.clone()).or_default();
+        if bucket.len() >= MAX_CONCURRENT_BTW_PER_SESSION
+            || bucket.values().any(|op| op.request_id == request_id)
+        {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
+        let operation_id = format!("btw_{}", crate::ids::entry_id());
+        let cancel = shutdown.child_token();
+        bucket.insert(
+            operation_id.clone(),
+            ActiveBtwOp {
+                operation_id: operation_id.clone(),
+                request_id,
+                cancel: cancel.clone(),
+            },
+        );
+        drop(inner);
+
+        let registry = Arc::clone(self);
+        let release_sid = session_id;
+        let release_op = operation_id.clone();
+        Ok(OperationGuard::new(operation_id, cancel, move || {
+            registry.release_btw(&release_sid, &release_op);
+        }))
+    }
+
+    /// 同步准入旁路问答操作（供协议读循环调用）。
+    pub(crate) fn admit_btw_rpc(
+        self: &Arc<Self>,
+        session_id: String,
+        request_id: u64,
+        shutdown: &CancellationToken,
+    ) -> Admission {
+        match self.try_admit_btw_internal(session_id, request_id, shutdown) {
+            Ok(guard) => Admission::Admitted(guard.into_admitted()),
+            Err(error) if error.code == RpcErrorCode::SessionBusy.code() => Admission::Busy,
+            Err(_) => Admission::NotOperation,
+        }
+    }
+
+    /// 同步准入进程级全局 `skills/compact`（全局单飞；若绑定会话，同时与该会话主操作互斥）。
+    pub(crate) fn try_admit_skills_internal(
+        self: &Arc<Self>,
+        session_id: Option<String>,
+        shutdown: &CancellationToken,
+    ) -> Result<OperationGuard, RpcError> {
+        if shutdown.is_cancelled() {
+            return Err(RpcError::of(RpcErrorCode::RequestCancelled));
+        }
+        let mut inner = self.inner.lock();
+        if inner.skills_op.is_some() {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
+        if let Some(sid) = session_id.as_deref()
+            && inner.main_ops.contains_key(sid)
+        {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
+        let operation_id = format!("skills_{}", crate::ids::entry_id());
+        let cancel = shutdown.child_token();
+        inner.skills_op = Some(ActiveSkillsOp {
+            operation_id: operation_id.clone(),
+            session_id: session_id.clone(),
+            cancel: cancel.clone(),
+        });
+        if let Some(sid) = &session_id {
+            inner.main_ops.insert(
+                sid.clone(),
+                ActiveMainOp {
+                    operation_id: operation_id.clone(),
+                    kind: OperationKind::SkillsCompact,
+                    cancel: cancel.clone(),
+                },
+            );
+        }
+        drop(inner);
+
+        let registry = Arc::clone(self);
+        let release_sid = session_id;
+        let release_op = operation_id.clone();
+        Ok(OperationGuard::new(operation_id, cancel, move || {
+            registry.release_skills(release_sid.as_deref(), &release_op);
+        }))
+    }
+
+    /// 同步准入进程级全局 `skills/compact`（供协议读循环调用）。
+    pub(crate) fn admit_skills_rpc(
+        self: &Arc<Self>,
+        session_id: Option<String>,
+        shutdown: &CancellationToken,
+    ) -> Admission {
+        match self.try_admit_skills_internal(session_id, shutdown) {
+            Ok(guard) => Admission::Admitted(guard.into_admitted()),
+            Err(error) if error.code == RpcErrorCode::SessionBusy.code() => Admission::Busy,
+            Err(_) => Admission::NotOperation,
+        }
+    }
+
+    /// `session/steer` 准入检查：全局 `skills/compact` 占用该会话时拒绝。
+    pub(crate) fn check_steer(&self, session_id: &str) -> Admission {
+        let inner = self.inner.lock();
+        if inner
+            .skills_op
+            .as_ref()
+            .is_some_and(|op| op.session_id.as_deref() == Some(session_id))
+        {
+            return Admission::Busy;
+        }
+        Admission::NotOperation
+    }
+
+    /// 取消指定会话的主操作（若指定 `operation_id`，仅在匹配时取消，防迟到取消误杀新操作）。
+    pub(crate) fn cancel_main(&self, session_id: &str, operation_id: Option<&str>) -> bool {
+        let inner = self.inner.lock();
+        if let Some(op) = inner.main_ops.get(session_id)
+            && operation_id.is_none_or(|id| id == op.operation_id)
+        {
+            op.cancel.cancel();
+            return true;
+        }
+        if let Some(op) = &inner.skills_op
+            && op.session_id.as_deref() == Some(session_id)
+            && operation_id.is_none_or(|id| id == op.operation_id)
+        {
+            op.cancel.cancel();
+            return true;
+        }
+        false
+    }
+
+    /// 取消指定会话的旁路问答（按 `operation_id`、`request_id` 或全部活跃 `btw`）。
+    pub(crate) fn cancel_btw(
+        &self,
+        session_id: &str,
+        operation_id: Option<&str>,
+        request_id: Option<u64>,
+    ) -> bool {
+        let inner = self.inner.lock();
+        let Some(bucket) = inner.btw_ops.get(session_id) else {
+            return false;
+        };
+        let mut matched = false;
+        for op in bucket.values() {
+            let hit = match (operation_id, request_id) {
+                (Some(op_id), _) => op.operation_id == op_id,
+                (None, Some(req_id)) => op.request_id == req_id,
+                (None, None) => true,
+            };
+            if hit {
+                op.cancel.cancel();
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    /// 取消全局 `skills/compact`。
+    pub(crate) fn cancel_skills(&self) -> bool {
+        let inner = self.inner.lock();
+        if let Some(op) = &inner.skills_op {
+            op.cancel.cancel();
+            return true;
+        }
+        false
+    }
+
+    /// 该会话当前活跃主操作的 ID（若存在）。
+    pub(crate) fn active_main_operation_id(&self, session_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .main_ops
+            .get(session_id)
+            .map(|op| op.operation_id.clone())
+    }
+
+    /// 该会话当前是否存在任何运行中的主操作或旁路操作（供 `unload`/`delete` 忙碌判定）。
+    pub(crate) fn is_session_busy(&self, session_id: &str) -> bool {
+        let inner = self.inner.lock();
+        if inner.main_ops.contains_key(session_id) {
+            return true;
+        }
+        if inner
+            .skills_op
+            .as_ref()
+            .is_some_and(|op| op.session_id.as_deref() == Some(session_id))
+        {
+            return true;
+        }
+        inner
+            .btw_ops
+            .get(session_id)
+            .is_some_and(|bucket| !bucket.is_empty())
+    }
+
+    fn release_main(&self, session_id: &str, operation_id: &str) {
+        let mut inner = self.inner.lock();
+        if inner
+            .main_ops
+            .get(session_id)
+            .is_some_and(|op| op.operation_id == operation_id)
+        {
+            inner.main_ops.remove(session_id);
+        }
+    }
+
+    fn release_btw(&self, session_id: &str, operation_id: &str) {
+        let mut inner = self.inner.lock();
+        if let Some(bucket) = inner.btw_ops.get_mut(session_id) {
+            bucket.remove(operation_id);
+            if bucket.is_empty() {
+                inner.btw_ops.remove(session_id);
+            }
+        }
+    }
+
+    fn release_skills(&self, session_id: Option<&str>, operation_id: &str) {
+        let mut inner = self.inner.lock();
+        if inner
+            .skills_op
+            .as_ref()
+            .is_some_and(|op| op.operation_id == operation_id)
+        {
+            inner.skills_op = None;
+        }
+        if let Some(sid) = session_id
+            && inner
+                .main_ops
+                .get(sid)
+                .is_some_and(|op| op.operation_id == operation_id)
+        {
+            inner.main_ops.remove(sid);
+        }
+    }
+}

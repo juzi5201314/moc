@@ -115,27 +115,35 @@ it("空 workflow 侧栏正常挂载，徽标变化后仍能更新", () => {
   );
   expect(sidebar.getByRole("button", { name: /New session/ })).toBeTruthy();
   expect(sidebar.queryByRole("button", { name: /Workflow/ })).toBeNull();
-  act(() =>
+  act(() => {
+    useTabs.setState({ active: "s1", open: ["s1"] });
     useWorkflow.setState({
-      runs: {
-        test: {
-          run_id: "test",
-          title: "测试",
-          status: { state: "running" },
-          plan: null,
-          phases: [],
-          roles: [],
-          commands: [],
-          reports: [],
-          artifacts: [],
-          holes: [],
-          usage: null,
-          log: [],
-          artifactVersions: {},
+      bySession: {
+        s1: {
+          approvals: [],
+          approvalOpen: false,
+          runList: [],
+          runs: {
+            test: {
+              run_id: "test",
+              title: "测试",
+              status: { state: "running" },
+              plan: null,
+              phases: [],
+              roles: [],
+              commands: [],
+              reports: [],
+              artifacts: [],
+              holes: [],
+              usage: null,
+              log: [],
+              artifactVersions: {},
+            },
+          },
         },
       },
-    }),
-  );
+    });
+  });
   expect(sidebar.getByRole("button", { name: /Workflow.*1 running/ })).toBeTruthy();
 });
 

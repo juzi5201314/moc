@@ -253,8 +253,9 @@ cargo run -p moc-cli -- --resume SESSION_ID
 - `Core::new(CoreConfig)` 加载配置并建立会话目录，返回 `Arc<Core>`；允许尚未配置模型，以便前端完成首次引导，创建会话时再要求可用主模型。
 - `Core::new_with_sandbox_support(CoreConfig, SandboxSupport)` 用于测试或嵌入方注入沙盒能力；`Core::sandbox_support()` 返回当前平台可用模式。
 - `CoreConfig` 包含 `home`、`cwd`、`overlays`、`session_dir` 与可注入的 `moc_llm::Client`。
-- 将 `Core` 交给 `moc_protocol::Server`，通过协议客户端调用会话和提示方法。
-- 前端退出时调用 `Core::shutdown().await`，等待取消收尾并回收后台进程。
+- 将 `Core` 交给 `moc_protocol::Server`（协议 `2.0`），通过 `session/attach` / `session/detach` 订阅会话事件与冻结快照，通过 `session/interaction_reply` 原子结算授权、提问与工作流审批，通过 `session/status_updated` 推送工作区运行态摘要，通过 `client/update_capabilities` 动态同步客户端能力。
+- Core 托管提示、重试、手动命令、旁路问答、工作流与 `/compact-skills` 的执行生命周期；单个前端连接断开仅注销其订阅，不取消正在运行的 Core 操作；慢订阅溢出时仅向该订阅发送 `session/subscription_lagged` 并注销，不阻塞执行或影响兄弟订阅者。
+- 前端退出时调用 `Core::shutdown().await`，等待全部运行中操作与活跃工作流收尾持久化并回收后台进程。
 - `resolve_models` 提供配置中的模型列表，不进行网络探测。
 
 ## 行为与安全边界

@@ -1,10 +1,11 @@
-// workflow 前端状态：审批队列 + 每 run 的实时视图（SessionUpdate::workflow 驱动）。
-// 形状与 crates/moc-protocol/src/methods/workflow.rs 逐字段对齐。
+// workflow 前端状态：按会话隔离的审批队列 + 每 run 实时视图（SessionUpdate::workflow 与
+// interaction_requested/interaction_resolved 统一驱动，并可由 session/attach 快照完整恢复）。
 
 import { produce } from "immer";
 import { create } from "zustand";
 import { rpc } from "@/protocol/client";
 import type {
+  PendingInteraction,
   SessionInfo,
   SessionWorkflowApproveParams,
   SessionWorkflowArtifactParams,
@@ -22,6 +23,7 @@ import type {
   WorkflowRunStatus,
   WorkflowRunSummary,
 } from "@/protocol/types";
+import { subscribeSessionUpdate } from "./subscriptions";
 
 /** run 面板视图：快照 + 事件累积的实时投影。 */
 export type WorkflowRunView = {
@@ -42,7 +44,7 @@ export type WorkflowRunView = {
   artifactVersions: Record<string, number>;
 };
 
-export type WorkflowState = {
+export type SessionWorkflowState = {
   /** 待审批请求（按到达序）。 */
   approvals: WorkflowApproval[];
   /** 已打开查看的审批（关闭后再从徽标重开）。 */
@@ -52,6 +54,24 @@ export type WorkflowState = {
   /** run 列表（/workflows）。 */
   runList: WorkflowRunSummary[];
 };
+
+export type WorkflowState = {
+  bySession: Record<string, SessionWorkflowState>;
+};
+
+export const EMPTY_SESSION_WORKFLOW: SessionWorkflowState = {
+  approvals: [],
+  approvalOpen: false,
+  runs: {},
+  runList: [],
+};
+
+const emptySessionState = (): SessionWorkflowState => ({
+  approvals: [],
+  approvalOpen: false,
+  runs: {},
+  runList: [],
+});
 
 const emptyView = (runId: string): WorkflowRunView => ({
   run_id: runId,
@@ -69,70 +89,157 @@ const emptyView = (runId: string): WorkflowRunView => ({
   artifactVersions: {},
 });
 
+/** `interaction_id -> { sessionId, requestId }`，供 `interaction_resolved` 精确关闭弹窗。 */
+const approvalByInteraction = new Map<string, { sessionId: string; requestId: string }>();
+
 export const useWorkflow = create<WorkflowState>()(() => ({
-  approvals: [],
-  approvalOpen: false,
-  runs: {},
-  runList: [],
+  bySession: {},
 }));
 
 const set = (fn: (state: WorkflowState) => void) => useWorkflow.setState(produce(fn));
 
-export function applyWorkflowEvent(state: WorkflowState, runId: string, event: WorkflowEvent) {
+function ensureSession(state: WorkflowState, sessionId: string): SessionWorkflowState {
+  state.bySession[sessionId] ??= emptySessionState();
+  return state.bySession[sessionId];
+}
+
+export function selectSessionWorkflow(
+  state: WorkflowState,
+  sessionId: string | null | undefined,
+): SessionWorkflowState {
+  if (!sessionId) return EMPTY_SESSION_WORKFLOW;
+  return state.bySession[sessionId] ?? EMPTY_SESSION_WORKFLOW;
+}
+
+export function setWorkflowApprovalOpen(sessionId: string, open: boolean): void {
+  set((state) => {
+    ensureSession(state, sessionId).approvalOpen = open;
+  });
+}
+
+export function setWorkflowRunList(sessionId: string, runs: WorkflowRunSummary[]): void {
+  set((state) => {
+    ensureSession(state, sessionId).runList = runs;
+  });
+}
+
+export function dropSessionWorkflow(sessionId: string): void {
+  for (const [interactionId, meta] of approvalByInteraction) {
+    if (meta.sessionId === sessionId) approvalByInteraction.delete(interactionId);
+  }
+  set((state) => {
+    delete state.bySession[sessionId];
+  });
+}
+
+function addApproval(bucket: SessionWorkflowState, approval: WorkflowApproval): void {
+  if (bucket.approvals.some((item) => item.request_id === approval.request_id)) return;
+  bucket.approvals.push(approval);
+  bucket.approvalOpen = true;
+}
+
+function removeApproval(bucket: SessionWorkflowState, requestId: string): void {
+  bucket.approvals = bucket.approvals.filter((a) => a.request_id !== requestId);
+  if (bucket.approvals.length === 0) bucket.approvalOpen = false;
+}
+
+function setRunStatus(
+  bucket: SessionWorkflowState,
+  runId: string,
+  status: WorkflowRunStatus,
+): void {
+  if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
+  bucket.runs[runId].status = status;
+  const item = bucket.runList.find((run) => run.run_id === runId);
+  if (item) item.status = status;
+}
+
+function applyRunSnapshot(
+  bucket: SessionWorkflowState,
+  runId: string,
+  snapshot: WorkflowRunSnapshot,
+): void {
+  const view = emptyView(runId);
+  view.log = bucket.runs[runId]?.log ?? [];
+  view.artifactVersions = bucket.runs[runId]?.artifactVersions ?? {};
+  view.title = snapshot.title ?? runId;
+  view.status = snapshot.status;
+  view.plan = (snapshot.plan as Record<string, unknown>) ?? null;
+  view.phases = snapshot.phases ?? [];
+  view.roles = snapshot.roles ?? [];
+  view.commands = snapshot.commands ?? [];
+  view.reports = (snapshot.reports ?? []).map((r) => {
+    const entry = r as { item?: unknown; artifact_id?: string };
+    return entry.item !== undefined
+      ? { item: entry.item, artifact_id: entry.artifact_id }
+      : { item: r };
+  });
+  view.artifacts = (snapshot.artifacts ?? []) as Record<string, unknown>[];
+  view.holes = (snapshot.holes ?? []) as Record<string, unknown>[];
+  view.usage = snapshot.usage;
+  bucket.runs[runId] = view;
+  setRunStatus(bucket, runId, snapshot.status);
+}
+
+export function applyWorkflowEvent(
+  bucket: SessionWorkflowState,
+  runId: string,
+  event: WorkflowEvent,
+) {
   switch (event.kind) {
     case "approval_requested":
-      state.approvals.push(event.request);
-      state.approvalOpen = true;
+      addApproval(bucket, event.request);
       break;
     case "approval_resolved":
-      state.approvals = state.approvals.filter((a) => a.request_id !== event.request_id);
-      if (state.approvals.length === 0) state.approvalOpen = false;
+      removeApproval(bucket, event.request_id);
       break;
     case "run_status":
-      setRunStatus(state, runId, event.status);
+      setRunStatus(bucket, runId, event.status);
       break;
     case "node_updated": {
-      if (!state.runs[runId]) state.runs[runId] = emptyView(runId);
-      const view = state.runs[runId];
+      if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
+      const view = bucket.runs[runId];
       view.phases = event.phases;
       view.roles = event.roles;
       break;
     }
     case "log": {
-      if (!state.runs[runId]) state.runs[runId] = emptyView(runId);
-      const view = state.runs[runId];
+      if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
+      const view = bucket.runs[runId];
       view.log.push(`[${event.level}] ${event.message}`);
       if (view.log.length > 200) view.log.splice(0, view.log.length - 200);
       break;
     }
     case "report": {
-      if (!state.runs[runId]) state.runs[runId] = emptyView(runId);
-      const view = state.runs[runId];
+      if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
+      const view = bucket.runs[runId];
       view.reports.push({ item: event.item, artifact_id: event.artifact_id ?? undefined });
       break;
     }
     case "artifact": {
-      if (!state.runs[runId]) state.runs[runId] = emptyView(runId);
-      const view = state.runs[runId];
+      if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
+      const view = bucket.runs[runId];
       const artifact = event.artifact as Record<string, unknown>;
       artifact.artifact_id ??= "";
       view.artifacts.push(artifact);
       break;
     }
     case "hole_opened": {
-      if (!state.runs[runId]) state.runs[runId] = emptyView(runId);
-      const view = state.runs[runId];
-      view.holes.push({ name: event.name, prompt: event.prompt, site_id: event.site_id });
+      if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
+      const view = bucket.runs[runId];
+      if (!view.holes.some((h) => h.name === event.name)) {
+        view.holes.push({ name: event.name, prompt: event.prompt, site_id: event.site_id });
+      }
       break;
     }
     case "hole_filled": {
-      const view = state.runs[runId];
+      const view = bucket.runs[runId];
       if (view) view.holes = view.holes.filter((h) => h.name !== event.name);
       break;
     }
     case "usage": {
-      if (!state.runs[runId]) state.runs[runId] = emptyView(runId);
-      const view = state.runs[runId];
+      if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
+      const view = bucket.runs[runId];
       view.usage = event.usage;
       break;
     }
@@ -141,10 +248,73 @@ export function applyWorkflowEvent(state: WorkflowState, runId: string, event: W
   }
 }
 
-// SessionUpdate::workflow 路由：每 run 累积视图 + 审批队列。
-rpc.on("session/update", ({ update }) => {
-  if (update.type !== "workflow") return;
-  set((state) => applyWorkflowEvent(state, update.run_id, update.event));
+/** 从 `session/attach` 快照原子恢复指定会话的 workflow 列表、活跃 run 投影与待审批弹窗。 */
+export function hydrateWorkflow(
+  sessionId: string,
+  runList: WorkflowRunSummary[],
+  activeSnapshots: WorkflowRunSnapshot[],
+  pendingInteractions: PendingInteraction[],
+): void {
+  for (const [interactionId, meta] of approvalByInteraction) {
+    if (meta.sessionId === sessionId) approvalByInteraction.delete(interactionId);
+  }
+  const approvals: WorkflowApproval[] = [];
+  for (const interaction of pendingInteractions) {
+    if (interaction.payload.kind === "workflow_approval") {
+      approvalByInteraction.set(interaction.interaction_id, {
+        sessionId,
+        requestId: interaction.payload.approval.request_id,
+      });
+      approvals.push(interaction.payload.approval);
+    }
+  }
+  set((state) => {
+    const prev = state.bySession[sessionId];
+    const bucket = emptySessionState();
+    bucket.runList = runList;
+    bucket.approvals = approvals;
+    bucket.approvalOpen = approvals.length > 0;
+    // 保留已有历史 run 视图的日志与版本选择，再用活跃快照覆盖权威状态。
+    if (prev) bucket.runs = prev.runs;
+    for (const snap of activeSnapshots) {
+      applyRunSnapshot(bucket, snap.run_id, snap);
+    }
+    state.bySession[sessionId] = bucket;
+  });
+}
+
+// 统一订阅路由：workflow 事件与交互协调事件。
+subscribeSessionUpdate(({ session_id: sessionId, update }) => {
+  if (update.type === "workflow") {
+    set((state) => {
+      const bucket = ensureSession(state, sessionId);
+      applyWorkflowEvent(bucket, update.run_id, update.event);
+    });
+    return;
+  }
+  if (
+    update.type === "interaction_requested" &&
+    update.interaction.payload.kind === "workflow_approval"
+  ) {
+    const approval = update.interaction.payload.approval;
+    approvalByInteraction.set(update.interaction.interaction_id, {
+      sessionId,
+      requestId: approval.request_id,
+    });
+    set((state) => {
+      addApproval(ensureSession(state, sessionId), approval);
+    });
+    return;
+  }
+  if (update.type === "interaction_resolved") {
+    const meta = approvalByInteraction.get(update.interaction_id);
+    if (!meta) return;
+    approvalByInteraction.delete(update.interaction_id);
+    set((state) => {
+      const bucket = state.bySession[meta.sessionId];
+      if (bucket) removeApproval(bucket, meta.requestId);
+    });
+  }
 });
 
 // —— rpc 动作 ——
@@ -187,23 +357,19 @@ export async function workflowResume(sessionId: string, runId: string): Promise<
   await changeRunStatus("session/workflow_resume", sessionId, runId);
 }
 
-function setRunStatus(state: WorkflowState, runId: string, status: WorkflowRunStatus): void {
-  if (!state.runs[runId]) state.runs[runId] = emptyView(runId);
-  state.runs[runId].status = status;
-  const item = state.runList.find((run) => run.run_id === runId);
-  if (item) item.status = status;
-}
-
 async function changeRunStatus(
   method: "session/workflow_stop" | "session/workflow_resume",
   sessionId: string,
   runId: string,
 ): Promise<void> {
   const params: SessionWorkflowRunParams = { session_id: sessionId, run_id: runId };
-  const previousStatus = useWorkflow.getState().runs[runId]?.status;
+  const previousStatus = selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId]
+    ?.status;
   const summary = await rpc.call<WorkflowRunSummary>(method, params);
-  if (useWorkflow.getState().runs[runId]?.status === previousStatus) {
-    set((state) => setRunStatus(state, summary.run_id, summary.status));
+  if (
+    selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId]?.status === previousStatus
+  ) {
+    set((state) => setRunStatus(ensureSession(state, sessionId), summary.run_id, summary.status));
   }
 }
 
@@ -228,34 +394,10 @@ export async function workflowArtifact(
   return rpc.call<WorkflowArtifactResult>("session/workflow_artifact", params);
 }
 
-function applySnapshot(runId: string, snapshot: WorkflowRunSnapshot): void {
-  set((state) => {
-    const view = emptyView(runId);
-    view.log = state.runs[runId]?.log ?? [];
-    view.artifactVersions = state.runs[runId]?.artifactVersions ?? {};
-    view.title = snapshot.title ?? runId;
-    view.status = snapshot.status;
-    view.plan = (snapshot.plan as Record<string, unknown>) ?? null;
-    view.phases = snapshot.phases ?? [];
-    view.roles = snapshot.roles ?? [];
-    view.commands = snapshot.commands ?? [];
-    view.reports = (snapshot.reports ?? []).map((r) => {
-      const entry = r as { item?: unknown; artifact_id?: string };
-      return entry.item !== undefined
-        ? { item: entry.item, artifact_id: entry.artifact_id }
-        : { item: r };
-    });
-    view.artifacts = (snapshot.artifacts ?? []) as Record<string, unknown>[];
-    view.holes = (snapshot.holes ?? []) as Record<string, unknown>[];
-    view.usage = snapshot.usage;
-    state.runs[runId] = view;
-    setRunStatus(state, runId, snapshot.status);
-  });
-}
-
-/** 加载 run 快照灌进视图（事件投影在其上叠加）。 */
+/** 加载 run 快照灌进对应会话视图（事件投影在其上叠加）。 */
 export async function openWorkflowRun(sessionId: string, runId: string): Promise<void> {
-  applySnapshot(runId, await workflowRun(sessionId, runId));
+  const snapshot = await workflowRun(sessionId, runId);
+  set((state) => applyRunSnapshot(ensureSession(state, sessionId), runId, snapshot));
 }
 
 /** 运行面板用快照补偿错过的状态通知；不覆盖更新的实时状态。 */
@@ -264,18 +406,25 @@ export async function refreshWorkflowRun(
   runId: string,
   signal: AbortSignal,
 ): Promise<void> {
-  const previous = useWorkflow.getState().runs[runId];
+  const previous = selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId];
   const snapshot = await workflowRun(sessionId, runId);
-  if (!signal.aborted && useWorkflow.getState().runs[runId] === previous) {
-    applySnapshot(runId, snapshot);
+  if (
+    !signal.aborted &&
+    selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId] === previous
+  ) {
+    set((state) => applyRunSnapshot(ensureSession(state, sessionId), runId, snapshot));
   }
 }
 
-/** 徽标数：待审批 + 活跃 run。 */
-export function selectWorkflowBadges(state: WorkflowState): { approvals: number; runs: number } {
+/** 当前会话的 workflow 徽标数：待审批 + 活跃 run。 */
+export function selectWorkflowBadges(
+  state: WorkflowState,
+  sessionId: string | null | undefined,
+): { approvals: number; runs: number } {
+  const bucket = selectSessionWorkflow(state, sessionId);
   return {
-    approvals: state.approvals.length,
-    runs: Object.values(state.runs).filter(
+    approvals: bucket.approvals.length,
+    runs: Object.values(bucket.runs).filter(
       (view) => view.status?.state === "running" || view.status?.state === "pending",
     ).length,
   };

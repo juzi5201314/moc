@@ -51,12 +51,8 @@ fn result(params: &BtwParams, reason: FinishReason) -> BtwResult {
     }
 }
 
-fn update(params: &BtwParams, update: BtwUpdate) -> BtwUpdateParams {
-    BtwUpdateParams {
-        session_id: params.session_id.clone(),
-        request_id: params.request_id,
-        update,
-    }
+fn apply(state: &mut BtwState, params: &BtwParams, update: BtwUpdate) {
+    state.apply_update(&params.session_id, "op_btw_test", params.request_id, update);
 }
 
 #[test]
@@ -94,17 +90,19 @@ fn clear_before_started_retains_cancel_rendezvous_and_does_not_resurrect() {
     state.clear("a");
     assert!(state.flight.is_some());
     assert!(state.take_cancel().is_none());
-    state.apply_update(update(&params, BtwUpdate::Started));
+    apply(&mut state, &params, BtwUpdate::Started);
     let cancel = state.take_cancel().unwrap();
     assert_eq!(cancel.session_id, "a");
-    assert_eq!(cancel.request_id, params.request_id);
+    assert_eq!(cancel.request_id, Some(params.request_id));
+    assert_eq!(cancel.operation_id.as_deref(), Some("op_btw_test"));
     assert!(state.take_cancel().is_none(), "只发送一次取消");
-    state.apply_update(update(
+    apply(
+        &mut state,
         &params,
         BtwUpdate::TextDelta {
             text: "迟到".into(),
         },
-    ));
+    );
     state.finish(
         "a",
         params.request_id,
@@ -121,26 +119,28 @@ fn clear_before_started_retains_cancel_rendezvous_and_does_not_resurrect() {
 fn terminal_rpc_replaces_partial_text_and_rejects_late_delta() {
     let mut state = BtwState::default();
     let params = state.begin("a".into(), "问题".into());
-    state.apply_update(update(
+    apply(
+        &mut state,
         &params,
         BtwUpdate::TextDelta {
             text: "半截".into(),
         },
-    ));
+    );
     state.finish(
         "a",
         params.request_id,
         Ok(result(&params, FinishReason::Stop)),
     );
-    state.apply_update(update(
+    apply(
+        &mut state,
         &params,
         BtwUpdate::TextDelta {
             text: "重复尾巴".into(),
         },
-    ));
+    );
     assert_eq!(state.thread("a").unwrap().turns[0].answer, "完整答案");
     let next = state.begin("a".into(), "追问".into());
-    state.apply_update(update(&params, BtwUpdate::Started));
+    apply(&mut state, &params, BtwUpdate::Started);
     assert!(
         !state.flight.as_ref().unwrap().started,
         "旧 Started 不能认领新请求"
@@ -157,12 +157,13 @@ fn terminal_rpc_replaces_partial_text_and_rejects_late_delta() {
 fn cancelled_and_failed_answers_remain_browsable_but_never_replay() {
     let mut state = BtwState::default();
     let params = state.begin("a".into(), "问题".into());
-    state.apply_update(update(
+    apply(
+        &mut state,
         &params,
         BtwUpdate::TextDelta {
             text: "部分内容".into(),
         },
-    ));
+    );
     state.cancel();
     state.finish("a", params.request_id, Err(anyhow::anyhow!("取消")));
     let turn = &state.thread("a").unwrap().turns[0];

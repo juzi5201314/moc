@@ -6,7 +6,6 @@ use super::mode;
 use super::model;
 use crate::service::emit_session_config_changed;
 use crate::service::invalid_params;
-use crate::service::protocol_to_rpc;
 use crate::service::to_rpc;
 use moc_i18n::t;
 use moc_protocol::RequestContext;
@@ -73,15 +72,13 @@ pub(super) async fn session_set_permission(
     }
     info.lock = None;
     info.permission = core.inner.effective_permission(info.permission);
-    ctx.updates()
-        .emit(
-            params.session_id,
-            SessionUpdate::PermissionChanged {
-                permission: info.permission,
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+    core.inner.publish_session_update(
+        &params.session_id,
+        None,
+        SessionUpdate::PermissionChanged {
+            permission: info.permission,
+        },
+    );
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
         &core.inner,
@@ -142,7 +139,7 @@ pub(super) async fn session_set_engine(
         .map_err(to_rpc)?;
     info.lock = None;
     info.permission = core.inner.effective_permission(info.permission);
-    mode::emit_engine_change(&ctx, &params.session_id, info.engine).await?;
+    mode::emit_engine_change(&core.inner, &params.session_id, info.engine);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
         &core.inner,
@@ -186,7 +183,7 @@ pub(super) async fn session_set_autonomy(
         .map_err(to_rpc)?;
     info.lock = None;
     info.permission = core.inner.effective_permission(info.permission);
-    mode::emit_autonomy_change(&ctx, &params.session_id, info.autonomy).await?;
+    mode::emit_autonomy_change(&core.inner, &params.session_id, info.autonomy);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
         &core.inner,
@@ -229,15 +226,13 @@ pub(super) async fn session_set_fast_mode(
         .map_err(to_rpc)?;
     info.lock = None;
     info.permission = core.inner.effective_permission(info.permission);
-    ctx.updates()
-        .emit(
-            params.session_id,
-            SessionUpdate::FastModeChanged {
-                enabled: info.fast_mode,
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+    core.inner.publish_session_update(
+        &params.session_id,
+        None,
+        SessionUpdate::FastModeChanged {
+            enabled: info.fast_mode,
+        },
+    );
     Ok(info)
 }
 
@@ -273,9 +268,14 @@ pub(super) async fn session_set_model(
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     let remember =
         !is_subagent && matches!(ctx.client().frontend.as_str(), "tui" | "webui" | "acp");
+    let caps = core
+        .inner
+        .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+    let cancel = ctx.cancel();
     let outcome = model::switch(
         &core.inner,
-        &ctx,
+        &caps,
+        &cancel,
         &params.session_id,
         &model,
         params.overflow,

@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use moc_llm::{ContentPart, Message, ToolDef};
-use moc_protocol::RequestContext;
+use crate::service::operation::OperationContext;
 
 use super::replay::visible_history_start;
 use super::{digest, guard};
@@ -86,7 +86,7 @@ const ANCHOR_WINDOW_CHARS: usize = 24_000;
 
 pub(crate) struct SoftContext<'a> {
     pub inner: &'a CoreInner,
-    pub ctx: &'a RequestContext,
+    pub op: &'a OperationContext,
     pub state: &'a SessionState,
     pub config: &'a ResolvedConfig,
     pub model: &'a ResolvedModel,
@@ -123,7 +123,7 @@ impl Candidate {
 /// 发一次摘要请求所需的上下文，多次重试共用。
 struct SummaryRequest<'a> {
     inner: &'a CoreInner,
-    ctx: &'a RequestContext,
+    op: &'a OperationContext,
     state: &'a SessionState,
     config: &'a ResolvedConfig,
     model: &'a ResolvedModel,
@@ -148,7 +148,7 @@ impl SummaryRequest<'_> {
         );
         // checkpoint 只有几千 token：按模型完整上限申请输出会从预算里扣掉几十万 token。
         request.max_output_tokens = Some(summary_output_tokens(self.model.max_output_tokens));
-        let cancel = self.ctx.cancel();
+        let cancel = self.op.cancel.clone();
         let permit = self.inner.provider_permit(self.model, &cancel).await?;
         let request_started = Instant::now();
         let response = tokio::select! {
@@ -185,7 +185,7 @@ pub(crate) async fn compact(
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
     let SoftContext {
         inner,
-        ctx,
+        op,
         state,
         config,
         model,
@@ -271,7 +271,7 @@ pub(crate) async fn compact(
     );
     let summary_request = SummaryRequest {
         inner,
-        ctx,
+        op,
         state,
         config,
         model,

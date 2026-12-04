@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { WorkflowRunStatus } from "@/protocol/types";
-import { applyWorkflowEvent, type WorkflowState } from "./workflow";
+import { applyWorkflowEvent, type SessionWorkflowState } from "./workflow";
 
-const base = (): WorkflowState => ({
+const base = (): SessionWorkflowState => ({
   approvals: [],
   approvalOpen: false,
   runs: {},

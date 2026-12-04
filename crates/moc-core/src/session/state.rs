@@ -113,9 +113,9 @@ pub struct SessionState {
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     transcript_log_indices: Arc<Vec<usize>>,
     /// 稀疏消息 ID 到当前投影下标；工具重排和重放同步维护。
-    transcript_positions: Arc<std::collections::HashMap<String, usize>>,
+    pub(super) transcript_positions: Arc<std::collections::HashMap<String, usize>>,
     /// 旧日志若重复使用 ID，保留原来的末次匹配语义，不依赖唯一键索引。
-    transcript_ids_unique: bool,
+    pub(super) transcript_ids_unique: bool,
     /// 与 transcript 一一对应的 token 估算，免得上下文面板反复扫描正文。
     pub transcript_token_counts: Arc<Vec<u64>>,
     pub(super) unfrozen_bytes: usize,
@@ -133,7 +133,7 @@ pub struct SessionState {
     pub todo_reminders_sent: u32,
     pub plans: Arc<Vec<PlanInfo>>,
     pub child_calls: Arc<Vec<moc_protocol::methods::session::TranscriptChildCall>>,
-    child_calls_by_parent: Arc<std::collections::HashMap<String, Vec<usize>>>,
+    pub(super) child_calls_by_parent: Arc<std::collections::HashMap<String, Vec<usize>>>,
     pub ptc_state: BTreeMap<String, Arc<serde_json::Value>>,
     pub ptc_state_bytes: usize,
     pub summary: Option<(String, String)>,
@@ -685,12 +685,12 @@ impl SessionState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn child_call_indices(
         &self,
         parents: &std::collections::HashSet<&str>,
         limit: usize,
     ) -> Vec<usize> {
-        // 每个父调用最多贡献 limit 个候选，再按原位置排序，不扫描其完整结果列表。
         let mut indices: Vec<_> = parents
             .iter()
             .filter_map(|parent| self.child_calls_by_parent.get(*parent))
@@ -702,6 +702,7 @@ impl SessionState {
         indices
     }
 
+    #[cfg(test)]
     pub(crate) fn transcript_position(&self, id: &str) -> Option<usize> {
         if !self.transcript_ids_unique {
             return self.transcript.iter().rposition(|entry| entry.id == id);

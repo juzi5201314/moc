@@ -219,42 +219,36 @@
 //!         let prompt_id = "prompt_1";
 //!         let usage = Usage { input_tokens: 12, output_tokens: 3, ..Usage::default() };
 //!
-//!         // 1) 过程增量走通知；`ctx.cancel()` 在长任务里 `select!`，覆盖前端取消、
-//!         //    连接断开、server 关闭三条路径
+//!         // 1) 过程增量走带订阅封装的通知
 //!         ctx.updates()
-//!             .emit(session_id, SessionUpdate::prompt_started(prompt_id, "deepseek-flash", 0))
+//!             .emit(moc_protocol::SessionUpdateParams {
+//!                 session_id: session_id.to_owned(),
+//!                 subscription_id: "sub_1".to_owned(),
+//!                 epoch: 1,
+//!                 seq: 1,
+//!                 operation_id: Some("op_1".to_owned()),
+//!                 update: SessionUpdate::prompt_started(prompt_id, "deepseek-flash", 0),
+//!             })
 //!             .await
 //!             .map_err(emit_error)?;
 //!
-//!         // 2) 要动本地环境就先要授权；前端未注册处理器 / 提示被取消都会拿到 Err
-//!         let permission = moc_protocol::methods::PermissionRequestParams {
-//!             session_id: session_id.to_owned(),
-//!             prompt_id: prompt_id.to_owned(),
-//!             request_id: "perm_1".to_owned(),
-//!             tool_call_id: "call_1".to_owned(),
-//!             tool_name: "bash".to_owned(),
-//!             title: "执行命令：cargo test".to_owned(),
-//!             body: None,
-//!             details: None,
-//!             diff: None,
-//!             dangerous: false,
-//!             options: moc_protocol::methods::default_options(),
-//!         };
-//!         let allowed = ctx.ask_permission(permission).await.is_ok();
-//!
-//!         // 3) 提示结束时给出权威内容：`message` 应当与 `prompt_finished` 逐字段相同
+//!         // 2) 提示结束时给出权威内容：`message` 应当与 `prompt_finished` 逐字段相同
 //!         let message = Message::assistant_text("已按你的授权执行");
-//!         let finish_reason = if allowed { FinishReason::Stop } else { FinishReason::Refusal };
+//!         let finish_reason = FinishReason::Stop;
 //!         ctx.updates()
-//!             .emit(
-//!                 session_id,
-//!                 SessionUpdate::PromptFinished {
+//!             .emit(moc_protocol::SessionUpdateParams {
+//!                 session_id: session_id.to_owned(),
+//!                 subscription_id: "sub_1".to_owned(),
+//!                 epoch: 1,
+//!                 seq: 2,
+//!                 operation_id: Some("op_1".to_owned()),
+//!                 update: SessionUpdate::PromptFinished {
 //!                     prompt_id: prompt_id.to_owned(),
 //!                     message: message.clone(),
 //!                     finish_reason: finish_reason.clone(),
 //!                     usage,
 //!                 },
-//!             )
+//!             })
 //!             .await
 //!             .map_err(emit_error)?;
 //!         Ok(PromptResult {
@@ -377,7 +371,9 @@ pub use frame::{DEFAULT_MAX_FRAME_BYTES, FrameDecoder, FrameEncoder, Framing};
 pub use message::{Id, Notification, ParseFailure, Request, Response, RpcMessage};
 pub use method::{ClientRequest, Method, ServerNotification, ServerRequest};
 pub use server::{Server, ServerConnection, ServerOptions};
-pub use service::{AgentService, RequestContext, Requester, UpdateSink};
+pub use service::{
+    Admission, AdmittedOperation, AgentService, RequestContext, Requester, UpdateSink,
+};
 
 // 方法契约（标记类型与 DTO）整体转发到 crate 根：前端与 core 写
 // `moc_protocol::SessionInfo` 即可，不必记住每个 DTO 属于哪个子模块；
@@ -393,7 +389,7 @@ pub use moc_llm::{
 ///
 /// `initialize` 只比较第一个 `.` 之前的 major 段，不一致回
 /// [`RpcErrorCode::UnsupportedProtocolVersion`] 并在 `data.server_version` 给出服务端版本。
-pub const PROTOCOL_VERSION: &str = "1.5";
+pub const PROTOCOL_VERSION: &str = "2.0";
 
 /// 取版本号的 major 段（第一个 `.` 之前）；没有 `.` 时整串就是 major。
 pub(crate) fn major_version(version: &str) -> &str {

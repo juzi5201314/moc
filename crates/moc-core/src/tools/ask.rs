@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use moc_llm::{ContentPart, ImageSource, ToolDef};
-use moc_protocol::{
-    AskOption, AskParams, AskQuestion, AskResult, InputPart, Requester, RpcCallError, RpcErrorCode,
-    SessionRequestAsk,
-};
+use crate::service::CoreInner;
+use crate::service::interactions::InteractionOutcome;
+use crate::service::operation::OperationContext;
+use moc_protocol::methods::InteractionAnswer;
+use moc_protocol::{AskOption, AskParams, AskQuestion, AskResult, InputPart};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -107,9 +108,9 @@ impl Tool for AskTool {
                 accepts_image: ctx.accepts_image,
             };
             run_ask(
+                &ctx.core,
                 &ctx.state,
-                &ctx.request.requester(),
-                &ctx.session_id,
+                &ctx.op,
                 &ctx.prompt_id,
                 args,
                 false,
@@ -120,14 +121,14 @@ impl Tool for AskTool {
     }
 }
 
-/// ask 执行体：规范化 → 自主程度检查 → 反向请求 → 格式化答案。
+/// ask 执行体：规范化 → 自主程度检查 → Core 交互协调器 → 格式化答案。
 /// `session/reask` 重放历史调用时复用同一入口；`prompt_id` 只是给前端
 /// 标记请求归属的展示字段，重放时传独立的 reask 标记。`force` 跳过
 /// Don't Ask 自动代答——用户主动点的「重新作答」就是要亲手回答。
 pub(crate) async fn run_ask(
+    core: &CoreInner,
     state: &Arc<tokio::sync::Mutex<SessionState>>,
-    requester: &Requester,
-    session_id: &str,
+    op: &OperationContext,
     prompt_id: &str,
     args: Value,
     force: bool,
@@ -140,17 +141,24 @@ pub(crate) async fn run_ask(
     if !force && autonomy >= moc_protocol::SessionAutonomy::DontAsk {
         return Ok(ToolOutcome::success(auto_answers(&questions)));
     }
+    let caps = core
+        .effective_session_capabilities(&op.session_id, &op.capabilities)
+        .await;
+    if !caps.ask_requests {
+        return Err(ToolError::new(
+            "E_ASK_UNAVAILABLE",
+            "The frontend does not support ask interactions.",
+        ));
+    }
     let params = AskParams {
-        session_id: session_id.to_owned(),
+        session_id: op.session_id.clone(),
         prompt_id: prompt_id.to_owned(),
         request_id: crate::ids::entry_id(),
         questions: questions.clone(),
     };
-    // 不设超时：用户不作答就一直等，问题在前端保持显示；取消、跳过、
-    // 提示中止或连接断开都会收场。用户主动不回答是正常收场而不是前端
-    // 故障：回明确语义，模型不会收到错误，也就不会为「提问失败」道歉
-    // 或重试。
-    let result = ask_settled(requester.request::<SessionRequestAsk>(params).await)?;
+    // 不设超时：用户不作答就一直等，问题在 Core 交互投影中持久挂起直到任意控制端回答、
+    // 跳过、取消或 Core 关闭；单个前端断连不会终止等待。
+    let result = ask_settled(core.request_ask_interaction(op, params).await)?;
     let mut outcome = format_ask_answers(&questions, &result, run_ctx).await;
     if !outcome.images.is_empty() {
         let images = outcome.images.clone();
@@ -420,20 +428,22 @@ fn preview_text(preview: &Option<String>) -> Option<String> {
 
 /// 反向请求的收场映射：用户取消（本地取消或前端回 `-32001`）按「未回答」
 /// 成功收场——空答案在 `run` 里输出统一的未回答文本；其余错误才是前端故障。
-pub(crate) fn ask_settled(result: Result<AskResult, RpcCallError>) -> Result<AskResult, ToolError> {
-    match result {
-        Ok(result) => Ok(result),
-        Err(RpcCallError::Cancelled) => Ok(AskResult {
+pub(crate) fn ask_settled(outcome: InteractionOutcome) -> Result<AskResult, ToolError> {
+    match outcome {
+        InteractionOutcome::Answered(InteractionAnswer::Ask { result }) => Ok(result),
+        InteractionOutcome::Dismissed | InteractionOutcome::Cancelled => Ok(AskResult {
             answers: Vec::new(),
         }),
-        Err(RpcCallError::Rpc(error)) if error.code == RpcErrorCode::RequestCancelled.code() => {
-            Ok(AskResult {
-                answers: Vec::new(),
-            })
-        }
-        Err(error) => Err(ToolError::new(
+        InteractionOutcome::Unavailable(reason) => Err(ToolError::new(
             "E_ASK_UNAVAILABLE",
-            format!("The frontend could not handle the ask request: {error}"),
+            format!(
+                "The frontend could not handle the ask request: {}",
+                reason.as_deref().unwrap_or("unavailable")
+            ),
+        )),
+        InteractionOutcome::Answered(_) => Err(ToolError::new(
+            "E_ASK_UNAVAILABLE",
+            "The frontend returned an unexpected interaction answer kind.",
         )),
     }
 }
@@ -533,19 +543,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// 用户取消（本地取消与前端回 `-32001`）按未回答收场，其余错误才是前端故障。
+    /// 用户取消或关闭按未回答收场，其余前端不可用错误才是故障。
     #[test]
     fn cancellation_settles_as_unanswered_and_other_errors_fail() {
-        let cancelled = ask_settled(Err(RpcCallError::Cancelled)).expect("本地取消不算失败");
+        let cancelled = ask_settled(InteractionOutcome::Cancelled).expect("本地取消不算失败");
         assert!(cancelled.answers.is_empty());
 
-        let dismissed = ask_settled(Err(RpcCallError::Rpc(moc_protocol::RpcError::of(
-            RpcErrorCode::RequestCancelled,
-        ))))
-        .expect("前端回 -32001 同样按未回答收场");
+        let dismissed =
+            ask_settled(InteractionOutcome::Dismissed).expect("前端主动关闭同样按未回答收场");
         assert!(dismissed.answers.is_empty());
 
-        let error = ask_settled(Err(RpcCallError::Closed)).expect_err("连接关闭才是故障");
+        let error = ask_settled(InteractionOutcome::Unavailable(Some(
+            "client disconnected".into(),
+        )))
+        .expect_err("前端无法处理才是故障");
         assert_eq!(error.code, "E_ASK_UNAVAILABLE");
     }
 

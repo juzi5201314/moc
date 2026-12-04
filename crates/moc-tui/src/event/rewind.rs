@@ -154,7 +154,9 @@ pub(super) fn apply_reasked(
         &connection.client,
         app.session.as_ref().map(|session| session.id.clone()),
     );
-    crate::queue::send_retry(&connection.client, session_id, app.events.clone());
+    // 2.0 `session/reask(auto_retry: true)` 已在 Core 侧原子接力续跑，前端不再重复发 `session/retry`。
+    app.inflight_prompts.insert(session_id);
+    app.prompt_running = true;
 }
 
 pub(super) fn restore_user_message(

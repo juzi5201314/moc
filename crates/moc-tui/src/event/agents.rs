@@ -86,6 +86,7 @@ pub(super) fn load_focus(
     let client = connection.client.clone();
     let events = app.events.clone();
     tokio::spawn(async move {
+        let _ = super::bootstrap::attach_and_notify(&client, &events, &session_id, false).await;
         let result = client
             .history_page(SessionLoadPageParams {
                 full_messages: true,
@@ -195,6 +196,7 @@ pub(super) fn apply_focus_loaded(
     let cwd = page.session.cwd.clone();
     let todos = page.todos;
     app.switch_session(page.session, blocks);
+    super::bootstrap::detach_unused_subscriptions(app, connection);
     app.todos = todos;
     app.goal = page.goal;
     if returning && let Some((draft, scroll)) = app.focus_restore.take() {

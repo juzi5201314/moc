@@ -187,7 +187,7 @@ async fn uninitialized_request_is_rejected_and_duplicate_initialize_fails() {
 async fn protocol_version_mismatch_reports_server_version() {
     let (_server, _connection, mut peer) =
         raw_pair(ScriptedService::new(), ServerOptions::default());
-    peer.send(&request(1, "initialize", initialize_params("2.0")))
+    peer.send(&request(1, "initialize", initialize_params("1.5")))
         .await;
     let raw = peer.recv_json().await;
     assert_eq!(
@@ -426,7 +426,7 @@ async fn server_request_without_handler_returns_method_not_found() {
         RpcMessage::Request(request) => request,
         other => panic!("期待反向请求，收到 {other:?}"),
     };
-    assert_eq!(permission.method, "session/request_permission");
+    assert_eq!(permission.method, "test/request_permission");
     assert!(
         matches!(permission.id, Id::Number(number) if number < 0),
         "反向请求用负 ID：{:?}",

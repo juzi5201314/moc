@@ -25,6 +25,7 @@ import { ErrorCode, RpcError } from "@/protocol/errors";
 import { hasOwnPrompt, reanswerAsk, retrySession, sendPrompt } from "./actions";
 import { closeSession, loadOlder, openSession, reloadReadOnly } from "./lifecycle";
 import { SESSION_UNREAD_KEY, useSessionMeta } from "./session-meta";
+import { resetSubscriptionsForTest } from "./subscriptions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 import { useTurn, useTurnIds } from "./turns";
@@ -46,8 +47,15 @@ const info: SessionInfo = {
 };
 /** 上下文事件会顺带重读 `session/context`；只关心提示 RPC 的用例用它应答。 */
 const CONTEXT = { context_window: 100, total_tokens: 0, sections: [] };
+let testSeq = 1;
 function send(update: SessionUpdate): void {
-  handlers.get("session/update")?.({ session_id: info.id, update });
+  handlers.get("session/update")?.({
+    session_id: info.id,
+    subscription_id: "test-sub",
+    epoch: 1,
+    seq: testSeq++,
+    update,
+  });
 }
 function delta(text: string, type: "text" | "reasoning" = "text"): void {
   send({ type: "assistant_delta", prompt_id: "p", delta: { type, delta: text } });
@@ -220,80 +228,134 @@ afterEach(() => {
   useTranscript.getState().interruptAll();
   useTranscript.setState({ bySession: {}, activity: {}, permissions: {}, asks: {} });
   localStorage.removeItem(SESSION_UNREAD_KEY);
+  resetSubscriptionsForTest();
   useSessionMeta.setState({ orderByCwd: {}, unread: {} });
   vi.useRealTimers();
 });
 
 describe("流式合帧", () => {
-  it("关闭仍在加载的标签后丢弃迟到历史并释放写租约", async () => {
-    const pending = Promise.withResolvers<unknown>();
+  it("关闭仍在加载的标签后丢弃迟到快照且仅 detach 不误发 unload", async () => {
+    const pendingChunk = Promise.withResolvers<unknown>();
     const started = Promise.withResolvers<void>();
     const call = vi.mocked(rpc.call);
     call.mockImplementation(async (method) => {
-      if (method === "session/load") return { session: info, entries: [], truncated: false };
+      if (method === "session/attach") {
+        return {
+          subscription_id: "sub_inflight",
+          epoch: 1,
+          seq: 0,
+          read_only: false,
+          snapshot: {
+            type: "chunk",
+            transfer_id: "t1",
+            offset: 0,
+            data: "{",
+            next_offset: 1,
+          },
+        };
+      }
       if (method === "session/history") {
         started.resolve();
-        return pending.promise;
+        return pendingChunk.promise;
       }
       return { jobs: [], plugins: [], sessions: [] };
     });
     const loading = openSession(info.id);
     await started.promise;
     const closing = closeSession(info.id);
-    pending.resolve({ type: "page", page: { session: info, entries: [], has_more: false } });
+    pendingChunk.resolve({
+      type: "chunk",
+      transfer_id: "t1",
+      offset: 1,
+      data: "}",
+      next_offset: null,
+    });
     await Promise.all([loading, closing]);
     expect(useTabs.getState().open).not.toContain(info.id);
     expect(useTranscript.getState().bySession[info.id]).toBeUndefined();
-    expect(call).toHaveBeenCalledWith("session/unload", { session_id: info.id });
+    expect(call).toHaveBeenCalledWith("session/detach", {
+      session_id: info.id,
+      subscription_id: "sub_inflight",
+    });
+    expect(call).not.toHaveBeenCalledWith("session/unload", expect.anything());
 
     for (const readOnly of [false, true]) {
       call.mockReset();
-      const lease = Promise.withResolvers<unknown>();
-      let loads = 0;
-      call.mockImplementation(async (method) => {
-        if (method === "session/load") {
-          loads += 1;
-          if (loads === 1) return lease.promise;
-          return { session: info, entries: [], truncated: false };
-        }
-        if (method === "session/history") {
-          return {
-            type: "page",
-            page: {
-              session: { ...info, title: "重新打开" },
+      resetSubscriptionsForTest();
+      const firstAttach = Promise.withResolvers<unknown>();
+      let attaches = 0;
+      const makeAttach = (subId: string, title: string) => ({
+        subscription_id: subId,
+        epoch: 1,
+        seq: 0,
+        read_only: readOnly,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: { ...info, title },
+            read_only: readOnly,
+            history: {
+              session: { ...info, title },
               entries: [],
               has_more: false,
               todos: [{ phase: "执行", items: [{ task: "保留任务", status: "pending" }] }],
               goal: { id: "g", objective: "保留目标", phase: "active" },
             },
-          };
+          },
+        },
+      });
+      call.mockImplementation(async (method) => {
+        if (method === "session/attach") {
+          attaches += 1;
+          if (attaches === 1) return firstAttach.promise;
+          return makeAttach("sub_2", "重新打开");
         }
         return { jobs: [], plugins: [], sessions: [] };
       });
       const first = openSession(info.id, { readOnly });
-      const closing = closeSession(info.id);
+      const closingSecond = closeSession(info.id);
       const reopened = openSession(info.id, { readOnly });
-      expect(loads).toBe(1);
-      lease.resolve({ session: info, entries: [], truncated: false });
-      await Promise.all([first, closing, reopened]);
-      expect(loads).toBe(2);
+      expect(attaches).toBe(1);
+      firstAttach.resolve(makeAttach("sub_1", "首次"));
+      await Promise.all([first, closingSecond, reopened]);
+      expect(attaches).toBe(2);
       expect(useTabs.getState().open).toContain(info.id);
       expect(useTranscript.getState().bySession[info.id].info.title).toBe("重新打开");
       expect(useTranscript.getState().bySession[info.id].todos[0].items[0].task).toBe("保留任务");
       expect(useTranscript.getState().bySession[info.id].goal?.objective).toBe("保留目标");
-      expect(call).toHaveBeenCalledWith("session/load", {
-        session_id: info.id,
-        max_entries: 0,
-        omit_auxiliary: true,
-        read_only: readOnly,
-      });
-      expect(call.mock.calls.filter(([method]) => method === "session/unload")).toHaveLength(
-        readOnly ? 0 : 1,
+      expect(call).toHaveBeenCalledWith(
+        "session/attach",
+        expect.objectContaining({
+          session_id: info.id,
+          mode: readOnly ? "observe" : "control",
+          fallback_observe: !readOnly,
+        }),
       );
+      // 未提交的 attach 中途取消只 detach，绝不误发 unload。
+      expect(call.mock.calls.filter(([method]) => method === "session/unload")).toHaveLength(0);
       await closeSession(info.id);
     }
 
-    for (const read of [loadOlder, reloadReadOnly]) {
+    for (const [read, payload] of [
+      [loadOlder, { type: "page", page: { session: info, entries: [], has_more: false } }],
+      [
+        reloadReadOnly,
+        {
+          subscription_id: "sub_old",
+          epoch: 1,
+          seq: 0,
+          read_only: true,
+          snapshot: {
+            type: "inline",
+            snapshot: {
+              session: info,
+              read_only: true,
+              history: { session: info, entries: [], has_more: false },
+            },
+          },
+        },
+      ],
+    ] as const) {
       const response = Promise.withResolvers<unknown>();
       call.mockReset().mockReturnValue(response.promise);
       useTranscript.getState().ensureView(info);
@@ -309,7 +371,7 @@ describe("流式合帧", () => {
         view.beforeEntryId = "new";
         view.loadingOlder = true;
       });
-      response.resolve({ type: "page", page: { session: info, entries: [], has_more: false } });
+      response.resolve(payload);
       await old;
       const view = useTranscript.getState().bySession[info.id];
       expect(view.info.title).toBe("新视图");
@@ -444,6 +506,25 @@ it("后台会话停止后标记未读，当前查看会话不标未读，切回�
   expect(useSessionMeta.getState().unread[info.id]).toBeUndefined();
 
   // 切走看其他会话时工作结束，标为未读；点击打开后清除。
+  vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/attach") {
+      return {
+        subscription_id: "test-sub",
+        epoch: 1,
+        seq: testSeq - 1,
+        read_only: false,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: info,
+            read_only: false,
+            history: { session: info, entries: [], has_more: false },
+          },
+        },
+      };
+    }
+    return { jobs: [], plugins: [], sessions: [] };
+  });
   useTabs.setState({ open: [info.id, "other"], active: "other" });
   send({ type: "prompt_started", prompt_id: "p2", model: "m", at_ms: 2 });
   send(finished);

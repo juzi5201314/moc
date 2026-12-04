@@ -3,7 +3,8 @@
 use moc_i18n::t;
 
 use super::agents::load_subagents_for_parent;
-use super::bootstrap::load_display_session;
+use super::bootstrap::detach_unused_subscriptions;
+use super::bootstrap::load_and_attach_session;
 use super::bootstrap::refresh_git_branch;
 use super::context::refresh_context;
 use super::legend::LegendAction;
@@ -518,6 +519,7 @@ fn plan_approve(app: &mut App, connection: &EmbeddedConnection, control: PlanCon
                 action,
                 execution_engine: Some(execution_engine),
                 execution_model,
+                auto_execute: true,
             })
             .await
             .map_err(anyhow::Error::from);
@@ -1015,23 +1017,38 @@ pub(crate) fn apply_plan_approval(
     match result {
         Ok(result) => {
             app.set_modal(None);
+            let fallback_prompt = if result.started_operation_id.is_some() {
+                None
+            } else {
+                result.auto_prompt
+            };
             if app
                 .session
                 .as_ref()
                 .is_some_and(|session| session.id == result.session_id)
             {
-                start_auto_prompt(app, connection, result.auto_prompt);
+                if result.started_operation_id.is_some() {
+                    app.inflight_prompts.insert(result.session_id.clone());
+                    app.prompt_running = true;
+                }
+                start_auto_prompt(app, connection, fallback_prompt);
             } else {
                 let source_session_id = app.session.as_ref().map(|session| session.id.clone());
+                let started_in_core = result.started_operation_id.is_some();
+                let target_session_id = result.session_id.clone();
                 let client = connection.client.clone();
                 let events = app.events.clone();
                 tokio::spawn(async move {
-                    let loaded = load_display_session(&client, result.session_id, false)
+                    let loaded = load_and_attach_session(&client, &events, target_session_id, false)
                         .await
                         .map_err(anyhow::Error::from);
                     let _ = events.send(AppEvent::PlanExecutionLoaded {
                         result: loaded,
-                        auto_prompt: result.auto_prompt,
+                        auto_prompt: if started_in_core {
+                            None
+                        } else {
+                            fallback_prompt
+                        },
                         source_session_id,
                     });
                 });
@@ -1076,6 +1093,7 @@ pub(crate) fn apply_plan_execution_loaded(
                     &loaded.child_calls,
                 ),
             );
+            detach_unused_subscriptions(app, connection);
             app.todos = loaded.todos;
             app.goal = loaded.goal;
             app.set_history_cursor(loaded.truncated, before);

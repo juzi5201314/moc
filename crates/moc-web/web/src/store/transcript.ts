@@ -1,9 +1,10 @@
-// 每个已打开会话的视图（SessionView），以及 session/update 路由与反向请求队列。
+// 每个已打开会话的视图（SessionView），以及有序 session/update 路由与 Core 托管交互队列。
 //
-// 反向请求（权限、提问）的 resolver 放在模块级 Map，store 里只存可序列化的参数，
-// 避免 immer 草稿里混入函数。
+// 2.0：权限与提问不再使用反向 RPC，改为由 `session/attach` 快照与
+// `interaction_requested` / `interaction_resolved` 驱动，通过 `session/interaction_reply` 结算。
 
 import { enablePatches, produceWithPatches } from "immer";
+import { toast } from "sonner";
 import { create } from "zustand";
 import { recordBlockChange } from "@/lib/block-changes";
 import { t } from "@/lib/i18n";
@@ -20,6 +21,7 @@ import {
 } from "@/lib/transcript-model";
 import { invalidateGitBranch } from "@/lib/use-git-branch";
 import { rpc } from "@/protocol/client";
+import { ErrorCode, RpcError } from "@/protocol/errors";
 import type {
   AgentListResult,
   AskParams,
@@ -27,17 +29,21 @@ import type {
   ContextUsageResult,
   ImageSource,
   JobListResult,
+  PendingInteraction,
   PermissionRequestParams,
-  PermissionResult,
   SessionInfo,
+  SessionInteractionReplyResult,
+  SessionStatusSummary,
   SessionUpdate,
   SessionUpdateParams,
 } from "@/protocol/types";
 import { usePrefs } from "./prefs";
 import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
+import { subscribeSessionUpdate } from "./subscriptions";
 import { useTabs } from "./tabs";
 import { clearThreadScroll } from "./thread-scroll";
+import { useUi } from "./ui";
 import { cancelAllViewReads, cancelViewReads, startViewReads, viewReadSignal } from "./view-reads";
 
 export type Activity = { running: boolean };
@@ -61,7 +67,7 @@ export type TranscriptState = {
   /** 从当前会话视图移除临时块（如可关闭的本地命令 Note），不影响后端历史。 */
   dismissBlock: (sessionId: string, blockId: string) => void;
   failPrompt: (sessionId: string) => void;
-  /** 断线：收尾全部直播轮，清掉待处理的反向请求（core 已按拒绝处理）。 */
+  /** 仅用于测试或显式本地中止；2.0 断线不再调用此方法。 */
   interruptAll: () => void;
 };
 
@@ -86,14 +92,44 @@ function withBlockChanges(recipe: (state: TranscriptState) => void) {
   };
 }
 
-/** 由 lifecycle 注入只读重载函数，避免 transcript ↔ lifecycle 循环依赖并保持单一 session/update 路由。 */
+/** 由 lifecycle 注入只读重载函数，避免 transcript ↔ lifecycle 循环依赖。 */
 let readOnlyReloader: ((sessionId: string) => Promise<void>) | null = null;
 export function setReadOnlyReloader(fn: (sessionId: string) => Promise<void>): void {
   readOnlyReloader = fn;
 }
 
-const permissionResolvers = new Map<string, (result: PermissionResult) => void>();
-const askResolvers = new Map<string, (result: AskResult) => void>();
+type InteractionMeta = {
+  interactionId: string;
+  sessionId: string;
+  operationId: string;
+  requestId: string;
+  kind: "permission" | "ask";
+};
+
+const interactionByRequestId = new Map<string, InteractionMeta>();
+const interactionById = new Map<string, InteractionMeta>();
+
+function trackInteraction(meta: InteractionMeta): void {
+  interactionByRequestId.set(meta.requestId, meta);
+  interactionById.set(meta.interactionId, meta);
+}
+
+function untrackByRequestId(requestId: string): void {
+  const meta = interactionByRequestId.get(requestId);
+  if (meta) {
+    interactionByRequestId.delete(requestId);
+    interactionById.delete(meta.interactionId);
+  }
+}
+
+function untrackSessionInteractions(sessionId: string): void {
+  for (const [requestId, meta] of interactionByRequestId) {
+    if (meta.sessionId === sessionId) {
+      interactionByRequestId.delete(requestId);
+      interactionById.delete(meta.interactionId);
+    }
+  }
+}
 
 export const useTranscript = create<TranscriptState>()((set) => ({
   bySession: {},
@@ -123,9 +159,12 @@ export const useTranscript = create<TranscriptState>()((set) => ({
     cancelViewReads(sessionId);
     clearThreadScroll(sessionId);
     flushDeltas();
+    untrackSessionInteractions(sessionId);
     set(
       withBlockChanges((state: TranscriptState) => {
         delete state.bySession[sessionId];
+        delete state.permissions[sessionId];
+        delete state.asks[sessionId];
       }),
     );
   },
@@ -180,6 +219,8 @@ export const useTranscript = create<TranscriptState>()((set) => ({
         } else {
           view.running = false;
         }
+        view.activeOperationId = null;
+        view.activeOperationKind = null;
       }),
     );
     if (wasRunning && shouldMarkUnread(sessionId)) {
@@ -189,13 +230,15 @@ export const useTranscript = create<TranscriptState>()((set) => ({
   interruptAll: () => {
     cancelAllViewReads();
     flushDeltas();
-    for (const resolve of permissionResolvers.values()) resolve({ option_id: "" });
-    permissionResolvers.clear();
-    for (const resolve of askResolvers.values()) resolve({ answers: [] });
-    askResolvers.clear();
+    interactionByRequestId.clear();
+    interactionById.clear();
     set(
       withBlockChanges((state: TranscriptState) => {
-        for (const view of Object.values(state.bySession)) interruptLive(view);
+        for (const view of Object.values(state.bySession)) {
+          interruptLive(view);
+          view.activeOperationId = null;
+          view.activeOperationKind = null;
+        }
         state.activity = {};
         state.permissions = {};
         state.asks = {};
@@ -211,8 +254,8 @@ const pendingDeltas = new Map<string, PendingDelta>();
 let deltaTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingChars = 0;
 
-/** 只合并相邻同通道增量；工具、结束、回退等控制事件之前必须落地。 */
-function flushDeltas(): void {
+/** 只合并相邻同通道增量；工具、结束、回退与快照提交之前必须落地。 */
+export function flushDeltas(): void {
   if (deltaTimer !== undefined) clearTimeout(deltaTimer);
   deltaTimer = undefined;
   if (!pendingDeltas.size) return;
@@ -227,6 +270,11 @@ function flushDeltas(): void {
       }
     }),
   );
+}
+
+/** 丢弃指定会话尚未落地的增量缓冲（应用新快照前调用，防止旧流增量污染新快照）。 */
+export function discardPendingDeltas(sessionId: string): void {
+  pendingDeltas.delete(sessionId);
 }
 
 /** 不会改写仓库 HEAD 的纯只读或会话控制工具；其余工具（bash、execute、子代理、插件/MCP）结束立即刷新分支。 */
@@ -283,7 +331,128 @@ function shouldMarkUnread(sessionId: string): boolean {
   return !(inAgentView && useTabs.getState().active === sessionId);
 }
 
-rpc.on("session/update", (params: SessionUpdateParams) => {
+/** 页面在后台且用户开了通知时，提醒有待处理的请求。 */
+function notifyBackground(title: string, body: string): void {
+  if (!usePrefs.getState().notify || typeof document === "undefined" || !document.hidden) return;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  const notification = new Notification(title, { body, tag: "moc-request" });
+  notification.onclick = () => {
+    window.focus();
+    notification.close();
+  };
+}
+
+/** 用 `session/attach` 快照中的待决交互列表原子替换该会话的权限/提问队列。 */
+export function hydratePendingInteractions(
+  sessionId: string,
+  interactions: PendingInteraction[],
+): void {
+  untrackSessionInteractions(sessionId);
+  const permissions: PermissionRequestParams[] = [];
+  const asks: AskParams[] = [];
+  for (const interaction of interactions) {
+    if (interaction.payload.kind === "permission") {
+      const params = interaction.payload.params;
+      if (!permissions.some((item) => item.request_id === params.request_id)) {
+        permissions.push(params);
+        trackInteraction({
+          interactionId: interaction.interaction_id,
+          sessionId: interaction.session_id,
+          operationId: interaction.operation_id,
+          requestId: params.request_id,
+          kind: "permission",
+        });
+      }
+    } else if (interaction.payload.kind === "ask") {
+      const params = interaction.payload.params;
+      if (!asks.some((item) => item.request_id === params.request_id)) {
+        asks.push(params);
+        trackInteraction({
+          interactionId: interaction.interaction_id,
+          sessionId: interaction.session_id,
+          operationId: interaction.operation_id,
+          requestId: params.request_id,
+          kind: "ask",
+        });
+      }
+    }
+  }
+  useTranscript.setState(
+    withBlockChanges((state: TranscriptState) => {
+      if (permissions.length > 0) state.permissions[sessionId] = permissions;
+      else delete state.permissions[sessionId];
+      if (asks.length > 0) state.asks[sessionId] = asks;
+      else delete state.asks[sessionId];
+    }),
+  );
+}
+
+function enqueueInteraction(interaction: PendingInteraction): void {
+  const targetSession = interaction.session_id;
+  if (interaction.payload.kind === "permission") {
+    const params = interaction.payload.params;
+    trackInteraction({
+      interactionId: interaction.interaction_id,
+      sessionId: targetSession,
+      operationId: interaction.operation_id,
+      requestId: params.request_id,
+      kind: "permission",
+    });
+    useTranscript.setState(
+      withBlockChanges((state: TranscriptState) => {
+        const list = state.permissions[targetSession] ?? [];
+        if (!list.some((item) => item.request_id === params.request_id)) {
+          state.permissions[targetSession] = [...list, params];
+        }
+      }),
+    );
+    notifyBackground(t("notify.permission"), params.title);
+  } else if (interaction.payload.kind === "ask") {
+    const params = interaction.payload.params;
+    trackInteraction({
+      interactionId: interaction.interaction_id,
+      sessionId: targetSession,
+      operationId: interaction.operation_id,
+      requestId: params.request_id,
+      kind: "ask",
+    });
+    useTranscript.setState(
+      withBlockChanges((state: TranscriptState) => {
+        const list = state.asks[targetSession] ?? [];
+        if (!list.some((item) => item.request_id === params.request_id)) {
+          state.asks[targetSession] = [...list, params];
+        }
+      }),
+    );
+    notifyBackground(t("notify.ask"), params.questions[0]?.question ?? "");
+  }
+}
+
+function removeResolvedInteraction(interactionId: string): void {
+  const meta = interactionById.get(interactionId);
+  if (!meta) return;
+  interactionById.delete(interactionId);
+  interactionByRequestId.delete(meta.requestId);
+  useTranscript.setState(
+    withBlockChanges((state: TranscriptState) => {
+      if (meta.kind === "permission") {
+        const list = state.permissions[meta.sessionId];
+        if (list) {
+          state.permissions[meta.sessionId] = list.filter(
+            (item) => item.request_id !== meta.requestId,
+          );
+        }
+      } else {
+        const list = state.asks[meta.sessionId];
+        if (list) {
+          state.asks[meta.sessionId] = list.filter((item) => item.request_id !== meta.requestId);
+        }
+      }
+    }),
+  );
+}
+
+subscribeSessionUpdate((params: SessionUpdateParams) => {
   const { session_id: sessionId, update } = params;
   // Agent 或手动命令执行 bash/execute/子代理/后台任务后可能已切换分支，立即失效并重查。
   if (mayChangeGitBranch(update)) {
@@ -313,14 +482,42 @@ rpc.on("session/update", (params: SessionUpdateParams) => {
     return;
   }
   flushDeltas();
+
+  if (update.type === "interaction_requested") {
+    enqueueInteraction(update.interaction);
+    return;
+  }
+  if (update.type === "interaction_resolved") {
+    removeResolvedInteraction(update.interaction_id);
+    return;
+  }
+  if (update.type === "btw_event") return;
+
   useTranscript.setState(
     withBlockChanges((state: TranscriptState) => {
-      if (update.type === "prompt_started") state.activity[sessionId] = { running: true };
-      if (update.type === "prompt_finished") delete state.activity[sessionId];
+      if (update.type === "prompt_started" || update.type === "operation_started") {
+        state.activity[sessionId] = { running: true };
+      }
+      if (update.type === "prompt_finished" || update.type === "operation_finished") {
+        delete state.activity[sessionId];
+      }
       const view = state.bySession[sessionId];
       if (view) applyUpdate(view, update);
     }),
   );
+
+  if (update.type === "operation_started" && update.kind === "compact") {
+    useUi.setState((state) => ({
+      compactingSessions: { ...state.compactingSessions, [sessionId]: true },
+    }));
+  } else if (update.type === "operation_finished" && update.outcome.kind === "compact") {
+    useUi.setState((state) => {
+      if (!state.compactingSessions[sessionId]) return state;
+      const { [sessionId]: _, ...rest } = state.compactingSessions;
+      return { compactingSessions: rest };
+    });
+  }
+
   if (update.type === "title_changed") {
     useSessions.getState().patchTitle(sessionId, update.title);
   }
@@ -467,52 +664,10 @@ export async function refreshJobs(sessionId: string): Promise<void> {
   );
 }
 
-// ---------- 反向请求 ----------
+// ---------- Core 托管交互结算 ----------
 
-/** 页面在后台且用户开了通知时，提醒有待处理的请求。 */
-function notifyBackground(title: string, body: string): void {
-  if (!usePrefs.getState().notify || !document.hidden) return;
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  const notification = new Notification(title, { body, tag: "moc-request" });
-  notification.onclick = () => {
-    window.focus();
-    notification.close();
-  };
-}
-
-rpc.onRequest("session/request_permission", (params) => {
-  flushDeltas();
-  const { promise, resolve } = Promise.withResolvers<PermissionResult>();
-  permissionResolvers.set(params.request_id, resolve);
-  useTranscript.setState(
-    withBlockChanges((state: TranscriptState) => {
-      state.permissions[params.session_id] = [
-        ...(state.permissions[params.session_id] ?? []),
-        params,
-      ];
-    }),
-  );
-  notifyBackground(t("notify.permission"), params.title);
-  return promise;
-});
-
-rpc.onRequest("session/request_ask", (params) => {
-  flushDeltas();
-  const { promise, resolve } = Promise.withResolvers<AskResult>();
-  askResolvers.set(params.request_id, resolve);
-  useTranscript.setState(
-    withBlockChanges((state: TranscriptState) => {
-      state.asks[params.session_id] = [...(state.asks[params.session_id] ?? []), params];
-    }),
-  );
-  notifyBackground(t("notify.ask"), params.questions[0]?.question ?? "");
-  return promise;
-});
-
-/** 回选一个权限选项并出队。 */
-export function resolvePermission(sessionId: string, requestId: string, optionId: string): void {
-  permissionResolvers.get(requestId)?.({ option_id: optionId });
-  permissionResolvers.delete(requestId);
+function dropLocalPermission(sessionId: string, requestId: string): void {
+  untrackByRequestId(requestId);
   useTranscript.setState(
     withBlockChanges((state: TranscriptState) => {
       const list = state.permissions[sessionId];
@@ -521,10 +676,8 @@ export function resolvePermission(sessionId: string, requestId: string, optionId
   );
 }
 
-/** 回答提问并出队。 */
-export function resolveAsk(sessionId: string, requestId: string, result: AskResult): void {
-  askResolvers.get(requestId)?.(result);
-  askResolvers.delete(requestId);
+function dropLocalAsk(sessionId: string, requestId: string): void {
+  untrackByRequestId(requestId);
   useTranscript.setState(
     withBlockChanges((state: TranscriptState) => {
       const list = state.asks[sessionId];
@@ -533,15 +686,83 @@ export function resolveAsk(sessionId: string, requestId: string, result: AskResu
   );
 }
 
-/** 需要用户处理的会话数（权限 + 提问 + 待审计划），供收件箱与标签标记。 */
+/** 回选一个权限选项并向 Core 提交 `session/interaction_reply`。 */
+export function resolvePermission(sessionId: string, requestId: string, optionId: string): void {
+  const meta = interactionByRequestId.get(requestId);
+  if (!meta) {
+    dropLocalPermission(sessionId, requestId);
+    return;
+  }
+  const resolution = optionId
+    ? {
+        status: "answered" as const,
+        answer: { kind: "permission" as const, result: { option_id: optionId } },
+      }
+    : { status: "dismissed" as const };
+  void rpc
+    .call<SessionInteractionReplyResult>("session/interaction_reply", {
+      session_id: meta.sessionId,
+      interaction_id: meta.interactionId,
+      operation_id: meta.operationId,
+      resolution,
+    })
+    .then(() => {
+      dropLocalPermission(meta.sessionId, requestId);
+    })
+    .catch((error: unknown) => {
+      if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) {
+        toast.error(error.message);
+        return;
+      }
+      toast.error(error instanceof Error ? error.message : String(error));
+    });
+}
+
+/** 回答提问并向 Core 提交 `session/interaction_reply`。 */
+export function resolveAsk(sessionId: string, requestId: string, result: AskResult): void {
+  const meta = interactionByRequestId.get(requestId);
+  if (!meta) {
+    dropLocalAsk(sessionId, requestId);
+    return;
+  }
+  const resolution =
+    result.answers.length > 0
+      ? { status: "answered" as const, answer: { kind: "ask" as const, result } }
+      : { status: "dismissed" as const };
+  void rpc
+    .call<SessionInteractionReplyResult>("session/interaction_reply", {
+      session_id: meta.sessionId,
+      interaction_id: meta.interactionId,
+      operation_id: meta.operationId,
+      resolution,
+    })
+    .then(() => {
+      dropLocalAsk(meta.sessionId, requestId);
+    })
+    .catch((error: unknown) => {
+      if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) {
+        toast.error(error.message);
+        return;
+      }
+      toast.error(error instanceof Error ? error.message : String(error));
+    });
+}
+
+/** 需要用户处理的会话数（权限 + 提问 + 待审计划），供收件箱与侧栏标记。 */
 export function attentionCount(
   state: TranscriptState,
   sessionId: string,
   listedPendingPlans = 0,
+  statusSummary?: SessionStatusSummary,
 ): number {
   const view = state.bySession[sessionId];
   const plans = view
     ? view.plans.filter((plan) => plan.status === "submitted").length
-    : listedPendingPlans;
-  return (state.permissions[sessionId]?.length ?? 0) + (state.asks[sessionId]?.length ?? 0) + plans;
+    : (statusSummary?.pending_plans ?? listedPendingPlans);
+  const localInteractions =
+    (state.permissions[sessionId]?.length ?? 0) + (state.asks[sessionId]?.length ?? 0);
+  const interactions = view
+    ? localInteractions
+    : Math.max(localInteractions, statusSummary?.pending_interactions ?? 0);
+  return interactions + plans;
 }

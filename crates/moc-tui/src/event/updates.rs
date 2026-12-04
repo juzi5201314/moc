@@ -20,12 +20,17 @@ use crate::transcript::ToolCallFinish;
 use crate::transcript::ToolCallStart;
 use moc_protocol::FinishReason;
 use moc_protocol::InputPart;
+use moc_protocol::InteractionAnswer;
+use moc_protocol::InteractionPayload;
+use moc_protocol::InteractionResolution;
 use moc_protocol::Message;
+use moc_protocol::PendingInteraction;
 use moc_protocol::SessionEngine;
-use moc_protocol::SessionPlanApprove;
-use moc_protocol::SessionPlanApproveParams;
+use moc_protocol::SessionInteractionReply;
+use moc_protocol::SessionInteractionReplyParams;
 use moc_protocol::SessionUpdate;
 use moc_protocol::UpstreamField;
+use tokio_util::sync::CancellationToken;
 
 /// 把一条会话更新折进界面；只接受当前会话与已知子代理的更新。
 ///
@@ -40,12 +45,127 @@ pub(super) fn apply_ui_update(
 ) {
     match update {
         crate::protocol::UiUpdate::Session(params) => {
+            // 若已登记该会话的有效订阅 ID，过滤切会话重叠期内迟到的旧订阅事件。
+            if !params.subscription_id.is_empty()
+                && let Some(expected) = app.attached_sessions.get(&params.session_id)
+                && expected != &params.subscription_id
+            {
+                return;
+            }
             apply_update_and_refresh(app, connection, params.session_id, params.update);
         }
-        crate::protocol::UiUpdate::Btw(params) => {
-            app.btw.apply_update(params);
-            crate::btw::flush_cancel(app, connection);
+    }
+}
+
+/// 登记一条 Core 待处理交互并弹出对应模态，同时在后台桥接 `session/interaction_reply`。
+pub(super) fn enqueue_interaction(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    interaction: PendingInteraction,
+) {
+    if app.active_interactions.contains_key(&interaction.interaction_id) {
+        return;
+    }
+    let interaction_id = interaction.interaction_id.clone();
+    let session_id = interaction.session_id.clone();
+    let operation_id = interaction.operation_id.clone();
+    match interaction.payload {
+        InteractionPayload::Permission { params } => {
+            let request_id = params.request_id.clone();
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            let resolved_cancel = CancellationToken::new();
+            app.active_interactions.insert(
+                interaction_id.clone(),
+                (request_id, resolved_cancel.clone()),
+            );
+            super::apply_request_modal(
+                app,
+                AppEvent::Permission {
+                    params,
+                    reply: reply_tx,
+                },
+            );
+            let client = connection.client.clone();
+            tokio::spawn(async move {
+                let resolution = tokio::select! {
+                    biased;
+                    _ = resolved_cancel.cancelled() => return,
+                    answer = reply_rx => match answer {
+                        Ok(Ok(result)) => InteractionResolution::Answered {
+                            answer: InteractionAnswer::Permission { result },
+                        },
+                        Ok(Err(_)) => InteractionResolution::Cancelled,
+                        // 切会话或本地关闭模态时不取消 Core 待决交互，留待重连/重切后继续作答。
+                        Err(_) => return,
+                    }
+                };
+                let _ = client
+                    .call::<SessionInteractionReply>(SessionInteractionReplyParams {
+                        session_id,
+                        operation_id: Some(operation_id),
+                        interaction_id,
+                        resolution,
+                    })
+                    .await;
+            });
         }
+        InteractionPayload::Ask { params } => {
+            let request_id = params.request_id.clone();
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            let resolved_cancel = CancellationToken::new();
+            app.active_interactions.insert(
+                interaction_id.clone(),
+                (request_id, resolved_cancel.clone()),
+            );
+            super::apply_request_modal(
+                app,
+                AppEvent::Ask {
+                    params,
+                    reply: reply_tx,
+                },
+            );
+            let client = connection.client.clone();
+            tokio::spawn(async move {
+                let resolution = tokio::select! {
+                    biased;
+                    _ = resolved_cancel.cancelled() => return,
+                    answer = reply_rx => match answer {
+                        Ok(Ok(result)) if result.answers.is_empty() => {
+                            InteractionResolution::Dismissed
+                        }
+                        Ok(Ok(result)) => InteractionResolution::Answered {
+                            answer: InteractionAnswer::Ask { result },
+                        },
+                        Ok(Err(_)) => InteractionResolution::Cancelled,
+                        Err(_) => return,
+                    }
+                };
+                let _ = client
+                    .call::<SessionInteractionReply>(SessionInteractionReplyParams {
+                        session_id,
+                        operation_id: Some(operation_id),
+                        interaction_id,
+                        resolution,
+                    })
+                    .await;
+            });
+        }
+        // WorkflowApproval 由 `WorkflowEvent::ApprovalRequested` 驱动原有审批弹窗，此处不重复弹。
+        InteractionPayload::WorkflowApproval { .. } => {}
+    }
+}
+
+/// Core 通知交互已原子结算：撤销桥接任务并关闭对应模态（避免回发冗余取消）。
+fn resolve_interaction(app: &mut App, interaction_id: &str) {
+    let Some((request_id, cancel)) = app.active_interactions.remove(interaction_id) else {
+        return;
+    };
+    cancel.cancel();
+    app.pending_modals
+        .retain(|modal| modal.request_id() != Some(request_id.as_str()));
+    if app.modal.as_ref().and_then(Modal::request_id) == Some(request_id.as_str()) {
+        app.set_modal(None);
+        app.show_next_pending_modal();
     }
 }
 
@@ -64,9 +184,49 @@ pub(super) fn apply_update_and_refresh(
         .session
         .as_ref()
         .is_some_and(|session| session.id == session_id);
+    // 旁路问答事件不区分是否当前会话：切走后仍需更新在飞 flight 与取消握手。
+    if let SessionUpdate::BtwEvent {
+        operation_id,
+        request_id,
+        update,
+        ..
+    } = update
+    {
+        app.btw
+            .apply_update(&session_id, &operation_id, request_id, update);
+        crate::btw::flush_cancel(app, connection);
+        return;
+    }
+    // 统一交互事件：主会话与当前聚焦子代理的根会话交互均需展示与同步撤销。
+    if let SessionUpdate::InteractionRequested { interaction } = update {
+        if is_current || app.agents_root_id().as_deref() == Some(interaction.session_id.as_str()) {
+            enqueue_interaction(app, connection, *interaction);
+        }
+        return;
+    }
+    if let SessionUpdate::InteractionResolved { interaction_id, .. } = update {
+        resolve_interaction(app, &interaction_id);
+        return;
+    }
+    if matches!(update, SessionUpdate::SessionUnloaded) {
+        app.attached_sessions.remove(&session_id);
+        return;
+    }
     // 补充消息的落位事件对所有会话都要处理，否则切走期间回来的回执会留下幽灵项。
-    if let SessionUpdate::SteeringApplied { id, text, .. } = &update {
-        crate::queue::steering_applied(app, &session_id, *id, text, is_current);
+    if let SessionUpdate::SteeringApplied {
+        id,
+        text,
+        entry_id,
+    } = &update
+    {
+        crate::queue::steering_applied_with_entry(
+            app,
+            &session_id,
+            *id,
+            text,
+            entry_id.as_deref(),
+            is_current,
+        );
         if is_current {
             refresh_context(app, connection);
             // pending 清空后才能安全启动下一条提示，保证用户块先于新提示落地。
@@ -165,52 +325,31 @@ pub(super) fn apply_update_and_refresh(
                         | moc_protocol::methods::AgentStatus::Idle
                 )
         ));
-    // unattended 自主程度下计划提交不弹审阅：直接自动批准「压缩并执行」。
-    let unattended_plan = match &update {
-        SessionUpdate::PlanSubmitted { plan }
-            if app.session.as_ref().is_some_and(|session| {
-                session.autonomy == moc_protocol::SessionAutonomy::Unattended
-            }) =>
-        {
-            Some(plan.plan_id.clone())
-        }
-        _ => None,
-    };
+    // unattended 自主程度下计划由 Core 自动原子批准并执行，TUI 不弹审阅也不再代发审批 RPC。
+    let is_unattended = app
+        .session
+        .as_ref()
+        .is_some_and(|session| session.autonomy == moc_protocol::SessionAutonomy::Unattended);
     // 有上一版时，提交后立刻把「本版改动」拉下来；审阅窗口默认展示它。
     let revised_plan = match &update {
         SessionUpdate::PlanSubmitted { plan }
-            if unattended_plan.is_none() && plan.previous_plan_id.is_some() =>
+            if !is_unattended && plan.previous_plan_id.is_some() =>
         {
             Some(plan.plan_id.clone())
         }
         _ => None,
     };
+    let prompt_finished = matches!(&update, SessionUpdate::PromptFinished { .. });
     // core 在用户主动切换模型时更新最近使用列表；重读配置让选择器的 Recent 分组跟上。
     let model_changed = matches!(&update, SessionUpdate::ModelChanged { .. });
     apply_update(app, update);
+    if prompt_finished {
+        app.inflight_prompts.remove(&session_id);
+        app.interrupt_pending.remove(&session_id);
+        crate::queue::dispatch(app, connection);
+    }
     if model_changed {
         crate::interaction::reload_configuration(app, connection);
-    }
-    if let Some(plan_id) = unattended_plan
-        && let Some(session) = app.session.as_ref()
-    {
-        let client = connection.client.clone();
-        let events = app.events.clone();
-        let (session_id, engine) = (session.id.clone(), session.engine);
-        app.set_notice(t!("tui.event.unattended_approved").into_owned());
-        tokio::spawn(async move {
-            let result = client
-                .call::<SessionPlanApprove>(SessionPlanApproveParams {
-                    session_id,
-                    plan_id,
-                    action: moc_protocol::methods::PlanAction::ExecuteCompacted,
-                    execution_engine: Some(engine),
-                    execution_model: None,
-                })
-                .await
-                .map_err(anyhow::Error::from);
-            let _ = events.send(AppEvent::PlanApproval(result));
-        });
     }
     if let Some(plan_id) = revised_plan {
         request_plan_diff(app, connection, plan_id);
@@ -617,6 +756,52 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
         }
         SessionUpdate::BrowserActionHint { .. } => {}
+        SessionUpdate::OperationStarted { kind, .. } => {
+            if matches!(
+                kind,
+                moc_protocol::OperationKind::Prompt
+                    | moc_protocol::OperationKind::Retry
+                    | moc_protocol::OperationKind::Bash
+            ) && !app.prompt_running
+            {
+                app.prompt_running = true;
+                app.prompt_started_at = Some(std::time::Instant::now());
+            }
+        }
+        SessionUpdate::OperationFinished { .. }
+        | SessionUpdate::AssistantResponseCommitted { .. }
+        | SessionUpdate::HistoryReset { .. }
+        | SessionUpdate::InteractionRequested { .. }
+        | SessionUpdate::InteractionResolved { .. }
+        | SessionUpdate::BtwEvent { .. }
+        | SessionUpdate::SessionUnloaded => {}
+        SessionUpdate::UserMessageCommitted { entry } => {
+            if app.seen_user_entries.contains(&entry.id) {
+                return;
+            }
+            let session_id = app.session.as_ref().map(|s| s.id.as_str()).unwrap_or("");
+            let text = entry.message.text();
+            // 若该消息属于当前待确认的 steering，交给紧随其后的 `SteeringApplied` 处理，不提前落块。
+            if app.steers.get(session_id).is_some_and(|queue| {
+                queue
+                    .iter()
+                    .any(|p| p.display_text == text || (text.is_empty() && p.display_text.is_empty()))
+            }) {
+                return;
+            }
+            let already_optimistic = app
+                .blocks
+                .iter()
+                .rev()
+                .take_while(|e| !matches!(e.block, Block::Assistant { .. } | Block::Tool(_)))
+                .any(|e| matches!(&e.block, Block::User { text: existing } if existing == &text));
+            app.seen_user_entries.insert(entry.id.clone());
+            if !already_optimistic {
+                for block in crate::transcript_restore::blocks_from_entries(&[*entry]) {
+                    app.blocks.push(block);
+                }
+            }
+        }
     }
 }
 

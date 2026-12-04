@@ -1,4 +1,5 @@
 use super::*;
+use tokio::sync::oneshot;
 
 #[path = "../../../tests/integration/support/mod.rs"]
 mod support;
@@ -154,7 +155,7 @@ async fn shutdown_retry_and_panic_notify_all_waiters() {
         finished: AtomicBool::new(false),
         finish_notify: Notify::new(),
         cwd: handle.cwd.clone(),
-        request: handle.request.clone(),
+        capabilities: handle.capabilities.clone(),
         policy: Mutex::new(None),
         to_worker,
     });

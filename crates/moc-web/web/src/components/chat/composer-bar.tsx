@@ -105,6 +105,7 @@ import { useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
 import { useSessions } from "@/store/sessions";
 import { openSketch } from "@/store/sketch";
+import { useSubscriptions } from "@/store/subscriptions";
 import { resolveAsk, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { AddContextMenu, type AttachKind } from "./add-context-menu";
@@ -297,6 +298,13 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const info = useTranscript((state) => state.bySession[sessionId]?.info);
   const draftPermission = useSessions((state) => state.draftSession?.permission);
   const promptRunning = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
+  const activeOperationId = useTranscript(
+    (state) => state.bySession[sessionId]?.activeOperationId ?? null,
+  );
+  const connStatus = useConnection((state) => state.status);
+  const everOnline = useConnection((state) => state.everOnline);
+  const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
+  const blockedBySync = syncing || (everOnline && connStatus !== "online");
   const skillsWorking = useUi((state) => state.skillsWorking !== null);
   const running = promptRunning || skillsWorking;
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
@@ -1038,6 +1046,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     (text.trim().length > 0 || attached) &&
     !readOnly &&
     !reading &&
+    !blockedBySync &&
     !skillsWorking &&
     !files.some((file) => file.uploading || (running && !file.path));
 
@@ -1105,7 +1114,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       dispatchNext(sessionId);
       if (mode === "active") {
         void rpc
-          .call("session/cancel", { session_id: sessionId })
+          .call("session/cancel", {
+            session_id: sessionId,
+            ...(activeOperationId ? { operation_id: activeOperationId } : {}),
+          })
           .catch((error) => toast.error(t("cb.interrupt_failed", { error: errorText(error) })));
       }
       return;
@@ -1134,13 +1146,20 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       });
   };
 
-  const stop = () =>
+  const stop = () => {
+    if (blockedBySync) return;
     void rpc
       .call(
         skillsWorking ? "skills/cancel" : "session/cancel",
-        skillsWorking ? {} : { session_id: sessionId },
+        skillsWorking
+          ? {}
+          : {
+              session_id: sessionId,
+              ...(activeOperationId ? { operation_id: activeOperationId } : {}),
+            },
       )
       .catch((error) => toast.error(t("cb.stop_failed", { error: errorText(error) })));
+  };
 
   /** 队列项取回草稿编辑：`/ask` 项保留前缀（重发仍走只读模式）；
    * 草稿非空时把待发内容追加进草稿一起编辑，不把未确认的草稿换进队列自动发出。 */
@@ -1180,8 +1199,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       dispatchNext(sessionId);
       return;
     }
+    if (blockedBySync) return;
     void rpc
-      .call("session/cancel", { session_id: sessionId })
+      .call("session/cancel", {
+        session_id: sessionId,
+        ...(activeOperationId ? { operation_id: activeOperationId } : {}),
+      })
       .catch((error) => toast.error(t("cb.interrupt_failed", { error: errorText(error) })));
   };
 

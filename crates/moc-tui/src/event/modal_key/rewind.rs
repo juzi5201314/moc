@@ -147,6 +147,7 @@ pub(super) fn handle(
                                         session_id,
                                         tool_call_id,
                                         max_entries: Some(0),
+                                        auto_retry: true,
                                     })
                                     .await;
                                 let result = load_mutation_page(&client, result).await;

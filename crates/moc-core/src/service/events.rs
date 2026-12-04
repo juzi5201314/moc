@@ -1,0 +1,1150 @@
+//! 每会话有序事件发布、运行态投影、慢订阅有界队列与全局状态广播。
+//!
+//! 锁序约定：当与 [`crate::session::SessionRecord::state`] 同时持锁时，
+//! 必须始终遵循 `SessionRecord.state -> SessionEventHub.state`，
+//! 本模块内部严禁反向获取 `SessionRecord.state` 或执行阻塞 I/O。
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use moc_llm::FinishReason;
+use moc_protocol::UpdateSink;
+use moc_protocol::methods::{
+    AssistantDelta, BtwTurnSnapshot, BtwTurnStatus, BtwUpdate, LiveGuardNotice,
+    LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot, LiveToolStatus,
+    MAX_BTW_HISTORY_TURNS, OperationKind, OperationOutcomeSummary, OperationPhase,
+    PendingInteraction, PlanStatus, SessionAttachMode, SessionRunState, SessionStatusSummary,
+    SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
+    SessionUpdate, SessionUpdateParams, SkillsCompactSnapshot, SkillsProgress,
+};
+use parking_lot::Mutex;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+use crate::session::store::now_ms;
+
+/// 单条会话订阅的内存事件队列条数上限。
+const SUBSCRIBER_MAX_EVENTS: usize = 512;
+/// 单条会话订阅的内存事件队列估算字节上限（8 MiB）。
+const SUBSCRIBER_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// 滞后通知发出超时；超时仍卡住底层通道时主动断开该慢连接。
+const LAGGED_NOTIFY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 全局事件扇出器引用：由 `CoreInner` 提供给每个 `SessionEventHub` 推送 `session/status_updated`。
+pub(crate) type StatusBroadcaster = Arc<dyn Fn(SessionStatusSummary) + Send + Sync>;
+
+/// 订阅者有界队列（条数与估算字节双上限）。
+struct SubscriberQueue {
+    inner: Mutex<QueueInner>,
+    notify: Notify,
+    /// 队列溢出或关闭时立即取消，唤醒并中止正在等待 `sink.emit` 的排空任务。
+    closed: CancellationToken,
+}
+
+struct QueueInner {
+    items: VecDeque<(SessionUpdateParams, usize)>,
+    bytes: usize,
+    closed: bool,
+}
+
+impl SubscriberQueue {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(QueueInner {
+                items: VecDeque::new(),
+                bytes: 0,
+                closed: false,
+            }),
+            notify: Notify::new(),
+            closed: CancellationToken::new(),
+        }
+    }
+
+    /// 尝试非阻塞入队；超上限或已关闭返回 `false`。
+    fn try_push(&self, params: SessionUpdateParams, est_bytes: usize) -> bool {
+        let mut guard = self.inner.lock();
+        if guard.closed {
+            return false;
+        }
+        // 第一条超大单事件（如完整大消息）允许独占空队列，避免必然滞后；队列非空则严格执行双上限。
+        let count_over = guard.items.len() >= SUBSCRIBER_MAX_EVENTS;
+        let bytes_over = !guard.items.is_empty()
+            && guard.bytes.saturating_add(est_bytes) > SUBSCRIBER_MAX_BYTES;
+        if count_over || bytes_over {
+            guard.closed = true;
+            guard.items.clear();
+            guard.bytes = 0;
+            drop(guard);
+            self.closed.cancel();
+            self.notify.notify_one();
+            return false;
+        }
+        guard.bytes = guard.bytes.saturating_add(est_bytes);
+        guard.items.push_back((params, est_bytes));
+        drop(guard);
+        self.notify.notify_one();
+        true
+    }
+
+    fn close(&self) {
+        let mut guard = self.inner.lock();
+        guard.closed = true;
+        guard.items.clear();
+        guard.bytes = 0;
+        drop(guard);
+        self.closed.cancel();
+        self.notify.notify_one();
+    }
+
+    /// 逐条出队：不在排空任务局部变量中囤积隐式缓冲，确保双上限严格生效。
+    fn pop_one(&self) -> (Option<SessionUpdateParams>, bool) {
+        let mut guard = self.inner.lock();
+        if guard.closed {
+            return (None, true);
+        }
+        let item = guard.items.pop_front().map(|(params, bytes)| {
+            guard.bytes = guard.bytes.saturating_sub(bytes);
+            params
+        });
+        (item, guard.closed)
+    }
+}
+
+struct SubscriberEntry {
+    connection_id: u64,
+    mode: SessionAttachMode,
+    queue: Arc<SubscriberQueue>,
+    sink: UpdateSink,
+    /// 该订阅者最近一次成功入队的序号（用于计算滞后时的 `expected_seq`）。
+    last_enqueued_seq: u64,
+}
+
+/// 快照冻结时从 `SessionEventHub` 锁内一次性取出的运行态视图。
+pub(crate) struct FrozenHubSnapshot {
+    pub subscription_id: String,
+    pub epoch: u64,
+    pub seq: u64,
+    pub active_operation: Option<LiveOperationSnapshot>,
+    pub last_outcome: Option<OperationOutcomeSummary>,
+    pub btw_turns: Vec<BtwTurnSnapshot>,
+    pub pending_interactions: Vec<PendingInteraction>,
+}
+
+/// 侧栏摘要比较键：只有这些可见字段变化时才递增 `status_version` 并广播。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StatusFingerprint {
+    state: SessionRunState,
+    active_operation_id: Option<String>,
+    active_operation_kind: Option<OperationKind>,
+    pending_interactions: u32,
+    pending_plans: u32,
+    title: Option<String>,
+}
+
+struct HubState {
+    epoch: u64,
+    seq: u64,
+    active_operation: Option<LiveOperationSnapshot>,
+    last_outcome: Option<OperationOutcomeSummary>,
+    btw_turns: VecDeque<BtwTurnSnapshot>,
+    pending_interactions: Vec<PendingInteraction>,
+    /// 当前会话待审（Submitted）计划数，随投影同步维护。
+    pending_plans: u32,
+    title: Option<String>,
+    updated_at_ms: Option<u64>,
+    status_version: u64,
+    last_status: Option<StatusFingerprint>,
+    subscribers: HashMap<String, SubscriberEntry>,
+    unloaded: bool,
+}
+
+/// 单会话事件中心：统一分配 `seq`、维护运行态投影、向订阅者扇出并推送简要状态。
+pub(crate) struct SessionEventHub {
+    session_id: String,
+    state: Mutex<HubState>,
+    broadcaster: StatusBroadcaster,
+}
+
+impl SessionEventHub {
+    pub(crate) fn new(
+        session_id: String,
+        epoch: u64,
+        broadcaster: StatusBroadcaster,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            session_id,
+            state: Mutex::new(HubState {
+                epoch,
+                seq: 0,
+                active_operation: None,
+                last_outcome: None,
+                btw_turns: VecDeque::new(),
+                pending_interactions: Vec::new(),
+                pending_plans: 0,
+                title: None,
+                updated_at_ms: None,
+                status_version: 0,
+                last_status: None,
+                subscribers: HashMap::new(),
+                unloaded: false,
+            }),
+            broadcaster,
+        })
+    }
+
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// 同步注册订阅并原子冻结当前运行态投影与 `(epoch, seq)`。
+    /// 调用方须先持有 `SessionRecord.state` 锁，确保与历史引用冻结处于同一原子边界。
+    pub(crate) fn attach_and_freeze(
+        &self,
+        connection_id: u64,
+        mode: SessionAttachMode,
+        sink: UpdateSink,
+        title: Option<String>,
+        updated_at_ms: Option<u64>,
+        pending_plans: u32,
+    ) -> FrozenHubSnapshot {
+        let subscription_id = format!("sub_{}", crate::ids::entry_id());
+        let queue = Arc::new(SubscriberQueue::new());
+        let mut guard = self.state.lock();
+        if title.is_some() {
+            guard.title = title;
+        }
+        if updated_at_ms.is_some() {
+            guard.updated_at_ms = updated_at_ms;
+        }
+        guard.pending_plans = pending_plans;
+
+        let epoch = guard.epoch;
+        let seq = guard.seq;
+        guard.subscribers.insert(
+            subscription_id.clone(),
+            SubscriberEntry {
+                connection_id,
+                mode,
+                queue: Arc::clone(&queue),
+                sink: sink.clone(),
+                last_enqueued_seq: seq,
+            },
+        );
+        let snapshot = FrozenHubSnapshot {
+            subscription_id,
+            epoch,
+            seq,
+            active_operation: guard.active_operation.clone(),
+            last_outcome: guard.last_outcome.clone(),
+            btw_turns: guard.btw_turns.iter().cloned().collect(),
+            pending_interactions: guard.pending_interactions.clone(),
+        };
+        drop(guard);
+
+        spawn_subscriber_drain(queue, sink);
+        snapshot
+    }
+
+    /// 注销指定订阅，不干扰正在执行的 Core 操作。
+    pub(crate) fn detach(&self, connection_id: u64, subscription_id: &str) -> bool {
+        let mut guard = self.state.lock();
+        let owned = guard
+            .subscribers
+            .get(subscription_id)
+            .is_some_and(|entry| entry.connection_id == connection_id);
+        if !owned {
+            return false;
+        }
+        if let Some(entry) = guard.subscribers.remove(subscription_id) {
+            entry.queue.close();
+        }
+        true
+    }
+
+    /// 连接关闭时清理该连接在本会话下的全部订阅。
+    pub(crate) fn remove_connection(&self, connection_id: u64) {
+        let mut guard = self.state.lock();
+        guard.subscribers.retain(|_, entry| {
+            if entry.connection_id == connection_id {
+                entry.queue.close();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// 返回当前该会话上所有在线 `control` 订阅的连接 ID（去重）。
+    pub(crate) fn active_control_connections(&self) -> Vec<u64> {
+        let guard = self.state.lock();
+        let mut ids = Vec::new();
+        for entry in guard.subscribers.values() {
+            if entry.mode == SessionAttachMode::Control
+                && !entry.sink.is_closed()
+                && !ids.contains(&entry.connection_id)
+            {
+                ids.push(entry.connection_id);
+            }
+        }
+        ids
+    }
+
+    /// 检查给定连接在本会话上是否处于纯只读观测模式（存在订阅且全为 `Observe`）。
+    pub(crate) fn is_observe_only(&self, connection_id: u64) -> bool {
+        let guard = self.state.lock();
+        let mut saw_any = false;
+        for entry in guard.subscribers.values() {
+            if entry.connection_id == connection_id {
+                saw_any = true;
+                if entry.mode == SessionAttachMode::Control {
+                    return false;
+                }
+            }
+        }
+        saw_any
+    }
+
+    /// 返回会话是否有未结束的 `btw` 或挂起交互（供 unload/delete 忙碌判定）。
+    pub(crate) fn has_pending_interactions(&self) -> bool {
+        !self.state.lock().pending_interactions.is_empty()
+    }
+
+    /// 同步返回当前会话简要运行状态（用于 `session/list` 初始化状态列表）。
+    pub(crate) fn status_summary(&self) -> Option<SessionStatusSummary> {
+        let guard = self.state.lock();
+        if guard.unloaded {
+            return None;
+        }
+        Some(build_status_summary(&self.session_id, &guard))
+    }
+
+    /// 同步发布一条会话事件：更新投影、分配严格递增 `seq`、非阻塞分发至全部订阅队列。
+    ///
+    /// 绝不阻塞或 await，适合在持有 `SessionRecord.state` 锁期间安全调用。
+    pub(crate) fn publish(&self, operation_id: Option<String>, update: SessionUpdate) -> u64 {
+        let est_bytes = estimate_update_bytes(&update);
+        let (seq, lagged, status_to_broadcast) = {
+            let mut guard = self.state.lock();
+            if guard.unloaded {
+                return guard.seq;
+            }
+            guard.seq = guard.seq.saturating_add(1);
+            let seq = guard.seq;
+            let epoch = guard.epoch;
+            apply_update_to_projection(&mut guard, operation_id.as_deref(), &update);
+
+            let mut lagged_ids = Vec::new();
+            let mut lagged_notices = Vec::new();
+            for (sub_id, entry) in &mut guard.subscribers {
+                if entry.sink.is_closed() {
+                    entry.queue.close();
+                    lagged_ids.push(sub_id.clone());
+                    continue;
+                }
+                let params = SessionUpdateParams {
+                    session_id: self.session_id.clone(),
+                    subscription_id: sub_id.clone(),
+                    epoch,
+                    seq,
+                    operation_id: operation_id.clone(),
+                    update: update.clone(),
+                };
+                if entry.queue.try_push(params, est_bytes) {
+                    entry.last_enqueued_seq = seq;
+                } else {
+                    let expected_seq = entry.last_enqueued_seq.saturating_add(1);
+                    lagged_ids.push(sub_id.clone());
+                    lagged_notices.push((
+                        entry.sink.clone(),
+                        SessionSubscriptionLaggedParams {
+                            session_id: self.session_id.clone(),
+                            subscription_id: sub_id.clone(),
+                            epoch,
+                            expected_seq,
+                            latest_seq: seq,
+                        },
+                    ));
+                }
+            }
+            for sub_id in lagged_ids {
+                guard.subscribers.remove(&sub_id);
+            }
+            let status_to_broadcast = maybe_bump_status(&self.session_id, &mut guard, false);
+            (seq, lagged_notices, status_to_broadcast)
+        };
+
+        for (sink, params) in lagged {
+            send_lagged_or_close(sink, params);
+        }
+        if let Some(summary) = status_to_broadcast {
+            (self.broadcaster)(summary);
+        }
+        seq
+    }
+
+    /// 在 `SessionState` 提交标题/待审计划/时间变更后刷新简要状态缓存（不生成重复事件）。
+    pub(crate) fn sync_metadata(
+        &self,
+        title: Option<String>,
+        updated_at_ms: Option<u64>,
+        pending_plans: u32,
+    ) {
+        let status = {
+            let mut guard = self.state.lock();
+            if guard.unloaded {
+                return;
+            }
+            if title.is_some() {
+                guard.title = title;
+            }
+            if updated_at_ms.is_some() {
+                guard.updated_at_ms = updated_at_ms;
+            }
+            guard.pending_plans = pending_plans;
+            maybe_bump_status(&self.session_id, &mut guard, false)
+        };
+        if let Some(summary) = status {
+            (self.broadcaster)(summary);
+        }
+    }
+
+    /// 标记会话已卸载或删除：向在线订阅发出 `SessionUnloaded`，关闭全部订阅队列，
+    /// 删除时广播 `SessionRunState::Deleted`。
+    pub(crate) fn mark_unloaded(&self, deleted: bool) {
+        let status = {
+            let mut guard = self.state.lock();
+            if guard.unloaded {
+                return;
+            }
+            guard.seq = guard.seq.saturating_add(1);
+            let seq = guard.seq;
+            let epoch = guard.epoch;
+            let subscribers = std::mem::take(&mut guard.subscribers);
+            for (sub_id, entry) in subscribers {
+                if !entry.sink.is_closed() {
+                    let params = SessionUpdateParams {
+                        session_id: self.session_id.clone(),
+                        subscription_id: sub_id,
+                        epoch,
+                        seq,
+                        operation_id: None,
+                        update: SessionUpdate::SessionUnloaded,
+                    };
+                    let _ = entry.queue.try_push(params, 128);
+                }
+                entry.queue.close();
+            }
+            guard.active_operation = None;
+            guard.pending_interactions.clear();
+            guard.unloaded = true;
+            if deleted {
+                guard.status_version = guard.status_version.saturating_add(1);
+                Some(SessionStatusSummary {
+                    session_id: self.session_id.clone(),
+                    version: guard.status_version,
+                    state: SessionRunState::Deleted,
+                    active_operation_id: None,
+                    active_operation_kind: None,
+                    pending_interactions: 0,
+                    pending_plans: 0,
+                    title: guard.title.clone(),
+                    updated_at_ms: Some(now_ms()),
+                })
+            } else {
+                maybe_bump_status(&self.session_id, &mut guard, true)
+            }
+        };
+        if let Some(summary) = status {
+            (self.broadcaster)(summary);
+        }
+    }
+}
+
+fn spawn_subscriber_drain(queue: Arc<SubscriberQueue>, sink: UpdateSink) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            let notified = queue.notify.notified();
+            match queue.pop_one() {
+                (Some(params), _) => {
+                    let sent = tokio::select! {
+                        biased;
+                        _ = queue.closed.cancelled() => return,
+                        res = sink.emit(params) => res,
+                    };
+                    if sent.is_err() {
+                        queue.close();
+                        return;
+                    }
+                    continue;
+                }
+                (None, true) => return,
+                (None, false) => {}
+            }
+            if sink.is_closed() {
+                queue.close();
+                return;
+            }
+            tokio::select! {
+                biased;
+                _ = queue.closed.cancelled() => return,
+                _ = sink.closed() => {
+                    queue.close();
+                    return;
+                }
+                _ = notified => {}
+            }
+        }
+    });
+}
+
+fn send_lagged_or_close(sink: UpdateSink, params: SessionSubscriptionLaggedParams) {
+    if sink.try_notify::<SessionSubscriptionLagged>(params.clone()).is_ok() {
+        return;
+    }
+    if tokio::runtime::Handle::try_current().is_err() {
+        sink.close();
+        return;
+    }
+    tokio::spawn(async move {
+        let sent = tokio::time::timeout(
+            LAGGED_NOTIFY_TIMEOUT,
+            sink.notify::<SessionSubscriptionLagged>(params),
+        )
+        .await;
+        if !matches!(sent, Ok(Ok(()))) {
+            sink.close();
+        }
+    });
+}
+
+fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSummary {
+    let run_state = if !state.pending_interactions.is_empty() {
+        SessionRunState::WaitingInteraction
+    } else if state.active_operation.is_some()
+        || state
+            .btw_turns
+            .iter()
+            .any(|turn| matches!(turn.status, BtwTurnStatus::Waiting | BtwTurnStatus::Generating))
+    {
+        SessionRunState::Running
+    } else {
+        SessionRunState::Idle
+    };
+    SessionStatusSummary {
+        session_id: session_id.to_owned(),
+        version: state.status_version,
+        state: run_state,
+        active_operation_id: state
+            .active_operation
+            .as_ref()
+            .map(|op| op.operation_id.clone()),
+        active_operation_kind: state.active_operation.as_ref().map(|op| op.kind),
+        pending_interactions: u32::try_from(state.pending_interactions.len()).unwrap_or(u32::MAX),
+        pending_plans: state.pending_plans,
+        title: state.title.clone(),
+        updated_at_ms: state.updated_at_ms,
+    }
+}
+
+fn maybe_bump_status(
+    session_id: &str,
+    state: &mut HubState,
+    force: bool,
+) -> Option<SessionStatusSummary> {
+    let summary_preview = build_status_summary(session_id, state);
+    let fingerprint = StatusFingerprint {
+        state: summary_preview.state,
+        active_operation_id: summary_preview.active_operation_id.clone(),
+        active_operation_kind: summary_preview.active_operation_kind,
+        pending_interactions: summary_preview.pending_interactions,
+        pending_plans: summary_preview.pending_plans,
+        title: summary_preview.title.clone(),
+    };
+    if !force && state.last_status.as_ref() == Some(&fingerprint) {
+        return None;
+    }
+    state.status_version = state.status_version.saturating_add(1);
+    state.last_status = Some(fingerprint);
+    Some(SessionStatusSummary {
+        version: state.status_version,
+        ..summary_preview
+    })
+}
+
+fn apply_update_to_projection(
+    state: &mut HubState,
+    _operation_id: Option<&str>,
+    update: &SessionUpdate,
+) {
+    match update {
+        SessionUpdate::OperationStarted {
+            operation_id,
+            kind,
+            prompt_id,
+            started_at_ms,
+        } => {
+            if *kind != OperationKind::Btw {
+                state.active_operation = Some(LiveOperationSnapshot {
+                    operation_id: operation_id.clone(),
+                    kind: *kind,
+                    phase: if *kind == OperationKind::Compact {
+                        OperationPhase::Compacting
+                    } else {
+                        OperationPhase::Running
+                    },
+                    started_at_ms: *started_at_ms,
+                    prompt_id: prompt_id.clone(),
+                    model: None,
+                    user_entry_id: None,
+                    pending_text: String::new(),
+                    pending_reasoning: String::new(),
+                    reasoning_started_at_ms: None,
+                    mcp_connecting: Vec::new(),
+                    compacting: *kind == OperationKind::Compact,
+                    retry_notice: None,
+                    guard_notice: None,
+                    active_tools: Vec::new(),
+                });
+            }
+        }
+        SessionUpdate::OperationFinished { outcome } => {
+            if state
+                .active_operation
+                .as_ref()
+                .is_some_and(|op| op.operation_id == outcome.operation_id)
+            {
+                state.active_operation = None;
+                state.last_outcome = Some(outcome.clone());
+            } else if outcome.kind != OperationKind::Btw {
+                state.last_outcome = Some(outcome.clone());
+            }
+        }
+        SessionUpdate::PromptStarted {
+            prompt_id,
+            model,
+            user_entry_id,
+            ..
+        } => {
+            if let Some(op) = &mut state.active_operation {
+                op.prompt_id = Some(prompt_id.clone());
+                op.model = Some(model.clone());
+                if user_entry_id.is_some() {
+                    op.user_entry_id = user_entry_id.clone();
+                }
+                op.phase = if state.pending_interactions.is_empty() {
+                    OperationPhase::Running
+                } else {
+                    OperationPhase::WaitingInteraction
+                };
+                op.retry_notice = None;
+                op.guard_notice = None;
+            }
+        }
+        SessionUpdate::GenerationStarted { .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.mcp_connecting.clear();
+                op.retry_notice = None;
+                if op.guard_notice.as_ref().is_some_and(|g| g.transient) {
+                    op.guard_notice = None;
+                }
+            }
+        }
+        SessionUpdate::GenerationRetry {
+            message,
+            retry_in_ms,
+            attempt,
+            max_attempts,
+            reason,
+            ..
+        } => {
+            if let Some(op) = &mut state.active_operation {
+                op.pending_text.clear();
+                op.pending_reasoning.clear();
+                op.reasoning_started_at_ms = None;
+                op.active_tools.retain(|tool| tool.preview_id.is_none());
+                op.retry_notice = Some(LiveRetryNotice {
+                    message: message.clone(),
+                    retry_in_ms: *retry_in_ms,
+                    attempt: *attempt,
+                    max_attempts: *max_attempts,
+                    reason: reason.clone(),
+                    at_ms: now_ms(),
+                });
+            }
+        }
+        SessionUpdate::McpConnecting { servers, .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.mcp_connecting = servers.clone();
+            }
+        }
+        SessionUpdate::AssistantDelta { delta, .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.retry_notice = None;
+                if op.guard_notice.as_ref().is_some_and(|g| g.transient) {
+                    op.guard_notice = None;
+                }
+                match delta {
+                    AssistantDelta::Text { delta } => op.pending_text.push_str(delta),
+                    AssistantDelta::Reasoning { delta } => {
+                        if op.reasoning_started_at_ms.is_none() {
+                            op.reasoning_started_at_ms = Some(now_ms());
+                        }
+                        op.pending_reasoning.push_str(delta);
+                    }
+                    AssistantDelta::Usage { .. } => {}
+                }
+            }
+        }
+        SessionUpdate::AssistantResponseCommitted { .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.pending_text.clear();
+                op.pending_reasoning.clear();
+                op.reasoning_started_at_ms = None;
+                op.retry_notice = None;
+            }
+        }
+        SessionUpdate::ToolPreview {
+            preview_id,
+            tool_call_id,
+            name,
+            preview,
+            ..
+        } => {
+            if let Some(op) = &mut state.active_operation {
+                let existing = op.active_tools.iter_mut().find(|tool| {
+                    tool.preview_id.as_deref() == Some(preview_id.as_str())
+                        || tool_call_id
+                            .as_deref()
+                            .is_some_and(|id| tool.tool_call_id == id)
+                });
+                if let Some(tool) = existing {
+                    if let Some(id) = tool_call_id {
+                        tool.tool_call_id = id.clone();
+                    }
+                    if let Some(name) = name {
+                        tool.name = name.clone();
+                    }
+                    tool.preview = Some(preview.clone());
+                } else {
+                    op.active_tools.push(LiveToolSnapshot {
+                        tool_call_id: tool_call_id.clone().unwrap_or_else(|| preview_id.clone()),
+                        name: name.clone().unwrap_or_default(),
+                        parent_tool_call_id: None,
+                        batch_id: None,
+                        arguments: String::new(),
+                        status: LiveToolStatus::Previewing,
+                        preview_id: Some(preview_id.clone()),
+                        preview: Some(preview.clone()),
+                        progress: Vec::new(),
+                        started_at_ms: Some(now_ms()),
+                    });
+                }
+            }
+        }
+        SessionUpdate::ToolPreviewsResolved { calls, .. } => {
+            if let Some(op) = &mut state.active_operation {
+                if calls.is_empty() {
+                    op.active_tools.retain(|tool| tool.preview_id.is_none());
+                } else {
+                    let map: HashMap<&str, &str> = calls
+                        .iter()
+                        .map(|c| (c.preview_id.as_str(), c.tool_call_id.as_str()))
+                        .collect();
+                    op.active_tools.retain_mut(|tool| {
+                        let Some(pid) = tool.preview_id.as_deref() else {
+                            return true;
+                        };
+                        if let Some(real_id) = map.get(pid) {
+                            tool.tool_call_id = (*real_id).to_owned();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+            }
+        }
+        SessionUpdate::ToolBatchStarted {
+            batch_id, calls, ..
+        } => {
+            if let Some(op) = &mut state.active_operation {
+                for call in calls {
+                    if let Some(existing) = op
+                        .active_tools
+                        .iter_mut()
+                        .find(|t| t.tool_call_id == call.tool_call_id)
+                    {
+                        existing.batch_id = Some(batch_id.clone());
+                        existing.name = call.name.clone();
+                    } else {
+                        op.active_tools.push(LiveToolSnapshot {
+                            tool_call_id: call.tool_call_id.clone(),
+                            name: call.name.clone(),
+                            parent_tool_call_id: None,
+                            batch_id: Some(batch_id.clone()),
+                            arguments: String::new(),
+                            status: LiveToolStatus::Running,
+                            preview_id: None,
+                            preview: None,
+                            progress: Vec::new(),
+                            started_at_ms: Some(now_ms()),
+                        });
+                    }
+                }
+            }
+        }
+        SessionUpdate::ToolStarted {
+            tool_call_id,
+            name,
+            parent_tool_call_id,
+            arguments,
+            ..
+        } => {
+            if let Some(op) = &mut state.active_operation {
+                if let Some(existing) = op
+                    .active_tools
+                    .iter_mut()
+                    .find(|t| t.tool_call_id == *tool_call_id)
+                {
+                    existing.name = name.clone();
+                    existing.parent_tool_call_id = parent_tool_call_id.clone();
+                    existing.arguments = arguments.clone();
+                    existing.status = LiveToolStatus::Running;
+                    existing.preview_id = None;
+                } else {
+                    op.active_tools.push(LiveToolSnapshot {
+                        tool_call_id: tool_call_id.clone(),
+                        name: name.clone(),
+                        parent_tool_call_id: parent_tool_call_id.clone(),
+                        batch_id: None,
+                        arguments: arguments.clone(),
+                        status: LiveToolStatus::Running,
+                        preview_id: None,
+                        preview: None,
+                        progress: Vec::new(),
+                        started_at_ms: Some(now_ms()),
+                    });
+                }
+            }
+        }
+        SessionUpdate::BashStarted {
+            tool_call_id,
+            command,
+        } => {
+            if let Some(op) = &mut state.active_operation {
+                let arguments = serde_json::to_string(command).unwrap_or_default();
+                op.active_tools.push(LiveToolSnapshot {
+                    tool_call_id: tool_call_id.clone(),
+                    name: "bash".into(),
+                    parent_tool_call_id: None,
+                    batch_id: None,
+                    arguments,
+                    status: LiveToolStatus::Running,
+                    preview_id: None,
+                    preview: None,
+                    progress: Vec::new(),
+                    started_at_ms: Some(now_ms()),
+                });
+            }
+        }
+        SessionUpdate::ToolProgress {
+            tool_call_id, rows, ..
+        } => {
+            if let Some(op) = &mut state.active_operation
+                && let Some(tool) = op
+                    .active_tools
+                    .iter_mut()
+                    .find(|t| t.tool_call_id == *tool_call_id)
+            {
+                tool.progress = rows.clone();
+            }
+        }
+        SessionUpdate::ToolFinished { tool_call_id, .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.active_tools.retain(|t| t.tool_call_id != *tool_call_id);
+            }
+        }
+        SessionUpdate::GuardNotice {
+            message,
+            terminal,
+            transient,
+            ..
+        } => {
+            if let Some(op) = &mut state.active_operation {
+                op.guard_notice = Some(LiveGuardNotice {
+                    message: message.clone(),
+                    terminal: *terminal,
+                    transient: *transient,
+                });
+                if *terminal {
+                    op.active_tools.retain(|t| t.preview_id.is_none());
+                }
+            }
+        }
+        SessionUpdate::ContextCompactionStarted => {
+            if let Some(op) = &mut state.active_operation {
+                op.compacting = true;
+                op.phase = OperationPhase::Compacting;
+            }
+        }
+        SessionUpdate::ContextCompacted { .. } | SessionUpdate::ContextCompactionFailed { .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.compacting = false;
+                if op.phase == OperationPhase::Compacting {
+                    op.phase = if state.pending_interactions.is_empty() {
+                        OperationPhase::Running
+                    } else {
+                        OperationPhase::WaitingInteraction
+                    };
+                }
+            }
+        }
+        SessionUpdate::InteractionRequested { interaction } => {
+            state
+                .pending_interactions
+                .retain(|item| item.interaction_id != interaction.interaction_id);
+            state.pending_interactions.push((**interaction).clone());
+            if let Some(op) = &mut state.active_operation {
+                op.phase = OperationPhase::WaitingInteraction;
+            }
+        }
+        SessionUpdate::InteractionResolved { interaction_id, .. } => {
+            state
+                .pending_interactions
+                .retain(|item| item.interaction_id != *interaction_id);
+            if state.pending_interactions.is_empty()
+                && let Some(op) = &mut state.active_operation
+                && op.phase == OperationPhase::WaitingInteraction
+            {
+                op.phase = if op.compacting {
+                    OperationPhase::Compacting
+                } else {
+                    OperationPhase::Running
+                };
+            }
+        }
+        SessionUpdate::BtwEvent {
+            operation_id,
+            request_id,
+            question,
+            update,
+        } => {
+            apply_btw_update(&mut state.btw_turns, operation_id, *request_id, question.as_deref(), update);
+        }
+        SessionUpdate::TitleChanged { title } => {
+            state.title = Some(title.clone());
+            state.updated_at_ms = Some(now_ms());
+        }
+        SessionUpdate::PlanSubmitted { plan } => {
+            if plan.status == PlanStatus::Submitted {
+                state.pending_plans = state.pending_plans.saturating_add(1);
+            }
+        }
+        SessionUpdate::HistoryReset { .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.pending_text.clear();
+                op.pending_reasoning.clear();
+                op.reasoning_started_at_ms = None;
+                op.active_tools.clear();
+            }
+        }
+        SessionUpdate::PromptFinished { .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.pending_text.clear();
+                op.pending_reasoning.clear();
+                op.reasoning_started_at_ms = None;
+                op.active_tools.clear();
+                op.mcp_connecting.clear();
+                op.retry_notice = None;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_btw_update(
+    turns: &mut VecDeque<BtwTurnSnapshot>,
+    operation_id: &str,
+    request_id: u64,
+    question: Option<&str>,
+    update: &BtwUpdate,
+) {
+    let pos = turns.iter().position(|t| t.operation_id == operation_id);
+    let idx = match pos {
+        Some(idx) => idx,
+        None => {
+            // 有界淘汰：保留最多 MAX_BTW_HISTORY_TURNS 轮，优先淘汰最旧的已结束轮次。
+            while turns.len() >= MAX_BTW_HISTORY_TURNS {
+                if let Some(old_idx) = turns.iter().position(|t| {
+                    !matches!(t.status, BtwTurnStatus::Waiting | BtwTurnStatus::Generating)
+                }) {
+                    turns.remove(old_idx);
+                } else {
+                    turns.pop_front();
+                }
+            }
+            turns.push_back(BtwTurnSnapshot {
+                operation_id: operation_id.to_owned(),
+                request_id,
+                question: question.unwrap_or_default().to_owned(),
+                answer: String::new(),
+                reasoning: String::new(),
+                status: BtwTurnStatus::Waiting,
+                model: None,
+                finish_reason: None,
+                error: None,
+                result: None,
+            });
+            turns.len() - 1
+        }
+    };
+    let turn = &mut turns[idx];
+    if let Some(q) = question
+        && !q.is_empty()
+    {
+        turn.question = q.to_owned();
+    }
+    match update {
+        BtwUpdate::Started | BtwUpdate::Waiting => {
+            turn.status = BtwTurnStatus::Waiting;
+        }
+        BtwUpdate::Generating => {
+            turn.status = BtwTurnStatus::Generating;
+        }
+        BtwUpdate::TextDelta { text } => {
+            turn.status = BtwTurnStatus::Generating;
+            turn.answer.push_str(text);
+        }
+        BtwUpdate::ReasoningDelta { text } => {
+            turn.status = BtwTurnStatus::Generating;
+            turn.reasoning.push_str(text);
+        }
+        BtwUpdate::Finished { result } => {
+            turn.status = if result.finish_reason == FinishReason::Cancelled {
+                BtwTurnStatus::Cancelled
+            } else {
+                BtwTurnStatus::Done
+            };
+            turn.answer = result.text.clone();
+            turn.model = Some(result.model.clone());
+            turn.finish_reason = Some(result.finish_reason.clone());
+            turn.result = Some((**result).clone());
+        }
+        BtwUpdate::Failed { message } => {
+            turn.status = BtwTurnStatus::Failed;
+            turn.error = Some(message.clone());
+        }
+    }
+}
+
+/// 快速估算单条 `SessionUpdate` 的内存占用，用于慢订阅者字节上限计数，避免热路径反复序列化。
+fn estimate_update_bytes(update: &SessionUpdate) -> usize {
+    const BASE: usize = 256;
+    match update {
+        SessionUpdate::AssistantDelta { delta, .. } => match delta {
+            AssistantDelta::Text { delta } | AssistantDelta::Reasoning { delta } => {
+                BASE + delta.len()
+            }
+            AssistantDelta::Usage { .. } => BASE,
+        },
+        SessionUpdate::ToolStarted { arguments, .. } => BASE + arguments.len(),
+        SessionUpdate::ToolFinished {
+            arguments, result, ..
+        } => BASE + arguments.len() + result.content.len() + result.images.len() * 4096,
+        SessionUpdate::ToolPreview { preview, .. } => {
+            BASE + preview.target.len() + preview.summary.len() + preview.body.len()
+        }
+        SessionUpdate::PromptFinished { message, .. } => {
+            BASE + message.text().len().saturating_mul(2)
+        }
+        SessionUpdate::UserMessageCommitted { entry }
+        | SessionUpdate::AssistantResponseCommitted { entry, .. } => {
+            BASE + entry.message.text().len().saturating_mul(2)
+        }
+        SessionUpdate::BtwEvent { update, .. } => match update {
+            BtwUpdate::TextDelta { text } | BtwUpdate::ReasoningDelta { text } => BASE + text.len(),
+            BtwUpdate::Finished { result } => BASE + result.text.len(),
+            BtwUpdate::Failed { message } => BASE + message.len(),
+            _ => BASE,
+        },
+        SessionUpdate::JobOutput { tail, .. } => BASE + tail.len(),
+        SessionUpdate::PlanSubmitted { plan } | SessionUpdate::PlanUpdated { plan } => {
+            BASE + plan.markdown.len()
+        }
+        _ => BASE,
+    }
+}
+
+/// 向全部在线全局连接广播 `session/status_updated`（非阻塞，自动剔除已关闭连接）。
+pub(crate) fn broadcast_status_to_sinks(
+    sinks: &Mutex<HashMap<u64, UpdateSink>>,
+    summary: SessionStatusSummary,
+) {
+    let targets: Vec<(u64, UpdateSink)> = sinks
+        .lock()
+        .iter()
+        .map(|(id, sink)| (*id, sink.clone()))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let mut dead = Vec::new();
+    for (id, sink) in targets {
+        if sink.is_closed() {
+            dead.push(id);
+            continue;
+        }
+        if sink
+            .try_notify::<SessionStatusUpdated>(summary.clone())
+            .is_err()
+            && sink.is_closed()
+        {
+            dead.push(id);
+        }
+    }
+    if !dead.is_empty() {
+        let mut guard = sinks.lock();
+        for id in dead {
+            guard.remove(&id);
+        }
+    }
+}
+
+/// 向全部在线全局连接广播 `skills/progress`（非阻塞，自动剔除已关闭连接）。
+pub(crate) fn broadcast_skills_progress_to_sinks(
+    sinks: &Mutex<HashMap<u64, UpdateSink>>,
+    snapshot: SkillsCompactSnapshot,
+) {
+    let targets: Vec<(u64, UpdateSink)> = sinks
+        .lock()
+        .iter()
+        .map(|(id, sink)| (*id, sink.clone()))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let mut dead = Vec::new();
+    for (id, sink) in targets {
+        if sink.is_closed() {
+            dead.push(id);
+            continue;
+        }
+        if sink
+            .try_notify::<SkillsProgress>(snapshot.clone())
+            .is_err()
+            && sink.is_closed()
+        {
+            dead.push(id);
+        }
+    }
+    if !dead.is_empty() {
+        let mut guard = sinks.lock();
+        for id in dead {
+            guard.remove(&id);
+        }
+    }
+}

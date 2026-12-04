@@ -12,40 +12,44 @@
 use std::sync::Arc;
 
 use moc_mcp::{InputFulfiller, McpError, McpToolInfo, PendingInput};
-use moc_protocol::{AskAnswer, AskOption, AskParams, AskQuestion, SessionRequestAsk};
+use moc_protocol::{AskAnswer, AskOption, AskParams, AskQuestion};
 use serde_json::{Map, Value, json};
 
+use crate::service::CoreInner;
+use crate::service::operation::OperationContext;
 use crate::session::state::SessionState;
 
 use super::{ToolCtx, ask::ask_settled};
 
 /// 给单次工具调用注入的 MRTR 履行端。
 pub(super) fn fulfiller(ctx: &ToolCtx, info: &McpToolInfo) -> InputFulfiller {
-    let requester = ctx.request.requester();
-    let session_id = ctx.session_id.clone();
+    let core = Arc::clone(&ctx.core);
+    let op = ctx.op.with_cancel(ctx.cancel.clone());
     let prompt_id = ctx.prompt_id.clone();
     let cwd = ctx.cwd.clone();
     let state = ctx.state.clone();
-    let ask_supported = ctx.core.client_supports_ask(ctx.request.connection_id());
     let server = info.server.clone();
     let tool = info.name.clone();
     Arc::new(move |pending| {
-        let requester = requester.clone();
-        let session_id = session_id.clone();
+        let core = Arc::clone(&core);
+        let op = op.clone();
         let prompt_id = prompt_id.clone();
         let cwd = cwd.clone();
         let state = state.clone();
         let server = server.clone();
         let tool = tool.clone();
         Box::pin(async move {
+            let caps = core
+                .effective_session_capabilities(&op.session_id, &op.capabilities)
+                .await;
             match pending {
                 PendingInput::ElicitForm { message, schema } => {
                     elicit_form(
-                        &requester,
-                        &session_id,
+                        &core,
+                        &op,
                         &prompt_id,
                         &state,
-                        ask_supported,
+                        caps.ask_requests,
                         &server,
                         &tool,
                         &message,
@@ -55,11 +59,11 @@ pub(super) fn fulfiller(ctx: &ToolCtx, info: &McpToolInfo) -> InputFulfiller {
                 }
                 PendingInput::ElicitUrl { message, url } => {
                     elicit_url(
-                        &requester,
-                        &session_id,
+                        &core,
+                        &op,
                         &prompt_id,
                         &state,
-                        ask_supported,
+                        caps.ask_requests,
                         &server,
                         &tool,
                         &message,
@@ -99,8 +103,8 @@ async fn user_is_reachable(
 /// 表单模式：每个 schema 字段一道题，收齐后按声明类型转换回 content。
 #[allow(clippy::too_many_arguments)]
 async fn elicit_form(
-    requester: &moc_protocol::Requester,
-    session_id: &str,
+    core: &CoreInner,
+    op: &OperationContext,
     prompt_id: &str,
     state: &Arc<tokio::sync::Mutex<SessionState>>,
     ask_supported: bool,
@@ -123,12 +127,12 @@ async fn elicit_form(
         .map(|field| question_for(field, &header))
         .collect();
     let params = AskParams {
-        session_id: session_id.to_owned(),
+        session_id: op.session_id.clone(),
         prompt_id: prompt_id.to_owned(),
         request_id: crate::ids::entry_id(),
         questions,
     };
-    let result = ask_settled(requester.request::<SessionRequestAsk>(params).await)
+    let result = ask_settled(core.request_ask_interaction(op, params).await)
         .map_err(|error| McpError::Tool(error.to_string()))?;
     Ok(form_result(&fields, &result.answers))
 }
@@ -136,8 +140,8 @@ async fn elicit_form(
 /// URL 模式：展示目标地址，用户自行完成后确认；不按 `Done` 一律 decline。
 #[allow(clippy::too_many_arguments)]
 async fn elicit_url(
-    requester: &moc_protocol::Requester,
-    session_id: &str,
+    core: &CoreInner,
+    op: &OperationContext,
     prompt_id: &str,
     state: &Arc<tokio::sync::Mutex<SessionState>>,
     ask_supported: bool,
@@ -169,12 +173,12 @@ async fn elicit_url(
         ],
     };
     let params = AskParams {
-        session_id: session_id.to_owned(),
+        session_id: op.session_id.clone(),
         prompt_id: prompt_id.to_owned(),
         request_id: crate::ids::entry_id(),
         questions: vec![question],
     };
-    let result = ask_settled(requester.request::<SessionRequestAsk>(params).await)
+    let result = ask_settled(core.request_ask_interaction(op, params).await)
         .map_err(|error| McpError::Tool(error.to_string()))?;
     let done = result
         .answers

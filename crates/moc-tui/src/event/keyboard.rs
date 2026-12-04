@@ -588,7 +588,10 @@ pub(crate) fn cancel_prompt(client: &ClientHandle, app: &App) {
     tokio::spawn(async move {
         let _ = client
             .call::<moc_protocol::methods::SessionCancel>(
-                moc_protocol::methods::SessionCancelParams { session_id },
+                moc_protocol::methods::SessionCancelParams {
+                    session_id,
+                    operation_id: None,
+                },
             )
             .await;
     });

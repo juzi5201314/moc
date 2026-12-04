@@ -15,10 +15,10 @@ use crate::agents::ToolPolicy;
 use crate::agents::child_cancel;
 use crate::error::CoreError;
 use crate::service::CoreInner;
+use crate::service::operation::ClientCapabilitySnapshot;
 use crate::session::entries::SessionOrigin;
 use moc_llm::Message;
 use moc_llm::Role;
-use moc_protocol::RequestContext;
 use moc_protocol::methods::AgentInfo;
 use moc_protocol::methods::AgentSpawnResult;
 use moc_protocol::methods::AgentStatus;
@@ -178,7 +178,7 @@ pub(super) fn validate_output_schema(schema: &serde_json::Value) -> Result<(), C
 
 pub(crate) async fn spawn(
     inner: Arc<CoreInner>,
-    request: RequestContext,
+    capabilities: ClientCapabilitySnapshot,
     session_id: String,
     spec: SpawnSpec,
 ) -> Result<AgentSpawnResult, CoreError> {
@@ -214,7 +214,7 @@ pub(crate) async fn spawn(
     let record = inner.sessions.get(&session.id).await?;
     inner
         .sessions
-        .ensure_write_lease(&session.id, &record, &request.client().frontend)
+        .ensure_write_lease(&session.id, &record, &capabilities.frontend)
         .await?;
     // SeedFrom：导入的 transcript 前缀写在 header 之后、插件消息与 task 之前，
     // 让新子会话的前缀历史与前驱 actor 会话逐字一致（真 fork，不写前驱文件）。
@@ -279,18 +279,16 @@ pub(crate) async fn spawn(
             task = rewritten;
         }
     }
-    let _ = request
-        .updates()
-        .emit(
-            session_id.clone(),
-            SessionUpdate::AgentStarted {
-                agent: info.clone(),
-            },
-        )
-        .await;
+    inner.publish_session_update(
+        &session_id,
+        None,
+        SessionUpdate::AgentStarted {
+            agent: info.clone(),
+        },
+    );
     activate(
         Arc::clone(&inner),
-        request,
+        capabilities,
         session_id,
         info.id.clone(),
         task,

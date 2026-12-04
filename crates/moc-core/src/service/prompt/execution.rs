@@ -22,7 +22,7 @@ use crate::compact;
 use crate::compact::replay::model_messages;
 use crate::service::CoreInner;
 use crate::service::flush_plugin_notices;
-use crate::service::protocol_to_rpc;
+use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
 use crate::session::store::now_ms;
 use crate::system_prompt::build;
@@ -32,7 +32,6 @@ use moc_i18n::t;
 use moc_llm::FinishReason;
 use moc_llm::Message;
 use moc_llm::Usage;
-use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
 use moc_protocol::RpcErrorCode;
 use moc_protocol::methods::PromptResult;
@@ -43,12 +42,11 @@ use std::time::Instant;
 
 pub(super) async fn run_prompt_locked(
     inner: Arc<CoreInner>,
-    ctx: &RequestContext,
+    op: &OperationContext,
     mut params: moc_protocol::methods::PromptParams,
     record: Arc<crate::session::SessionRecord>,
     run: PromptRun,
 ) -> Result<PromptResult, RpcError> {
-    let update = ctx.updates();
     let input::Prepared {
         state_snapshot,
         project_config,
@@ -66,7 +64,7 @@ pub(super) async fn run_prompt_locked(
         source,
         images,
         first_prompt,
-    } = input::prepare(&inner, ctx, &mut params, &record, run).await?;
+    } = input::prepare(&inner, op, &mut params, &record, run).await?;
     let runtime = inner.runtime(&params.session_id).await;
     let guard = runtime
         .guard
@@ -127,22 +125,16 @@ pub(super) async fn run_prompt_locked(
         ),
     )
     .await;
-    update
-        .emit(
-            params.session_id.clone(),
-            SessionUpdate::PromptStarted {
-                prompt_id: prompt_id.clone(),
-                model: model.selector.clone(),
-                at_ms: now_ms(),
-                user_entry_id,
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+    op.emit(SessionUpdate::PromptStarted {
+        prompt_id: prompt_id.clone(),
+        model: model.selector.clone(),
+        at_ms: now_ms(),
+        user_entry_id,
+    });
 
     // 提示前给仍在首次握手的 MCP 极短宽限窗口，快服务首轮即可用，慢/卡死服务不阻塞任何模式（Standard/PTC/CLM）的提示。
     const MCP_PROMPT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
-    let cancel = ctx.cancel();
+    let cancel = op.cancel.clone();
     // 一次提示内按每轮边界同步 MCP 状态与工具变更；宽限期内未完成握手的慢服务在后台继续连接。
     let mut mcp = inner
         .project_mcp(std::path::Path::new(&state_snapshot.session.cwd))
@@ -152,36 +144,24 @@ pub(super) async fn run_prompt_locked(
     let connecting = mcp.connecting();
     let notified_mcp = !connecting.is_empty();
     if notified_mcp {
-        update
-            .emit(
-                params.session_id.clone(),
-                SessionUpdate::McpConnecting {
-                    prompt_id: prompt_id.clone(),
-                    servers: connecting,
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        op.emit(SessionUpdate::McpConnecting {
+            prompt_id: prompt_id.clone(),
+            servers: connecting,
+        });
     }
     mcp.wait_ready_within(&cancel, MCP_PROMPT_GRACE)
         .await
         .map_err(|_| to_rpc(crate::CoreError::Cancelled))?;
     if notified_mcp {
         // 宽限等待已结束：后续可能进入工具重放、自动压缩或请求重试，不能等 GenerationStarted 再清。
-        update
-            .emit(
-                params.session_id.clone(),
-                SessionUpdate::McpConnecting {
-                    prompt_id: prompt_id.clone(),
-                    servers: Vec::new(),
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        op.emit(SessionUpdate::McpConnecting {
+            prompt_id: prompt_id.clone(),
+            servers: Vec::new(),
+        });
     }
     let mcp_snapshot = mcp.snapshot().await;
     // 加载期失败的插件只有在宿主建好后才有通知：先把积压送达模型与前端。
-    flush_plugin_notices(&plugins, &record.state, &update, &params.session_id).await?;
+    flush_plugin_notices(&plugins, &record.state, &inner, &params.session_id).await;
     let plugin_tools = crate::service::plugin_tools_of(&plugins);
     let tool_scope = crate::tools::ToolScope::for_metadata(
         &state_snapshot,
@@ -208,7 +188,11 @@ pub(super) async fn run_prompt_locked(
     // 会话身份只看会话头。系统提示、工具可见性和代理列表都必须以它为准，
     // 否则会出现「系统提示说我是子代理，工具表里却没有 yield」这类矛盾。
     let subagent = state_snapshot.session.is_subagent();
-    let ask_supported = inner.ask_available(ctx.connection_id(), state_snapshot.session.autonomy);
+    let effective_caps = inner
+        .effective_session_capabilities(&params.session_id, &op.capabilities)
+        .await;
+    let ask_supported =
+        inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
     let tools_available = inner.tools.definitions(
         engine,
         ask_supported,
@@ -254,23 +238,17 @@ pub(super) async fn run_prompt_locked(
     let (context_files, context_warning) =
         inner.prompt_context_files(&params.session_id, &cwd).await;
     if let Some(message) = context_warning {
-        update
-            .emit(
-                params.session_id.clone(),
-                SessionUpdate::GuardNotice {
-                    prompt_id: prompt_id.clone(),
-                    message,
-                    terminal: false,
-                    transient: false,
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
+        op.emit(SessionUpdate::GuardNotice {
+            prompt_id: prompt_id.clone(),
+            message,
+            terminal: false,
+            transient: false,
+        });
     }
     let subagent_prompt = crate::agents::subagent_prompt(&inner, &params.session_id).await;
     let plugin_prompt = plugins.prompt_text(&plugin_context).await;
-    let webui = !subagent && ctx.client().frontend == "webui";
-    let web_widgets = inner.web_widgets_enabled(ctx, subagent);
+    let webui = !subagent && effective_caps.frontend == "webui";
+    let web_widgets = inner.effective_web_widgets_enabled(&effective_caps, subagent);
     let system = build(
         &project_config,
         &model,
@@ -313,19 +291,13 @@ pub(super) async fn run_prompt_locked(
                         .await
                         .map_err(to_rpc)?
                 {
-                    update
-                        .emit(
-                            params.session_id.clone(),
-                            SessionUpdate::SteeringApplied {
-                                id: entry.id,
-                                text: entry.text,
-                                entry_id: Some(entry.entry_id),
-                            },
-                        )
-                        .await
-                        .map_err(protocol_to_rpc)?;
+                    op.emit(SessionUpdate::SteeringApplied {
+                        id: entry.id,
+                        text: entry.text,
+                        entry_id: Some(entry.entry_id),
+                    });
                 }
-                crate::agents::drain_inbox(&inner, &update, &params.session_id, false)
+                crate::agents::drain_inbox(&inner, op, &params.session_id, false)
                     .await
                     .map_err(to_rpc)?;
                 if let Ok(latest_mcp) = inner.project_mcp(&cwd).await
@@ -352,7 +324,7 @@ pub(super) async fn run_prompt_locked(
                     inner: &inner,
                     record: &record,
                     runtime: &runtime,
-                    update: &update,
+                    op,
                     session_id: &params.session_id,
                     prompt_id: &prompt_id,
                     project_config: &project_config,
@@ -385,7 +357,7 @@ pub(super) async fn run_prompt_locked(
                         static_prefix: &system.static_prefix,
                         tools: &tools_available,
                     },
-                    &ctx.cancel(),
+                    &op.cancel,
                 )
                 .await;
                 if engine != moc_protocol::methods::SessionEngine::ClmExperimental
@@ -396,7 +368,7 @@ pub(super) async fn run_prompt_locked(
                 {
                     match compact::compact(
                         &inner,
-                        ctx,
+                        op,
                         &params.session_id,
                         compact::CompactReason::Threshold,
                         None,
@@ -455,8 +427,7 @@ pub(super) async fn run_prompt_locked(
                 let mut signature_recoveries = 0usize;
                 // 请求耗时过长只发一条警告，生成阶段不设硬性时限。
                 let request_warning = RequestWarning::spawn(
-                    &update,
-                    &params.session_id,
+                    op,
                     &prompt_id,
                     project_config.limits.request_warn_secs,
                 );
@@ -490,22 +461,12 @@ pub(super) async fn run_prompt_locked(
                     )
                     .await;
                     let notify_retry = |attempt, delay, error: moc_llm::LlmError| {
-                        let update = &update;
-                        let session_id = &params.session_id;
-                        let prompt_id = &prompt_id;
+                        let op = op.clone();
+                        let prompt_id = prompt_id.clone();
                         let max = model.llm.retry.max_attempts;
                         async move {
                             let summary = error.summary();
-                            let _ = emit_request_retry(
-                                update,
-                                session_id,
-                                prompt_id,
-                                attempt,
-                                max,
-                                delay,
-                                &summary,
-                            )
-                            .await;
+                            emit_request_retry(&op, &prompt_id, attempt, max, delay, &summary);
                         }
                     };
                     let streamed = tokio::select! {
@@ -556,7 +517,7 @@ pub(super) async fn run_prompt_locked(
                             overflow_attempts += 1;
                             match compact::compact(
                                 &inner,
-                                ctx,
+                                op,
                                 &params.session_id,
                                 compact::CompactReason::Overflow,
                                 None,
@@ -570,8 +531,7 @@ pub(super) async fn run_prompt_locked(
                                     let message = format!(
                                         "{error}; overflow recovery did not create enough context space"
                                     );
-                                    emit_fatal(&update, &params.session_id, &prompt_id, &message)
-                                        .await?;
+                                    emit_fatal(op, &prompt_id, &message);
                                     return Err(RpcError::new(
                                         RpcErrorCode::InternalError.code(),
                                         message,
@@ -585,8 +545,7 @@ pub(super) async fn run_prompt_locked(
                                     let message = format!(
                                         "{error}; overflow recovery failed: {compact_error}"
                                     );
-                                    emit_fatal(&update, &params.session_id, &prompt_id, &message)
-                                        .await?;
+                                    emit_fatal(op, &prompt_id, &message);
                                     return Err(RpcError::new(
                                         RpcErrorCode::InternalError.code(),
                                         message,
@@ -630,7 +589,7 @@ pub(super) async fn run_prompt_locked(
                                 })
                                 && try_strip_old_reasoning(
                                     &inner,
-                                    &update,
+                                    op,
                                     &record,
                                     &params.session_id,
                                     &prompt_id,
@@ -670,8 +629,7 @@ pub(super) async fn run_prompt_locked(
                                 Some(&error.to_string()),
                             )
                             .await;
-                            emit_fatal(&update, &params.session_id, &prompt_id, &error.to_string())
-                                .await?;
+                            emit_fatal(op, &prompt_id, &error.to_string());
                             return Err(RpcError::new(
                                 RpcErrorCode::InternalError.code(),
                                 error.to_string(),
@@ -679,17 +637,10 @@ pub(super) async fn run_prompt_locked(
                         }
                     }
                 };
-                update
-                    .emit(
-                        params.session_id.clone(),
-                        SessionUpdate::GenerationStarted {
-                            prompt_id: prompt_id.clone(),
-                        },
-                    )
-                    .await
-                    .map_err(protocol_to_rpc)?;
+                op.emit(SessionUpdate::GenerationStarted {
+                    prompt_id: prompt_id.clone(),
+                });
                 let mut interrupted = false;
-                let mut connection_error = None;
                 let mut previews = super::preview::Previews::default();
                 let mut preview_tick = tokio::time::interval(super::preview::INTERVAL);
                 preview_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -705,11 +656,7 @@ pub(super) async fn run_prompt_locked(
                             break Ok(if guard.violation().is_some() { stream.discard(guard.reason()) } else { stream.interrupt() });
                         }
                         _ = preview_tick.tick() => {
-                            if let Err(error) = previews.flush(&update, &params.session_id, &prompt_id).await {
-                                interrupted = true;
-                                connection_error = Some(protocol_to_rpc(error));
-                                break Ok(stream.interrupt());
-                            }
+                            previews.flush(op, &prompt_id);
                         }
                         event = stream.next_event() => {
                             if guard.violation().is_some() {
@@ -727,17 +674,10 @@ pub(super) async fn run_prompt_locked(
                                     let now = crate::session::store::now_ms();
                                     text_spans.observe(&event, now);
                                     reasoning_timing.observe(&event, now);
-                                    let forwarded = async {
-                                        if previews.apply(&event) {
-                                            previews.flush(&update, &params.session_id, &prompt_id).await?;
-                                        }
-                                        forward_event(&update, &params.session_id, &prompt_id, event).await
-                                    }.await;
-                                    if let Err(error) = forwarded {
-                                        interrupted = true;
-                                        connection_error = Some(protocol_to_rpc(error));
-                                        break Ok(stream.interrupt());
+                                    if previews.apply(&event) {
+                                        previews.flush(op, &prompt_id);
                                     }
+                                    forward_event(op, &prompt_id, event);
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation)))
                                     if violation.kind == moc_llm::LoopChannel::Reasoning
@@ -748,7 +688,7 @@ pub(super) async fn run_prompt_locked(
                                     thinking_redirects += 1;
                                     thinking_redirect = Some(violation.detail);
                                     let _ = stream.discard(FinishReason::Cancelled);
-                                    previews.resolve(&update, &params.session_id, &prompt_id, &[]).await.map_err(protocol_to_rpc)?;
+                                    previews.resolve(op, &prompt_id, &[]);
                                     continue 'turns;
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation))) => {
@@ -804,15 +744,8 @@ pub(super) async fn run_prompt_locked(
                         }
                     }
                 };
-                if connection_error.is_some() {
-                    previews = super::preview::Previews::default();
-                } else if (response.is_err() || interrupted || guard.violation().is_some())
-                    && let Err(error) = previews
-                        .resolve(&update, &params.session_id, &prompt_id, &[])
-                        .await
-                {
-                    connection_error = Some(protocol_to_rpc(error));
-                    previews = super::preview::Previews::default();
+                if response.is_err() || interrupted || guard.violation().is_some() {
+                    previews.resolve(op, &prompt_id, &[]);
                 }
                 drop(request_warning);
                 drop(request_permit);
@@ -855,13 +788,7 @@ pub(super) async fn run_prompt_locked(
                         let delay = match retry_budget.next_delay(&model.llm.retry, error) {
                             Ok(delay) => delay,
                             Err(error) => {
-                                emit_fatal(
-                                    &update,
-                                    &params.session_id,
-                                    &prompt_id,
-                                    &error.to_string(),
-                                )
-                                .await?;
+                                emit_fatal(op, &prompt_id, &error.to_string());
                                 return Err(RpcError::new(
                                     RpcErrorCode::InternalError.code(),
                                     error.to_string(),
@@ -870,29 +797,22 @@ pub(super) async fn run_prompt_locked(
                         };
                         let next_attempt = retry_budget.attempts() + 1;
                         let max_attempts = model.llm.retry.max_attempts;
-                        update
-                            .emit(
-                                params.session_id.clone(),
-                                SessionUpdate::GenerationRetry {
-                                    prompt_id: prompt_id.clone(),
-                                    // TUI 按本地化锚点定位秒数并替换成倒数；改措辞时同步 moc-tui 与 cli.render.retry。
-                                    message: t!(
-                                        "core.err.retry_notice",
-                                        secs = format!("{:.1}", delay.as_secs_f64()),
-                                        attempt = next_attempt,
-                                        max = max_attempts,
-                                        message = reason
-                                    )
-                                    .into_owned(),
-                                    retry_in_ms: u64::try_from(delay.as_millis())
-                                        .unwrap_or(u64::MAX),
-                                    attempt: Some(next_attempt),
-                                    max_attempts: Some(max_attempts),
-                                    reason: Some(reason),
-                                },
+                        op.emit(SessionUpdate::GenerationRetry {
+                            prompt_id: prompt_id.clone(),
+                            // TUI 按本地化锚点定位秒数并替换成倒数；改措辞时同步 moc-tui 与 cli.render.retry。
+                            message: t!(
+                                "core.err.retry_notice",
+                                secs = format!("{:.1}", delay.as_secs_f64()),
+                                attempt = next_attempt,
+                                max = max_attempts,
+                                message = reason
                             )
-                            .await
-                            .map_err(protocol_to_rpc)?;
+                            .into_owned(),
+                            retry_in_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                            attempt: Some(next_attempt),
+                            max_attempts: Some(max_attempts),
+                            reason: Some(reason),
+                        });
                         last_message = Message::default();
                         tokio::select! {
                             _ = cancel.cancelled() => {
@@ -908,7 +828,7 @@ pub(super) async fn run_prompt_locked(
                         stream_overflows += 1;
                         let compact_report = compact::compact(
                             &inner,
-                            ctx,
+                            op,
                             &params.session_id,
                             compact::CompactReason::Overflow,
                             None,
@@ -931,7 +851,7 @@ pub(super) async fn run_prompt_locked(
                         stream_signature_recoveries += 1;
                         if try_strip_old_reasoning(
                             &inner,
-                            &update,
+                            op,
                             &record,
                             &params.session_id,
                             &prompt_id,
@@ -954,8 +874,7 @@ pub(super) async fn run_prompt_locked(
                             Some(&error.to_string()),
                         )
                         .await;
-                        emit_fatal(&update, &params.session_id, &prompt_id, &error.to_string())
-                            .await?;
+                        emit_fatal(op, &prompt_id, &error.to_string());
                         return Err(RpcError::new(
                             RpcErrorCode::InternalError.code(),
                             error.to_string(),
@@ -1019,16 +938,10 @@ pub(super) async fn run_prompt_locked(
                     .map_err(to_rpc)?;
                 let mismatches = upstream_mismatches(&model, &request, &response);
                 if !mismatches.is_empty() {
-                    update
-                        .emit(
-                            params.session_id.clone(),
-                            SessionUpdate::UpstreamMismatch {
-                                prompt_id: prompt_id.clone(),
-                                fields: mismatches.clone(),
-                            },
-                        )
-                        .await
-                        .map_err(protocol_to_rpc)?;
+                    op.emit(SessionUpdate::UpstreamMismatch {
+                        prompt_id: prompt_id.clone(),
+                        fields: mismatches.clone(),
+                    });
                 }
                 let active_ms = request_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 crate::service::record_model_usage(
@@ -1077,10 +990,7 @@ pub(super) async fn run_prompt_locked(
                     state.usage_at = state.transcript.len();
                 }
 
-                previews
-                    .resolve(&update, &params.session_id, &prompt_id, &preview_identities)
-                    .await
-                    .map_err(protocol_to_rpc)?;
+                previews.resolve(op, &prompt_id, &preview_identities);
                 let calls: Vec<_> = response.message.tool_calls().cloned().collect();
                 if calls.is_empty() || interrupted {
                     if interrupted {
@@ -1096,9 +1006,6 @@ pub(super) async fn run_prompt_locked(
                             )
                             .await
                             .map_err(to_rpc)?;
-                        }
-                        if let Some(error) = connection_error {
-                            return Err(error);
                         }
                     } else if final_reason == FinishReason::Length
                         && length_continues < project_config.limits.max_length_continues
@@ -1122,18 +1029,12 @@ pub(super) async fn run_prompt_locked(
                     }
                     if !interrupted {
                         if let Some(notice) = blocked_response_notice(&response) {
-                            update
-                                .emit(
-                                    params.session_id.clone(),
-                                    SessionUpdate::GuardNotice {
-                                        prompt_id: prompt_id.clone(),
-                                        message: notice,
-                                        terminal: true,
-                                        transient: false,
-                                    },
-                                )
-                                .await
-                                .map_err(protocol_to_rpc)?;
+                            op.emit(SessionUpdate::GuardNotice {
+                                prompt_id: prompt_id.clone(),
+                                message: notice,
+                                terminal: true,
+                                transient: false,
+                            });
                             break 'turns;
                         }
                         // 子代理必须用 `yield` 交付结果；如果只用普通文本结束回合，父代理拿到的
@@ -1183,7 +1084,7 @@ pub(super) async fn run_prompt_locked(
             config: Arc::clone(&project_config),
             state: Arc::clone(&record.state),
             anchors: Arc::clone(&runtime.anchors),
-            request: ctx.clone(),
+            op: op.clone(),
             cancel: cancel.clone(),
             guard: Arc::clone(&guard),
             sessions: Arc::clone(&inner.sessions),
@@ -1217,22 +1118,13 @@ pub(super) async fn run_prompt_locked(
             match tool_cycles.record(&batch.observations) {
                 CycleAction::Continue => {}
                 CycleAction::Redirect(detail) => {
-                    update
-                        .emit(
-                            params.session_id.clone(),
-                            SessionUpdate::GuardNotice {
-                                prompt_id: prompt_id.clone(),
-                                message: moc_i18n::t!(
-                                    "core.err.tool_loop_redirect",
-                                    detail = detail
-                                )
-                                .into_owned(),
-                                terminal: false,
-                                transient: false,
-                            },
-                        )
-                        .await
-                        .map_err(protocol_to_rpc)?;
+                    op.emit(SessionUpdate::GuardNotice {
+                        prompt_id: prompt_id.clone(),
+                        message: moc_i18n::t!("core.err.tool_loop_redirect", detail = detail)
+                            .into_owned(),
+                        terminal: false,
+                        transient: false,
+                    });
                     cycle_redirect = Some(detail);
                 }
                 CycleAction::Stop(detail) => guard.stop(moc_llm::LoopViolation::new(
@@ -1392,7 +1284,7 @@ pub(crate) fn blocked_response_notice(response: &moc_llm::ChatResponse) -> Optio
 
 async fn try_strip_old_reasoning(
     inner: &Arc<CoreInner>,
-    update: &moc_protocol::UpdateSink,
+    op: &OperationContext,
     record: &Arc<crate::session::SessionRecord>,
     session_id: &str,
     prompt_id: &str,
@@ -1412,17 +1304,11 @@ async fn try_strip_old_reasoning(
         )
         .await
         .map_err(to_rpc)?;
-    update
-        .emit(
-            session_id.to_owned(),
-            SessionUpdate::GuardNotice {
-                prompt_id: prompt_id.to_owned(),
-                message: moc_i18n::t!("core.err.thinking_sig_stripped").into_owned(),
-                terminal: false,
-                transient: false,
-            },
-        )
-        .await
-        .map_err(protocol_to_rpc)?;
+    op.emit(SessionUpdate::GuardNotice {
+        prompt_id: prompt_id.to_owned(),
+        message: moc_i18n::t!("core.err.thinking_sig_stripped").into_owned(),
+        terminal: false,
+        transient: false,
+    });
     Ok(true)
 }

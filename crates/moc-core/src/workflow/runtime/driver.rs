@@ -227,7 +227,7 @@ impl WorkflowDriver {
             if let Some(text) = send_text
                 && let Err(e) = crate::agents::message_workflow(
                     Arc::clone(&self.inner),
-                    self.run.request.clone(),
+                    self.run.capabilities.clone(),
                     self.session_id.clone(),
                     &self.run.id,
                     child_id.clone(),
@@ -379,7 +379,7 @@ impl WorkflowDriver {
         drop(meta);
         match crate::agents::spawn(
             Arc::clone(&self.inner),
-            self.run.request.clone(),
+            self.run.capabilities.clone(),
             self.session_id.clone(),
             spec,
         )

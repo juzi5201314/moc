@@ -128,6 +128,7 @@ async fn connection_retry_is_visible_during_backoff_and_can_be_cancelled() {
     h.client
         .call::<SessionCancel>(SessionCancelParams {
             session_id: id.clone(),
+            operation_id: None,
         })
         .await
         .unwrap();
@@ -458,6 +459,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
         })
         .await
         .expect("create session");
+    support::attach_control(&client, &session.id).await;
     client
         .call::<SessionPrompt>(PromptParams {
             session_id: session.id.clone(),

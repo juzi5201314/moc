@@ -593,6 +593,7 @@ async fn execute_compacted_requires_the_pending_plan_steps() {
             action: PlanAction::ExecuteCompacted,
             execution_engine: None,
             execution_model: None,
+            auto_execute: false,
         })
         .await
         .expect("批准并压缩");

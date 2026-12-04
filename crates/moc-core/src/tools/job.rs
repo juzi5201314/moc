@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use moc_llm::ToolDef;
+use moc_protocol::SessionUpdate;
 use moc_protocol::methods::{JobInfo, JobLifecycle, JobOrigin, JobStatus};
-use moc_protocol::{SessionUpdate, UpdateSink};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -35,15 +35,12 @@ pub(crate) type ForegroundResult = Result<ProcessExit, ToolError>;
 /// 任务结束时间与输出对外的发布目标；kill/background 这类不经工具调用的入口也要能推送。
 #[derive(Clone)]
 struct Announce {
-    updates: UpdateSink,
-    session_id: String,
+    events: Arc<crate::service::events::SessionEventHub>,
 }
 
 impl Announce {
     async fn send(&self, update: SessionUpdate) {
-        if let Err(error) = self.updates.emit(self.session_id.clone(), update).await {
-            tracing::debug!(%error, "推送任务更新失败");
-        }
+        self.events.publish(None, update);
     }
 }
 

@@ -50,6 +50,14 @@ impl Method for SessionPlanApprove {
 
 impl ClientRequest for SessionPlanApprove {}
 
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// 计划批准参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +73,9 @@ pub struct SessionPlanApproveParams {
     /// 其他动作下忽略：原地执行与压缩执行始终使用源会话当前模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_model: Option<String>,
+    /// 批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub auto_execute: bool,
 }
 
 /// 用户对计划的处理动作。
@@ -90,6 +101,9 @@ pub struct SessionPlanApproveResult {
     pub auto_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_markdown: Option<String>,
+    /// 当 `auto_execute = true` 且 Core 已直接在目标会话启动执行时给出该操作 ID；前端不应重复发送 `session/prompt`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_operation_id: Option<String>,
 }
 
 /// `session/plan_revise`：提交审阅批注，请求模型按批注修订计划。
@@ -264,6 +278,7 @@ mod tests {
             plan_active: false,
             auto_prompt: Some("开始执行计划。".into()),
             plan_markdown: Some("# 计划".into()),
+            started_operation_id: None,
         };
         let params = SessionPlanApproveParams {
             session_id: "ses_1".into(),
@@ -271,6 +286,7 @@ mod tests {
             action: PlanAction::Execute,
             execution_engine: None,
             execution_model: None,
+            auto_execute: true,
         };
         assert_eq!(
             serde_json::to_value(params).expect("缺省执行模型可序列化"),
@@ -281,6 +297,7 @@ mod tests {
         }))
         .expect("带 execution_model 的审批参数可反序列化");
         assert_eq!(parsed.execution_model.as_deref(), Some("vendor/model:high"));
+        assert!(parsed.auto_execute);
         assert_eq!(
             serde_json::to_value(SessionPlanApproveParams {
                 session_id: "ses_1".into(),
@@ -288,6 +305,7 @@ mod tests {
                 action: PlanAction::ExecuteNewSession,
                 execution_engine: Some(SessionEngine::Ptc),
                 execution_model: Some("vendor/model:high".into()),
+                auto_execute: true,
             })
             .expect("执行模型与引擎可序列化"),
             serde_json::json!({"session_id": "ses_1", "plan_id": "plan_1", "action": "execute_new_session", "execution_engine": "ptc", "execution_model": "vendor/model:high"})

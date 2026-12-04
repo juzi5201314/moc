@@ -77,6 +77,7 @@ impl SessionTable {
         }
         let expected = expected.to_owned();
         let sid = session_id.to_owned();
+        let commit_hook = self.commit_hook();
         tokio::spawn(async move {
             let _append = record.append_lock.lock().await;
             let _lease = if use_lease {
@@ -107,7 +108,10 @@ impl SessionTable {
                 file.append(&entry, None).await?;
             }
             let mut state = record.state.lock().await;
-            state.apply_entry(entry);
+            state.apply_entry(entry.clone());
+            if let Some(hook) = &commit_hook {
+                hook(&sid, &state, super::SessionCommitEvent::Appended(entry));
+            }
             let mut info = state.session_info();
             drop(state);
             info.lock = super::lock::read(record.paths.lock_file(&sid));
@@ -137,6 +141,8 @@ impl SessionTable {
                 .await?;
         }
         record.pinned.store(true, Ordering::Release);
+        let sid = session_id.to_owned();
+        let commit_hook = self.commit_hook();
         // 写入事务放在独立任务里：即使请求的 future 被丢弃，磁盘和内存的提交也必须完成。
         tokio::spawn(async move {
             let _append = record.append_lock.lock().await;
@@ -168,9 +174,17 @@ impl SessionTable {
             if let Some(file) = file_slot.as_ref() {
                 file.append(&entry, None).await?;
             }
-            record.state.lock().await.apply_entry(entry.clone());
             let freeze_old = {
-                let state = record.state.lock().await;
+                let mut state = record.state.lock().await;
+                state.apply_entry(entry.clone());
+                // 在持有 `record.state` 锁期间同步触发提交钩子，保证历史与运行投影切换无空窗。
+                if let Some(hook) = &commit_hook {
+                    hook(
+                        &sid,
+                        &state,
+                        super::SessionCommitEvent::Appended(entry.clone()),
+                    );
+                }
                 matches!(
                     &entry,
                     Entry::Compaction { .. } | Entry::ResetBoundary { .. }
@@ -316,8 +330,21 @@ impl SessionTable {
 
     /// 原子替换 transcript，同时重建内存里的状态。
     pub async fn rewrite(&self, session_id: &str, entries: Vec<Entry>) -> Result<(), CoreError> {
-        self.rewrite_current(session_id, move |_| async move { Ok((entries, ())) })
+        self.rewrite_current_with_reason(session_id, None, move |_| async move { Ok((entries, ())) })
             .await
+    }
+
+    /// 原子替换 transcript 并附带重置原因，在持有状态锁期间同步发出 `HistoryReset`。
+    pub(crate) async fn rewrite_with_reason(
+        &self,
+        session_id: &str,
+        entries: Vec<Entry>,
+        reason: moc_protocol::methods::HistoryResetReason,
+    ) -> Result<(), CoreError> {
+        self.rewrite_current_with_reason(session_id, Some(reason), move |_| async move {
+            Ok((entries, ()))
+        })
+        .await
     }
 
     /// 在同一追加事务内读取当前状态、准备替换条目并重写，避免快照覆盖并发追加。
@@ -332,8 +359,24 @@ impl SessionTable {
         F: FnOnce(SessionState) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<(Vec<Entry>, T), CoreError>> + Send,
     {
+        self.rewrite_current_with_reason(session_id, None, prepare)
+            .await
+    }
+
+    pub(crate) async fn rewrite_current_with_reason<T, F, Fut>(
+        &self,
+        session_id: &str,
+        reason: Option<moc_protocol::methods::HistoryResetReason>,
+        prepare: F,
+    ) -> Result<T, CoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(SessionState) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<(Vec<Entry>, T), CoreError>> + Send,
+    {
         let record = self.get(session_id).await?;
         let session_id = session_id.to_owned();
+        let commit_hook = self.commit_hook();
         // 与 append 一样，提交开始后不随调用方取消，避免磁盘与内存只更新一边。
         tokio::spawn(async move {
             let _append = record.append_lock.lock().await;
@@ -369,6 +412,13 @@ impl SessionTable {
             state.notices = std::mem::take(&mut current.notices);
             state.job_sequence = current.job_sequence;
             *current = state;
+            if let Some(hook) = &commit_hook {
+                hook(
+                    &session_id,
+                    &current,
+                    super::SessionCommitEvent::Rewritten(reason),
+                );
+            }
             Ok(output)
         })
         .await

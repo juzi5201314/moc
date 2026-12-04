@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use moc_llm::{ContentPart, FinishReason, ImageSource, Message, Role};
+use moc_protocol::RpcError;
 use moc_protocol::methods::{InputPart, SessionRenameParams, SessionUpdate};
-use moc_protocol::{RequestContext, RpcError};
 use tracing::Instrument;
 
 use super::request::{CacheAnchors, build_request};
 use crate::config::ThinkingLevel;
-use crate::service::{CoreInner, protocol_to_rpc, to_rpc};
+use crate::service::operation::OperationContext;
+use crate::service::{CoreInner, to_rpc};
 
 /// 本地规则生成标题的最大显示列宽（宽字符计 2 列，ASCII 计 1 列）。
 const LOCAL_MAX_WIDTH: usize = 48;
@@ -143,7 +144,7 @@ impl TitleInput {
 /// 执行两阶段标题生成：同步写入本地标题占位，若配置启用模型则在后台异步升级标题。
 pub(super) async fn apply_and_spawn(
     inner: &Arc<CoreInner>,
-    ctx: &RequestContext,
+    op: &OperationContext,
     session_id: &str,
     session_model: &str,
     project_config: &Arc<crate::ResolvedConfig>,
@@ -163,28 +164,8 @@ pub(super) async fn apply_and_spawn(
             .await
             .map_err(to_rpc)?;
         let title = info.title;
-        ctx.updates()
-            .emit(
-                session_id.to_owned(),
-                SessionUpdate::TitleChanged {
-                    title: title.clone(),
-                },
-            )
-            .await
-            .map_err(protocol_to_rpc)?;
-        // 同步广播给其余在线连接（如 Web 多标签页）。
-        let inner_bg = Arc::clone(inner);
-        let conn = ctx.connection_id();
-        let sid = session_id.to_owned();
-        let t = title.clone();
-        tokio::spawn(async move {
-            inner_bg
-                .broadcast_session_update_others(
-                    conn,
-                    sid,
-                    SessionUpdate::TitleChanged { title: t },
-                )
-                .await;
+        op.emit(SessionUpdate::TitleChanged {
+            title: title.clone(),
         });
         title
     } else {
@@ -193,7 +174,7 @@ pub(super) async fn apply_and_spawn(
     };
 
     // 非交互前端不发起后台标题请求，避免一次性 CLI 产生额外延迟与费用。
-    if matches!(ctx.client().frontend.as_str(), "print" | "compaction-lab") {
+    if matches!(op.capabilities.frontend.as_str(), "print" | "compaction-lab") {
         tracing::info!(session_id, "当前前端不启用模型标题，保留本地标题");
         return Ok(());
     }
@@ -228,8 +209,6 @@ pub(super) async fn apply_and_spawn(
     let inner = Arc::clone(inner);
     let config = Arc::clone(project_config);
     let session_id = session_id.to_owned();
-    let primary_conn = ctx.connection_id();
-    let primary_sink = ctx.updates();
 
     let span = tracing::info_span!("会话标题生成", %session_id, model = %title_model.selector);
     tokio::spawn(async move {
@@ -266,14 +245,10 @@ pub(super) async fn apply_and_spawn(
         {
             Ok(Some(info)) => {
                 tracing::info!(elapsed_ms = started.elapsed().as_millis(), "模型标题已回写");
-                inner
-                    .broadcast_session_update(
-                        primary_conn,
-                        &primary_sink,
-                        session_id,
-                        SessionUpdate::TitleChanged { title: info.title },
-                    )
-                    .await;
+                inner.broadcast_session_update(
+                    &session_id,
+                    SessionUpdate::TitleChanged { title: info.title },
+                );
             }
             Ok(None) => {}
             Err(error) => {

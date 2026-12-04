@@ -134,6 +134,7 @@ async fn plan_approval_defaults_to_current_session_model() {
             action: PlanAction::Execute,
             execution_engine: None,
             execution_model: None,
+            auto_execute: false,
         })
         .await
         .expect("approve plan in place");
@@ -209,6 +210,7 @@ async fn plan_new_session_inherits_current_model() {
             action: PlanAction::ExecuteNewSession,
             execution_engine: None,
             execution_model: None,
+            auto_execute: false,
         })
         .await
         .expect("新会话审批");
@@ -288,6 +290,7 @@ async fn plan_new_session_uses_selected_execution_model() {
             action: PlanAction::ExecuteNewSession,
             execution_engine: None,
             execution_model: Some("test/missing:off".into()),
+            auto_execute: false,
         })
         .await;
     assert!(rejected.is_err());
@@ -307,6 +310,7 @@ async fn plan_new_session_uses_selected_execution_model() {
             action: PlanAction::ExecuteNewSession,
             execution_engine: None,
             execution_model: Some("test/executor:off".into()),
+            auto_execute: false,
         })
         .await
         .expect("新会话审批");

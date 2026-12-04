@@ -51,7 +51,12 @@ import { allSessions, groupWorkspaces, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { attentionCount, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
-import { selectWorkflowBadges, useWorkflow } from "@/store/workflow";
+import {
+  selectSessionWorkflow,
+  selectWorkflowBadges,
+  setWorkflowApprovalOpen,
+  useWorkflow,
+} from "@/store/workflow";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
 
 /** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
@@ -92,8 +97,8 @@ function connectionTip(
 /** workflow 入口：待审批优先开审批窗，否则开 run 列表。 */
 function WorkflowNavRow() {
   const t = useT();
-  const badges = useWorkflow(useShallow(selectWorkflowBadges));
   const active = useTabs((state) => state.active);
+  const badges = useWorkflow(useShallow((state) => selectWorkflowBadges(state, active)));
   if (badges.approvals === 0 && badges.runs === 0) return null;
   return (
     <NavRow
@@ -108,11 +113,12 @@ function WorkflowNavRow() {
         </span>
       }
       onClick={() => {
-        const wf = useWorkflow.getState();
+        const target = active ?? "draft-session";
+        const wf = selectSessionWorkflow(useWorkflow.getState(), target);
         if (wf.approvals.length > 0) {
-          useWorkflow.setState({ approvalOpen: true });
+          setWorkflowApprovalOpen(target, true);
         } else {
-          openWorkflowRunsTab(active ?? "draft-session");
+          openWorkflowRunsTab(target);
         }
       }}
     />
@@ -753,9 +759,15 @@ function SessionRow({
   onDragEnd: () => void;
 }) {
   const t = useT();
-  const running = useTranscript((state) => Boolean(state.activity[session.id]?.running));
+  const statusSummary = useSessions((state) => state.statuses[session.id]);
+  const running = useTranscript(
+    (state) =>
+      Boolean(state.activity[session.id]?.running) ||
+      statusSummary?.state === "running" ||
+      statusSummary?.state === "waiting_interaction",
+  );
   const attention = useTranscript(
-    (state) => attentionCount(state, session.id, session.pending_plans ?? 0) > 0,
+    (state) => attentionCount(state, session.id, session.pending_plans ?? 0, statusSummary) > 0,
   );
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
   const [renaming, setRenaming] = useState<string | null>(null);

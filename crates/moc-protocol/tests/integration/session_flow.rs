@@ -7,18 +7,17 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::support::{
-    PromptMode, ScriptedService, UpdateLog, client_info, local_client, permission_handler,
-    prompt_params, update_handler, wait_until,
+    PromptMode, ScriptedService, TestRequestAsk, TestRequestPermission, UpdateLog, client_info,
+    local_client, permission_handler, prompt_params, update_handler, wait_until,
 };
 use moc_protocol::methods::{
     AskAnswer, AskResult, ClientCapabilities, ConfigGet, ConfigGetParams, PlanAction,
     ServerCapabilities, SessionCancel, SessionCancelParams, SessionCompact, SessionCompactParams,
     SessionDelete, SessionDeleteParams, SessionEngine, SessionList, SessionListParams, SessionLoad,
     SessionLoadParams, SessionPlanApprove, SessionPlanApproveParams, SessionPrompt, SessionRename,
-    SessionRenameParams, SessionRequestAsk, SessionRequestPermission, SessionRetry,
-    SessionRetryParams, SessionSetEngine, SessionSetEngineParams, SessionUnload,
-    SessionUnloadParams, SessionUnlock, SessionUnlockParams, SessionUpdate, SessionUpdateMethod,
-    ToolStatus,
+    SessionRenameParams, SessionRetry, SessionRetryParams, SessionSetEngine,
+    SessionSetEngineParams, SessionUnload, SessionUnloadParams, SessionUnlock, SessionUnlockParams,
+    SessionUpdate, SessionUpdateMethod, ToolStatus,
 };
 use moc_protocol::{
     ClientBuilder, FinishReason, PROTOCOL_VERSION, ProtocolError, RpcCallError, RpcErrorCode,
@@ -33,7 +32,7 @@ fn builder(log: UpdateLog, option_id: &'static str) -> ClientBuilder {
             ask_requests: true,
         })
         .on_notification::<SessionUpdateMethod, _, _>(update_handler(log))
-        .on_request::<SessionRequestPermission, _, _>(permission_handler(option_id))
+        .on_request::<TestRequestPermission, _, _>(permission_handler(option_id))
 }
 
 #[tokio::test]
@@ -107,6 +106,7 @@ async fn new_session_methods_are_dispatched_to_core() {
             action: PlanAction::Execute,
             execution_engine: None,
             execution_model: None,
+            auto_execute: true,
         })
         .await
         .expect_err("脚本 core 不实现计划批准");
@@ -129,7 +129,7 @@ async fn request_ask_round_trips_through_frontend_handler() {
     let observed = Arc::new(std::sync::Mutex::new(None));
     let observed_by_handler = Arc::clone(&observed);
     let frontend = builder(UpdateLog::default(), "allow_once")
-        .on_request::<SessionRequestAsk, _, _>(move |params, _ctx| {
+        .on_request::<TestRequestAsk, _, _>(move |params, _ctx| {
             let observed = Arc::clone(&observed_by_handler);
             async move {
                 *observed.lock().expect("ask 请求锁可用") = Some(params);
@@ -272,6 +272,7 @@ async fn cancel_from_second_task_ends_turn_cancelled() {
     let cancelled = handle
         .call::<SessionCancel>(SessionCancelParams {
             session_id: "ses_1".to_owned(),
+            operation_id: None,
         })
         .await
         .expect("取消成功");
@@ -285,6 +286,7 @@ async fn cancel_from_second_task_ends_turn_cancelled() {
     let again = handle
         .call::<SessionCancel>(SessionCancelParams {
             session_id: "ses_1".to_owned(),
+            operation_id: None,
         })
         .await
         .expect("重复取消成功");
@@ -438,6 +440,9 @@ async fn unknown_update_type_is_dropped_without_breaking_the_connection() {
         "session/update",
         serde_json::json!({
             "session_id": "ses_1",
+            "subscription_id": "sub_1",
+            "epoch": 1,
+            "seq": 1,
             "update": { "type": "future_thing", "prompt_id": "prompt_1", "payload": { "x": 1 } }
         }),
     ))
@@ -446,6 +451,9 @@ async fn unknown_update_type_is_dropped_without_breaking_the_connection() {
         "session/update",
         serde_json::json!({
             "session_id": "ses_1",
+            "subscription_id": "sub_1",
+            "epoch": 1,
+            "seq": 2,
             "update": { "type": "title_changed", "title": "新标题" }
         }),
     ))
@@ -481,8 +489,8 @@ async fn unknown_update_type_is_dropped_without_breaking_the_connection() {
 #[tokio::test]
 async fn duplicate_handler_registration_is_rejected() {
     let builder = ClientBuilder::new(client_info())
-        .on_request::<SessionRequestPermission, _, _>(permission_handler("allow_once"))
-        .on_request::<SessionRequestPermission, _, _>(permission_handler("reject_once"));
+        .on_request::<TestRequestPermission, _, _>(permission_handler("allow_once"))
+        .on_request::<TestRequestPermission, _, _>(permission_handler("reject_once"));
     let (client_side, server_side) = moc_protocol::transport::duplex(8 * 1024);
     let server = moc_protocol::Server::new(ScriptedService::new());
     let _connection = server.spawn(server_side);
@@ -493,7 +501,7 @@ async fn duplicate_handler_registration_is_rejected() {
     assert!(matches!(
         error,
         moc_protocol::ConnectError::Protocol(ProtocolError::DuplicateHandler(
-            "session/request_permission"
+            "test/request_permission"
         ))
     ));
 }

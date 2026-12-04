@@ -63,6 +63,7 @@ pub(super) async fn approve_plan(
         "reject" if engine_arg.is_empty() => (PlanAction::Reject, None),
         _ => bail!("{}", t!("cli.cmd.usage_approve")),
     };
+    let prev_id = session.id.clone();
     let approved = client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
             session_id: session.id.clone(),
@@ -70,6 +71,8 @@ pub(super) async fn approve_plan(
             action,
             execution_engine,
             execution_model: None,
+            // 行式 REPL 需同步等待执行完毕并响应 Ctrl+C 后再打印下一行 `> `，由下方 `send_prompt` 发起。
+            auto_execute: false,
         })
         .await?;
     let next = client
@@ -81,13 +84,34 @@ pub(super) async fn approve_plan(
         })
         .await?;
     *session = next.session;
+    // 若切换到新执行会话，在发起提示前先建立临时订阅以确保本轮流式输出可见；
+    // 命令返回后外层 REPL 会接管订阅。
+    let temp_sub = if session.id != prev_id {
+        super::attach_repl_session(client, &session.id).await.ok()
+    } else {
+        None
+    };
     if let Some(markdown) = approved.plan_markdown {
         println!("\n{markdown}\n");
     }
-    if let Some(prompt) = approved.auto_prompt {
-        send_prompt(client, &session.id, prompt, None, None).await?;
+    let prompt_result = if let Some(prompt) = approved.auto_prompt {
+        send_prompt(client, &session.id, prompt, None, None)
+            .await
+            .map(|_| ())
+    } else {
+        Ok(())
+    };
+    if let Some(subscription_id) = temp_sub {
+        let _ = client
+            .call::<moc_protocol::methods::SessionDetach>(
+                moc_protocol::methods::SessionDetachParams {
+                    session_id: session.id.clone(),
+                    subscription_id,
+                },
+            )
+            .await;
     }
-    Ok(())
+    prompt_result
 }
 
 pub(super) async fn send_prompt(
@@ -110,7 +134,12 @@ pub(super) async fn send_prompt(
         result = &mut pending => result.map_err(Into::into),
         signal = tokio::signal::ctrl_c() => {
             signal?;
-            client.call::<SessionCancel>(SessionCancelParams { session_id: session_id.to_owned() }).await?;
+            client
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id: session_id.to_owned(),
+                    operation_id: None,
+                })
+                .await?;
             pending.await.map_err(Into::into)
         }
     }
@@ -129,7 +158,12 @@ pub(super) async fn send_retry(client: &ClientHandle, session_id: &str) -> anyho
         result = &mut pending => result.map(|_| ()).map_err(Into::into),
         signal = tokio::signal::ctrl_c() => {
             signal?;
-            client.call::<SessionCancel>(SessionCancelParams { session_id: session_id.to_owned() }).await?;
+            client
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id: session_id.to_owned(),
+                    operation_id: None,
+                })
+                .await?;
             pending.await.map(|_| ()).map_err(Into::into)
         }
     }
@@ -149,7 +183,12 @@ pub(super) async fn send_bash(
         result = &mut pending => result.map(|_| ()).map_err(Into::into),
         signal = tokio::signal::ctrl_c() => {
             signal?;
-            client.call::<SessionCancel>(SessionCancelParams { session_id: session_id.to_owned() }).await?;
+            client
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id: session_id.to_owned(),
+                    operation_id: None,
+                })
+                .await?;
             pending.await.map(|_| ()).map_err(Into::into)
         }
     }

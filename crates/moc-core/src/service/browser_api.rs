@@ -255,23 +255,19 @@ pub(super) fn spawn_fanout(inner: &Arc<CoreInner>) {
                         .await
                         .unwrap_or(project_cfg.headless);
                     let dto = map_state_snapshot(session_id.clone(), state, headless);
-                    inner
-                        .broadcast_session_update_others(
-                            u64::MAX,
-                            session_id,
-                            SessionUpdate::BrowserStateChanged { state: dto },
-                        )
-                        .await;
+                    inner.publish_session_update(
+                        &session_id,
+                        None,
+                        SessionUpdate::BrowserStateChanged { state: dto },
+                    );
                 }
                 ManagerEvent::ActionHint { session_id, hint } => {
                     let dto = map_action_hint(session_id.clone(), hint);
-                    inner
-                        .broadcast_session_update_others(
-                            u64::MAX,
-                            session_id,
-                            SessionUpdate::BrowserActionHint { hint: dto },
-                        )
-                        .await;
+                    inner.publish_session_update(
+                        &session_id,
+                        None,
+                        SessionUpdate::BrowserActionHint { hint: dto },
+                    );
                 }
             }
         }

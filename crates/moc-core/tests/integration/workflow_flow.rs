@@ -888,6 +888,26 @@ async fn orphan_retries_preserve_resumed_runs() {
             .await
             .unwrap();
         assert_eq!(std::fs::read(&orphan_file).unwrap(), orphan_bytes);
+        // 活跃 workflow 尚未停止时，unload 必须报 SESSION_BUSY；显式停止后再卸载成功。
+        let busy = harness
+            .client
+            .call::<SessionUnload>(SessionUnloadParams {
+                session_id: session.clone(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(busy.code(), Some(moc_protocol::RpcErrorCode::SessionBusy.code()));
+        harness
+            .client
+            .call::<SessionWorkflowStop>(SessionWorkflowRunParams {
+                session_id: session.clone(),
+                run_id: "resumed".into(),
+            })
+            .await
+            .unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), wait_terminal(&mut events))
+            .await
+            .expect("停止后 run 必须收尾");
         harness
             .client
             .call::<SessionUnload>(SessionUnloadParams {
@@ -899,9 +919,10 @@ async fn orphan_retries_preserve_resumed_runs() {
     }
 }
 
-/// 卸载 RPC 返回前必须停止在飞 run，由 worker 循环收尾并把终态写入磁盘。
+/// 活跃 workflow 运行期间 `session/unload` 必须拒绝且不得打断 run；
+/// 显式停止后由 worker 收尾并将终态落盘，随后才允许卸载。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unload_stops_running_workflow_and_persists_terminal() {
+async fn unload_refuses_running_workflow_until_stopped_and_persisted() {
     assert!(require_moc_bin());
     let upstream = MockServer::builder().start().await;
     mount_router_script(
@@ -920,7 +941,7 @@ async fn unload_stops_running_workflow_and_persists_terminal() {
         .await
         .unwrap();
     let mut events = harness.events.subscribe();
-    // 等 hole 真正挂起且主提示释放锁后再卸载，避免与正常完成或 SESSION_BUSY 混淆。
+    // 等 hole 真正挂起且主提示释放锁后再卸载，避免与正常完成或主操作忙态混淆。
     let (_, run_id) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         tokio::join!(harness.prompt(&session, "启动等待输入的 workflow"), async {
             loop {
@@ -941,24 +962,33 @@ async fn unload_stops_running_workflow_and_persists_terminal() {
     let before: Value = serde_json::from_slice(&std::fs::read(&run_file).unwrap()).unwrap();
     assert_eq!(before["status"], "running");
 
-    harness
+    // 活跃 workflow 期间卸载被拒，且不得中断仍在运行的 workflow。
+    let busy = harness
         .client
         .call::<SessionUnload>(SessionUnloadParams {
-            session_id: session,
+            session_id: session.clone(),
         })
         .await
-        .expect("卸载成功");
-    // RPC 返回即检查磁盘，不能等终态事件后才检查，否则会掩盖提前释放租约的竞态。
-    let after: Value = serde_json::from_slice(&std::fs::read(&run_file).unwrap()).unwrap();
-    assert_eq!(after["status"], "stopped");
-    assert_eq!(after["stop_reason"], "user");
-    assert!(after["finished_at_ms"].is_u64());
+        .unwrap_err();
+    assert_eq!(busy.code(), Some(moc_protocol::RpcErrorCode::SessionBusy.code()));
+    let still_running: Value = serde_json::from_slice(&std::fs::read(&run_file).unwrap()).unwrap();
+    assert_eq!(still_running["status"], "running");
+
+    // 显式停止 workflow：终态事件与磁盘落盘一致。
+    harness
+        .client
+        .call::<SessionWorkflowStop>(SessionWorkflowRunParams {
+            session_id: session.clone(),
+            run_id: run_id.clone(),
+        })
+        .await
+        .expect("停止 workflow 成功");
     let (stopped_run, status) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         wait_terminal(&mut events),
     )
     .await
-    .expect("卸载后 run 必须收尾");
+    .expect("停止后 run 必须收尾");
     assert_eq!(stopped_run, run_id);
     assert_eq!(
         status,
@@ -966,6 +996,18 @@ async fn unload_stops_running_workflow_and_persists_terminal() {
             reason: WorkflowStopReason::User,
         }
     );
+    let after: Value = serde_json::from_slice(&std::fs::read(&run_file).unwrap()).unwrap();
+    assert_eq!(after["status"], "stopped");
+    assert_eq!(after["stop_reason"], "user");
+    assert!(after["finished_at_ms"].is_u64());
+
+    harness
+        .client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: session,
+        })
+        .await
+        .expect("workflow 结束后卸载成功");
     harness.close().await;
 }
 

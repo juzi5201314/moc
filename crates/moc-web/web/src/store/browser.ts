@@ -11,6 +11,7 @@ import type {
   BrowserStateSnapshot,
 } from "@/protocol/types";
 import { usePanel } from "@/store/panel";
+import { subscribeSessionUpdate } from "@/store/subscriptions";
 import { useTabs } from "@/store/tabs";
 
 const MAX_STEPS = 30;
@@ -119,8 +120,8 @@ export async function controlBrowser(
   return result.state;
 }
 
-// 启动即注册 JSON-RPC 通知监听，保证 Browser 标签未打开时也能捕捉首次激活与人工暂停。
-rpc.on("session/update", ({ session_id, update }) => {
+// 启动即注册有序会话更新监听，保证 Browser 标签未打开时也能捕捉首次激活与人工暂停。
+subscribeSessionUpdate(({ session_id, update }) => {
   if (update.type === "browser_state_changed") {
     useBrowser.getState().applyState(session_id, update.state, true);
   } else if (update.type === "browser_action_hint") {

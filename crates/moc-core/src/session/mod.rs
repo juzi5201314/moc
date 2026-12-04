@@ -41,11 +41,21 @@ impl TranscriptEntryId {
 }
 
 /// 栈层在被前滚切分前保持不变；稀疏字符串 ID 用哈希索引定位。
-struct RewindTail {
+pub(super) struct RewindTail {
     entries: Vec<Entry>,
     positions: HashMap<String, usize>,
     message_tip: Option<String>,
 }
+
+/// 会话内存状态提交事件：在持有 `SessionRecord.state` 锁期间同步触发，保证历史与运行投影原子切换。
+pub(crate) enum SessionCommitEvent {
+    Appended(Entry),
+    Rewritten(Option<moc_protocol::methods::HistoryResetReason>),
+}
+
+/// 同步提交钩子：绝不可阻塞或回锁 `SessionRecord.state`。
+pub(crate) type CommitHook =
+    Arc<dyn Fn(&str, &SessionState, SessionCommitEvent) + Send + Sync>;
 
 impl From<Vec<Entry>> for RewindTail {
     fn from(entries: Vec<Entry>) -> Self {
@@ -106,7 +116,8 @@ pub struct SessionRecord {
     /// 那段。栈顶首条的 `parent_id` 接不上当前 tip 时整条废弃时间线作废（清空）。
     ///
     /// 用同步锁包装：只在取/放栈的短临界区里访问，不跨 `await`。
-    rewind_stash: parking_lot::Mutex<Vec<RewindTail>>,
+    /// 存 `Arc<RewindTail>` 便于 `session/attach` 与 `load_pages` 在锁内 O(1) 冻结引用，锁外投影。
+    rewind_stash: parking_lot::Mutex<Vec<Arc<RewindTail>>>,
     /// 被回退孤立的子代理 id：截掉的尾部引用过、但保留前缀不引用的那些。
     /// redo 把引用接回时摘除对应标记；新历史落盘作废 stash 后标记仍保留——
     /// 那条分支已永久死去，名册继续对它们不可见。
@@ -144,6 +155,8 @@ pub struct SessionTable {
     records: RwLock<HashMap<String, Arc<SessionRecord>>>,
     /// 只合并同一个 ID 的冷加载；弱引用让完成或取消的加载不留下永久锁表。
     loading: parking_lot::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
+    /// 状态提交同步钩子；由 `Core` 在构造完成后注册，锁序恒为 `record.state -> 运行投影`。
+    commit_hook: RwLock<Option<CommitHook>>,
 }
 
 mod configuration;
@@ -154,6 +167,8 @@ mod persistence;
 mod plugin_state;
 mod rewind;
 
+pub(crate) use history::{LoadPageOptions, build_load_page_result};
+
 impl SessionTable {
     pub fn new(root: impl Into<PathBuf>, locking: bool) -> Self {
         Self {
@@ -161,7 +176,16 @@ impl SessionTable {
             locking,
             records: RwLock::new(HashMap::new()),
             loading: parking_lot::Mutex::new(HashMap::new()),
+            commit_hook: RwLock::new(None),
         }
+    }
+
+    pub(crate) fn set_commit_hook(&self, hook: CommitHook) {
+        *self.commit_hook.write() = Some(hook);
+    }
+
+    pub(super) fn commit_hook(&self) -> Option<CommitHook> {
+        self.commit_hook.read().clone()
     }
 
     pub(crate) fn clear_history_views(&self) {

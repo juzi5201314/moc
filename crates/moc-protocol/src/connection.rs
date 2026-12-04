@@ -177,6 +177,11 @@ impl Traffic {
         &self.closed
     }
 
+    /// 主动关闭连接（用于慢连接写通道持续阻塞时的兜底断连）。
+    pub(crate) fn close(&self) {
+        self.closed.cancel();
+    }
+
     /// 发送出站报文；连接已关闭或写任务已退出时返回 [`ProtocolError::ConnectionClosed`]。
     #[inline(never)]
     pub(crate) async fn send(&self, message: Outbound) -> Result<(), ProtocolError> {
@@ -184,6 +189,21 @@ impl Traffic {
             biased;
             () = self.closed.cancelled() => Err(ProtocolError::ConnectionClosed),
             result = self.outbound.send(message) => result.map_err(|_| ProtocolError::ConnectionClosed),
+        }
+    }
+
+    /// 非阻塞尝试入队出站报文；用于 `session/subscription_lagged` 等高优先级控制通知。
+    pub(crate) fn try_send(&self, message: Outbound) -> Result<(), ProtocolError> {
+        if self.closed.is_cancelled() {
+            return Err(ProtocolError::ConnectionClosed);
+        }
+        match self.outbound.try_send(message) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => Err(ProtocolError::Io {
+                kind: crate::error::IoKind::Other,
+                message: "outbound full".into(),
+            }),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(ProtocolError::ConnectionClosed),
         }
     }
 

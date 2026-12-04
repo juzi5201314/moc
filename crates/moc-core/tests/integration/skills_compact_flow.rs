@@ -4,7 +4,7 @@ use crate::support::{self, Harness};
 use moc_protocol::{
     EmptyParams, InputPart, PromptParams, RpcErrorCode, SessionEngine, SessionList,
     SessionListParams, SessionPrompt, SessionSteer, SkillsCancel, SkillsCompact,
-    SkillsCompactAction, SkillsCompactParams, SkillsProgress, SkillsProgressPhase, SteerParams,
+    SkillsCompactAction, SkillsCompactParams, SkillsCompactStatePhase, SkillsProgress, SteerParams,
 };
 use serde_json::Value;
 use std::{
@@ -241,10 +241,13 @@ async fn skills_compaction_never_publishes_a_successful_first_batch_when_later_b
                 .windows(2)
                 .all(|pair| pair[0].completed <= pair[1].completed)
         );
+        assert!(steps.iter().any(|step| {
+            (step.phase, step.completed, step.total) == (SkillsCompactStatePhase::Committing, 22, 22)
+        }));
         let last = steps.last().unwrap();
         assert_eq!(
             (last.phase, last.completed, last.total),
-            (SkillsProgressPhase::Committing, 22, 22)
+            (SkillsCompactStatePhase::Done, 22, 22)
         );
     }
     progress.lock().clear();
@@ -264,10 +267,14 @@ async fn skills_compaction_never_publishes_a_successful_first_batch_when_later_b
                 .any(|step| step.completed > 0 && step.completed < step.total)
         );
         assert!(
-            steps
+            !steps
                 .iter()
-                .all(|step| step.phase == SkillsProgressPhase::Generating)
+                .any(|step| matches!(
+                    step.phase,
+                    SkillsCompactStatePhase::Committing | SkillsCompactStatePhase::Done
+                ))
         );
+        assert_eq!(steps.last().unwrap().phase, SkillsCompactStatePhase::Failed);
     }
     // 失败后写租约已释放，原有有效缓存仍完整可用。
     let unchanged = harness

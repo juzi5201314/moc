@@ -85,12 +85,11 @@ impl ReasoningTiming {
     }
 }
 
-pub(super) async fn forward_event(
-    update: &moc_protocol::UpdateSink,
-    session_id: &str,
+pub(super) fn forward_event(
+    op: &crate::service::operation::OperationContext,
     prompt_id: &str,
     event: StreamEvent,
-) -> Result<(), moc_protocol::ProtocolError> {
+) {
     let delta = match event {
         StreamEvent::TextDelta { text, .. } => Some(AssistantDelta::Text { delta: text }),
         StreamEvent::ReasoningDelta { text, .. } => Some(AssistantDelta::Reasoning { delta: text }),
@@ -107,17 +106,11 @@ pub(super) async fn forward_event(
         | StreamEvent::ReasoningItem { .. } => None,
     };
     if let Some(delta) = delta {
-        update
-            .emit(
-                session_id.to_owned(),
-                SessionUpdate::AssistantDelta {
-                    prompt_id: prompt_id.to_owned(),
-                    delta,
-                },
-            )
-            .await?;
+        op.emit(SessionUpdate::AssistantDelta {
+            prompt_id: prompt_id.to_owned(),
+            delta,
+        });
     }
-    Ok(())
 }
 
 #[cfg(test)]

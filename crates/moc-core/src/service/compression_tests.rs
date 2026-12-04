@@ -117,6 +117,7 @@ async fn project_compression_is_selected_per_creation_and_after_config_save() {
                     action: PlanAction::ExecuteNewSession,
                     execution_engine: None,
                     execution_model: None,
+                    auto_execute: false,
                 })
                 .await
                 .unwrap();

@@ -150,6 +150,9 @@ pub struct PromptResult {
 pub struct SessionCancelParams {
     /// 目标会话。
     pub session_id: String,
+    /// 定向取消的目标操作 ID；省略时取消该会话当前主操作。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 /// `session/cancel` 的结果。

@@ -18,7 +18,7 @@ import { useSessions } from "./sessions";
 import { closeTerminal, refreshTerminals, spawnTerminal, useTerminals } from "./terminal";
 import { useTranscript } from "./transcript";
 import { clearSubagentFocus, pushSubagentFocus } from "./ui";
-import { openWorkflowRun, useWorkflow, workflowRuns } from "./workflow";
+import { openWorkflowRun, setWorkflowRunList, workflowRuns } from "./workflow";
 
 function sessionCwd(sessionId: string): string | undefined {
   if (sessionId === "draft-session") return useSessions.getState().draftSession?.cwd;
@@ -207,7 +207,7 @@ export function openWorkflowRunsTab(sessionId: string, group?: GroupId): void {
   usePanel.getState().openTab(sessionId, { kind: "workflows" }, { group, preview: false });
   if (sessionId === "draft-session") return;
   void workflowRuns(sessionId)
-    .then((runs) => useWorkflow.setState({ runList: runs }))
+    .then((runs) => setWorkflowRunList(sessionId, runs))
     .catch((error) => toast.error(t("slash.runs_failed", { error: String(error) })));
 }
 

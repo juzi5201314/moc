@@ -212,7 +212,8 @@ impl Harness {
     }
 
     pub async fn session(&self, engine: SessionEngine) -> String {
-        self.client
+        let id = self
+            .client
             .call::<SessionNew>(SessionNewParams {
                 cwd: None,
                 model: None,
@@ -223,12 +224,15 @@ impl Harness {
             })
             .await
             .unwrap()
-            .id
+            .id;
+        attach_control(&self.client, &id).await;
+        id
     }
 
     /// 会话直接带 plan 模式创建。
     pub async fn session_plan(&self, engine: SessionEngine) -> String {
-        self.client
+        let id = self
+            .client
             .call::<SessionNew>(SessionNewParams {
                 cwd: None,
                 model: None,
@@ -239,7 +243,9 @@ impl Harness {
             })
             .await
             .unwrap()
-            .id
+            .id;
+        attach_control(&self.client, &id).await;
+        id
     }
 
     pub async fn prompt(&self, id: &str, text: &str) -> PromptResult {
@@ -273,6 +279,24 @@ impl Harness {
         self.connection.wait().await;
         self.core.shutdown().await;
     }
+}
+
+/// 为测试连接以 `control` 模式附着指定会话（不含历史页），以便接收该会话的 `session/update` 通知。
+pub async fn attach_control(client: &ClientHandle, session_id: &str) -> SessionAttachResult {
+    client
+        .call::<SessionAttach>(SessionAttachParams {
+            session_id: session_id.into(),
+            mode: SessionAttachMode::Control,
+            fallback_observe: false,
+            include_history: false,
+            max_entries: None,
+            max_message_bytes: None,
+            redo_page: None,
+            plan_page: None,
+            full_messages: false,
+        })
+        .await
+        .unwrap()
 }
 
 pub fn text_stream(text: &str) -> String {

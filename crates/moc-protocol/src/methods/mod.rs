@@ -46,6 +46,7 @@ pub mod fs;
 pub mod history;
 pub mod initialize;
 pub mod job;
+pub mod lifecycle;
 pub mod management;
 pub mod mcp;
 pub mod permission;
@@ -78,7 +79,7 @@ pub use agent::{
     AgentStop, AgentStopParams, AgentStopResult, AgentWait, AgentWaitEntry, AgentWaitParams,
     AgentWaitResult, ToolProgressRow,
 };
-pub use ask::{AskAnswer, AskOption, AskParams, AskQuestion, AskResult, SessionRequestAsk};
+pub use ask::{AskAnswer, AskOption, AskParams, AskQuestion, AskResult};
 pub use bash::{BashCommand, BashParams, BashResult, SessionBash};
 pub use browser::{
     BrowserActionHint, BrowserCandidateInfo, BrowserControl, BrowserControlAction,
@@ -89,7 +90,7 @@ pub use browser::{
 };
 pub use btw::{
     BtwCancelParams, BtwCancelResult, BtwExchange, BtwParams, BtwResult, BtwUpdate,
-    BtwUpdateMethod, BtwUpdateParams, MAX_BTW_HISTORY_TURNS, SessionBtw, SessionBtwCancel,
+    MAX_BTW_HISTORY_TURNS, SessionBtw, SessionBtwCancel,
 };
 pub use chart::{ChartAnalyze, ChartAnalyzeParams, ChartAnalyzeResult};
 pub use config::{
@@ -116,6 +117,18 @@ pub use job::{
     JobBackground, JobInfo, JobKill, JobLifecycle, JobList, JobListParams, JobListResult,
     JobOrigin, JobOutputParams, JobOutputResult, JobReadOutput, JobResult, JobStatus, JobTarget,
 };
+pub use lifecycle::{
+    BtwTurnSnapshot, BtwTurnStatus, ClientUpdateCapabilities, ClientUpdateCapabilitiesParams,
+    HistoryResetReason, InteractionAnswer, InteractionPayload, InteractionResolution,
+    LiveGuardNotice, LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot, LiveToolStatus,
+    OperationKind,
+    OperationOutcomeSummary, OperationPhase, PendingInteraction, SessionAttach, SessionAttachMode,
+    SessionAttachParams, SessionAttachResult, SessionAttachSnapshotPayload, SessionDetach,
+    SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
+    SessionInteractionReplyResult, SessionRunState, SessionSnapshot, SessionStatusSummary,
+    SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
+    SkillsCompactSnapshot, SkillsCompactStatePhase,
+};
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
     FieldKind, MaintenanceReport, ProviderTestResult, SessionSteer, SessionUnsteer,
@@ -127,8 +140,7 @@ pub use mcp::{
 };
 pub use permission::{
     PermissionDetails, PermissionOption, PermissionOptionKind, PermissionRequestParams,
-    PermissionResult, SessionRequestPermission, command_options, dangerous_options,
-    default_options, path_options,
+    PermissionResult, command_options, dangerous_options, default_options, path_options,
 };
 pub use plan::{
     PlanAction, PlanAnnotation, PlanInfo, PlanStatus, SessionPlanApprove, SessionPlanApproveParams,
@@ -174,7 +186,7 @@ pub use session::{
 };
 pub use skills::{
     SkillsCancel, SkillsCompact, SkillsCompactAction, SkillsCompactParams, SkillsCompactResult,
-    SkillsProgress, SkillsProgressParams, SkillsProgressPhase,
+    SkillsProgress, SkillsProgressParams,
 };
 pub use todo::{TodoItem, TodoPhase, TodoStatus, parse_todos, render_todos};
 pub use update::{
@@ -216,7 +228,7 @@ pub struct Empty {}
 mod tests {
     use std::collections::HashSet;
 
-    use crate::method::{Method, ServerNotification, ServerRequest};
+    use crate::method::{Method, ServerNotification};
 
     use super::*;
 
@@ -233,6 +245,16 @@ mod tests {
             (<SessionSearch as Method>::NAME, "session/search"),
             (<SessionLoadPage as Method>::NAME, "session/load_page"),
             (<SessionLoad as Method>::NAME, "session/load"),
+            (<SessionAttach as Method>::NAME, "session/attach"),
+            (<SessionDetach as Method>::NAME, "session/detach"),
+            (
+                <SessionInteractionReply as Method>::NAME,
+                "session/interaction_reply",
+            ),
+            (
+                <ClientUpdateCapabilities as Method>::NAME,
+                "client/update_capabilities",
+            ),
             (<SessionHistory as Method>::NAME, "session/history"),
             (<SessionRewind as Method>::NAME, "session/rewind"),
             (<SessionRedo as Method>::NAME, "session/redo"),
@@ -325,13 +347,16 @@ mod tests {
         assert_eq!(unique.len(), client_methods.len(), "客户端方法名不得重复");
 
         let server_methods = [
-            (
-                <SessionRequestPermission as Method>::NAME,
-                "session/request_permission",
-            ),
-            (<SessionRequestAsk as Method>::NAME, "session/request_ask"),
             (<SessionUpdateMethod as Method>::NAME, "session/update"),
-            (<BtwUpdateMethod as Method>::NAME, "session/btw_update"),
+            (
+                <SessionSubscriptionLagged as Method>::NAME,
+                "session/subscription_lagged",
+            ),
+            (
+                <SessionStatusUpdated as Method>::NAME,
+                "session/status_updated",
+            ),
+            (<SkillsProgress as Method>::NAME, "skills/progress"),
             (<WebStateUpdated as Method>::NAME, "web/state_updated"),
             (<McpStatusUpdated as Method>::NAME, "mcp/status_updated"),
         ];
@@ -346,16 +371,18 @@ mod tests {
     #[test]
     fn direction_markers_hold() {
         fn client<M: crate::method::ClientRequest>() {}
-        fn server_request<M: ServerRequest>() {}
         fn server_notification<M: ServerNotification>() {}
         client::<Initialize>();
+        client::<ClientUpdateCapabilities>();
+        client::<SessionAttach>();
+        client::<SessionDetach>();
+        client::<SessionInteractionReply>();
         client::<SessionPrompt>();
         client::<SessionRetry>();
         client::<SessionBtw>();
         client::<SessionBtwCancel>();
         client::<SessionRewind>();
         client::<SessionRedo>();
-        server_request::<SessionRequestPermission>();
         client::<SessionSetPermission>();
         client::<SessionSetEngine>();
         client::<SessionSetAutonomy>();
@@ -373,9 +400,10 @@ mod tests {
         client::<SessionContextContent>();
         client::<SessionContextRead>();
         client::<SessionContextClose>();
-        server_request::<SessionRequestAsk>();
         server_notification::<SessionUpdateMethod>();
-        server_notification::<BtwUpdateMethod>();
+        server_notification::<SessionSubscriptionLagged>();
+        server_notification::<SessionStatusUpdated>();
+        server_notification::<SkillsProgress>();
         server_notification::<WebStateUpdated>();
         client::<McpList>();
         client::<McpReconnect>();

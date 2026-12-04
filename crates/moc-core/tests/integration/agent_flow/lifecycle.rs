@@ -501,6 +501,7 @@ async fn fusion_cancel_stops_a_background_sidekick() {
         .client
         .call::<SessionCancel>(SessionCancelParams {
             session_id: lead_id.clone(),
+            operation_id: None,
         })
         .await
         .expect("取消成功");

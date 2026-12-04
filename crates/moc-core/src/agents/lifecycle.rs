@@ -10,18 +10,15 @@ use super::workflow_scope;
 use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::SessionRuntime;
+use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use crate::service::prompt::PromptRun;
 use crate::session::store::now_ms;
 use moc_llm::FinishReason;
 use moc_llm::Message;
-use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
-use moc_protocol::UpdateSink;
-use moc_protocol::methods::AgentStatus;
-use moc_protocol::methods::InputPart;
-use moc_protocol::methods::PromptParams;
-use moc_protocol::methods::SessionInfo;
-use moc_protocol::methods::SessionUpdate;
+use moc_protocol::methods::{
+    AgentStatus, InputPart, OperationKind, PromptParams, SessionInfo, SessionUpdate,
+};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -88,7 +85,7 @@ pub(crate) async fn child_cancel(inner: &CoreInner, parent_id: &str) -> Cancella
 /// `wakeup` 只对「代理消息唤醒」给出。
 pub(super) async fn activate(
     inner: Arc<CoreInner>,
-    request: RequestContext,
+    capabilities: ClientCapabilitySnapshot,
     parent_id: String,
     agent_id: String,
     task: String,
@@ -104,6 +101,19 @@ pub(super) async fn activate(
     let record = inner.sessions.get(&agent_id).await?;
     let session = record.state.lock().await.session.clone();
     workflow_scope::actor_run(&inner, &session).await?;
+    let op_guard = inner
+        .operations
+        .try_admit_main_with_cancel(
+            agent_id.clone(),
+            if retry {
+                OperationKind::Retry
+            } else {
+                OperationKind::Prompt
+            },
+            cancel.clone(),
+            &inner.shutdown,
+        )
+        .map_err(|_| CoreError::Session(moc_i18n::t!("core.err.session_busy").into_owned()))?;
     // 锁被占说明该会话还有提示没结束，唤醒只能放弃（调用方据此改走收件箱）。
     let prompt_lock = match prompt_lock {
         Some(lock) => lock,
@@ -118,20 +128,24 @@ pub(super) async fn activate(
         runtime.info.status = AgentStatus::Running;
         runtime.info.updated_at_ms = now_ms();
     }
-    let _ = request
-        .updates()
-        .emit(
-            parent_id.clone(),
-            SessionUpdate::AgentStatusChanged {
-                agent_id: agent_id.clone(),
-                status: AgentStatus::Running,
-                last_message: None,
-            },
-        )
-        .await;
-    let child_request = request.with_cancel(cancel.clone());
+    inner.publish_session_update(
+        &parent_id,
+        None,
+        SessionUpdate::AgentStatusChanged {
+            agent_id: agent_id.clone(),
+            status: AgentStatus::Running,
+            last_message: None,
+        },
+    );
+    let child_hub = inner.session_hub(&agent_id);
+    let child_op = OperationContext::new(
+        op_guard.operation_id.clone(),
+        agent_id.clone(),
+        cancel.clone(),
+        capabilities,
+        child_hub,
+    );
     let task_inner = Arc::clone(&inner);
-    let task_request = request.clone();
     let mut tasks = inner.agent_tasks.lock().await;
     // 回收已完成的任务和输出，免得 JoinSet 随会话时间无限增长。
     while let Some(result) = tasks.try_join_next() {
@@ -145,7 +159,8 @@ pub(super) async fn activate(
         let _finishing = AgentFinishGuard(runtime);
         let result = crate::service::prompt::run_prompt_with_lock(
             Arc::clone(&task_inner),
-            child_request,
+            child_op,
+            op_guard,
             PromptParams {
                 session_id: agent_id.clone(),
                 // retry 唤醒不带新输入；剪尾重放由 run_prompt_locked 负责。
@@ -168,25 +183,15 @@ pub(super) async fn activate(
             } else {
                 PromptRun::Normal
             },
-            false,
         )
         .await;
-        finish(
-            task_inner,
-            task_request,
-            parent_id,
-            agent_id,
-            cancel,
-            result,
-        )
-        .await;
+        finish(task_inner, parent_id, agent_id, cancel, result).await;
     });
     Ok(())
 }
 
 pub(super) async fn finish(
     inner: Arc<CoreInner>,
-    request: RequestContext,
     parent_id: String,
     agent_id: String,
     cancel: CancellationToken,
@@ -268,7 +273,6 @@ pub(super) async fn finish(
     if !awaited
         && let Err(error) = deliver_result(
             &inner,
-            &request.updates(),
             &parent_id,
             &agent_id,
             &title,
@@ -289,17 +293,15 @@ pub(super) async fn finish(
         prune_terminal_agents(&mut registry);
     }
     notify.notify_waiters();
-    let _ = request
-        .updates()
-        .emit(
-            parent_id.clone(),
-            SessionUpdate::AgentStatusChanged {
-                agent_id: agent_id.clone(),
-                status,
-                last_message,
-            },
-        )
-        .await;
+    inner.publish_session_update(
+        &parent_id,
+        None,
+        SessionUpdate::AgentStatusChanged {
+            agent_id: agent_id.clone(),
+            status,
+            last_message,
+        },
+    );
     if let Ok(parent) = parent_snapshot(&inner, &parent_id).await
         && let Some(host) =
             crate::service::plugin_events::host_for(&inner, Path::new(&parent.session.cwd)).await
@@ -328,7 +330,6 @@ pub(super) async fn finish(
 /// 保存完整展示结果并推送卡片；模型仍只接收原有的有界结果提醒。
 pub(super) async fn deliver_result(
     inner: &CoreInner,
-    updates: &UpdateSink,
     parent_id: &str,
     agent_id: &str,
     title: &str,
@@ -382,21 +383,20 @@ pub(super) async fn deliver_result(
         .await
         .notices
         .push(crate::session::state::SessionNotice::new(notice));
-    updates
-        .emit(
-            parent_id,
-            SessionUpdate::AgentResult {
-                entry_id: entry.id().to_owned(),
-                at_ms: entry.at_ms(),
-                meta,
-                body: match entry {
-                    crate::session::entries::Entry::Message { message, .. } => message.text(),
-                    _ => unreachable!("结果载荷只生成消息条目"),
-                },
+    inner.publish_session_update(
+        parent_id,
+        None,
+        SessionUpdate::AgentResult {
+            entry_id: entry.id().to_owned(),
+            at_ms: entry.at_ms(),
+            meta,
+            body: match entry {
+                crate::session::entries::Entry::Message { message, .. } => message.text(),
+                _ => unreachable!("结果载荷只生成消息条目"),
             },
-        )
-        .await
-        .map_err(|error| CoreError::Protocol(error.to_string()))
+        },
+    );
+    Ok(())
 }
 
 /// sidekick `mode="retry"` 的唤醒：失败/停止态的代理会话不带新消息重跑一轮。
@@ -406,7 +406,7 @@ pub(super) async fn deliver_result(
 /// `run_prompt_locked` 走剪尾+重放分支而不是追加输入。
 pub(crate) async fn retry_wakeup(
     inner: Arc<CoreInner>,
-    request: RequestContext,
+    capabilities: ClientCapabilitySnapshot,
     parent_id: String,
     target: &SessionInfo,
     prompt_lock: tokio::sync::OwnedMutexGuard<()>,
@@ -417,7 +417,7 @@ pub(crate) async fn retry_wakeup(
     prepare_agent(&inner, &info, cancel.clone()).await;
     activate(
         inner,
-        request,
+        capabilities,
         parent_id,
         target.id.clone(),
         String::new(),

@@ -15,7 +15,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::method::{ClientRequest, Method, ServerNotification};
+use crate::method::{ClientRequest, Method};
 use crate::{FinishReason, Usage};
 
 /// 旁路最多回放的历史轮数；前端超出后从旧到新淘汰。
@@ -28,10 +28,6 @@ pub struct SessionBtw;
 /// `session/btw_cancel`：定向取消一条在飞的旁路请求。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionBtwCancel;
-
-/// `session/btw_update`：旁路生成过程增量。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BtwUpdateMethod;
 
 /// 一轮已完成的旁路问答，由前端回放。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -84,8 +80,12 @@ pub struct BtwResult {
 pub struct BtwCancelParams {
     /// 目标会话。
     pub session_id: String,
-    /// 要取消的旁路请求；不匹配时是成功的空操作。
-    pub request_id: u64,
+    /// 要取消的旁路请求（按前端请求号定位；省略时可按 `operation_id` 或当前在飞旁路取消）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<u64>,
+    /// Core 分配的操作 ID；优先于 `request_id` 定位。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 /// `session/btw_cancel` 的结果。
@@ -96,14 +96,14 @@ pub struct BtwCancelResult {
     pub cancelled: bool,
 }
 
-/// 旁路生成的一步。
+/// 旁路生成的一步（经 `SessionUpdate::BtwEvent` 随有序会话事件流推送）。
 ///
 /// 与 [`super::update::SessionUpdate`] 一样是会增长的枚举：前端遇到不认识的
 /// `type` 必须整条丢弃，不能报错或断开连接。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BtwUpdate {
-    /// 协议层已登记请求，可以安全地发定向取消。
+    /// Core 已登记请求，可以安全地发定向取消。
     Started,
     /// 等待供应商名额或自动重试；清除本次请求尚未提交的正文与思考预览。
     Waiting,
@@ -113,18 +113,10 @@ pub enum BtwUpdate {
     TextDelta { text: String },
     /// 思考增量；只供旁路面板展开查看。
     ReasoningDelta { text: String },
-}
-
-/// `session/btw_update` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BtwUpdateParams {
-    /// 会话 ID。
-    pub session_id: String,
-    /// 与请求相同的身份；旧请求的迟到更新据此丢弃。
-    pub request_id: u64,
-    /// 本次增量。
-    pub update: BtwUpdate,
+    /// 旁路生成结束（含权威正文与用量；不落盘的旁路结果据此同步给所有订阅者）。
+    Finished { result: Box<BtwResult> },
+    /// 旁路生成失败。
+    Failed { message: String },
 }
 
 impl Method for SessionBtw {
@@ -144,15 +136,6 @@ impl Method for SessionBtwCancel {
 }
 
 impl ClientRequest for SessionBtwCancel {}
-
-impl Method for BtwUpdateMethod {
-    const NAME: &'static str = "session/btw_update";
-    type Params = BtwUpdateParams;
-    type Result = super::Empty;
-    crate::method::json_codec!();
-}
-
-impl ServerNotification for BtwUpdateMethod {}
 
 #[cfg(test)]
 mod tests {
