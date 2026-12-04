@@ -1,9 +1,7 @@
-// 状态条入口：上下文圆环弹简略上下文窗口（再进详细模态），费用与子代理保留轻量浮层。
-// 子代理 chip → 子代理 Popover（承载原 AgentsTab 全部功能）。
-// 受控状态在 useUi.statusPopover；打开时对应 chip 必须渲染出来（计数可为 0）。
+// 上下文圆环浮层，以及会话状态单浮层内复用的 MCP 视图与状态 hook。
 
 import {
-  AlertCircleIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   Loader2Icon,
   RefreshCwIcon,
@@ -12,7 +10,6 @@ import {
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { sectionTone } from "@/components/context/section-tone";
-import { AgentsTab, UsageTab } from "@/components/panels/inspector-tabs";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
@@ -26,16 +23,6 @@ import { triggerSessionCompact } from "@/store/lifecycle";
 import { mcpReconnectPending, useMcp } from "@/store/mcp";
 import { refreshContext, useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
-
-function popoverFor(sessionId: string, kind: "usage" | "agents" | "mcp") {
-  return {
-    open:
-      useUi.getState().statusPopover?.sessionId === sessionId &&
-      useUi.getState().statusPopover?.kind === kind,
-    set: (open: boolean) =>
-      useUi.getState().set({ statusPopover: open ? { sessionId, kind } : null }),
-  };
-}
 
 /**
  * 上下文圆环：点击弹出简略上下文窗口（占用条 + 分块图例），点别处收起；
@@ -311,79 +298,6 @@ export function ContextRing({
   );
 }
 
-/** 费用 chip → 用量 Popover（原 UsageTab 收紧到 w-80）。 */
-export function UsagePopover({ sessionId, label }: { sessionId: string; label: string }) {
-  const t = useT();
-  const controlled = useUi((state) => state.statusPopover);
-  const open = controlled?.sessionId === sessionId && controlled.kind === "usage";
-  const setOpen = (next: boolean) => popoverFor(sessionId, "usage").set(next);
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 font-mono tabular-nums transition-colors hover:text-foreground"
-          title={t("pop.usage")}
-        >
-          {label}
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        side="top"
-        align="end"
-        sideOffset={8}
-        collisionPadding={12}
-        className="w-80 max-w-[calc(100vw-2rem)] p-0"
-      >
-        <div className="max-h-[min(70vh,var(--radix-popover-content-available-height))] overflow-y-auto">
-          <UsageTab key={sessionId} sessionId={sessionId} />
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-/** 子代理 chip → 子代理 Popover（原 AgentsTab 全部功能）。 */
-export function AgentsPopover({
-  sessionId,
-  running,
-  total,
-}: {
-  sessionId: string;
-  running: number;
-  total: number;
-}) {
-  const t = useT();
-  const controlled = useUi((state) => state.statusPopover);
-  const open = controlled?.sessionId === sessionId && controlled.kind === "agents";
-  const setOpen = (next: boolean) => popoverFor(sessionId, "agents").set(next);
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 transition-colors hover:text-foreground"
-          title={t("pop.agents")}
-        >
-          {running > 0 && <span className="size-1.5 animate-pulse rounded-full bg-brand" />}
-          {running > 0 ? t("pop.agents_running", { n: running }) : t("pop.agents_n", { n: total })}
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        side="top"
-        align="end"
-        sideOffset={8}
-        collisionPadding={12}
-        className="w-96 max-w-[calc(100vw-2rem)] p-0"
-      >
-        <div className="max-h-[min(70vh,var(--radix-popover-content-available-height))] overflow-y-auto">
-          <AgentsTab key={sessionId} sessionId={sessionId} />
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 const MCP_SLOW_MS = 2000;
 const MCP_WARN_SECS = 8;
 
@@ -437,7 +351,7 @@ function McpServerRow({
   })();
 
   return (
-    <div className="space-y-1 px-3 py-2.5">
+    <div className="space-y-1 rounded-lg px-2.5 py-2 transition-colors hover:bg-surface-hover">
       <div className="flex items-center gap-2">
         {server.phase === "connecting" ? (
           <Loader2Icon className="size-3 shrink-0 animate-spin text-brand" />
@@ -445,7 +359,7 @@ function McpServerRow({
           <span className={cn("size-1.5 shrink-0 rounded-full", mcpPhaseDot(server.phase))} />
         )}
         <span className="min-w-0 truncate text-ui font-medium text-foreground">{server.name}</span>
-        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-text-tertiary">
+        <span className="shrink-0 rounded-md bg-accent px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
           {server.transport}
         </span>
         <span
@@ -502,22 +416,24 @@ function McpServerRow({
   );
 }
 
-/**
- * MCP 状态 chip 与诊断 Popover：
- * - 在欢迎页（开始会话前）与会话状态条共用；
- * - 无配置且无错误时隐藏，健康时低饱和度展示计数，慢连接（≥2s）/重连/失败/配置错误时主动显色提醒。
- */
-export function McpPopover({
-  sessionId,
-  cwd: explicitCwd,
-  side = "top",
-  align = "end",
-}: {
-  sessionId: string;
-  cwd?: string;
-  side?: "top" | "bottom";
-  align?: "start" | "end";
-}) {
+export type McpStatusModel = {
+  enabled: boolean;
+  cwd: string;
+  servers: McpServerInfo[];
+  enabledServers: McpServerInfo[];
+  connectedCount: number;
+  configError: string | null;
+  alert: "error" | "warn" | "connecting" | null;
+  triggerTone: string;
+  triggerLabel: string;
+  nowMs: number;
+  reconnecting: Record<string, boolean>;
+  allBusy: boolean;
+  handleReconnect: (server?: string) => void;
+};
+
+/** 订阅当前工作区 MCP 状态，供触发器异常圆点、总览摘要行与 MCP 二级视图共享。 */
+export function useMcpStatus(sessionId: string, explicitCwd?: string): McpStatusModel {
   const t = useT();
   const features = useConnection(selectFeatures);
   const defaultCwd = useConnection((state) => state.config?.cwd ?? "");
@@ -525,10 +441,8 @@ export function McpPopover({
   const cwd = explicitCwd || viewCwd || defaultCwd;
   const snapshot = useMcp((state) => (cwd ? state.byCwd[cwd] : undefined));
   const reconnecting = useMcp((state) => state.reconnecting);
-  const controlled = useUi((state) => state.statusPopover);
-  const open = controlled?.sessionId === sessionId && controlled.kind === "mcp";
-  const setOpen = (next: boolean) => popoverFor(sessionId, "mcp").set(next);
 
+  const enabled = features?.mcp !== false;
   const servers = snapshot?.servers ?? [];
   const configError = snapshot?.config_error ?? null;
   const hasActiveHandshake = servers.some(
@@ -537,13 +451,13 @@ export function McpPopover({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    if (!cwd || features?.mcp === false) return;
+    if (!cwd || !enabled) return;
     if (useMcp.getState().byCwd[cwd]) return;
     void useMcp
       .getState()
       .refresh(sessionId !== "draft-session" ? { sessionId, cwd } : { cwd })
       .catch(() => undefined);
-  }, [cwd, features?.mcp, sessionId]);
+  }, [cwd, enabled, sessionId]);
 
   useEffect(() => {
     if (!hasActiveHandshake) return;
@@ -551,9 +465,6 @@ export function McpPopover({
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [hasActiveHandshake]);
-
-  if (features?.mcp === false) return null;
-  if (!open && !configError && servers.length === 0) return null;
 
   const enabledServers = servers.filter((server) => server.phase !== "disabled");
   const connectedCount = enabledServers.filter((server) => server.phase === "connected").length;
@@ -571,14 +482,23 @@ export function McpPopover({
       server.started_at_ms != null && Math.max(0, nowMs - server.started_at_ms) >= MCP_SLOW_MS,
   );
 
-  const triggerTone =
+  const alert: McpStatusModel["alert"] =
     configError || failedCount > 0
-      ? "text-destructive"
+      ? "error"
       : reconnectingCount > 0 || (hasSlowConnecting && maxConnectingSecs >= MCP_WARN_SECS)
-        ? "text-warn"
+        ? "warn"
         : connectingServers.length > 0
+          ? "connecting"
+          : null;
+
+  const triggerTone =
+    alert === "error"
+      ? "text-destructive"
+      : alert === "warn"
+        ? "text-warn"
+        : alert === "connecting"
           ? "text-brand"
-          : "text-muted-foreground";
+          : "text-text-tertiary";
 
   const triggerLabel = configError
     ? t("pop.mcp_config_err")
@@ -590,7 +510,9 @@ export function McpPopover({
           ? t("pop.mcp_connecting_s", { s: maxConnectingSecs })
           : connectingServers.length > 0
             ? t("pop.mcp_connecting")
-            : `${connectedCount}/${enabledServers.length}`;
+            : snapshot
+              ? `${connectedCount}/${enabledServers.length}`
+              : "—";
 
   const handleReconnect = (server?: string) => {
     void useMcp
@@ -610,88 +532,115 @@ export function McpPopover({
       });
   };
 
-  const allBusy = mcpReconnectPending(reconnecting, cwd);
+  return {
+    enabled,
+    cwd,
+    servers,
+    enabledServers,
+    connectedCount,
+    configError,
+    alert,
+    triggerTone,
+    triggerLabel,
+    nowMs,
+    reconnecting,
+    allBusy: mcpReconnectPending(reconnecting, cwd),
+    handleReconnect,
+  };
+}
+
+/** MCP 二级视图：内嵌在会话状态单浮层中，统一返回顶栏与圆角行样式。 */
+export function McpPanel({
+  status,
+  onBack,
+  onClose,
+}: {
+  status: McpStatusModel;
+  onBack: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const {
+    cwd,
+    servers,
+    enabledServers,
+    connectedCount,
+    configError,
+    nowMs,
+    reconnecting,
+    allBusy,
+    handleReconnect,
+  } = status;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+    <div className="flex max-h-[min(70vh,var(--radix-popover-content-available-height))] flex-col">
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle px-2.5">
         <button
           type="button"
-          className={cn(
-            "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-ui transition-colors hover:bg-accent hover:text-foreground data-[state=open]:bg-accent",
-            triggerTone,
-          )}
-          title={t("pop.mcp")}
+          onClick={onBack}
+          aria-label={t("common.back")}
+          title={t("common.back")}
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          {configError || failedCount > 0 ? (
-            <AlertCircleIcon className="size-3 shrink-0" />
-          ) : connectingServers.length > 0 || reconnectingCount > 0 ? (
-            <Loader2Icon className="size-3 shrink-0 animate-spin" />
-          ) : (
-            <span className="size-1.5 shrink-0 rounded-full bg-success" />
-          )}
-          <span className="font-mono text-xs tabular-nums">MCP {triggerLabel}</span>
+          <ChevronLeftIcon className="size-3.5" />
         </button>
-      </PopoverTrigger>
-      <PopoverContent side={side} align={align} sideOffset={8} className="w-96 p-0">
-        <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2">
-          <span className="text-ui font-medium text-foreground">MCP</span>
+        <span className="text-ui font-medium text-foreground">MCP</span>
+        {enabledServers.length > 0 && (
+          <span className="font-mono text-2xs tabular-nums text-text-tertiary">
+            {connectedCount}/{enabledServers.length}
+          </span>
+        )}
+        <div className="ml-auto flex items-center gap-0.5">
           {enabledServers.length > 0 && (
-            <span className="font-mono text-2xs tabular-nums text-text-tertiary">
-              {connectedCount}/{enabledServers.length}
-            </span>
-          )}
-          <div className="ml-auto flex items-center gap-1">
-            {enabledServers.length > 0 && (
-              <button
-                type="button"
-                disabled={allBusy}
-                onClick={() => handleReconnect()}
-                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-              >
-                <RefreshCwIcon className={cn("size-3", allBusy && "animate-spin")} />
-                <span>{t("pop.mcp_reconnect_all")}</span>
-              </button>
-            )}
             <button
               type="button"
-              onClick={() => {
-                setOpen(false);
-                openSettings("mcp");
-              }}
-              className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground"
-              title={t("pop.mcp_settings")}
-              aria-label={t("pop.mcp_settings")}
+              disabled={allBusy}
+              onClick={() => handleReconnect()}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
             >
-              <Settings2Icon className="size-3.5" />
+              <RefreshCwIcon className={cn("size-3", allBusy && "animate-spin")} />
+              <span>{t("pop.mcp_reconnect_all")}</span>
             </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              openSettings("mcp");
+            }}
+            className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground"
+            title={t("pop.mcp_settings")}
+            aria-label={t("pop.mcp_settings")}
+          >
+            <Settings2Icon className="size-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {configError && (
+          <div className="border-b border-border-subtle bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {t("pop.mcp_config_err_detail", { error: configError })}
           </div>
-        </div>
-        <div className="max-h-[70vh] overflow-y-auto">
-          {configError && (
-            <div className="border-b border-border-subtle bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {t("pop.mcp_config_err_detail", { error: configError })}
-            </div>
-          )}
-          {servers.length === 0 ? (
-            <div className="px-3 py-5 text-center text-xs text-text-tertiary">
-              {t("pop.mcp_empty")}
-            </div>
-          ) : (
-            <div className="divide-y divide-border-subtle">
-              {servers.map((server) => (
-                <McpServerRow
-                  key={server.name}
-                  server={server}
-                  nowMs={nowMs}
-                  busy={mcpReconnectPending(reconnecting, cwd, server.name)}
-                  onReconnect={(name) => handleReconnect(name)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      </PopoverContent>
-    </Popover>
+        )}
+        {servers.length === 0 ? (
+          <div className="px-4 py-10 text-center text-xs text-text-tertiary">
+            {t("pop.mcp_empty")}
+          </div>
+        ) : (
+          <div className="space-y-0.5 p-1.5">
+            {servers.map((server) => (
+              <McpServerRow
+                key={server.name}
+                server={server}
+                nowMs={nowMs}
+                busy={mcpReconnectPending(reconnecting, cwd, server.name)}
+                onReconnect={(name) => handleReconnect(name)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

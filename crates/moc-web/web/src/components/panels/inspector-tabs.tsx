@@ -2,6 +2,7 @@
 
 import {
   ArrowUpIcon,
+  ChevronLeftIcon,
   CircleXIcon,
   Loader2Icon,
   PlusIcon,
@@ -25,53 +26,20 @@ import {
 } from "@/components/ui/select";
 import { formatDuration, relativeTime } from "@/lib/format";
 import { type MsgKey, useT } from "@/lib/i18n";
-import { modelName } from "@/lib/models";
+import { compactTokens, modelCost, modelName, sessionCost } from "@/lib/models";
+import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage";
+import { type FetchState, useFetch } from "@/lib/use-fetch";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type {
-  AgentInfo,
-  AgentListResult,
-  AgentStatus,
-  ModelUsageSummary,
-  SessionUsageResult,
-} from "@/protocol/types";
+import type { AgentInfo, AgentListResult, AgentStatus, SessionUsageResult } from "@/protocol/types";
 import { useBtw } from "@/store/btw";
+import { selectModels, useConnection } from "@/store/connection";
 import { openAgentTab } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** 进入分页即拉取；`nonce` 变化时重拉。卸载或 key 变化后迟到的结果丢弃。 */
-function useFetch<T>(key: string, load: () => Promise<T>) {
-  const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({
-    data: null,
-    error: null,
-    loading: true,
-  });
-  const [nonce, setNonce] = useState(0);
-  const loadRef = useRef(load);
-  loadRef.current = load;
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: key 与 nonce 都是重拉信号，load 走 ref 取最新
-  useEffect(() => {
-    let alive = true;
-    setState((current) => ({ ...current, loading: true, error: null }));
-    loadRef
-      .current()
-      .then((data) => alive && setState({ data, error: null, loading: false }))
-      .catch(
-        (error) =>
-          alive && setState((current) => ({ ...current, error: errorText(error), loading: false })),
-      );
-    return () => {
-      alive = false;
-    };
-  }, [key, nonce]);
-
-  return { ...state, reload: () => setNonce((value) => value + 1) };
 }
 
 export function PanelEmpty({ title, hint }: { title: string; hint?: string }) {
@@ -99,7 +67,36 @@ function PanelError({ message, onRetry }: { message: string; onRetry: () => void
   );
 }
 
-function SectionBar({ title, children }: { title: ReactNode; children?: ReactNode }) {
+function SectionBar({
+  title,
+  meta,
+  onBack,
+  children,
+}: {
+  title: ReactNode;
+  meta?: ReactNode;
+  onBack?: () => void;
+  children?: ReactNode;
+}) {
+  const t = useT();
+  if (onBack) {
+    return (
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle px-2.5">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label={t("common.back")}
+          title={t("common.back")}
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          <ChevronLeftIcon className="size-3.5" />
+        </button>
+        <span className="text-ui font-medium text-foreground">{title}</span>
+        {meta && <span className="font-mono text-2xs tabular-nums text-text-tertiary">{meta}</span>}
+        <div className="ml-auto flex items-center gap-0.5">{children}</div>
+      </div>
+    );
+  }
   return (
     <div className="flex h-9 items-center justify-between gap-2 px-4">
       <span className="text-xs font-medium text-muted-foreground">{title}</span>
@@ -128,7 +125,7 @@ const AGENT_STATUS: Record<AgentStatus, { label: MsgKey; dot: string }> = {
   failed: { label: "ag.failed", dot: "bg-destructive" },
 };
 
-export function AgentsTab({ sessionId }: { sessionId: string }) {
+export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: () => void }) {
   const t = useT();
   const live = useTranscript((state) => state.bySession[sessionId]?.agents);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
@@ -181,7 +178,7 @@ export function AgentsTab({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex flex-col">
-      <SectionBar title={t("it.agents_n", { n: agents.length })}>
+      <SectionBar title={t("it.agents_n", { n: agents.length })} onBack={onBack}>
         {!isDraft && !readOnly && (
           <IconButton
             label={t("it.spawn")}
@@ -321,101 +318,195 @@ export function AgentsTab({ sessionId }: { sessionId: string }) {
 
 // ---------- 用量 ----------
 
-function Metric({ label, value, className }: { label: string; value: string; className?: string }) {
+function UsageRow({
+  label,
+  value,
+  secondary,
+}: {
+  label: string;
+  value: string;
+  secondary?: string;
+}) {
   return (
-    <div className={cn("rounded-lg bg-muted/60 px-3 py-2", className)}>
-      <div className="text-2xs text-text-tertiary">{label}</div>
-      <div className="mt-0.5 font-mono text-ui tabular-nums text-foreground">{value}</div>
+    <div className="flex h-7 items-center justify-between gap-3 text-xs">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-mono tabular-nums text-foreground">
+        {value}
+        {secondary && <span className="ml-1.5 text-text-tertiary">{secondary}</span>}
+      </span>
     </div>
   );
 }
 
-/** 输出速率（与 TUI `usage_tps` 同口径）：有 gen_ms 优先，否则无 ttft 采样时退回 active_ms。 */
-function outputTps(summary: ModelUsageSummary): string {
-  const output = summary.output_tokens;
-  if (!output) return "—";
-  const genMs = summary.gen_ms ?? 0;
-  const ms = genMs > 0 ? genMs : (summary.ttft_calls ?? 0) === 0 ? summary.active_ms : 0;
-  if (ms <= 0) return "—";
-  return `${((output * 1000) / ms).toFixed(1)} tok/s`;
-}
-
-function UsageCard({ summary, title }: { summary: ModelUsageSummary; title: string }) {
+export function UsageTab({
+  sessionId,
+  usage,
+  onBack,
+}: {
+  sessionId: string;
+  usage: FetchState<SessionUsageResult | null>;
+  onBack?: () => void;
+}) {
   const t = useT();
-  const tokens = (value: number | undefined) => (value ? value.toLocaleString() : "0");
-  return (
-    <section className="space-y-2">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="min-w-0 truncate text-ui font-medium">{title}</span>
-        <span className="shrink-0 text-2xs text-text-tertiary">
-          {t("it.calls", { n: summary.calls })}
-        </span>
-      </div>
-      <div className="grid grid-cols-2 gap-1.5">
-        <Metric label={t("mp.input")} value={tokens(summary.input_tokens)} />
-        <Metric label={t("mp.output")} value={tokens(summary.output_tokens)} />
-        <Metric
-          label={t("mp.cache_read")}
-          value={tokens(summary.cached_input_tokens ?? undefined)}
-        />
-        <Metric
-          label={t("mp.cache_write")}
-          value={tokens(summary.cache_creation_input_tokens ?? undefined)}
-        />
-        <Metric label={t("it.reasoning")} value={tokens(summary.reasoning_tokens ?? undefined)} />
-        <Metric
-          label={t("it.ttft")}
-          value={
-            summary.ttft_calls ? formatDuration((summary.ttft_ms ?? 0) / summary.ttft_calls) : "—"
-          }
-        />
-        <Metric label={t("it.gen_ms")} value={formatDuration(summary.gen_ms ?? 0)} />
-        <Metric label={t("it.active_ms")} value={formatDuration(summary.active_ms)} />
-        <Metric label={t("it.tps")} value={outputTps(summary)} className="col-span-2" />
-      </div>
-    </section>
-  );
-}
-
-export function UsageTab({ sessionId }: { sessionId: string }) {
-  const t = useT();
+  const models = useConnection(selectModels);
   const isDraft = sessionId === "draft-session";
-  const running = useTranscript((state) => state.bySession[sessionId]?.running);
-  const { data, error, loading, reload } = useFetch(`${sessionId}:${String(running)}`, () =>
-    isDraft
-      ? Promise.resolve(null)
-      : rpc.call<SessionUsageResult>("session/usage", { session_id: sessionId }),
+  const { data, error, loading, reload } = usage;
+
+  const header = (
+    <SectionBar
+      title={t("it.usage_title")}
+      meta={data && data.total.calls > 0 ? t("it.calls", { n: data.total.calls }) : undefined}
+      onBack={onBack}
+    >
+      {!isDraft && <RefreshButton loading={loading} onClick={reload} />}
+    </SectionBar>
   );
 
-  if (isDraft) return <PanelEmpty title={t("it.usage_draft")} />;
-  if (error) return <PanelError message={error} onRetry={reload} />;
-  if (!data) return <PanelEmpty title={t("it.usage_loading")} />;
+  if (isDraft) {
+    return (
+      <div className="flex flex-col">
+        {header}
+        <PanelEmpty title={t("pop.usage_empty")} hint={t("it.usage_draft")} />
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="flex flex-col">
+        {header}
+        <PanelError message={error} onRetry={reload} />
+      </div>
+    );
+  }
+  if (!data) {
+    return (
+      <div className="flex flex-col">
+        {header}
+        <PanelEmpty title={t("it.usage_loading")} />
+      </div>
+    );
+  }
+  if (data.total.calls === 0) {
+    return (
+      <div className="flex flex-col">
+        {header}
+        <PanelEmpty title={t("pop.usage_empty")} hint={t("it.usage_draft")} />
+      </div>
+    );
+  }
+
+  const total = data.total;
+  const cost = sessionCost(data, models);
+  const tpsVal = outputTpsValue(total);
+  const tokens = (value: number | undefined) => (value == null ? "—" : value.toLocaleString());
+  const ttft = total.ttft_calls ? formatDuration((total.ttft_ms ?? 0) / total.ttft_calls) : null;
+  const gen = formatDuration(total.gen_ms ?? 0);
+  const active = formatDuration(total.active_ms);
+  const toolMs = data.tool_ms ?? 0;
 
   return (
     <div className="flex flex-col">
-      <SectionBar title={t("it.usage_title")}>
-        <span className="mr-1 font-mono text-2xs text-text-tertiary">
-          {t("it.tool_ms", { n: formatDuration(data.tool_ms ?? 0) })}
-        </span>
-        <RefreshButton loading={loading} onClick={reload} />
-      </SectionBar>
-      <div className="space-y-5 px-4 pb-4">
-        <UsageCard summary={data.total} title={t("it.total")} />
-        {data.models.length > 1 &&
-          data.models.map((summary) => (
-            <UsageCard
-              key={`${summary.source ?? "session"}:${summary.model}`}
-              summary={summary}
-              title={
-                modelName(summary.model) +
-                (summary.source === "sidekick"
-                  ? t("it.src_sidekick")
-                  : summary.source === "subagent"
-                    ? t("it.src_subagent")
-                    : "")
-              }
-            />
-          ))}
+      {header}
+      <div className="space-y-3 p-3">
+        {/* 顶部核心三指标：使用 bg-code 在浅/深色下都与 bg-popover 保持清晰面差 */}
+        <div className="grid grid-cols-3 gap-2 rounded-xl bg-code px-3 py-2.5">
+          <div title={t("pop.estimated_cost")}>
+            <div className="text-2xs text-text-tertiary">{t("pop.usage_est_cost")}</div>
+            <div className="mt-0.5 font-mono text-ui font-medium tabular-nums text-foreground">
+              {formatCost(cost)}
+            </div>
+          </div>
+          <div>
+            <div className="text-2xs text-text-tertiary">{t("pop.usage_cached")}</div>
+            <div className="mt-0.5 font-mono text-ui font-medium tabular-nums text-foreground">
+              {cacheHitRate(data)}
+            </div>
+          </div>
+          <div>
+            <div className="text-2xs text-text-tertiary">{t("pop.usage_speed")}</div>
+            <div className="mt-0.5 font-mono text-ui font-medium tabular-nums text-foreground">
+              {tpsVal ? (
+                <>
+                  {tpsVal}
+                  <span className="text-2xs font-normal text-text-tertiary">/s</span>
+                </>
+              ) : (
+                "—"
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 精简键值明细：省去大量空值占位方块 */}
+        <div className="px-0.5">
+          <UsageRow label={t("mp.input")} value={tokens(total.input_tokens)} />
+          <UsageRow label={t("mp.output")} value={tokens(total.output_tokens)} />
+          <UsageRow
+            label={
+              total.cache_creation_input_tokens
+                ? `${t("mp.cache_read")} / ${t("mp.cache_write")}`
+                : t("mp.cache_read")
+            }
+            value={tokens(total.cached_input_tokens ?? undefined)}
+            secondary={
+              total.cache_creation_input_tokens
+                ? `/ ${total.cache_creation_input_tokens.toLocaleString()}`
+                : undefined
+            }
+          />
+          {total.reasoning_tokens != null && total.reasoning_tokens > 0 && (
+            <UsageRow label={t("it.reasoning")} value={total.reasoning_tokens.toLocaleString()} />
+          )}
+          <UsageRow
+            label={ttft ? `${t("it.ttft")} · ${t("it.gen_ms")}` : t("it.gen_ms")}
+            value={ttft ?? gen}
+            secondary={ttft ? `· ${gen}` : undefined}
+          />
+          <UsageRow
+            label={toolMs > 0 ? `${t("it.active_ms")} · Tool` : t("it.active_ms")}
+            value={active}
+            secondary={toolMs > 0 ? `· ${formatDuration(toolMs)}` : undefined}
+          />
+        </div>
+
+        {data.models.length > 1 && (
+          <div className="space-y-1.5 border-t border-border-subtle pt-2.5">
+            <div className="flex items-center justify-between px-0.5 text-2xs text-text-tertiary">
+              <span>{t("pop.usage_by_model")}</span>
+              <span className="font-mono tabular-nums">{t("it.calls", { n: total.calls })}</span>
+            </div>
+            {data.models.map((summary) => {
+              const rowCost = modelCost(summary, models);
+              return (
+                <div
+                  key={`${summary.source ?? "session"}:${summary.model}`}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-surface-hover px-2.5 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-xs font-medium text-foreground">
+                        {modelName(summary.model)}
+                      </span>
+                      {summary.source && summary.source !== "session" && (
+                        <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-2xs text-text-tertiary">
+                          {summary.source}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 font-mono text-2xs tabular-nums text-text-tertiary">
+                      {compactTokens(summary.input_tokens) || "0"} in ·{" "}
+                      {compactTokens(summary.output_tokens) || "0"} out ·{" "}
+                      {t("it.calls", { n: summary.calls })}
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-foreground">
+                    {rowCost !== null ? formatCost(rowCost) : outputTps(summary)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

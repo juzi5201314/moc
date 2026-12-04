@@ -33,6 +33,10 @@ impl<S: AgentService> ServerDispatch<S> {
                 let params = params_from_value::<SessionInteractionReply>(params)?;
                 value_from(service.session_interaction_reply(ctx, params).await?)
             }
+            <SkillsList as Method>::NAME => {
+                let params = params_from_value::<SkillsList>(params)?;
+                value_from(service.skills_list(ctx, params).await?)
+            }
             <SkillsCompact as Method>::NAME => {
                 let params = params_from_value::<SkillsCompact>(params)?;
                 value_from(service.skills_compact(ctx, params).await?)

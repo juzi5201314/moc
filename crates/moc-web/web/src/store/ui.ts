@@ -53,8 +53,11 @@ export type UiState = {
   focusComposer: number;
   /** 旁路输入框聚焦请求计数。 */
   focusBtw: number;
-  /** 状态条浮层（用量/子代理/MCP）；打开时对应 chip 必须渲染出来。 */
-  statusPopover: { sessionId: string; kind: "usage" | "agents" | "mcp" } | null;
+  /** 会话状态单浮层（总览及 Usage / MCP / Skills / /agents 原地子视图）。 */
+  statusPopover: {
+    sessionId: string;
+    kind: "session" | "usage" | "agents" | "mcp" | "skills";
+  } | null;
   /** 统一上下文总览与来源阅读面板。 */
   contextDialog: string | null;
   /** 主舞台内聚焦查看的子代理路径栈（按根会话 ID 分桶，不持久化）。 */

@@ -121,10 +121,9 @@ pub use lifecycle::{
     BtwTurnSnapshot, BtwTurnStatus, ClientUpdateCapabilities, ClientUpdateCapabilitiesParams,
     HistoryResetReason, InteractionAnswer, InteractionPayload, InteractionResolution,
     LiveGuardNotice, LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot, LiveToolStatus,
-    OperationKind,
-    OperationOutcomeSummary, OperationPhase, PendingInteraction, SessionAttach, SessionAttachMode,
-    SessionAttachParams, SessionAttachResult, SessionAttachSnapshotPayload, SessionDetach,
-    SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
+    OperationKind, OperationOutcomeSummary, OperationPhase, PendingInteraction, SessionAttach,
+    SessionAttachMode, SessionAttachParams, SessionAttachResult, SessionAttachSnapshotPayload,
+    SessionDetach, SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
     SessionInteractionReplyResult, SessionRunState, SessionSnapshot, SessionStatusSummary,
     SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
     SkillsCompactSnapshot, SkillsCompactStatePhase,
@@ -185,8 +184,9 @@ pub use session::{
     TranscriptChildCall, TranscriptEntry, UsageSource,
 };
 pub use skills::{
-    SkillsCancel, SkillsCompact, SkillsCompactAction, SkillsCompactParams, SkillsCompactResult,
-    SkillsProgress, SkillsProgressParams,
+    SkillInfo, SkillsCancel, SkillsCompact, SkillsCompactAction, SkillsCompactParams,
+    SkillsCompactResult, SkillsList, SkillsListParams, SkillsListResult, SkillsProgress,
+    SkillsProgressParams,
 };
 pub use todo::{TodoItem, TodoPhase, TodoStatus, parse_todos, render_todos};
 pub use update::{

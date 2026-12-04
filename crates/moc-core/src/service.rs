@@ -223,6 +223,7 @@ mod plugin_api;
 mod resource_api;
 mod session_api;
 mod session_config;
+mod skills_api;
 mod usage;
 mod workflow_api;
 

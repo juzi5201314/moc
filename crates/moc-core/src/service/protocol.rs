@@ -31,11 +31,11 @@ use moc_protocol::methods::{
     SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
     SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
     SessionLoadResult, SessionNewParams, SessionPlanApprove, SessionPlanApproveParams,
-    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanReviseParams,
-    SessionPlanReviseResult, SessionPrompt, SessionReask, SessionReaskParams, SessionRedoParams,
-    SessionRenameParams, SessionRetry, SessionRetryParams, SessionRewindParams,
-    SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
-    SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
+    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult,
+    SessionPlanReviseParams, SessionPlanReviseResult, SessionPrompt, SessionReask,
+    SessionReaskParams, SessionRedoParams, SessionRenameParams, SessionRetry, SessionRetryParams,
+    SessionRewindParams, SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams,
+    SessionSetEngineParams, SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
     SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, UnsteerParams,
     UnsteerResult, WebStateDocument, WebStateGetParams, WebStateSaveParams,
@@ -285,20 +285,28 @@ impl AgentService for Core {
             .map_err(to_rpc)
     }
 
+    async fn skills_list(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::SkillsListParams,
+    ) -> Result<moc_protocol::SkillsListResult, RpcError> {
+        super::skills_api::list(self, params).await
+    }
     async fn skills_compact(
         &self,
         ctx: RequestContext,
         params: moc_protocol::SkillsCompactParams,
     ) -> Result<moc_protocol::SkillsCompactResult, RpcError> {
         if let Some(sid) = params.session_id.as_deref() {
-            self.inner.ensure_control_allowed(ctx.connection_id(), sid)?;
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), sid)?;
         }
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_skills_internal(
-                params.session_id.clone(),
-                &self.inner.shutdown,
-            )?,
+            None => self
+                .inner
+                .operations
+                .try_admit_skills_internal(params.session_id.clone(), &self.inner.shutdown)?,
         };
         let cancel = guard.cancel.clone();
         let inner = Arc::clone(&self.inner);
@@ -1240,8 +1248,11 @@ impl AgentService for Core {
             hub,
         );
         let cancel = guard.cancel.clone();
-        self.run_operation(cancel, bash::run(Arc::clone(&self.inner), op, guard, params))
-            .await
+        self.run_operation(
+            cancel,
+            bash::run(Arc::clone(&self.inner), op, guard, params),
+        )
+        .await
     }
 
     async fn session_btw(

@@ -150,6 +150,7 @@ fn register_all(
     client::<ResourceList>(generator, client_map);
     client::<ResourceRead>(generator, client_map);
     // skills.rs
+    client::<SkillsList>(generator, client_map);
     client::<SkillsCompact>(generator, client_map);
     client::<SkillsCancel>(generator, client_map);
     server_notification::<SkillsProgress>(generator, server_ntf);
@@ -624,10 +625,8 @@ fn sort_json(value: Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.into_iter().map(sort_json).collect()),
         Value::Object(map) => {
-            let mut entries: Vec<(String, Value)> = map
-                .into_iter()
-                .map(|(k, v)| (k, sort_json(v)))
-                .collect();
+            let mut entries: Vec<(String, Value)> =
+                map.into_iter().map(|(k, v)| (k, sort_json(v))).collect();
             entries.sort_by(|a, b| a.0.cmp(&b.0));
             let mut out = serde_json::Map::with_capacity(entries.len());
             for (k, v) in entries {

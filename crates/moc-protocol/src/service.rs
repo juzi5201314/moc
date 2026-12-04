@@ -32,33 +32,33 @@ use crate::methods::{
     AgentSpawnResult, AgentStopParams, AgentStopResult, AgentWaitParams, AgentWaitResult,
     BrowserControlParams, BrowserControlResult, BrowserProbeParams, BrowserProbeResult,
     BrowserResetProfileParams, BrowserResetProfileResult, BrowserTestParams, BrowserTestResult,
-    BtwCancelParams, BtwCancelResult, BtwParams, BtwResult, ChartAnalyzeParams,
-    ChartAnalyzeResult, ClientUpdateCapabilitiesParams, CompactResult, ConfigGetParams,
-    ConfigGetResult, ContextContentResult, ContextUsageResult, Empty, EmptyParams,
-    FsCreateDirParams, FsCreateDirResult, FsCreateFileParams, FsCreateFileResult, FsDeleteParams,
-    FsListDirParams, FsListDirResult, FsReadFileParams, FsReadFileResult, FsRenameParams,
-    FsRenameResult, FsWriteFileParams, FsWriteFileResult, InitializeParams, InitializeResult,
-    JobListParams, JobListResult, JobOutputParams, JobOutputResult, JobResult, JobTarget,
-    McpListParams, McpReconnectParams, McpStatusSnapshot, PluginListParams, PluginListResult,
-    PluginReloadParams, PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult,
-    PromptParams, PromptResult, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspectParams, ResourceInspectResult, ResourceListParams, ResourceListResult,
-    ResourceReadParams, ResourceReadResult, SessionAttachParams, SessionAttachResult,
-    SessionCancelParams, SessionCancelResult, SessionCompactParams, SessionContextContentParams,
-    SessionContextParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
-    SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
-    SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
-    SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApproveParams,
-    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
-    SessionPlanReviseParams, SessionPlanReviseResult, SessionReaskParams, SessionRedoParams,
-    SessionRenameParams, SessionRetryParams, SessionRewindParams, SessionSearchParams,
-    SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
-    SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
-    SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
-    SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
-    WebStateDocument, WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
-    WorkspaceGitBranchResult, WorkspaceGitBranchesParams, WorkspaceGitBranchesResult,
-    WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
+    BtwCancelParams, BtwCancelResult, BtwParams, BtwResult, ChartAnalyzeParams, ChartAnalyzeResult,
+    ClientUpdateCapabilitiesParams, CompactResult, ConfigGetParams, ConfigGetResult,
+    ContextContentResult, ContextUsageResult, Empty, EmptyParams, FsCreateDirParams,
+    FsCreateDirResult, FsCreateFileParams, FsCreateFileResult, FsDeleteParams, FsListDirParams,
+    FsListDirResult, FsReadFileParams, FsReadFileResult, FsRenameParams, FsRenameResult,
+    FsWriteFileParams, FsWriteFileResult, InitializeParams, InitializeResult, JobListParams,
+    JobListResult, JobOutputParams, JobOutputResult, JobResult, JobTarget, McpListParams,
+    McpReconnectParams, McpStatusSnapshot, PluginListParams, PluginListResult, PluginReloadParams,
+    PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult, PromptParams, PromptResult,
+    ResourceCompleteParams, ResourceCompleteResult, ResourceInspectParams, ResourceInspectResult,
+    ResourceListParams, ResourceListResult, ResourceReadParams, ResourceReadResult,
+    SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
+    SessionCompactParams, SessionContextContentParams, SessionContextParams, SessionDeleteParams,
+    SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
+    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
+    SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
+    SessionLoadResult, SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult,
+    SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams,
+    SessionPlanReviseResult, SessionReaskParams, SessionRedoParams, SessionRenameParams,
+    SessionRetryParams, SessionRewindParams, SessionSearchParams, SessionSearchResult,
+    SessionSetAutonomyParams, SessionSetEngineParams, SessionSetFastModeParams,
+    SessionSetModelParams, SessionSetModelResult, SessionSetPermissionParams, SessionUnloadParams,
+    SessionUnlockParams, SessionUpdateMethod, SessionUpdateParams, SessionUsageParams,
+    SessionUsageResult, UnsteerParams, UnsteerResult, WebStateDocument, WebStateGetParams,
+    WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
+    WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
+    WorkspaceGitSwitchResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -219,6 +219,15 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: crate::ConfigAction,
     ) -> impl Future<Output = Result<crate::ConfigReply, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 读取当前会话或草稿工作区的可用技能与加载状态。
+    fn skills_list(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SkillsListParams,
+    ) -> impl Future<Output = Result<crate::SkillsListResult, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 

@@ -1,8 +1,45 @@
-//! 技能摘要维护：独立请求，不创建会话或追加聊天历史。
+//! 技能目录查询与摘要维护：独立请求，不创建会话或追加聊天历史。
 
 use crate::method::{ClientRequest, Method, ServerNotification};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+/// 读取已有会话或草稿工作区的技能目录，不创建会话。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsListParams {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    /// SKILL.md 的真实路径，草稿也可通过文件面板查看。
+    pub path: String,
+    pub model_invocable: bool,
+    /// 正文已加载；目录可用不等于正文已进入上下文。
+    pub loaded: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillsListResult {
+    pub skills: Vec<SkillInfo>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkillsList;
+impl Method for SkillsList {
+    const NAME: &'static str = "skills/list";
+    type Params = SkillsListParams;
+    type Result = SkillsListResult;
+    crate::method::json_codec!();
+}
+impl ClientRequest for SkillsList {}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -20,7 +20,7 @@ import { useUi } from "@/store/ui";
 import { ComposerBar } from "./composer-bar";
 import { GitBranchPicker } from "./git-branch-picker";
 import { InspectorToggle, SidebarReveal } from "./session-header";
-import { McpPopover } from "./status-popovers";
+import { SessionStatusPopover } from "./session-status-popover";
 
 function WorkspaceSwitch({ sessionId }: { sessionId: string }) {
   const t = useT();
@@ -119,7 +119,7 @@ export function WelcomeView({ sessionId }: { sessionId: string }) {
           <ComposerBar sessionId={sessionId} inline />
           <div className="mt-1 flex flex-wrap items-center justify-between gap-2 px-1">
             <WorkspaceSwitch sessionId={sessionId} />
-            <McpPopover sessionId={sessionId} cwd={cwd} side="bottom" align="end" />
+            <SessionStatusPopover sessionId={sessionId} cwd={cwd} side="bottom" variant="welcome" />
           </div>
         </div>
       </div>

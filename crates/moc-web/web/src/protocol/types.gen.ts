@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: aa0f1d18a6d166be
+// schema sha256: af3c66802c1fc0fe
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -7191,6 +7191,24 @@ export interface SessionWorkflowSetRoleModelParams {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillInfo".
+ */
+export interface SkillInfo {
+  description: string;
+  /**
+   * 正文已加载；目录可用不等于正文已进入上下文。
+   */
+  loaded: boolean;
+  model_invocable: boolean;
+  name: string;
+  /**
+   * SKILL.md 的真实路径，草稿也可通过文件面板查看。
+   */
+  path: string;
+  source: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillsCompactParams".
  */
 export interface SkillsCompactParams {
@@ -7201,6 +7219,23 @@ export interface SkillsCompactParams {
    * 已有会话使用其模型与目录；留空时只使用草稿参数，不创建会话。
    */
   session_id?: string | null;
+}
+/**
+ * 读取已有会话或草稿工作区的技能目录，不创建会话。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillsListParams".
+ */
+export interface SkillsListParams {
+  cwd?: string | null;
+  session_id?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillsListResult".
+ */
+export interface SkillsListResult {
+  skills: SkillInfo[];
 }
 /**
  * Steering 在下一安全工具边界加入当前提示；队列由前端等待前一次提示完成后提交。

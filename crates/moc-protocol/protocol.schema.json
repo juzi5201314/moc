@@ -10290,6 +10290,39 @@
       ],
       "type": "object"
     },
+    "SkillInfo": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "loaded": {
+          "description": "正文已加载；目录可用不等于正文已进入上下文。",
+          "type": "boolean"
+        },
+        "model_invocable": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "description": "SKILL.md 的真实路径，草稿也可通过文件面板查看。",
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "source",
+        "path",
+        "model_invocable",
+        "loaded"
+      ],
+      "type": "object"
+    },
     "SkillsCompactAction": {
       "enum": [
         "missing",
@@ -10453,6 +10486,41 @@
         "failed"
       ],
       "type": "string"
+    },
+    "SkillsListParams": {
+      "additionalProperties": false,
+      "description": "读取已有会话或草稿工作区的技能目录，不创建会话。",
+      "properties": {
+        "cwd": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SkillsListResult": {
+      "properties": {
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/SkillInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "skills"
+      ],
+      "type": "object"
     },
     "SteerParams": {
       "additionalProperties": false,
@@ -13247,6 +13315,15 @@
           "$ref": "#/$defs/SkillsCompactResult"
         },
         "type": "SkillsCompact"
+      },
+      "skills/list": {
+        "params": {
+          "$ref": "#/$defs/SkillsListParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SkillsListResult"
+        },
+        "type": "SkillsList"
       },
       "web/state": {
         "params": {

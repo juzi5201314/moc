@@ -1,7 +1,7 @@
 // 模型 selector 的纯函数：`provider/model[:level]` ↔ 模型条目与思考等级。
 
 import { t } from "@/lib/i18n";
-import type { ModelInfo, SessionUsageResult } from "@/protocol/types";
+import type { ModelInfo, ModelUsageSummary, SessionUsageResult } from "@/protocol/types";
 
 export type ParsedSelector = { model?: ModelInfo; id: string; level?: string };
 
@@ -82,21 +82,29 @@ export function compactTokens(value: number | undefined): string {
   return `${Math.round(value / 1000)}K`;
 }
 
-/**
- * 会话累计费用（美元），与 TUI 状态栏同一算法：每行按各自模型定价折算，
- * `input_tokens` 已含缓存命中，命中部分按缓存价（无缓存价退回输入价）；无定价的行按 0 计。
- */
-export function sessionCost(usage: SessionUsageResult, models: ModelInfo[]): number {
+/** 单行模型调用估算费用（美元）；未配置价格时返回 null。 */
+export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number | null {
+  const pricing = parseSelector(row.model, models).model?.pricing;
+  if (!pricing) return null;
+  const cached = row.cached_input_tokens ?? 0;
+  const written = row.cache_creation_input_tokens ?? 0;
+  return (
+    (Math.max(0, row.input_tokens - cached - written) * pricing.input +
+      cached * (pricing.cache_read ?? pricing.input) +
+      written * (pricing.cache_write ?? pricing.input) +
+      row.output_tokens * pricing.output) /
+    1e6
+  );
+}
+
+/** 会话估算费用（美元）；有调用的任一模型未配置价格时不显示不完整总价。 */
+export function sessionCost(usage: SessionUsageResult, models: ModelInfo[]): number | null {
+  if (usage.models.length === 0) return null;
   let total = 0;
   for (const row of usage.models) {
-    const pricing = parseSelector(row.model, models).model?.pricing;
-    if (!pricing) continue;
-    const cached = row.cached_input_tokens ?? 0;
-    total +=
-      (Math.max(0, row.input_tokens - cached) * pricing.input +
-        cached * (pricing.cache_read ?? pricing.input) +
-        row.output_tokens * pricing.output) /
-      1e6;
+    const cost = modelCost(row, models);
+    if (cost === null) return null;
+    total += cost;
   }
   return total;
 }

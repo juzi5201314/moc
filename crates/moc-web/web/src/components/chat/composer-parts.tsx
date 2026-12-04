@@ -1,4 +1,4 @@
-// Composer 的小部件：状态条（任务 / 提示 + 改动、子代理、费用）、待发队列、会话选项（权限 / 自主程度 / 引擎）、计划开关、上下文圆环、补全菜单。
+// Composer 的小部件：状态条（任务 / 提示 + 改动、会话速率与状态浮层）、待发队列、会话选项（权限 / 自主程度 / 引擎）、计划开关、上下文圆环、补全菜单。
 
 import {
   CheckCircle2Icon,
@@ -51,17 +51,10 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AUTONOMY } from "@/lib/autonomy";
 import { type MsgKey, useT } from "@/lib/i18n";
-import { sessionCost } from "@/lib/models";
 import { cn } from "@/lib/utils";
-import { rpc } from "@/protocol/client";
-import type {
-  SessionEngine,
-  SessionPermission,
-  SessionUsageResult,
-  TodoItem,
-} from "@/protocol/types";
+import type { SessionEngine, SessionPermission, TodoItem } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
-import { selectModels, useConnection } from "@/store/connection";
+import { useConnection } from "@/store/connection";
 import {
   setSessionAutonomy,
   setSessionEngine,
@@ -71,8 +64,7 @@ import {
 import { usePanel } from "@/store/panel";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
-import { useUi } from "@/store/ui";
-import { AgentsPopover, McpPopover, UsagePopover } from "./status-popovers";
+import { SessionStatusPopover } from "./session-status-popover";
 
 export function ShellModeNotice({
   text,
@@ -232,37 +224,10 @@ function useTip(sessionId: string, running: boolean) {
   };
 }
 
-/** 会话累计费用：进入会话与每轮结束后重读 `session/usage`；没有定价或没有调用时为 0。 */
-function useSessionCost(sessionId: string, running: boolean): number {
-  const models = useConnection(selectModels);
-  const [usage, setUsage] = useState<{ sessionId: string; result: SessionUsageResult } | null>(
-    null,
-  );
-  const isDraft = sessionId === "draft-session";
-
-  useEffect(() => {
-    if (isDraft || running) return;
-    let alive = true;
-    rpc
-      .call<SessionUsageResult>("session/usage", { session_id: sessionId })
-      .then((result) => alive && setUsage({ sessionId, result }))
-      .catch(() => alive && setUsage(null));
-    return () => {
-      alive = false;
-    };
-  }, [isDraft, running, sessionId]);
-
-  return usage?.sessionId === sessionId ? sessionCost(usage.result, models) : 0;
-}
-
-function formatCost(value: number): string {
-  return value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`;
-}
-
 /**
  * 托盘顶部 36px 状态条：左侧有任务时显示任务进度（可展开清单），右侧显示本会话改动；
- * 没有任务但有改动时左侧显示改动汇总、右侧「查看变更」；都没有时显示随机提示。
- * 后台子代理与会话费用始终排在最右，各自有值才出现。
+ * 没有任务但有改动时左侧显示改动汇总；都没有时显示随机提示。
+ * 右侧保留 `xx tps` 会话状态入口，用量及 MCP / Skills 收入单浮层。
  */
 export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos: TodoItem[] }) {
   const t = useT();
@@ -270,7 +235,6 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
   const running = Boolean(view?.running);
   const [open, setOpen] = useState(false);
   const { tip, canRefresh, refresh: refreshTip } = useTip(sessionId, running);
-  const cost = useSessionCost(sessionId, running);
 
   const changes = useMemo(() => {
     const paths = new Set<string>();
@@ -286,21 +250,12 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
     }
     return { files: paths.size, added, removed };
   }, [view?.diffs]);
-  const agents = Object.values(view?.agents ?? {}).filter(
-    (agent) => agent.status === "running" || agent.status === "queued",
-  ).length;
-
   const done = todos.filter((item) => item.status === "completed").length;
   const allDone = todos.length > 0 && done === todos.length;
   const inProgress = todos.find((item) => item.status === "in_progress");
   const current = inProgress ?? todos.find((item) => item.status !== "completed");
   const inspect = () =>
     usePanel.getState().openTab(sessionId, { kind: "changes" }, { preview: false });
-  const agentTotal = Object.keys(view?.agents ?? {}).length;
-  const popoverKind = useUi((state) => state.statusPopover);
-  const popoverOpen = popoverKind?.sessionId === sessionId ? popoverKind.kind : null;
-  const usageOpen = popoverOpen === "usage";
-  const agentsOpen = popoverOpen === "agents";
 
   // 托盘顶部有 6px 内边距，而状态条下方紧贴白卡；行内容用 6px 底部 padding 上移 3px，
   // 在 42px 可视灰条中垂直居中，同时保持 36px 行高、卡片位置与托盘总高度不变。
@@ -387,11 +342,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
             />
           </button>
         )}
-        <McpPopover sessionId={sessionId} />
-        {(agents > 0 || agentTotal > 0 || agentsOpen) && (
-          <AgentsPopover sessionId={sessionId} running={agents} total={agentTotal} />
-        )}
-        {(cost > 0 || usageOpen) && <UsagePopover sessionId={sessionId} label={formatCost(cost)} />}
+        <SessionStatusPopover sessionId={sessionId} />
       </div>
       {open && todos.length > 0 && (
         <ul className="max-h-48 space-y-0.5 overflow-y-auto px-5 pt-0.5 pb-2 text-ui">
