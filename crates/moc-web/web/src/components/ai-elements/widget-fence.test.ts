@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { buildStandaloneHtml, buildWidgetDocument, readWidgetTokens } from "./widget-document";
 import { isWidgetArtifactUri, sanitizeFilename, splitWidgetParts } from "./widget-fence";
@@ -246,5 +247,119 @@ describe("widget-fence 与文档组装", () => {
     expect(isWidgetArtifactUri("artifact://widgets/a..b.html")).toBe(false);
     expect(isWidgetArtifactUri("artifact://widgets/sub/x.html")).toBe(false);
     expect(isWidgetArtifactUri("file:///etc/passwd")).toBe(false);
+  });
+
+  it("桥接脚本忽略浏览器扩展来源的报错，并保留组件自身及混合调用栈报错", () => {
+    const html = buildWidgetDocument("<div>ok</div>", {
+      id: "w-ext-filter",
+      dark: false,
+      tokens: readWidgetTokens(false),
+      lang: "zh-CN",
+      tailwind: false,
+    });
+    const match = /<script id="moc-widget-bridge">([\s\S]*?)<\/script>/.exec(html);
+    expect(match).not.toBeNull();
+
+    const listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
+    const posted: unknown[] = [];
+    const docRoot = { dataset: {} as Record<string, string>, style: { colorScheme: "" } };
+    const win: Record<string, unknown> = {
+      parent: { postMessage: (msg: unknown) => posted.push(msg) },
+      innerHeight: 200,
+      scrollY: 0,
+      addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      dispatchEvent: () => true,
+      requestAnimationFrame: () => 1,
+    };
+    const ctx = {
+      window: win,
+      document: {
+        readyState: "complete",
+        documentElement: docRoot,
+        head: null,
+        body: null,
+        getElementById: () => null,
+        addEventListener: () => {},
+      },
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: () => 1,
+    };
+    vm.runInNewContext(match?.[1] ?? "", ctx);
+
+    const emit = (type: string, event: Record<string, unknown>) => {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    };
+
+    // 1. 纯扩展 unhandledrejection（如 MetaMask inpage.js）与多浏览器扩展错误均应忽略
+    const mmErr = new Error("Failed to connect to MetaMask");
+    mmErr.stack = [
+      "Error: Failed to connect to MetaMask",
+      "    at new Promise (<anonymous>)",
+      "    at Object.connect (chrome-extension://nkbihfbeogaeaoehlefnkodbefgpgknn/scripts/inpage.js:1:12345)",
+      "    at async chrome-extension://nkbihfbeogaeaoehlefnkodbefgpgknn/scripts/inpage.js:1:23456",
+    ].join("\n");
+    emit("unhandledrejection", { reason: mmErr });
+
+    const ffErr = new Error("Firefox extension failure");
+    ffErr.stack = "connect@moz-extension://1234-5678/inpage.js:1:12\n@moz-extension://1234-5678/inpage.js:1:34";
+    emit("unhandledrejection", { reason: ffErr });
+
+    const safariErr = new Error("Safari extension failure");
+    safariErr.stack = "connect@safari-web-extension://ABCD/inpage.js:1:12\nwebkit-masked-url://hidden/\nasyncFunctionResume@[native code]";
+    emit("unhandledrejection", { reason: safariErr });
+
+    emit("error", {
+      message: "Extension sync crash",
+      filename: "chrome-extension://nkbihfbeogaeaoehlefnkodbefgpgknn/scripts/inpage.js",
+      lineno: 1,
+      colno: 99,
+      error: null,
+    });
+
+    const blobExtErr = new Error("Blob extension crash");
+    blobExtErr.stack = "Error: Blob extension crash\n    at blob:chrome-extension://abc/123:1:5";
+    emit("unhandledrejection", { reason: blobExtErr });
+
+    expect(posted.filter((m) => (m as { type?: string }).type === "error")).toHaveLength(0);
+
+    // 2. 扩展包装 API 但调用栈含组件自身帧，以及错误消息文本提及扩展协议的组件报错，均须保留上报
+    const mixedErr = new TypeError("Cannot read properties of null");
+    mixedErr.stack = [
+      "TypeError: Cannot read properties of null",
+      "    at onClick (http://127.0.0.1:7432/widget-host#w-ext-filter:88:12)",
+      "    at wrapped (chrome-extension://abcdef/content.js:42:9)",
+    ].join("\n");
+    emit("unhandledrejection", { reason: mixedErr });
+
+    const msgMentionErr = new Error("Blocked chrome-extension://fake/foo.js");
+    msgMentionErr.stack = [
+      "Error: Blocked chrome-extension://fake/foo.js",
+      "    at run (http://127.0.0.1:7432/widget-host#w-ext-filter:12:4)",
+    ].join("\n");
+    emit("error", {
+      message: msgMentionErr.message,
+      filename: "http://127.0.0.1:7432/widget-host#w-ext-filter",
+      lineno: 12,
+      colno: 4,
+      error: msgMentionErr,
+    });
+
+    const errorPosts = posted.filter((m) => (m as { type?: string }).type === "error");
+    expect(errorPosts).toEqual([
+      { channel: "moc-widget", id: "w-ext-filter", type: "error", message: "Cannot read properties of null" },
+      {
+        channel: "moc-widget",
+        id: "w-ext-filter",
+        type: "error",
+        message: "Blocked chrome-extension://fake/foo.js",
+        line: 12,
+        column: 4,
+      },
+    ]);
   });
 });

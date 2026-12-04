@@ -520,7 +520,51 @@ function bridgeScriptBlock(
     }
   });
 
+  // 屏蔽浏览器扩展注入到沙盒 iframe 的异常（如 MetaMask inpage.js 在 opaque origin 下握手失败），
+  // 仅当错误文件或全部带 URL 的调用栈帧均来自扩展协议时忽略，避免扩展包装 API 时误吞组件自身报错。
+  var EXT_URL_RE = /^(?:blob:)?(?:(?:(?:chrome|moz|safari(?:-web)?|ms-browser|edge|opera)-)?extension|webkit-masked-url):\\/\\//i;
+  var FRAME_URL_RE = /(?:[a-z][a-z0-9+.-]*:\\/\\/|blob:|data:|about:)[^\\s)]+/gi;
+  var V8_FRAME_RE = /^\\s*at\\s+/;
+  var AT_FRAME_RE = /@((?:[a-z][a-z0-9+.-]*:\\/\\/|blob:|data:|about:)[^\\s)]+)/i;
+  var BARE_FRAME_RE = /^\\s*((?:(?:[a-z][a-z0-9+.-]*:\\/\\/|blob:|data:|about:)[^\\s)]+:\\d+(?::\\d+)?|webkit-masked-url:\\/\\/[^\\s)]+))\\s*$/i;
+
+  function isExtensionUrl(url) {
+    return typeof url === "string" && EXT_URL_RE.test(url.trim());
+  }
+
+  function classifyStack(stack) {
+    if (typeof stack !== "string" || !stack) return 0;
+    var lines = stack.split(/\\r?\\n/);
+    var hasExtFrame = false;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var urls = null;
+      if (V8_FRAME_RE.test(line)) {
+        urls = line.match(FRAME_URL_RE);
+      } else {
+        var match = AT_FRAME_RE.exec(line) || BARE_FRAME_RE.exec(line);
+        if (match) urls = [match[1]];
+      }
+      if (!urls) continue;
+      for (var j = 0; j < urls.length; j++) {
+        if (isExtensionUrl(urls[j])) {
+          hasExtFrame = true;
+        } else {
+          return -1;
+        }
+      }
+    }
+    return hasExtFrame ? 1 : 0;
+  }
+
+  function isExtensionError(error, filename) {
+    var stackKind = error && typeof error === "object" ? classifyStack(error.stack) : 0;
+    if (stackKind !== 0) return stackKind > 0;
+    return Boolean(isExtensionUrl(filename) || (error && typeof error === "object" && isExtensionUrl(error.fileName)));
+  }
+
   window.addEventListener("error", function (event) {
+    if (isExtensionError(event.error, event.filename)) return;
     var message = (event.error && event.error.message) ? event.error.message : (event.message || "Script error");
     post({
       type: "error",
@@ -532,6 +576,7 @@ function bridgeScriptBlock(
 
   window.addEventListener("unhandledrejection", function (event) {
     var reason = event.reason;
+    if (isExtensionError(reason, "")) return;
     var message = reason && reason.message ? reason.message : String(reason || "Unhandled promise rejection");
     post({ type: "error", message: String(message) });
   });
