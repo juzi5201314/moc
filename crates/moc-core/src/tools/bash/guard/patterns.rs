@@ -436,6 +436,7 @@ fn collect_command(
         ast::Command::Simple(simple) => {
             let risk = simple_risk(simple, options);
             let exempt_args = !risk.args_are_code && !stdin_fed_to_eval;
+            let exempt_stdin_literals = exempt_args && !risk.stdin_is_code;
             if let Some(prefix) = &simple.prefix {
                 for item in &prefix.0 {
                     match item {
@@ -445,7 +446,7 @@ fn collect_command(
                                 base_offset,
                                 offsets,
                                 redirect,
-                                exempt_args,
+                                exempt_stdin_literals,
                                 options,
                                 spans,
                             );
@@ -491,7 +492,7 @@ fn collect_command(
                                 base_offset,
                                 offsets,
                                 redirect,
-                                exempt_args,
+                                exempt_stdin_literals,
                                 options,
                                 spans,
                             );
@@ -722,7 +723,7 @@ fn collect_redirect(
     base_offset: usize,
     offsets: &Offsets,
     redirect: &ast::IoRedirect,
-    exempt_here_string: bool,
+    exempt_stdin_literals: bool,
     options: &ParserOptions,
     spans: &mut Vec<(usize, usize)>,
 ) {
@@ -748,13 +749,92 @@ fn collect_redirect(
                 base_offset,
                 offsets,
                 word,
-                exempt_here_string,
+                exempt_stdin_literals,
+                options,
+                spans,
+            );
+        }
+        ast::IoRedirect::HereDocument(_, doc) => {
+            collect_heredoc(
+                source,
+                base_offset,
+                offsets,
+                doc,
+                exempt_stdin_literals,
                 options,
                 spans,
             );
         }
         _ => {}
     }
+}
+
+fn collect_heredoc(
+    source: &str,
+    base_offset: usize,
+    offsets: &Offsets,
+    doc: &ast::IoHereDocument,
+    exempt_literals: bool,
+    options: &ParserOptions,
+    spans: &mut Vec<(usize, usize)>,
+) {
+    if !exempt_literals {
+        return;
+    }
+    let Some(loc) = doc.doc.loc.as_ref() else {
+        return;
+    };
+    let (Some(raw_start), Some(raw_end)) =
+        (offsets.byte(loc.start.index), offsets.byte(loc.end.index))
+    else {
+        return;
+    };
+    let Some(raw_slice) = source.get(raw_start..raw_end) else {
+        return;
+    };
+    let Some(body_len) = heredoc_body_len(raw_slice, &doc.doc.value, doc.remove_tabs) else {
+        return;
+    };
+    if body_len == 0 {
+        return;
+    }
+    let body_base = base_offset + raw_start;
+    if !doc.requires_expansion {
+        push_span(spans, body_base, body_base + body_len);
+        return;
+    }
+    let raw_body = &raw_slice[..body_len];
+    let Ok(pieces) = word::parse_heredoc(raw_body, options) else {
+        return;
+    };
+    collect_double_quoted_pieces(raw_body, body_base, &pieces, true, options, spans);
+}
+
+/// 计算 heredoc 正文（不含收尾分隔符行）在原始源码片段 `raw` 中的字节长度。
+/// `brush-parser` 的 `doc.doc.loc` 覆盖至收尾分隔符之后；`<<-` 模式下 `doc.doc.value`
+/// 已剥离行首制表符，按行跳过原始前导 `\t` 以保持偏移与 `source` 严格对齐。
+fn heredoc_body_len(raw: &str, body: &str, remove_tabs: bool) -> Option<usize> {
+    if !remove_tabs {
+        return raw.starts_with(body).then_some(body.len());
+    }
+    let raw_bytes = raw.as_bytes();
+    let body_bytes = body.as_bytes();
+    let (mut ri, mut bi) = (0usize, 0usize);
+    let mut at_line_start = true;
+    while bi < body_bytes.len() {
+        if at_line_start {
+            while ri < raw_bytes.len() && raw_bytes[ri] == b'\t' {
+                ri += 1;
+            }
+        }
+        if ri >= raw_bytes.len() || raw_bytes[ri] != body_bytes[bi] {
+            return None;
+        }
+        at_line_start = raw_bytes[ri] == b'\n';
+        ri += 1;
+        bi += 1;
+    }
+    Some(ri)
 }
 
 fn collect_word(

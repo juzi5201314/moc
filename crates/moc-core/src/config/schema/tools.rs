@@ -209,8 +209,10 @@ impl Default for BashConfig {
                 r"(?i)\b(?:fdisk|sfdisk)\s+/dev/|\bparted\s+(?:-\S+\s+)*/dev/\S+\s+(?:mklabel|mkpart|rm|move|resize|rescue|set)\b|\bsgdisk\b[^;&|]*(?:-Z\b|--zap-all\b)".into(),
                 // 覆写关键系统账户/引导文件。
                 r"(?i)(?:>\s*|\btee\b[^;&|]*?)/etc/(?:passwd|shadow|sudoers|gshadow|fstab)\b".into(),
-                // 命令位置的关机/格式化/磁盘破坏动词；分隔符锚定避免误伤 clang-format 等命令名。
-                r#"(?i)(?:^|[;&|`'"({\n])\s*(?:(?:sudo|doas|pkexec|run0|busybox)\s+)?(?:shutdown|reboot|halt|poweroff|format|diskpart|stop-computer|restart-computer|clear-disk|initialize-disk|remove-partition|format-volume)\b"#.into(),
+                // 命令位置的关机/磁盘破坏动词；分隔符锚定避免误伤 clang-format 等命令名。
+                r#"(?i)(?:^|[;&|`'"({\n])\s*(?:(?:sudo|doas|pkexec|run0|busybox)\s+)?(?:shutdown|reboot|halt|poweroff|diskpart|stop-computer|restart-computer|clear-disk|initialize-disk|remove-partition|format-volume)\b"#.into(),
+                // Windows 磁盘格式化命令 format（要求同行后跟盘符、/开关或 UNC 卷路径，避免误伤 JS/JSON 字段）。
+                r#"(?i)(?:^|[;&|`'"({\n])[ \t]*(?:(?:sudo|doas|pkexec|run0|busybox)[ \t]+)?format(?:\.(?:com|exe))?[ \t]+['"]?(?:[a-z]:|/[a-z]|\\\\)"#.into(),
                 r"(?i)\bsystemctl\s+[^;&|]*\b(?:halt|poweroff|reboot|kexec|soft-reboot)\b".into(),
                 // 销毁存储卷、系统账户、防火墙规则、swap、cron。
                 r"(?i)\b(?:lvremove|vgremove|pvremove|userdel|groupdel|deluser|delgroup)\b|\bcryptsetup\s+(?:luksFormat|luksErase|erase|reencrypt)\b|\bzpool\s+(?:destroy|labelclear)\b|\bzfs\s+destroy\b[^;&|]*-[a-z]*r[a-z]*".into(),

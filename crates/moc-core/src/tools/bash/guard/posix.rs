@@ -210,6 +210,9 @@ impl<'a> Walker<'a> {
                 ast::IoFileRedirectTarget::ProcessSubstitution(_, subshell),
             ) => self.walk_list(&subshell.list),
             ast::IoRedirect::HereString(_, word) => self.scan_word_substitutions(word),
+            ast::IoRedirect::HereDocument(_, doc) if doc.requires_expansion => {
+                self.scan_heredoc_substitutions(&doc.doc.value);
+            }
             _ => {}
         }
     }
@@ -732,7 +735,18 @@ impl<'a> Walker<'a> {
         let Ok(pieces) = word::parse(&word.value, self.options) else {
             return;
         };
-        for piece in &pieces {
+        self.scan_pieces_substitutions(&pieces);
+    }
+
+    fn scan_heredoc_substitutions(&mut self, body: &str) {
+        let Ok(pieces) = word::parse_heredoc(body, self.options) else {
+            return;
+        };
+        self.scan_pieces_substitutions(&pieces);
+    }
+
+    fn scan_pieces_substitutions(&mut self, pieces: &[word::WordPieceWithSource]) {
+        for piece in pieces {
             match &piece.piece {
                 WordPiece::CommandSubstitution(cmd)
                 | WordPiece::BackquotedCommandSubstitution(cmd) => {
@@ -741,14 +755,7 @@ impl<'a> Walker<'a> {
                 }
                 WordPiece::DoubleQuotedSequence(inner)
                 | WordPiece::GettextDoubleQuotedSequence(inner) => {
-                    for sub in inner {
-                        if let WordPiece::CommandSubstitution(cmd)
-                        | WordPiece::BackquotedCommandSubstitution(cmd) = &sub.piece
-                        {
-                            let out = inspect_posix(cmd, self.workspace, self.cwd, self.depth + 1);
-                            self.record_outcome(out);
-                        }
-                    }
+                    self.scan_pieces_substitutions(inner);
                 }
                 _ => {}
             }

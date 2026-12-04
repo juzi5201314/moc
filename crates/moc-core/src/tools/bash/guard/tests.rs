@@ -328,6 +328,11 @@ fn quoted_literals_remain_data_while_eval_contexts_trigger() {
         "echo x # rm -rf /",
         "echo '$(rm -rf /)'",
         "clang-format -i main.c",
+        "cat > /tmp/cdp.mjs <<'EOF'\nconst res = await call(\"Page.captureScreenshot\", { format: \"png\", captureBeyondViewport: false });\nrm -rf /\n$(rm -rf /)\nEOF",
+        "cat <<-'EOF'\n\t// 中文注释\n\trm -rf /\n\tEOF",
+        "cat > /tmp/a.txt <<EOF\nhello $USER\nconst opts = { format: \"png\" };\nEOF",
+        "node -e 'call(\"Page.captureScreenshot\", { format: \"png\", captureBeyondViewport: false })'",
+        "python3 -c 'x = {\"format\": \"json\"}; print(\"format error\")'",
     ] {
         assert_eq!(
             eval_in(
@@ -368,6 +373,14 @@ fn quoted_literals_remain_data_while_eval_contexts_trigger() {
         "echo x > /etc/shadow",
         "shutdown -h now",
         "kill -9 -1",
+        "bash <<'EOF'\nrm -rf /\nEOF",
+        "cat <<'EOF' | bash\nrm -rf /\nEOF",
+        "ssh prod <<'EOF'\nrm -rf /\nEOF",
+        "bash <<EOF\n$(echo 'rm -rf /')\nEOF",
+        "cat <<EOF\n$(rm -rf /)\nEOF",
+        "cat <<-EOF\n\t$(rm -rf /)\n\tEOF",
+        "cat <<EOF\n$(rm -rf /outside/dir)\nEOF",
+        "cat <<EOF\n${x:-$(rm -rf /)}\nEOF",
     ] {
         let verdict = eval_in(
             eval_cmd,
@@ -395,6 +408,10 @@ fn default_deny_patterns_stay_scoped_without_semantic_layer() {
         "chmod -R u+w .",
         "dd if=/dev/sda of=backup.img",
         "clang-format -i main.c",
+        "node -e 'call(\"Page.captureScreenshot\", { format: \"png\" })'",
+        "python3 -c 'print(\"{format}\".format(format=1))'",
+        "python3 -c 'raise ValueError(\"format invalid\")'",
+        "node -e 'const x = { format\n  a: 1 }'",
     ] {
         assert!(
             !pattern_hit(&patterns, allow, Some(ShellKind::Bash)),
@@ -409,6 +426,10 @@ fn default_deny_patterns_stay_scoped_without_semantic_layer() {
         "find / -delete",
         "chmod -R 777 /",
         "FORMAT C:",
+        "format /fs:ntfs d:",
+        "format.com \"D:\"",
+        r"format \\?\Volume{1234}",
+        "cmd /c \"format C:\"",
         "SHUTDOWN /S",
     ] {
         assert!(

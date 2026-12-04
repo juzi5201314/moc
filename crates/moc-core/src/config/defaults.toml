@@ -108,8 +108,10 @@ deny_patterns = [
     "(?i)\\b(?:fdisk|sfdisk)\\s+/dev/|\\bparted\\s+(?:-\\S+\\s+)*/dev/\\S+\\s+(?:mklabel|mkpart|rm|move|resize|rescue|set)\\b|\\bsgdisk\\b[^;&|]*(?:-Z\\b|--zap-all\\b)",
     # 覆写关键系统账户/引导文件。
     "(?i)(?:>\\s*|\\btee\\b[^;&|]*?)/etc/(?:passwd|shadow|sudoers|gshadow|fstab)\\b",
-    # 命令位置的关机/格式化/磁盘破坏动词；Windows 常规删除动词由 safety_guard 按路径分级处理。
-    "(?i)(?:^|[;&|`'\"({\\n])\\s*(?:(?:sudo|doas|pkexec|run0|busybox)\\s+)?(?:shutdown|reboot|halt|poweroff|format|diskpart|stop-computer|restart-computer|clear-disk|initialize-disk|remove-partition|format-volume)\\b",
+    # 命令位置的关机/磁盘破坏动词；Windows 常规删除动词由 safety_guard 按路径分级处理。
+    "(?i)(?:^|[;&|`'\"({\\n])\\s*(?:(?:sudo|doas|pkexec|run0|busybox)\\s+)?(?:shutdown|reboot|halt|poweroff|diskpart|stop-computer|restart-computer|clear-disk|initialize-disk|remove-partition|format-volume)\\b",
+    # Windows 磁盘格式化命令 format（要求同行后跟盘符、/开关或 UNC 卷路径，避免误伤 JS/JSON 的 { format: ... } 等字段）。
+    "(?i)(?:^|[;&|`'\"({\\n])[ \\t]*(?:(?:sudo|doas|pkexec|run0|busybox)[ \\t]+)?format(?:\\.(?:com|exe))?[ \\t]+['\"]?(?:[a-z]:|/[a-z]|\\\\\\\\)",
     "(?i)\\bsystemctl\\s+[^;&|]*\\b(?:halt|poweroff|reboot|kexec|soft-reboot)\\b",
     # 销毁存储卷、系统账户、防火墙规则、swap、cron。
     "(?i)\\b(?:lvremove|vgremove|pvremove|userdel|groupdel|deluser|delgroup)\\b|\\bcryptsetup\\s+(?:luksFormat|luksErase|erase|reencrypt)\\b|\\bzpool\\s+(?:destroy|labelclear)\\b|\\bzfs\\s+destroy\\b[^;&|]*-[a-z]*r[a-z]*",
