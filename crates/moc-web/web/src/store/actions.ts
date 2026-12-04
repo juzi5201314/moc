@@ -376,11 +376,14 @@ export async function approvePlan(
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。
     ...(executionModel ? { execution_model: executionModel } : {}),
-    auto_execute: action !== "reject",
+    auto_execute: action !== "reject" && action !== "restore",
   });
   useTranscript.getState().mutate(sessionId, (view) => {
     const current = view.plans.find((item) => item.plan_id === planId);
-    if (current) current.status = action === "reject" ? "rejected" : "approved";
+    if (!current) return;
+    if (action === "restore") current.status = "submitted";
+    else if (action === "reject") current.status = "rejected";
+    else current.status = "approved";
   });
   const view = useTranscript.getState().bySession[sessionId];
   if (view) {

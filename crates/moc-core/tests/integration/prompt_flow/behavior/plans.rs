@@ -1,6 +1,118 @@
 use super::*;
 
 #[tokio::test]
+async fn rejected_plan_can_be_restored_without_execution_and_survives_reload() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            support::tool_stream(vec![
+                (
+                    "save",
+                    "plan",
+                    serde_json::json!({"title": "可恢复计划", "markdown": "# 计划\n\n1. 保留接口\n"}),
+                ),
+                ("submit", "exit_plan", serde_json::json!({})),
+            ]),
+            "text/event-stream",
+        ))
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let session = h.session_plan(SessionEngine::Standard).await;
+    h.prompt(&session, "提交计划").await;
+    let original = h.load(&session).await.plans.pop().unwrap();
+    let requests_before = upstream.received_requests().await.unwrap().len();
+    let params = |action| SessionPlanApproveParams {
+        session_id: session.clone(),
+        plan_id: original.plan_id.clone(),
+        action,
+        execution_engine: None,
+        execution_model: None,
+        // 即使客户端使用缺省自动执行，状态切换也不能发起模型调用。
+        auto_execute: true,
+    };
+
+    assert!(
+        h.client
+            .call::<SessionPlanApprove>(params(PlanAction::Restore))
+            .await
+            .is_err()
+    );
+    for (action, status, pending) in [
+        (PlanAction::Reject, PlanStatus::Rejected, 0),
+        (PlanAction::Restore, PlanStatus::Submitted, 1),
+    ] {
+        let result = h
+            .client
+            .call::<SessionPlanApprove>(params(action))
+            .await
+            .unwrap();
+        assert!(result.plan_active, "状态切换不改变会话计划模式");
+        assert!(result.auto_prompt.is_none());
+        assert!(result.plan_markdown.is_none());
+        assert!(result.started_operation_id.is_none());
+        let loaded = h.load(&session).await;
+        assert_eq!(loaded.session.pending_plans, pending);
+        let mut expected = original.clone();
+        expected.status = status;
+        assert_eq!(
+            loaded.plans,
+            vec![expected.clone()],
+            "保留计划正文、文件路径、版本与批注"
+        );
+        assert!(h.updates.lock().iter().any(|update| matches!(
+            update, SessionUpdate::PlanUpdated { plan } if plan == &expected
+        )));
+
+        h.client
+            .call::<SessionUnload>(SessionUnloadParams {
+                session_id: session.clone(),
+            })
+            .await
+            .unwrap();
+        let reloaded = h.load(&session).await;
+        assert_eq!(reloaded.plans, vec![expected]);
+        assert_eq!(reloaded.session.pending_plans, pending);
+        // 卸载会关闭事件订阅；重新附着后继续验证恢复操作的推送。
+        support::attach_control(&h.client, &session).await;
+
+        assert!(
+            h.client
+                .call::<SessionPlanApprove>(params(action))
+                .await
+                .is_err(),
+            "重复操作必须拒绝"
+        );
+        if status == PlanStatus::Rejected {
+            assert!(
+                h.client
+                    .call::<SessionPlanApprove>(params(PlanAction::Execute))
+                    .await
+                    .is_err(),
+                "不执行的计划必须先恢复待审"
+            );
+        }
+    }
+    assert_eq!(
+        upstream.received_requests().await.unwrap().len(),
+        requests_before
+    );
+    let mut execute = params(PlanAction::Execute);
+    execute.auto_execute = false;
+    let result = h.client.call::<SessionPlanApprove>(execute).await.unwrap();
+    assert!(result.auto_prompt.is_some(), "恢复待审后仍可显式批准执行");
+    assert_eq!(h.load(&session).await.plans[0].status, PlanStatus::Approved);
+    assert!(
+        h.client
+            .call::<SessionPlanApprove>(params(PlanAction::Restore))
+            .await
+            .is_err(),
+        "已批准计划不能恢复待审"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
 async fn external_workspace_changes_do_not_interrupt_or_enter_prompt_context() {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};

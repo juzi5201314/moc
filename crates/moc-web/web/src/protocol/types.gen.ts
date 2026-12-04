@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 54f960087e77b0df
+// schema sha256: aa0f1d18a6d166be
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -726,13 +726,15 @@ export type PermissionOptionKind = "allow_once" | "allow_session" | "reject_once
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanAction".
  */
-export type PlanAction = "execute" | "execute_compacted" | "execute_new_session" | "reject";
+export type PlanAction =
+  | ("execute" | "execute_compacted" | "execute_new_session" | "reject")
+  | "restore";
 /**
  * 计划生命周期状态。
  *
  * 一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`
  * 提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版
- * （`superseded`）。`approved` / `rejected` 是终态。
+ * （`superseded`）。`approved` 是终态；`rejected` 可由用户恢复为 `submitted`。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanStatus".

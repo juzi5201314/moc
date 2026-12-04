@@ -4,13 +4,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { BRIEF_BODY_ROWS } from "@/lib/tool-view";
 import { applyUpdate, createView, entriesToBlocks } from "@/lib/transcript-model";
+import { rpc } from "@/protocol/client";
 import type { JobInfo, SessionInfo, TranscriptEntry } from "@/protocol/types";
 import * as actions from "@/store/actions";
 import * as fileActions from "@/store/files";
 import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
+import { useSessions } from "@/store/sessions";
 import { getThreadScroll, resolveInitialScrollOffset } from "@/store/thread-scroll";
-import { useTranscript } from "@/store/transcript";
+import { attentionCount, useTranscript } from "@/store/transcript";
 import { ChatThread } from "./chat-thread";
 
 const info: SessionInfo = {
@@ -33,6 +35,72 @@ const toolDetail = usePrefs.getState().toolDetail;
 const widgets = usePrefs.getState().widgets;
 const locale = useI18n.getState().locale;
 
+it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新计划提醒", async () => {
+  useI18n.setState({ locale: "zh" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const view = createView(info);
+  const plan = {
+    plan_id: "plan-toggle",
+    title: "可恢复计划",
+    path: "local://plan-toggle.md",
+    markdown: "# 计划正文",
+    version: 1,
+    status: "submitted" as const,
+  };
+  applyUpdate(view, { type: "plan_submitted", plan });
+  useTranscript.setState({
+    bySession: { [info.id]: view },
+    asks: {
+      [info.id]: [
+        { request_id: "ask-1", prompt_id: "prompt-1", session_id: info.id, questions: [] },
+      ],
+    },
+  });
+  const patchPending = vi.spyOn(useSessions.getState(), "patchPendingPlans");
+  const call = vi
+    .spyOn(rpc, "call")
+    .mockRejectedValueOnce(new Error("保存失败"))
+    .mockResolvedValue({ session_id: info.id, engine: "standard", plan_active: false });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  expect(attentionCount(useTranscript.getState(), info.id)).toBe(2);
+  fireEvent.click(thread.getByRole("button", { name: "不执行" }));
+  await waitFor(() =>
+    expect(thread.getByRole("button", { name: "不执行" }).hasAttribute("disabled")).toBe(false),
+  );
+  expect(attentionCount(useTranscript.getState(), info.id)).toBe(2);
+  expect(thread.queryByRole("button", { name: "恢复待审" })).toBeNull();
+
+  for (const [button, action, pending, nextButton] of [
+    ["不执行", "reject", 0, "恢复待审"],
+    ["恢复待审", "restore", 1, "不执行"],
+  ] as const) {
+    fireEvent.click(thread.getByRole("button", { name: button }));
+    await waitFor(() =>
+      expect(thread.getByRole("button", { name: nextButton }).hasAttribute("disabled")).toBe(false),
+    );
+    expect(call).toHaveBeenLastCalledWith("session/plan_approve", {
+      session_id: info.id,
+      plan_id: plan.plan_id,
+      action,
+      auto_execute: false,
+    });
+    expect(patchPending).toHaveBeenLastCalledWith(info.id, pending);
+    expect(attentionCount(useTranscript.getState(), info.id)).toBe(1 + pending);
+    expect(
+      useTranscript.getState().bySession[info.id].blocks.filter((block) => block.kind === "plan"),
+    ).toHaveLength(1);
+  }
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(useTranscript.getState().bySession[info.id].plans).toEqual([plan]);
+  thread.unmount();
+});
 it.each([
   [false, 1, false],
   [true, 1, false],

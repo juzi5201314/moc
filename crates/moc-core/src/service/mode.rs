@@ -182,6 +182,7 @@ pub(crate) async fn run_plan_approve_with_lock(
         PlanAction::ExecuteCompacted => "execute_compacted",
         PlanAction::ExecuteNewSession => "execute_new_session",
         PlanAction::Reject => "reject",
+        PlanAction::Restore => "restore",
     };
     let plan_id = params.plan_id.clone();
     let auto_execute = params.auto_execute;
@@ -348,12 +349,41 @@ async fn approve_plan_body(
             .ok_or_else(|| RpcError::of(RpcErrorCode::InvalidParams))?;
         (state.metadata(), plan)
     };
-    if plan.status != PlanStatus::Submitted {
+    let restoring = params.action == PlanAction::Restore;
+    let expected_status = if restoring {
+        PlanStatus::Rejected
+    } else {
+        PlanStatus::Submitted
+    };
+    if plan.status != expected_status {
         return Err(RpcError::new(
             RpcErrorCode::InvalidParams.code(),
-            t!("core.mode.plan_done"),
+            if restoring {
+                t!("core.mode.plan_not_rejected")
+            } else {
+                t!("core.mode.plan_done")
+            },
         ));
     }
+
+    if matches!(params.action, PlanAction::Reject | PlanAction::Restore) {
+        let status = if restoring {
+            PlanStatus::Submitted
+        } else {
+            PlanStatus::Rejected
+        };
+        set_plan_status(inner, op, &params.session_id, &plan, status).await?;
+        let info = record.state.lock().await.session_info();
+        return Ok(SessionPlanApproveResult {
+            session_id: params.session_id,
+            engine: info.engine,
+            plan_active: info.plan_active,
+            auto_prompt: None,
+            plan_markdown: None,
+            started_operation_id: None,
+        });
+    }
+
     let config = inner
         .project_config(std::path::Path::new(&state.session.cwd))
         .map_err(to_rpc)?;
@@ -370,19 +400,6 @@ async fn approve_plan_body(
         )
         .await
         .map_err(to_rpc)?;
-    }
-
-    if params.action == PlanAction::Reject {
-        set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Rejected).await?;
-        let info = record.state.lock().await.session_info();
-        return Ok(SessionPlanApproveResult {
-            session_id: params.session_id,
-            engine: info.engine,
-            plan_active: info.plan_active,
-            auto_prompt: None,
-            plan_markdown: None,
-            started_operation_id: None,
-        });
     }
 
     if params.action == PlanAction::ExecuteNewSession {

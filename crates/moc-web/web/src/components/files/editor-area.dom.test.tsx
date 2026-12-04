@@ -1,5 +1,6 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { PlanReview } from "@/components/plan/plan-review";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { FileTarget } from "@/lib/file-target";
 import { clearRefInspectCache } from "@/lib/ref-inspect";
@@ -48,6 +49,39 @@ it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会�
     useFiles.setState(initialFiles);
     usePanel.setState(initialPanel);
   }
+});
+
+it("计划审阅的不执行按钮变为恢复待审，恢复不会触发执行", () => {
+  const plan = {
+    plan_id: "plan-restore",
+    title: "可恢复计划",
+    path: "local://plan-restore.md",
+    markdown: "# 计划正文",
+    version: 1,
+    status: "submitted" as const,
+  };
+  const onAction = vi.fn();
+  const props = { sessionId: "plan-review", plan, onAction, busy: false, actionError: null };
+  const view = render(<PlanReview {...props} />, { wrapper: TooltipProvider });
+  fireEvent.click(view.getByRole("button", { name: "Don't execute" }));
+  expect(onAction).toHaveBeenLastCalledWith(plan, "reject");
+
+  const dismissed = { ...plan, status: "rejected" as const };
+  view.rerender(<PlanReview {...props} plan={dismissed} busy />);
+  expect(view.getByRole("button", { name: "Restore for review" }).hasAttribute("disabled")).toBe(
+    true,
+  );
+  expect(view.queryByRole("button", { name: "Don't execute" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Approve & run" })).toBeNull();
+  expect(view.getByText("计划正文")).toBeTruthy();
+  view.rerender(<PlanReview {...props} plan={dismissed} />);
+  fireEvent.click(view.getByRole("button", { name: "Restore for review" }));
+  expect(onAction).toHaveBeenLastCalledWith(dismissed, "restore");
+
+  view.rerender(<PlanReview {...props} />);
+  expect(view.getByRole("button", { name: "Approve & run" })).toBeTruthy();
+  expect(onAction).toHaveBeenCalledTimes(2);
+  view.unmount();
 });
 
 it("侧栏本地图片与会话图片共用灯箱，切换文件关闭旧预览", async () => {

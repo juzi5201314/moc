@@ -85,7 +85,7 @@ import {
 } from "@/lib/turn";
 import { cn } from "@/lib/utils";
 import type { ImageSource, PermissionRequestParams } from "@/protocol/types";
-import { retrySession } from "@/store/actions";
+import { approvePlan, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { openFile, revealDir } from "@/store/files";
 import { loadOlder, redo, rewind } from "@/store/lifecycle";
@@ -1529,7 +1529,7 @@ const PLAN_STATUS: Record<string, { label: MsgKey; tone: string }> = {
   revised: { label: "planst.revised", tone: "text-warn" },
   superseded: { label: "planst.superseded", tone: "text-text-tertiary" },
   approved: { label: "planst.approved", tone: "text-success" },
-  rejected: { label: "planst.rejected", tone: "text-destructive" },
+  rejected: { label: "planst.rejected", tone: "text-text-tertiary" },
 };
 
 function PlanCard({
@@ -1543,8 +1543,24 @@ function PlanCard({
   const plan = useTranscript((state) =>
     state.bySession[sessionId]?.plans.find((item) => item.plan_id === block.planId),
   );
+  const unavailable = useTranscript((state) => {
+    const view = state.bySession[sessionId];
+    return Boolean(view?.readOnly || view?.running);
+  });
+  const [busy, setBusy] = useState(false);
   const status = PLAN_STATUS[plan?.status ?? "draft"];
   const pending = plan?.status === "submitted";
+  const toggleReview = async () => {
+    if (!plan || busy || unavailable) return;
+    setBusy(true);
+    try {
+      await approvePlan(sessionId, plan.plan_id, pending ? "reject" : "restore");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="flex items-center gap-3 rounded-xl bg-code px-3.5 py-2.5 ring-1 ring-inset ring-border-subtle">
       <ListChecksIcon
@@ -1558,6 +1574,18 @@ function PlanCard({
           <span className={status.tone}>{t(status.label)}</span>
         </div>
       </div>
+      {(pending || plan?.status === "rejected") && (
+        <Button
+          size="sm"
+          variant={pending ? "ghost" : "success"}
+          disabled={busy || unavailable}
+          onClick={() => void toggleReview()}
+          title={t(pending ? "pr.dismiss_hint" : "pr.restore_hint")}
+        >
+          {busy && <Loader2Icon className="animate-spin" />}
+          {t(pending ? "pr.dismiss" : "pr.restore")}
+        </Button>
+      )}
       <Button
         size="sm"
         variant={pending ? "default" : "secondary"}

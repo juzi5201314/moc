@@ -1656,6 +1656,7 @@ pending = { zh = "Pending", en = "Pending" }
 [core.mode]
 plan_done = { zh = "该计划已处理完成", en = "This plan has already been resolved" }
 plan_not_submitted = { zh = "该计划不处于待审阅状态", en = "This plan is not awaiting review" }
+plan_not_rejected = { zh = "仅标记为不执行的计划可以恢复待审", en = "Only a dismissed plan can be restored for review" }
 note_and_review_empty = { zh = "批注与整体意见不能同时为空", en = "Annotations and overall feedback cannot both be empty" }
 notes_too_many = { zh = "批注条数超过上限", en = "Too many annotations" }
 review_too_long = { zh = "整体意见超过长度上限", en = "Overall feedback exceeds the length limit" }

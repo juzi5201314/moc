@@ -34,7 +34,7 @@ pub struct SessionPlanModeParams {
     pub active: bool,
 }
 
-/// `session/plan_approve`：批准或拒绝已提交计划。
+/// `session/plan_approve`：批准、拒绝或恢复计划待审。
 ///
 /// 批准后原地执行退出 plan 模式并保持当前模型；新会话执行缺省继承当前模型，
 /// 也可由 `execution_model` 单独指定。
@@ -86,6 +86,8 @@ pub enum PlanAction {
     ExecuteCompacted,
     ExecuteNewSession,
     Reject,
+    /// 将不执行的计划恢复为待审；不启动执行，也不切换会话模式。
+    Restore,
 }
 
 /// 计划批准后的结果。
@@ -209,7 +211,7 @@ pub struct PlanInfo {
 ///
 /// 一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`
 /// 提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版
-/// （`superseded`）。`approved` / `rejected` 是终态。
+/// （`superseded`）。`approved` 是终态；`rejected` 可由用户恢复为 `submitted`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanStatus {

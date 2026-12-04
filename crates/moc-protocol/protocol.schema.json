@@ -5273,13 +5273,22 @@
     },
     "PlanAction": {
       "description": "用户对计划的处理动作。",
-      "enum": [
-        "execute",
-        "execute_compacted",
-        "execute_new_session",
-        "reject"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "execute",
+            "execute_compacted",
+            "execute_new_session",
+            "reject"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "restore",
+          "description": "将不执行的计划恢复为待审；不启动执行，也不切换会话模式。",
+          "type": "string"
+        }
+      ]
     },
     "PlanAnnotation": {
       "additionalProperties": false,
@@ -5393,7 +5402,7 @@
       "type": "object"
     },
     "PlanStatus": {
-      "description": "计划生命周期状态。\n\n一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`\n提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版\n（`superseded`）。`approved` / `rejected` 是终态。",
+      "description": "计划生命周期状态。\n\n一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`\n提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版\n（`superseded`）。`approved` 是终态；`rejected` 可由用户恢复为 `submitted`。",
       "oneOf": [
         {
           "enum": [

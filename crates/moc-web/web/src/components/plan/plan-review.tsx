@@ -94,7 +94,7 @@ const STATUS_CLASS: Record<PlanInfo["status"], string> = {
   revised: "text-warn",
   superseded: "text-text-tertiary",
   approved: "text-success",
-  rejected: "text-destructive",
+  rejected: "text-text-tertiary",
 };
 
 export function PlanReview({ sessionId, plan, busy, actionError, onAction }: Props) {
@@ -419,79 +419,90 @@ export function PlanReview({ sessionId, plan, busy, actionError, onAction }: Pro
       )}
       {(submitError || actionError) && <Notice tone="error">{submitError ?? actionError}</Notice>}
 
-      {annotatable && (
-        <div className="space-y-2 border-t border-border-subtle pt-3">
+      {(annotatable || plan.status === "rejected") && (
+        <div className="flex flex-col gap-2 border-t border-border-subtle pt-3">
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             <Button
               size="sm"
-              variant="ghost"
-              className="text-ui"
-              onClick={() => onAction(plan, "reject")}
+              variant={annotatable ? "ghost" : "success"}
+              className="mr-auto"
+              onClick={() => onAction(plan, annotatable ? "reject" : "restore")}
               disabled={busy || submitting}
+              title={t(annotatable ? "pr.dismiss_hint" : "pr.restore_hint")}
             >
-              {t("wfa.reject")}
+              {t(annotatable ? "pr.dismiss" : "pr.restore")}
             </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="text-ui"
-              onClick={() => void submit()}
-              disabled={busy || submitting || drafts.length === 0}
-              title={
-                drafts.length === 0 ? t("pr.submit_hint") : t("pr.submit_n", { n: drafts.length })
-              }
-            >
-              {submitting && <Loader2Icon className="animate-spin" />}
-              {t("pr.submit")}
-              {drafts.length > 0 ? ` (${drafts.length})` : ""}
-            </Button>
-            <Button
-              size="sm"
-              className="text-ui"
-              onClick={() => onAction(plan, "execute")}
-              disabled={busy || submitting}
-            >
-              {busy && <Loader2Icon className="animate-spin" />}
-              {t("pr.approve_run")}
-            </Button>
+            {annotatable && (
+              <>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="text-ui"
+                  onClick={() => void submit()}
+                  disabled={busy || submitting || drafts.length === 0}
+                  title={
+                    drafts.length === 0
+                      ? t("pr.submit_hint")
+                      : t("pr.submit_n", { n: drafts.length })
+                  }
+                >
+                  {submitting && <Loader2Icon className="animate-spin" />}
+                  {t("pr.submit")}
+                  {drafts.length > 0 ? ` (${drafts.length})` : ""}
+                </Button>
+                <Button
+                  size="sm"
+                  className="text-ui"
+                  onClick={() => onAction(plan, "execute")}
+                  disabled={busy || submitting}
+                >
+                  {busy && <Loader2Icon className="animate-spin" />}
+                  {t("pr.approve_run")}
+                </Button>
+              </>
+            )}
           </div>
-          <div className="flex items-center justify-end gap-1.5">
-            <ExecutionModelPicker
-              value={executionModel ?? sourceModel}
-              onChange={setExecutionModel}
-              disabled={busy || submitting}
-            />
-            <Select
-              value={executionEngine}
-              onValueChange={(value) => setExecutionEngine(value as SessionEngine)}
-              disabled={busy || submitting}
-            >
-              <SelectTrigger
-                size="sm"
-                title={t("pr.engine_title")}
-                className="gap-1.5 px-2.5 text-ui"
+          {annotatable && (
+            <div className="flex items-center justify-end gap-1.5">
+              <ExecutionModelPicker
+                value={executionModel ?? sourceModel}
+                onChange={setExecutionModel}
+                disabled={busy || submitting}
+              />
+              <Select
+                value={executionEngine}
+                onValueChange={(value) => setExecutionEngine(value as SessionEngine)}
+                disabled={busy || submitting}
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                {EXECUTION_ENGINES.map((engine) => (
-                  <SelectItem key={engine.id} value={engine.id}>
-                    {t(engine.label)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="text-ui"
-              onClick={() => onAction(plan, "execute_new_session", executionEngine, executionModel)}
-              disabled={busy || submitting}
-            >
-              {t("pr.run_new")}
-            </Button>
-          </div>
-          {suggestionCount > 0 && (
+                <SelectTrigger
+                  size="sm"
+                  title={t("pr.engine_title")}
+                  className="gap-1.5 px-2.5 text-ui"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {EXECUTION_ENGINES.map((engine) => (
+                    <SelectItem key={engine.id} value={engine.id}>
+                      {t(engine.label)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="text-ui"
+                onClick={() =>
+                  onAction(plan, "execute_new_session", executionEngine, executionModel)
+                }
+                disabled={busy || submitting}
+              >
+                {t("pr.run_new")}
+              </Button>
+            </div>
+          )}
+          {annotatable && suggestionCount > 0 && (
             <p className="text-right text-2xs text-text-tertiary">
               {t("pr.suggestion_n", { n: suggestionCount })}
             </p>

@@ -394,7 +394,7 @@ export interface PermissionResolvedEvent {
 export interface PlanDecidedEvent {
   atMs: number;
   planId: string;
-  action: "execute" | "execute_compacted" | "execute_new_session" | "reject";
+  action: "execute" | "execute_compacted" | "execute_new_session" | "reject" | "restore";
 }
 
 export interface AgentStartedEvent {
