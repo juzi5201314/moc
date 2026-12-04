@@ -97,7 +97,7 @@ export function ImagePlaygroundSettingsSection() {
           <p role="alert" className="max-w-md text-sm text-destructive">
             {t("sd.load_failed", { error: loadError })}
           </p>
-          <Button size="sm" variant="outline" onClick={() => setReloadTick((n) => n + 1)}>
+          <Button size="sm" variant="secondary" onClick={() => setReloadTick((n) => n + 1)}>
             {t("common.retry")}
           </Button>
         </div>
@@ -182,8 +182,8 @@ export function ImagePlaygroundSettingsSection() {
               />
               <Button
                 size="sm"
-                variant="outline"
-                className="h-8 shrink-0 px-2.5 shadow-none"
+                variant="secondary"
+                className="h-8 shrink-0 px-2.5"
                 onClick={() =>
                   void openStorageDir().catch((err) =>
                     toast.error(t("ip.reveal_failed", { error: String(err) })),

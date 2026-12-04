@@ -89,7 +89,10 @@ export function FeaturesDialog() {
                         </Badge>
                       </td>
                       <td className="py-2 pr-4 whitespace-nowrap">
-                        <Badge variant={row.enabled ? "brand" : "outline"} className="font-normal">
+                        <Badge
+                          variant={row.enabled ? "brand" : "secondary"}
+                          className="font-normal"
+                        >
                           {row.enabled ? t("feat.on") : t("feat.off")}
                         </Badge>
                       </td>

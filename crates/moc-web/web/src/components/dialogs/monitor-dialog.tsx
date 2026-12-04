@@ -92,7 +92,7 @@ function Chart({
   series: Series[];
 }) {
   return (
-    <div className="flex flex-col gap-1.5 rounded-lg border border-border/60 px-3 py-2.5">
+    <div className="flex flex-col gap-1.5 rounded-xl bg-code px-3 py-2.5 ring-1 ring-inset ring-border-subtle">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-xs text-muted-foreground">{title}</span>
         <span className="font-mono text-xs font-medium">{value}</span>

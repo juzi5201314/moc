@@ -224,7 +224,7 @@ export function FontPicker({
             aria-expanded={open}
             aria-label={label}
             title={triggerLabel}
-            className="flex h-8 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-2.5 text-left text-ui transition-colors outline-none hover:bg-surface-hover dark:bg-input/30 dark:hover:bg-input/50"
+            className="flex h-8 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg bg-accent/70 px-2.5 text-left text-ui transition-colors outline-none hover:bg-accent data-[state=open]:bg-accent"
           >
             <span className="min-w-0 truncate">{triggerLabel}</span>
             <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -381,11 +381,11 @@ export function FontPicker({
                 kind === "code" ? t("ss.code_font_placeholder") : t("ss.font_placeholder")
               }
               aria-label={t("ss.font_group_custom")}
-              className="h-7 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 text-xs text-foreground placeholder:text-text-tertiary outline-none dark:bg-input/30"
+              className="h-7 min-w-0 flex-1 rounded-md bg-accent/65 px-2 text-xs text-foreground placeholder:text-text-tertiary outline-none transition-colors hover:bg-accent focus-visible:bg-accent"
             />
             <button
               type="submit"
-              className="inline-flex h-7 shrink-0 items-center rounded-md bg-accent px-2.5 text-xs text-foreground transition-colors hover:bg-accent/80"
+              className="inline-flex h-7 shrink-0 items-center rounded-md bg-success/10 px-2.5 text-xs font-medium text-success transition-colors hover:bg-success/15"
             >
               {t("ss.font_apply")}
             </button>

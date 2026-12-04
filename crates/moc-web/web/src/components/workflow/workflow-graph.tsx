@@ -61,7 +61,7 @@ function PhaseNode({ data }: { data: Record<string, unknown> }) {
   return (
     <Node
       handles={{ target: true, source: true }}
-      className="w-[200px] rounded-2xl border-border bg-card shadow-sm"
+      className="w-[200px] rounded-2xl bg-card ring-1 ring-inset ring-border-subtle"
     >
       <NodeContent className="space-y-2.5">
         <NodeTitle className="flex items-center gap-2 text-ui leading-tight font-medium">
@@ -202,7 +202,7 @@ export function WorkflowGraph({ plan, statusOf, className, onNodeClick }: Workfl
     <ReactFlowProvider initialMinZoom={MIN_ZOOM} initialMaxZoom={MAX_ZOOM}>
       <div
         className={cn(
-          "flex h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card",
+          "flex h-full min-w-0 flex-col overflow-hidden rounded-2xl bg-card ring-1 ring-inset ring-border-subtle",
           className,
         )}
       >

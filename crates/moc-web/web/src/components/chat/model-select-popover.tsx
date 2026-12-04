@@ -359,6 +359,7 @@ function FusionCard({
       <div className="px-4 pt-1 pb-3.5">
         <Button
           size="sm"
+          variant="success"
           className="w-full"
           disabled={!ready || fusionSelector(draft.lead, draft.sidekick) === current}
           onClick={onApply}
@@ -859,13 +860,13 @@ export function ExecutionModelPicker({
       <PopoverTrigger asChild>
         <Button
           size="sm"
-          variant="outline"
+          variant="secondary"
           disabled={disabled}
           title={t("pr.new_model_title")}
-          className="gap-1 px-2.5 text-ui shadow-none"
+          className="gap-1.5 bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent"
         >
           <span className="max-w-[140px] truncate">{label}</span>
-          <ChevronDownIcon className="opacity-50" />
+          <ChevronDownIcon className="size-3.5 opacity-60" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -910,15 +911,15 @@ export function RoleModelPicker({
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="secondary"
           aria-label={ariaLabel}
-          className="h-8 w-full justify-between gap-2 rounded-lg px-2.5 font-normal text-ui shadow-none"
+          className="h-8 w-full justify-between gap-2 rounded-lg bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent"
         >
           <span className="min-w-0 truncate text-left">
             {displayLabel}
             {displayLevel && <span className="text-text-tertiary"> · {displayLevel}</span>}
           </span>
-          <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+          <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
         </Button>
       </PopoverTrigger>
       <PopoverContent

@@ -484,7 +484,7 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
           }}
           placeholder={t("br.url_ph")}
           spellCheck={false}
-          className="h-7 min-w-0 flex-1 rounded-md bg-panel px-2 font-mono text-xs text-muted-foreground shadow-none focus-visible:text-foreground"
+          className="h-7 min-w-0 flex-1 rounded-md bg-code px-2 font-mono text-xs text-muted-foreground hover:bg-accent focus-visible:bg-accent focus-visible:text-foreground"
         />
 
         {active && (
@@ -510,7 +510,7 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
         {active && (
           <Button
             size="xs"
-            variant={controlMode === "agent" ? "outline" : "secondary"}
+            variant="secondary"
             onClick={() => handleControl(controlMode === "agent" ? "takeover" : "release")}
           >
             {controlMode === "agent" ? t("br.takeover") : t("br.return_ai")}
@@ -526,19 +526,19 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
 
       {/* 人工介入暂停横幅 */}
       {active && controlMode === "waiting_for_user" && (
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-warn/10 px-3 py-2">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-code px-3 py-2">
           <div className="flex min-w-0 items-start gap-2">
             <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warn" />
             <div className="min-w-0">
               <div className="text-xs font-medium text-warn">{t("br.pause_banner_title")}</div>
               {state?.pause_reason && (
-                <p className="text-xs leading-5 text-foreground">{state.pause_reason}</p>
+                <p className="text-xs leading-5 text-muted-foreground">{state.pause_reason}</p>
               )}
             </div>
           </div>
           <Button
             size="xs"
-            variant="default"
+            variant="success"
             className="shrink-0"
             onClick={() => handleControl("resume_user_pause")}
           >
@@ -554,7 +554,7 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
           <PanelEmpty title={t("br.empty_title")} hint={t("br.empty_desc")} />
           <Button
             size="sm"
-            variant="outline"
+            variant="secondary"
             className="-mt-12"
             onClick={() => useUi.getState().set({ settings: { open: true, section: "browser" } })}
           >
@@ -673,7 +673,7 @@ export function BrowserPanel({ sessionId }: { sessionId: string }) {
                   }
                 }}
                 placeholder={t("br.ime_ph")}
-                className="h-7 flex-1 rounded-md text-xs shadow-none"
+                className="h-7 flex-1 rounded-md text-xs"
               />
               <Button size="xs" variant="secondary" disabled={!imeDraft} onClick={handleInsertIme}>
                 <SendIcon className="size-3" />

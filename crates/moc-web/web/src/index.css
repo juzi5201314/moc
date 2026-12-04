@@ -106,11 +106,6 @@
   /* GitHub btn 质感：顶部内高光 + 底部轻投影 */
   --code-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 2px rgba(23, 23, 23, 0.08);
   --elevation-ring: 0 0 0 1px rgba(23, 23, 23, 0.08);
-  /* composer：扁平取向，只留发丝级轮廓，不做长投影 */
-  --elevation-composer: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
-  /* 无托盘独立白卡（欢迎页输入卡、侧栏输入卡、搜索框、计划卡）：发丝轮廓 + 贴身软影与主舞台分开 */
-  --elevation-composer-inset:
-    0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
   /* 托盘比白卡暗一级：浅色是浅灰，深色要比卡片更深，否则层级会反过来 */
   --composer-tray: #f3f3f3;
   --elevation-popover:
@@ -175,9 +170,6 @@
   --selection: rgba(109, 151, 255, 0.28);
   --code-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.45);
   --elevation-ring: 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --elevation-composer: 0 0 0 0.5px rgba(255, 255, 255, 0.05);
-  --elevation-composer-inset:
-    0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
   --composer-tray: #101010;
   --elevation-popover:
     0 0 0 1px rgba(255, 255, 255, 0.08), 0 10px 15px -3px rgba(0, 0, 0, 0.64),
@@ -286,7 +278,7 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-none;
   }
   html,
   body,
@@ -327,9 +319,9 @@
   ::selection {
     background: var(--selection);
   }
+  /* 遵循 DESIGN.md「静态的形」：聚焦不出现外圈或描边跳变，由控件自身的柔底/文字色表达状态。 */
   :focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 1px;
+    outline: none;
   }
   input::placeholder,
   textarea::placeholder {

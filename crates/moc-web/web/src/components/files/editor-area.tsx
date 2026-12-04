@@ -477,7 +477,7 @@ function BinaryCard({ size, onOpen, pdf }: { size: number; onOpen?: () => void; 
           {t("fe.binary", { size: formatBytes(size) })}
         </p>
         {pdf && (
-          <Button size="xs" variant="outline" className="h-7" onClick={onOpen}>
+          <Button size="xs" variant="secondary" className="h-7 px-2.5" onClick={onOpen}>
             <ExternalLinkIcon className="size-3.5" />
             {t("fe.open_tab")}
           </Button>

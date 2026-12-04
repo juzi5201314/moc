@@ -199,7 +199,7 @@ export const Attachment = ({ data, onRemove, className, children, ...props }: At
             "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
           ],
           variant === "list" && [
-            "flex w-full items-center gap-3 rounded-lg border p-3",
+            "flex w-full items-center gap-3 rounded-xl bg-code p-3",
             "hover:bg-accent/50",
           ],
           className,

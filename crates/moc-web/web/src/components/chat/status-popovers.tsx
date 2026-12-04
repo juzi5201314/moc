@@ -201,7 +201,7 @@ export function ContextRing({
                 }}
                 placeholder={t("pop.ctx_compact_placeholder")}
                 aria-label={t("pop.ctx_compact_focus_label")}
-                className="min-h-14 resize-none rounded-lg border-border-subtle bg-background/60 px-2.5 py-2 text-xs shadow-none placeholder:text-text-tertiary focus-visible:border-border focus-visible:ring-0 md:text-xs"
+                className="min-h-14 resize-none rounded-lg px-2.5 py-2 text-xs"
               />
             </div>
             <div className="flex items-center justify-end gap-1.5 border-t border-border-subtle px-3 py-2">
@@ -494,7 +494,7 @@ function McpServerRow({
         </div>
       )}
       {stderr.length > 0 && (
-        <pre className="ml-3.5 max-h-24 overflow-x-auto overflow-y-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-2xs text-muted-foreground">
+        <pre className="ml-3.5 max-h-24 overflow-x-auto overflow-y-auto whitespace-pre-wrap break-all rounded-xl bg-code px-2.5 py-2 font-mono text-2xs text-muted-foreground">
           {stderr.join("\n")}
         </pre>
       )}
@@ -634,7 +634,7 @@ export function McpPopover({
         </button>
       </PopoverTrigger>
       <PopoverContent side={side} align={align} sideOffset={8} className="w-96 p-0">
-        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+        <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2">
           <span className="text-ui font-medium text-foreground">MCP</span>
           {enabledServers.length > 0 && (
             <span className="font-mono text-2xs tabular-nums text-text-tertiary">
@@ -669,7 +669,7 @@ export function McpPopover({
         </div>
         <div className="max-h-[70vh] overflow-y-auto">
           {configError && (
-            <div className="border-b border-border bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div className="border-b border-border-subtle bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {t("pop.mcp_config_err_detail", { error: configError })}
             </div>
           )}
@@ -678,7 +678,7 @@ export function McpPopover({
               {t("pop.mcp_empty")}
             </div>
           ) : (
-            <div className="divide-y divide-border">
+            <div className="divide-y divide-border-subtle">
               {servers.map((server) => (
                 <McpServerRow
                   key={server.name}

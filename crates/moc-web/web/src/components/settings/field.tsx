@@ -208,7 +208,7 @@ function BashShellEditor({
             aria-label={field.label}
             title={triggerLabel}
             className={cn(
-              "flex h-8 w-full items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-3 text-left text-ui transition-colors outline-none dark:bg-input/30 dark:hover:bg-input/50",
+              "flex h-8 w-full items-center justify-between gap-2 rounded-lg bg-accent/70 px-2.5 text-left text-ui transition-colors outline-none hover:bg-accent data-[state=open]:bg-accent",
             )}
           >
             <span className="min-w-0 truncate">{triggerLabel}</span>
@@ -303,15 +303,15 @@ function BashShellEditor({
                     void testAndCommit(draft, "__custom__");
                   }
                 }}
-                className="h-7.5 min-w-0 flex-1 rounded-md font-mono text-xs shadow-none"
+                className="h-7.5 min-w-0 flex-1 rounded-md font-mono text-xs"
               />
               <Button
                 type="button"
-                size="sm"
-                variant="secondary"
+                size="xs"
+                variant="success"
                 disabled={testing !== null || !draft.trim()}
                 onClick={() => void testAndCommit(draft, "__custom__")}
-                className="h-7.5 shrink-0 px-2.5 text-xs shadow-none"
+                className="h-7.5 shrink-0 px-2.5 text-xs"
               >
                 {testing === "__custom__" ? (
                   <Loader2Icon className="size-3.5 animate-spin" />

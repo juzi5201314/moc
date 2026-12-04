@@ -4,21 +4,19 @@ import { cn } from "@/lib/utils"
 import { Slot } from "radix-ui"
 
 const badgeVariants = cva(
-  "inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-transparent px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3",
+  "inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-md px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap transition-colors outline-none [&>svg]:pointer-events-none [&>svg]:size-3",
   {
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground [a&]:hover:bg-primary/90",
-        secondary:
-          "bg-secondary text-secondary-foreground [a&]:hover:bg-secondary/90",
-        destructive:
-          "bg-destructive text-white focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40 [a&]:hover:bg-destructive/90",
-        outline:
-          "border-border text-foreground [a&]:hover:bg-accent [a&]:hover:text-accent-foreground",
-        ghost: "[a&]:hover:bg-accent [a&]:hover:text-accent-foreground",
-        link: "text-primary underline-offset-4 [a&]:hover:underline",
+        secondary: "bg-accent text-muted-foreground [a&]:hover:bg-foreground/[0.09]",
+        destructive: "bg-destructive/10 text-destructive [a&]:hover:bg-destructive/15",
+        success: "bg-success/10 text-success [a&]:hover:bg-success/15",
+        warn: "bg-warn/10 text-warn [a&]:hover:bg-warn/15",
+        ghost: "text-muted-foreground [a&]:hover:bg-accent [a&]:hover:text-foreground",
+        link: "text-brand underline-offset-4 [a&]:hover:underline",
         // 行内小徽标（「项目覆盖」「推荐」「默认」等）：品牌色淡底、方角、紧凑
-        brand: "rounded px-1.5 py-px text-2xs bg-brand/10 text-brand",
+        brand: "bg-brand/10 text-brand",
       },
     },
     defaultVariants: {

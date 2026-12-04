@@ -468,7 +468,7 @@ export function SettingsDialog() {
       >
         <nav className="flex min-h-0 w-full shrink-0 flex-col border-b border-border-subtle bg-panel md:w-[220px] md:border-r md:border-b-0">
           <div className="p-3 pr-14 pb-2 md:pr-3">
-            <label className="flex h-8 items-center gap-2 rounded-lg bg-background px-2.5 ring-1 ring-border focus-within:ring-border-strong">
+            <label className="flex h-8 items-center gap-2 rounded-lg bg-accent/65 px-2.5 transition-colors hover:bg-accent focus-within:bg-accent">
               <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
               <input
                 value={query}

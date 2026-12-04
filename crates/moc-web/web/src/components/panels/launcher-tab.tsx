@@ -323,7 +323,7 @@ export function LauncherTab({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-md flex-col gap-4 px-4 py-5">
-        <label className="flex h-10 items-center gap-2.5 rounded-xl bg-card px-3.5 shadow-[var(--elevation-composer-inset)]">
+        <label className="flex h-10 items-center gap-2.5 rounded-xl bg-code px-3.5">
           <SearchIcon className="size-4 shrink-0 text-text-tertiary" />
           <input
             // biome-ignore lint/a11y/noAutofocus: 新标签页的唯一主操作就是搜索

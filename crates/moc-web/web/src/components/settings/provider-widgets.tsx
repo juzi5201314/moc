@@ -859,7 +859,7 @@ export function KeyValueEditor({
           <Button
             type="button"
             size="xs"
-            variant="outline"
+            variant="secondary"
             disabled={!newKey.trim()}
             onClick={addRow}
           >
@@ -956,7 +956,12 @@ export function RequestParamsEditor({
           {!showRaw && (
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
               <PopoverTrigger asChild>
-                <Button type="button" size="xs" variant="outline" disabled={available.length === 0}>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  disabled={available.length === 0}
+                >
                   <PlusIcon className="size-3.5" />
                   {t("sp.add_param")}
                 </Button>

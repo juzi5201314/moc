@@ -205,7 +205,7 @@ export function ProvidersSection({ doc }: { doc: SettingsDocument }) {
           <Button
             type="button"
             size="xs"
-            variant={mode === "add" ? "secondary" : "outline"}
+            variant="secondary"
             onClick={() => {
               setMode("add");
               setEditingModel(null);
@@ -485,7 +485,7 @@ function AddProvider({
           </Button>
         )}
         <Button
-          variant="outline"
+          variant="secondary"
           size="sm"
           disabled={!ready || busy}
           onClick={() => void create(false)}
@@ -921,7 +921,7 @@ function ProviderDetail({
             )}
             <Button
               size="xs"
-              variant="outline"
+              variant="secondary"
               disabled={discovered.busy}
               onClick={() => void runDiscover()}
             >
@@ -938,14 +938,14 @@ function ProviderDetail({
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="secondary"
                   onClick={() => void batchPatch({ reasoning: true }, t("sp.batch_updated"))}
                 >
                   + Reasoning
                 </Button>
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="secondary"
                   onClick={() =>
                     void batchPatch({ input: ["text", "image"] }, t("sp.batch_updated"))
                   }
@@ -954,14 +954,14 @@ function ProviderDetail({
                 </Button>
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="secondary"
                   onClick={() => void batchPatch({ enabled: false }, t("sp.batch_updated"))}
                 >
                   {t("sp.disable")}
                 </Button>
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="secondary"
                   onClick={() => void batchPatch({ enabled: undefined }, t("sp.batch_updated"))}
                 >
                   {t("sp.enable")}

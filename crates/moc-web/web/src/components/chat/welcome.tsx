@@ -81,7 +81,9 @@ function WorkspaceSwitch({ sessionId }: { sessionId: string }) {
                   <span className="truncate text-ui text-foreground">{workspaceName(dir)}</span>
                   <span className="truncate font-mono text-2xs text-text-tertiary">{dir}</span>
                 </span>
-                <CheckIcon className={cn("size-4 text-brand", dir !== cwd && "invisible")} />
+                <CheckIcon
+                  className={cn("size-4 text-muted-foreground", dir !== cwd && "invisible")}
+                />
               </DropdownMenuItem>
             ))}
           </div>

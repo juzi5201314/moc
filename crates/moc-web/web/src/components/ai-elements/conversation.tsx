@@ -85,13 +85,13 @@ export const ConversationScrollButton = ({
     !isAtBottom && (
       <Button
         className={cn(
-          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full dark:bg-background dark:hover:bg-muted",
+          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full bg-popover text-foreground shadow-[var(--elevation-popover)] hover:bg-accent",
           className,
         )}
         onClick={handleScrollToBottom}
         size="icon"
         type="button"
-        variant="outline"
+        variant="ghost"
         {...props}
       >
         <ArrowDownIcon className="size-4" />
@@ -146,13 +146,13 @@ export const ConversationDownload = ({
   return (
     <Button
       className={cn(
-        "absolute top-4 right-4 rounded-full dark:bg-background dark:hover:bg-muted",
+        "absolute top-4 right-4 rounded-full bg-popover text-foreground shadow-[var(--elevation-popover)] hover:bg-accent",
         className,
       )}
       onClick={handleDownload}
       size="icon"
       type="button"
-      variant="outline"
+      variant="ghost"
       {...props}
     >
       {children ?? <DownloadIcon className="size-4" />}

@@ -216,7 +216,7 @@ export function ImageCard({
             className={cn(
               "absolute top-2 right-2 flex size-8 items-center justify-center rounded-full backdrop-blur-sm transition-opacity",
               image.favorite
-                ? "bg-black/45 text-amber-400 opacity-100 hover:bg-black/60"
+                ? "bg-black/45 text-warn opacity-100 hover:bg-black/60"
                 : "bg-black/35 text-white/90 opacity-0 hover:bg-black/55 group-hover/img:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
             )}
           >
@@ -267,7 +267,7 @@ export function ImageCard({
           </>
         )}
         <ContextMenuItem className="rounded-lg text-ui" onSelect={onFavorite}>
-          <StarIcon className={cn("size-4", image.favorite && "fill-current text-amber-500")} />
+          <StarIcon className={cn("size-4", image.favorite && "fill-current text-warn")} />
           {image.favorite ? t("ip.unfavorite") : t("ip.favorite")}
         </ContextMenuItem>
         {favoriteFolders.length > 0 && (
@@ -283,7 +283,7 @@ export function ImageCard({
               >
                 <span className="flex-1 truncate">{t("ip.folder_root")}</span>
                 {image.favorite && image.favorite_folder_id === null && (
-                  <CheckIcon className="size-3.5 text-brand" />
+                  <CheckIcon className="size-3.5 text-muted-foreground" />
                 )}
               </ContextMenuItem>
               {favoriteFolders.map((folder) => (
@@ -294,7 +294,7 @@ export function ImageCard({
                 >
                   <span className="flex-1 truncate">{folder.name}</span>
                   {image.favorite && image.favorite_folder_id === folder.id && (
-                    <CheckIcon className="size-3.5 text-brand" />
+                    <CheckIcon className="size-3.5 text-muted-foreground" />
                   )}
                 </ContextMenuItem>
               ))}

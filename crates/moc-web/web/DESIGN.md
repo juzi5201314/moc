@@ -47,16 +47,14 @@
 
 ## 3. 层级与阴影
 
-不用实线描边，阴影令牌按高度递增：
+不用实线描边，阴影令牌只留给浮层与模态框：
 
-| 令牌                         | 用途                                   | 构成                        |
-| ---------------------------- | -------------------------------------- | --------------------------- |
-| `--elevation-composer-inset` | 无托盘独立白卡（欢迎页输入卡、侧栏输入卡、搜索框、计划卡） | 发丝轮廓 + 贴身软影         |
-| `--elevation-composer`       | 欢迎页单层输入卡等独立输入框           | 发丝轮廓 + 极淡贴身影，扁平 |
-| `--elevation-popover`        | 菜单、下拉、补全、悬浮卡、回到底部按钮 | 发丝阴影环 + 软长投影       |
-| `--elevation-dialog`         | 模态框                                 | 发丝阴影环 + 更长更散的投影 |
+| 令牌                  | 用途                                   | 构成                        |
+| --------------------- | -------------------------------------- | --------------------------- |
+| `--elevation-popover` | 菜单、下拉、补全、悬浮卡、回到底部按钮 | 发丝阴影环 + 软长投影       |
+| `--elevation-dialog`  | 模态框                                 | 发丝阴影环 + 更长更散的投影 |
 
-新增浮层一律复用上述令牌，不写新的 `shadow-[...]` 组合；需要新高度时先在 `index.css` 浅色、深色两处同时加令牌。
+新增浮层一律复用上述令牌，不写新的 `shadow-[...]` 或 `shadow-xs/sm/md/lg`；常规卡片、输入框、搜索框与控件一律零投影，靠灰阶面差（`--composer-tray`、`bg-code`、`bg-accent`）与极淡发丝内环（`ring-border-subtle`）建立层级。需要新高度时先在 `index.css` 浅色、深色两处同时加令牌。
 
 ## 4. 字号
 
@@ -84,7 +82,7 @@
 - 菜单项紧凑对齐；侧栏行 36px、14px；会话列表为 44px 双行（13px 标题 + 12px 时间/状态，行间隔 2px；中文字面比拉丁字母显大，元信息须比标题小一级以上才分得出层级），「更多」按钮悬停时浮在标题行尾，右键弹出同一组操作；操作菜单在悬停、键盘聚焦和触屏下可用；会话头 `h-12`，底部不画分割线。
 - 最左侧标签栏（52px，坐在 `chrome` 上）：顶部是与侧栏顶栏 `h-12` 齐平的 `MocLogo` 品牌标（点击返回会话 `/`），其下为会话 `/`、Image Playground `/image-playground`、插件 `/plugins` 三个页面标签，下方为设置与折叠；折叠只收起相邻侧栏，标签栏常驻。侧栏底部放绿点 + moc 连接状态，不画分割线。
 - 图标：lucide 全局 `stroke-width: 1.5`；标签栏图标 20px。
-- 选中态统一：白底上用无描边的浅灰底（`bg-accent`）表示选中，分段切换不再用灰色轨道 + 白色浮起块；描边按钮不加投影。
+- 选中态统一：白底上用无描边的浅灰底（`bg-accent`）表示选中，分段切换不再用灰色轨道 + 白色浮起块；全站禁止 1px 描边白框按钮（`variant="outline"` 已从 `Button`/`Badge` 移除）。
 
 - 滚动条细而半透明，指针进入滚动区才显现（类 macOS 浮层滚动条），代码卡、diff 卡底部不常驻灰条；规则在 `@layer base`，局部 `[scrollbar-width:none]` 可覆盖。
 - 增删统计统一用 `DiffStat`：`+N` 与 `−M`（U+2212 减号，与加号等宽）；与正文同行时加 `font-sans` 并取所在行字号。
@@ -94,11 +92,25 @@
 
 ## 6. 关键组件
 
+### 基础控件原语（`src/components/ui/`）
+
+所有业务界面统一经原语表达视觉，禁止绕回默认 shadcn 描边/投影/聚焦蓝环（由 `src/design-system.test.ts` 静态守卫）：
+
+- **按钮（`Button`）**：零描边、零投影、聚焦无外圈跳变。
+  - `default`：纯黑反色主操作（`bg-primary text-primary-foreground`），用于 `Review plan`、`Approve & run`、`Save` 等核心提交动作。
+  - `secondary`：无框柔灰（`bg-accent text-foreground hover:bg-foreground/[0.09]`），用于 `Retry`、`Reload`、`Takeover`、`Acquire`、`View` 等常规次要动作与选择器触发器。
+  - `success`：10% 青绿淡底（`bg-success/10 text-success hover:bg-success/15`），用于 `Apply`、`Resume`、`Resume AI` 等应用与恢复类正向行为。
+  - `destructive`：10% 柔红淡底（`bg-destructive/10 text-destructive hover:bg-destructive/15`），用于 `Delete`、`Stop`、`Clean`、`Confirm reject` 等危险操作，不做大面积实心红填充。
+  - `ghost`：透明静默态，用于弹窗取消（`Cancel` / `Close`）与图标按钮。
+  - 柔蓝淡底（`bg-brand/10 text-brand`）仅表达**激活切换态与状态徽标**（如 `Plan` 模式激活、`On` 徽标），不作为通用主操作按钮。
+- **表单（`Input` / `Textarea` / `SelectTrigger` / `Checkbox` / `Switch`）**：无 `border-input`、无 `shadow-xs`、无 `focus-visible:ring`。输入框与下拉触发器统一采用柔灰填底（`rounded-lg bg-accent/65` / `bg-accent/70`，悬停与聚焦仅微调至 `bg-accent`）；`Checkbox` 未选中态用 `ring-1 ring-inset ring-border-strong`。
+- **徽标与卡片（`Badge` / `Card` / `Alert`）**：`Badge` 统一无描边 `rounded-md text-2xs`（`secondary` / `brand` / `success` / `warn` / `destructive`）；`Card` 零投影发丝内环（`ring-1 ring-inset ring-border-subtle`），对话流与侧栏内嵌卡统一 `rounded-xl bg-code`；`Alert` 全变体无描边柔底。
+
 ### 输入框（composer）
 
-- 欢迎页：左齐品牌标题、单层输入卡、状态与目录入口构成居中窄列，最大宽度 688px。会话页：输入卡嵌在灰托盘（`--composer-tray`，纯色无描边无投影，只靠底色与白卡区分），顶部保留状态条，待发队列排在其后。
+- 欢迎页：左齐品牌标题、托盘输入卡、状态与目录入口构成居中窄列，最大宽度 688px。会话页与欢迎页统一将输入白卡嵌在灰托盘（`--composer-tray`，纯色无描边无投影，只靠底色与白卡区分）；会话页顶部保留状态条，待发队列排在其后。
 - 状态条（36px、13px）文字与输入文字左右对齐（距托盘边 22px）。三种状态：有待办时左侧任务进度（可展开列表）、右侧本会话改动 chip（文件数 +/−）；无待办但有改动时左侧「✎ N files changed +/−」（14px、与 +/− 同字体同基线），右侧不放按钮；都没有时左侧「Tips:」+ core 下发的随机 tip，进入会话与发送消息时换一条，末尾提供手动刷新按钮随机切到下一条；放不下时右缘渐隐，悬停后匀速平移到末尾。子代理数、会话费用始终排在最右，各自有值才出现。变更入口点击切到变更分页；会话页输入框不放占位文案；子代理与费用点击弹起对应 Popover（不离开对话区），上下文圆环同理弹简略上下文 Popover（占用条 + 各分块与 Free space 的 token 和窗口占比；每次模型请求结束、工具结果写入、压缩与模式/模型切换后合并重读 `session/context`，圆环即时更新），底部左侧 `Compact` 在浮层内原地切换至确认视图（可附带聚焦说明，支持 Enter 提交与 Esc 返回总览，防误触）、右侧 `Details` 再进大尺寸 Context 模态；详细模态保持纯净只读，不重复放手动压缩。不放快捷键提示、cwd/分支（会话头已有）和运行态。
-- 托盘内的输入白卡无描边无投影，直接靠底色差与灰托盘区分；欢迎页等无托盘独立输入卡常态用中性发丝轮廓与贴身柔影，点击输入均不改变轮廓。状态描边 `ring-warn/50` 表达 `!` 命令模式而非焦点。
+- 托盘内的输入白卡无描边无投影，直接靠底色差与灰托盘区分，点击输入均不改变轮廓。状态描边 `ring-warn/50` 表达 `!` 命令模式而非焦点。
 - 点击卡片空白处聚焦输入；拖拽文件时外层出现 `ring-brand/40`。
 - 发送按钮：`size-8` 圆形、`bg-foreground` 反色，禁用时降为 tertiary。会话运行中且有草稿时拉长为 `ButtonGroup` 分体胶囊：左半 secondary 浅灰底 + 列表加号图标，排队（Ctrl+Enter）；右半保持主色箭头，按「运行中发送」偏好补充或中断（Enter）。开启「Queue on Enter」后两键互换（Enter 排队、Ctrl+Enter 补充或中断），按钮位置不变，tooltip、占位文案与快捷键列表随之改写。两半与空闲发送按钮都用 tooltip 标注动作与快捷键。Shift/Alt+Enter 换行。
 - Plan chip（`bg-brand/10 text-brand`）只在 plan 模式下出现，点击退出；入口是 `/plan` 与 Alt+J。`/plan` 补全选中或其后键入空白即切换（再输一次退出），命令不留在输入框，其后文字保留为草稿。
@@ -136,6 +148,7 @@
 - 助手正文直接落在主舞台上，不套卡片。内嵌交互组件（```` ```widget ```` 或 `src="artifact://widgets/<name>.html"`）默认以无框透明直融（`chrome="flush"`）落进正文列，字号对齐 `14px`、本地预加载 Tailwind v4 与全量语义令牌，操作按钮收进右上角悬停浮层胶囊；仅在显式 `chrome="card"` 或切源码时展示带边框卡片顶栏。
 - 过程（思考、工具调用）完成后默认折叠成一行「Worked X +N −M」，不附活动摘要（+N −M 为该段全部工具含子调用的改动行数，复用 `DiffStat`，与「Worked」同字体同字号共用基线、降到 75% 不透明度，无改动不显示），展开后左侧一条 `border-border-subtle` 发丝线收纳，发丝线对准 chevron 中心，子行文字与标题左缘对齐，展开/收起带轻量收拢淡出（长列表降级纯淡出，稳态不锁 `overflow-hidden` 以保住粘性标题与时间槽）。中间正文把过程切成多段：进行中的轮次收起已被正文收尾的段，当前活跃段包进可点击动态标题折叠组（默认展开，不加行首小图标，标题带 `Shimmer` 扫光、实时计时与切词过渡，按「MCP 连接 → 活跃工具描述或动作与目标 → 思考小标题或单行贴右滚动思考片段 → 默认 `Working`」推导）；轮次完成后整体再收进一行外层「Worked」（时长与内层同一口径，算到最终回复开始），只露出最后一段正文，展开外层后各段仍折叠、中间正文可见（没有中间正文时直接列出活动行）。计划卡与告警始终显示在折叠之外；子代理结果按到达顺序进入活动流，与普通工具输出一起折叠，遵循工具全局档位并可单独展开；后台任务成功或停止只更新原工具行，异常按下述任务规则展示。展开后滚动时过程标题钉在顶端，内层标题叠在外层之下，子活动标题再叠其下；点击钉住的标题收起时，把标题滚回视口顶端。顶层活动行悬停时在正文列左外侧固定槽显示发生时刻（tertiary `text-2xs`，各级缩进对齐到同一槽），主舞台不足 56rem 时不显示。回到底部按钮 `z-30`，压在钉住标题之上。悬停只变文字色，不出现底色块。
 - 告警与错误通知（`NoticeRow`）：不做大面积彩色铺底或彩色实线边框，与对话流同左缘对齐为无框单行（`text-ui`，`size-3.5` 图标）；语义色只给图标、重试倒计时标签（`text-warn`）和终态错误首行摘要（`text-destructive`），普通告警正文用 `text-muted-foreground`，重试原因用 `text-text-tertiary`。多行诊断/上游原文/排查建议（或超长单行）默认折叠，点击行尾 `Details` 后展开到左缘对齐的 `rounded-xl bg-code` 灰底容器（右上角悬停提供复制）；慢请求等瞬态提醒在恢复输出或结束时自动退场，同一回合重试时清掉前一次失败遗留的终态错误，避免新旧告警叠堆。
+- 计划卡（`PlanCard`）：与 `NoteBlockCard` 同款 `rounded-xl bg-code` + `ring-border-subtle` 无投影灰底轻卡，左侧直接放细线图标（不套灰圆壳），右侧待审阅态用纯黑主钮 `Review plan`、已通过/查看态用无框柔灰 `View`。
 - 本地命令便签（`NoteBlockCard`）：`/debuginfo`、`/session`、`/compact-skills` 与插件多行/长输出脱离普通告警与助手正文，独立承载为 `rounded-xl bg-code` + 发丝轮廓（`ring-border-subtle`）轻卡；空闲态自成独立轮次，运行中并发触发则外置在当前轮次底部而不劈裂活跃工作块。顶栏紧凑展示等宽命令名、时间（折叠态切单行摘要）与刷新（仅只读快照命令）、复制、关闭按钮；`/debuginfo` 渲染水平发丝统计表（`tabular-nums`、仅非零时展示条件状态列、成功率温和分级与微条）、`/session` 渲染身份键值网格（本地时区、可复制 ID/路径、点击跳转父/分叉会话）与可直达侧面板会话空间的存储清单、`/compact-skills` 渲染进度条与可折叠警告区，通用长输出复用 `.moc-prose`。
 - 上下文压缩分隔条（`CompactionDivider`）：`context_compaction_started` / `context_compacted` 不再藏入活动流单行截断，改为对话流内常显的居中发丝分隔线（进行中带旋转加载，完成后标注压缩前后 token 变化）。
 - 工具权限确认（`PermissionCard`）：去卡片外框直接融入对话流末尾，用左侧 2px 垂直引导线（高危 `border-destructive/50`，常规 `border-border-strong`）标识挂起态，标题、说明、代码卡与操作条严格同一左缘对齐。首行合并图标、精炼主标题、分类胶囊（高危 `bg-destructive/10 text-destructive`，常规 `bg-accent`）与右侧 `text-2xs` 等宽元信息（规范工具名与可选规则来源）；自然语言风险/理由回归无衬线正文（补充附注降为 tertiary）；命令与路径落在无描边 `rounded-xl bg-code` 块内，单行 `&&` 复合命令默认按顶层逻辑步断行并可切换原文，命中危险子句用 `bg-destructive/10 text-destructive` 局部高亮，右上角悬停提供复制；操作条紧贴主体左对齐排开，无边框无焦点外圈，高危将 `Deny` 置首主色、`Allow once` 淡红底、`Allow for session` 弱化幽灵态，常规将 `Allow once` 置首主色。
@@ -148,7 +161,7 @@
 - 右侧检查面板按会话独立持久化（`moc-web-panel-v1`），采用统一实例多标签页工作台（`file` / `diff` / `changes` / `terminal` / `btw` / `jobs` / `workflows` / `workflow` / `agent`），支持 `@dnd-kit` 组内排序与跨组拖动、预览（斜体）/ 固定（`pinned` 排最前）、脏标记圆点、中键关闭、右键菜单、溢出搜索下拉（`⌄`）、最大化（`⤢` 或双击标签条空白处）与最多上下两组分屏（shadcn `Resizable`）。
 - 宽屏时检查面板是窗框里独立的一张圆角卡片（`bg-background` + `--elevation-ring` 发丝轮廓），与主舞台之间留 4px chrome 缝；最大化时隐藏而不卸载主舞台，占据全部内容宽度。标签 `h-7 rounded-md text-ui` 带 3.5 号图标，选中 `bg-accent`，未选中悬停 `surface-hover`，标签条下不画分隔线，主组右端放分屏、最大化与面板开关（主舞台头部此时隐藏同一开关）。宽度不足以容纳全部标签时，动态居中当前选中标签并两端渐隐；指针停在标签条上时支持滚轮横向平移查看两侧被遮挡的标签。列宽与分屏拖拽柄悬停/拖动一律保持中性发丝灰阶，不用强调色竖线。
 - 右侧检查面板顶栏最左侧放紧凑的 `Files` / `Changes` Explorer 切换按钮（不设独立竖向导航轨），其右为统一标签条与固定 `+`、溢出 `⌄`（多标签或溢出时才出现）、上下分屏、最大化及面板开关。面板宽 ≥580px 时 Explorer 抽屉（200–360px 可拖，默认 240px）与内容组并排；窄于 580px 时 Explorer 在顶栏下方整洁全宽切换（无遮罩、不遮挡标签条），选中文件或切换标签自动切回内容区。
-- 标签条末尾 `+` 切换组内「New tab」（Launcher）视图：不在标签条中占位（高亮 `+` 按钮并取消已有标签选中态），仅在点选并打开实际面板后才出现对应标签；居中搜索框（同 composer 柔影，Esc 清空或退回原标签）+「Panels（打开面板标签）/ Tools（打开独立弹窗）」两组 32px 行。
+- 标签条末尾 `+` 切换组内「New tab」（Launcher）视图：不在标签条中占位（高亮 `+` 按钮并取消已有标签选中态），仅在点选并打开实际面板后才出现对应标签；居中搜索框（`rounded-xl bg-code` 无阴影灰底，Esc 清空或退回原标签）+「Panels（打开面板标签）/ Tools（打开独立弹窗）」两组 32px 行。
 - 文件工具栏左侧是根目录下拉（工作区显示目录名 / `Session`），不用分段控件；工具栏下与树右侧各一条 `border-border-subtle`。
 - 树行高 26px、`text-ui` 正文色、每级缩进 12px，行左右各缩 6px 并带 `rounded-md`：悬停 `surface-hover`、选中 `bg-accent`；目录只留 chevron，不放文件夹图标，文件复用 `file-icon.tsx` 按扩展名映射低饱和类型图标；agent 改过的文件行尾一个 brand 小圆点。
 - 会话空间命名空间（`plans` / `artifacts` / `widgets` / `outputs` / `jobs` / `browser` / `history` / `skills`）显示英文标签，行尾用 tertiary 等宽字回显原始 URI；`artifact://widgets/*.html` 在编辑区默认以沙盒实时预览呈现（支持一键切源码、重置与导出），`artifact://artifacts/*` 与 `artifact://widgets/*.html` 均支持跟随 `write`/`edit` 热刷新，其余只读文本保持源码查看。

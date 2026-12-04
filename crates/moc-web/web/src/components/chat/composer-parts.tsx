@@ -752,7 +752,7 @@ function OptionItem({
         <span className="text-ui text-foreground">{label}</span>
         <span className="text-xs leading-4 text-text-tertiary">{description}</span>
       </span>
-      <CheckIcon className={cn("mt-0.5 size-4 text-brand", !selected && "invisible")} />
+      <CheckIcon className={cn("mt-0.5 size-4 text-muted-foreground", !selected && "invisible")} />
     </DropdownMenuItem>
   );
 }

@@ -821,7 +821,7 @@ const ImageThumbs = memo(function ImageThumbs({
               className="h-24 max-w-[200px] object-cover"
             />
             {/* 正文用 `#N` 指代这张图（core 按同一顺序给模型编号） */}
-            <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/85 px-1 text-[10px] leading-4 font-medium text-foreground tabular-nums">
+            <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
               #{index + 1}
             </span>
           </button>
@@ -1499,9 +1499,9 @@ function NoticeRow({
             )}
             {onRetry && (
               <Button
-                size="sm"
-                variant="outline"
-                className="-my-1 h-7 shrink-0 text-xs"
+                size="xs"
+                variant="secondary"
+                className="-my-1 h-7 shrink-0 rounded-lg px-2.5 text-xs [&_svg:not([class*='size-'])]:size-3.5"
                 onClick={onRetry}
               >
                 <RotateCcwIcon className="size-3.5" />
@@ -1546,10 +1546,10 @@ function PlanCard({
   const status = PLAN_STATUS[plan?.status ?? "draft"];
   const pending = plan?.status === "submitted";
   return (
-    <div className="flex items-center gap-3 rounded-xl bg-card px-3.5 py-3 shadow-[var(--elevation-composer-inset)]">
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-        <ListChecksIcon className="size-4" />
-      </span>
+    <div className="flex items-center gap-3 rounded-xl bg-code px-3.5 py-2.5 ring-1 ring-inset ring-border-subtle">
+      <ListChecksIcon
+        className={cn("size-4 shrink-0", pending ? "text-brand" : "text-muted-foreground")}
+      />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{plan?.title ?? block.title}</div>
         <div className="flex items-center gap-1.5 text-xs text-text-tertiary">
@@ -1560,14 +1560,13 @@ function PlanCard({
       </div>
       <Button
         size="sm"
-        variant={pending ? "default" : "outline"}
-        className="h-8"
+        variant={pending ? "default" : "secondary"}
         onClick={() => {
           if (plan) openFile(sessionId, { kind: "resource", uri: plan.path });
         }}
       >
         {pending ? t("planst.review") : t("planst.view")}
-        {plan?.status === "approved" && <CheckIcon className="size-3.5" />}
+        {plan?.status === "approved" && <CheckIcon className="size-3.5 text-success" />}
       </Button>
     </div>
   );

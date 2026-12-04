@@ -98,7 +98,7 @@ export function ImageLightbox() {
               label={image.favorite ? t("ip.unfavorite") : t("ip.favorite")}
               onClick={() => void toggleFavorite(image.id).catch((err) => toast.error(String(err)))}
             >
-              <StarIcon className={cn(image.favorite && "fill-current text-amber-500")} />
+              <StarIcon className={cn(image.favorite && "fill-current text-warn")} />
             </IconButton>
             {image.format.toLowerCase() !== "avif" && (
               <>

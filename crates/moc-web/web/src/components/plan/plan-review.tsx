@@ -310,7 +310,7 @@ export function PlanReview({ sessionId, plan, busy, actionError, onAction }: Pro
             </div>
           )}
           {/* 左侧留出 pl-8 给悬停「＋」（块内 -left-6），不能用 overflow-hidden 裁掉它 */}
-          <div className="overflow-x-auto rounded-2xl border border-border bg-card py-4 pr-5 pl-8">
+          <div className="overflow-x-auto rounded-2xl bg-card py-4 pr-5 pl-8 ring-1 ring-inset ring-border-subtle">
             <PlanMarkdown
               sessionId={sessionId}
               markdown={plan.markdown}
@@ -323,7 +323,7 @@ export function PlanReview({ sessionId, plan, busy, actionError, onAction }: Pro
       )}
 
       {editor && (
-        <div className="space-y-2.5 rounded-2xl border border-border bg-card p-3 shadow-xs">
+        <div className="space-y-2.5 rounded-2xl bg-code p-3 ring-1 ring-inset ring-border-subtle">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>{t("pr.editing", { s: editor.startLine, e: editor.endLine })}</span>
             <IconButton size="xs" label={t("pr.close_editor")} onClick={() => setEditor(null)}>
@@ -345,7 +345,7 @@ export function PlanReview({ sessionId, plan, busy, actionError, onAction }: Pro
             }}
             rows={4}
             placeholder={t("pr.body_ph")}
-            className="resize-y rounded-lg px-2.5 py-2 text-ui shadow-none placeholder:text-text-tertiary md:text-ui"
+            className="resize-y rounded-lg bg-background/70 px-2.5 py-2 text-ui hover:bg-background focus-visible:bg-background"
           />
           <div className="flex items-center justify-between gap-2">
             <Button
@@ -433,7 +433,7 @@ export function PlanReview({ sessionId, plan, busy, actionError, onAction }: Pro
             </Button>
             <Button
               size="sm"
-              variant="outline"
+              variant="secondary"
               className="text-ui"
               onClick={() => void submit()}
               disabled={busy || submitting || drafts.length === 0}
@@ -469,7 +469,7 @@ export function PlanReview({ sessionId, plan, busy, actionError, onAction }: Pro
               <SelectTrigger
                 size="sm"
                 title={t("pr.engine_title")}
-                className="gap-1 px-2.5 text-ui shadow-none"
+                className="gap-1.5 px-2.5 text-ui"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -483,7 +483,7 @@ export function PlanReview({ sessionId, plan, busy, actionError, onAction }: Pro
             </Select>
             <Button
               size="sm"
-              variant="outline"
+              variant="secondary"
               className="text-ui"
               onClick={() => onAction(plan, "execute_new_session", executionEngine, executionModel)}
               disabled={busy || submitting}
@@ -558,7 +558,7 @@ function AnnotationCard({
   const t = useT();
   const parsed = splitSuggestion(annotation.body);
   return (
-    <li className="rounded-2xl border border-border bg-card p-3 shadow-xs">
+    <li className="rounded-2xl bg-code p-3 ring-1 ring-inset ring-border-subtle">
       <div className="flex h-5 items-center justify-between gap-2 text-2xs text-text-tertiary">
         <span className="font-mono">
           {t("pr.lines", { s: annotation.start_line, e: annotation.end_line })}

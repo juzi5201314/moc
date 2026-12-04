@@ -252,12 +252,12 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
           <div className="flex items-center gap-2">
             <h3 className="text-xs font-medium text-text-tertiary">{t("brs.status_heading")}</h3>
             {probe && probe.wsl_mode !== "not_wsl" && (
-              <Badge variant="outline" className="text-2xs">
+              <Badge variant="secondary">
                 {probe.wsl_mode === "mirrored" ? t("brs.wsl_mirrored") : t("brs.wsl_nat")}
               </Badge>
             )}
           </div>
-          <Button size="xs" variant="outline" disabled={probing} onClick={() => void runProbe()}>
+          <Button size="xs" variant="secondary" disabled={probing} onClick={() => void runProbe()}>
             {probing ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
             {t("brs.rescan")}
           </Button>
@@ -283,7 +283,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                   <span className="rounded-md bg-success/10 px-1.5 py-0.5 text-2xs font-medium text-success">
                     {t("brs.detected_ok")}
                   </span>
-                  <Badge variant="outline" className="text-2xs">
+                  <Badge variant="secondary">
                     {resolved.origin === "windows_host"
                       ? t("brs.origin_windows")
                       : t("brs.origin_local")}
@@ -390,7 +390,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                             {cand.name}
                             {cand.version ? ` ${cand.version}` : ""}
                           </span>
-                          <Badge variant="outline" className="text-2xs">
+                          <Badge variant="secondary">
                             {cand.origin === "windows_host"
                               ? t("brs.origin_windows")
                               : t("brs.origin_local")}
@@ -434,7 +434,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                 />
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="secondary"
                   disabled={testingExec || !customPath.trim()}
                   onClick={() => void handleTestExecutable(customPath, false)}
                 >
@@ -443,7 +443,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                 </Button>
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant="success"
                   disabled={testingExec || !customPath.trim()}
                   onClick={() => void handleTestExecutable(customPath, true)}
                 >
@@ -487,7 +487,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                 />
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="secondary"
                   disabled={testingCdp || !cdpDraft.trim()}
                   onClick={() => void handleTestCdp()}
                 >
@@ -558,7 +558,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
               </div>
               <Button
                 size="xs"
-                variant="outline"
+                variant="secondary"
                 onClick={() => {
                   setResetBusyWarning(null);
                   setResetOpen(true);

@@ -299,7 +299,7 @@ export function PlaygroundComposer({
                         type="button"
                         onClick={() => setPreviewTarget({ kind: "ref", id, src: url, name })}
                         aria-label={t("th.image_preview")}
-                        className="size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand"
+                        className="size-full rounded-lg outline-none"
                       >
                         <AttachmentPreview />
                       </button>
@@ -351,7 +351,7 @@ export function PlaygroundComposer({
                       type="button"
                       onClick={() => setPreviewTarget({ kind: "upload", upload: up })}
                       aria-label={t("th.image_preview")}
-                      className="size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand"
+                      className="size-full rounded-lg outline-none"
                     >
                       <AttachmentPreview />
                     </button>

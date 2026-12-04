@@ -2,6 +2,7 @@
 
 import {
   ArrowUpIcon,
+  CircleXIcon,
   Loader2Icon,
   PlusIcon,
   RefreshCwIcon,
@@ -15,6 +16,13 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { IconButton } from "@/components/common/icon-button";
 import { PlainLines } from "@/components/common/plain-lines";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { formatDuration, relativeTime } from "@/lib/format";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { modelName } from "@/lib/models";
@@ -78,9 +86,12 @@ export function PanelEmpty({ title, hint }: { title: string; hint?: string }) {
 function PanelError({ message, onRetry }: { message: string; onRetry: () => void }) {
   const t = useT();
   return (
-    <div className="m-3 space-y-2 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-xs text-destructive">
-      <p className="break-words whitespace-pre-wrap">{message}</p>
-      <Button size="xs" variant="outline" onClick={onRetry} className="h-6">
+    <div className="m-3 flex items-start justify-between gap-3 rounded-xl bg-code px-3 py-2.5 text-xs">
+      <div className="flex min-w-0 flex-1 items-start gap-2 text-destructive">
+        <CircleXIcon className="mt-0.5 size-3.5 shrink-0" />
+        <p className="min-w-0 flex-1 break-words whitespace-pre-wrap leading-5">{message}</p>
+      </div>
+      <Button size="xs" variant="secondary" onClick={onRetry} className="shrink-0">
         <RefreshCwIcon />
         {t("common.retry")}
       </Button>
@@ -185,23 +196,30 @@ export function AgentsTab({ sessionId }: { sessionId: string }) {
       </SectionBar>
 
       {task !== null && (
-        <div className="mx-3 mb-3 rounded-xl bg-muted p-2 ring-1 ring-inset ring-border-subtle">
-          <label className="flex items-center gap-2 px-1.5 pb-2 text-xs text-muted-foreground">
-            {t("it.role")}
-            <select
-              aria-label={t("it.role_aria")}
+        <div className="mx-3 mb-3 rounded-xl bg-code p-2.5 ring-1 ring-inset ring-border-subtle">
+          <div className="flex items-center gap-2 px-1 pb-2 text-xs text-muted-foreground">
+            <span className="shrink-0">{t("it.role")}</span>
+            <Select
               value={selectedRole?.name ?? ""}
-              onChange={(event) => setRoleName(event.target.value)}
+              onValueChange={setRoleName}
               disabled={roles.length === 0 || busy === "spawn"}
-              className="min-w-0 flex-1 rounded bg-background px-2 py-1 text-foreground"
             >
-              {roles.map((role) => (
-                <option key={role.name} value={role.name}>
-                  {role.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              <SelectTrigger
+                size="sm"
+                aria-label={t("it.role_aria")}
+                className="h-7 min-w-0 flex-1 bg-background/70 px-2 text-xs hover:bg-background data-[state=open]:bg-background"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {roles.map((role) => (
+                  <SelectItem key={role.name} value={role.name}>
+                    {role.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <p className="px-1.5 pb-2 text-xs text-muted-foreground">
             {selectedRole?.description ?? t("it.no_roles")}
           </p>
@@ -482,7 +500,7 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
         <div ref={endRef} />
       </div>
       <div className="shrink-0 p-3 pt-0">
-        <div className="flex items-end gap-1.5 rounded-xl bg-muted p-1.5 ring-1 ring-inset ring-border-subtle focus-within:ring-border-strong">
+        <div className="flex items-end gap-1.5 rounded-xl bg-code p-1.5">
           <textarea
             ref={inputRef}
             value={question}

@@ -50,7 +50,8 @@ export function TerminalTabView({ sessionId, ptyId }: { sessionId: string; ptyId
         <p className="text-ui text-muted-foreground">{t("term.ended")}</p>
         <Button
           size="xs"
-          variant="outline"
+          variant="secondary"
+          className="h-7 px-2.5"
           onClick={() =>
             void openNewTerminalTab(sessionId, cwd, { replaceKey: `terminal:${ptyId}` })
           }

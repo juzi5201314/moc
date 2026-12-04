@@ -376,7 +376,7 @@ export function CommandChipEditor({
                       }
                     }}
                     className={cn(
-                      "h-8 border-border bg-muted/40 px-2.5 font-mono text-xs shadow-none focus-visible:border-border-strong focus-visible:ring-0",
+                      "h-8 px-2.5 font-mono text-xs",
                       !slot.param.required && value.length > 0 && "pr-7",
                     )}
                   />
@@ -432,7 +432,8 @@ export function CommandChipEditor({
           <div className="mt-1.5 flex items-center justify-end gap-1.5 border-t border-border-subtle px-2 pt-2 pb-0.5">
             <Button
               type="button"
-              size="sm"
+              size="xs"
+              variant="success"
               className="h-7 rounded-md px-2.5 text-xs"
               onClick={() => commitScalarEdits(true)}
             >

@@ -577,7 +577,7 @@ export function PluginsOverview() {
         </h3>
         <Button
           size="xs"
-          variant="outline"
+          variant="secondary"
           disabled={busy || !sessionId}
           onClick={() => void load(true)}
         >
@@ -691,7 +691,7 @@ export function MaintenanceCard() {
         }
       >
         <div className="flex justify-end gap-1.5">
-          <Button size="xs" variant="outline" disabled={busy} onClick={() => void run(false)}>
+          <Button size="xs" variant="secondary" disabled={busy} onClick={() => void run(false)}>
             {busy && !report && <Loader2Icon className="animate-spin" />}
             {t("ss.maint_check")}
           </Button>

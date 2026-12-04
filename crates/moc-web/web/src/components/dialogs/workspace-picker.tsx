@@ -312,7 +312,7 @@ export function WorkspacePicker() {
             </Button>
           </div>
           <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" size="sm" className="text-xs" onClick={close}>
+            <Button type="button" variant="ghost" size="sm" className="text-xs" onClick={close}>
               {t("common.cancel")}
             </Button>
             <Button

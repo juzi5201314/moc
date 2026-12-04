@@ -1612,9 +1612,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           </span>
           {!info?.parent_session_id && (
             <Button
-              size="sm"
-              variant="outline"
-              className="h-7 rounded-lg"
+              size="xs"
+              variant="secondary"
+              className="h-7 rounded-lg px-2.5 text-xs"
               onClick={() =>
                 void reacquire(sessionId).catch((error) =>
                   toast.error(t("cb.acquire_failed", { error: errorText(error) })),
@@ -1679,8 +1679,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           }}
           onDrop={onDrop}
           className={cn(
-            "relative",
-            !inline && "rounded-[22px] bg-[var(--composer-tray)] p-1.5",
+            "relative rounded-[22px] bg-[var(--composer-tray)] p-1.5",
             dragging && "ring-2 ring-brand/40",
           )}
         >
@@ -1734,7 +1733,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             }}
             className={cn(
               "relative rounded-[16px] bg-card transition-shadow",
-              inline && "shadow-[var(--elevation-composer-inset)]",
               bashMode && "ring-1 ring-inset ring-warn/50",
             )}
           >
@@ -1787,14 +1785,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                           onClick={() => setPreviewImage(image)}
                           aria-label={t("th.image_preview")}
                           className={cn(
-                            "size-full rounded-lg focus-visible:outline-2 focus-visible:outline-brand",
+                            "size-full rounded-lg outline-none",
                             !acceptsImages && "opacity-40 grayscale",
                           )}
                         >
                           <AttachmentPreview />
                         </button>
                         {/* 正文用 `#N` 指代这张图 */}
-                        <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-[10px] leading-4 font-medium text-foreground tabular-nums">
+                        <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
                           #{index + 1}
                         </span>
                         <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />

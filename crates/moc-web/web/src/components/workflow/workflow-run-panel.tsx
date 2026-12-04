@@ -401,7 +401,7 @@ export function WorkflowRunTabView({ sessionId, runId }: { sessionId: string; ru
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
         <p className="max-w-72 text-xs text-destructive">{error}</p>
-        <Button size="xs" variant="outline" onClick={loadSnapshot}>
+        <Button size="xs" variant="secondary" onClick={loadSnapshot}>
           {t("common.retry")}
         </Button>
       </div>
@@ -423,7 +423,7 @@ export function WorkflowRunTabView({ sessionId, runId }: { sessionId: string; ru
         <Badge variant="secondary">{statusText(view.status)}</Badge>
         {resumable && (
           <Button
-            variant="ghost"
+            variant="success"
             size="xs"
             disabled={readOnly || busy}
             onClick={() => act(() => workflowResume(sessionId, view.run_id), t("wfr.resume"))}
@@ -473,7 +473,7 @@ export function WorkflowRunTabView({ sessionId, runId }: { sessionId: string; ru
           {view.roles.map((role) => (
             <Card
               key={role.role_id}
-              className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl p-3 text-ui shadow-xs"
+              className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl bg-code p-3 text-ui"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 font-medium">

@@ -667,10 +667,8 @@ export const WidgetCard = memo(function WidgetCard({
       <div
         role="alert"
         className={cn(
-          "flex shrink-0 items-center justify-between gap-2 bg-destructive/6 px-3 py-2 text-xs text-destructive",
-          detached
-            ? "mt-2 rounded-lg border border-destructive/20"
-            : "border-t border-destructive/20",
+          "flex shrink-0 items-center justify-between gap-2 bg-destructive/10 px-3 py-2 text-xs text-destructive",
+          detached ? "mt-2 rounded-xl" : "border-t border-border-subtle",
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -725,7 +723,7 @@ export const WidgetCard = memo(function WidgetCard({
     return (
       <div
         role="alert"
-        className="my-2 flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/6 px-3 py-2 text-xs text-destructive"
+        className="my-2 flex items-center gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive"
       >
         <AlertTriangleIcon className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">

@@ -220,7 +220,7 @@ export function ContextViewer({
                 type="button"
                 disabled={disabled}
                 data-context-node={row.id}
-                className="flex w-full items-start gap-3 rounded-md py-3 text-left transition-colors enabled:hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
+                className="flex w-full items-start gap-3 rounded-md py-3 text-left transition-colors outline-none enabled:hover:bg-muted/60 enabled:focus-visible:bg-muted/60 disabled:cursor-default"
                 onClick={() => enter(row)}
               >
                 {(!node || row.origin) && (

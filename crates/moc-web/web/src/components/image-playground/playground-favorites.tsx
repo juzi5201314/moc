@@ -265,21 +265,21 @@ export function PlaygroundFavoritesView() {
           </label>
           <Button
             size="xs"
-            variant="outline"
+            variant="secondary"
             onClick={() => {
               setCreatingFolder(true);
               setNewFolderName("");
             }}
-            className="h-7 shadow-none"
+            className="h-7 px-2.5"
           >
             <FolderPlusIcon className="size-3.5" />
             <span className="hidden sm:inline">{t("ip.new_folder")}</span>
           </Button>
           <Button
             size="xs"
-            variant="outline"
+            variant="secondary"
             onClick={() => openPresetEditor({ initialFolderId: currentFolderId })}
-            className="h-7 shadow-none"
+            className="h-7 px-2.5"
           >
             <SparklesIcon className="size-3.5" />
             <span className="hidden sm:inline">{t("ip.new_preset")}</span>
@@ -298,10 +298,10 @@ export function PlaygroundFavoritesView() {
           />
           <Button
             size="xs"
-            variant="outline"
+            variant="secondary"
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
-            className="h-7 shadow-none"
+            className="h-7 px-2.5"
           >
             <UploadIcon className="size-3.5" />
             {t("ip.upload_favorite")}
@@ -361,7 +361,7 @@ export function PlaygroundFavoritesView() {
                   e.preventDefault();
                   void handleRenameFolder(folder);
                 }}
-                className="inline-flex h-7 items-center gap-1 rounded-lg bg-background px-2 ring-1 ring-ring"
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2"
               >
                 <FolderIcon className="size-3.5 text-muted-foreground" />
                 <input
@@ -437,7 +437,7 @@ export function PlaygroundFavoritesView() {
               e.preventDefault();
               void handleCreateFolder();
             }}
-            className="inline-flex h-7 items-center gap-1 rounded-lg bg-background px-2 ring-1 ring-ring"
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2"
           >
             <FolderPlusIcon className="size-3.5 text-brand" />
             <input
@@ -487,7 +487,7 @@ export function PlaygroundFavoritesView() {
             <div className="flex flex-wrap items-center justify-center gap-2">
               <Button
                 size="sm"
-                variant="outline"
+                variant="secondary"
                 onClick={() => openPresetEditor({ initialFolderId: currentFolderId })}
               >
                 <SparklesIcon className="size-4" />
@@ -495,7 +495,7 @@ export function PlaygroundFavoritesView() {
               </Button>
               <Button
                 size="sm"
-                variant="outline"
+                variant="secondary"
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
               >
@@ -622,7 +622,7 @@ function PresetCard({
             );
             event.dataTransfer.effectAllowed = "move";
           }}
-          className="group flex cursor-grab flex-col justify-between gap-2.5 rounded-xl bg-card p-3 ring-1 ring-inset ring-border-subtle transition-colors hover:ring-border active:cursor-grabbing"
+          className="group flex cursor-grab flex-col justify-between gap-2.5 rounded-xl bg-card p-3 ring-1 ring-inset ring-border-subtle transition-colors active:cursor-grabbing"
         >
           <div className="space-y-2">
             <div className="flex items-start justify-between gap-2">
@@ -676,7 +676,7 @@ function PresetCard({
             <Button
               type="button"
               size="xs"
-              variant="secondary"
+              variant="success"
               className="h-6 px-2 text-xs"
               onClick={onApply}
             >
@@ -720,7 +720,9 @@ function PresetCard({
                 onSelect={() => onMove(null, t("ip.folder_root"))}
               >
                 <span className="flex-1 truncate">{t("ip.folder_root")}</span>
-                {preset.folder_id === null && <CheckIcon className="size-3.5 text-brand" />}
+                {preset.folder_id === null && (
+                  <CheckIcon className="size-3.5 text-muted-foreground" />
+                )}
               </ContextMenuItem>
               {folders.map((folder) => (
                 <ContextMenuItem
@@ -729,7 +731,9 @@ function PresetCard({
                   onSelect={() => onMove(folder.id, folder.name)}
                 >
                   <span className="flex-1 truncate">{folder.name}</span>
-                  {preset.folder_id === folder.id && <CheckIcon className="size-3.5 text-brand" />}
+                  {preset.folder_id === folder.id && (
+                    <CheckIcon className="size-3.5 text-muted-foreground" />
+                  )}
                 </ContextMenuItem>
               ))}
             </ContextMenuSubContent>

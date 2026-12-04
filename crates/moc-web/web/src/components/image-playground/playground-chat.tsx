@@ -217,7 +217,7 @@ function TurnItem({ sessionId, turn }: { sessionId: string; turn: PlaygroundTurn
 
       {/* 输出结果或上游原样报错 */}
       {turn.error ? (
-        <div className="rounded-xl bg-destructive/5 p-4 ring-1 ring-inset ring-destructive/20">
+        <div className="rounded-xl bg-code p-3.5 ring-1 ring-inset ring-border-subtle">
           <div className="flex items-start gap-2.5">
             <AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
             <div className="min-w-0 flex-1 space-y-2">
@@ -225,17 +225,17 @@ function TurnItem({ sessionId, turn }: { sessionId: string; turn: PlaygroundTurn
                 <span className="text-sm font-medium text-destructive">
                   {turn.error.status ? `HTTP ${turn.error.status}` : t("ip.request_failed")}
                 </span>
-                <span className="text-xs text-destructive/90">{turn.error.message}</span>
+                <span className="text-xs text-muted-foreground">{turn.error.message}</span>
               </div>
               {turn.error.raw_body && (
-                <pre className="max-h-60 overflow-auto rounded-lg bg-code p-3 font-mono text-xs leading-5 text-foreground/90 whitespace-pre-wrap break-all">
+                <pre className="max-h-60 overflow-auto rounded-lg bg-background/70 p-3 font-mono text-xs leading-5 text-foreground/90 whitespace-pre-wrap break-all">
                   {turn.error.raw_body}
                 </pre>
               )}
               <div className="flex items-center gap-2 pt-0.5">
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="secondary"
                   disabled={running}
                   onClick={() => {
                     void retryTurn(
@@ -271,7 +271,7 @@ function TurnItem({ sessionId, turn }: { sessionId: string; turn: PlaygroundTurn
         <div className="space-y-2.5">
           {/* 思考链与中间草图默认折叠，展开后支持放大预览、收藏或作为参考图继续编辑 */}
           {hasThoughts && (
-            <details className="group/thought rounded-xl border border-border-subtle bg-card/60">
+            <details className="group/thought rounded-xl bg-code ring-1 ring-inset ring-border-subtle">
               <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground transition-colors select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
                 <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary transition-transform group-open/thought:rotate-90" />
                 <span className="font-medium">{t("ip.thought_summary")}</span>

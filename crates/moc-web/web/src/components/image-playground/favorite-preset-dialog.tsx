@@ -22,6 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/lib/i18n";
 import { pgImageUrl, pgUploadUrl, type UploadRefInput } from "@/lib/image-playground-api";
 import { cn } from "@/lib/utils";
@@ -251,12 +252,12 @@ export function FavoritePresetDialog() {
 
           <div className="space-y-1">
             <span className="text-xs font-medium text-muted-foreground">{t("ip.prompt")}</span>
-            <textarea
+            <Textarea
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               rows={4}
               placeholder={t("ip.preset_prompt_ph")}
-              className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 text-ui outline-none transition-colors placeholder:text-text-tertiary focus:border-ring"
+              className="resize-y"
             />
           </div>
 
@@ -269,8 +270,8 @@ export function FavoritePresetDialog() {
                 <Button
                   type="button"
                   size="xs"
-                  variant={pickingImages ? "secondary" : "outline"}
-                  className="h-7 shadow-none"
+                  variant="secondary"
+                  className={cn("h-7 px-2.5", pickingImages && "bg-foreground/[0.09]")}
                   onClick={() => setPickingImages((v) => !v)}
                 >
                   <ImagePlusIcon className="size-3.5" />
@@ -291,9 +292,9 @@ export function FavoritePresetDialog() {
                 <Button
                   type="button"
                   size="xs"
-                  variant="outline"
+                  variant="secondary"
                   disabled={uploading}
-                  className="h-7 shadow-none"
+                  className="h-7 px-2.5"
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <UploadIcon className="size-3.5" />
@@ -414,7 +415,7 @@ export function FavoritePresetDialog() {
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" size="sm" onClick={closePresetEditor}>
+          <Button type="button" variant="ghost" size="sm" onClick={closePresetEditor}>
             {t("common.cancel")}
           </Button>
           <Button type="button" size="sm" disabled={saving} onClick={() => void handleSave()}>

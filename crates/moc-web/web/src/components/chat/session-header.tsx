@@ -321,7 +321,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
               requestAnimationFrame(() => titleButton.current?.focus());
             }}
             onBlur={commitTitle}
-            className="h-7 w-[min(360px,50%)] rounded-md bg-accent px-2 text-sm font-medium outline-none ring-1 ring-ring"
+            className="h-7 w-[min(360px,50%)] rounded-md bg-accent px-2 text-sm font-medium outline-none"
           />
         ) : (
           <button

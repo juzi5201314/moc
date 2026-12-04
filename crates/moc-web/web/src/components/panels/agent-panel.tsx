@@ -273,7 +273,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
               {error && !view ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                   <p className="max-w-72 text-xs text-destructive">{error}</p>
-                  <Button size="xs" variant="outline" onClick={load}>
+                  <Button size="xs" variant="secondary" onClick={load}>
                     {t("common.retry")}
                   </Button>
                 </div>

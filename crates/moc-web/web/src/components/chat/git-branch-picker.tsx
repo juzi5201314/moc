@@ -307,13 +307,13 @@ export function GitBranchPicker({
 
             {/* 硬阻断或游离头指针提示 */}
             {data && busySessions.length > 0 && (
-              <div className="flex items-start gap-2 border-b border-border-subtle bg-warn/10 px-3 py-2 text-xs text-warn">
+              <div className="flex items-start gap-2 border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
                 <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
                 <span>{t("git.blocked_busy", { sessions: busySessions.join(", ") })}</span>
               </div>
             )}
             {data && busySessions.length === 0 && data.in_progress && (
-              <div className="flex items-start gap-2 border-b border-border-subtle bg-warn/10 px-3 py-2 text-xs text-warn">
+              <div className="flex items-start gap-2 border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
                 <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
                 <span>{t("git.blocked_op", { op: operationName(data.in_progress) })}</span>
               </div>
@@ -322,13 +322,13 @@ export function GitBranchPicker({
               busySessions.length === 0 &&
               !data.in_progress &&
               data.status.conflicted > 0 && (
-                <div className="flex items-start gap-2 border-b border-border-subtle bg-warn/10 px-3 py-2 text-xs text-warn">
+                <div className="flex items-start gap-2 border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
                   <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
                   <span>{t("git.blocked_conflicts", { n: data.status.conflicted })}</span>
                 </div>
               )}
             {data && !hardBlocked && data.detached && (
-              <div className="border-b border-border-subtle bg-warn/10 px-3 py-2 text-xs text-warn">
+              <div className="border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
                 {t("git.detached_hint")}
               </div>
             )}
@@ -345,9 +345,9 @@ export function GitBranchPicker({
                     {t("git.load_failed", { error: loadError })}
                   </span>
                   <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs shadow-none"
+                    size="xs"
+                    variant="secondary"
+                    className="h-7 rounded-lg px-2.5 text-xs"
                     onClick={() => void loadBranches()}
                   >
                     {t("git.retry")}
@@ -539,9 +539,8 @@ export function GitBranchPicker({
             </Button>
             {confirm && confirmHasDirty && !confirm.overwriteConflict && (
               <Button
-                variant="outline"
+                variant="secondary"
                 disabled={switching}
-                className="shadow-none"
                 onClick={() =>
                   void executeSwitch({
                     branch: confirm.target.branch,

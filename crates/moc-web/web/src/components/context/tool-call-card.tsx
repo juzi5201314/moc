@@ -51,7 +51,7 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
   const entries =
     args && typeof args === "object" && !Array.isArray(args) ? Object.entries(args) : null;
   return (
-    <Card className="my-3 gap-0 overflow-hidden rounded-lg py-0 shadow-none">
+    <Card className="my-3 gap-0 overflow-hidden rounded-xl bg-code py-0">
       <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2">
         <WrenchIcon className="size-3.5 shrink-0 text-text-tertiary" />
         <span className="shrink-0 font-mono text-xs font-medium">{call.name}</span>
