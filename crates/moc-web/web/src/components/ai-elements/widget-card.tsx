@@ -1,4 +1,4 @@
-// 嵌入式交互 Web 组件卡片：默认无框透明直融（Flush）+ 悬停轻量浮层工具胶囊，
+// 嵌入式交互 Web 组件卡片：默认柔和灰阶画布（Flush Stage）+ 外置精简眉标与静默操作栏，
 // 支持内联 ```widget 围栏与可写会话产物 `artifact://widgets/*.html` 双模渲染、
 // 零 FOUC 首帧显影、深浅主题热同步、`window.moc` 安全桥接与右侧面板/全屏展开。
 
@@ -11,6 +11,7 @@ import {
   EyeIcon,
   Loader2Icon,
   Maximize2Icon,
+  MousePointerClickIcon,
   PanelRightOpenIcon,
   RotateCcwIcon,
   SparklesIcon,
@@ -21,6 +22,7 @@ import { toast } from "sonner";
 import { CodeBlock } from "@/components/ai-elements/code-block";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { IconButton } from "@/components/common/icon-button";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -683,41 +685,44 @@ export const WidgetCard = memo(function WidgetCard({
     </div>
   );
 
-  /** Flush 无框模式的右上角悬浮胶囊：平时隐去不抢内容视觉，悬停/聚焦/触屏时安静显现。 */
-  const renderFloatingActions = () => (
-    <div
-      className={cn(
-        "absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded-lg bg-popover/95 p-0.5 shadow-[var(--elevation-popover)] backdrop-blur-md transition-opacity duration-150",
-        "opacity-0 group-hover/widget:opacity-100 group-focus-within/widget:opacity-100 pointer-coarse:opacity-100",
+  /** 柔和画布模式的外置眉标：左缘对齐正文、只留点击图标与 Interactive 徽标，右侧操作栏低透明常驻且不遮挡画布内容。 */
+  const renderStageEyebrow = () => (
+    <div className="mb-1.5 flex min-h-6 items-center justify-between gap-2">
+      <Badge variant="secondary" className="cursor-default font-normal">
+        <MousePointerClickIcon aria-hidden="true" />
+        <span>{t("widget.interactive")}</span>
+      </Badge>
+      {!fullscreen && (
+        <div className="flex shrink-0 items-center gap-0.5 opacity-45 transition-opacity duration-150 group-hover/widget:opacity-100 group-focus-within/widget:opacity-100 pointer-coarse:opacity-100">
+          <IconButton
+            label={effectiveMode === "preview" ? t("widget.code") : t("widget.preview")}
+            size="xs"
+            onClick={() => {
+              userPickedTabRef.current = true;
+              setMode((prev) => (prev === "preview" ? "code" : "preview"));
+            }}
+          >
+            {effectiveMode === "preview" ? <CodeIcon /> : <EyeIcon />}
+          </IconButton>
+          <IconButton label={t("widget.reset")} size="xs" onClick={handleReset}>
+            <RotateCcwIcon />
+          </IconButton>
+          <IconButton label={t("widget.copy")} size="xs" onClick={handleCopyCode}>
+            {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
+          </IconButton>
+          <IconButton label={t("widget.export")} size="xs" onClick={handleExportHtml}>
+            <DownloadIcon />
+          </IconButton>
+          {src && sessionId && (
+            <IconButton label={t("widget.open_panel")} size="xs" onClick={handleOpenInPanel}>
+              <PanelRightOpenIcon />
+            </IconButton>
+          )}
+          <IconButton label={t("widget.fullscreen")} size="xs" onClick={() => setFullscreen(true)}>
+            <Maximize2Icon />
+          </IconButton>
+        </div>
       )}
-    >
-      <IconButton
-        label={effectiveMode === "preview" ? t("widget.code") : t("widget.preview")}
-        size="xs"
-        onClick={() => {
-          userPickedTabRef.current = true;
-          setMode((prev) => (prev === "preview" ? "code" : "preview"));
-        }}
-      >
-        {effectiveMode === "preview" ? <CodeIcon /> : <EyeIcon />}
-      </IconButton>
-      <IconButton label={t("widget.reset")} size="xs" onClick={handleReset}>
-        <RotateCcwIcon />
-      </IconButton>
-      <IconButton label={t("widget.copy")} size="xs" onClick={handleCopyCode}>
-        {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
-      </IconButton>
-      <IconButton label={t("widget.export")} size="xs" onClick={handleExportHtml}>
-        <DownloadIcon />
-      </IconButton>
-      {src && sessionId && (
-        <IconButton label={t("widget.open_panel")} size="xs" onClick={handleOpenInPanel}>
-          <PanelRightOpenIcon />
-        </IconButton>
-      )}
-      <IconButton label={t("widget.fullscreen")} size="xs" onClick={() => setFullscreen(true)}>
-        <Maximize2Icon />
-      </IconButton>
     </div>
   );
 
@@ -804,33 +809,38 @@ export const WidgetCard = memo(function WidgetCard({
     );
   }
 
-  // Flush 透明预览态（闭合完成且处于预览模式）无外层框体，直接融入正文流。
+  // Flush 默认预览态（闭合完成且处于预览模式）：外置精简眉标 + 柔和灰阶发丝画布，零投影融入正文列。
   const showFlushInline = isFlush && readyToRender && effectiveMode === "preview";
 
   return (
     <TooltipProvider>
       {showFlushInline ? (
-        <div className="group/widget relative my-2 bg-transparent">
-          {!fullscreen && renderFloatingActions()}
-          {fullscreen ? (
-            <div style={{ height: inlineHeight }} className="bg-transparent" />
-          ) : (
-            <WidgetFrame
-              code={effectiveCode}
-              title={resolvedTitle}
-              reloadNonce={reloadNonce}
-              chrome="flush"
-              tailwind={tailwind}
-              maxHeight={maxInlineHeight}
-              initialHeight={inlineHeight}
-              onMeasuredHeight={(measured) => {
-                writeCachedHeight(key, measured);
-                setInlineHeight(measured);
-              }}
-              onFillPrompt={handleFillPrompt}
-              onError={pushError}
-            />
-          )}
+        <div className="group/widget my-3.5 min-w-0">
+          {renderStageEyebrow()}
+          <div
+            data-widget-stage="flush"
+            className="rounded-xl bg-widget-stage p-4 ring-1 ring-inset ring-border-subtle"
+          >
+            {fullscreen ? (
+              <div style={{ height: inlineHeight }} className="bg-transparent" />
+            ) : (
+              <WidgetFrame
+                code={effectiveCode}
+                title={resolvedTitle}
+                reloadNonce={reloadNonce}
+                chrome="flush"
+                tailwind={tailwind}
+                maxHeight={maxInlineHeight}
+                initialHeight={inlineHeight}
+                onMeasuredHeight={(measured) => {
+                  writeCachedHeight(key, measured);
+                  setInlineHeight(measured);
+                }}
+                onFillPrompt={handleFillPrompt}
+                onError={pushError}
+              />
+            )}
+          </div>
           {renderErrorBar(true)}
         </div>
       ) : (

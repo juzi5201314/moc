@@ -1686,6 +1686,7 @@ export const zh = {
 
   // ---------- 交互组件（工作区控件全英文） ----------
   "widget.default_title": "Widget",
+  "widget.interactive": "Interactive",
   "widget.preview": "Preview",
   "widget.code": "Code",
   "widget.reset": "Reset",

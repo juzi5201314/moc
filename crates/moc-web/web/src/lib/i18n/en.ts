@@ -1741,6 +1741,7 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- interactive widget ----------
   "widget.default_title": "Widget",
+  "widget.interactive": "Interactive",
   "widget.preview": "Preview",
   "widget.code": "Code",
   "widget.reset": "Reset",

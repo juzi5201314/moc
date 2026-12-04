@@ -99,7 +99,7 @@ impl Topic {
                 "- Only when interactivity, live simulation, visual comparison, calculation, data exploration, or a runnable UI demo adds clear value over text, tables, mermaid, or svg (or when requested).\n",
                 "- Never wrap static diagrams or plain code examples.\n\n",
                 "Layout & visual craft (critical):\n",
-                "- Default `chrome=\"flush\"` blends seamlessly into the chat column with a transparent background, `margin: 0; padding: 0`, and `14px` body typography. Do NOT wrap the whole widget in an outer card border or duplicate surrounding prose; separate sections with `border-[var(--border-subtle)]` hairlines and keep controls compact.\n",
+                "- Default `chrome=\"flush\"` mounts on a subtle padded host stage with a transparent iframe background, `margin: 0; padding: 0`, and `14px` body typography. Do NOT wrap the whole widget in an outer card border or duplicate surrounding prose; separate sections with `border-[var(--border-subtle)]` hairlines and keep controls compact.\n",
                 "- Target <=450px tall for inline widgets (auto-sized up to 800px on desktop / 480px on narrow viewports; `height` is optional, clamped 120-900). Never size a top-level container with `100vh`, `h-screen`, `min-h-screen`, or `height: 100%` (breaks auto-sizing). Minimum text size `12px` (`text-xs`).\n",
                 "- Keep layouts responsive down to narrow viewports (~360px): use `w-full`/`min-w-0`, `flex-wrap` or `overflow-x-auto` for wide strips/tables, and avoid nested fixed-height scroll boxes inside inline widgets.\n",
                 "- Use `chrome=\"card\"` only when a visible titled frame is explicitly desirable.\n\n",

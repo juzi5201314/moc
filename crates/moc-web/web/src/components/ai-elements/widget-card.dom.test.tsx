@@ -44,7 +44,7 @@ function emitSessionUpdate(sessionId: string, update: unknown) {
   }
 }
 
-describe("WidgetCard 透明直融、桥接协议与 artifact 热更新", () => {
+describe("WidgetCard 柔和画布、桥接协议与 artifact 热更新", () => {
   beforeEach(() => {
     rpcCallMock.mockReset();
     useWidgetArtifacts.setState({ entries: {} });
@@ -52,7 +52,7 @@ describe("WidgetCard 透明直融、桥接协议与 artifact 热更新", () => {
     useTranscript.setState({ bySession: {} });
   });
 
-  it("默认 flush 态无外层卡片框，收到 painted 后显影并响应 fill-prompt 与只读拦截", async () => {
+  it("默认 flush 态渲染柔和画布与精简眉标，收到 painted 后显影并响应 fill-prompt 与只读拦截", async () => {
     const postSpy = vi.fn();
     const fakeWindow = { postMessage: postSpy } as unknown as Window;
 
@@ -62,10 +62,18 @@ describe("WidgetCard 透明直融、桥接协议与 artifact 热更新", () => {
 
     const iframe = view.container.querySelector("iframe") as HTMLIFrameElement;
     expect(iframe).not.toBeNull();
+    expect(iframe.title).toBe("Demo");
     expect(iframe.className).toContain("bg-transparent");
     expect(iframe.className).toContain("opacity-0");
-    // Flush 模式没有外层 border-border 卡片壳。
+    // Flush 模式走柔和发丝画布而非外层 border-border 卡片壳；眉标只留 Interactive 徽标不展冗长标题。
     expect(view.container.querySelector(".border-border")).toBeNull();
+    const stage = view.container.querySelector('[data-widget-stage="flush"]');
+    expect(stage).not.toBeNull();
+    expect(stage?.className).toContain("bg-widget-stage");
+    expect(stage?.className).toContain("ring-border-subtle");
+    const badge = view.container.querySelector('[data-slot="badge"]');
+    expect(badge?.textContent).toBe("Interactive");
+    expect(view.container.textContent).not.toContain("Demo");
 
     const id = iframe.getAttribute("src")?.split("#")[1] ?? "";
     Object.defineProperty(iframe, "contentWindow", { value: fakeWindow, configurable: true });
