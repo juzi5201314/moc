@@ -55,13 +55,36 @@ import { sanitizeFilename, type WidgetChrome } from "./widget-fence";
 const WIDGET_SANDBOX =
   "allow-scripts allow-forms allow-downloads allow-popups allow-modals allow-pointer-lock";
 
-const MIN_HEIGHT = 120;
+const MIN_HEIGHT = 32;
 const INITIAL_MEASURE_HEIGHT = 160;
-const DEFAULT_MAX_HEIGHT = 640;
+const NARROW_MAX_HEIGHT = 480;
+const WIDE_MAX_HEIGHT = 800;
+const WIDE_VIEWPORT_QUERY = "(min-width: 640px)";
 const HEIGHT_CACHE_LIMIT = 64;
 const PAINT_FALLBACK_MS = 450;
 const MAX_BRIDGE_COPY_BYTES = 512 * 1024;
 const MAX_BRIDGE_PROMPT_BYTES = 16 * 1024;
+
+function readResponsiveMaxHeight(): number {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return WIDE_MAX_HEIGHT;
+  }
+  return window.matchMedia(WIDE_VIEWPORT_QUERY).matches ? WIDE_MAX_HEIGHT : NARROW_MAX_HEIGHT;
+}
+
+/** 随视口宽度自适应内联组件最大高度：窄屏 480px，桌面宽屏 800px。 */
+function useResponsiveMaxHeight(): number {
+  const [maxHeight, setMaxHeight] = useState(readResponsiveMaxHeight);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(WIDE_VIEWPORT_QUERY);
+    const update = () => setMaxHeight(media.matches ? WIDE_MAX_HEIGHT : NARROW_MAX_HEIGHT);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return maxHeight;
+}
 
 /** 有界高度缓存：虚拟列表卸载重挂时沿用上次测得高度，避免跳动。 */
 const heightCache = new Map<string, number>();
@@ -112,7 +135,7 @@ export function WidgetFrame({
   reloadNonce,
   chrome = "flush",
   tailwind = true,
-  maxHeight = DEFAULT_MAX_HEIGHT,
+  maxHeight = WIDE_MAX_HEIGHT,
   initialHeight,
   fillHeight = false,
   suspended = false,
@@ -124,6 +147,7 @@ export function WidgetFrame({
   const dark = useIsDark();
   const fontFamily = usePrefs((state) => state.fontFamily);
   const codeFontFamily = usePrefs((state) => state.codeFontFamily);
+  const fontSize = usePrefs((state) => state.fontSize);
   const uploadedFonts = useUploadedFonts((state) => state.fonts);
   const locale = useI18n((state) => state.locale);
   const lang = locale === "zh" ? "zh-CN" : "en";
@@ -140,6 +164,7 @@ export function WidgetFrame({
   );
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const renderedRef = useRef(false);
+  const sentThemeSigRef = useRef("");
   const [frameHeight, setFrameHeight] = useState(initialHeight);
   const [painted, setPainted] = useState(false);
 
@@ -148,16 +173,20 @@ export function WidgetFrame({
   }, [initialHeight]);
 
   // 保持最新回调与配置供 ready/bridge 握手读取，避免主题切换触发 iframe 重载。
+  const themeSig = `${dark ? 1 : 0}:${fontFamily}:${codeFontFamily}:${fontSize}:${lang}:${uploadedFonts.map((f) => f.id).join(",")}`;
   const latestRef = useRef({
     code,
     dark,
     fontFamily,
     codeFontFamily,
+    fontSize,
     uploadedFonts,
     lang,
+    themeSig,
     chrome,
     tailwind,
     maxHeight,
+    fillHeight,
     suspended,
     onMeasuredHeight,
     onFillPrompt,
@@ -169,11 +198,14 @@ export function WidgetFrame({
     dark,
     fontFamily,
     codeFontFamily,
+    fontSize,
     uploadedFonts,
     lang,
+    themeSig,
     chrome,
     tailwind,
     maxHeight,
+    fillHeight,
     suspended,
     onMeasuredHeight,
     onFillPrompt,
@@ -185,12 +217,34 @@ export function WidgetFrame({
   // biome-ignore lint/correctness/useExhaustiveDependencies: instanceId/code 变化即新建或重载 iframe
   useEffect(() => {
     renderedRef.current = false;
+    sentThemeSigRef.current = "";
     setPainted(false);
     const timer = window.setTimeout(() => setPainted(true), PAINT_FALLBACK_MS);
     return () => window.clearTimeout(timer);
   }, [instanceId, code]);
 
   useEffect(() => {
+    const buildThemePayload = () => {
+      const current = latestRef.current;
+      const baseTokens = readWidgetTokens(current.dark);
+      const tokens = {
+        ...baseTokens,
+        fontSans: resolveUiFontStack(
+          current.fontFamily,
+          current.codeFontFamily,
+          current.uploadedFonts,
+          current.lang,
+        ),
+        fontMono: resolveCodeFontStack(current.codeFontFamily, current.uploadedFonts),
+        fontSize: `${current.fontSize}px`,
+      };
+      const uploadedFaces = collectReferencedUploadedFonts(
+        [tokens.fontSans, tokens.fontMono],
+        current.uploadedFonts,
+      );
+      return { current, tokens, uploadedFaces };
+    };
+
     const replyAck = (targetWindow: Window, reqId: unknown, ok: boolean) => {
       if (typeof reqId !== "number") return;
       targetWindow.postMessage({ channel: "moc-widget", id: instanceId, type: "ack", reqId, ok }, "*");
@@ -211,26 +265,13 @@ export function WidgetFrame({
 
       if (data.type === "ready" && !renderedRef.current) {
         renderedRef.current = true;
-        const current = latestRef.current;
-        const baseTokens = readWidgetTokens(current.dark);
-        const tokens = {
-          ...baseTokens,
-          fontSans: resolveUiFontStack(
-            current.fontFamily,
-            current.codeFontFamily,
-            current.uploadedFonts,
-            current.lang,
-          ),
-          fontMono: resolveCodeFontStack(current.codeFontFamily, current.uploadedFonts),
-        };
+        const { current, tokens, uploadedFaces } = buildThemePayload();
+        sentThemeSigRef.current = current.themeSig;
         const html = buildWidgetDocument(current.code, {
           id: instanceId,
           dark: current.dark,
           tokens,
-          uploadedFaces: collectReferencedUploadedFonts(
-            [tokens.fontSans, tokens.fontMono],
-            current.uploadedFonts,
-          ),
+          uploadedFaces,
           lang: current.lang,
           chrome: current.chrome,
           tailwind: current.tailwind,
@@ -241,7 +282,24 @@ export function WidgetFrame({
       }
 
       if (data.type === "painted") {
+        // render 发出到桥接脚本就绪之间若切换了主题或字号，此处补推一次避免漏同步。
+        if (sentThemeSigRef.current !== latestRef.current.themeSig) {
+          const { current, tokens, uploadedFaces } = buildThemePayload();
+          sentThemeSigRef.current = current.themeSig;
+          targetWindow.postMessage(
+            {
+              channel: "moc-widget",
+              id: instanceId,
+              type: "theme",
+              dark: current.dark,
+              tokens,
+              fontCss: buildWidgetFontCss(uploadedFaces),
+            },
+            "*",
+          );
+        }
         if (
+          !latestRef.current.fillHeight &&
           !latestRef.current.suspended &&
           typeof data.height === "number" &&
           Number.isFinite(data.height) &&
@@ -256,7 +314,7 @@ export function WidgetFrame({
       }
 
       if (data.type === "resize" && typeof data.height === "number" && Number.isFinite(data.height)) {
-        if (latestRef.current.suspended) return;
+        if (latestRef.current.fillHeight || latestRef.current.suspended) return;
         const next = clampHeight(data.height, latestRef.current.maxHeight);
         setFrameHeight(next);
         latestRef.current.onMeasuredHeight?.(next);
@@ -307,7 +365,7 @@ export function WidgetFrame({
     return () => window.removeEventListener("message", handleMessage);
   }, [instanceId]);
 
-  // 宿主浅/深色或字体切换时向已渲染 iframe 热推送变量与 @font-face，不丢当前交互状态。
+  // 宿主浅/深色、字号或字体切换时向已渲染 iframe 热推送变量与 @font-face，不丢当前交互状态。
   useEffect(() => {
     if (!renderedRef.current) return;
     const targetWindow = iframeRef.current?.contentWindow;
@@ -317,11 +375,13 @@ export function WidgetFrame({
       ...baseTokens,
       fontSans: resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts, lang),
       fontMono: resolveCodeFontStack(codeFontFamily, uploadedFonts),
+      fontSize: `${fontSize}px`,
     };
     const uploadedFaces = collectReferencedUploadedFonts(
       [tokens.fontSans, tokens.fontMono],
       uploadedFonts,
     );
+    sentThemeSigRef.current = themeSig;
     targetWindow.postMessage(
       {
         channel: "moc-widget",
@@ -333,7 +393,7 @@ export function WidgetFrame({
       },
       "*",
     );
-  }, [dark, fontFamily, codeFontFamily, uploadedFonts, instanceId, lang]);
+  }, [dark, fontFamily, codeFontFamily, fontSize, uploadedFonts, instanceId, lang, themeSig]);
 
   return (
     <iframe
@@ -348,7 +408,7 @@ export function WidgetFrame({
         fillHeight && "h-full flex-1",
         painted ? "opacity-100" : "opacity-0",
       )}
-      style={fillHeight ? undefined : { height: frameHeight }}
+      style={fillHeight ? undefined : { height: clampHeight(frameHeight, maxHeight) }}
     />
   );
 }
@@ -424,7 +484,8 @@ export const WidgetCard = memo(function WidgetCard({
     () => cacheKey(effectiveCode || src || "", resolvedTitle, chrome),
     [effectiveCode, src, resolvedTitle, chrome],
   );
-  const maxInlineHeight = Math.max(height ?? DEFAULT_MAX_HEIGHT, DEFAULT_MAX_HEIGHT);
+  const responsiveMaxHeight = useResponsiveMaxHeight();
+  const maxInlineHeight = Math.max(height ?? responsiveMaxHeight, responsiveMaxHeight);
   const initialHeight = useMemo(
     () => readCachedHeight(key) ?? height ?? INITIAL_MEASURE_HEIGHT,
     [key, height],

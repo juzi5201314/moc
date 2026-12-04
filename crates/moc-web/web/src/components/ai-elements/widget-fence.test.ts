@@ -108,7 +108,10 @@ describe("widget-fence 与文档组装", () => {
       lang: "zh-CN",
     });
     expect(runtime).toContain('data-theme="dark"');
-    expect(runtime).toContain('class="dark"');
+    expect(runtime).not.toContain('class="dark"');
+    expect(runtime).not.toContain('classList.toggle("light"');
+    expect(runtime).not.toContain('classList.toggle("dark"');
+    expect(runtime).toContain('dataset.theme === "dark"');
     expect(runtime).toContain('id="moc-widget-fonts"');
     expect(runtime).not.toContain("Maple Mono NF CN");
     expect(runtime).toContain('id="moc-widget-bridge"');
@@ -147,8 +150,9 @@ describe("widget-fence 与文档组装", () => {
     expect(standalone).not.toContain("moc-widget-bridge");
     expect(sanitizeFilename("统计 / 面板?v1")).toBe("统计-面板-v1.html");
 
+    // 剥离 <html> 上硬编码的 dark/light 主题类并保留其它自定义类，避免撞上组件自身的 .light / .dark 选择器
     const lightOverride = buildStandaloneHtml(
-      '<!doctype html><html class="dark foo" data-theme="dark"><head></head><body>x</body></html>',
+      '<!doctype html><html class="dark light foo" data-theme="dark"><head></head><body>x</body></html>',
       {
         title: "T",
         dark: false,
@@ -156,9 +160,19 @@ describe("widget-fence 与文档组装", () => {
         lang: "en",
       },
     );
-    expect(lightOverride).toContain('data-theme="light"');
-    expect(lightOverride).toContain('class="foo"');
-    expect(lightOverride).not.toContain("dark foo");
+    expect(lightOverride).toContain('<html class="foo" data-theme="light">');
+
+    const strippedEmptyClass = buildWidgetDocument(
+      '<!doctype html><html lang="zh-CN" class="light"><head><style>.light{width:5px;background:var(--success)}</style></head><body><span class="light"></span></body></html>',
+      {
+        id: "w-light-collision",
+        dark: false,
+        tokens: readWidgetTokens(false),
+        lang: "zh-CN",
+      },
+    );
+    expect(strippedEmptyClass).toContain('<html lang="zh-CN" data-theme="light">');
+    expect(strippedEmptyClass).not.toMatch(/<html\b[^>]*\bclass=/i);
 
     const missingHtml = buildWidgetDocument("<!doctype html><body>x</body>", {
       id: "w-2",
@@ -166,11 +180,21 @@ describe("widget-fence 与文档组装", () => {
       tokens,
       lang: "en",
     });
-    expect(missingHtml).toContain('<html data-theme="dark" class="dark">');
-    expect(missingHtml).toContain("font-size: 14px;");
+    expect(missingHtml).toContain('<html data-theme="dark">');
+    expect(missingHtml).toContain("@layer theme, base, moc-base, components, utilities;");
+    expect(missingHtml).toContain("@layer moc-base {");
+    expect(missingHtml).toContain(":where(html) { font-size: 16px; }");
+    expect(missingHtml).toContain("--moc-font-size: 14px;");
+    expect(missingHtml).toContain("font-size: var(--moc-font-size, 14px);");
     expect(missingHtml).toContain("background: transparent;");
+    expect(missingHtml).toContain("HEIGHT_SLACK");
+    expect(missingHtml).toContain("MAX_OSCILLATION_HEIGHTS");
     expect(missingHtml).toContain('id="moc-widget-tailwind"');
-    expect(missingHtml).toContain("@custom-variant dark");
+    expect(missingHtml).toContain('@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));');
+    expect(missingHtml.indexOf('id="moc-widget-tailwind-config"')).toBeLessThan(
+      missingHtml.indexOf('id="moc-widget-tailwind"'),
+    );
+    expect(missingHtml).toContain("--color-card: var(--card);");
     expect(missingHtml).toContain("--chart-1:");
     expect(missingHtml).toContain("--border-subtle:");
     expect(missingHtml).toContain('Object.defineProperty(window, "moc"');

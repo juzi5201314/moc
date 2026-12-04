@@ -25,6 +25,7 @@ export type WidgetTokens = {
   error: string;
   fontSans: string;
   fontMono: string;
+  fontSize: string;
   // 完整语义令牌（与 index.css 对齐）
   background: string;
   card: string;
@@ -71,6 +72,7 @@ const LIGHT_FALLBACK: WidgetTokens = {
   error: "#dc2626",
   fontSans: DEFAULT_FONT_SANS,
   fontMono: DEFAULT_FONT_MONO,
+  fontSize: "14px",
   background: "#fcfcfc",
   card: "#ffffff",
   panel: "#f8f8f8",
@@ -115,6 +117,7 @@ const DARK_FALLBACK: WidgetTokens = {
   error: "#f26161",
   fontSans: DEFAULT_FONT_SANS,
   fontMono: DEFAULT_FONT_MONO,
+  fontSize: "14px",
   background: "#141414",
   card: "#1f1f1f",
   panel: "#141414",
@@ -159,6 +162,7 @@ const TOKEN_CSS_VARS: readonly [keyof WidgetTokens, string][] = [
   ["error", "--error"],
   ["fontSans", "--font-sans"],
   ["fontMono", "--font-mono"],
+  ["fontSize", "--moc-font-size"],
   ["background", "--background"],
   ["card", "--card"],
   ["panel", "--panel"],
@@ -218,6 +222,7 @@ export function readWidgetTokens(dark: boolean): WidgetTokens {
     error: destructive,
     fontSans: pick("--moc-font-sans", pick("--font-sans", fallback.fontSans)),
     fontMono: pick("--moc-font-mono", pick("--font-mono", fallback.fontMono)),
+    fontSize: pick("--moc-font-size", fallback.fontSize),
     background,
     card,
     panel: pick("--panel", fallback.panel),
@@ -290,14 +295,39 @@ function fontStyleBlock(fontCss: string): string {
 }
 
 function tailwindHeadBlock(src: string): string {
-  // Tailwind v4 浏览器运行时默认走 prefers-color-scheme 且会覆写 :root 的 --font-sans/--font-mono；
-  // 补 @custom-variant 跟随宿主 .dark，并用 @theme inline 绑定到宿主的 --moc-font-* 令牌。
-  return `<script id="moc-widget-tailwind" src="${escapeHtmlAttr(src)}"></script>
-<style id="moc-widget-tailwind-config" type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));
+  // 配置块置于运行时脚本之前，避免 @tailwindcss/browser 首次解析完成后因补入配置而触发二次全量编译；
+  // dark 变体绑定到 html[data-theme="dark"]，完全不在 <html> 上挂载 .dark / .light 通用类名，
+  // 防止与组件作者的 .light / .dark 业务样式发生碰撞；同时映射语义颜色令牌，支持 bg-card 等简写。
+  return `<style id="moc-widget-tailwind-config" type="text/tailwindcss">@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 @theme inline {
   --font-sans: var(--moc-font-sans);
   --font-mono: var(--moc-font-mono);
-}</style>`;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-panel: var(--panel);
+  --color-popover: var(--popover);
+  --color-code: var(--code-bg);
+  --color-muted: var(--muted-bg);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-text-tertiary: var(--text-tertiary);
+  --color-accent: var(--accent-bg);
+  --color-surface-hover: var(--hover-bg);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-success: var(--success);
+  --color-warn: var(--warn);
+  --color-error: var(--error);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+}</style>
+<script id="moc-widget-tailwind" src="${escapeHtmlAttr(src)}"></script>`;
 }
 
 function themeStyleBlock(
@@ -310,8 +340,11 @@ function themeStyleBlock(
   const bodyBackground =
     chrome === "flush" ? (standalone ? "var(--background)" : "transparent") : "var(--card)";
   const bodyPadding = chrome === "flush" ? (standalone ? "20px" : "0") : "16px";
-  // 使用 :where(...) 保持零特异性，只提供合理默认值，不覆盖组件作者自身样式规则。
+  // 声明与 Tailwind v4 对齐的级联层序，把默认样式放进 @layer moc-base：
+  // 高于 Tailwind Preflight（base）以保住默认排版与卡片内边距，同时严格低于 components/utilities
+  // 及未分层的组件自定义 <style>，避免像未分层 :where(button/body) 那样反压 Tailwind 工具类。
   return `<style id="moc-widget-theme">
+@layer theme, base, moc-base, components, utilities;
 :root {
   color-scheme: ${dark ? "dark" : "light"};
 ${vars}
@@ -326,21 +359,48 @@ ${vars}
     --moc-heading-tracking: 0.025em;
   }
 }
-:where(*, *::before, *::after) { box-sizing: border-box; }
-:where(html, body) {
-  margin: 0;
-  background: ${bodyBackground};
-  color: var(--foreground);
-  font-family: var(--moc-font-sans, var(--font-sans));
-  font-size: 14px;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
+@layer moc-base {
+  :where(*, *::before, *::after) { box-sizing: border-box; }
+  /* 保持 html 根字号 16px 以对齐 Tailwind rem 比例尺（text-xs = 12px），仅在 body 应用宿主基准字号。 */
+  :where(html) { font-size: 16px; }
+  :where(html, body) {
+    margin: 0;
+    background: ${bodyBackground};
+    color: var(--foreground);
+    font-family: var(--moc-font-sans, var(--font-sans));
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  :where(body) {
+    padding: ${bodyPadding};
+    font-size: var(--moc-font-size, 14px);
+  }
+  :where(strong, b) { letter-spacing: var(--moc-strong-tracking); }
+  :where(h1, h2, h3, h4, h5, h6) { letter-spacing: var(--moc-heading-tracking); }
+  :where(code, pre, kbd, samp) { font-family: var(--moc-font-mono, var(--font-mono)); letter-spacing: normal; }
+  :where(button, input, select, textarea) { font: inherit; color: inherit; }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  *:hover {
+    scrollbar-color: color-mix(in srgb, var(--muted-foreground) 22%, transparent) transparent;
+  }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background: transparent;
+  }
+  :hover::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--muted-foreground) 22%, transparent) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--muted-foreground) 40%, transparent) padding-box;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner { background: transparent; }
 }
-:where(body) { padding: ${bodyPadding}; }
-:where(strong, b) { letter-spacing: var(--moc-strong-tracking); }
-:where(h1, h2, h3, h4, h5, h6) { letter-spacing: var(--moc-heading-tracking); }
-:where(code, pre, kbd, samp) { font-family: var(--moc-font-mono, var(--font-mono)); letter-spacing: normal; }
-:where(button, input, select, textarea) { font: inherit; color: inherit; }
 </style>`;
 }
 
@@ -389,8 +449,7 @@ function bridgeScriptBlock(
 
   function syncThemeMarks(isDark) {
     var root = document.documentElement;
-    root.classList.toggle("dark", Boolean(isDark));
-    root.classList.toggle("light", !isDark);
+    // 只写 data-theme 与 color-scheme，不在 <html> 上挂载 .dark / .light，避免命中组件业务类选择器。
     root.dataset.theme = isDark ? "dark" : "light";
     root.style.colorScheme = isDark ? "dark" : "light";
   }
@@ -437,7 +496,7 @@ function bridgeScriptBlock(
           return requestHost("fill-prompt", { text: text });
         },
         isDark: function () {
-          return document.documentElement.classList.contains("dark");
+          return document.documentElement.dataset.theme === "dark";
         },
         getTokens: function () {
           return Object.assign({}, CURRENT_TOKENS);
@@ -480,31 +539,53 @@ function bridgeScriptBlock(
   function measureHeight() {
     var body = document.body;
     if (!body) return 0;
-    var height = body.scrollHeight || 0;
     var viewH = window.innerHeight || 0;
-    // body 自身 min-height: 100vh 时 scrollHeight 恒等于视口，改用子元素包络高度，避免死循环追高。
-    if (viewH > 0 && Math.abs(height - viewH) <= 2 && body.children.length > 0) {
-      var style = getComputedStyle(body);
-      var pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-      var minTop = Infinity, maxBottom = -Infinity;
-      for (var i = 0; i < body.children.length; i++) {
-        var rect = body.children[i].getBoundingClientRect();
-        if (rect.height > 0) {
-          if (rect.top < minTop) minTop = rect.top;
-          if (rect.bottom > maxBottom) maxBottom = rect.bottom;
-        }
+    var scrollY = window.scrollY || window.pageYOffset || 0;
+    var bodyRect = body.getBoundingClientRect();
+    var bodyStyle = getComputedStyle(body);
+    var padBottom = parseFloat(bodyStyle.paddingBottom) || 0;
+    var borderBottom = parseFloat(bodyStyle.borderBottomWidth) || 0;
+    var marginBottom = Math.max(0, parseFloat(bodyStyle.marginBottom) || 0);
+    var bodyTop = Math.max(0, bodyRect.top + scrollY);
+    var bodyBox = Math.max(body.scrollHeight || 0, body.offsetHeight || 0);
+    var bodyTotal = Math.ceil(bodyTop + bodyBox + marginBottom);
+    var maxBottom = 0;
+    for (var i = 0; i < body.children.length; i++) {
+      var el = body.children[i];
+      var tag = el.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || tag === "META" || tag === "TEMPLATE") continue;
+      var cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.position === "fixed") continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.height > 0 || rect.width > 0) {
+        var mb = Math.max(0, parseFloat(cs.marginBottom) || 0);
+        var bottom = rect.bottom + scrollY + mb;
+        if (bottom > maxBottom) maxBottom = bottom;
       }
-      if (maxBottom > minTop) height = Math.min(height, Math.ceil(maxBottom - minTop + pad));
     }
-    return Math.ceil(height);
+    var contentBottom = maxBottom > 0 ? Math.ceil(maxBottom + padBottom + borderBottom + marginBottom) : 0;
+    // body 自身设置了 min-height: 100vh / height: 100% 时 offsetHeight 会贴紧视口，改用子元素包络高度防追高死循环。
+    if (viewH > 0 && Math.abs((body.offsetHeight || 0) - viewH) <= 2 && Math.abs(bodyTotal - viewH) <= 2 && contentBottom > 0) {
+      return Math.min(bodyTotal, contentBottom);
+    }
+    return Math.max(bodyTotal, contentBottom);
   }
 
+  var HEIGHT_SLACK = 4;
+  var RESIZE_WINDOW_MS = 2000;
+  var MAX_RESIZES_PER_WINDOW = 40;
+  var MAX_OSCILLATION_HEIGHTS = 8;
+  var OSCILLATION_COOLDOWN_MS = 2000;
   var lastHeight = 0, lastViewH = 0, rafId = 0, painted = false;
+  var resizeHistory = [];
+  var resizeFrozen = false;
 
   function reportHeight(forcePaint) {
     rafId = 0;
+    if (resizeFrozen && !forcePaint) return;
     var viewH = window.innerHeight || 0;
-    var height = measureHeight();
+    var raw = measureHeight();
+    var height = raw > 0 ? raw + HEIGHT_SLACK : 0;
     var dV = viewH - lastViewH;
     // 子元素用 100vh / h-screen 时内容随 iframe 同步变高：视口刚长了多少、内容就长了多少，停止追高。
     var followsViewport = lastViewH > 0 && dV > 2 && Math.abs((height - lastHeight) - dV) <= 2;
@@ -516,7 +597,34 @@ function bridgeScriptBlock(
       return;
     }
     if (followsViewport) return;
-    if (height > 0 && Math.abs(height - lastHeight) > 2) {
+    // 死区 >= HEIGHT_SLACK：上报高度含余量，死区若小于余量会让依赖视口的布局每次多涨余量并爬到上限。
+    if (height > 0 && Math.abs(height - lastHeight) > HEIGHT_SLACK) {
+      var now = Date.now();
+      resizeHistory.push({ t: now, h: height });
+      while (resizeHistory.length && now - resizeHistory[0].t > RESIZE_WINDOW_MS) {
+        resizeHistory.shift();
+      }
+      // 滑动窗口高频且仅在少量高度间反复跳动时判定为布局震荡，短暂熔断后复测；平滑动画会扫过更多不同高度不受影响。
+      if (resizeHistory.length > MAX_RESIZES_PER_WINDOW) {
+        var seen = Object.create(null);
+        var distinct = 0;
+        for (var j = 0; j < resizeHistory.length; j++) {
+          var key = String(resizeHistory[j].h);
+          if (!seen[key]) {
+            seen[key] = 1;
+            distinct++;
+          }
+        }
+        if (distinct <= MAX_OSCILLATION_HEIGHTS) {
+          resizeFrozen = true;
+          resizeHistory = [];
+          setTimeout(function () {
+            resizeFrozen = false;
+            scheduleMeasure();
+          }, OSCILLATION_COOLDOWN_MS);
+          return;
+        }
+      }
       lastHeight = height;
       post({ type: "resize", height: height });
     }
@@ -534,7 +642,11 @@ function bridgeScriptBlock(
       var s = styles[i];
       if (s.id === "moc-widget-theme" || s.id === "moc-widget-fonts" || s.id === "moc-widget-tailwind-config") continue;
       if (s.type === "text/tailwindcss") continue;
-      if (s.textContent && s.textContent.length > 0) return true;
+      var text = s.textContent || "";
+      // 仅认出 Tailwind 编译产物，避免被组件作者自定义 <style> 误触发提前显影。
+      if (text.indexOf("@layer utilities") !== -1 || text.indexOf("@layer theme") !== -1 || text.indexOf("--tw-") !== -1) {
+        return true;
+      }
     }
     return false;
   }
@@ -579,6 +691,9 @@ function bridgeScriptBlock(
         attributes: true
       });
     }
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(scheduleMeasure).catch(function () {});
+    }
   }
 
   if (document.readyState === "loading") {
@@ -604,15 +719,21 @@ function themeHtmlAttrs(attrs: string, dark: boolean): string {
     next += ` data-theme="${theme}"`;
   }
 
-  const classRe = /(^|\s)class\s*=\s*(["'])([\s\S]*?)\2/i;
+  // 剥离作者在 <html> 上硬编码的 dark/light 主题类，统一以 data-theme 驱动深浅切换，保留其它自定义类。
+  const classRe = /(^|\s)class\s*=\s*(?:(["'])([\s\S]*?)\2|([^\s>]+))/i;
   if (classRe.test(next)) {
-    next = next.replace(classRe, (_match, lead: string, quote: string, value: string) => {
-      const tokens = value.split(/\s+/).filter((token) => token && token !== "dark");
-      if (dark) tokens.push("dark");
-      return `${lead}class=${quote}${tokens.join(" ")}${quote}`;
-    });
-  } else if (dark) {
-    next += ' class="dark"';
+    next = next.replace(
+      classRe,
+      (_match, lead: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
+        const raw = quoted ?? bare ?? "";
+        const tokens = raw
+          .split(/\s+/)
+          .filter((token) => token && token !== "dark" && token !== "light");
+        if (tokens.length === 0) return "";
+        const q = quote ?? '"';
+        return `${lead}class=${q}${tokens.join(" ")}${q}`;
+      },
+    );
   }
   return next;
 }
@@ -685,9 +806,8 @@ export function buildWidgetDocument(
   if (isFullHtmlDocument(code)) {
     return injectIntoFullHtml(code, options.dark, injected);
   }
-  const htmlClass = options.dark ? ' class="dark"' : "";
   return `<!doctype html>
-<html lang="${escapeHtmlAttr(options.lang)}" data-theme="${options.dark ? "dark" : "light"}"${htmlClass}>
+<html lang="${escapeHtmlAttr(options.lang)}" data-theme="${options.dark ? "dark" : "light"}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -722,9 +842,8 @@ export function buildStandaloneHtml(
   if (isFullHtmlDocument(code)) {
     return injectIntoFullHtml(code, options.dark, head, options.title);
   }
-  const htmlClass = options.dark ? ' class="dark"' : "";
   return `<!doctype html>
-<html lang="${escapeHtmlAttr(options.lang)}" data-theme="${options.dark ? "dark" : "light"}"${htmlClass}>
+<html lang="${escapeHtmlAttr(options.lang)}" data-theme="${options.dark ? "dark" : "light"}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

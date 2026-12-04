@@ -84,17 +84,27 @@ describe("WidgetCard 透明直融、桥接协议与 artifact 热更新", () => {
       "*",
     );
 
-    // 收到 painted → 更新实测高度并显影
+    // 收到 painted → 更新实测高度并显影；短小组件紧贴实测高度，桌面宽屏支持至 800px
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent("message", {
-          data: { channel: "moc-widget", id, type: "painted", height: 280 },
+          data: { channel: "moc-widget", id, type: "painted", height: 56 },
           source: fakeWindow,
         }),
       );
     });
     expect(iframe.className).toContain("opacity-100");
-    expect(iframe.style.height).toBe("280px");
+    expect(iframe.style.height).toBe("56px");
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { channel: "moc-widget", id, type: "resize", height: 760 },
+          source: fakeWindow,
+        }),
+      );
+    });
+    expect(iframe.style.height).toBe("760px");
 
     // 桥接 fill-prompt → 填入输入框草稿并 ack(ok: true)
     await act(async () => {
