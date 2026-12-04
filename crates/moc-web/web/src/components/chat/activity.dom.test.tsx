@@ -202,7 +202,7 @@ it("各档警告收敛为尾注静默图标，不打断工具流或分组合并�
     }
     // 原始模型指令文本不应直接出现在工具下方
     expect(view.queryByText(notice)).toBeNull();
-    const badges = view.container.querySelectorAll<HTMLElement>("[data-warn-badge]");
+    const badges = view.container.querySelectorAll<HTMLElement>('[data-hint-badge="warn"]');
     // 折叠态由组头汇总 1 个图标（显示计数 2）+ 5 个独立工具 = 6；full 档展开后组头隐藏，由 2 个子行各自展示 = 7
     expect(badges.length).toBe(level === "full" ? 7 : 6);
     if (level !== "full") {
@@ -229,7 +229,7 @@ it("各档警告收敛为尾注静默图标，不打断工具流或分组合并�
   }
 });
 
-it("网页摘要逐页保留标题、估算 token、截断和部分失败，错误调用仍可查看", () => {
+it("网页摘要逐页保留标题、估算 token、截断和部分失败，失败调用收敛为徽标并在浮层展示原文", async () => {
   usePrefs.setState({ toolDetail: "brief" });
   const result = `Web fetch summary: ${JSON.stringify([
     { url: "https://a.test", title: "Rust 文档", tokens: 1234, truncated: true },
@@ -239,7 +239,6 @@ it("网页摘要逐页保留标题、估算 token、截断和部分失败，错�
     <ActivityGroup
       blocks={[
         tool("web_fetch", { arguments: '{"urls":["https://a.test","https://b.test"]}', result }),
-        tool("read", { result: "文件不存在\n错误详情", status: "error", isError: true }),
       ]}
       live={false}
       sessionId="summary"
@@ -250,10 +249,35 @@ it("网页摘要逐页保留标题、估算 token、截断和部分失败，错�
   expect(view.getByText("Warning: content truncated")).toBeTruthy();
   expect(view.getByText("Fetch failed: HTTP 403")).toBeTruthy();
   expect(view.queryByText(/secret-page-body/)).toBeNull();
-  expect(view.getByText("文件不存在")).toBeTruthy();
-  fireEvent.click(view.getByRole("button", { name: /Read/ }));
-  expect(view.getByText(/错误详情/)).toBeTruthy();
   view.unmount();
+
+  // 失败与警告同构：原始错误不再铺在工具下方，收进尾注后的失败徽标，浮层直接展示原文
+  const raw = "文件不存在\n错误详情";
+  for (const level of ["hidden", "brief", "full"] as const) {
+    usePrefs.setState({ toolDetail: level });
+    const failed = render(
+      <ActivityGroup
+        blocks={[tool("read", { result: raw, status: "error", isError: true })]}
+        live={false}
+        sessionId="summary"
+      />,
+    );
+    expect(failed.container.textContent?.includes("错误详情"), level).toBe(level === "full");
+    const badge = failed.container.querySelector<HTMLElement>('[data-hint-badge="error"]');
+    expect(badge?.getAttribute("aria-label")).toBe("文件不存在");
+    if (level === "brief") {
+      // 点击行仍可展开完整原文
+      fireEvent.click(failed.getByRole("button", { name: "Read" }));
+      expect(failed.container.textContent).toContain("错误详情");
+    }
+    if (badge) fireEvent.click(badge);
+    await waitFor(() => {
+      expect(document.body.querySelector('[data-slot="hover-card-content"]')?.textContent).toBe(
+        raw,
+      );
+    });
+    failed.unmount();
+  }
 });
 
 it("子代理简略档显示任务与报告而不是回执，批量任务分别排版", () => {
@@ -413,7 +437,7 @@ it("bash 中段归档警告在隐藏和简略档收至右侧徽标，不混入�
       <ActivityGroup blocks={[tool("bash", { result })]} live={false} sessionId="warnings" />,
     );
     expect(view.queryByText(notice)).toBeNull();
-    const badge = view.container.querySelector<HTMLElement>("[data-warn-badge]");
+    const badge = view.container.querySelector<HTMLElement>('[data-hint-badge="warn"]');
     expect(badge).not.toBeNull();
     expect(badge?.getAttribute("aria-label")).toContain("4.0 KB");
     if (badge) fireEvent.click(badge);
@@ -470,7 +494,7 @@ it("常规分页不挂警告徽标，截断与锚点撤销在右侧展示圆角�
   expect(view.queryByText(grepLimit)).toBeNull();
   // 常规分页仅在标题行尾注展示 of 869，不挂 Warn 徽标；后三项挂右侧 Warn 徽标
   expect(view.getAllByText("of 869")).toHaveLength(2);
-  const badges = view.container.querySelectorAll<HTMLElement>("[data-warn-badge]");
+  const badges = view.container.querySelectorAll<HTMLElement>('[data-hint-badge="warn"]');
   expect(badges).toHaveLength(3);
   expect(badges[0]?.getAttribute("aria-label")).toContain("1–120");
   expect(badges[1]?.getAttribute("aria-label")).toContain(

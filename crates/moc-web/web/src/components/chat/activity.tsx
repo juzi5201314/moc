@@ -9,6 +9,7 @@ import {
   CircleXIcon,
   ForwardIcon,
   Loader2Icon,
+  type LucideIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -57,6 +58,7 @@ import {
   toolDisplayName,
   toolExpandable,
   toolFailed,
+  toolFailureText,
   toolGroupSummary,
   toolGroupWarnings,
   toolHeadline,
@@ -188,8 +190,8 @@ function RowHeader({
           {clockTime(atMs)}
         </span>
       )}
-      {/* 参照 Devin 活动日志：常态只留文字。失败只把动词染成 destructive，告警图标放到尾注前，
-          行首不插图标，整列动词左缘保持对齐。 */}
+      {/* 参照 Devin 活动日志：常态只留文字。失败只把动词染成 destructive，失败与警告详情由
+          尾注后的徽标承载，行首不插图标，整列动词左缘保持对齐。 */}
       <span
         className={cn(
           "shrink-0",
@@ -232,7 +234,6 @@ function RowHeader({
       )}
       {!inlineSuffix && action && <span className="relative shrink-0">{action}</span>}
       <span className="flex shrink-0 items-center gap-1.5">
-        {failed && <CircleAlertIcon className="size-3.5 text-destructive" />}
         {suffix}
         {indicator && <span className="relative flex shrink-0 items-center">{indicator}</span>}
         {interactive && (
@@ -447,18 +448,31 @@ function WarningEntry({ item }: { item: ToolWarningItem }) {
   );
 }
 
-/** 紧跟工具尾注的静默警告微信号；悬停、聚焦或轻点时在浮层展示面向人类的聚合摘要。 */
-function ToolWarnBadge({ items }: { items: readonly ToolWarningItem[] }) {
-  const t = useT();
+/**
+ * 紧跟工具尾注的静默提示徽章（警告 / 失败）：常态只留图标与计数，
+ * 悬停、聚焦或轻点时在浮层展示 children。
+ */
+function HintBadge({
+  tone,
+  icon: Icon,
+  ariaLabel,
+  count = 1,
+  children,
+}: {
+  tone: "warn" | "error";
+  icon: LucideIcon;
+  ariaLabel: string;
+  /** 多条汇总时的计数；单条不显示。 */
+  count?: number;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
-  if (items.length === 0) return null;
-  const ariaLabel = items.map(formatWarningAria).join("; ");
   return (
     <HoverCard open={open} onOpenChange={setOpen} openDelay={200} closeDelay={120}>
       <HoverCardTrigger asChild>
         <button
           type="button"
-          data-warn-badge=""
+          data-hint-badge={tone}
           aria-label={ariaLabel}
           aria-expanded={open}
           onClick={(event) => {
@@ -466,12 +480,14 @@ function ToolWarnBadge({ items }: { items: readonly ToolWarningItem[] }) {
             setOpen((current) => !current);
           }}
           className={cn(
-            "inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-2xs leading-none text-warn/85 transition-colors",
-            "hover:bg-warn/10 hover:text-warn data-[state=open]:bg-warn/10 data-[state=open]:text-warn",
+            "inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-2xs leading-none transition-colors",
+            tone === "error"
+              ? "text-destructive/85 hover:bg-destructive/10 hover:text-destructive data-[state=open]:bg-destructive/10 data-[state=open]:text-destructive"
+              : "text-warn/85 hover:bg-warn/10 hover:text-warn data-[state=open]:bg-warn/10 data-[state=open]:text-warn",
           )}
         >
-          <AlertTriangleIcon className="size-3 shrink-0" aria-hidden="true" />
-          {items.length > 1 && <span className="font-medium tabular-nums">{items.length}</span>}
+          <Icon className="size-3 shrink-0" aria-hidden="true" />
+          {count > 1 && <span className="font-medium tabular-nums">{count}</span>}
         </button>
       </HoverCardTrigger>
       <HoverCardContent
@@ -481,31 +497,58 @@ function ToolWarnBadge({ items }: { items: readonly ToolWarningItem[] }) {
         collisionPadding={12}
         className="w-auto min-w-44 max-w-80 rounded-[10px] bg-popover/95 p-0 text-xs text-muted-foreground backdrop-blur-md shadow-[var(--elevation-popover)]"
       >
-        {items.length === 1 ? (
-          <div className="px-3 py-2">
-            <WarningEntry item={items[0]} />
-          </div>
-        ) : (
-          <div>
-            <div className="flex items-center gap-1.5 border-b border-border-subtle px-3 py-1.5 text-2xs font-medium text-muted-foreground">
-              <AlertTriangleIcon className="size-3 shrink-0 text-warn" aria-hidden="true" />
-              <span className="tabular-nums">{t("tw.header_many", { n: items.length })}</span>
-            </div>
-            <ul className="divide-y divide-border-subtle">
-              {items.map((item, index) => (
-                <li
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 警告摘要为只读快照，顺序稳定
-                  key={`${item.label ?? ""}:${index}`}
-                  className="px-3 py-2"
-                >
-                  <WarningEntry item={item} />
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {children}
       </HoverCardContent>
     </HoverCard>
+  );
+}
+
+/** 警告徽标；浮层展示面向人类的聚合摘要。 */
+function ToolWarnBadge({ items }: { items: readonly ToolWarningItem[] }) {
+  const t = useT();
+  if (items.length === 0) return null;
+  return (
+    <HintBadge
+      tone="warn"
+      icon={AlertTriangleIcon}
+      ariaLabel={items.map(formatWarningAria).join("; ")}
+      count={items.length}
+    >
+      {items.length === 1 ? (
+        <div className="px-3 py-2">
+          <WarningEntry item={items[0]} />
+        </div>
+      ) : (
+        <div>
+          <div className="flex items-center gap-1.5 border-b border-border-subtle px-3 py-1.5 text-2xs font-medium text-muted-foreground">
+            <AlertTriangleIcon className="size-3 shrink-0 text-warn" aria-hidden="true" />
+            <span className="tabular-nums">{t("tw.header_many", { n: items.length })}</span>
+          </div>
+          <ul className="divide-y divide-border-subtle">
+            {items.map((item, index) => (
+              <li
+                // biome-ignore lint/suspicious/noArrayIndexKey: 警告摘要为只读快照，顺序稳定
+                key={`${item.label ?? ""}:${index}`}
+                className="px-3 py-2"
+              >
+                <WarningEntry item={item} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </HintBadge>
+  );
+}
+
+/** 失败徽标；浮层直接展示原始错误内容，不摘要、不改写。 */
+function ToolErrorBadge({ text }: { text: string }) {
+  return (
+    <HintBadge tone="error" icon={CircleAlertIcon} ariaLabel={text.split("\n", 1)[0] ?? ""}>
+      <pre className="max-h-80 overflow-auto px-3 py-2 font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {text}
+      </pre>
+    </HintBadge>
   );
 }
 
@@ -642,6 +685,7 @@ function ToolRow({
   const forwardHint = preferBuiltinHint(tool);
   const blockedRedirect = forwardHint?.mode === "blocked";
   const failed = toolFailed(tool) && !blockedRedirect;
+  const failureText = failed ? toolFailureText(tool) : undefined;
   const warnings = toolWarnings(tool, inheritedNotices);
   const interactive =
     toolExpandable(tool) &&
@@ -790,7 +834,14 @@ function ToolRow({
         )}
         inlineSuffix
         action={headerAction}
-        indicator={warnings.length > 0 ? <ToolWarnBadge items={warnings} /> : undefined}
+        indicator={
+          failureText || warnings.length > 0 ? (
+            <>
+              {failureText && <ToolErrorBadge text={failureText} />}
+              {warnings.length > 0 ? <ToolWarnBadge items={warnings} /> : null}
+            </>
+          ) : undefined
+        }
         interactive={interactive}
         open={level === "full"}
         sticky={sticky && interactive}
@@ -1164,6 +1215,7 @@ function AgentReportRow({
       : panelOwner && !result && !fromParent && block.fromId
         ? () => openAgentTab(panelOwner, block.fromId as string)
         : undefined;
+  const failed = result ? block.meta.status === "failed" : delivery === "failed";
 
   return (
     <div>
@@ -1187,25 +1239,29 @@ function AgentReportRow({
             </Button>
           ) : undefined
         }
-        failed={result ? block.meta.status === "failed" : delivery === "failed"}
+        failed={failed}
         inlineSuffix
         suffix={
-          result ? (
-            <span className="text-xs">{block.meta.status}</span>
-          ) : delivery ? (
-            <span
-              className={cn(
-                "text-2xs",
-                delivery === "failed"
-                  ? "text-destructive"
-                  : delivery === "injected"
-                    ? "text-brand"
-                    : "text-text-tertiary",
-              )}
-            >
-              {delivery}
-            </span>
-          ) : undefined
+          <>
+            {/* 子代理结果/投递失败不是工具失败，沿用行内静态告警图标。 */}
+            {failed && <CircleAlertIcon className="size-3.5 text-destructive" />}
+            {result ? (
+              <span className="text-xs">{block.meta.status}</span>
+            ) : delivery ? (
+              <span
+                className={cn(
+                  "text-2xs",
+                  delivery === "failed"
+                    ? "text-destructive"
+                    : delivery === "injected"
+                      ? "text-brand"
+                      : "text-text-tertiary",
+                )}
+              >
+                {delivery}
+              </span>
+            ) : null}
+          </>
         }
         interactive
         open={level === "full"}

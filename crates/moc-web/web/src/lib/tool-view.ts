@@ -330,6 +330,18 @@ export function toolFailed(tool: ToolBlock): boolean {
   return true;
 }
 
+/**
+ * 失败调用的原始结果，作为行尾失败徽标浮层的原文。
+ * 只读转发执行末尾的模型提醒行与完整档一并剥离；转入后台的任务结果只是启动回执（真正输出在
+ * 任务日志），不算错误内容。
+ */
+export function toolFailureText(tool: ToolBlock): string | undefined {
+  if (!tool.result || (tool.job && tool.job.origin !== "foreground")) return undefined;
+  if (!toolFailed(tool)) return undefined;
+  const hint = preferBuiltinHint(tool);
+  return hint?.mode === "executed" ? hint.cleanResult : tool.result;
+}
+
 export function toolExpandable(tool: ToolBlock): boolean {
   if (tool.preview) {
     if (hasStreamingPreviewBody(tool.name)) return tool.preview.body.trim().length > 0;

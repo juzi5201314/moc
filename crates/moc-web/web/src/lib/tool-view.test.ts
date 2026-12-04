@@ -18,6 +18,7 @@ import {
   toolDisplayName,
   toolExpandable,
   toolFailed,
+  toolFailureText,
   toolGroupSummary,
   toolGroupWarnings,
   toolHeadline,
@@ -25,7 +26,7 @@ import {
   toolWarnings,
 } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
-import type { ToolDiff } from "@/protocol/types";
+import type { JobInfo, JobOrigin, ToolDiff } from "@/protocol/types";
 
 beforeEach(() => {
   useI18n.setState({ locale: "en" });
@@ -313,6 +314,55 @@ it("bash 前后台同口径：普通非零退出与信号终止仅作警告，�
     statError: false,
     statWarn: false,
   });
+});
+
+it("失败原文只在调用自身返回错误时进入失败徽标：后台启动回执与无结果不算", () => {
+  const failedRead = tool("read", {
+    status: "error",
+    isError: true,
+    result: "[E_READ_NOT_FOUND] file not found: a.rs",
+  });
+  expect(toolFailureText(failedRead)).toBe("[E_READ_NOT_FOUND] file not found: a.rs");
+  expect(toolFailureText({ ...failedRead, isError: false, status: "completed" })).toBeUndefined();
+
+  // 只读转发执行后内置工具出错：末尾的模型提醒行不进入浮层
+  expect(
+    toolFailureText(
+      tool("bash", {
+        status: "error",
+        isError: true,
+        result:
+          "[E_READ_NOT_FOUND] file not found: a.rs\n[Forwarded to read; call read directly next time]",
+      }),
+    ),
+  ).toBe("[E_READ_NOT_FOUND] file not found: a.rs");
+
+  // 超时的前台任务：结果就是这次调用自身的输出
+  const timedOut = (origin: JobOrigin): JobInfo => ({
+    job_id: "job_1",
+    tool_call_id: "1",
+    command: "pnpm dev",
+    status: "timed_out",
+    lifecycle: "persistent",
+    origin,
+    stalled: false,
+    output_elided: false,
+    started_at_ms: 1,
+    log_uri: "artifact://jobs/job_1.log",
+  });
+  const receipt = "Background Persistent job job_1 started; completion is reported automatically";
+  const background = tool("bash", { job: timedOut("explicit"), result: receipt });
+  expect(toolFailed(background)).toBe(true);
+  expect(toolFailureText(background)).toBeUndefined();
+  expect(toolFailureText(tool("bash", { job: timedOut("explicit") }))).toBeUndefined();
+  expect(
+    toolFailureText(
+      tool("bash", {
+        job: timedOut("foreground"),
+        result: "partial\n(killed after 30s timeout)",
+      }),
+    ),
+  ).toBe("partial\n(killed after 30s timeout)");
 });
 
 it("todo 结果还原阶段、状态与原因", () => {

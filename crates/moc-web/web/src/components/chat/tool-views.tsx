@@ -215,13 +215,11 @@ function CommandBrief({
   command,
   showCommand,
   output,
-  error,
   onExpand,
 }: {
   command: string;
   showCommand: boolean;
   output?: string;
-  error?: boolean;
   onExpand: () => void;
 }) {
   const tail = output ? tailLines(output, BRIEF_OUTPUT_ROWS) : { lines: [], hidden: 0 };
@@ -241,10 +239,7 @@ function CommandBrief({
         <div
           // biome-ignore lint/suspicious/noArrayIndexKey: 输出行只读，行序即身份
           key={index}
-          className={cn(
-            "truncate px-3 whitespace-pre",
-            error ? "text-destructive" : "text-muted-foreground",
-          )}
+          className="truncate px-3 whitespace-pre text-muted-foreground"
         >
           <Ansi>{line || " "}</Ansi>
         </div>
@@ -634,17 +629,6 @@ function AskAnswersView({
 
 // ---------- 分发 ----------
 
-/** 简略档显示首行错误原因；工具通知已由行尾警告徽章承载。 */
-function ErrorLine({ text }: { text: string }) {
-  const notices = new Set(toolNotices(text));
-  const first = text
-    .trim()
-    .split("\n")
-    .find((line) => line.trim() && !notices.has(line));
-  if (!first) return null;
-  return <div className="truncate font-mono text-xs text-destructive/90">{first}</div>;
-}
-
 function PreviewLines({ text, onExpand }: { text: string; onExpand: () => void }) {
   const head = headLines(text, BRIEF_BODY_ROWS);
   const notices = new Set(toolNotices(text));
@@ -962,22 +946,24 @@ export function toolBody(
   const running = tool.status === "running";
   const arg = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
 
+  // 失败原文由行尾徽标的浮层承载（见 activity.tsx）：各档不在工具下方铺开，完整档保留原文。
+  if (failed && level !== "full") return null;
+
   if (tool.name === "bash") {
     const command = arg("command");
     const forwardHint = preferBuiltinHint(tool);
     if (forwardHint?.mode === "blocked") {
-      return level === "full" ? (
-        <PreferBuiltinBlockedView command={command} hint={forwardHint} />
-      ) : null;
+      return <PreferBuiltinBlockedView command={command} hint={forwardHint} />;
     }
     if (forwardHint?.mode === "executed") {
-      const cleanOutput = forwardHint.cleanResult;
-      if (level === "full") {
-        return (
-          <TerminalCard command={command} output={cleanOutput} error={failed} running={running} />
-        );
-      }
-      return failed && cleanOutput ? <ErrorLine text={cleanOutput} /> : null;
+      return level === "full" ? (
+        <TerminalCard
+          command={command}
+          output={forwardHint.cleanResult}
+          error={failed}
+          running={running}
+        />
+      ) : null;
     }
     if (level === "full") {
       return <TerminalCard command={command} output={result} error={failed} running={running} />;
@@ -988,16 +974,14 @@ export function toolBody(
         command={command}
         showCommand={headline !== command.trim() || command.includes("\n")}
         output={result}
-        error={failed}
         onExpand={onExpand}
       />
     );
   }
 
+  if (failed && result) return <PlainOutput text={result} error />;
+
   if (tool.name === "execute") {
-    if (failed && result) {
-      return level === "full" ? <PlainOutput text={result} error /> : <ErrorLine text={result} />;
-    }
     if (level === "brief") return null;
     const code = arg("code");
     return (
@@ -1014,9 +998,6 @@ export function toolBody(
   }
 
   if (tool.name === "todo") {
-    if (failed && result) {
-      return level === "full" ? <PlainOutput text={result} error /> : <ErrorLine text={result} />;
-    }
     const phases = result ? parseTodo(result) : [];
     return phases.length ? (
       <TodoPhases
@@ -1030,11 +1011,8 @@ export function toolBody(
   }
 
   const policy = bodyPolicy(tool.name);
-  if (level === "brief" && !failed && policy === "summary" && tool.name !== "web_fetch")
+  if (level === "brief" && policy === "summary" && tool.name !== "web_fetch")
     return fixedSummary(tool, true);
-  if (failed && result) {
-    return level === "full" ? <PlainOutput text={result} error /> : <ErrorLine text={result} />;
-  }
 
   if (policy === "summary" || policy === "agent-preview")
     return fixedSummary(tool, false, onOpenAgent);

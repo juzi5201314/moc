@@ -66,8 +66,16 @@ it("只读透明转发简略档不铺原始正文，展开态剥离给模型看�
   expect(text).not.toContain("[Forwarded to grep");
 });
 
-it("普通 bash 错误仍按失败渲染", () => {
+it("普通 bash 错误按失败收敛：隐藏与简略档不铺正文，完整档原文标红", () => {
+  for (const level of ["hidden", "brief"] as const) {
+    const { container, unmount } = render(
+      <div>{toolBody(bashTool("sed: error"), level, () => {})}</div>,
+    );
+    expect(container.textContent ?? "", `${level} 档不铺原始错误`).toBe("");
+    unmount();
+  }
   const { container } = render(<div>{toolBody(bashTool("sed: error"), "full", () => {})}</div>);
+  expect(container.textContent).toContain("sed: error");
   expect(container.querySelector(".text-destructive")).not.toBeNull();
 });
 
@@ -98,7 +106,7 @@ it("长行省略不打断工具下方，聚合到右侧警告徽标并在父子�
       <ActivityGroup blocks={[readTool]} live={false} sessionId="omitted" />
     </NoticeScope>,
   );
-  const badge = container.querySelector<HTMLElement>("[data-warn-badge]");
+  const badge = container.querySelector<HTMLElement>('[data-hint-badge="warn"]');
   expect(badge).not.toBeNull();
   expect(badge?.getAttribute("aria-label")).toContain("16 行内容过长已省略");
   if (badge) fireEvent.click(badge);
@@ -117,7 +125,7 @@ it("长行省略不打断工具下方，聚合到右侧警告徽标并在父子�
       />
     </NoticeScope>,
   );
-  const deduped = container.querySelector<HTMLElement>("[data-warn-badge]");
+  const deduped = container.querySelector<HTMLElement>('[data-hint-badge="warn"]');
   expect(deduped).not.toBeNull();
   expect(deduped?.getAttribute("aria-label")).not.toContain("16 行");
   expect(deduped?.getAttribute("aria-label")).toContain("扫描未完成");
