@@ -572,23 +572,49 @@ fn blocks_are_separated_by_exactly_one_blank_row() {
 }
 
 /// 「内置工具优先」拒绝按建议展示：bullet 是 `→` 而非 `✘`，说明句去掉错误码前缀，
-/// 建议行的工具名用工具色。
+/// 写/改拦截在简略与隐藏档只显示警告标题与尾注，展开态展示本地化摘要（剥离原始英文规则与 JSON）；
+/// 只读透明转发在简略档不铺正文，展开态剥离给模型看的 `[Forwarded to ...]` 提醒行。
 #[test]
 fn prefer_builtin_rejection_renders_as_hint() {
     use moc_protocol::methods::ToolStatus;
 
     let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut app = App::new(crate::theme::Theme::global(), events);
-    app.tool_detail = DetailLevel::Full;
+    app.tool_detail = DetailLevel::Brief;
     run_tool(
         &mut app,
         "b1",
         "bash",
         r#"{"command":"sed -i 's/a/b/' src/a.rs"}"#,
         ToolStatus::Error,
-        "[E_PREFER_BUILTIN] This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:\n- edit {\"path\":\"src/a.rs\"} (instead of sed -i: read the file, then edit the anchored lines)",
+        "[E_PREFER_BUILTIN] Command was NOT executed (no files were modified). This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:\n- edit {\"path\":\"src/a.rs\"} (instead of sed -i: read the file, then edit the anchored lines)",
     );
 
+    // 简略与隐藏档不铺出原始模型文案（简略档末尾仅保留块间空行）
+    for level in [DetailLevel::Hidden, DetailLevel::Brief] {
+        app.tool_detail = level;
+        let rendered = render_entry(0, &app.blocks[0], &app, 140);
+        let non_empty: Vec<String> = rendered
+            .lines
+            .iter()
+            .map(plain)
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(non_empty.len(), 1, "{level:?} 档只留标题行：{non_empty:?}");
+        assert!(
+            non_empty[0].contains("→ Edit"),
+            "尾注提示目标工具：{:?}",
+            non_empty[0]
+        );
+        assert_eq!(
+            estimate_entry_height_at(&app, 0, 140),
+            rendered.lines.len(),
+            "{level:?} 档估高一致"
+        );
+    }
+
+    // 完整档展示面向人类的本地化摘要，不暴露错误码、英文规则与 raw JSON
+    app.tool_detail = DetailLevel::Full;
     let rendered = render_entry(0, &app.blocks[0], &app, 140);
     let title = &rendered.lines[0];
     assert_eq!(title.spans[1].content, "→ ", "bullet 用建议符号：{title:?}");
@@ -597,36 +623,66 @@ fn prefer_builtin_rejection_renders_as_hint() {
         Some(app.theme.accent_warning),
         "bullet 用警告色"
     );
-    let explain = rendered
+    let body_text = rendered
         .lines
         .iter()
         .map(plain)
-        .find(|line| line.contains("use built-in tools instead"))
-        .expect("说明句必须出现");
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        !explain.contains("[E_PREFER_BUILTIN]"),
-        "不展示错误码前缀：{explain:?}"
+        body_text.contains("Edit (src/a.rs)"),
+        "展开态含人类摘要：{body_text:?}"
     );
-    let suggestion = rendered
-        .lines
-        .iter()
-        .find(|line| plain(line).contains("{\"path\":\"src/a.rs\"}"))
-        .expect("建议行");
-    let dash = suggestion
-        .spans
-        .iter()
-        .position(|span| span.content.as_ref() == "- ")
-        .expect("建议行带 - 前缀");
-    assert_eq!(suggestion.spans[dash + 1].content.as_ref(), "edit");
-    assert_eq!(
-        suggestion.spans[dash + 1].style.fg,
-        Some(app.theme.accent_tool),
-        "工具名用工具色"
-    );
+    assert!(!body_text.contains("[E_PREFER_BUILTIN]"));
+    assert!(!body_text.contains("use built-in tools instead"));
+    assert!(!body_text.contains("{\"path\":\"src/a.rs\"}"));
     assert_eq!(
         estimate_entry_height_at(&app, 0, 140),
         rendered.lines.len(),
         "估高与渲染一致"
+    );
+
+    // 只读透明转发：简略档只留标题与尾注，完整档剥离模型提醒行
+    run_tool(
+        &mut app,
+        "b2",
+        "bash",
+        r#"{"description":"Search foo","command":"rg foo src"}"#,
+        ToolStatus::Completed,
+        "src/a.rs:1:foo\n[Forwarded to grep; call grep directly next time]",
+    );
+    app.tool_detail = DetailLevel::Brief;
+    let brief_exec = render_entry(1, &app.blocks[1], &app, 140);
+    let brief_non_empty: Vec<String> = brief_exec
+        .lines
+        .iter()
+        .map(plain)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert_eq!(
+        brief_non_empty.len(),
+        1,
+        "只读转发简略档不铺正文：{brief_non_empty:?}"
+    );
+    assert!(brief_non_empty[0].contains("→ Grep"));
+    assert_eq!(
+        estimate_entry_height_at(&app, 1, 140),
+        brief_exec.lines.len()
+    );
+
+    app.tool_detail = DetailLevel::Full;
+    let full_exec = render_entry(1, &app.blocks[1], &app, 140);
+    let full_text = full_exec
+        .lines
+        .iter()
+        .map(plain)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full_text.contains("src/a.rs:1:foo"));
+    assert!(!full_text.contains("[Forwarded to grep"));
+    assert_eq!(
+        estimate_entry_height_at(&app, 1, 140),
+        full_exec.lines.len()
     );
 }
 

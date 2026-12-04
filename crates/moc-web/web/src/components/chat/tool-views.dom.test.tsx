@@ -13,38 +13,57 @@ afterEach(() => {
 });
 
 const preferBuiltinResult =
-  "[E_PREFER_BUILTIN] This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:\n" +
+  "[E_PREFER_BUILTIN] Command was NOT executed (no files were modified). This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:\n" +
   '- edit {"path":"src/a.rs"} (instead of sed -i: read the file, then edit the anchored lines)';
 
-function bashTool(result: string): ToolBlock {
+function bashTool(result: string, ok = false): ToolBlock {
   return {
     kind: "tool",
     id: "b1",
     toolCallId: "b1",
     name: "bash",
     arguments: JSON.stringify({ command: "sed -i 's/a/b/' src/a.rs" }),
-    status: "error",
+    status: ok ? "completed" : "error",
     result,
-    isError: true,
+    isError: !ok,
     images: [],
     children: [],
     awaitingPermission: false,
   };
 }
 
-it("「内置工具优先」拒绝按建议而非失败展示，说明与建议都不丢", () => {
-  for (const level of ["full", "brief"] as const) {
+it("「内置工具优先」写改拦截常态不铺 raw 内容，展开只展示本地化摘要且剥离 JSON", () => {
+  for (const level of ["hidden", "brief"] as const) {
     const { container, unmount } = render(
       <div>{toolBody(bashTool(preferBuiltinResult), level, () => {})}</div>,
     );
-    const text = container.textContent ?? "";
-    expect(text, `${level} 档要有说明句`).toContain("use built-in tools instead");
-    expect(text, `${level} 档不展示错误码前缀`).not.toContain("[E_PREFER_BUILTIN]");
-    expect(text, `${level} 档要有等价调用建议`).toContain('{"path":"src/a.rs"}');
-    expect(container.querySelector(".text-destructive"), `${level} 档不能用失败红`).toBeNull();
-    expect(container.querySelector(".text-warn"), `${level} 档说明句用警告色`).not.toBeNull();
+    expect(container.textContent ?? "", `${level} 档不应铺开正文`).toBe("");
     unmount();
   }
+  const { container } = render(
+    <div>{toolBody(bashTool(preferBuiltinResult), "full", () => {})}</div>,
+  );
+  const text = container.textContent ?? "";
+  expect(text).toContain("sed -i 's/a/b/' src/a.rs");
+  expect(text).toContain("未执行此命令，已提示改用内置工具：Edit (src/a.rs)");
+  expect(text).not.toContain("[E_PREFER_BUILTIN]");
+  expect(text).not.toContain("use built-in tools instead");
+  expect(text).not.toContain('{"path":"src/a.rs"}');
+  expect(container.querySelector(".text-destructive")).toBeNull();
+  expect(container.querySelector(".text-warn")).not.toBeNull();
+});
+
+it("只读透明转发简略档不铺原始正文，展开态剥离给模型看的提醒行", () => {
+  const forwarded = bashTool("src/a.rs\n[Forwarded to grep; call grep directly next time]", true);
+  for (const level of ["hidden", "brief"] as const) {
+    const { container, unmount } = render(<div>{toolBody(forwarded, level, () => {})}</div>);
+    expect(container.textContent ?? "", `${level} 档不铺原始正文`).toBe("");
+    unmount();
+  }
+  const { container } = render(<div>{toolBody(forwarded, "full", () => {})}</div>);
+  const text = container.textContent ?? "";
+  expect(text).toContain("src/a.rs");
+  expect(text).not.toContain("[Forwarded to grep");
 });
 
 it("普通 bash 错误仍按失败渲染", () => {

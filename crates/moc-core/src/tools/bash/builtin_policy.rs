@@ -1,5 +1,6 @@
-//! 内置工具优先策略：bash 调用如果完全只是在读/搜/列/改工作区文件，拒绝并给出
-//! 等价的 read/grep/find/edit/write 调用。
+//! 内置工具优先策略：bash 调用如果完全只是在读/搜/列/改工作区文件，
+//! 产出等价的 read/grep/find/edit/write 调用；纯只读查询由执行层直接透明转发，
+//! 含写/改步骤则拒绝并要求改用内置工具。
 //!
 //! 原则是「宁漏勿误」：含构建/测试等非平凡步骤的混合链、条件分支（`||`/`if`/`case`）、
 //! 循环、后台任务、带重定向或管道里的复合命令一律放行。
@@ -10,7 +11,8 @@ use serde_json::{Map, Value};
 
 use super::syntax::{self, Arg, Cmd, LinkOp, Pipe, Redirect, Simple, Tree};
 
-/// 拒绝时给模型的等价内置工具调用。
+/// 等价内置工具调用：纯只读（read/grep/find）由调用方直接透明转发，
+/// 含写/改（edit/write）时用于拒绝提示。
 pub(crate) struct Suggestion {
     /// read / grep / find / edit / write。
     pub(crate) tool: &'static str,
@@ -24,7 +26,34 @@ pub(crate) struct Verdict {
     pub(crate) suggestions: Vec<Suggestion>,
 }
 
-/// `None` = 放行；`Some` = 拒绝并给出建议。
+impl Verdict {
+    /// 整条命令是否完全由纯只读内置工具（read/grep/find）组成，可直接透明转发执行。
+    pub(crate) fn is_read_only(&self) -> bool {
+        !self.suggestions.is_empty()
+            && self
+                .suggestions
+                .iter()
+                .all(|suggestion| matches!(suggestion.tool, "read" | "grep" | "find"))
+    }
+
+    /// 透明转发执行后附在输出末尾的模型提醒（单行固定标记，前端据此识别并从正文剥离）。
+    pub(crate) fn forwarded_notice(&self) -> String {
+        let mut tools: Vec<&'static str> = Vec::new();
+        for suggestion in &self.suggestions {
+            if !tools.contains(&suggestion.tool) {
+                tools.push(suggestion.tool);
+            }
+        }
+        let list = tools.join(", ");
+        if tools.len() == 1 {
+            format!("[Forwarded to {list}; call {list} directly next time]")
+        } else {
+            format!("[Forwarded to {list}; call built-in tools directly next time]")
+        }
+    }
+}
+
+/// `None` = 放行；`Some` = 可由内置工具替代（只读转发执行，含写/改拒绝并给建议）。
 ///
 /// `root` 是会话 cwd（工作区根），`dir` 是 bash 实际 cwd（resolve_cwd 的
 /// 结果），`stdin` 表示调用带了 bash 的 stdin 参数。
@@ -39,10 +68,10 @@ pub(crate) fn check(command: &str, root: &Path, dir: &Path, stdin: bool) -> Opti
     )
 }
 
-/// 拒绝消息的渲染：逐条列出等价调用。
+/// 拒绝消息的渲染：明确声明命令未执行，并逐条列出等价内置工具调用。
 pub(crate) fn render(verdict: &Verdict) -> String {
     let mut out = String::from(
-        "This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:",
+        "Command was NOT executed (no files were modified). This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:",
     );
     for suggestion in &verdict.suggestions {
         out.push_str(&format!(

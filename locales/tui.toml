@@ -1041,6 +1041,8 @@ file_one = { zh = "file", en = "file" }
 file_many = { zh = "files", en = "files" }
 result_label = { zh = "result", en = "result" }
 result_prefix = { zh = "result: ", en = "result: " }
+prefer_builtin_blocked_fmt = { zh = "未执行此命令，已提示改用内置工具：%{targets}", en = "Command not executed; prompted to use built-in: %{targets}" }
+prefer_builtin_blocked_generic = { zh = "未执行此命令，已提示改用内置工具", en = "Command not executed; prompted to use built-in tool" }
 
 [tui.diff]
 truncated = { zh = "⋯ remaining changes exceed diff limit, not shown", en = "⋯ remaining changes exceed diff limit, not shown" }

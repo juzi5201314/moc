@@ -305,17 +305,30 @@ fn write_and_edit_detection() {
 #[test]
 fn render_format() {
     let (_dir, root) = workspace();
-    let verdict = check("echo == a == && cat src/a.rs", &root, &root, false).expect("应拦截");
+    let verdict = check("echo == a == && cat src/a.rs", &root, &root, false).expect("应命中");
+    assert!(verdict.is_read_only());
+    assert_eq!(
+        verdict.forwarded_notice(),
+        "[Forwarded to read; call read directly next time]"
+    );
+    let multi = check("cat src/a.rs && rg foo src", &root, &root, false).expect("应命中");
+    assert!(multi.is_read_only());
+    assert_eq!(
+        multi.forwarded_notice(),
+        "[Forwarded to read, grep; call built-in tools directly next time]"
+    );
     let text = render(&verdict);
     assert!(text.starts_with(
-        "This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:"
+        "Command was NOT executed (no files were modified). This bash command only reads, searches, lists, or edits workspace files; use built-in tools instead:"
     ));
     assert!(text.contains("- read {\"path\":\"src/a.rs\"}"));
     let verdict = check("sed -i 's/a/b/' src/a.rs", &root, &root, false).expect("应拦截");
+    assert!(!verdict.is_read_only());
     assert!(render(&verdict).contains(
         "- edit {\"path\":\"src/a.rs\"} (instead of sed -i: read the file, then edit the anchored lines)"
     ));
     let verdict = check("cat > src/new.rs <<'EOF'\nx\nEOF", &root, &root, false).expect("应拦截");
+    assert!(!verdict.is_read_only());
     assert!(render(&verdict).contains(
         "- write {\"path\":\"src/new.rs\"} (instead of redirect: pass the full content)"
     ));

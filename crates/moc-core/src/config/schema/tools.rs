@@ -161,7 +161,8 @@ pub struct BashConfig {
     pub max_timeout_secs: u64,
     pub max_output_bytes: u64,
     pub persistent_log_bytes: u64,
-    /// 开启后，只读/搜索/列目录/改工作区文件的 bash 命令被拒并给出内置工具建议。
+    /// 开启后，纯读/搜/列工作区文件的 bash 命令自动转发至 read/grep/find 执行，
+    /// 写/改命令被拒并提示改用 edit/write；关闭后完全不做此类检查。
     pub prefer_builtin: bool,
     /// 开启后，执行前做方言感知的语法陷阱硬拒（PowerShell `\"` 断串、POSIX 空变量拼根）
     /// 与破坏性删除语义分析（Windows/PowerShell/Cmd/POSIX 盘根、系统目录、工作区外与动态目标）。

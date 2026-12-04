@@ -28,7 +28,6 @@ use super::text::clamp_rows;
 use super::text::head_lines;
 use super::text::plain_text;
 use crate::app::App;
-use crate::theme::Theme;
 use crate::transcript::DetailLevel;
 use crate::transcript::MAX_TOOL_IMAGES;
 use crate::transcript::ToolBody;
@@ -105,17 +104,10 @@ pub(super) fn tool_body(
         return (lines, Vec::new());
     }
     if !shows_tool_content(tool, level) {
-        let mut lines = fixed_tool_rows(tool, args, width, app, true, level);
-        if prefer_builtin_redirect(tool) {
-            let result = tool.result.as_deref().unwrap_or_default();
-            let text = result.strip_prefix("[E_PREFER_BUILTIN] ").unwrap_or(result);
-            lines.extend(
-                wrap_text(text, width)
-                    .into_iter()
-                    .map(|row| prefer_builtin_row(row, app.theme)),
-            );
-        }
-        return (lines, Vec::new());
+        return (
+            fixed_tool_rows(tool, args, width, app, true, level),
+            Vec::new(),
+        );
     }
     let theme = app.theme;
     let is_error = tool_is_error(tool);
@@ -182,24 +174,38 @@ pub(super) fn tool_body(
             } else {
                 BASH_BRIEF_OUTPUT_ROWS
             };
-            if prefer_builtin_redirect(tool) {
-                // 策略拒绝按建议展示：去掉错误码前缀、从开头截断（说明句在前），
-                // 正文用普通输出色；`- <tool> {…}` 建议行的工具名用工具色标出。
-                let text = result.strip_prefix("[E_PREFER_BUILTIN] ").unwrap_or(result);
-                let rows = clamp_rows(text, width, budget, BodyEdge::Head);
-                dropped += rows.dropped;
-                for text in rows.rows {
-                    lines.push(prefer_builtin_row(text, theme));
+            match prefer_builtin_info(tool) {
+                Some(PreferBuiltinInfo::Blocked { targets, items }) => {
+                    // 写/改类策略拦截在展开态只展示面向人类的本地化摘要，不暴露发给模型的原始规则与 JSON。
+                    let summary = format_prefer_builtin_blocked(&targets, &items);
+                    let rows = clamp_rows(&summary, width, budget, BodyEdge::Head);
+                    dropped += rows.dropped;
+                    for text in rows.rows {
+                        lines.push(text_row(text, theme.accent_warning));
+                    }
                 }
-            } else {
-                let rows = clamp_rows(result, width, budget, BodyEdge::Tail);
-                dropped += rows.dropped;
-                let color = if is_error {
-                    theme.diff_delete_fg
-                } else {
-                    theme.gray_bright
-                };
-                lines.extend(rows.rows.into_iter().map(|text| text_row(text, color)));
+                Some(PreferBuiltinInfo::Executed { clean_result, .. }) => {
+                    if !clean_result.is_empty() {
+                        let rows = clamp_rows(&clean_result, width, budget, BodyEdge::Tail);
+                        dropped += rows.dropped;
+                        let color = if is_error {
+                            theme.diff_delete_fg
+                        } else {
+                            theme.gray_bright
+                        };
+                        lines.extend(rows.rows.into_iter().map(|text| text_row(text, color)));
+                    }
+                }
+                None => {
+                    let rows = clamp_rows(result, width, budget, BodyEdge::Tail);
+                    dropped += rows.dropped;
+                    let color = if is_error {
+                        theme.diff_delete_fg
+                    } else {
+                        theme.gray_bright
+                    };
+                    lines.extend(rows.rows.into_iter().map(|text| text_row(text, color)));
+                }
             }
         }
     } else if tool.name == "message_agent" {
@@ -352,9 +358,26 @@ pub(super) fn tool_body_rows(
             } else {
                 BASH_BRIEF_OUTPUT_ROWS
             };
-            let clamped = clamp_rows(result, width, budget, BodyEdge::Tail);
-            rows = rows.saturating_add(clamped.shown);
-            dropped = dropped.saturating_add(clamped.dropped);
+            match prefer_builtin_info(tool) {
+                Some(PreferBuiltinInfo::Blocked { targets, items }) => {
+                    let summary = format_prefer_builtin_blocked(&targets, &items);
+                    let clamped = clamp_rows(&summary, width, budget, BodyEdge::Head);
+                    rows = rows.saturating_add(clamped.shown);
+                    dropped = dropped.saturating_add(clamped.dropped);
+                }
+                Some(PreferBuiltinInfo::Executed { clean_result, .. }) => {
+                    if !clean_result.is_empty() {
+                        let clamped = clamp_rows(&clean_result, width, budget, BodyEdge::Tail);
+                        rows = rows.saturating_add(clamped.shown);
+                        dropped = dropped.saturating_add(clamped.dropped);
+                    }
+                }
+                None => {
+                    let clamped = clamp_rows(result, width, budget, BodyEdge::Tail);
+                    rows = rows.saturating_add(clamped.shown);
+                    dropped = dropped.saturating_add(clamped.dropped);
+                }
+            }
         }
     } else if tool.name == "message_agent" {
         let (count, omitted) = message_agent_rows_count(tool, args, width, limit);
@@ -586,10 +609,7 @@ pub(super) fn fixed_tool_rows(
 
 /// 警告不受详细程度限制，其余正文遵循全局预设或单条展开。
 pub(super) fn shows_tool_body(tool: &ToolCallBlock, level: DetailLevel) -> bool {
-    shows_tool_content(tool, level)
-        || tool.has_notices()
-        || prefer_builtin_redirect(tool)
-        || tool.name == "web_fetch"
+    shows_tool_content(tool, level) || tool.has_notices() || tool.name == "web_fetch"
 }
 
 pub(super) fn shows_tool_content(tool: &ToolCallBlock, level: DetailLevel) -> bool {
@@ -598,6 +618,14 @@ pub(super) fn shows_tool_content(tool: &ToolCallBlock, level: DetailLevel) -> bo
     }
     if level == DetailLevel::Full || tool.preview.is_some() {
         return true;
+    }
+    if let Some(info) = prefer_builtin_info(tool) {
+        return match info {
+            // 写/改拦截在简略档只留标题与尾注提示，展开才看原命令与人类摘要。
+            PreferBuiltinInfo::Blocked { .. } => false,
+            // 纯只读转发成功时同 read/grep/find 不铺原始正文，仅出错时露出错误预览。
+            PreferBuiltinInfo::Executed { .. } => tool_is_error(tool),
+        };
     }
     match tool_body_policy(&tool.name) {
         ToolBody::Summary => tool.name == "web_fetch" || tool_is_error(tool),
@@ -727,27 +755,143 @@ pub(super) fn tool_is_error(tool: &ToolCallBlock) -> bool {
     }
 }
 
-/// bash 被「内置工具优先」策略拒绝：结果带固定前缀，按建议而非失败展示。
-pub(super) fn prefer_builtin_redirect(tool: &ToolCallBlock) -> bool {
-    tool.status == Some(moc_protocol::methods::ToolStatus::Error)
-        && tool.name == "bash"
-        && tool
-            .result
-            .as_deref()
-            .is_some_and(|result| result.starts_with("[E_PREFER_BUILTIN]"))
+/// 内置工具优先策略的两种展示形态：只读透明转发执行，或写/改拦截未执行。
+pub(super) enum PreferBuiltinInfo {
+    Executed {
+        targets: Vec<String>,
+        clean_result: String,
+    },
+    Blocked {
+        targets: Vec<String>,
+        items: Vec<(String, Option<String>)>,
+    },
 }
 
-/// 策略拒绝正文的一行：`- <tool> {…}` 建议行的工具名用工具色标出，其余行整行正文色。
-pub(super) fn prefer_builtin_row(text: String, theme: &Theme) -> Line<'static> {
-    if let Some(rest) = text.strip_prefix("- ")
-        && let Some(split) = rest.find(' ')
-    {
-        let (name, args) = rest.split_at(split);
-        return Line::from(vec![
-            Span::styled("- ", Style::new().fg(theme.gray_dim)),
-            Span::styled(name.to_owned(), Style::new().fg(theme.accent_tool)),
-            Span::styled(args.to_owned(), Style::new().fg(theme.gray_bright)),
-        ]);
+fn builtin_display_name(raw: &str) -> String {
+    match raw {
+        "read" => "Read".to_owned(),
+        "grep" => "Grep".to_owned(),
+        "find" => "Find".to_owned(),
+        "edit" => "Edit".to_owned(),
+        "write" => "Write".to_owned(),
+        other => other.to_owned(),
     }
-    Line::from(Span::styled(text, Style::new().fg(theme.gray_bright)))
+}
+
+/// 解析只读透明转发结果末尾的 `[Forwarded to <tools>; call <...> directly next time]` 行。
+fn parse_forwarded_result(result: &str) -> Option<(Vec<String>, String)> {
+    let trimmed = result.trim_end_matches('\n');
+    let (body, last_line) = match trimmed.rsplit_once('\n') {
+        Some((head, tail)) => (head, tail),
+        None => ("", trimmed),
+    };
+    let inner = last_line
+        .strip_prefix("[Forwarded to ")?
+        .strip_suffix(" directly next time]")?;
+    let (tools_part, call_part) = inner.split_once("; call ")?;
+    if call_part != "built-in tools"
+        && !call_part
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+    {
+        return None;
+    }
+    let mut targets = Vec::new();
+    for raw in tools_part.split(", ") {
+        if raw.is_empty()
+            || !raw
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        {
+            return None;
+        }
+        let display = builtin_display_name(raw);
+        if !targets.contains(&display) {
+            targets.push(display);
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    Some((targets, body.to_owned()))
+}
+
+/// 从 `[E_PREFER_BUILTIN]` 的 `- <tool> {…}` 建议行提取工具名与目标路径，剥离 raw JSON。
+fn parse_blocked_items(result: &str) -> (Vec<String>, Vec<(String, Option<String>)>) {
+    let mut targets = Vec::new();
+    let mut items: Vec<(String, Option<String>)> = Vec::new();
+    for line in result.lines().skip(1) {
+        let Some(rest) = line.strip_prefix("- ") else {
+            continue;
+        };
+        let mut parts = rest.splitn(2, ' ');
+        let Some(raw_tool) = parts.next().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        let display = builtin_display_name(raw_tool);
+        if !targets.contains(&display) {
+            targets.push(display.clone());
+        }
+        let path = parts
+            .next()
+            .map(str::trim)
+            .filter(|tail| tail.starts_with('{'))
+            .and_then(|tail| tail.split(" (instead of ").next())
+            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+            .and_then(|value| value.get("path").and_then(Value::as_str).map(str::to_owned));
+        let item = (display, path);
+        if !items.contains(&item) {
+            items.push(item);
+        }
+    }
+    (targets, items)
+}
+
+/// 解析 bash 的内置工具导流信息（透明转发执行或写/改拦截）。
+pub(super) fn prefer_builtin_info(tool: &ToolCallBlock) -> Option<PreferBuiltinInfo> {
+    if tool.name != "bash" {
+        return None;
+    }
+    let result = tool.result.as_deref()?;
+    if tool.status == Some(moc_protocol::methods::ToolStatus::Error)
+        && result.starts_with("[E_PREFER_BUILTIN]")
+    {
+        let (targets, items) = parse_blocked_items(result);
+        return Some(PreferBuiltinInfo::Blocked { targets, items });
+    }
+    let (targets, clean_result) = parse_forwarded_result(result)?;
+    Some(PreferBuiltinInfo::Executed {
+        targets,
+        clean_result,
+    })
+}
+
+/// bash 被「内置工具优先」策略写/改拦截：按警告而非失败展示。
+pub(super) fn prefer_builtin_redirect(tool: &ToolCallBlock) -> bool {
+    matches!(
+        prefer_builtin_info(tool),
+        Some(PreferBuiltinInfo::Blocked { .. })
+    )
+}
+
+fn format_prefer_builtin_blocked(targets: &[String], items: &[(String, Option<String>)]) -> String {
+    if !items.is_empty() {
+        let summary = items
+            .iter()
+            .map(|(tool, path)| match path {
+                Some(path) => format!("{tool} ({path})"),
+                None => tool.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return t!("tui.tool.prefer_builtin_blocked_fmt", targets = summary).into_owned();
+    }
+    if !targets.is_empty() {
+        return t!(
+            "tui.tool.prefer_builtin_blocked_fmt",
+            targets = targets.join(", ")
+        )
+        .into_owned();
+    }
+    t!("tui.tool.prefer_builtin_blocked_generic").into_owned()
 }

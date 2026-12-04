@@ -511,17 +511,21 @@ describe("toolDisplayName 与 TUI 对齐摘要", () => {
     expect(toolHeadline(skill)).toEqual({ target: "rust", scope: "Rust conventions" });
   });
 
-  it("识别 prefer_builtin 重定向及子代理/ask 结构化结果", () => {
-    const redirected = tool("bash", {
+  it("识别 prefer_builtin 转发执行/写改拦截及子代理/ask 结构化结果", () => {
+    const blocked = tool("bash", {
       status: "error",
       isError: true,
-      result: '[E_PREFER_BUILTIN] Use read instead\n- read {"path":"a.rs"}',
+      result:
+        '[E_PREFER_BUILTIN] Command was NOT executed.\n- edit {"path":"a.rs"} (instead of sed -i: ...)',
     });
-    expect(preferBuiltinRedirect(redirected)).toBe(true);
-    expect(preferBuiltinHint(redirected)).toEqual({
-      targets: ["Read"],
-      label: "Read",
-      tooltip: "Forward to Read",
+    expect(preferBuiltinRedirect(blocked)).toBe(true);
+    expect(preferBuiltinHint(blocked)).toEqual({
+      mode: "blocked",
+      rawTargets: ["edit"],
+      targets: ["Edit"],
+      items: [{ tool: "Edit", path: "a.rs" }],
+      label: "Edit",
+      tooltip: "Not run; prompted to use built-in Edit",
     });
     expect(
       preferBuiltinHint(
@@ -533,9 +537,17 @@ describe("toolDisplayName 与 TUI 对齐摘要", () => {
         }),
       ),
     ).toEqual({
+      mode: "blocked",
+      rawTargets: ["read", "grep", "find"],
       targets: ["Read", "Grep", "Find"],
+      items: [
+        { tool: "Read", path: "a.rs" },
+        { tool: "Read", path: "b.rs" },
+        { tool: "Grep" },
+        { tool: "Find" },
+      ],
       label: "Read, Grep +1",
-      tooltip: "Forward to Read, Grep, Find",
+      tooltip: "Not run; prompted to use built-in Read, Grep, Find",
     });
     expect(
       preferBuiltinHint(
@@ -546,10 +558,41 @@ describe("toolDisplayName 与 TUI 对齐摘要", () => {
         }),
       ),
     ).toEqual({
+      mode: "blocked",
+      rawTargets: [],
       targets: [],
+      items: [],
       label: "Built-in",
-      tooltip: "Forward to built-in tool",
+      tooltip: "Not run; prompted to use built-in tool",
     });
+
+    const forwardedGrep = tool("bash", {
+      arguments: '{"description":"Search MCP","command":"rg MCP src"}',
+      result: "[src/a.ts#1234]:1:MCP here\n[Forwarded to grep; call grep directly next time]",
+    });
+    expect(preferBuiltinRedirect(forwardedGrep)).toBe(false);
+    expect(preferBuiltinHint(forwardedGrep)).toEqual({
+      mode: "executed",
+      rawTargets: ["grep"],
+      targets: ["Grep"],
+      cleanResult: "[src/a.ts#1234]:1:MCP here",
+      label: "Grep",
+      tooltip: "Ran via built-in Grep",
+    });
+    expect(toolHeadline(forwardedGrep)).toEqual({
+      target: "Search MCP",
+      stat: "1 match · 1 file",
+    });
+
+    const forwardedFilesOnly = tool("bash", {
+      arguments: '{"description":"List MCP files","command":"rg -l MCP src"}',
+      result: "src/a.ts\nsrc/b.ts\n[Forwarded to grep; call grep directly next time]",
+    });
+    expect(toolHeadline(forwardedFilesOnly)).toEqual({
+      target: "List MCP files",
+      stat: "2 files",
+    });
+
     expect(preferBuiltinHint(tool("bash", { result: "ok" }))).toBeNull();
 
     const msg = tool("message_agent", {

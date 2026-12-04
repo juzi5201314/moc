@@ -14,7 +14,10 @@ use super::job::ForegroundEnd;
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, schema};
 
 mod builtin_policy;
-pub(crate) use builtin_policy::{check as prefer_builtin_check, render as render_prefer_builtin};
+pub(crate) use builtin_policy::{
+    Suggestion as PreferBuiltinSuggestion, Verdict as PreferBuiltinVerdict,
+    check as prefer_builtin_check, render as render_prefer_builtin,
+};
 mod exit;
 pub(crate) use exit::ProcessExit;
 mod group;
@@ -205,7 +208,7 @@ impl Tool for BashTool {
                         "maxLength":500,
                         "description":"Why this command needs the wider mode; shown to the user in the approval prompt."
                     },
-                    "force_bash":{"type":"boolean","description":"Skip the E_PREFER_BUILTIN check for this call. Default false; only when no built-in tool can do the job."}
+                    "force_bash":{"type":"boolean","description":"Skip built-in tool forwarding and E_PREFER_BUILTIN checks for this call. Default false; only when no built-in tool can do the job."}
                 }),
                 &["description", "command"],
             ),

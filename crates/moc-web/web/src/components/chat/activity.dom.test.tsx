@@ -556,16 +556,17 @@ it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 
   expect(view.getByText("IRC")).toBeTruthy();
   expect(view.getByText("◀ Scout")).toBeTruthy();
   expect(view.getByText("injected")).toBeTruthy();
-  // [E_PREFER_BUILTIN] 标题使用警告色而非 destructive 红，并展示导流小提示与 Tooltip 降级文案
+  // [E_PREFER_BUILTIN] 标题使用警告色而非 destructive 红，并展示写/改拦截提示与 Tooltip 降级文案
   const pbButton = view.getByRole("button", { name: /Bash cat a\.rs/ });
   expect(pbButton.parentElement?.innerHTML).toContain("text-warn");
   expect(pbButton.parentElement?.innerHTML).not.toContain("text-destructive");
   const hint = pbButton.parentElement?.querySelector<HTMLElement>("[data-forward-hint]");
   expect(hint?.textContent).toBe("Read");
-  expect(hint?.getAttribute("title")).toBe("Forward to Read");
+  expect(hint?.getAttribute("data-forward-mode")).toBe("blocked");
+  expect(hint?.getAttribute("title")).toBe("Not run; prompted to use built-in Read");
   view.unmount();
 
-  // 挂载 TooltipProvider 时悬停导流提示展示简短 Radix Tooltip，不重复原生 title
+  // 挂载 TooltipProvider 时悬停导流提示展示简短 Radix Tooltip，区分透明转发与写改拦截
   const withTooltip = render(
     <TooltipProvider delayDuration={0}>
       <ActivityGroup
@@ -574,8 +575,15 @@ it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 
             id: "pb-tip",
             status: "error",
             isError: true,
-            arguments: '{"command":"cat a.rs"}',
-            result: '[E_PREFER_BUILTIN] Use read instead\n- read {"path":"a.rs"}',
+            arguments: '{"command":"sed -i s/a/b/ a.rs"}',
+            result: '[E_PREFER_BUILTIN] Command was NOT executed.\n- edit {"path":"a.rs"}',
+          }),
+          tool("bash", {
+            id: "pb-exec",
+            status: "completed",
+            isError: false,
+            arguments: '{"description":"Search foo","command":"rg foo src"}',
+            result: "[src/a.rs#1234]:1:foo\n[Forwarded to grep; call grep directly next time]",
           }),
         ]}
         live={false}
@@ -583,13 +591,18 @@ it("工具名、思考行耗时与 token、毫秒级耗时和重定向样式与 
       />
     </TooltipProvider>,
   );
-  const trigger = withTooltip.container.querySelector<HTMLElement>("[data-forward-hint]");
-  expect(trigger).not.toBeNull();
-  expect(trigger?.getAttribute("title")).toBeNull();
-  if (trigger) fireEvent.pointerMove(trigger);
+  const triggers = withTooltip.container.querySelectorAll<HTMLElement>("[data-forward-hint]");
+  expect(triggers).toHaveLength(2);
+  expect(triggers[0].getAttribute("data-forward-mode")).toBe("blocked");
+  expect(triggers[0].getAttribute("title")).toBeNull();
+  expect(triggers[1].getAttribute("data-forward-mode")).toBe("executed");
+  expect(triggers[1].textContent).toBe("Grep");
+  expect(withTooltip.container.textContent).not.toContain("Command was NOT executed");
+  expect(withTooltip.container.textContent).not.toContain("[Forwarded to grep");
+  fireEvent.pointerMove(triggers[1]);
   await waitFor(() => {
     expect(document.body.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe(
-      "Forward to Read",
+      "Ran via built-in Grep",
     );
   });
   withTooltip.unmount();

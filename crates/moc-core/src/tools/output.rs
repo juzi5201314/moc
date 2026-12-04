@@ -112,7 +112,7 @@ pub(crate) async fn prepare(
     Ok(prepare_with_meta(output, config, artifacts).await?.content)
 }
 
-async fn prepare_with_meta(
+pub(crate) async fn prepare_with_meta(
     output: ToolOutput,
     config: &OutputConfig,
     artifacts: &ArtifactStore,

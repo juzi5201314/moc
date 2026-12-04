@@ -19,16 +19,18 @@ import {
   bodyPolicy,
   type DetailLevel,
   fetchedPages,
+  formatPreferBuiltinBlockedSummary,
   hasStreamingPreviewBody,
   headLines,
   languageOf,
-  PREFER_BUILTIN_TAG,
+  type PreferBuiltinHint,
   parseArgs,
   parseAskAnswers,
   parseMessageReceipts,
   parseSidekickResult,
   parseTodo,
   parseWaitResult,
+  preferBuiltinHint,
   previewDiff,
   type SidekickParsedResult,
   type SidekickStructuredResult,
@@ -252,23 +254,15 @@ function CommandBrief({
 }
 
 /**
- * 策略拒绝按建议而非失败展示：说明句用警告色，`- <tool> {…}` 建议行拆出工具名，
- * 不用 destructive 红；简略档与完整档都完整保留说明与建议（不能 tail 截断）。
+ * 写/改类 `[E_PREFER_BUILTIN]` 策略拦截的展开详情：展示原始命令与面向人类的本地化摘要，
+ * 彻底剥离发给模型的英文指令与 raw JSON 参数。
  */
-function PreferBuiltinView({
-  command,
-  showCommand,
-  result,
-}: {
-  command: string;
-  showCommand: boolean;
-  result: string;
-}) {
+function PreferBuiltinBlockedView({ command, hint }: { command: string; hint: PreferBuiltinHint }) {
   const t = useT();
-  const lines = result.replace(/^\[E_PREFER_BUILTIN\] ?/, "").split("\n");
+  const summary = formatPreferBuiltinBlockedSummary(hint);
   return (
     <div className={CARD}>
-      {showCommand && (
+      {command && (
         <div className="group/cmd flex items-start gap-2 px-3 py-2">
           <span className="select-none text-text-tertiary">$</span>
           <pre className="max-h-40 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground">
@@ -279,29 +273,13 @@ function PreferBuiltinView({
           </span>
         </div>
       )}
-      <div className={cn("px-3 py-1.5", showCommand && "border-t border-border-subtle")}>
-        {lines.map((line, index) => {
-          const suggestion = /^- (\S+) (.*)$/.exec(line);
-          return (
-            <div
-              // biome-ignore lint/suspicious/noArrayIndexKey: 只读文本，行序即身份
-              key={index}
-              className={cn(
-                "truncate whitespace-pre",
-                index === 0 ? "text-warn" : "text-muted-foreground",
-              )}
-            >
-              {suggestion ? (
-                <>
-                  <span className="text-text-tertiary">- </span>
-                  <span className="text-foreground">{suggestion[1]}</span> {suggestion[2]}
-                </>
-              ) : (
-                line
-              )}
-            </div>
-          );
-        })}
+      <div
+        className={cn(
+          "px-3 py-1.5 font-sans text-xs text-warn [overflow-wrap:anywhere]",
+          command && "border-t border-border-subtle",
+        )}
+      >
+        {summary}
       </div>
     </div>
   );
@@ -976,10 +954,6 @@ export function toolBody(
     return <PartialArgsTable raw={preview.body} />;
   }
   if (level === "hidden") {
-    const result = tool.result ?? "";
-    if (tool.name === "bash" && result.startsWith(PREFER_BUILTIN_TAG)) {
-      return <PreferBuiltinView command="" showCommand={false} result={result} />;
-    }
     return fixedSummary(tool, true);
   }
   const args = parseArgs(tool.arguments);
@@ -990,18 +964,20 @@ export function toolBody(
 
   if (tool.name === "bash") {
     const command = arg("command");
-    if (result?.startsWith(PREFER_BUILTIN_TAG)) {
-      return (
-        <PreferBuiltinView
-          command={command}
-          showCommand={
-            level === "full" ||
-            toolHeadline(tool).target !== command.trim() ||
-            command.includes("\n")
-          }
-          result={result}
-        />
-      );
+    const forwardHint = preferBuiltinHint(tool);
+    if (forwardHint?.mode === "blocked") {
+      return level === "full" ? (
+        <PreferBuiltinBlockedView command={command} hint={forwardHint} />
+      ) : null;
+    }
+    if (forwardHint?.mode === "executed") {
+      const cleanOutput = forwardHint.cleanResult;
+      if (level === "full") {
+        return (
+          <TerminalCard command={command} output={cleanOutput} error={failed} running={running} />
+        );
+      }
+      return failed && cleanOutput ? <ErrorLine text={cleanOutput} /> : null;
     }
     if (level === "full") {
       return <TerminalCard command={command} output={result} error={failed} running={running} />;

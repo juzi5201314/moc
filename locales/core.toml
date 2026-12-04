@@ -597,7 +597,7 @@ desc = { zh = "每百万 token 单价（USD）JSON：input/output 必填，cache
 
 [core.config.keys.prefer_builtin]
 label = { zh = "Prefer Builtin", en = "Prefer Builtin" }
-desc = { zh = "拒绝可由 read/grep/find/edit/write 等价完成的 bash 调用，过滤输出等常规命令不受影响。", en = "Reject bash calls that read/grep/find/edit/write can do directly; normal commands such as piping output are unaffected." }
+desc = { zh = "开启后，纯读/搜/列工作区文件的 bash 调用自动转发至等价的 read/grep/find 执行，写/改调用仍拒绝并建议改用 edit/write；关闭后完全不做此类检查。", en = "When on, pure read/search/list bash calls on workspace files automatically run via read/grep/find, and write/edit calls are rejected with edit/write suggestions; when off, this check is skipped completely." }
 
 [core.config.keys.safety_guard]
 label = { zh = "Safety Guard", en = "Safety Guard" }

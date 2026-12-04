@@ -927,3 +927,180 @@ async fn batch_emits_tool_finished_before_subsequent_tools_start() {
     assert!(bash_started < bash_finished);
     h.close().await;
 }
+
+/// prefer_builtin 开启时纯只读 bash 直接透明转发到 read/grep/find 执行（带锚点与尾部提醒），
+/// 写/改 bash 继续以 E_PREFER_BUILTIN 拒绝；关闭开关后完全跳过此类检查。
+#[cfg(unix)]
+#[tokio::test]
+async fn prefer_builtin_forwards_reads_rejects_writes_and_can_be_disabled() {
+    use moc_protocol::methods::ToolStatus;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. 默认开启：只读转发执行（带编辑锚点），写改拒绝且不改文件。
+    let upstream = MockServer::builder().start().await;
+    let counter = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&counter);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_request: &wiremock::Request| {
+            let response = if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                support::tool_stream(vec![
+                    (
+                        "call_cat",
+                        "bash",
+                        json!({"description": "Read sample file", "command": "cat sample.txt"}),
+                    ),
+                    (
+                        "call_rg",
+                        "bash",
+                        json!({"description": "Search sample file", "command": "rg needle sample.txt"}),
+                    ),
+                    (
+                        "call_sed",
+                        "bash",
+                        json!({"description": "Edit sample file", "command": "sed -i 's/needle/other/' sample.txt"}),
+                    ),
+                ])
+            } else {
+                text_stream("done")
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
+    let work = h.root.path().join("work");
+    std::fs::write(work.join("sample.txt"), "hello needle\n").unwrap();
+    let id = h.session(SessionEngine::Standard).await;
+    assert_eq!(h.prompt(&id, "run bash").await.message.text(), "done");
+
+    let updates = h.updates.lock().clone();
+    let find_finished = |call_id: &str| {
+        updates
+            .iter()
+            .find_map(|update| match update {
+                SessionUpdate::ToolFinished {
+                    tool_call_id,
+                    status,
+                    result,
+                    ..
+                } if tool_call_id == call_id => Some((*status, result.clone())),
+                _ => None,
+            })
+            .expect("expected ToolFinished")
+    };
+    let (cat_status, cat_res) = find_finished("call_cat");
+    assert_eq!(cat_status, ToolStatus::Completed);
+    assert!(!cat_res.is_error);
+    assert!(cat_res.content.contains("hello needle"));
+    assert!(
+        cat_res.content.contains("[sample.txt#"),
+        "转发 read 应带编辑锚点：{}",
+        cat_res.content
+    );
+    assert!(
+        cat_res
+            .content
+            .ends_with("[Forwarded to read; call read directly next time]")
+    );
+
+    let (rg_status, rg_res) = find_finished("call_rg");
+    assert_eq!(rg_status, ToolStatus::Completed);
+    assert!(!rg_res.is_error);
+    assert!(rg_res.content.contains("hello needle"));
+    assert!(
+        rg_res
+            .content
+            .ends_with("[Forwarded to grep; call grep directly next time]")
+    );
+
+    let (sed_status, sed_res) = find_finished("call_sed");
+    assert_eq!(sed_status, ToolStatus::Error);
+    assert!(sed_res.is_error);
+    assert!(
+        sed_res
+            .content
+            .starts_with("[E_PREFER_BUILTIN] Command was NOT executed")
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("sample.txt")).unwrap(),
+        "hello needle\n",
+        "被拒绝的写操作不得改写文件"
+    );
+    h.close().await;
+
+    // 2. 关闭开关：完全跳过检查，cat 与重定向写均直接由 bash 执行。
+    let upstream_off = MockServer::builder().start().await;
+    let counter_off = Arc::new(AtomicUsize::new(0));
+    let c_off = Arc::clone(&counter_off);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_request: &wiremock::Request| {
+            let response = if c_off.fetch_add(1, Ordering::SeqCst) == 0 {
+                support::tool_stream(vec![
+                    (
+                        "call_cat_off",
+                        "bash",
+                        json!({"description": "Read sample directly", "command": "cat sample.txt"}),
+                    ),
+                    (
+                        "call_write_off",
+                        "bash",
+                        json!({"description": "Overwrite sample directly", "command": "printf updated > sample.txt"}),
+                    ),
+                ])
+            } else {
+                text_stream("done-off")
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream_off)
+        .await;
+
+    let h_off = Harness::new(
+        &upstream_off.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false\n[tools.bash]\nprefer_builtin=false",
+    )
+    .await;
+    let work_off = h_off.root.path().join("work");
+    std::fs::write(work_off.join("sample.txt"), "raw-shell\n").unwrap();
+    let id_off = h_off.session(SessionEngine::Standard).await;
+    assert_eq!(
+        h_off.prompt(&id_off, "run bash off").await.message.text(),
+        "done-off"
+    );
+    let updates_off = h_off.updates.lock().clone();
+    let (cat_off_status, cat_off_res) = updates_off
+        .iter()
+        .find_map(|update| match update {
+            SessionUpdate::ToolFinished {
+                tool_call_id,
+                status,
+                result,
+                ..
+            } if tool_call_id == "call_cat_off" => Some((*status, result.clone())),
+            _ => None,
+        })
+        .expect("expected call_cat_off");
+    assert_eq!(cat_off_status, ToolStatus::Completed);
+    assert!(cat_off_res.content.contains("raw-shell"));
+    assert!(
+        !cat_off_res.content.contains("[Forwarded to"),
+        "关闭 prefer_builtin 后不应转发：{}",
+        cat_off_res.content
+    );
+    assert_eq!(
+        std::fs::read_to_string(work_off.join("sample.txt")).unwrap(),
+        "updated",
+        "关闭 prefer_builtin 后写重定向应直接由 bash 执行"
+    );
+    h_off.close().await;
+}

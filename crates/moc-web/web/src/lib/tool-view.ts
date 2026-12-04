@@ -137,57 +137,166 @@ export function toolDisplayName(name: string, args?: Record<string, unknown>): s
   return BUILTIN_TOOL_NAMES[name] ?? (name || t("tm.tool"));
 }
 
-/** 「内置工具优先」拒绝的固定前缀（ToolOutcome 的 `[{code}] ` 格式）。 */
+/** 「内置工具优先」写/改拦截的固定前缀（ToolOutcome 的 `[{code}] ` 格式）。 */
 export const PREFER_BUILTIN_TAG = "[E_PREFER_BUILTIN]";
 
-/** 内置工具优先策略重定向：按警告而非失败样式呈现，与 TUI `prefer_builtin_redirect` 一致。 */
+/** 只读透明转发执行附加在结果末尾的模型提醒行（与 core `Verdict::forwarded_notice` 对齐）。 */
+const FORWARDED_NOTICE_RE =
+  /^\[Forwarded to ([a-z_]+(?:, [a-z_]+)*); call (?:[a-z_]+|built-in tools) directly next time\]$/;
+
+/** 内置工具优先策略写/改拦截：按警告而非失败样式呈现，与 TUI `prefer_builtin_redirect` 一致。 */
 export function preferBuiltinRedirect(tool: ToolBlock): boolean {
   return (
     toolFailed(tool) && tool.name === "bash" && Boolean(tool.result?.startsWith(PREFER_BUILTIN_TAG))
   );
 }
 
-export type PreferBuiltinHint = {
-  /** 导流目标内置工具的规范展示名（保序去重），如 `["Read"]`、`["Read", "Grep"]`。 */
-  targets: string[];
-  /** 工具标题行小提示的紧凑文案，如 `"Read"`、`"Read, Grep"`、`"Find, Grep +1"`。 */
-  label: string;
-  /** 悬停 Tooltip 的简短说明，如 `"Forward to Read"`、`"Forward to Read, Grep"`。 */
-  tooltip: string;
+export type PreferBuiltinMode = "executed" | "blocked";
+
+export type PreferBuiltinItem = {
+  /** 建议使用的内置工具规范展示名（如 `"Edit"`、`"Write"`）。 */
+  tool: string;
+  /** 从建议参数提取的目标路径（如有）；用于展开态面向人类的摘要，不暴露原始 JSON。 */
+  path?: string;
 };
 
+export type PreferBuiltinHint = {
+  /** `"executed"` = 已透明转发给内置工具执行；`"blocked"` = 已拦截未执行并提示改用内置工具。 */
+  mode: PreferBuiltinMode;
+  /** 导流目标内置工具的规范展示名（保序去重），如 `["Read"]`、`["Read", "Grep"]`。 */
+  targets: string[];
+  /** 原始内置工具名（小写，保序去重），如 `["grep"]`、`["read", "grep"]`。 */
+  rawTargets: string[];
+  /** 工具标题行小提示的紧凑文案，如 `"Read"`、`"Read, Grep"`、`"Find, Grep +1"`。 */
+  label: string;
+  /** 悬停 Tooltip 的面向人类说明。 */
+  tooltip: string;
+  /** 仅 `mode === "executed"`：剥离末尾模型提醒行后的干净输出正文。 */
+  cleanResult?: string;
+  /** 仅 `mode === "blocked"`：结构化建议项（剥离模型英文提示与 raw JSON）。 */
+  items?: PreferBuiltinItem[];
+};
+
+function formatForwardLabel(targets: string[]): string {
+  if (targets.length === 0) return t("act.builtin");
+  return targets.length <= 2
+    ? targets.join(", ")
+    : `${targets.slice(0, 2).join(", ")} +${targets.length - 2}`;
+}
+
+/** 解析只读透明转发结果末尾的 `[Forwarded to ...]` 行，返回工具名与剥离后的干净正文。 */
+function parseForwardedResult(
+  result: string,
+): { rawTargets: string[]; cleanResult: string } | null {
+  const trimmed = result.replace(/\n+$/, "");
+  const lastNl = trimmed.lastIndexOf("\n");
+  const lastLine = lastNl === -1 ? trimmed : trimmed.slice(lastNl + 1);
+  const match = FORWARDED_NOTICE_RE.exec(lastLine);
+  if (!match) return null;
+  const rawTargets: string[] = [];
+  for (const name of match[1].split(", ")) {
+    if (name && !rawTargets.includes(name)) rawTargets.push(name);
+  }
+  if (rawTargets.length === 0) return null;
+  return {
+    rawTargets,
+    cleanResult: lastNl === -1 ? "" : trimmed.slice(0, lastNl),
+  };
+}
+
+/** 从 `[E_PREFER_BUILTIN]` 的 `- <tool> {…}` 建议行提取结构化目标，剥离面向模型的 raw JSON。 */
+function parseBlockedItems(result: string): {
+  rawTargets: string[];
+  targets: string[];
+  items: PreferBuiltinItem[];
+} {
+  const rawTargets: string[] = [];
+  const targets: string[] = [];
+  const items: PreferBuiltinItem[] = [];
+  const seenItem = new Set<string>();
+  for (const line of result.split("\n").slice(1)) {
+    const match = /^- (\S+)(?:\s+(.*))?$/.exec(line);
+    if (!match) continue;
+    const rawTool = match[1];
+    const display = toolDisplayName(rawTool);
+    if (!rawTargets.includes(rawTool)) {
+      rawTargets.push(rawTool);
+      targets.push(display);
+    }
+    let path: string | undefined;
+    const rest = match[2]?.trim();
+    if (rest?.startsWith("{")) {
+      const jsonText = rest.split(" (instead of ", 1)[0] ?? rest;
+      try {
+        const parsed: unknown = JSON.parse(jsonText);
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          typeof (parsed as { path?: unknown }).path === "string"
+        ) {
+          path = (parsed as { path: string }).path;
+        }
+      } catch {
+        // 非标准或截断 JSON 时只保留工具名。
+      }
+    }
+    const key = `${display}\0${path ?? ""}`;
+    if (!seenItem.has(key)) {
+      seenItem.add(key);
+      items.push(path ? { tool: display, path } : { tool: display });
+    }
+  }
+  return { rawTargets, targets, items };
+}
+
 /**
- * 从 `[E_PREFER_BUILTIN]` 结果的 `- <tool> {…}` 建议行提取导流提示与 Tooltip；
+ * 识别内置工具优先策略的两种导流结果：
+ * - 纯只读透明转发执行（`[Forwarded to ...]` 尾注）
+ * - 写/改拦截拒绝（`[E_PREFER_BUILTIN]` 前缀）
  * 非导流调用返回 `null`。
  */
 export function preferBuiltinHint(tool: ToolBlock): PreferBuiltinHint | null {
-  if (!preferBuiltinRedirect(tool) || !tool.result) return null;
-  const targets: string[] = [];
-  const seen = new Set<string>();
-  for (const line of tool.result.split("\n").slice(1)) {
-    const match = /^- (\S+)(?:\s|$)/.exec(line);
-    if (!match) continue;
-    const display = toolDisplayName(match[1]);
-    if (seen.has(display)) continue;
-    seen.add(display);
-    targets.push(display);
-  }
-  if (targets.length === 0) {
+  if (tool.name !== "bash" || !tool.result) return null;
+  if (preferBuiltinRedirect(tool)) {
+    const { rawTargets, targets, items } = parseBlockedItems(tool.result);
     return {
+      mode: "blocked",
+      rawTargets,
       targets,
-      label: t("act.builtin"),
-      tooltip: t("act.forward_builtin"),
+      items,
+      label: formatForwardLabel(targets),
+      tooltip:
+        targets.length > 0
+          ? t("act.forward_blocked", { tools: targets.join(", ") })
+          : t("act.forward_blocked_builtin"),
     };
   }
-  const label =
-    targets.length <= 2
-      ? targets.join(", ")
-      : `${targets.slice(0, 2).join(", ")} +${targets.length - 2}`;
+  const forwarded = parseForwardedResult(tool.result);
+  if (!forwarded) return null;
+  const targets = forwarded.rawTargets.map((name) => toolDisplayName(name));
   return {
+    mode: "executed",
+    rawTargets: forwarded.rawTargets,
     targets,
-    label,
-    tooltip: t("act.forward_to", { tools: targets.join(", ") }),
+    cleanResult: forwarded.cleanResult,
+    label: formatForwardLabel(targets),
+    tooltip:
+      targets.length > 0
+        ? t("act.forward_ran", { tools: targets.join(", ") })
+        : t("act.forward_ran_builtin"),
   };
+}
+
+/** 面向人类的「拦截未执行」展开摘要，剥离给模型看的英文规则与 raw JSON。 */
+export function formatPreferBuiltinBlockedSummary(hint: PreferBuiltinHint): string {
+  const items = hint.items ?? [];
+  if (items.length === 0) {
+    return hint.targets.length > 0
+      ? t("tv.prefer_builtin_blocked", { targets: hint.targets.join(", ") })
+      : t("tv.prefer_builtin_blocked_generic");
+  }
+  const parts = items.map((item) => (item.path ? `${item.tool} (${item.path})` : item.tool));
+  return t("tv.prefer_builtin_blocked", { targets: parts.join(", ") });
 }
 
 function isBashFailureOutcome(outcome: BashOutcome): boolean {
@@ -691,13 +800,39 @@ export function toolHeadline(tool: ToolBlock): Headline {
       };
     case "bash": {
       const description = str(args, "description");
+      const target = description || (str(args, "command").trim().split("\n", 1)[0] ?? "");
+      const forwardHint = preferBuiltinHint(tool);
+      if (
+        forwardHint?.mode === "executed" &&
+        !failed &&
+        forwardHint.cleanResult !== undefined &&
+        forwardHint.rawTargets.length === 1 &&
+        !forwardHint.cleanResult.startsWith("==> ")
+      ) {
+        const clean = forwardHint.cleanResult;
+        const single = forwardHint.rawTargets[0];
+        let stat: string | undefined;
+        if (single === "grep") {
+          const parsed = parseGrep(clean);
+          const { matches, files } = grepCounts(clean);
+          stat =
+            matches === 0 && parsed.groups.length > 0
+              ? count(parsed.groups.length, "file", "files")
+              : `${count(matches, "match", "matches")} · ${count(files, "file", "files")}`;
+        } else if (single === "find") {
+          stat = count(findFiles(clean).paths.length, "file", "files");
+        } else if (single === "read") {
+          stat = readStat(clean);
+        }
+        return { target, ...(stat ? { stat } : {}) };
+      }
       const hasNonZeroOrError = tool.job
         ? !jobActive(tool.job) &&
           (jobFailed(tool.job) || tool.job.status === "killed" || tool.job.exit_code !== 0)
         : tool.isError || tool.status === "error" || tool.status === "cancelled";
       const outcome = result === undefined || !hasNonZeroOrError ? null : parseBashOutcome(result);
       return {
-        target: description || (str(args, "command").trim().split("\n", 1)[0] ?? ""),
+        target,
         stat: outcome?.label,
         statError: outcome !== null && isBashFailureOutcome(outcome),
         statWarn: outcome !== null && (outcome.kind === "exit" || outcome.kind === "signal"),

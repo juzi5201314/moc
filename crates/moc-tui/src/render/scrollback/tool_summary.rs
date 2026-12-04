@@ -8,7 +8,9 @@ use super::agent_tools::wait_result;
 use super::messages::outcome_label;
 use super::structured_tools::tool_count_spans;
 use super::tool_content::BashOutcome;
+use super::tool_content::PreferBuiltinInfo;
 use super::tool_content::bash_outcome;
+use super::tool_content::prefer_builtin_info;
 use super::tool_content::prefer_builtin_redirect;
 use super::tool_content::tool_is_error;
 use crate::theme::Theme;
@@ -86,6 +88,24 @@ pub(super) fn tool_title_tail(tool: &ToolCallBlock, theme: &Theme) -> Vec<Span<'
             ));
         }
     };
+    // bash 内置工具导流尾注：透明转发执行用工具色，写/改拦截未执行用警告色。
+    if let Some(info) = prefer_builtin_info(tool) {
+        let (targets, color) = match &info {
+            PreferBuiltinInfo::Executed { targets, .. } => (targets.as_slice(), theme.accent_tool),
+            PreferBuiltinInfo::Blocked { targets, .. } => {
+                (targets.as_slice(), theme.accent_warning)
+            }
+        };
+        if !targets.is_empty() {
+            push_sep(&mut tail);
+            let label = if targets.len() <= 2 {
+                targets.join(", ")
+            } else {
+                format!("{}, {} +{}", targets[0], targets[1], targets.len() - 2)
+            };
+            tail.push(Span::styled(format!("→ {label}"), Style::new().fg(color)));
+        }
+    }
     // grep／find 的计数进尾列：非完整档没有正文，计数不能在转写里消失。
     if !tool_is_error(tool)
         && let Some(result) = tool.result.as_deref()

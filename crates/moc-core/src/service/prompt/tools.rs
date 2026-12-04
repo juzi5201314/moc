@@ -194,16 +194,310 @@ use authorization::denied_outcome;
 mod batch;
 pub(super) use batch::execute_tool_batch;
 
-/// prefer_builtin 建议对应的内置工具在当前上下文是否可用：已注册、引擎/模式
-/// 允许、且通过当前会话 scope 与 preset 策略。
+/// prefer_builtin 建议对应的内置工具在当前上下文是否可用：已注册、配置启用、
+/// 引擎/模式允许、且通过当前会话 scope 与 preset 策略。
 fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
     ctx.catalog.get(name).is_some_and(|tool| {
         ctx.catalog.scope_permits(name)
             && tool.permitted_in(ctx.execution_engine(), ctx.mode)
+            && crate::service::mode::tool_enabled(name, tool.origin(), false, &ctx.config)
             && ctx
                 .tool_policy
                 .as_ref()
                 .is_none_or(|policy| policy.permits(name))
+    })
+}
+
+/// 带有显式 shell 运行选项（后台/PTY/常驻/自定义环境变量）时不介入 prefer_builtin 转发或拦截。
+fn has_shell_exec_options(args: &Value) -> bool {
+    args.get("async").and_then(Value::as_bool) == Some(true)
+        || args.get("pty").and_then(Value::as_bool) == Some(true)
+        || args.get("lifecycle").and_then(Value::as_str) == Some("persistent")
+        || args
+            .get("env")
+            .and_then(Value::as_object)
+            .is_some_and(|env| !env.is_empty())
+}
+
+/// 合并多条转发建议时的简短分段标题。
+fn forwarded_section_header(suggestion: &crate::tools::bash::PreferBuiltinSuggestion) -> String {
+    let label = match suggestion.tool {
+        "read" => suggestion
+            .args
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        "grep" => {
+            let pattern = suggestion
+                .args
+                .get("pattern")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match suggestion.args.get("path").and_then(Value::as_str) {
+                Some(path) => format!("{pattern} ({path})"),
+                None => pattern.to_owned(),
+            }
+        }
+        "find" => suggestion
+            .args
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or(".")
+            .to_owned(),
+        _ => String::new(),
+    };
+    if label.is_empty() {
+        format!("==> {} <==", suggestion.tool)
+    } else {
+        format!("==> {} {label} <==", suggestion.tool)
+    }
+}
+
+async fn apply_after_tool_hooks(
+    ctx: &ToolCtx,
+    name: &str,
+    args: &Value,
+    outcome: &mut ToolOutcome,
+) {
+    let result = moc_plugin::ToolResult {
+        content: match &outcome.content {
+            crate::tools::ToolOutput::Text(text) | crate::tools::ToolOutput::Verbatim(text) => {
+                text.clone()
+            }
+            crate::tools::ToolOutput::File { path, .. } => path.display().to_string(),
+            crate::tools::ToolOutput::Excerpt { text, .. } => text.clone(),
+        },
+        structured: outcome.structured_content.clone(),
+        is_error: outcome.is_error,
+    };
+    // 改写必须发生在归档、落库、回灌模型与推前端之前：四处看到的是同一份结果。
+    let rewrite = ctx
+        .plugins
+        .after_tool_call(name, args, &result, &ctx.plugin_call_context())
+        .await;
+    if let Some(content) = rewrite.content {
+        outcome.content = if let crate::tools::ToolOutput::Verbatim(_) = outcome.content {
+            crate::tools::ToolOutput::Verbatim(content)
+        } else {
+            crate::tools::ToolOutput::Text(content)
+        };
+    }
+    if let Some(structured) = rewrite.structured {
+        outcome.structured_content = (!structured.is_null()).then_some(structured);
+    }
+}
+
+async fn run_forwarded_suggestion(
+    ctx: &ToolCtx,
+    call_id: &str,
+    suggestion: &crate::tools::bash::PreferBuiltinSuggestion,
+    hooks: bool,
+) -> Result<ToolOutcome, CoreError> {
+    if ctx.cancel.is_cancelled() {
+        return Ok(cancelled_outcome());
+    }
+    let name = suggestion.tool;
+    let Some(tool) = ctx.catalog.get(name) else {
+        return Ok(ToolOutcome::failure(
+            "E_TOOL_NOT_FOUND",
+            format!("tool `{name}` is not registered"),
+        ));
+    };
+    let mut sub_args = Value::Object(suggestion.args.clone());
+    if hooks
+        && !ctx.plugins.is_empty()
+        && let Some(denied) = plugin_before_tool_call(ctx, name, &mut sub_args).await
+    {
+        return Ok(ToolOutcome {
+            content: format!("[E_PLUGIN_DENIED] {denied}").into(),
+            is_error: true,
+            structured_content: None,
+            error_code: Some("E_PLUGIN_DENIED".into()),
+            images: Vec::new(),
+            control: ToolControl::Continue,
+            status: Some(ToolStatus::Denied),
+            diff: None,
+        });
+    }
+    let execution = match authorize(ctx, call_id, name, &sub_args).await? {
+        Authorization::Allowed(execution) => execution,
+        denied => return Ok(denied_outcome(denied)),
+    };
+    if ctx.cancel.is_cancelled() {
+        return Ok(cancelled_outcome());
+    }
+    let mut execution_ctx = ctx.clone();
+    execution_ctx.permission = execution.permission;
+    execution_ctx.call_grants = execution.call_grants;
+    execution_ctx.tool_call_id = call_id.to_owned();
+    let execution = AssertUnwindSafe(tool.run(&execution_ctx, sub_args.clone())).catch_unwind();
+    let result = tokio::select! {
+        biased;
+        _ = ctx.cancel.cancelled() => return Ok(cancelled_outcome()),
+        result = execution => result,
+    };
+    match result {
+        Ok(Ok(mut outcome)) => {
+            if hooks && !ctx.plugins.is_empty() {
+                apply_after_tool_hooks(ctx, name, &sub_args, &mut outcome).await;
+            }
+            Ok(outcome)
+        }
+        Ok(Err(error)) if error.code == "E_UPDATE" => Err(CoreError::Protocol(error.to_string())),
+        Ok(Err(error)) => Ok(error.into_outcome()),
+        Err(_) => Ok(ToolOutcome::failure(
+            "E_TOOL_PANIC",
+            format!("Tool {name} panicked during execution"),
+        )),
+    }
+}
+
+/// 纯只读 bash 透明转发执行：按等价的 read/grep/find 建议直接运行并带回真实结果（含编辑锚点），
+/// 仅在末尾附一行模型提醒，避免打断模型思考或遗漏搜索。
+async fn forward_to_builtins(
+    ctx: &ToolCtx,
+    call_id: &str,
+    verdict: &crate::tools::bash::PreferBuiltinVerdict,
+    hooks: bool,
+) -> Result<ToolOutcome, CoreError> {
+    ctx.anchors
+        .restore(&ctx.paths.sidecar)
+        .await
+        .map_err(|error| {
+            CoreError::Tool(format!("Could not restore editable snapshots: {error}"))
+        })?;
+    let notice = verdict.forwarded_notice();
+    if let [suggestion] = verdict.suggestions.as_slice() {
+        let mut outcome = run_forwarded_suggestion(ctx, call_id, suggestion, hooks).await?;
+        ctx.anchors.flush().await.map_err(|error| {
+            CoreError::Tool(format!(
+                "Tool ran, but editable snapshots could not be saved: {error}"
+            ))
+        })?;
+        if matches!(
+            outcome.status,
+            Some(ToolStatus::Denied | ToolStatus::Cancelled)
+        ) {
+            return Ok(outcome);
+        }
+        let mut content = match crate::tools::output::prepare_outcome_with_meta(
+            &outcome,
+            &ctx.config.tools.output,
+            &ctx.artifact_store(),
+        )
+        .await
+        {
+            Ok(prepared) => prepared.content,
+            Err(error) => {
+                outcome.is_error = true;
+                outcome.error_code = Some("E_ARTIFACT".into());
+                format!("[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}")
+            }
+        };
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(&notice);
+        outcome.content = ToolOutput::Verbatim(content);
+        return Ok(outcome);
+    }
+
+    let anchor_scope = ctx.anchors.begin_rollback_scope();
+    let mut sections = Vec::with_capacity(verdict.suggestions.len());
+    let mut images = Vec::new();
+    let mut any_error = false;
+    let mut error_code = None;
+    for suggestion in &verdict.suggestions {
+        let sub_outcome = run_forwarded_suggestion(ctx, call_id, suggestion, hooks).await?;
+        if matches!(
+            sub_outcome.status,
+            Some(ToolStatus::Denied | ToolStatus::Cancelled)
+        ) {
+            anchor_scope.rollback();
+            ctx.anchors.flush().await.map_err(|error| {
+                CoreError::Tool(format!(
+                    "Tool ran, but editable snapshots could not be saved: {error}"
+                ))
+            })?;
+            return Ok(sub_outcome);
+        }
+        let prepared = match crate::tools::output::prepare_outcome_with_meta(
+            &sub_outcome,
+            &ctx.config.tools.output,
+            &ctx.artifact_store(),
+        )
+        .await
+        {
+            Ok(prepared) => prepared.content,
+            Err(error) => {
+                any_error = true;
+                error_code = Some("E_ARTIFACT".into());
+                format!("[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}")
+            }
+        };
+        let header = forwarded_section_header(suggestion);
+        sections.push(if prepared.is_empty() {
+            header
+        } else {
+            format!("{header}\n{prepared}")
+        });
+        images.extend(sub_outcome.images);
+        if sub_outcome.is_error {
+            any_error = true;
+            if error_code.is_none() {
+                error_code = sub_outcome.error_code;
+            }
+            break;
+        }
+    }
+    let combined = sections.join("\n\n");
+    let (mut content, revoked_anchors) = match crate::tools::output::prepare_with_meta(
+        ToolOutput::Text(combined),
+        &ctx.config.tools.output,
+        &ctx.artifact_store(),
+    )
+    .await
+    {
+        Ok(prepared) => {
+            let revoked = if prepared.truncated {
+                anchor_scope.rollback()
+            } else {
+                0
+            };
+            (prepared.content, revoked)
+        }
+        Err(error) => {
+            let revoked = anchor_scope.rollback();
+            any_error = true;
+            error_code = Some("E_ARTIFACT".into());
+            (
+                format!("[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}"),
+                revoked,
+            )
+        }
+    };
+    ctx.anchors.flush().await.map_err(|error| {
+        CoreError::Tool(format!(
+            "Tool ran, but editable snapshots could not be saved: {error}"
+        ))
+    })?;
+    if revoked_anchors > 0 && error_code.as_deref() != Some("E_ARTIFACT") {
+        content.push_str("\n[Output truncated; edit anchors from reads/greps in this call were revoked. Re-read files directly before editing.]");
+    }
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    content.push_str(&notice);
+    Ok(ToolOutcome {
+        content: ToolOutput::Verbatim(content),
+        is_error: any_error,
+        structured_content: None,
+        error_code,
+        images,
+        control: ToolControl::Continue,
+        status: None,
+        diff: None,
     })
 }
 
@@ -353,39 +647,6 @@ async fn execute_tool(
         let active_shell = crate::shell::resolve_configured(&config.tools.bash.shell).ok();
         let resolved_cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
-        // 内置工具优先：只对 POSIX shell 生效；命令只是读/搜/列/改工作区文件时
-        // 拒绝并给出等价调用。resolve_cwd 失败时跳过策略，让 bash 自己报错；
-        // force_bash 为模型兜底逃生口，但安全护栏照常执行。
-        if args.get("force_bash").and_then(Value::as_bool) != Some(true)
-            && config.tools.bash.prefer_builtin
-            && matches!(
-                active_shell.as_ref().map(|choice| choice.kind),
-                Some(
-                    crate::shell::ShellKind::Bash
-                        | crate::shell::ShellKind::Zsh
-                        | crate::shell::ShellKind::Sh
-                        | crate::shell::ShellKind::GitBash
-                )
-            )
-            && let Ok(dir) = resolved_cwd.as_ref()
-            && let Some(verdict) = crate::tools::bash::prefer_builtin_check(
-                command,
-                &ctx.cwd,
-                dir,
-                args.get("stdin")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.is_empty()),
-            )
-            && verdict
-                .suggestions
-                .iter()
-                .all(|suggestion| builtin_available(ctx, suggestion.tool))
-        {
-            return Ok(ToolOutcome::failure(
-                "E_PREFER_BUILTIN",
-                crate::tools::bash::render_prefer_builtin(&verdict),
-            ));
-        }
         let guard_cwd = resolved_cwd.as_deref().unwrap_or(ctx.cwd.as_path());
         let guard_ctx = crate::tools::bash::GuardContext {
             shell_kind: active_shell.as_ref().map(|choice| choice.kind),
@@ -410,6 +671,43 @@ async fn execute_tool(
                     }
                 }
             }
+        }
+        // 内置工具优先（放在安全护栏之后，确保 deny_patterns/safety_guard 永远不被绕过）：
+        // 仅对 POSIX shell 生效，关闭 prefer_builtin 后完全不做检查；
+        // 纯只读查询直接透明转发至 read/grep/find 执行，含写/改步骤仍拒绝并提示改用 edit/write。
+        if config.tools.bash.prefer_builtin
+            && args.get("force_bash").and_then(Value::as_bool) != Some(true)
+            && !has_shell_exec_options(&args)
+            && matches!(
+                active_shell.as_ref().map(|choice| choice.kind),
+                Some(
+                    crate::shell::ShellKind::Bash
+                        | crate::shell::ShellKind::Zsh
+                        | crate::shell::ShellKind::Sh
+                        | crate::shell::ShellKind::GitBash
+                )
+            )
+            && let Ok(dir) = resolved_cwd.as_ref()
+            && let Some(verdict) = crate::tools::bash::prefer_builtin_check(
+                command,
+                &ctx.cwd,
+                dir,
+                args.get("stdin")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty()),
+            )
+            && verdict
+                .suggestions
+                .iter()
+                .all(|suggestion| builtin_available(ctx, suggestion.tool))
+        {
+            if verdict.is_read_only() {
+                return forward_to_builtins(ctx, &call.id, &verdict, hooks).await;
+            }
+            return Ok(ToolOutcome::failure(
+                "E_PREFER_BUILTIN",
+                crate::tools::bash::render_prefer_builtin(&verdict),
+            ));
         }
         if let Some(shell) = active_shell {
             match crate::tools::bash::urlfs::prepare_for(
@@ -474,32 +772,7 @@ async fn execute_tool(
                 ctx.guard.record_change();
             }
             if hooks && !ctx.plugins.is_empty() {
-                let result = moc_plugin::ToolResult {
-                    content: match &outcome.content {
-                        crate::tools::ToolOutput::Text(text)
-                        | crate::tools::ToolOutput::Verbatim(text) => text.clone(),
-                        crate::tools::ToolOutput::File { path, .. } => path.display().to_string(),
-                        crate::tools::ToolOutput::Excerpt { text, .. } => text.clone(),
-                    },
-                    structured: outcome.structured_content.clone(),
-                    is_error: outcome.is_error,
-                };
-                // 改写必须发生在归档、落库、回灌模型与推前端之前：四处看到的是同一份结果。
-                let rewrite = ctx
-                    .plugins
-                    .after_tool_call(name, &args, &result, &ctx.plugin_call_context())
-                    .await;
-                if let Some(content) = rewrite.content {
-                    outcome.content = if let crate::tools::ToolOutput::Verbatim(_) = outcome.content
-                    {
-                        crate::tools::ToolOutput::Verbatim(content)
-                    } else {
-                        crate::tools::ToolOutput::Text(content)
-                    };
-                }
-                if let Some(structured) = rewrite.structured {
-                    outcome.structured_content = (!structured.is_null()).then_some(structured);
-                }
+                apply_after_tool_hooks(ctx, name, &args, &mut outcome).await;
             }
             Ok(outcome)
         }

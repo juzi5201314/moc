@@ -377,16 +377,23 @@ export function turnDiffTotal(blocks: readonly Block[]): DiffTotal {
   return total;
 }
 
-/** `[E_PREFER_BUILTIN]` 拦截导流的小提示：复用 Badge 紧凑形态 + 警告 10% 淡底，悬停给出简短 Tooltip。 */
+/** 内置工具导流小提示：透明转发执行用品牌淡底，写/改拦截未执行用警告淡底；悬停展示面向人类的说明。 */
 function PreferBuiltinBadge({ hint }: { hint: PreferBuiltinHint }) {
   const hasProvider = useHasTooltipProvider();
+  const isBlocked = hint.mode === "blocked";
   const badge = (
     <Badge
       variant="brand"
       data-forward-hint=""
+      data-forward-mode={hint.mode}
       aria-label={hint.tooltip}
       title={hasProvider ? undefined : hint.tooltip}
-      className="relative cursor-default gap-1 bg-warn/10 px-1.5 py-px font-medium text-warn transition-colors hover:bg-warn/15"
+      className={cn(
+        "relative cursor-default gap-1 px-1.5 py-px font-medium transition-colors",
+        isBlocked
+          ? "bg-warn/10 text-warn hover:bg-warn/15"
+          : "bg-brand/10 text-brand hover:bg-brand/15",
+      )}
     >
       <ForwardIcon className="size-3 shrink-0" aria-hidden="true" />
       <span>{hint.label}</span>
@@ -633,8 +640,8 @@ function ToolRow({
   const target =
     tool.job && tool.job.origin !== "foreground" ? jobLabel(tool.job) : headline.target;
   const forwardHint = preferBuiltinHint(tool);
-  const redirect = forwardHint !== null;
-  const failed = toolFailed(tool) && !redirect;
+  const blockedRedirect = forwardHint?.mode === "blocked";
+  const failed = toolFailed(tool) && !blockedRedirect;
   const warnings = toolWarnings(tool, inheritedNotices);
   const interactive =
     toolExpandable(tool) &&
@@ -771,7 +778,7 @@ function ToolRow({
         targetTitle={isFileTool && headline.target ? headline.target : undefined}
         scope={headline.scope}
         failed={failed}
-        warn={redirect}
+        warn={blockedRedirect}
         pulse={tool.status === "generating"}
         suffix={toolSuffix(
           tool,
