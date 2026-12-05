@@ -1,9 +1,11 @@
-import { ChevronDownIcon, XIcon } from "lucide-react";
-import type { Ref } from "react";
+import { ChevronDownIcon, CopyIcon, XIcon } from "lucide-react";
+import { type Ref, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import type { ToolReport } from "@/lib/web-api";
-import { REPORT_KIND, SeverityBadge } from "./report-meta";
+import { byReportPriority, type ReportGroup } from "./report-groups";
+import { REPORT_KIND, SEVERITIES, SeverityBadge } from "./report-meta";
 
 const ORIGIN_LABEL: Record<ToolReport["tool_origin"], string> = {
   builtin: "Built-in",
@@ -13,11 +15,11 @@ const ORIGIN_LABEL: Record<ToolReport["tool_origin"], string> = {
 };
 
 export function ReportDetail({
-  report,
+  group,
   detailRef,
   onClose,
 }: {
-  report?: ToolReport;
+  group?: ReportGroup;
   detailRef: Ref<HTMLElement>;
   onClose: () => void;
 }) {
@@ -33,7 +35,7 @@ export function ReportDetail({
         <h2 id="tool-report-detail" className="font-medium text-title">
           {t("reports.details")}
         </h2>
-        {report && (
+        {group && (
           <Button
             type="button"
             variant="ghost"
@@ -45,8 +47,8 @@ export function ReportDetail({
           </Button>
         )}
       </div>
-      {report ? (
-        <DetailBody key={report.fingerprint} report={report} />
+      {group ? (
+        <GroupDetail key={group.id} group={group} />
       ) : (
         <p className="text-ui text-muted-foreground">{t("reports.select_detail")}</p>
       )}
@@ -54,21 +56,114 @@ export function ReportDetail({
   );
 }
 
+function reportModel(report: ToolReport): string {
+  return [report.provider, report.model].filter(Boolean).join(" / ");
+}
+
+function GroupDetail({ group }: { group: ReportGroup }) {
+  const t = useT();
+  const [fingerprint, setFingerprint] = useState<string>();
+  const reports = useMemo(() => group.reports.toSorted(byReportPriority), [group.reports]);
+  const selected =
+    reports.find((report) => report.fingerprint === fingerprint) ?? group.representative;
+
+  return (
+    <>
+      {reports.length > 1 && (
+        <details className="group/reports mb-3 rounded-lg bg-accent/40 p-2">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded text-xs text-muted-foreground hover:text-foreground focus-visible:bg-accent">
+            <ChevronDownIcon
+              aria-hidden="true"
+              className="size-3 -rotate-90 group-open/reports:rotate-0"
+            />
+            {t("reports.group_records", { n: reports.length })}
+          </summary>
+          <ul className="mt-2 space-y-0.5">
+            {reports.map((report) => (
+              <li key={report.fingerprint}>
+                <button
+                  type="button"
+                  aria-pressed={selected === report}
+                  className="block w-full rounded-md px-1.5 py-1 text-left text-xs outline-none hover:bg-accent focus-visible:bg-accent aria-pressed:bg-brand/10 aria-pressed:text-brand"
+                  onClick={() => setFingerprint(report.fingerprint)}
+                >
+                  <span className="block wrap-anywhere">{report.summary}</span>
+                  <span className="block wrap-anywhere font-mono text-2xs text-muted-foreground">
+                    moc {report.moc_version}
+                    {reportModel(report) ? ` · ${reportModel(report)}` : ""}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <DetailBody key={selected.fingerprint} report={selected} />
+    </>
+  );
+}
+
+function markdownText(text: string): string {
+  return text.replace(/[\\`*_[\]<>&~|#]/g, "\\$&");
+}
+
+function markdownSection(title: string, text: string): string {
+  const quote = text
+    .split(/\r?\n/)
+    .map((line) => `> ${markdownText(line)}`)
+    .join("\n");
+  return `### ${title}\n\n${quote}`;
+}
+
 function DetailBody({ report }: { report: ToolReport }) {
   const t = useT();
-  const environment = [
+  const environment: [string, string | undefined][] = [
     ["moc", report.moc_version],
     ["OS / Arch", `${report.os} / ${report.arch}`],
-    ["Model", [report.provider, report.model].filter(Boolean).join(" / ")],
+    ["Model", reportModel(report)],
     ["Thinking", report.thinking],
     ["Engine", report.engine],
     ["Mode", report.mode],
     ["Agent", report.subagent ? report.role || "Subagent" : "Main"],
   ];
+  const fields = environment.filter((entry): entry is [string, string] => Boolean(entry[1]));
+
+  async function copyMarkdown(): Promise<void> {
+    const metadata = [
+      [t("reports.tool"), `${report.tool} (${ORIGIN_LABEL[report.tool_origin]})`],
+      [t("reports.kind"), REPORT_KIND[report.kind]],
+      [t("reports.severity"), SEVERITIES[report.severity].label],
+      [t("reports.occurrences"), String(report.occurrences)],
+      [t("reports.first_seen"), report.first_seen_at],
+      [t("reports.last_seen"), report.last_seen_at],
+    ];
+    if (report.error_code) metadata.splice(1, 0, [t("reports.error_code"), report.error_code]);
+    const bullets = (rows: string[][]) =>
+      rows.map(([label, value]) => `- **${label}**: ${markdownText(value)}`).join("\n");
+    const sections = [`## ${markdownText(report.summary)}`, bullets(metadata)];
+    if (report.cause) sections.push(markdownSection(t("reports.cause"), report.cause));
+    if (report.suggestion)
+      sections.push(markdownSection(t("reports.suggestion"), report.suggestion));
+    sections.push(`### ${t("reports.environment")}\n\n${bullets(fields)}`);
+
+    try {
+      await navigator.clipboard.writeText(`${sections.join("\n\n")}\n`);
+      toast.success(t("common.copied"));
+    } catch {
+      toast.error(t("reports.copy_failed"));
+    }
+  }
+
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <SeverityBadge severity={report.severity} /> {REPORT_KIND[report.kind]}
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <SeverityBadge severity={report.severity} /> {REPORT_KIND[report.kind]}
+        </div>
+        <Button type="button" variant="ghost" size="xs" onClick={() => void copyMarkdown()}>
+          <CopyIcon aria-hidden="true" />
+          {t("reports.copy_markdown")}
+        </Button>
       </div>
       <h3 className="mt-1.5 wrap-anywhere font-semibold text-heading">{report.summary}</h3>
       <div className="mt-1.5 flex flex-wrap items-baseline gap-2 text-xs text-muted-foreground">
@@ -99,14 +194,12 @@ function DetailBody({ report }: { report: ToolReport }) {
           {t("reports.environment")}
         </summary>
         <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
-          {environment
-            .filter(([, value]) => value)
-            .map(([label, value]) => (
-              <div key={label} className="contents">
-                <dt className="text-text-tertiary">{label}</dt>
-                <dd className="wrap-anywhere font-mono">{value}</dd>
-              </div>
-            ))}
+          {fields.map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="text-text-tertiary">{label}</dt>
+              <dd className="wrap-anywhere font-mono">{value}</dd>
+            </div>
+          ))}
         </dl>
       </details>
     </>

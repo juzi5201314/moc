@@ -12,28 +12,14 @@ import {
 } from "@/components/ui/select";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { ReportMonth, ReportSeverity, ToolReport } from "@/lib/web-api";
+import type { ReportMonth, ReportSeverity } from "@/lib/web-api";
 import { ReportDetail } from "./report-detail";
+import { groupReports, REPORT_SORT, type ReportGroup } from "./report-groups";
 import { REPORT_KIND, SEVERITIES, SeverityBadge } from "./report-meta";
 
 const LEVELS: ReportSeverity[] = ["high", "medium", "low"];
 const ALL = "all";
 const TOOL_PREFIX = "tool:";
-
-function byRecent(a: ToolReport, b: ToolReport): number {
-  return b.last_seen_ms - a.last_seen_ms;
-}
-
-function byCount(a: ToolReport, b: ToolReport): number {
-  return b.occurrences - a.occurrences || byRecent(a, b);
-}
-
-const REPORT_SORT = {
-  severity: (a: ToolReport, b: ToolReport) =>
-    SEVERITIES[a.severity].rank - SEVERITIES[b.severity].rank || byCount(a, b),
-  count: byCount,
-  recent: byRecent,
-} as const;
 
 export function ReportSelect({
   label,
@@ -164,26 +150,28 @@ export function ReportBrowser({ data }: { data: ReportMonth }) {
     }
     return { levels, occurrences, tools: [...tools].sort() };
   }, [data.records]);
-  const sorted = useMemo(() => data.records.toSorted(REPORT_SORT[sort]), [data.records, sort]);
-  const visible = useMemo(
+  const groups = useMemo(
     () =>
-      sorted.filter(
-        (report) =>
-          (severity === null || report.severity === severity) &&
-          (toolName === null || report.tool === toolName) &&
-          (kind === ALL || report.kind === kind) &&
-          (!search ||
-            [report.summary, report.tool, report.error_code].some((text) =>
-              text?.toLowerCase().includes(search),
-            )),
+      groupReports(
+        data.records.filter(
+          (report) =>
+            (severity === null || report.severity === severity) &&
+            (toolName === null || report.tool === toolName) &&
+            (kind === ALL || report.kind === kind) &&
+            (!search ||
+              [report.summary, report.tool, report.error_code].some((text) =>
+                text?.toLowerCase().includes(search),
+              )),
+        ),
       ),
-    [sorted, severity, toolName, kind, search],
+    [data.records, severity, toolName, kind, search],
   );
+  const visible = useMemo(() => groups.toSorted(REPORT_SORT[sort]), [groups, sort]);
   const selected =
-    selection === undefined ? visible[0] : visible.find((r) => r.fingerprint === selection);
+    selection === undefined ? visible[0] : visible.find((group) => group.id === selection);
 
-  function showReport(report: ToolReport, row: HTMLButtonElement): void {
-    setSelection(report.fingerprint);
+  function showGroup(group: ReportGroup, row: HTMLButtonElement): void {
+    setSelection(group.id);
     // 窄布局把详情放在列表下方，选中时把焦点带过去。
     if (
       detail.current &&
@@ -262,7 +250,7 @@ export function ReportBrowser({ data }: { data: ReportMonth }) {
               options={[[ALL, t("reports.all_kinds")], ...Object.entries(REPORT_KIND)]}
             />
           </div>
-          <ReportList reports={visible} selected={selected} onSelect={showReport} />
+          <ReportList groups={visible} selected={selected} onSelect={showGroup} />
           {visible.length === 0 && (
             <p className="px-2 py-5 text-ui text-muted-foreground">
               {t(data.records.length ? "reports.no_match" : "reports.empty_month")}
@@ -270,7 +258,7 @@ export function ReportBrowser({ data }: { data: ReportMonth }) {
           )}
         </section>
         <ReportDetail
-          report={selected}
+          group={selected}
           detailRef={detail}
           onClose={() => {
             setSelection(null);
@@ -286,16 +274,16 @@ export function ReportBrowser({ data }: { data: ReportMonth }) {
 const REPORT_COLUMNS = "grid-cols-[minmax(0,1fr)_3.25rem_4.75rem] items-center gap-2 px-2";
 
 function ReportList({
-  reports,
+  groups,
   selected,
   onSelect,
 }: {
-  reports: ToolReport[];
-  selected?: ToolReport;
-  onSelect: (report: ToolReport, row: HTMLButtonElement) => void;
+  groups: ReportGroup[];
+  selected?: ReportGroup;
+  onSelect: (group: ReportGroup, row: HTMLButtonElement) => void;
 }) {
   const t = useT();
-  if (!reports.length) return null;
+  if (!groups.length) return null;
   return (
     <>
       <div
@@ -310,46 +298,60 @@ function ReportList({
         <span className="text-right">{t("reports.last_seen")}</span>
       </div>
       <ul className="divide-y divide-border-subtle">
-        {reports.map((report) => (
-          <li
-            key={report.fingerprint}
-            className="[content-visibility:auto] [contain-intrinsic-size:auto_3.5rem]"
-          >
-            <button
-              type="button"
-              aria-pressed={selected === report}
-              className={cn(
-                REPORT_COLUMNS,
-                "group grid min-h-14 w-full rounded-lg py-2 text-left outline-none hover:bg-accent/60 focus-visible:bg-accent aria-pressed:bg-brand/10 @max-[480px]:grid-cols-[minmax(0,1fr)_auto] @max-[480px]:gap-y-0",
-              )}
-              onClick={(event) => onSelect(report, event.currentTarget)}
+        {groups.map((group) => {
+          const { representative, latest, reports, occurrences } = group;
+          return (
+            <li
+              key={group.id}
+              className="[content-visibility:auto] [contain-intrinsic-size:auto_3.5rem]"
             >
-              <span className="min-w-0 @max-[480px]:row-span-2">
-                <span className="block wrap-anywhere font-medium text-ui group-aria-pressed:text-brand">
-                  {report.summary}
-                </span>
-                <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-                  <SeverityBadge severity={report.severity} />
-                  <span className="wrap-anywhere font-mono text-2xs">{report.tool}</span>
-                  <span>{REPORT_KIND[report.kind]}</span>
-                </span>
-              </span>
-              <span className="wrap-anywhere text-right text-ui tabular-nums @max-[480px]:self-end">
-                {report.occurrences.toLocaleString()}
-                <span aria-hidden="true" className="ml-0.5 text-text-tertiary @min-[480px]:hidden">
-                  ×
-                </span>
-                <span className="sr-only"> {t("reports.occurrences")}</span>
-              </span>
-              <time
-                className="text-right text-xs text-text-tertiary tabular-nums @max-[480px]:self-start"
-                dateTime={report.last_seen_at}
+              <button
+                type="button"
+                aria-pressed={selected === group}
+                className={cn(
+                  REPORT_COLUMNS,
+                  "group grid min-h-14 w-full rounded-lg py-2 text-left outline-none hover:bg-accent/60 focus-visible:bg-accent aria-pressed:bg-brand/10 @max-[480px]:grid-cols-[minmax(0,1fr)_auto] @max-[480px]:gap-y-0",
+                )}
+                onClick={(event) => onSelect(group, event.currentTarget)}
               >
-                {report.last_seen_at.slice(5, 10)}
-              </time>
-            </button>
-          </li>
-        ))}
+                <span className="min-w-0 @max-[480px]:row-span-2">
+                  <span className="block wrap-anywhere font-medium text-ui group-aria-pressed:text-brand">
+                    {representative.summary}
+                  </span>
+                  <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+                    <SeverityBadge severity={representative.severity} />
+                    <span className="wrap-anywhere font-mono text-2xs">{representative.tool}</span>
+                    <span>{REPORT_KIND[representative.kind]}</span>
+                    {reports.length > 1 && (
+                      <>
+                        <code className="wrap-anywhere font-mono text-2xs">
+                          {representative.error_code}
+                        </code>
+                        <span>{t("reports.group_records", { n: reports.length })}</span>
+                      </>
+                    )}
+                  </span>
+                </span>
+                <span className="wrap-anywhere text-right text-ui tabular-nums @max-[480px]:self-end">
+                  {occurrences.toLocaleString()}
+                  <span
+                    aria-hidden="true"
+                    className="ml-0.5 text-text-tertiary @min-[480px]:hidden"
+                  >
+                    ×
+                  </span>
+                  <span className="sr-only"> {t("reports.occurrences")}</span>
+                </span>
+                <time
+                  className="text-right text-xs text-text-tertiary tabular-nums @max-[480px]:self-start"
+                  dateTime={latest.last_seen_at}
+                >
+                  {latest.last_seen_at.slice(5, 10)}
+                </time>
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </>
   );
