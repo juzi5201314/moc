@@ -12,7 +12,6 @@ import {
   MoreHorizontalIcon,
   PanelRightIcon,
   PencilIcon,
-  RefreshCwIcon,
   SquareIcon,
   SquarePenIcon,
   Trash2Icon,
@@ -41,18 +40,16 @@ import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import {
   createQuickSession,
-  loadReadOnlySession,
   openSession,
   reacquire,
   releaseSession,
-  reloadReadOnly,
   renameSession,
 } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { dockSubagentToPanel, switchFocusedSubagent } from "@/store/panel-actions";
 import { workspaceName } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
-import { attentionCount, refreshAgents, useTranscript } from "@/store/transcript";
+import { attentionCount, useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
 import { GitBranchPicker } from "./git-branch-picker";
 import { OverviewPanel } from "./overview-panel";
@@ -101,9 +98,62 @@ export function InspectorToggle({ sessionId }: { sessionId: string }) {
   );
 }
 
+/** 会话实时订阅状态徽标（断连/同步中），主会话与子代理视图共用。 */
+export function SessionSyncBadge({
+  sessionId,
+  className,
+}: {
+  sessionId: string;
+  className?: string;
+}) {
+  const t = useT();
+  const connStatus = useConnection((state) => state.status);
+  const everOnline = useConnection((state) => state.everOnline);
+  const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
+
+  if (sessionId === "draft-session") return null;
+  if (everOnline && connStatus !== "online") {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span
+            className={cn(
+              "flex shrink-0 items-center gap-1 rounded-md bg-accent px-1.5 py-0.5 text-2xs font-medium text-muted-foreground",
+              className,
+            )}
+          >
+            <Loader2Icon className="size-3 animate-spin" />
+            {t("hd.disconnected")}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{t("hd.disconnected_tip")}</TooltipContent>
+      </Tooltip>
+    );
+  }
+  if (connStatus === "online" && syncing) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span
+            className={cn(
+              "flex shrink-0 items-center gap-1 rounded-md bg-accent px-1.5 py-0.5 text-2xs font-medium text-muted-foreground",
+              className,
+            )}
+          >
+            <Loader2Icon className="size-3 animate-spin" />
+            {t("hd.syncing")}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{t("hd.syncing_tip")}</TooltipContent>
+      </Tooltip>
+    );
+  }
+  return null;
+}
+
 /**
  * 主舞台聚焦子代理时的顶栏：父子 sans 面包屑（末段可展开兄弟切换器）+
- * 运行状态、停止/刷新、收回到侧面板（Dock）、Overview Panel 与根会话检查区开关。
+ * 运行状态、同步状态、停止、收回到侧面板（Dock）、Overview Panel 与根会话检查区开关。
  */
 export function SubagentFocusHeader({
   rootSessionId,
@@ -121,7 +171,6 @@ export function SubagentFocusHeader({
   const agentInfo = parentAgentsMap?.[currentId];
   const currentView = useTranscript((state) => state.bySession[currentId]);
   const bySession = useTranscript((state) => state.bySession);
-  const [refreshing, setRefreshing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
@@ -140,13 +189,6 @@ export function SubagentFocusHeader({
   const titleOf = (id: string, idx: number): string => {
     const owner = idx > 0 ? stack[idx - 1] : rootSessionId;
     return bySession[owner]?.agents[id]?.title || bySession[id]?.info.title || id;
-  };
-
-  const refresh = () => {
-    setRefreshing(true);
-    void refreshAgents(parentId).catch(() => undefined);
-    const task = bySession[currentId] ? reloadReadOnly(currentId) : loadReadOnlySession(currentId);
-    void task.catch((error) => toast.error(errorText(error))).finally(() => setRefreshing(false));
   };
 
   const stop = async () => {
@@ -297,6 +339,7 @@ export function SubagentFocusHeader({
             {t(status.label)}
           </span>
         )}
+        <SessionSyncBadge sessionId={currentId} className="ml-1" />
       </nav>
 
       <div className="flex shrink-0 items-center gap-0.5">
@@ -314,9 +357,6 @@ export function SubagentFocusHeader({
             )}
           </IconButton>
         )}
-        <IconButton label={t("it.refresh")} size="sm" disabled={refreshing} onClick={refresh}>
-          {refreshing ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
-        </IconButton>
         <button
           type="button"
           onClick={() => dockSubagentToPanel(rootSessionId, currentId)}
@@ -336,9 +376,6 @@ export function SubagentFocusHeader({
 export function SessionHeader({ sessionId }: { sessionId: string }) {
   const t = useT();
   const view = useTranscript((state) => state.bySession[sessionId]);
-  const connStatus = useConnection((state) => state.status);
-  const everOnline = useConnection((state) => state.everOnline);
-  const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
   const parentId = view?.info.parent_session_id ?? null;
   const parentTitle = useTranscript((state) =>
     parentId ? state.bySession[parentId]?.info.title : undefined,
@@ -430,29 +467,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           />
         </div>
 
-        {!isDraft && everOnline && connStatus !== "online" && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="flex shrink-0 items-center gap-1 rounded-md bg-accent px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                <Loader2Icon className="size-3 animate-spin" />
-                {t("hd.disconnected")}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>{t("hd.disconnected_tip")}</TooltipContent>
-          </Tooltip>
-        )}
-
-        {!isDraft && connStatus === "online" && syncing && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="flex shrink-0 items-center gap-1 rounded-md bg-accent px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                <Loader2Icon className="size-3 animate-spin" />
-                {t("hd.syncing")}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>{t("hd.syncing_tip")}</TooltipContent>
-          </Tooltip>
-        )}
+        <SessionSyncBadge sessionId={sessionId} />
 
         {view.readOnly && (
           <Tooltip>

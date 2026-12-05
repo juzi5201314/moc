@@ -94,7 +94,7 @@ export function App() {
   }, [route, active]);
 
   useEffect(() => {
-    if (focusedAgentId && !useTranscript.getState().bySession[focusedAgentId]) {
+    if (focusedAgentId) {
       void loadReadOnlySession(focusedAgentId).catch(() => undefined);
     }
   }, [focusedAgentId]);

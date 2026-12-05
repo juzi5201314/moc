@@ -1,10 +1,11 @@
 // 子代理侧面板标签视图：在不切走主舞台的情况下对照查看与对话干预子代理，
 // 点击顶栏子代理标题可直接进入 Full View，支持面板内可折叠的多子代理分组清单。
 
-import { ListIcon, Loader2Icon, PlusIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
+import { ListIcon, Loader2Icon, PlusIcon, SquareIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChatThread } from "@/components/chat/chat-thread";
+import { SessionSyncBadge } from "@/components/chat/session-header";
 import { IconButton } from "@/components/common/icon-button";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
@@ -15,7 +16,8 @@ import { AGENT_STATUS_STYLE, isSubagentActive, sortSubagents } from "@/lib/subag
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { AgentInfo } from "@/protocol/types";
-import { loadReadOnlySession, reloadReadOnly } from "@/store/lifecycle";
+import { useConnection } from "@/store/connection";
+import { loadReadOnlySession } from "@/store/lifecycle";
 import { focusSubagentInMain, openAgentTab, switchAgentTabTarget } from "@/store/panel-actions";
 import { refreshAgents, useTranscript } from "@/store/transcript";
 
@@ -46,7 +48,8 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
   const agentsMap = useTranscript((state) => state.bySession[sessionId]?.agents);
   const agentInfo = agentsMap?.[agentId];
   const view = useTranscript((state) => state.bySession[agentId]);
-  const [loading, setLoading] = useState(!view);
+  const online = useConnection((state) => state.status === "online");
+  const everOnline = useConnection((state) => state.everOnline);
   const [error, setError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
@@ -68,37 +71,27 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
   }, []);
 
   const load = () => {
-    setLoading(true);
     setError(null);
-    void loadReadOnlySession(agentId)
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setLoading(false));
+    void loadReadOnlySession(agentId).catch((err) =>
+      setError(err instanceof Error ? err.message : String(err)),
+    );
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: agentId 变化时确保加载其转写，且在列表未就绪时补拉父会话子代理列表
+  // agentId 切换或连接恢复时确保已建立只读订阅（若已活跃订阅则直接短路），且在列表未就绪时补拉父会话子代理列表。
   useEffect(() => {
+    if (everOnline && !online) return;
+    let cancelled = false;
+    setError(null);
     if (Object.keys(useTranscript.getState().bySession[sessionId]?.agents ?? {}).length === 0) {
       void refreshAgents(sessionId).catch(() => undefined);
     }
-    if (useTranscript.getState().bySession[agentId]) {
-      setLoading(false);
-      setError(null);
-      return;
-    }
-    load();
-  }, [agentId, sessionId]);
-
-  const refresh = () => {
-    setLoading(true);
-    setError(null);
-    void refreshAgents(sessionId).catch(() => undefined);
-    const task = useTranscript.getState().bySession[agentId]
-      ? reloadReadOnly(agentId)
-      : loadReadOnlySession(agentId);
-    void task
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setLoading(false));
-  };
+    void loadReadOnlySession(agentId).catch((err) => {
+      if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, sessionId, online, everOnline]);
 
   const stop = async () => {
     setStopping(true);
@@ -206,6 +199,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
           </span>
         )}
         {status && <span className="shrink-0 text-2xs text-text-tertiary">{t(status.label)}</span>}
+        <SessionSyncBadge sessionId={agentId} />
         <div className="flex shrink-0 items-center gap-0.5">
           {active && !parentReadOnly && (
             <IconButton
@@ -221,9 +215,6 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
               )}
             </IconButton>
           )}
-          <IconButton label={t("it.refresh")} size="xs" disabled={loading} onClick={refresh}>
-            {loading ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
-          </IconButton>
           <button
             type="button"
             onClick={() => setRosterOpen((open) => !open)}
