@@ -997,7 +997,7 @@ it("进行中活跃段默认展开并展示实时动态标题，可点标题折�
   thread.unmount();
 });
 
-it("子代理会话把首条父任务与父代理消息折叠为 Message from Parent Agent，人类插话仍直接展示", async () => {
+it("子代理会话把首条父任务渲染为无框 Task 引导线块，后续父代理消息仍折叠为 Message from Parent Agent", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -1034,15 +1034,16 @@ it("子代理会话把首条父任务与父代理消息折叠为 Message from Pa
   );
   await act(async () => {});
 
-  // 首条父任务与父代理后续消息默认收起，人类直接插话可见。
-  expect(thread.queryByText("父代理派发的初始长任务")).toBeNull();
+  // 首条父任务以 Task 左引导线块直接展示，后续父代理消息默认收起，人类直接插话可见。
+  expect(thread.getByText("Task")).toBeTruthy();
+  expect(thread.getByText("父代理派发的初始长任务")).toBeTruthy();
   expect(thread.queryByText("补充检查边界条件")).toBeNull();
   expect(thread.getByText("人类用户直接追问")).toBeTruthy();
 
-  const parentFolds = thread.getAllByRole("button", { name: /Message from Parent Agent/ });
-  expect(parentFolds.length).toBeGreaterThanOrEqual(1);
-  fireEvent.click(parentFolds[0]);
-  expect(thread.getByText("父代理派发的初始长任务")).toBeTruthy();
+  fireEvent.click(thread.getByRole("button", { name: /Worked/ }));
+  fireEvent.click(thread.getByRole("button", { name: /Process/ }));
+  fireEvent.click(thread.getByRole("button", { name: /Message from Parent Agent/ }));
+  expect(thread.getByText("补充检查边界条件")).toBeTruthy();
   thread.unmount();
 });
 

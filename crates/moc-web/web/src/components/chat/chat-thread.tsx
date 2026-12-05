@@ -55,7 +55,7 @@ import { RefText } from "@/components/chat/ref-text";
 import { PermissionCard } from "@/components/chat/requests";
 import { CopyButton } from "@/components/chat/tool-views";
 import { IconButton } from "@/components/common/icon-button";
-import { DiffStat } from "@/components/panels/diff-file";
+import { DiffStat, diffStats } from "@/components/panels/diff-file";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -73,6 +73,7 @@ import { type MsgKey, t, useT } from "@/lib/i18n";
 import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
 import { openSessionSketch } from "@/lib/sketch-actions";
+import { isSubagentActive, subagentDurationMs } from "@/lib/subagents";
 import { type Block, finishLabel, incompleteNoticeInfo } from "@/lib/transcript-model";
 import {
   formatDuration,
@@ -121,7 +122,7 @@ type RewindTarget = {
 type TurnContext = {
   sessionId: string;
   parentSessionId?: string | null;
-  hideInitialParentTask?: boolean;
+  compact: boolean;
   readOnly: boolean;
   running: boolean;
   widgets: boolean;
@@ -182,13 +183,10 @@ function copy(text: string, message: string) {
 export function ChatThread({
   sessionId,
   compact = false,
-  hideInitialParentTask = false,
 }: {
   sessionId: string;
   /** 侧面板等窄容器：收紧左右边距与轮次间距。 */
   compact?: boolean;
-  /** Full View 已由吸顶 Task Brief 展示首条父任务时隐藏重复的顶部折叠条。 */
-  hideInitialParentTask?: boolean;
 }) {
   const t = useT();
   const view = useTranscript(
@@ -254,7 +252,7 @@ export function ChatThread({
     () => ({
       sessionId,
       parentSessionId: view?.parentSessionId,
-      hideInitialParentTask,
+      compact,
       readOnly: Boolean(view?.readOnly),
       running: Boolean(view?.running),
       widgets,
@@ -263,7 +261,7 @@ export function ChatThread({
     [
       sessionId,
       view?.parentSessionId,
-      hideInitialParentTask,
+      compact,
       view?.readOnly,
       view?.running,
       widgets,
@@ -681,16 +679,14 @@ const TurnView = memo(function TurnView({
     last &&
     turn.texts.every((block) => !block.text.trim()) &&
     turn.activity.every((block) => block.kind === "status");
-  // 子代理的首条任务指令来自父代理，收进左侧折叠条，避免在窄侧面板渲染成大块用户气泡。
+  // 子代理的首条任务指令来自父代理，以无框左引导线块自然融入对话流顶部，区分于人类用户的右侧气泡。
   const isInitialParentTask = Boolean(context.parentSessionId) && first;
   // 虚拟化后不在视口附近的行根本不挂载，contentVisibility 的占位尺寸反而干扰测量。
   return (
     <section className="flex flex-col gap-3">
       {turn.user &&
         (isInitialParentTask ? (
-          context.hideInitialParentTask ? null : (
-            <ParentMessageFold block={turn.user} context={context} />
-          )
+          <InitialParentTask block={turn.user} context={context} />
         ) : (
           <UserMessage block={turn.user} requireConfirm={!isLastMessage} context={context} />
         ))}
@@ -718,8 +714,11 @@ const TurnView = memo(function TurnView({
   );
 });
 
-/** 子代理首条来自父代理的委派任务：默认折叠，点开呈灰底卡片，区分于人类用户的右侧气泡。 */
-function ParentMessageFold({
+/**
+ * 子代理首条来自父代理的初始任务：无框左引导线块自然融入对话流顶部，
+ * 展示耗时与改动统计（不重复顶栏模型名），超长正文底部柔和渐隐并可就地展开。
+ */
+function InitialParentTask({
   block,
   context,
 }: {
@@ -727,79 +726,152 @@ function ParentMessageFold({
   context: TurnContext;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  const agentInfo = useTranscript((state) =>
+    context.parentSessionId
+      ? state.bySession[context.parentSessionId]?.agents[context.sessionId]
+      : undefined,
+  );
+  const diffs = useTranscript((state) => state.bySession[context.sessionId]?.diffs);
+  const active = isSubagentActive(agentInfo?.status, context.running);
+  const now = useNow(active);
+
+  const diffTotal = useMemo(() => {
+    let added = 0;
+    let removed = 0;
+    for (const record of diffs ?? []) {
+      for (const file of record.diff.files) {
+        const stat = diffStats(file);
+        added += stat.added;
+        removed += stat.removed;
+      }
+    }
+    return { added, removed };
+  }, [diffs]);
+
+  const collapsedEm = context.compact ? 4.5 : 6.75;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 正文文本变化时重新测量是否超出折叠高度
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    const content = contentRef.current;
+    if (!wrap || !content) {
+      setOverflows(false);
+      return;
+    }
+    const measure = () => {
+      const fontSize = Number.parseFloat(getComputedStyle(wrap).fontSize) || 13;
+      setOverflows(content.scrollHeight > fontSize * collapsedEm + 2);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [block.text, collapsedEm]);
+
+  const durationMs = agentInfo ? subagentDurationMs(agentInfo, now) : null;
+
   return (
-    <div className="flex flex-col gap-1.5">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        className="group/parent flex h-7 w-fit max-w-full items-center gap-1.5 rounded-md text-ui text-muted-foreground transition-colors hover:text-foreground"
-      >
-        <span>{t("act.msg_from_parent")}</span>
-        <ChevronRightIcon
-          className={cn(
-            "size-3.5 shrink-0 text-text-tertiary motion-safe:transition-transform",
-            open && "rotate-90",
-          )}
-        />
-      </button>
-      {open && (
-        <div className="group/pcard relative rounded-xl bg-code px-3.5 py-2.5 text-ui text-foreground">
-          <ImageThumbs sessionId={context.sessionId} images={block.images} className="mb-2" />
-          {block.attachments && block.attachments.length > 0 && (
-            <Attachments variant="inline" className="mb-2">
-              {block.attachments.map((attachment) => (
-                <Attachment
-                  data={{
-                    id: attachment.path,
-                    type: "file",
-                    url: "",
-                    filename: attachment.ref ?? attachment.path,
-                    mediaType: "text/plain",
-                  }}
-                  key={attachment.path}
-                  onClick={() =>
-                    attachment.kind === "dir"
-                      ? revealDir(context.sessionId, attachment.path)
-                      : openFile(context.sessionId, { kind: "fs", path: attachment.path })
-                  }
-                  title={attachment.path}
-                >
-                  <AttachmentPreview
-                    fallbackIcon={
-                      attachment.kind === "dir" ? (
-                        <RefKindIcon kind="dir" className="size-3" />
-                      ) : (
-                        <FileTypeIcon name={attachment.path} className="size-3" />
-                      )
-                    }
-                  />
-                  <AttachmentInfo />
-                </Attachment>
-              ))}
-            </Attachments>
-          )}
-          {block.text && (
-            <RefText
-              sessionId={context.sessionId}
-              text={block.text}
-              images={block.images}
-              attachments={block.attachments ?? []}
+    <div className="group/task mb-1 border-l-2 border-border pl-3.5">
+      <div className="mb-1 flex min-h-6 items-center gap-2 text-xs text-text-tertiary">
+        <span className="font-medium text-muted-foreground">{t("ag.task")}</span>
+        {durationMs !== null && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{formatElapsed(durationMs)}</span>
+          </>
+        )}
+        {(diffTotal.added > 0 || diffTotal.removed > 0) && (
+          <>
+            <span aria-hidden="true">·</span>
+            <DiffStat
+              added={diffTotal.added}
+              removed={diffTotal.removed}
+              className="font-sans text-xs"
             />
+          </>
+        )}
+        {block.text && (
+          <div className="ml-auto opacity-0 transition-opacity group-hover/task:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+            <IconButton
+              label={t("th.copy")}
+              size="xs"
+              onClick={() => copy(block.text, t("th.copied"))}
+            >
+              <CopyIcon />
+            </IconButton>
+          </div>
+        )}
+      </div>
+
+      <ImageThumbs sessionId={context.sessionId} images={block.images} className="mb-2" />
+      {block.attachments && block.attachments.length > 0 && (
+        <Attachments variant="inline" className="mb-2">
+          {block.attachments.map((attachment) => (
+            <Attachment
+              data={{
+                id: attachment.path,
+                type: "file",
+                url: "",
+                filename: attachment.ref ?? attachment.path,
+                mediaType: "text/plain",
+              }}
+              key={attachment.path}
+              onClick={() =>
+                attachment.kind === "dir"
+                  ? revealDir(context.sessionId, attachment.path)
+                  : openFile(context.sessionId, { kind: "fs", path: attachment.path })
+              }
+              title={attachment.path}
+            >
+              <AttachmentPreview
+                fallbackIcon={
+                  attachment.kind === "dir" ? (
+                    <RefKindIcon kind="dir" className="size-3" />
+                  ) : (
+                    <FileTypeIcon name={attachment.path} className="size-3" />
+                  )
+                }
+              />
+              <AttachmentInfo />
+            </Attachment>
+          ))}
+        </Attachments>
+      )}
+
+      {block.text && (
+        <div
+          ref={wrapRef}
+          className={cn(
+            "text-ui [--moc-prose-color:var(--muted-foreground)] [--moc-prose-size:var(--font-size-ui)]",
+            overflows && !expanded && (context.compact ? "max-h-[4.5em]" : "max-h-[6.75em]"),
+            overflows &&
+              !expanded &&
+              "overflow-hidden [mask-image:linear-gradient(to_bottom,black_55%,transparent)]",
           )}
-          {block.text && (
-            <div className="absolute top-2 right-2 opacity-0 transition-opacity group-hover/pcard:opacity-100 focus-within:opacity-100">
-              <IconButton
-                label={t("th.copy")}
-                size="xs"
-                onClick={() => copy(block.text, t("th.copied"))}
-              >
-                <CopyIcon />
-              </IconButton>
-            </div>
-          )}
+        >
+          <div ref={contentRef}>
+            <MessageResponse sessionId={context.sessionId} mode="static">
+              {block.text}
+            </MessageResponse>
+          </div>
         </div>
+      )}
+
+      {overflows && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          className="mt-1.5 text-xs font-medium text-text-tertiary transition-colors hover:text-foreground"
+        >
+          {expanded ? t("th.collapse") : t("th.expand")}
+        </button>
       )}
     </div>
   );

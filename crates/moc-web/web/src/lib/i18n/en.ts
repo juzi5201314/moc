@@ -728,7 +728,7 @@ export const en: Record<MsgKey, string> = {
   "ag.open_side_panel": "Open in side panel",
   "ag.open_full_tip": "Click to open in full view",
   "ag.switch_sibling": "Switch sibling subagent",
-  "ag.task_brief": "Task Brief",
+  "ag.task": "Task",
   "ag.inject": "Inject",
   "ag.wake": "Wake",
   "ag.inject_hint": "Running · message will be injected at the next turn boundary",

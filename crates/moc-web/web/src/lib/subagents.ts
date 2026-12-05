@@ -1,7 +1,6 @@
-// 子代理排序、状态样式、耗时计算与父任务摘要提取，供 Overview Panel、Full View 与侧面板共用。
+// 子代理排序、状态样式与耗时计算，供 Overview Panel、Full View 与侧面板共用。
 
 import type { MsgKey } from "@/lib/i18n";
-import type { Block } from "@/lib/transcript-model";
 import type { AgentInfo, AgentStatus } from "@/protocol/types";
 
 export const AGENT_STATUS_STYLE: Record<AgentStatus, { label: MsgKey; dot: string; tone: string }> =
@@ -46,20 +45,6 @@ export function subagentDurationMs(agent: AgentInfo, nowMs: number): number | nu
   }
   if (agent.updated_at_ms >= agent.created_at_ms) {
     return agent.updated_at_ms - agent.created_at_ms;
-  }
-  return null;
-}
-
-/** 提取子代理会话的首条父代理派发任务文本，供 Full View 吸顶 Task Brief 展示。 */
-export function extractInitialParentTask(blocks: readonly Block[]): string | null {
-  for (const block of blocks) {
-    if (block.kind === "user") {
-      const trimmed = block.text.trim();
-      return trimmed || null;
-    }
-    if (block.kind === "text" || block.kind === "tool" || block.kind === "reasoning") {
-      return null;
-    }
   }
   return null;
 }
