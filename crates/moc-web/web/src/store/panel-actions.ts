@@ -18,7 +18,7 @@ import {
 import { useSessions } from "./sessions";
 import { closeTerminal, refreshTerminals, spawnTerminal, useTerminals } from "./terminal";
 import { useTranscript } from "./transcript";
-import { clearSubagentFocus, pushSubagentFocus, replaceSubagentFocusTop, useUi } from "./ui";
+import { pushSubagentFocus, replaceSubagentFocusTop, useUi } from "./ui";
 import { openWorkflowRun, setWorkflowRunList, workflowRuns } from "./workflow";
 
 function sessionCwd(sessionId: string): string | undefined {
@@ -336,10 +336,4 @@ export function cycleFocusedSubagent(rootSessionId: string, delta: -1 | 1): bool
   if (!next || next.id === currentId) return false;
   switchFocusedSubagent(rootSessionId, next.id);
   return true;
-}
-
-/** 从 Full View 收回到右侧面板，并恢复主舞台到父会话。 */
-export function dockSubagentToPanel(rootSessionId: string, agentId: string): void {
-  clearSubagentFocus(rootSessionId);
-  openAgentTab(rootSessionId, agentId, false);
 }

@@ -5,7 +5,6 @@ import type { AgentInfo, SessionInfo } from "@/protocol/types";
 import { getActiveTab, selectSessionPanel, tabKey, usePanel } from "./panel";
 import {
   cycleFocusedSubagent,
-  dockSubagentToPanel,
   focusSubagentInMain,
   navigateToSubagent,
   switchAgentTabTarget,
@@ -192,11 +191,11 @@ describe("panel store 核心不变量", () => {
     panel = selectSessionPanel(usePanel.getState(), root);
     expect(panel.groups.primary.active).toBe(tabKey(changes));
 
-    // 收回到侧面板：清空聚焦栈并在右侧激活该子代理标签。
-    dockSubagentToPanel(root, "ag-b");
+    // 返回主会话：清空聚焦栈，保持右侧面板当前标签不变而不打开侧栏子代理标签。
+    clearSubagentFocus(root);
     expect(useUi.getState().focusedAgents[root]).toBeUndefined();
     panel = selectSessionPanel(usePanel.getState(), root);
-    expect(panel.groups.primary.active).toBe(tabKey(agentB));
+    expect(panel.groups.primary.active).toBe(tabKey(changes));
 
     // 多层聚焦支持逐层返回。
     focusSubagentInMain(root, "ag-a");

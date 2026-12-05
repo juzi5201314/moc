@@ -46,11 +46,11 @@ import {
   renameSession,
 } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
-import { dockSubagentToPanel, switchFocusedSubagent } from "@/store/panel-actions";
+import { switchFocusedSubagent } from "@/store/panel-actions";
 import { workspaceName } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import { attentionCount, useTranscript } from "@/store/transcript";
-import { popSubagentFocus, useUi } from "@/store/ui";
+import { clearSubagentFocus, popSubagentFocus, useUi } from "@/store/ui";
 import { GitBranchPicker } from "./git-branch-picker";
 import { OverviewPanel } from "./overview-panel";
 
@@ -153,7 +153,7 @@ export function SessionSyncBadge({
 
 /**
  * 主舞台聚焦子代理时的顶栏：父子 sans 面包屑（末段可展开兄弟切换器）+
- * 运行状态、同步状态、停止、收回到侧面板（Dock）、Overview Panel 与根会话检查区开关。
+ * 运行状态、同步状态、停止、返回主会话、Overview Panel 与根会话检查区开关。
  */
 export function SubagentFocusHeader({
   rootSessionId,
@@ -357,15 +357,13 @@ export function SubagentFocusHeader({
             )}
           </IconButton>
         )}
-        <button
-          type="button"
-          onClick={() => dockSubagentToPanel(rootSessionId, currentId)}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-          title={t("ag.dock_tip")}
+        <IconButton
+          label={t("ag.back_main")}
+          size="sm"
+          onClick={() => clearSubagentFocus(rootSessionId)}
         >
-          <Minimize2Icon className="size-3.5" />
-          <span className="hidden sm:inline">{t("ag.dock")}</span>
-        </button>
+          <Minimize2Icon />
+        </IconButton>
         <OverviewPanel sessionId={rootSessionId} />
         <InspectorToggle sessionId={rootSessionId} />
       </div>
