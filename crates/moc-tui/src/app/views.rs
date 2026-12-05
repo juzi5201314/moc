@@ -229,6 +229,26 @@ impl App {
             self.subagent_sidebar = None;
         }
         self.subagent_running_seen = running;
+        self.sync_subagents_modal();
+    }
+
+    /// 若子代理键盘选单正打开，用最新排序名册刷新条目并尽量保持原高亮项不跳走。
+    pub fn sync_subagents_modal(&mut self) {
+        let Some(crate::modal::Modal::Subagents { agents, picker }) = self.modal.as_mut() else {
+            return;
+        };
+        let previous_id = crate::subagent::filtered_subagents(agents, &picker.query)
+            .get(picker.selected)
+            .map(|agent| agent.id.clone());
+        *agents = crate::subagent::sorted_infos(&self.subagents);
+        let filtered = crate::subagent::filtered_subagents(agents, &picker.query);
+        if let Some(previous_id) = previous_id
+            && let Some(index) = filtered.iter().position(|agent| agent.id == previous_id)
+        {
+            picker.selected = index;
+        } else {
+            picker.selected = picker.selected.min(filtered.len().saturating_sub(1));
+        }
     }
 
     /// Todo 快照更新：只维护 HUD 数据；转写里的任务树由每次 todo 调用在原位输出。

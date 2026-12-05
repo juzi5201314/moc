@@ -130,6 +130,57 @@ pub(super) fn handle(
                 *pending_kill = None;
             }
         },
+        Modal::Subagents { agents, picker } => {
+            let filtered = crate::subagent::filtered_subagents(agents, &picker.query);
+            match (code, modifiers) {
+                (KeyCode::Up, _) => picker.move_selection(-1, filtered.len(), 8),
+                (KeyCode::Down, _) => picker.move_selection(1, filtered.len(), 8),
+                (KeyCode::PageUp, _) => picker.move_selection(-8, filtered.len(), 8),
+                (KeyCode::PageDown, _) => picker.move_selection(8, filtered.len(), 8),
+                (KeyCode::Enter, KeyModifiers::NONE) => {
+                    if let Some(agent) = filtered.get(picker.selected) {
+                        actions.subagent_focus = Some(agent.id.clone());
+                    }
+                    actions.close = true;
+                }
+                (KeyCode::Char('s'), KeyModifiers::CONTROL) => {
+                    if let Some(agent) = filtered.get(picker.selected)
+                        && matches!(
+                            agent.status,
+                            moc_protocol::methods::AgentStatus::Running
+                                | moc_protocol::methods::AgentStatus::Queued
+                        )
+                    {
+                        actions.subagent_stop = Some(agent.id.clone());
+                    }
+                }
+                (KeyCode::Backspace, _) => {
+                    picker.query.pop();
+                    picker.selected = 0;
+                    picker.offset = 0;
+                    picker.scroll.reveal_selection = true;
+                }
+                (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    if !ch.is_control() =>
+                {
+                    picker.query.push(ch);
+                    picker.selected = 0;
+                    picker.offset = 0;
+                    picker.scroll.reveal_selection = true;
+                }
+                (KeyCode::Esc, _) => {
+                    if picker.query.is_empty() {
+                        actions.close = true;
+                    } else {
+                        picker.query.clear();
+                        picker.selected = 0;
+                        picker.offset = 0;
+                        picker.scroll.reveal_selection = true;
+                    }
+                }
+                _ => {}
+            }
+        }
         _ => unreachable!("模态路由必须与处理器一致"),
     }
     true

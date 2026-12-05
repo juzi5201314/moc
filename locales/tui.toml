@@ -422,6 +422,7 @@ no_runs = { zh = "暂无 workflow 运行记录。", en = "No workflow runs yet."
 loading_sessions = { zh = "正在加载 session 列表…", en = "Loading sessions…" }
 no_sessions_here = { zh = "当前目录没有 session。", en = "No sessions in this directory." }
 no_match_sessions = { zh = "没有匹配的 session。", en = "No matching sessions." }
+no_match_subagents = { zh = "没有匹配的 subagent。", en = "No matching subagents." }
 tools_intro = { zh = "按当前 session 状态，下一轮请求将向模型开放以下工具定义。", en = "With the current session state, the next request will expose these tool definitions." }
 tools_read_failed_fmt = { zh = "读取工具列表失败：%{err}", en = "Failed to load tools: %{err}" }
 tools_none = { zh = "当前请求不发送任何工具。", en = "No tools are sent for this request." }
@@ -776,6 +777,7 @@ tools_fmt = { zh = "Tools · %{count}", en = "Tools · %{count}" }
 tools = { zh = "Tools", en = "Tools" }
 context = { zh = "Context", en = "Context" }
 jobs = { zh = "Jobs", en = "Jobs" }
+subagents_fmt = { zh = "Subagents · %{count}", en = "Subagents · %{count}" }
 switch_model = { zh = "Switch Model", en = "Switch Model" }
 wf_amend = { zh = "Workflow Approval: Amend", en = "Workflow Approval: Amend" }
 wf_hole = { zh = "Workflow Approval: Fill Step", en = "Workflow Approval: Fill Step" }

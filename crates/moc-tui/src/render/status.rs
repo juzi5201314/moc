@@ -54,8 +54,16 @@ pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
             Style::new().fg(theme.gray),
         ));
     }
-    // 聚焦子代理：头部常驻标识 + 返回手势，避免忘了自己在谁的会话里。
+    // 聚焦子代理：头部常驻状态符号 + 标题 + 兄弟位次 (i/N) + 切换与返回手势。
     if app.focused.is_some() {
+        let current_id = app.session.as_ref().map(|session| session.id.as_str());
+        let ordered = crate::subagent::sorted_ids(&app.subagents);
+        let sibling_pos = current_id
+            .and_then(|id| ordered.iter().position(|item| item == id))
+            .map(|idx| (idx + 1, ordered.len()));
+        let status = current_id
+            .and_then(|id| app.subagents.get(id))
+            .map(|view| crate::render::subagent::status_glyph(view.info.status, theme));
         let title = app.session.as_ref().map_or_else(
             || t!("tui.subagent.title").into_owned(),
             |session| session.title.clone(),
@@ -64,10 +72,26 @@ pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
             t!("tui.subagent.header").into_owned(),
             Style::new().fg(theme.accent_tool),
         ));
+        if let Some((symbol, color)) = status {
+            spans.push(Span::styled(format!("{symbol} "), Style::new().fg(color)));
+        }
         spans.push(Span::styled(
             wrap::truncate(title, 24).into_owned(),
             Style::new().fg(theme.text_primary),
         ));
+        if let Some((pos, total)) = sibling_pos
+            && total > 1
+        {
+            spans.push(Span::styled(
+                format!(" ({pos}/{total})"),
+                Style::new().fg(theme.gray),
+            ));
+            let switch = labels::hints(&[("alt+[/]", t!("tui.hint.switch"))], usize::MAX);
+            spans.push(Span::styled(
+                format!("  {switch}"),
+                Style::new().fg(theme.gray_dim),
+            ));
+        }
         let back = labels::hints(&[("esc", t!("tui.hint.back"))], usize::MAX);
         // 「Esc 返回」可点：与空输入框按 Esc 同样返回主会话。
         let used: usize = spans

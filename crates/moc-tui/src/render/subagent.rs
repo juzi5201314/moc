@@ -9,8 +9,8 @@ use crate::app::App;
 use crate::render::wrap::truncate;
 use moc_i18n::t;
 
-/// 侧栏卡片的状态符号与颜色。
-fn status_glyph(
+/// 侧栏卡片、顶栏与键盘选单共用的子代理状态符号与颜色。
+pub(crate) fn status_glyph(
     status: moc_protocol::methods::AgentStatus,
     theme: &crate::theme::Theme,
 ) -> (&'static str, ratatui::style::Color) {
@@ -79,10 +79,16 @@ pub fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     buffer.set_line(content.x, content.y, &Line::from(title), content.width);
     app.subagent_close_area = Rect::new(content.x + content.width - 1, content.y, 1, 1);
 
-    // 扁平行：每张卡片 = 状态行 + 标题 + 模型 +（可选）last_message；卡片间一行 ─ 分隔。
+    // 扁平行：按统一状态优先级排序（Running → Failed → Completed → Stopped）；
+    // 每张卡片 = 状态与耗时行 + 标题 + 角色/模型 +（可选）last_message；卡片间一行 ─ 分隔。
     let truncate_to = |text: String| truncate(text, cw).into_owned();
+    let now_ms = crate::transcript::now_ms();
+    let ordered = crate::subagent::sorted_ids(&app.subagents);
     let mut flat: Vec<(Option<String>, Line<'static>)> = Vec::new();
-    for (index, (agent_id, view)) in app.subagents.iter().enumerate() {
+    for (index, agent_id) in ordered.iter().enumerate() {
+        let Some(view) = app.subagents.get(agent_id) else {
+            continue;
+        };
         if index > 0 {
             flat.push((
                 None,
@@ -96,20 +102,24 @@ pub fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 .as_ref()
                 .is_some_and(|session| session.id == *agent_id);
         let (symbol, color) = status_glyph(view.info.status, theme);
-        flat.push((
-            owner(),
-            Line::from(vec![
-                if focused {
-                    Span::raw("▸ ")
-                } else {
-                    Span::raw("")
-                },
-                Span::styled(
-                    format!("{symbol} {}", view.status_label()),
-                    Style::new().fg(color),
-                ),
-            ]),
-        ));
+        let mut status_spans = vec![
+            if focused {
+                Span::raw("▸ ")
+            } else {
+                Span::raw("")
+            },
+            Span::styled(
+                format!("{symbol} {}", view.status_label()),
+                Style::new().fg(color),
+            ),
+        ];
+        if let Some(elapsed) = crate::subagent::agent_elapsed_ms(&view.info, now_ms) {
+            status_spans.push(Span::styled(
+                format!(" · {}", crate::render::labels::elapsed(elapsed)),
+                Style::new().fg(theme.gray_dim),
+            ));
+        }
+        flat.push((owner(), Line::from(status_spans)));
         flat.push((
             owner(),
             Line::from(Span::styled(
@@ -125,10 +135,14 @@ pub fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             .rsplit('/')
             .next()
             .unwrap_or(&view.info.model);
+        let meta = match view.info.preset.as_deref() {
+            Some(preset) if !preset.is_empty() => format!("{preset} · {model}"),
+            _ => model.to_owned(),
+        };
         flat.push((
             owner(),
             Line::from(Span::styled(
-                truncate_to(model.to_owned()),
+                truncate_to(meta),
                 Style::new().fg(theme.gray_dim),
             )),
         ));

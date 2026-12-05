@@ -31,16 +31,55 @@ pub(super) fn load_subagents(app: &App, connection: &EmbeddedConnection) {
     });
 }
 
-/// 唤出子代理侧栏：手动覆盖显示（名册曾以居中模态呈现，已收敛为右侧停靠）。
-///
-/// 顺手向 core 刷新一次名册；迟到的回执照常并入 `app.subagents`，
-/// 有代理时侧栏随之现身。名册为空时不强开面板，只提示。
+/// 打开子代理键盘选择器（`Ctrl+N` / `/agents`，宽窄屏均可用）：
+/// 顺手向 core 刷新一次名册；名册为空时不弹空窗，只提示。
 pub(super) fn open_subagents(app: &mut App, connection: &EmbeddedConnection) {
-    app.subagent_sidebar = Some(true);
     load_subagents(app, connection);
     if app.subagents.is_empty() {
         app.set_notice(t!("tui.event.no_subagents").into_owned());
+        return;
     }
+    let agents = crate::subagent::sorted_infos(&app.subagents);
+    let current_id = app
+        .focused
+        .is_some()
+        .then(|| app.session.as_ref().map(|session| session.id.as_str()))
+        .flatten()
+        .or(app.subagent_selected.as_deref());
+    let mut picker = crate::modal::PickerState::default();
+    if let Some(current_id) = current_id
+        && let Some(index) = agents.iter().position(|agent| agent.id == current_id)
+    {
+        picker.selected = index;
+    }
+    app.set_modal(Some(crate::modal::Modal::Subagents { agents, picker }));
+}
+
+/// 聚焦子代理时按统一排序顺序在兄弟子代理间循环切换（`Alt+[` / `Alt+]`）。
+pub(super) fn cycle_focused_agent(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    delta: isize,
+) -> bool {
+    if app.focused.is_none() {
+        return false;
+    }
+    let ids = crate::subagent::sorted_ids(&app.subagents);
+    if ids.len() <= 1 {
+        return false;
+    }
+    let current_id = app.session.as_ref().map(|session| session.id.as_str());
+    let index = current_id
+        .and_then(|id| ids.iter().position(|item| item == id))
+        .unwrap_or(0);
+    let len = ids.len() as isize;
+    let next_index = (index as isize + delta).rem_euclid(len) as usize;
+    let next_id = ids[next_index].clone();
+    if Some(next_id.as_str()) == current_id {
+        return false;
+    }
+    focus_agent(app, connection, next_id);
+    true
 }
 
 /// 停止一个子代理：聚焦时的 `Ctrl+S` 用它。

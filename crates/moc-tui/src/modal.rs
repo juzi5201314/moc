@@ -756,6 +756,11 @@ pub enum Modal {
         /// 保留鼠标坐标，悬停在渲染层按最终命中矩形计算。
         pointer: Option<ratatui::layout::Position>,
     },
+    /// 子代理键盘选择器（`Ctrl+N` / `/agents`，宽窄屏均可用）：选中回车直达聚焦。
+    Subagents {
+        agents: Vec<moc_protocol::methods::AgentInfo>,
+        picker: PickerState,
+    },
     /// workflow 审批：phase 分层图 + role 模型覆盖 + 命令集 + 脚本/差异。
     WorkflowApproval {
         state: Box<crate::workflow::WorkflowApprovalState>,
@@ -841,6 +846,9 @@ impl Modal {
                 |node| node.name.clone(),
             ),
             Modal::Jobs { .. } => t!("tui.title.jobs").into_owned(),
+            Modal::Subagents { agents, .. } => {
+                t!("tui.title.subagents_fmt", count = agents.len()).into_owned()
+            }
             Modal::SwitchModel { .. } => t!("tui.title.switch_model").into_owned(),
             Modal::WorkflowApproval { state } => match state.request.kind {
                 moc_protocol::methods::WorkflowApprovalKind::Amend => {
@@ -883,6 +891,9 @@ impl Modal {
             Modal::Plan { state } => state.focus_ring().len(),
             Modal::Help { .. } | Modal::Tools { .. } | Modal::ContextContent { .. } => 0,
             Modal::Jobs { jobs, .. } => jobs.len(),
+            Modal::Subagents { agents, picker } => {
+                crate::subagent::filtered_subagents(agents, &picker.query).len()
+            }
             Modal::SwitchModel { .. } => 2,
             Modal::WorkflowApproval { state } => state.rows(),
             Modal::WorkflowRuns { runs, picker } => runs
@@ -961,7 +972,9 @@ impl Modal {
                 detail.list_scroll.reveal_selection = true;
                 detail.pointer = None;
             }
-            Modal::Sessions { picker, .. } | Modal::WorkflowRuns { picker, .. } => {
+            Modal::Sessions { picker, .. }
+            | Modal::WorkflowRuns { picker, .. }
+            | Modal::Subagents { picker, .. } => {
                 picker.move_selection(delta, count, 8);
             }
         }
@@ -969,7 +982,9 @@ impl Modal {
 
     pub fn picker_mut(&mut self) -> Option<&mut PickerState> {
         match self {
-            Modal::Model { picker, .. } | Modal::Sessions { picker, .. } => Some(picker),
+            Modal::Model { picker, .. }
+            | Modal::Sessions { picker, .. }
+            | Modal::Subagents { picker, .. } => Some(picker),
             _ => None,
         }
     }

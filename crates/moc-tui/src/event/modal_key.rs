@@ -31,6 +31,8 @@ struct Actions {
     workflow_decision: Option<(String, moc_protocol::methods::WorkflowDecision)>,
     workflow_picker: Option<(crate::workflow::FocusTarget, String)>,
     workflow_action: Option<crate::workflow::WorkflowAction>,
+    subagent_focus: Option<String>,
+    subagent_stop: Option<String>,
 }
 
 pub(super) fn handle_modal_key(
@@ -51,9 +53,11 @@ pub(super) fn handle_modal_key(
     let plan_review_open = matches!(app.modal, Some(Modal::Plan { .. }));
     // 键盘接管：丢掉悬停坐标，不与选中高亮抢视觉（模型选择器在其分支内自处理）。
     match app.modal.as_mut() {
-        Some(Modal::Sessions { picker, .. } | Modal::WorkflowRuns { picker, .. }) => {
-            picker.pointer = None
-        }
+        Some(
+            Modal::Sessions { picker, .. }
+            | Modal::WorkflowRuns { picker, .. }
+            | Modal::Subagents { picker, .. },
+        ) => picker.pointer = None,
         Some(Modal::Jobs { pointer, .. }) => *pointer = None,
         Some(Modal::WorkflowApproval { state }) => state.pointer = None,
         Some(Modal::WorkflowRun { state }) => state.pointer = None,
@@ -79,7 +83,8 @@ pub(super) fn handle_modal_key(
         | Some(Modal::Tools { .. })
         | Some(Modal::Monitor)
         | Some(Modal::ContextContent { .. })
-        | Some(Modal::Jobs { .. }) => {
+        | Some(Modal::Jobs { .. })
+        | Some(Modal::Subagents { .. }) => {
             browse::handle(app, connection, modifiers, code, &mut actions)
         }
         Some(Modal::WorkflowApproval { .. })
@@ -100,6 +105,8 @@ pub(super) fn handle_modal_key(
         workflow_decision,
         workflow_picker,
         workflow_action,
+        subagent_focus,
+        subagent_stop,
     } = actions;
     if let Some((id, selector)) = session_apply {
         request_session_model(app, connection, id, selector);
@@ -267,6 +274,14 @@ pub(super) fn handle_modal_key(
     if let Some((path, label, value)) = config_pick {
         app.set_modal(None);
         crate::settings::apply_model_role(app, connection, path, &label, value);
+    }
+
+    if let Some(agent_id) = subagent_stop {
+        super::agents::stop_agent_operation(app, connection, agent_id);
+    }
+    if let Some(agent_id) = subagent_focus {
+        super::agents::focus_agent(app, connection, agent_id);
+        return;
     }
 
     if close {

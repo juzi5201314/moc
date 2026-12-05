@@ -2,6 +2,7 @@
 
 use moc_i18n::t;
 
+use super::agents::cycle_focused_agent;
 use super::agents::leave_focus;
 use super::agents::open_subagents;
 use super::agents::stop_agent_operation;
@@ -388,6 +389,12 @@ pub(super) fn handle_key(
             if let Some(agent_id) = agent_id {
                 stop_agent_operation(app, connection, agent_id);
             }
+        }
+        (KeyCode::Char('['), KeyModifiers::ALT) if app.focused.is_some() => {
+            cycle_focused_agent(app, connection, -1);
+        }
+        (KeyCode::Char(']'), KeyModifiers::ALT) if app.focused.is_some() => {
+            cycle_focused_agent(app, connection, 1);
         }
         (KeyCode::Left, _)
             if app.focused.is_some()

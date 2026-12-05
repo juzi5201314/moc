@@ -204,55 +204,110 @@ fn parent_error_preserves_delivered_agent_results() {
     ));
 }
 
-/// `Ctrl+N`/`/agents` 唤出右侧子代理侧栏而非旧居中模态；名册为空时只提示。
+/// `Ctrl+N`/`/agents` 打开可键盘选择的子代理模态（宽窄屏通用）；名册为空时只提示，
+/// `Alt+A` 保留为右侧实时侧栏显隐开关，聚焦后 `Alt+[/]` 按状态优先级在兄弟间切换。
 #[tokio::test]
-async fn agents_action_summons_sidebar_not_modal() {
+async fn agents_action_opens_keyboard_picker_and_switches_siblings() {
     let (core, connection, mut app) = setup_test_app().await;
 
-    // 名册为空：不强开面板，只给提示。
+    // 名册为空：不弹空窗，只给提示。
     handle_key(
         &mut app,
         &connection,
         KeyModifiers::CONTROL,
         KeyCode::Char('n'),
     );
-    assert!(app.modal.is_none(), "Ctrl+N 不得打开模态");
-    assert_eq!(app.subagent_sidebar, Some(true), "记录唤出意图");
-    assert!(!app.subagent_sidebar_visible(), "空名册仍不可见");
+    assert!(app.modal.is_none(), "空名册不得弹模态");
     assert_eq!(app.notice.as_deref(), Some("当前没有 subagent。"));
 
-    // 名册有代理：Ctrl+N 后立即可见，先前手动关掉的也能再唤出。
+    // 注入两个不同状态的子代理：Completed(更新更晚) 与 Running(状态优先)。
     app.notice = None;
-    app.subagents.insert(
-        "agent_1".into(),
+    let mk = |id: &str, title: &str, status: moc_protocol::methods::AgentStatus, updated: u64| {
         crate::subagent::SubagentView::new(moc_protocol::methods::AgentInfo {
-            id: "agent_1".into(),
+            id: id.into(),
             parent_id: "ses_parent".into(),
-            title: "任务".into(),
+            title: title.into(),
             model: "test/model".into(),
             cwd: "/tmp".into(),
             preset: None,
-            status: moc_protocol::methods::AgentStatus::Running,
-            created_at_ms: 0,
-            updated_at_ms: 0,
+            status,
+            created_at_ms: 1000,
+            updated_at_ms: updated,
             last_message: None,
-        }),
+        })
+    };
+    app.subagents.insert(
+        "agent_done".into(),
+        mk(
+            "agent_done",
+            "完成项",
+            moc_protocol::methods::AgentStatus::Completed,
+            9000,
+        ),
     );
-    app.subagent_sidebar = Some(false);
+    app.subagents.insert(
+        "agent_run".into(),
+        mk(
+            "agent_run",
+            "运行项",
+            moc_protocol::methods::AgentStatus::Running,
+            2000,
+        ),
+    );
+
+    // Ctrl+N 打开 Subagents 键盘选择器，且按 Running → Completed 排序。
     handle_key(
         &mut app,
         &connection,
         KeyModifiers::CONTROL,
         KeyCode::Char('n'),
     );
-    assert!(app.modal.is_none());
-    assert!(app.subagent_sidebar_visible(), "Ctrl+N 唤出侧栏");
+    match &app.modal {
+        Some(crate::modal::Modal::Subagents { agents, picker }) => {
+            let ids: Vec<&str> = agents.iter().map(|a| a.id.as_str()).collect();
+            assert_eq!(ids, vec!["agent_run", "agent_done"]);
+            assert_eq!(picker.selected, 0);
+        }
+        _ => panic!("Ctrl+N 应打开 Subagents 键盘选择器"),
+    }
+
+    // 方向键下移 + 回车直接聚焦选中子代理并关闭弹窗。
+    handle_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Down);
+    handle_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
+    assert!(app.modal.is_none(), "Enter 后应关闭选择器");
+    assert!(app.focused.is_some(), "Enter 后应进入子代理聚焦态");
+    assert_eq!(app.subagent_selected.as_deref(), Some("agent_done"));
+
+    // 模拟当前会话切到 agent_done 后，按 Alt+] 循环切回 agent_run。
+    if let Some(session) = app.session.as_mut() {
+        session.id = "agent_done".into();
+    }
+    handle_key(
+        &mut app,
+        &connection,
+        KeyModifiers::ALT,
+        KeyCode::Char(']'),
+    );
+    assert_eq!(app.subagent_selected.as_deref(), Some("agent_run"));
 
     // /agents 与 Ctrl+N 同路。
-    app.subagent_sidebar = Some(false);
     execute_command(&mut app, &connection, "/agents".to_owned());
-    assert!(app.modal.is_none());
-    assert!(app.subagent_sidebar_visible(), "/agents 唤出侧栏");
+    assert!(
+        matches!(app.modal, Some(crate::modal::Modal::Subagents { .. })),
+        "/agents 应打开 Subagents 键盘选择器"
+    );
+    handle_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
+    assert!(app.modal.is_none(), "Esc 关闭选择器");
+
+    // Alt+A 仍负责显隐宽屏侧栏。
+    app.subagent_sidebar = Some(false);
+    handle_key(
+        &mut app,
+        &connection,
+        KeyModifiers::ALT,
+        KeyCode::Char('a'),
+    );
+    assert!(app.subagent_sidebar_visible(), "Alt+A 切换侧栏显隐");
 
     connection.shutdown().await;
     core.shutdown().await;

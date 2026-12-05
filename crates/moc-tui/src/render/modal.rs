@@ -184,9 +184,9 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
     // 悬停只铺底色：pointer 坐标由事件层记录，选中项保持自己的高亮。
     {
         let (pointer, selected) = match modal {
-            Modal::Sessions { picker, .. } | Modal::WorkflowRuns { picker, .. } => {
-                (picker.pointer, Some(picker.selected))
-            }
+            Modal::Sessions { picker, .. }
+            | Modal::WorkflowRuns { picker, .. }
+            | Modal::Subagents { picker, .. } => (picker.pointer, Some(picker.selected)),
             Modal::Jobs {
                 pointer, selected, ..
             } => (*pointer, Some(*selected)),
@@ -320,7 +320,11 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
         Some(Modal::Plan { state }) if matches!(state.tab, PlanTab::Plan | PlanTab::Diff) => {
             state.scroll_offset = state.scroll_offset.min(body.scroll_max);
         }
-        Some(Modal::Sessions { picker, .. } | Modal::WorkflowRuns { picker, .. }) => {
+        Some(
+            Modal::Sessions { picker, .. }
+            | Modal::WorkflowRuns { picker, .. }
+            | Modal::Subagents { picker, .. },
+        ) => {
             if let Some(offset) = body.applied_offset {
                 picker.offset = offset;
             }
@@ -750,6 +754,83 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 &[
                     ("↑↓", t!("tui.hint.choose")),
                     ("enter", t!("tui.hint.open_panel")),
+                    ("esc", t!("tui.hint.close")),
+                ],
+                width,
+                theme,
+            );
+            (lines, footer)
+        }
+        Modal::Subagents { agents, picker } => {
+            let filtered = crate::subagent::filtered_subagents(agents, &picker.query);
+            let mut lines = vec![search_line(&picker.query, width, theme)];
+            let now_ms = crate::transcript::now_ms();
+            if filtered.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    truncate(t!("tui.modal.no_match_subagents").into_owned(), width).into_owned(),
+                    Style::new().fg(theme.gray),
+                )));
+            } else {
+                let visible = max_lines.saturating_sub(lines.len()).max(1);
+                scroll_max = filtered.len().saturating_sub(visible);
+                let offset = if picker.scroll.reveal_selection {
+                    window_offset(picker.offset, picker.selected, visible, filtered.len())
+                } else {
+                    picker.offset.min(picker.scroll.max_offset)
+                };
+                applied_offset = Some(offset);
+                for (index, agent) in filtered.iter().skip(offset).take(visible).enumerate() {
+                    let actual = offset + index;
+                    hits.push((actual, lines.len()));
+                    let selected = actual == picker.selected;
+                    let (symbol, color) = crate::render::subagent::status_glyph(agent.status, theme);
+                    let elapsed = crate::subagent::agent_elapsed_ms(agent, now_ms)
+                        .map(labels::elapsed)
+                        .unwrap_or_default();
+                    let preset = agent
+                        .preset
+                        .as_deref()
+                        .filter(|value| !value.is_empty())
+                        .map(|value| format!(" [{value}]"))
+                        .unwrap_or_default();
+                    let tail = if elapsed.is_empty() {
+                        preset
+                    } else {
+                        format!("{preset}  {elapsed}")
+                    };
+                    let marker = if selected { "▸ " } else { "  " };
+                    let prefix_w = str_width(marker) + str_width(symbol) + 1;
+                    let tail_w = str_width(&tail);
+                    let title_budget = width.saturating_sub(prefix_w + tail_w).max(4);
+                    let title = truncate(agent.title.clone(), title_budget).into_owned();
+                    let row_bg = if selected { Some(theme.bg_visual) } else { None };
+                    let styled = |fg: ratatui::style::Color, bold: bool| {
+                        let mut style = Style::new().fg(fg);
+                        if let Some(bg) = row_bg {
+                            style = style.bg(bg);
+                        }
+                        if bold {
+                            style = style.add_modifier(Modifier::BOLD);
+                        }
+                        style
+                    };
+                    let used = prefix_w + str_width(&title) + tail_w;
+                    let pad = width.saturating_sub(used);
+                    lines.push(Line::from(vec![
+                        Span::styled(marker.to_owned(), styled(theme.accent_model, selected)),
+                        Span::styled(format!("{symbol} "), styled(color, false)),
+                        Span::styled(title, styled(theme.text_primary, selected)),
+                        Span::styled(" ".repeat(pad), styled(theme.gray_dim, false)),
+                        Span::styled(tail, styled(theme.gray_dim, false)),
+                    ]));
+                }
+            }
+            let footer = overlay::footer(
+                &[
+                    ("", t!("tui.hint.type_search")),
+                    ("↑↓", t!("tui.hint.move")),
+                    ("enter", t!("tui.hint.focus")),
+                    ("^s", t!("tui.hint.stop")),
                     ("esc", t!("tui.hint.close")),
                 ],
                 width,

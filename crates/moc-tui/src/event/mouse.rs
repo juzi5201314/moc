@@ -104,9 +104,11 @@ pub(super) fn handle_mouse_with_connection(
         {
             let pos: ratatui::layout::Position = position.into();
             match app.modal.as_mut() {
-                Some(Modal::Sessions { picker, .. } | Modal::WorkflowRuns { picker, .. }) => {
-                    picker.pointer = Some(pos)
-                }
+                Some(
+                    Modal::Sessions { picker, .. }
+                    | Modal::WorkflowRuns { picker, .. }
+                    | Modal::Subagents { picker, .. },
+                ) => picker.pointer = Some(pos),
                 Some(Modal::Jobs { pointer, .. }) => *pointer = Some(pos),
                 Some(Modal::WorkflowApproval { state }) => state.pointer = Some(pos),
                 Some(Modal::WorkflowRun { state }) => state.pointer = Some(pos),
@@ -140,7 +142,11 @@ pub(super) fn handle_mouse_with_connection(
                 let delta: isize = if up { -3 } else { 3 };
                 // 列表/面板类模态：滚轮只滚 viewport，不移动选中项，也不滚背后的转写。
                 let scrolled = match app.modal.as_mut() {
-                    Some(Modal::Sessions { picker, .. } | Modal::WorkflowRuns { picker, .. }) => {
+                    Some(
+                        Modal::Sessions { picker, .. }
+                        | Modal::WorkflowRuns { picker, .. }
+                        | Modal::Subagents { picker, .. },
+                    ) => {
                         picker.scroll.scroll_by(&mut picker.offset, delta);
                         true
                     }
@@ -328,6 +334,7 @@ pub(super) fn modal_dismissable(modal: &Modal) -> bool {
             | Modal::Model { .. }
             | Modal::Sessions { .. }
             | Modal::Jobs { .. }
+            | Modal::Subagents { .. }
             | Modal::Rewind { .. }
             | Modal::Monitor
     )
@@ -352,6 +359,11 @@ pub(super) fn click_modal_item(app: &mut App, connection: &EmbeddedConnection, i
             let again = picker.selected == index;
             picker.selected = index;
             again
+        }
+        // 子代理选择器：与右侧栏卡片及 WebUI 保持一致，单击条目直接进入聚焦视图。
+        Some(Modal::Subagents { picker, .. }) => {
+            picker.selected = index;
+            true
         }
         // workflow 审批窗：单击选中 role/ref 行，点已选行 = 打开模型选择器。
         Some(Modal::WorkflowApproval { state }) => {
