@@ -1041,7 +1041,7 @@ it("子代理会话把首条父任务与父代理消息折叠为 Message from Pa
   thread.unmount();
 });
 
-it("Rewind & edit 默认弹二次确认，但最后一条仅遇上游错误的消息免确认直接回退", async () => {
+it("回退对话默认弹二次确认，但最后一条仅遇上游错误的消息免确认直接回退", async () => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -1069,7 +1069,7 @@ it("Rewind & edit 默认弹二次确认，但最后一条仅遇上游错误的�
   );
   await act(async () => {});
 
-  const editButtons = thread.getAllByRole("button", { name: "Rewind & edit" });
+  const editButtons = thread.getAllByRole("button", { name: "Rewind chat & edit" });
   expect(editButtons).toHaveLength(2);
 
   // 非最后一条消息：先弹二次确认；取消不触发 rewind，确认后才执行。
@@ -1080,7 +1080,7 @@ it("Rewind & edit 默认弹二次确认，但最后一条仅遇上游错误的�
   expect(rewindSpy).not.toHaveBeenCalled();
 
   fireEvent.click(editButtons[0]);
-  fireEvent.click(thread.getByRole("button", { name: "Rewind" }));
+  fireEvent.click(thread.getByRole("button", { name: "Rewind chat" }));
   await waitFor(() => expect(rewindSpy).toHaveBeenCalledWith(info.id, "entry-1", "第一条提问"));
 
   // 最后一条消息（其后仅有上游错误提示与空错误尾注）：免确认直接触发 rewind。
