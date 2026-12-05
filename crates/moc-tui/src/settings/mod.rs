@@ -430,6 +430,7 @@ fn tool_title(key: &str) -> Option<String> {
         "todo" => "todo",
         "job" => "job",
         "browser" => "browser",
+        "report" => "report",
         _ => return None,
     };
     Some(t!(format!("tui.tools.{key}")).into_owned())

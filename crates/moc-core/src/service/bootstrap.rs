@@ -232,6 +232,7 @@ impl Core {
         let sessions = Arc::new(SessionTable::new(resolved.session.dir.clone(), true));
         let browser =
             moc_browser::BrowserManager::new(resolved.tools.browser.to_runtime_config(&resolved.home));
+        let report_sink = crate::tools::report::ReportSink::new(&resolved.home);
         let inner = Arc::new(CoreInner {
             config: RwLock::new(resolved),
             boot: config.clone(),
@@ -271,6 +272,7 @@ impl Core {
             git_switch_lock: Mutex::new(()),
             browser,
             browser_fanout_started: std::sync::atomic::AtomicBool::new(false),
+            report_sink,
         });
         let weak_inner = Arc::downgrade(&inner);
         inner.sessions.set_commit_hook(Arc::new(move |session_id, state, event| {
@@ -394,6 +396,7 @@ impl Core {
             host.shutdown().await;
         }
         self.inner.browser.shutdown().await;
+        self.inner.report_sink.shutdown().await;
         self.inner.runtimes.lock().await.clear();
         self.inner.session_hubs.lock().clear();
         self.inner.global_sinks.lock().clear();

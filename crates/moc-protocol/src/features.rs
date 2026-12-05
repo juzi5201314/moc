@@ -61,6 +61,8 @@ pub enum FeatureFlag {
     WebFetch,
     /// 内置 `browser` 子代理与浏览器自动化工具。
     Browser,
+    /// 模型上报工具缺陷与体验问题的 `report` 工具（默认关闭，仅本地留存）。
+    Report,
 }
 
 /// 开关的真实来源：注册表自有键，或描述已有的独立配置项。
@@ -177,6 +179,16 @@ pub const FEATURES: &[FeatureSpec] = &[
         context_tokens: Some(40),
         summary: "features.item.browser",
     },
+    FeatureSpec {
+        flag: FeatureFlag::Report,
+        key: "report",
+        toggle: FlagToggle::Existing("tools.report.enabled"),
+        stage: FlagStage::Beta,
+        default_enabled: false,
+        // 单个轻量 `report` 工具声明，默认关闭时零上下文开销。
+        context_tokens: Some(140),
+        summary: "features.item.report",
+    },
 ];
 
 impl FeatureFlag {
@@ -195,6 +207,7 @@ impl FeatureFlag {
         Self::Skills,
         Self::WebFetch,
         Self::Browser,
+        Self::Report,
     ];
 }
 

@@ -4,7 +4,7 @@
 language = "auto"
 
 # 特性开关覆盖：只接受注册表自有键（clm、ptc）。workflow/plugins/mcp/skills/
-# web_fetch/browser 等特性由各自配置段的 enabled 控制（见 /features 一览），
+# web_fetch/browser/report 等特性由各自配置段的 enabled 控制（见 /features 一览），
 # 误写进本段会被校验拒绝并提示正确路径。
 [features]
 # CLM 实验引擎（SessionEngine::ClmExperimental）
@@ -192,6 +192,12 @@ viewport_height = 800
 idle_timeout_secs = 300
 # 禁止浏览器访问的域名黑名单（支持精确域名与 *.domain）
 deny_domains = []
+
+[tools.report]
+# 总开关（默认关闭）；开启后在所有模式、子代理与 PTC 下向模型暴露 `report` 工具，
+# 用于上报 moc 工具缺陷/摩擦与改进建议。报告经脱敏、去重计数后以 zstd 压缩 JSONL
+# 按月落盘在 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`（仅本地存储）。
+enabled = false
 
 [compaction]
 enabled = true

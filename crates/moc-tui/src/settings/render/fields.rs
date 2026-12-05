@@ -610,6 +610,7 @@ pub(super) fn group_description(group: &Group) -> String {
         Some("tools") => match path.get(1).map(String::as_str) {
             Some("ptc") => t!("tui.group.tools_ptc").into_owned(),
             Some("browser") => t!("tui.group.tools_browser").into_owned(),
+            Some("report") => t!("tui.group.tools_report").into_owned(),
             _ => t!("tui.group.tools").into_owned(),
         },
         Some("sandbox") => t!("tui.group.sandbox").into_owned(),

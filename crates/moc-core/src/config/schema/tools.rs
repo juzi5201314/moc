@@ -19,6 +19,7 @@ pub struct ToolsConfig {
     pub job: JobConfig,
     pub ptc: PtcConfig,
     pub browser: BrowserToolConfig,
+    pub report: ReportToolConfig,
 }
 
 pub(in super::super) fn validate_tools(
@@ -439,4 +440,12 @@ fn validate_browser(config: &BrowserToolConfig) -> Result<(), crate::error::Core
         ));
     }
     Ok(())
+}
+
+/// `[tools.report]`：模型上报工具问题与改进建议的开关（默认关闭）。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReportToolConfig {
+    /// 是否向模型暴露 `report` 工具；开启后对所有模式、子代理与 PTC 可见，仅本地压缩留存。
+    pub enabled: bool,
 }

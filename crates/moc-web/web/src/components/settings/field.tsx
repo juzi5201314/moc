@@ -867,6 +867,7 @@ const GROUP_TITLES: Record<string, MsgKey> = {
   "tools.output": "sg.tools_output",
   "tools.ptc": "sg.tools_ptc",
   "tools.read": "sg.tools_read",
+  "tools.report": "sg.tools_report",
   "tools.todo": "sg.tools_todo",
   "tools.write": "sg.tools_write",
   web_fetch: "sg.web_fetch",

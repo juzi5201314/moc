@@ -1938,6 +1938,7 @@
             "mcp": false,
             "plugins": false,
             "ptc": false,
+            "report": false,
             "skills": false,
             "web_fetch": false,
             "workflow": false

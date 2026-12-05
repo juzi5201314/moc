@@ -95,6 +95,7 @@ const BUILTIN_TOOL_NAMES: Record<string, string> = {
   find: "Find",
   execute: "Execute",
   todo: "Todo",
+  report: "Report",
   web_fetch: "WebFetch",
   ask: "Ask",
   skill: "Skill",
@@ -902,6 +903,15 @@ export function toolHeadline(tool: ToolBlock): Headline {
     }
     case "clm_context":
       return { target: str(args, "op") };
+    case "report": {
+      const target = str(args, "tool");
+      const kind = str(args, "kind");
+      const summary = str(args, "summary");
+      return {
+        target: target ? (kind ? `${target} · ${kind}` : target) : summary,
+        scope: target && summary ? summary : undefined,
+      };
+    }
     case "stop_agent":
       return { target: str(args, "agent_id") };
     case "message_agent": {

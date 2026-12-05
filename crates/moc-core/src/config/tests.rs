@@ -782,6 +782,7 @@ fn feature_flags_follow_overrides_and_existing_sections() {
     assert!(config.feature_enabled(FeatureFlag::Ptc));
     assert!(config.feature_enabled(FeatureFlag::Workflow));
     assert!(config.feature_enabled(FeatureFlag::Browser));
+    assert!(!config.feature_enabled(FeatureFlag::Report));
     assert!(
         config
             .features
@@ -791,7 +792,7 @@ fn feature_flags_follow_overrides_and_existing_sections() {
     fs::write(
         &config_path,
         format!(
-            "{}\n[features]\nptc=false\n[workflow]\nenabled=false\n[tools.browser]\nenabled=false\n",
+            "{}\n[features]\nptc=false\n[workflow]\nenabled=false\n[tools.browser]\nenabled=false\n[tools.report]\nenabled=true\n",
             provider_config("literal")
         ),
     )
@@ -810,6 +811,7 @@ fn feature_flags_follow_overrides_and_existing_sections() {
     );
     assert!(!config.feature_enabled(FeatureFlag::Workflow));
     assert!(!config.feature_enabled(FeatureFlag::Browser));
+    assert!(config.feature_enabled(FeatureFlag::Report));
     assert!(
         config.feature_enabled(FeatureFlag::Clm),
         "未覆盖的键保持默认"
@@ -860,6 +862,20 @@ fn feature_flags_reject_unknown_and_foreign_keys() {
         Err(error) => error,
     };
     assert!(error.to_string().contains("tools.browser.enabled"));
+
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "{}\n[features]\nreport=true\n",
+            provider_config("literal")
+        ),
+    )
+    .expect("写配置");
+    let error = match ResolvedConfig::load(&core_config(&home, dir.path(), Vec::new())) {
+        Ok(_) => panic!("report 应由 tools.report.enabled 控制"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("tools.report.enabled"));
 }
 
 #[test]

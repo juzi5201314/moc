@@ -508,6 +508,7 @@ fn resolve_features(document: &ConfigDocument) -> Result<FeatureStates, CoreErro
         FeatureFlag::Skills => document.skills.enabled,
         FeatureFlag::WebFetch => document.web_fetch.enabled,
         FeatureFlag::Browser => document.tools.browser.enabled,
+        FeatureFlag::Report => document.tools.report.enabled,
     }))
 }
 

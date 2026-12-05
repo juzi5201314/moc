@@ -23,6 +23,7 @@ pub mod plan;
 pub mod plugin;
 pub mod ptc;
 pub mod read;
+pub mod report;
 pub mod todo;
 pub mod webfetch;
 pub mod write;
@@ -405,6 +406,14 @@ impl ToolScope {
     }
 
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if name == "report" {
+            // `report` 受 `[tools.report].enabled` 门控，开启后对所有角色（含 browser 等
+            // Allow 白名单子代理）可见；仅显式 Deny 时隐藏。
+            return !matches!(
+                &self.policy,
+                Some(crate::agents::ToolPolicy::Deny(names)) if names.contains("report")
+            );
+        }
         let visible = match name {
             "spawn_agent" => self.control_agents && !self.roles.is_empty(),
             "sidekick" => self.fusion && self.control_agents,
@@ -497,6 +506,7 @@ impl ToolRegistry {
                 Arc::new(browser::BrowserScreenshotTool),
                 Arc::new(browser::BrowserPauseForUserTool),
                 Arc::new(browser::BrowserCloseTool),
+                Arc::new(report::ReportTool),
             ],
         }
     }

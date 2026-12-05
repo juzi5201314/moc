@@ -963,6 +963,8 @@ export const en: Record<MsgKey, string> = {
   "feat.summary_web_fetch": "Web page fetching and parsing tool.",
   "feat.summary_browser":
     "Built-in browser subagent and browser automation tools with live streaming and takeover.",
+  "feat.summary_report":
+    "Model-reported tool feedback tool (report, off by default, stored locally in compressed form).",
   "feat.off": "Off",
   "feat.on": "On",
   "feat.reading": "Loading feature table…",
@@ -1254,6 +1256,7 @@ export const en: Record<MsgKey, string> = {
   "sg.tools_output": "Tool Output",
   "sg.tools_ptc": "PTC",
   "sg.tools_read": "Read",
+  "sg.tools_report": "Report",
   "sg.tools_todo": "Todo",
   "sg.tools_write": "Write",
   "sg.web_fetch": "Web Fetch",

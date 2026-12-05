@@ -137,6 +137,8 @@ pub(crate) struct CoreInner {
     pub browser: Arc<moc_browser::BrowserManager>,
     /// 浏览器事件广播任务是否已启动（惰性启动，兼容同步构造测试）。
     pub browser_fanout_started: AtomicBool,
+    /// 工具问题反馈的异步压缩去重落盘器（按月写入 `$MOC_HOME/reports/`）。
+    pub report_sink: crate::tools::report::ReportSink,
 }
 
 /// 代理运行时，通过协议层的 [`moc_protocol::AgentService`] 对外提供服务。
@@ -215,7 +217,7 @@ async fn usage_descendants(
 pub(crate) mod browser_api;
 mod config_api;
 mod debug_info;
-mod export;
+pub(crate) mod export;
 mod git;
 mod inspect;
 mod mcp_api;

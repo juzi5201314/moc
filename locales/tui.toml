@@ -150,6 +150,7 @@ find = { zh = "Find", en = "Find" }
 todo = { zh = "Todo", en = "Todo" }
 job = { zh = "Jobs", en = "Jobs" }
 browser = { zh = "Browser", en = "Browser" }
+report = { zh = "Report", en = "Report" }
 limits = { zh = "Limits", en = "Limits" }
 
 [tui.mcp]
@@ -451,6 +452,7 @@ web_fetch = { zh = "网页抓取策略与内容截断限制。", en = "Web fetch
 workspace = { zh = "workspace 与符号导航参数。", en = "Workspace and symbol navigation parameters." }
 tools_ptc = { zh = "PTC 代码执行沙盒限制。", en = "PTC code-execution sandbox limits." }
 tools_browser = { zh = "内置 browser subagent、Chromium 引擎与隐私策略。", en = "Built-in browser subagent, Chromium engine, and privacy policy." }
+tools_report = { zh = "模型上报工具问题与改进建议（默认关闭，仅本地压缩留存）。", en = "Model-reported tool feedback and suggestions (off by default, stored locally in compressed form)." }
 tools = { zh = "基础工具开关、路径与输出限制。", en = "Core tool toggles, paths, and output limits." }
 sandbox = { zh = "command 与文件路径安全边界策略。", en = "Safety boundary policy for commands and file paths." }
 shake = { zh = "context 压缩前的本地自动裁剪参数。", en = "Local auto-trim parameters applied before compaction." }

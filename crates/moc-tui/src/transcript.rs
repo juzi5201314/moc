@@ -569,7 +569,7 @@ pub(crate) fn tool_body_policy(name: &str) -> ToolBody {
         "spawn_agent" | "yield" => ToolBody::AgentPreview,
         "todo" => ToolBody::Todo,
         "TodoReminder" | "skill" | "clm_context" | "list_agents" | "stop_agent" | "plan"
-        | "exit_plan" => ToolBody::None,
+        | "exit_plan" | "report" => ToolBody::None,
         _ => ToolBody::Preview,
     }
 }

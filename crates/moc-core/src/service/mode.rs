@@ -805,6 +805,7 @@ const ASK_MODE_TOOLS: &[&str] = &[
     "web_fetch",
     // 目标是只读可取的会话状态：读它不改写任何东西。
     "get_goal",
+    "report",
 ];
 
 /// plan 模式的白名单：ask 的全部只读能力外加 `plan`/`exit_plan`。
@@ -823,6 +824,7 @@ const PLAN_MODE_TOOLS: &[&str] = &[
     "execute",
     "web_fetch",
     "get_goal",
+    "report",
 ];
 
 /// 模式对应的内置工具白名单；`None` 表示不收紧（许可 = 引擎面）。
@@ -884,6 +886,7 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "browser_screenshot",
             "browser_pause_for_user",
             "browser_close",
+            "report",
         ],
         SessionEngine::Ptc => &["execute"],
     }
@@ -951,6 +954,7 @@ pub fn tool_enabled(
         "job" => config.tools.job.enabled,
         "skill" => config.skills.enabled,
         "web_fetch" => config.web_fetch.enabled,
+        "report" => config.tools.report.enabled,
         name if crate::tools::browser::BROWSER_TOOLS.contains(&name) => config.tools.browser.enabled,
         _ => true,
     }

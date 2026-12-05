@@ -388,6 +388,26 @@ pub(super) fn summary_spans(
             spans
         }
         "clm_context" => vec![styled(arg_str("op"), theme.gray_bright)],
+        "report" => {
+            let target = arg_str("tool");
+            let kind = arg_str("kind");
+            let summary = arg_str("summary");
+            let mut spans = Vec::new();
+            if !target.is_empty() {
+                spans.push(styled(target, theme.gray_bright));
+                if !kind.is_empty() {
+                    spans.push(styled(labels::SEP.to_owned(), theme.gray_dim));
+                    spans.push(styled(kind, theme.gray));
+                }
+                if !summary.is_empty() {
+                    spans.push(styled(labels::SEP.to_owned(), theme.gray_dim));
+                    spans.push(styled(summary, theme.gray));
+                }
+            } else if !summary.is_empty() {
+                spans.push(styled(summary, theme.gray_bright));
+            }
+            spans
+        }
         "stop_agent" => vec![styled(arg_str("agent_id"), theme.gray_bright)],
         "todo" => todo_summary_spans(args, theme),
         "TodoReminder" => vec![styled(

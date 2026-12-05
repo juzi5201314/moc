@@ -30,6 +30,7 @@ const FEATURE_SUMMARY = new Map<string, MsgKey>([
   ["features.item.skills", "feat.summary_skills"],
   ["features.item.web_fetch", "feat.summary_web_fetch"],
   ["features.item.browser", "feat.summary_browser"],
+  ["features.item.report", "feat.summary_report"],
 ]);
 
 export function FeaturesDialog() {

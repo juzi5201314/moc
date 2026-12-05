@@ -245,7 +245,7 @@ fn truncate(text: &str, limit: usize) -> String {
     }
 }
 
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut offset = 0;
     while offset < text.len() {

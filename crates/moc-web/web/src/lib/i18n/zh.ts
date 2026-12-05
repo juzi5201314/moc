@@ -936,6 +936,8 @@ export const zh = {
   "feat.summary_skills": "支持发现 skills 目录并按需加载。",
   "feat.summary_web_fetch": "网页内容抓取与解析工具。",
   "feat.summary_browser": "内置 browser subagent 与浏览器自动化工具，支持实时推流与人工接管。",
+  "feat.summary_report":
+    "模型上报工具问题与改进建议的 report 工具（默认关闭，仅本地压缩去重留存）。",
   "feat.off": "Off",
   "feat.on": "On",
   "feat.reading": "正在读取特性表…",
@@ -1224,6 +1226,7 @@ export const zh = {
   "sg.tools_output": "Tool Output",
   "sg.tools_ptc": "PTC",
   "sg.tools_read": "Read",
+  "sg.tools_report": "Report",
   "sg.tools_todo": "Todo",
   "sg.tools_write": "Write",
   "sg.web_fetch": "Web Fetch",
