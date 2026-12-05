@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 
-/** 最左侧标签栏切换的顶层页面；各自对应一个 URL 路径，前进后退可用。 */
-export type AppRoute = "agent" | "image" | "plugins";
+/** WebUI 页面各自对应一个 URL 路径，前进后退可用。 */
+export type AppRoute = "agent" | "image" | "plugins" | "reports";
 
 const PATHS: Record<AppRoute, string> = {
   agent: "/",
   image: "/image-playground",
   plugins: "/plugins",
+  reports: "/reports",
 };
 
 export function routeOf(pathname: string): AppRoute {
   if (pathname.startsWith(PATHS.image)) return "image";
   if (pathname.startsWith(PATHS.plugins)) return "plugins";
+  if (pathname === PATHS.reports || pathname === `${PATHS.reports}/`) return "reports";
   return "agent";
 }
 

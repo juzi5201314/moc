@@ -121,6 +121,40 @@ it("空分区和读取错误仍可导航，供应商表单使用可收缩的单�
   expect(view.queryByPlaceholderText("https://api.example.com/v1")).toBeNull();
 });
 
+it("关闭报告采集时仍可从 Tools 打开历史报告", () => {
+  const previousUrl = window.location.href;
+  window.history.replaceState(null, "", "/?token=test");
+  useSettings.setState({
+    docs: {
+      global: {
+        ...doc,
+        fields: [
+          {
+            tab: "Tools",
+            path: ["tools", "report", "enabled"],
+            label: "Enable report",
+            description: "Collect tool reports",
+            kind: { type: "bool" },
+            advanced: false,
+          },
+        ],
+      },
+    },
+  });
+  try {
+    const view = openDialog();
+    fireEvent.click(within(view.getByRole("navigation")).getByRole("button", { name: "Tools" }));
+    expect(view.getByRole("switch", { name: "Enable report" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    fireEvent.click(view.getByRole("button", { name: "View reports" }));
+    expect(window.location.pathname + window.location.search).toBe("/reports?token=test");
+    expect(useUi.getState().settings.open).toBe(false);
+  } finally {
+    window.history.replaceState(null, "", previousUrl);
+  }
+});
+
 it("加载失败或未连接时保留完整分类导航", () => {
   useSettings.setState({ errors: { global: "offline" } });
   const view = openDialog();

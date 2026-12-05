@@ -143,6 +143,10 @@ fn routes(state: AppState) -> Router {
         )
         .route("/doctor.json", get(api::doctor).route_layer(authed.clone()))
         .route(
+            "/reports.json",
+            get(api::reports).route_layer(authed.clone()),
+        )
+        .route(
             "/procstats.json",
             get(api::procstats).route_layer(authed.clone()),
         )

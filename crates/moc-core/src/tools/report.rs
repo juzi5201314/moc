@@ -30,6 +30,8 @@ use super::{Tier, Tool, ToolCtx, ToolError, ToolOrigin, ToolOutcome};
 pub const REPORT_SCHEMA_VERSION: u8 = 1;
 
 const REPORTS_SUBDIR: &str = "reports";
+const REPORT_PREFIX: &str = "tool-reports-";
+const REPORT_SUFFIX: &str = ".jsonl.zst";
 const QUEUE_CAPACITY: usize = 256;
 /// 追加单帧使用较快级别；整块重写合并使用更高压缩率级别。
 const ZSTD_APPEND_LEVEL: i32 = 3;
@@ -540,7 +542,81 @@ fn collect_command(
 
 /// 月度分片路径：`$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`。
 pub fn report_month_path(reports_dir: &Path, month: &str) -> PathBuf {
-    reports_dir.join(format!("tool-reports-{month}.jsonl.zst"))
+    reports_dir.join(format!("{REPORT_PREFIX}{month}{REPORT_SUFFIX}"))
+}
+
+fn report_lock_path(reports_dir: &Path, month: &str) -> PathBuf {
+    reports_dir.join(format!(".{REPORT_PREFIX}{month}.lock"))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ToolReportMonth {
+    pub months: Vec<String>,
+    pub month: String,
+    pub records: Vec<ToolReportRecord>,
+    pub had_damage: bool,
+}
+
+fn valid_report_month(month: &str) -> bool {
+    let [a, b, c, d, b'-', e, f] = month.as_bytes() else {
+        return false;
+    };
+    [a, b, c, d].into_iter().all(u8::is_ascii_digit)
+        && matches!((*e, *f), (b'0', b'1'..=b'9') | (b'1', b'0'..=b'2'))
+}
+
+/// 只读一个 UTC 月份并列出可切换月份，采集开关不影响历史读取。
+pub fn read_report_month(moc_home: &Path, month: Option<&str>) -> std::io::Result<ToolReportMonth> {
+    use std::io::ErrorKind;
+
+    if month.is_some_and(|month| !valid_report_month(month)) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "Invalid report month",
+        ));
+    }
+    let (_, current) = format_utc_and_month(now_ms());
+    let month = month.unwrap_or(&current).to_owned();
+    let reports_dir = moc_home.join(REPORTS_SUBDIR);
+    let mut months = vec![current, month.clone()];
+    match fs::read_dir(&reports_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name();
+                if let Some(month) = name
+                    .to_str()
+                    .and_then(|name| name.strip_prefix(REPORT_PREFIX))
+                    .and_then(|name| name.strip_suffix(REPORT_SUFFIX))
+                    .filter(|month| valid_report_month(month))
+                    && entry.file_type()?.is_file()
+                {
+                    months.push(month.to_owned());
+                }
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    months.sort_unstable_by(|a, b| b.cmp(a));
+    months.dedup();
+
+    // 避免把正在写入的压缩帧当成损坏。复制来的归档可能没有锁文件，仍可直接读取。
+    let _lock = match File::open(report_lock_path(&reports_dir, &month)) {
+        Ok(file) => {
+            fs4::FileExt::lock_shared(&file)?;
+            Some(file)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let (records, had_damage) = read_report_file(&report_month_path(&reports_dir, &month))?;
+    Ok(ToolReportMonth {
+        months,
+        month,
+        records,
+        had_damage,
+    })
 }
 
 /// 读取一个 `.jsonl.zst` 月度文件中的所有完整记录；返回 `(记录列表, 是否遇到损坏尾帧/坏行)`。
@@ -607,7 +683,7 @@ fn persist_month_batch(
     fs::create_dir_all(reports_dir)?;
 
     // 跨进程排他锁，防止多个并发 moc 实例写入同一月度文件时互相踩踏。
-    let lock_path = reports_dir.join(format!(".tool-reports-{month}.lock"));
+    let lock_path = report_lock_path(reports_dir, month);
     let lock_file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1071,6 +1147,44 @@ mod tests {
 
         assert_eq!(records[2].tool, "grep");
         assert_eq!(records[2].occurrences, 1);
+    }
+
+    #[test]
+    fn monthly_snapshot_reads_history_with_the_original_counts() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(
+            read_report_month(home.path(), None)
+                .unwrap()
+                .records
+                .is_empty()
+        );
+
+        let reports = home.path().join(REPORTS_SUBDIR);
+        let month = "2025-11";
+        let mut record = sample_record(
+            "edit",
+            ReportKind::Failure,
+            ReportSeverity::High,
+            "stale anchor",
+            1_762_041_600_000,
+            "gpt-5",
+        );
+        record.occurrences = 4;
+        persist_month_batch(&reports, month, vec![record.clone()], 0).unwrap();
+        fs::write(report_month_path(&reports, "2025-13"), []).unwrap();
+
+        let snapshot = read_report_month(home.path(), Some(month)).unwrap();
+        assert_eq!(snapshot.month, month);
+        assert!(snapshot.months.iter().any(|value| value == month));
+        assert!(!snapshot.months.iter().any(|value| value == "2025-13"));
+        assert!(!snapshot.had_damage);
+        assert_eq!(snapshot.records, vec![record]);
+        assert_eq!(
+            read_report_month(home.path(), Some("../2025-11"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput,
+        );
     }
 
     #[test]

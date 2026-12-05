@@ -37,6 +37,7 @@ export default defineConfig({
       "/commands.json": "http://127.0.0.1:7432",
       "/features.json": "http://127.0.0.1:7432",
       "/doctor.json": "http://127.0.0.1:7432",
+      "/reports.json": "http://127.0.0.1:7432",
       "/procstats.json": "http://127.0.0.1:7432",
       "/fs/raw": "http://127.0.0.1:7432",
       "/uploads": "http://127.0.0.1:7432",

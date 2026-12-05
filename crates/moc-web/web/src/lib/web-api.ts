@@ -3,8 +3,12 @@
 
 import { accessToken } from "@/protocol/client";
 
-async function apiFetch<T>(path: string): Promise<T> {
-  const response = await fetch(`${path}?token=${encodeURIComponent(accessToken ?? "")}`);
+async function apiFetch<T>(
+  path: string,
+  params: Record<string, string> = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch(authedUrl(path, params), { signal });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return (await response.json()) as T;
 }
@@ -54,6 +58,46 @@ export type ProcStats = {
 };
 
 export const fetchProcStats = () => apiFetch<ProcStats>("/procstats.json");
+
+export type ReportSeverity = "high" | "medium" | "low";
+export type ReportKind = "failure" | "usability" | "error_message" | "missing_capability" | "other";
+
+export type ToolReport = {
+  fingerprint: string;
+  occurrences: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  last_seen_ms: number;
+  tool: string;
+  tool_origin: "builtin" | "mcp" | "plugin" | "unknown";
+  kind: ReportKind;
+  severity: ReportSeverity;
+  error_code?: string;
+  summary: string;
+  cause?: string;
+  suggestion?: string;
+  moc_version: string;
+  os: string;
+  arch: string;
+  provider: string;
+  model: string;
+  thinking?: string;
+  engine: string;
+  mode: string;
+  subagent: boolean;
+  role?: string;
+};
+
+export type ReportMonth = {
+  months: string[];
+  month: string;
+  records: ToolReport[];
+  had_damage: boolean;
+};
+
+export function fetchReportMonth(month: string, signal: AbortSignal): Promise<ReportMonth> {
+  return apiFetch<ReportMonth>("/reports.json", month ? { month } : {}, signal);
+}
 
 // ---------- /fs/raw 与 /pty：令牌拼 query，与 /ws 同一套校验 ----------
 

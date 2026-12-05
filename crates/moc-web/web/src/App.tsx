@@ -40,6 +40,7 @@ import "@/store/connection";
 import "@/store/dispatch";
 
 const ImagePlaygroundApp = lazy(() => import("@/components/image-playground/playground-app"));
+const ReportsPage = lazy(() => import("@/components/reports/reports-page"));
 
 const EMPTY_FOCUS_STACK: readonly string[] = [];
 
@@ -50,6 +51,7 @@ export function App() {
 
   const route = useRoute();
   const inPlayground = route === "image";
+  const needsDraft = route === "agent" || route === "plugins";
 
   const toolsSession = useUi((state) => state.toolsSession);
   const featuresOpen = useUi((state) => state.features);
@@ -81,8 +83,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!active && !inPlayground) createQuickSession();
-  }, [active, inPlayground]);
+    if (!active && needsDraft) createQuickSession();
+  }, [active, needsDraft]);
 
   useEffect(() => {
     if (route === "agent" && active && active !== "draft-session") {
@@ -140,6 +142,21 @@ export function App() {
         </Suspense>
       ) : route === "plugins" ? (
         <AppFrame main={<PluginsPage />} rightbar={null} />
+      ) : route === "reports" ? (
+        <AppFrame
+          main={
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center">
+                  <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                </div>
+              }
+            >
+              <ReportsPage />
+            </Suspense>
+          }
+          rightbar={null}
+        />
       ) : (
         <>
           <AppFrame

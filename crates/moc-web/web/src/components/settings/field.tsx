@@ -2,7 +2,13 @@
 // 显示规则：当前范围显式写过的值是输入框内容，继承值 / 默认值作为占位提示；
 // 清空或点「重置」删除该键，回落到上一层。
 
-import { CheckIcon, ChevronDownIcon, Loader2Icon, RotateCcwIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  Loader2Icon,
+  RotateCcwIcon,
+} from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +24,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { type MsgKey, useT } from "@/lib/i18n";
+import { navigate } from "@/lib/route";
 import { choiceDisplay, choiceValue, formatField, getPath, parseField } from "@/lib/settings-doc";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
@@ -28,6 +35,7 @@ import type {
   ConfigReply,
   SettingsDocument,
 } from "@/protocol/types";
+import { useUi } from "@/store/ui";
 import {
   ApiKeyInput,
   EndpointEditor,
@@ -751,7 +759,21 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
     );
   } else if (kind.type === "bool") {
     editor = (
-      <div className="flex justify-end">
+      <div className="flex items-center justify-end gap-3">
+        {field.path.join(".") === "tools.report.enabled" && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              useUi.getState().set({ settings: { open: false } });
+              navigate("reports");
+            }}
+          >
+            {t("reports.open")}
+            <ArrowRightIcon aria-hidden="true" />
+          </Button>
+        )}
         <Switch
           checked={Boolean(overridden ? explicit : fallback)}
           onCheckedChange={(checked) => void writeField(field.path, checked)}

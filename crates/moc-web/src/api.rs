@@ -1,15 +1,42 @@
 //! WebUI 的进程内 JSON 端点：数据只在 `moc web` 进程里现取（procstats 环形
-//! 缓冲、特性注册表、平台探测），不进 JSON-RPC 协议表——TUI/CLI 在本进程内
-//! 直接读同一份数据。三条路由都挂令牌保护（暴露进程资源与路径信息）。
+//! 缓冲、特性注册表、平台探测、工具报告），不进 JSON-RPC 协议表。端点均受令牌保护。
 
 use std::time::Instant;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use moc_core::tools::report::read_report_month;
 use moc_protocol::features::{FEATURES, FeatureFlag, FlagToggle};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::AppState;
+
+#[derive(Deserialize)]
+pub(crate) struct ReportsQuery {
+    month: Option<String>,
+}
+
+/// `/reports.json`：返回月份索引与所选月份的本地快照。
+pub(crate) async fn reports(
+    State(state): State<AppState>,
+    Query(query): Query<ReportsQuery>,
+) -> Response {
+    let home = state.core.config_home();
+    match tokio::task::spawn_blocking(move || read_report_month(&home, query.month.as_deref()))
+        .await
+    {
+        Ok(Ok(report)) => ([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response(),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            StatusCode::BAD_REQUEST.into_response()
+        }
+        error => {
+            tracing::warn!(?error, "读取工具报告失败");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
 
 /// `/features.json`：特性注册表 + 有效状态；与 TUI `/features` 同一份事实。
 #[derive(Serialize)]
