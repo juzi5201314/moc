@@ -2,10 +2,12 @@
 // 各 kind 的动态元信息按需订阅，避免无关 store 更新引起整条标签条重渲染。
 
 import {
+  AppWindowIcon,
   BotIcon,
   FileDiffIcon,
   GitCompareArrowsIcon,
   GlobeIcon,
+  ListChecksIcon,
   ListTodoIcon,
   MessagesSquareIcon,
   NetworkIcon,
@@ -20,6 +22,12 @@ import { ChangesTabView, DiffTabView } from "@/components/panels/diff-panel";
 import { BtwTab } from "@/components/panels/inspector-tabs";
 import { JobsPanel } from "@/components/panels/jobs-panel";
 import { WorkflowRunsPanel, WorkflowRunTabView } from "@/components/workflow/workflow-run-panel";
+import {
+  artifactKindOf,
+  findArtifactContextTitle,
+  planIdFromUri,
+  resolveArtifactTitle,
+} from "@/lib/artifacts";
 import { FileTypeIcon } from "@/lib/file-icon";
 import { useT } from "@/lib/i18n";
 import { useBrowser } from "@/store/browser";
@@ -68,12 +76,48 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
   const draftCwd = useSessions((state) => (isDraft ? state.draftSession?.cwd : undefined));
   const effectiveCwd = cwd ?? draftCwd;
 
-  // file 脏状态
+  // file 脏状态与面向用户会话工件的自然语言标题源
   const fileKey = ref.kind === "file" ? targetKey(ref.target) : null;
+  const userArtifactUri =
+    ref.kind === "file" && ref.target.kind === "resource" && artifactKindOf(ref.target.uri)
+      ? ref.target.uri
+      : null;
+  const userArtifactKind = userArtifactUri ? artifactKindOf(userArtifactUri) : null;
+  const artifactPlanId = userArtifactUri ? planIdFromUri(userArtifactUri) : null;
   const fileDirty = useFiles((state) => {
     if (!fileKey) return false;
     const item = state.bySession[sessionId]?.tabs.find((tab) => targetKey(tab.target) === fileKey);
     return Boolean(item && item.draft !== undefined && item.draft !== item.content);
+  });
+  const resourceTitle = useFiles((state) =>
+    userArtifactUri ? state.bySession[sessionId]?.resourceTitles?.[userArtifactUri] : undefined,
+  );
+  const resourceContent = useFiles((state) => {
+    if (!userArtifactUri || !fileKey) return undefined;
+    return state.bySession[sessionId]?.tabs.find((tab) => targetKey(tab.target) === fileKey)
+      ?.content;
+  });
+  const artifactPlanTitle = useTranscript((state) =>
+    artifactPlanId
+      ? state.bySession[sessionId]?.plans.find((plan) => plan.plan_id === artifactPlanId)?.title
+      : undefined,
+  );
+  // 仅返回单条字符串，让 Zustand 用 Object.is 过滤流式正文更新，避免无关重渲染。
+  const widgetFenceTitle = useTranscript((state) => {
+    if (!userArtifactUri || userArtifactKind !== "widget") return undefined;
+    return findArtifactContextTitle(
+      state.bySession[sessionId]?.blocks,
+      userArtifactUri,
+      userArtifactKind,
+    ).widgetFenceTitle;
+  });
+  const artifactLinkLabel = useTranscript((state) => {
+    if (!userArtifactUri || !userArtifactKind || userArtifactKind === "plan") return undefined;
+    return findArtifactContextTitle(
+      state.bySession[sessionId]?.blocks,
+      userArtifactUri,
+      userArtifactKind,
+    ).linkLabel;
   });
 
   // terminal 元信息
@@ -141,9 +185,29 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
       const raw = ref.target.kind === "fs" ? ref.target.path : ref.target.uri;
       const name = basenameOf(raw);
       const display = ref.target.kind === "fs" ? relativeToCwd(raw, effectiveCwd) : raw;
+      const title = userArtifactUri
+        ? resolveArtifactTitle({
+            uri: userArtifactUri,
+            name,
+            kind: userArtifactKind ?? undefined,
+            planTitle: artifactPlanTitle,
+            backendTitle: resourceTitle,
+            content: resourceContent,
+            widgetFenceTitle,
+            linkLabel: artifactLinkLabel,
+          })
+        : name;
+      const icon =
+        userArtifactKind === "plan" ? (
+          <ListChecksIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : userArtifactKind === "widget" ? (
+          <AppWindowIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <FileTypeIcon name={name} className="size-3.5 shrink-0" />
+        );
       return {
-        icon: <FileTypeIcon name={name} className="size-3.5 shrink-0" />,
-        title: name,
+        icon,
+        title,
         tooltip: display,
         dirty: fileDirty,
         copyText: display,

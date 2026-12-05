@@ -8,6 +8,7 @@ use super::ResourceListing;
 use super::artifact_shape;
 use super::completion::tool_documentation;
 use super::resource_scheme;
+use super::title::extract_file_title;
 use crate::resources::InternalUri;
 use crate::resources::ResourceScheme;
 use std::fs;
@@ -58,6 +59,7 @@ pub fn list(context: &ResourceContext<'_>, input: &str) -> Result<ResourceListin
                 .map(|(name, description)| ListedEntry {
                     uri: format!("tool://{name}"),
                     name: name.to_owned(),
+                    title: None,
                     is_dir: false,
                     size: None,
                     modified_ms: None,
@@ -99,12 +101,12 @@ pub(super) fn list_artifact(
     }
     let uri = InternalUri::parse(input)
         .map_err(|error| ResourceError::new("E_ARTIFACT_URI", error.message))?;
-    let (prefix, root) = match uri.authority() {
-        "jobs" => ("artifact://jobs/", context.paths.jobs()),
-        "outputs" => ("artifact://outputs/", context.paths.outputs()),
-        "artifacts" => ("artifact://artifacts/", context.paths.artifacts()),
-        "widgets" => ("artifact://widgets/", context.paths.widgets()),
-        "browser" => ("artifact://browser/", context.paths.browser()),
+    let (prefix, root, extract_titles) = match uri.authority() {
+        "jobs" => ("artifact://jobs/", context.paths.jobs(), false),
+        "outputs" => ("artifact://outputs/", context.paths.outputs(), false),
+        "artifacts" => ("artifact://artifacts/", context.paths.artifacts(), true),
+        "widgets" => ("artifact://widgets/", context.paths.widgets(), true),
+        "browser" => ("artifact://browser/", context.paths.browser(), false),
         _ => return Err(ResourceError::new("E_ARTIFACT_URI", artifact_shape())),
     };
     if !uri.segments().is_empty() {
@@ -112,7 +114,14 @@ pub(super) fn list_artifact(
     }
     Ok(directory_entries(prefix, &root)
         .into_iter()
-        .map(ListedEntry::from)
+        .map(|row| {
+            let title = extract_titles
+                .then(|| extract_file_title(&root.join(&row.name)))
+                .flatten();
+            let mut entry = ListedEntry::from(row);
+            entry.title = title;
+            entry
+        })
         .collect())
 }
 
@@ -126,11 +135,17 @@ pub(super) fn list_local(
             "local supports only local:// listing",
         ));
     }
-    // 与 resolve_local 同一份规则：只列 `*.md` 计划文件。
-    Ok(directory_entries("local://", &context.paths.plans())
+    // 与 resolve_local 同一份规则：只列 `*.md` 计划文件，并顺手提取文档标题供无 PlanInfo 回退。
+    let root = context.paths.plans();
+    Ok(directory_entries("local://", &root)
         .into_iter()
         .filter(|row| row.name.ends_with(".md"))
-        .map(ListedEntry::from)
+        .map(|row| {
+            let title = extract_file_title(&root.join(&row.name));
+            let mut entry = ListedEntry::from(row);
+            entry.title = title;
+            entry
+        })
         .collect())
 }
 
@@ -153,6 +168,7 @@ pub(super) fn list_history(
         entries.push(ListedEntry {
             uri: "history://transcript".to_owned(),
             name: "transcript".to_owned(),
+            title: None,
             is_dir: false,
             size: None,
             modified_ms: metadata.modified().ok().and_then(to_ms),
@@ -164,6 +180,7 @@ pub(super) fn list_history(
         entries.push(ListedEntry {
             uri: "history://raw".into(),
             name: "raw".into(),
+            title: None,
             is_dir: false,
             size: Some(metadata.len()),
             modified_ms: metadata.modified().ok().and_then(to_ms),
@@ -191,6 +208,7 @@ pub(super) fn list_skill(
             .map(|skill| ListedEntry {
                 uri: format!("skill://{}", skill.name),
                 name: skill.name.clone(),
+                title: None,
                 is_dir: true,
                 size: None,
                 modified_ms: None,
@@ -247,6 +265,7 @@ pub(super) fn list_skill(
             entries.push(ListedEntry {
                 uri: child_uri,
                 name,
+                title: None,
                 is_dir: true,
                 size: None,
                 modified_ms: None,
@@ -258,6 +277,7 @@ pub(super) fn list_skill(
             entries.push(ListedEntry {
                 uri: child_uri,
                 name,
+                title: None,
                 is_dir: false,
                 size: Some(metadata.len()),
                 modified_ms: metadata.modified().ok().and_then(to_ms),

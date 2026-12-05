@@ -90,7 +90,7 @@ impl Topic {
                 "   ...HTML/CSS/JS...\n",
                 "   ```\n",
                 "   Use a 4-backtick fence (````widget ...) if the body contains triple backticks.\n",
-                "2. Session artifact (preferred for substantial or iteratively refined widgets): create/update `artifact://widgets/<name>.html` using `write` and `edit` (single ASCII filename ending in `.html`, session-private, never pollutes the user's workspace or bloats chat history), then either:\n",
+                "2. Session artifact (preferred for substantial or iteratively refined widgets): create/update `artifact://widgets/<name>.html` using `write` and `edit` (single ASCII filename ending in `.html`, session-private, never pollutes the user's workspace or bloats chat history; include a concise `<title>` in the user's language for UI listings), then either:\n",
                 "   - Embed inline (when compact, <=450px tall): emit an empty fence:\n",
                 "     ```widget src=\"artifact://widgets/<name>.html\" title=\"...\"\n",
                 "     ```\n",

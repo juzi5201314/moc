@@ -130,6 +130,7 @@ pub(super) async fn resource_list(
             .map(|entry| moc_protocol::ResourceListEntry {
                 uri: entry.uri,
                 name: entry.name,
+                title: entry.title,
                 kind: if entry.is_dir {
                     FsEntryKind::Dir
                 } else {

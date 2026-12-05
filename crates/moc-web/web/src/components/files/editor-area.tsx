@@ -36,6 +36,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { extractTitleFromContent, humanizeFilename } from "@/lib/artifacts";
 import type { FileTarget } from "@/lib/file-target";
 import { useI18n, useT } from "@/lib/i18n";
 import { useIsDark } from "@/lib/use-dark";
@@ -174,8 +175,13 @@ function FileView({
   };
   const exportWidgetHtml = () => {
     if (!tab.content) return;
+    const rawName = tabTitle(tab);
+    const widgetTitle =
+      (tab.target.kind === "resource"
+        ? extractTitleFromContent(tab.target.uri, tab.content)
+        : undefined) ?? humanizeFilename(rawName);
     const html = buildStandaloneHtml(tab.content, {
-      title: tabTitle(tab),
+      title: widgetTitle,
       dark,
       tokens: readWidgetTokens(dark),
       lang: locale === "zh" ? "zh-CN" : "en",
@@ -186,7 +192,7 @@ function FileView({
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = sanitizeFilename(tabTitle(tab));
+    link.download = sanitizeFilename(widgetTitle);
     document.body.append(link);
     link.click();
     link.remove();

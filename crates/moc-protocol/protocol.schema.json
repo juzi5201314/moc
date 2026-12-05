@@ -6083,7 +6083,7 @@
           ]
         },
         "name": {
-          "description": "展示名。",
+          "description": "展示名（文件名或命名空间名）。",
           "type": "string"
         },
         "size": {
@@ -6092,6 +6092,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "从内容头部提取的自然语言标题（计划、交互组件与用户交付工件）；无法提取时省略。",
+          "type": [
+            "string",
             "null"
           ]
         },

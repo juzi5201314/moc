@@ -40,6 +40,7 @@ export type TreeNode = {
   showHidden?: boolean;
   /** 本次列举失败时的错误文本。 */
   error?: string;
+  title?: string | null;
   description?: string | null;
 };
 
@@ -77,6 +78,8 @@ export type SessionFiles = {
   expanded: Record<string, boolean>;
   /** key → 节点缓存；根目录 key 是 cwd 或 ""。 */
   nodes: Record<string, TreeNode>;
+  /** 面向用户资源的自然语言标题缓存（uri → title），由 resource/list 填充供标签条与 Overview 共用。 */
+  resourceTitles?: Record<string, string>;
   /** 各目录是否正在加载。 */
   loading: Record<string, boolean>;
   /** 打开的标签（按顺序）。 */
@@ -109,6 +112,7 @@ const EMPTY_SESSION: SessionFiles = {
   root: "workspace",
   expanded: {},
   nodes: {},
+  resourceTitles: {},
   loading: {},
   tabs: [],
   stackedView: "tree",
@@ -136,6 +140,31 @@ export function setFileRoot(sessionId: string, root: "workspace" | "session"): v
 
 export function setStackedView(sessionId: string, view: "tree" | "editor"): void {
   patch(sessionId, (files) => ({ ...files, stackedView: view }));
+}
+
+/** 记住服务端从资源头部提取的自然语言标题；仅在有实质变更时写入，避免多余重渲染。 */
+export function rememberResourceTitles(
+  sessionId: string,
+  entries: ReadonlyArray<{ uri: string; title?: string | null }>,
+): void {
+  const existing = session(useFiles.getState(), sessionId).resourceTitles ?? {};
+  let changed = false;
+  for (const entry of entries) {
+    const title = entry.title?.trim();
+    if (title && existing[entry.uri] !== title) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return;
+  patch(sessionId, (files) => {
+    const next = { ...files.resourceTitles };
+    for (const entry of entries) {
+      const title = entry.title?.trim();
+      if (title) next[entry.uri] = title;
+    }
+    return { ...files, resourceTitles: next };
+  });
 }
 
 export function patchFileTab(sessionId: string, key: string, update: Partial<OpenFile>): void {
@@ -168,6 +197,7 @@ function nodeFromResource(entry: ResourceListResult["entries"][number]): TreeNod
     key: entry.uri,
     name: entry.name,
     kind: entry.kind,
+    title: entry.title,
     description: entry.description,
   };
 }
@@ -201,6 +231,7 @@ export async function loadDir(sessionId: string, root: FileRoot, key: string): P
         uri: key,
       });
       children = result.entries.map(nodeFromResource);
+      rememberResourceTitles(sessionId, result.entries);
     }
     if (!isCurrent() || !isLatest()) return [];
     patch(sessionId, (files) => {

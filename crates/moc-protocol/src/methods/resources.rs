@@ -119,8 +119,11 @@ pub struct ResourceListParams {
 pub struct ResourceListEntry {
     /// 子项 URI：`kind == "dir"` 可继续 `resource/list`，`"file"` 可 `resource/read`。
     pub uri: String,
-    /// 展示名。
+    /// 展示名（文件名或命名空间名）。
     pub name: String,
+    /// 从内容头部提取的自然语言标题（计划、交互组件与用户交付工件）；无法提取时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub kind: FsEntryKind,
     /// 字节数；仅文件有值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,6 +230,7 @@ mod tests {
             entries: vec![ResourceListEntry {
                 uri: "skill://demo/SKILL.md".into(),
                 name: "SKILL.md".into(),
+                title: None,
                 kind: FsEntryKind::File,
                 size: Some(4),
                 modified_ms: None,

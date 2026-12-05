@@ -4,11 +4,14 @@
 // 以及会话 Artifacts（Plans 与 artifact:// 工件，无内容时整段隐藏）。
 
 import {
+  AppWindowIcon,
+  DatabaseIcon,
   FileCode2Icon,
   FileTextIcon,
   FolderIcon,
   GitCompareArrowsIcon,
   GlobeIcon,
+  ImageIcon,
   ListChecksIcon,
   ListTodoIcon,
   Loader2Icon,
@@ -34,6 +37,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  type ArtifactSubtype,
+  classifyArtifact,
+  collectSessionArtifactTitles,
+  resolveArtifactTitle,
+} from "@/lib/artifacts";
 import { formatDuration } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import {
@@ -51,7 +60,7 @@ import type {
   ResourceListResult,
 } from "@/protocol/types";
 import { selectFeatures, useConnection } from "@/store/connection";
-import { openFile } from "@/store/files";
+import { openFile, rememberResourceTitles } from "@/store/files";
 import { usePanel } from "@/store/panel";
 import {
   focusSubagentInMain,
@@ -81,13 +90,53 @@ function useLiveNow(active: boolean): number {
   return now;
 }
 
+type RawResourceArtifact = {
+  uri: string;
+  name: string;
+  title?: string | null;
+  kind: "widget" | "artifact";
+  modifiedMs?: number | null;
+};
+
 type ArtifactEntry = {
   key: string;
   uri: string;
-  name: string;
+  label: string;
   kind: "plan" | "widget" | "artifact";
+  subtype?: ArtifactSubtype;
   meta?: string;
 };
+
+function artifactSubtypeLabel(subtype: ArtifactSubtype, t: ReturnType<typeof useT>): string {
+  switch (subtype) {
+    case "doc":
+      return t("ov.artifact_doc");
+    case "image":
+      return t("ov.artifact_image");
+    case "data":
+      return t("ov.artifact_data");
+    case "code":
+      return t("ov.artifact_code");
+    case "other":
+      return t("ov.artifact");
+  }
+}
+
+function ArtifactIcon({ item }: { item: ArtifactEntry }) {
+  const cls = "size-4 shrink-0 text-muted-foreground";
+  if (item.kind === "plan") return <ListChecksIcon className={cls} />;
+  if (item.kind === "widget") return <AppWindowIcon className={cls} />;
+  switch (item.subtype) {
+    case "image":
+      return <ImageIcon className={cls} />;
+    case "data":
+      return <DatabaseIcon className={cls} />;
+    case "code":
+      return <FileCode2Icon className={cls} />;
+    default:
+      return <FileTextIcon className={cls} />;
+  }
+}
 
 export function OverviewPanel({ sessionId }: { sessionId: string }) {
   const t = useT();
@@ -104,7 +153,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
 
   const [roles, setRoles] = useState<AgentListResult["roles"]>([]);
   const [fetchedAgents, setFetchedAgents] = useState<AgentInfo[]>([]);
-  const [resourceEntries, setResourceEntries] = useState<ArtifactEntry[]>([]);
+  const [resourceEntries, setResourceEntries] = useState<RawResourceArtifact[]>([]);
   const [loading, setLoading] = useState(false);
   const [spawnDraft, setSpawnDraft] = useState<string | null>(null);
   const [roleName, setRoleName] = useState("");
@@ -160,29 +209,85 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
     [terminals],
   );
 
+  // 仅在浮层打开时扫描正文提取 widget 围栏 title 与 Markdown 链接/图片自然语言描述。
+  const sessionArtifactTitles = useMemo(
+    () =>
+      open ? collectSessionArtifactTitles(view?.blocks) : collectSessionArtifactTitles(undefined),
+    [open, view?.blocks],
+  );
+
   // 合并当前会话 Plans 与 artifact://artifacts / artifact://widgets，空时隐藏整个区块。
+  // Plans 置顶（待审与草稿优先、其余按版本最新在前）；其余工件按最近修改时间倒序排列。
   const artifacts = useMemo<ArtifactEntry[]>(() => {
     const out: ArtifactEntry[] = [];
-    for (const plan of view?.plans ?? []) {
+    const plans = [...(view?.plans ?? [])];
+    const planRank = (status: string) =>
+      status === "submitted" ? 0 : status === "draft" ? 1 : status === "approved" ? 2 : 3;
+    plans.sort((a, b) => {
+      const rankDiff = planRank(a.status) - planRank(b.status);
+      if (rankDiff !== 0) return rankDiff;
+      return (b.version ?? 0) - (a.version ?? 0);
+    });
+    for (const plan of plans) {
       const statusLabel =
         plan.status === "submitted"
           ? t("ov.plan_pending")
-          : plan.status === "approved"
-            ? t("ov.plan_approved")
-            : t("ov.plan_rejected");
+          : plan.status === "draft"
+            ? t("ov.plan_draft")
+            : plan.status === "approved"
+              ? t("ov.plan_approved")
+              : t("ov.plan_rejected");
       out.push({
         key: `plan:${plan.plan_id}`,
         uri: plan.path,
-        name: plan.title || `${plan.plan_id}.md`,
+        label: resolveArtifactTitle({
+          uri: plan.path,
+          name: `${plan.plan_id}.md`,
+          kind: "plan",
+          planTitle: plan.title,
+        }),
         kind: "plan",
         meta: statusLabel,
       });
     }
-    for (const entry of resourceEntries) {
-      out.push(entry);
+
+    const sortedResources = [...resourceEntries]
+      .map((entry) => {
+        const subtype = entry.kind === "artifact" ? classifyArtifact(entry.name) : undefined;
+        const label = resolveArtifactTitle({
+          uri: entry.uri,
+          name: entry.name,
+          kind: entry.kind,
+          backendTitle: entry.title,
+          widgetFenceTitle:
+            entry.kind === "widget" ? sessionArtifactTitles.widgetTitles.get(entry.uri) : undefined,
+          linkLabel: sessionArtifactTitles.linkLabels.get(entry.uri),
+        });
+        return {
+          entry,
+          subtype,
+          label,
+        };
+      })
+      .sort((a, b) => {
+        const timeDiff = (b.entry.modifiedMs ?? 0) - (a.entry.modifiedMs ?? 0);
+        if (timeDiff !== 0) return timeDiff;
+        return a.label.localeCompare(b.label);
+      });
+
+    for (const { entry, subtype, label } of sortedResources) {
+      out.push({
+        key: entry.uri,
+        uri: entry.uri,
+        label,
+        kind: entry.kind,
+        subtype,
+        meta:
+          entry.kind === "widget" ? t("ov.widget") : artifactSubtypeLabel(subtype ?? "other", t),
+      });
     }
     return out;
-  }, [view?.plans, resourceEntries, t]);
+  }, [view?.plans, resourceEntries, sessionArtifactTitles, t]);
 
   const refresh = useCallback(async () => {
     if (isDraft) return;
@@ -207,7 +312,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
         setRoles(agentList.roles);
         setFetchedAgents(agentList.agents);
       }
-      const nextResources: ArtifactEntry[] = [];
+      const nextResources: RawResourceArtifact[] = [];
       const pushResources = (
         entries: ResourceListEntry[] | undefined,
         kind: "artifact" | "widget",
@@ -215,21 +320,22 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
         for (const entry of entries ?? []) {
           if (entry.kind !== "file") continue;
           nextResources.push({
-            key: entry.uri,
             uri: entry.uri,
             name: entry.name,
+            title: entry.title,
             kind,
-            meta: kind === "widget" ? t("ov.widget") : t("ov.artifact"),
+            modifiedMs: entry.modified_ms,
           });
         }
       };
       pushResources(artList?.entries, "artifact");
       pushResources(widgetList?.entries, "widget");
+      rememberResourceTitles(sessionId, nextResources);
       setResourceEntries(nextResources);
     } finally {
       setLoading(false);
     }
-  }, [isDraft, sessionId, t]);
+  }, [isDraft, sessionId]);
 
   // 会话切换时重置本地快照并关闭浮层，避免跨会话串数据。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 依赖 sessionId 触发跨会话状态重置
@@ -643,14 +749,8 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
                     className={shortcutRow}
                     title={item.uri}
                   >
-                    {item.kind === "plan" ? (
-                      <ListChecksIcon className="size-4 shrink-0 text-muted-foreground" />
-                    ) : item.kind === "widget" ? (
-                      <FileCode2Icon className="size-4 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                    <ArtifactIcon item={item} />
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
                     {item.meta && (
                       <span className="shrink-0 text-2xs text-text-tertiary">{item.meta}</span>
                     )}

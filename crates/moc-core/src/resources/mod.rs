@@ -596,6 +596,7 @@ use completion::skill_candidates;
 use completion::tool_candidates;
 use completion::tool_documentation;
 mod listing;
+mod title;
 use listing::checked_child;
 use listing::directory_rows;
 use listing::file_count;
@@ -653,6 +654,7 @@ pub struct ResourceListing {
 pub struct ListedEntry {
     pub uri: String,
     pub name: String,
+    pub title: Option<String>,
     pub is_dir: bool,
     pub size: Option<u64>,
     pub modified_ms: Option<u64>,
@@ -664,6 +666,7 @@ impl ListedEntry {
         Self {
             uri: uri.to_owned(),
             name: uri.to_owned(),
+            title: None,
             is_dir: true,
             size: None,
             modified_ms: None,
@@ -677,6 +680,7 @@ impl From<DirRow> for ListedEntry {
         Self {
             uri: row.uri,
             name: row.name,
+            title: None,
             is_dir: false,
             size: Some(row.size),
             modified_ms: to_ms(row.modified),

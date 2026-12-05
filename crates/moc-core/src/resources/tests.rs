@@ -852,3 +852,98 @@ fn inspect_accepts_concrete_references_only() {
         );
     }
 }
+
+/// 面向用户的工件列举自动从文件头提取自然语言标题，过程日志等目录不做嗅探。
+#[test]
+fn list_extracts_natural_language_titles_for_user_facing_artifacts() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = test_paths(root.path());
+    fs::create_dir_all(paths.artifacts()).unwrap();
+    fs::create_dir_all(paths.widgets()).unwrap();
+    fs::create_dir_all(paths.plans()).unwrap();
+    fs::create_dir_all(paths.jobs()).unwrap();
+
+    fs::write(
+        paths.artifacts().join("frontmatter.md"),
+        "---\ntitle: \"架构评审总结\"\n---\n# 忽略正文标题\n",
+    )
+    .unwrap();
+    fs::write(
+        paths.artifacts().join("heading.md"),
+        "```md\n# 代码块里的伪标题\n```\n\n# 状态栏 **重构** 与 `[API](https://example.com)` #\n",
+    )
+    .unwrap();
+    fs::write(
+        paths.artifacts().join("chart.svg"),
+        "<svg aria-label=\"性能对比图\"><rect /></svg>",
+    )
+    .unwrap();
+    fs::write(
+        paths.artifacts().join("metrics.json"),
+        format!(
+            "{{\"title\": \"基准测试汇总\", \"payload\": \"{}\"}}",
+            "x".repeat(5000)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        paths.artifacts().join("raw.png"),
+        [0x89, b'P', b'N', b'G', 0, 1],
+    )
+    .unwrap();
+    fs::write(
+        paths.widgets().join("session-status-layouts.html"),
+        "<!doctype html><html><head><title>会话状态栏 &amp; 布局对比</title></head><body><h1>忽略</h1></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        paths.widgets().join("h1-only.html"),
+        "<div><h1><span>实时</span>监控面板</h1></div>",
+    )
+    .unwrap();
+    fs::write(paths.plans().join("plan_1.md"), "# 认证模块改造计划\n").unwrap();
+    fs::write(paths.jobs().join("job_1.log"), "# not extracted\n").unwrap();
+
+    let sessions = SessionTable::new(root.path().join("sessions"), false);
+    let skills = SkillIndex::empty();
+    let context = context_of(&paths, root.path(), &skills, &sessions);
+
+    let artifacts = list(&context, "artifact://artifacts").unwrap();
+    let art_titles: std::collections::HashMap<_, _> = artifacts
+        .entries
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.title.as_deref()))
+        .collect();
+    assert_eq!(
+        art_titles.get("frontmatter.md"),
+        Some(&Some("架构评审总结"))
+    );
+    assert_eq!(
+        art_titles.get("heading.md"),
+        Some(&Some("状态栏 重构 与 API"))
+    );
+    assert_eq!(art_titles.get("chart.svg"), Some(&Some("性能对比图")));
+    assert_eq!(art_titles.get("metrics.json"), Some(&Some("基准测试汇总")));
+    assert_eq!(art_titles.get("raw.png"), Some(&None));
+
+    let widgets = list(&context, "artifact://widgets").unwrap();
+    let widget_titles: std::collections::HashMap<_, _> = widgets
+        .entries
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.title.as_deref()))
+        .collect();
+    assert_eq!(
+        widget_titles.get("session-status-layouts.html"),
+        Some(&Some("会话状态栏 & 布局对比"))
+    );
+    assert_eq!(
+        widget_titles.get("h1-only.html"),
+        Some(&Some("实时监控面板"))
+    );
+
+    let local = list(&context, "local://").unwrap();
+    assert_eq!(local.entries[0].title.as_deref(), Some("认证模块改造计划"));
+
+    let jobs = list(&context, "artifact://jobs").unwrap();
+    assert_eq!(jobs.entries[0].title, None);
+}

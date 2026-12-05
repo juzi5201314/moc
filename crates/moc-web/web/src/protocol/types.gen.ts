@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 9da8a249212cc3b3
+// schema sha256: b069421284f01728
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -4491,13 +4491,17 @@ export interface ResourceListEntry {
    */
   modified_ms?: number | null;
   /**
-   * 展示名。
+   * 展示名（文件名或命名空间名）。
    */
   name: string;
   /**
    * 字节数；仅文件有值。
    */
   size?: number | null;
+  /**
+   * 从内容头部提取的自然语言标题（计划、交互组件与用户交付工件）；无法提取时省略。
+   */
+  title?: string | null;
   /**
    * 子项 URI：`kind == "dir"` 可继续 `resource/list`，`"file"` 可 `resource/read`。
    */
