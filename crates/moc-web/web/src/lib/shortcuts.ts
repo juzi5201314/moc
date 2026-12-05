@@ -13,7 +13,11 @@ import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import { createQuickSession, setSessionEngine, togglePlanMode } from "@/store/lifecycle";
 import { getActiveTab, selectSessionPanel, usePanel } from "@/store/panel";
-import { requestClosePanelTab, toggleTerminalShortcut } from "@/store/panel-actions";
+import {
+  cycleFocusedSubagent,
+  requestClosePanelTab,
+  toggleTerminalShortcut,
+} from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
@@ -24,11 +28,13 @@ export const SHORTCUTS: { keys: string; label: MsgKey }[] = [
   { keys: "Ctrl P", label: "keys.quick_open" },
   { keys: "Alt N", label: "keys.new" },
   { keys: "Ctrl B", label: "keys.sidebar" },
+  { keys: "Alt O", label: "keys.overview" },
   { keys: "Alt R", label: "keys.inspector" },
   { keys: "Ctrl `", label: "keys.terminal" },
   { keys: "Alt W", label: "keys.close_tab" },
   { keys: "Alt Shift T", label: "keys.reopen_tab" },
   { keys: "Alt 1-9", label: "keys.switch_tab" },
+  { keys: "Alt [ / ]", label: "keys.switch_subagent" },
   { keys: "Alt P", label: "keys.model" },
   { keys: "Alt M", label: "keys.engine" },
   { keys: "Alt J", label: "keys.plan" },
@@ -127,6 +133,13 @@ function handleAlt(code: string): boolean {
       requestComposerFocus();
       return true;
     }
+    case "KeyO": {
+      const sid = activeSessionId();
+      if (sid === "draft-session") return false;
+      const ui = useUi.getState();
+      ui.set({ overviewOpen: !ui.overviewOpen });
+      return true;
+    }
     case "KeyR":
       usePanel.getState().toggleOpen(activeSessionId());
       return true;
@@ -145,13 +158,17 @@ function handleAlt(code: string): boolean {
     }
     case "BracketLeft": {
       const sid = activeSessionId();
-      if (!selectSessionPanel(usePanel.getState(), sid).open) return false;
+      const panel = selectSessionPanel(usePanel.getState(), sid);
+      if (!(panel.open && panel.maximized) && cycleFocusedSubagent(sid, -1)) return true;
+      if (!panel.open) return false;
       usePanel.getState().cycleTab(sid, -1);
       return true;
     }
     case "BracketRight": {
       const sid = activeSessionId();
-      if (!selectSessionPanel(usePanel.getState(), sid).open) return false;
+      const panel = selectSessionPanel(usePanel.getState(), sid);
+      if (!(panel.open && panel.maximized) && cycleFocusedSubagent(sid, 1)) return true;
+      if (!panel.open) return false;
       usePanel.getState().cycleTab(sid, 1);
       return true;
     }

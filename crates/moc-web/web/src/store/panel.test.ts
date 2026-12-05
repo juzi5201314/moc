@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { sortSubagents } from "@/lib/subagents";
+import { createView } from "@/lib/transcript-model";
+import type { AgentInfo, SessionInfo } from "@/protocol/types";
 import { getActiveTab, selectSessionPanel, tabKey, usePanel } from "./panel";
-import { dockSubagentToPanel, focusSubagentInMain, switchAgentTabTarget } from "./panel-actions";
+import {
+  cycleFocusedSubagent,
+  dockSubagentToPanel,
+  focusSubagentInMain,
+  navigateToSubagent,
+  switchAgentTabTarget,
+  switchFocusedSubagent,
+} from "./panel-actions";
+import { useTranscript } from "./transcript";
 import { clearSubagentFocus, popSubagentFocus, useUi } from "./ui";
 
 beforeEach(() => {
@@ -195,5 +206,72 @@ describe("panel store 核心不变量", () => {
     expect(useUi.getState().focusedAgents[root]).toEqual(["ag-a"]);
     popSubagentFocus(root);
     expect(useUi.getState().focusedAgents[root]).toBeUndefined();
+  });
+
+  it("Full View 兄弟切换原地替换不加深栈，且按状态优先级循环", () => {
+    const root = "root-siblings";
+    const baseInfo: SessionInfo = {
+      id: root,
+      title: "Root",
+      model: "m",
+      permission: "workspace",
+      engine: "standard",
+      autonomy: "default",
+      plan_active: false,
+      fast_mode: false,
+      engine_locked: false,
+      cwd: "/tmp",
+      created_at_ms: 1,
+      updated_at_ms: 1,
+    };
+    const mk = (id: string, status: AgentInfo["status"], updated: number): AgentInfo => ({
+      id,
+      parent_id: root,
+      title: id,
+      model: "m",
+      cwd: "/tmp",
+      status,
+      created_at_ms: 1,
+      updated_at_ms: updated,
+    });
+    const view = createView(baseInfo);
+    view.agents = {
+      "ag-done": mk("ag-done", "completed", 300),
+      "ag-run": mk("ag-run", "running", 100),
+      "ag-fail": mk("ag-fail", "failed", 200),
+    };
+    useTranscript.setState({ bySession: { [root]: view } });
+    clearSubagentFocus(root);
+
+    // 统一排序：Running → Failed → Completed。
+    expect(sortSubagents(Object.values(view.agents)).map((a) => a.id)).toEqual([
+      "ag-run",
+      "ag-fail",
+      "ag-done",
+    ]);
+
+    focusSubagentInMain(root, "ag-run");
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-run"]);
+
+    // 同级替换保持栈深为 1。
+    switchFocusedSubagent(root, "ag-fail");
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-fail"]);
+
+    // Alt+] 顺时针循环，Alt+[ 逆时针回退。
+    expect(cycleFocusedSubagent(root, 1)).toBe(true);
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-done"]);
+    expect(cycleFocusedSubagent(root, 1)).toBe(true);
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-run"]);
+    expect(cycleFocusedSubagent(root, -1)).toBe(true);
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-done"]);
+
+    // 对话流中点同父兄弟走原地替换，点非兄弟（嵌套下级）才压栈。
+    navigateToSubagent(root, "ag-fail");
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-fail"]);
+    navigateToSubagent(root, "ag-nested");
+    expect(useUi.getState().focusedAgents[root]).toEqual(["ag-fail", "ag-nested"]);
+
+    clearSubagentFocus(root);
+    useTranscript.setState({ bySession: {} });
   });
 });

@@ -28,10 +28,14 @@ import { FileTypeIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { jobStatusClass } from "@/lib/job-view";
 import { openSessionSketch } from "@/lib/sketch-actions";
+import { AGENT_STATUS_STYLE, sortSubagents } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
-import type { AgentStatus } from "@/protocol/types";
 import { type GroupId, usePanel } from "@/store/panel";
-import { openAgentTab, openNewTerminalTab, openWorkflowRunsTab } from "@/store/panel-actions";
+import {
+  focusSubagentInMain,
+  openNewTerminalTab,
+  openWorkflowRunsTab,
+} from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
 
@@ -51,15 +55,6 @@ type LauncherSection = {
   key: string;
   heading: string;
   items: LauncherItem[];
-};
-
-const AGENT_DOT: Record<AgentStatus, { dot: string; label: MsgKey }> = {
-  queued: { dot: "bg-warn", label: "ag.queued" },
-  running: { dot: "bg-brand animate-pulse", label: "ag.running" },
-  idle: { dot: "bg-text-tertiary", label: "ag.idle" },
-  completed: { dot: "bg-success", label: "ag.completed" },
-  stopped: { dot: "bg-text-tertiary", label: "ag.stopped" },
-  failed: { dot: "bg-destructive", label: "ag.failed" },
 };
 
 function panelEntries(sessionId: string, groupId: GroupId): StaticEntry[] {
@@ -221,15 +216,13 @@ export function LauncherTab({
       { key: "panels", heading: t("nt.panels"), items: toStatic(panelEntries(sessionId, groupId)) },
     ];
 
-    const agents = Object.values(agentsMap ?? {}).toSorted(
-      (left, right) => right.updated_at_ms - left.updated_at_ms,
-    );
+    const agents = sortSubagents(Object.values(agentsMap ?? {}));
     if (agents.length > 0) {
       all.push({
         key: "subagents",
         heading: t("nt.subagents_n", { n: agents.length }),
         items: agents.map((agent) => {
-          const style = AGENT_DOT[agent.status];
+          const style = AGENT_STATUS_STYLE[agent.status];
           const title = agent.title || agent.id;
           return {
             key: `agent:${agent.id}`,
@@ -243,7 +236,7 @@ export function LauncherTab({
             trailing: (
               <span className="shrink-0 text-2xs text-text-tertiary">{t(style.label)}</span>
             ),
-            run: () => openAgentTab(sessionId, agent.id, false, groupId),
+            run: () => focusSubagentInMain(sessionId, agent.id),
           };
         }),
       });

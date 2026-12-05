@@ -4,6 +4,7 @@
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
+import { sortSubagents } from "@/lib/subagents";
 import { askCloseDirtyFile, disposeFileBuffer, isFileDirty, targetKey } from "./files";
 import { loadReadOnlySession } from "./lifecycle";
 import {
@@ -17,7 +18,7 @@ import {
 import { useSessions } from "./sessions";
 import { closeTerminal, refreshTerminals, spawnTerminal, useTerminals } from "./terminal";
 import { useTranscript } from "./transcript";
-import { clearSubagentFocus, pushSubagentFocus } from "./ui";
+import { clearSubagentFocus, pushSubagentFocus, replaceSubagentFocusTop, useUi } from "./ui";
 import { openWorkflowRun, setWorkflowRunList, workflowRuns } from "./workflow";
 
 function sessionCwd(sessionId: string): string | undefined {
@@ -251,13 +252,8 @@ export function switchAgentTabTarget(
     .replaceTabRef(sessionId, `agent:${currentAgentId}`, { kind: "agent", agentId: nextAgentId });
 }
 
-/**
- * 在主舞台以 Full View 聚焦查看子代理，保留根会话的左侧选中与右侧检查工作台。
- * 若右侧聚焦组正停留在同一个子代理标签，顺手切回最近一个其他工具标签避免双份重复显示。
- */
-export function focusSubagentInMain(rootSessionId: string, agentId: string): void {
-  pushSubagentFocus(rootSessionId, agentId);
-  void loadReadOnlySession(agentId).catch(() => undefined);
+/** 若右侧聚焦组正停留在同一个子代理标签，切回最近一个其他工具标签避免双份重复显示。 */
+function demoteDuplicateRightAgentTab(rootSessionId: string, agentId: string): void {
   const panel = selectSessionPanel(usePanel.getState(), rootSessionId);
   if (!panel.open) return;
   const selfKey = `agent:${agentId}`;
@@ -269,6 +265,77 @@ export function focusSubagentInMain(rootSessionId: string, agentId: string): voi
   if (fallback) {
     usePanel.getState().activateTab(rootSessionId, fallback);
   }
+}
+
+/** 沿 parent_session_id 向上回溯找到顶层根会话 ID（兼容嵌套子代理）。 */
+export function rootSessionOf(sessionId: string): string {
+  const bySession = useTranscript.getState().bySession;
+  let current = sessionId;
+  const seen = new Set<string>();
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    const parent = bySession[current]?.info.parent_session_id;
+    if (!parent) break;
+    current = parent;
+  }
+  return current;
+}
+
+/**
+ * 在主舞台以 Full View 聚焦查看子代理，保留根会话的左侧选中与右侧检查工作台。
+ * 若右侧聚焦组正停留在同一个子代理标签，顺手切回最近一个其他工具标签避免双份重复显示。
+ */
+export function focusSubagentInMain(rootSessionId: string, agentId: string): void {
+  useUi.getState().set({ overviewOpen: false });
+  pushSubagentFocus(rootSessionId, agentId);
+  void loadReadOnlySession(agentId).catch(() => undefined);
+  demoteDuplicateRightAgentTab(rootSessionId, agentId);
+}
+
+/** 在当前聚焦层级原地切换到兄弟子代理（保持面包屑深度不变）。 */
+export function switchFocusedSubagent(rootSessionId: string, agentId: string): void {
+  useUi.getState().set({ overviewOpen: false });
+  replaceSubagentFocusTop(rootSessionId, agentId);
+  void loadReadOnlySession(agentId).catch(() => undefined);
+  demoteDuplicateRightAgentTab(rootSessionId, agentId);
+}
+
+/**
+ * 从任意对话流（根会话或子代理会话）跳转到目标子代理的 Full View：
+ * 同父兄弟走原地替换，避免面包屑出现无意义的 `siblingA › siblingB` 假嵌套；
+ * 下级子代理走压栈钻取。
+ */
+export function navigateToSubagent(currentSessionId: string, targetAgentId: string): void {
+  const root = rootSessionOf(currentSessionId);
+  const stack = useUi.getState().focusedAgents[root] ?? [];
+  if (stack.length > 0) {
+    const activeParent = stack.length > 1 ? stack[stack.length - 2] : root;
+    const isSibling = Boolean(
+      useTranscript.getState().bySession[activeParent]?.agents[targetAgentId],
+    );
+    if (isSibling) {
+      switchFocusedSubagent(root, targetAgentId);
+      return;
+    }
+  }
+  focusSubagentInMain(root, targetAgentId);
+}
+
+/** 在 Full View 下按统一排序顺序循环切换兄弟子代理（Alt+[ / Alt+]）。 */
+export function cycleFocusedSubagent(rootSessionId: string, delta: -1 | 1): boolean {
+  const stack = useUi.getState().focusedAgents[rootSessionId];
+  if (!stack || stack.length === 0) return false;
+  const currentId = stack[stack.length - 1];
+  const parentId = stack.length > 1 ? stack[stack.length - 2] : rootSessionId;
+  const siblings = sortSubagents(
+    Object.values(useTranscript.getState().bySession[parentId]?.agents ?? {}),
+  );
+  if (siblings.length <= 1) return false;
+  const index = siblings.findIndex((item) => item.id === currentId);
+  const next = siblings[(Math.max(index, 0) + delta + siblings.length) % siblings.length];
+  if (!next || next.id === currentId) return false;
+  switchFocusedSubagent(rootSessionId, next.id);
+  return true;
 }
 
 /** 从 Full View 收回到右侧面板，并恢复主舞台到父会话。 */

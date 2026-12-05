@@ -121,6 +121,7 @@ type RewindTarget = {
 type TurnContext = {
   sessionId: string;
   parentSessionId?: string | null;
+  hideInitialParentTask?: boolean;
   readOnly: boolean;
   running: boolean;
   widgets: boolean;
@@ -181,10 +182,13 @@ function copy(text: string, message: string) {
 export function ChatThread({
   sessionId,
   compact = false,
+  hideInitialParentTask = false,
 }: {
   sessionId: string;
   /** 侧面板等窄容器：收紧左右边距与轮次间距。 */
   compact?: boolean;
+  /** Full View 已由吸顶 Task Brief 展示首条父任务时隐藏重复的顶部折叠条。 */
+  hideInitialParentTask?: boolean;
 }) {
   const t = useT();
   const view = useTranscript(
@@ -250,12 +254,21 @@ export function ChatThread({
     () => ({
       sessionId,
       parentSessionId: view?.parentSessionId,
+      hideInitialParentTask,
       readOnly: Boolean(view?.readOnly),
       running: Boolean(view?.running),
       widgets,
       onRewind: requestRewind,
     }),
-    [sessionId, view?.parentSessionId, view?.readOnly, view?.running, widgets, requestRewind],
+    [
+      sessionId,
+      view?.parentSessionId,
+      hideInitialParentTask,
+      view?.readOnly,
+      view?.running,
+      widgets,
+      requestRewind,
+    ],
   );
   if (!view) return null;
 
@@ -675,7 +688,9 @@ const TurnView = memo(function TurnView({
     <section className="flex flex-col gap-3">
       {turn.user &&
         (isInitialParentTask ? (
-          <ParentMessageFold block={turn.user} context={context} />
+          context.hideInitialParentTask ? null : (
+            <ParentMessageFold block={turn.user} context={context} />
+          )
         ) : (
           <UserMessage block={turn.user} requireConfirm={!isLastMessage} context={context} />
         ))}

@@ -5,7 +5,9 @@ import { ArrowUpIcon, Loader2Icon, LockIcon, SquareIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
+import { AGENT_STATUS_STYLE, isSubagentActive } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { AgentMessageResult } from "@/protocol/types";
@@ -39,7 +41,9 @@ export function SubagentComposer({
   const [stopping, setStopping] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const active = childRunning || agentInfo?.status === "running" || agentInfo?.status === "queued";
+  const active = isSubagentActive(agentInfo?.status, childRunning);
+  const statusStyle = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
+  const actionLabel = active ? t("ag.inject") : t("ag.wake");
   const isSidekick = agentInfo?.preset === "sidekick";
   const blockedReason = parentReadOnly
     ? t("ag.msg_readonly")
@@ -102,6 +106,11 @@ export function SubagentComposer({
         >
           <LockIcon className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{blockedReason}</span>
+          {variant === "full" && onEscapeEmpty && (
+            <Button size="xs" variant="ghost" onClick={onEscapeEmpty}>
+              {t("common.back")}
+            </Button>
+          )}
         </div>
       </div>
     );
@@ -169,13 +178,24 @@ export function SubagentComposer({
               <SquareIcon className="size-2.5 fill-current" />
             )}
           </button>
+        ) : variant === "full" ? (
+          <button
+            type="button"
+            disabled={!canSend}
+            onClick={() => void send()}
+            aria-label={actionLabel}
+            title={actionLabel}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/85 disabled:bg-text-tertiary disabled:text-card"
+          >
+            {sending ? <Loader2Icon className="size-3.5 animate-spin" /> : actionLabel}
+          </button>
         ) : (
           <button
             type="button"
             disabled={!canSend}
             onClick={() => void send()}
-            aria-label={t("cb.send")}
-            title={t("cb.send")}
+            aria-label={actionLabel}
+            title={actionLabel}
             className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 disabled:bg-text-tertiary disabled:text-card"
           >
             {sending ? (
@@ -192,7 +212,20 @@ export function SubagentComposer({
   if (variant === "full") {
     return (
       <div className="shrink-0 pb-4">
-        <div className="moc-chat-column rounded-[22px] bg-[var(--composer-tray)] p-1.5">{card}</div>
+        <div className="moc-chat-column rounded-[22px] bg-[var(--composer-tray)] p-1.5">
+          <div className="flex h-7 items-center justify-between gap-2 px-3 text-xs text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-2">
+              {statusStyle && (
+                <span className={cn("size-1.5 shrink-0 rounded-full", statusStyle.dot)} />
+              )}
+              <span className="truncate">{active ? t("ag.inject_hint") : t("ag.wake_hint")}</span>
+            </span>
+            {onEscapeEmpty && (
+              <span className="shrink-0 font-mono text-2xs text-text-tertiary">Esc</span>
+            )}
+          </div>
+          {card}
+        </div>
       </div>
     );
   }

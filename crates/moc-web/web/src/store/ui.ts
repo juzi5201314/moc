@@ -60,6 +60,8 @@ export type UiState = {
   } | null;
   /** 统一上下文总览与来源阅读面板。 */
   contextDialog: string | null;
+  /** 右上角会话 Overview Panel 浮层开关（Alt+O 切换）。 */
+  overviewOpen: boolean;
   /** 主舞台内聚焦查看的子代理路径栈（按根会话 ID 分桶，不持久化）。 */
   focusedAgents: Record<string, string[]>;
   set: (patch: Partial<Omit<UiState, "set">>) => void;
@@ -83,6 +85,7 @@ export const useUi = create<UiState>()((set) => ({
   focusBtw: 0,
   statusPopover: null,
   contextDialog: null,
+  overviewOpen: false,
   focusedAgents: {},
   set: (patch) => set(patch),
 }));
@@ -95,6 +98,17 @@ export function pushSubagentFocus(rootSessionId: string, agentId: string): void 
     if (current.at(-1) === agentId) return state;
     const existing = current.indexOf(agentId);
     const next = existing >= 0 ? current.slice(0, existing + 1) : [...current, agentId];
+    return { focusedAgents: { ...state.focusedAgents, [rootSessionId]: next } };
+  });
+}
+
+/** 在同层级原地替换当前聚焦子代理（兄弟间切换不增加面包屑深度）。 */
+export function replaceSubagentFocusTop(rootSessionId: string, agentId: string): void {
+  if (!rootSessionId || rootSessionId === "draft-session" || rootSessionId === agentId) return;
+  useUi.setState((state) => {
+    const current = state.focusedAgents[rootSessionId] ?? [];
+    if (current.at(-1) === agentId) return state;
+    const next = current.length > 0 ? [...current.slice(0, -1), agentId] : [agentId];
     return { focusedAgents: { ...state.focusedAgents, [rootSessionId]: next } };
   });
 }

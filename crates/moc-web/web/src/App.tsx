@@ -17,6 +17,7 @@ import { AppFrame } from "@/components/layout/AppFrame";
 import { InspectorPanel } from "@/components/panels/inspector-panel";
 import { QuickOpenDialog } from "@/components/panels/quick-open-dialog";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
+import { SubagentTaskBrief } from "@/components/panels/subagent-task-brief";
 import { PluginsPage } from "@/components/settings/plugins-page";
 import { SettingsDialog } from "@/components/settings/settings-dialog";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
@@ -103,6 +104,7 @@ export function App() {
     if (!focusedAgentId || (panelOpen && panelMaximized)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (useUi.getState().overviewOpen) return;
       if (
         document.querySelector(
           '[data-state="open"]:is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])',
@@ -167,7 +169,14 @@ export function App() {
                 <div className="flex h-full min-h-0 flex-1 flex-col">
                   <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
                   {focusedReady ? (
-                    <ChatThread sessionId={focusedAgentId} />
+                    <>
+                      <SubagentTaskBrief
+                        key={focusedAgentId}
+                        parentSessionId={focusedParentId}
+                        agentId={focusedAgentId}
+                      />
+                      <ChatThread sessionId={focusedAgentId} hideInitialParentTask />
+                    </>
                   ) : (
                     <div className="flex flex-1 items-center justify-center">
                       <Loader2Icon className="size-5 animate-spin text-text-tertiary" />

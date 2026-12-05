@@ -1,12 +1,14 @@
 // 会话顶栏：标题（双击/菜单重命名）+ 目录与分支面包屑 + 只读状态 + 检查面板与更多操作。
 
 import {
+  CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   CopyIcon,
   FolderIcon,
-  ListTodoIcon,
   Loader2Icon,
   LockIcon,
+  Minimize2Icon,
   MoreHorizontalIcon,
   PanelRightIcon,
   PencilIcon,
@@ -16,7 +18,7 @@ import {
   Trash2Icon,
   UnlockIcon,
 } from "lucide-react";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { Button } from "@/components/ui/button";
@@ -27,13 +29,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { type MsgKey, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { modelName } from "@/lib/models";
+import { AGENT_STATUS_STYLE, isSubagentActive, sortSubagents } from "@/lib/subagents";
 import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type { AgentStatus } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import {
@@ -46,12 +49,13 @@ import {
   renameSession,
 } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
-import { dockSubagentToPanel } from "@/store/panel-actions";
+import { dockSubagentToPanel, switchFocusedSubagent } from "@/store/panel-actions";
 import { workspaceName } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import { attentionCount, refreshAgents, useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
 import { GitBranchPicker } from "./git-branch-picker";
+import { OverviewPanel } from "./overview-panel";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -97,18 +101,9 @@ export function InspectorToggle({ sessionId }: { sessionId: string }) {
   );
 }
 
-const AGENT_STATUS_STYLE: Record<AgentStatus, { label: MsgKey; dot: string }> = {
-  queued: { label: "ag.queued", dot: "bg-warn" },
-  running: { label: "ag.running", dot: "bg-brand animate-pulse" },
-  idle: { label: "ag.idle", dot: "bg-text-tertiary" },
-  completed: { label: "ag.completed", dot: "bg-success" },
-  stopped: { label: "ag.stopped", dot: "bg-text-tertiary" },
-  failed: { label: "ag.failed", dot: "bg-destructive" },
-};
-
 /**
- * 主舞台聚焦子代理时的顶栏：父子 sans 面包屑（点击任意上层立即返回）+
- * 运行状态、停止/刷新、收回到侧面板与根会话检查区开关。
+ * 主舞台聚焦子代理时的顶栏：父子 sans 面包屑（末段可展开兄弟切换器）+
+ * 运行状态、停止/刷新、收回到侧面板（Dock）、Overview Panel 与根会话检查区开关。
  */
 export function SubagentFocusHeader({
   rootSessionId,
@@ -122,19 +117,24 @@ export function SubagentFocusHeader({
   const parentId = stack.length > 1 ? stack[stack.length - 2] : rootSessionId;
   const rootInfo = useTranscript((state) => state.bySession[rootSessionId]?.info);
   const parentReadOnly = useTranscript((state) => Boolean(state.bySession[parentId]?.readOnly));
-  const agentInfo = useTranscript((state) => state.bySession[parentId]?.agents[currentId]);
+  const parentAgentsMap = useTranscript((state) => state.bySession[parentId]?.agents);
+  const agentInfo = parentAgentsMap?.[currentId];
   const currentView = useTranscript((state) => state.bySession[currentId]);
   const bySession = useTranscript((state) => state.bySession);
   const [refreshing, setRefreshing] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+
+  const siblings = useMemo(
+    () => sortSubagents(Object.values(parentAgentsMap ?? {})),
+    [parentAgentsMap],
+  );
+  const siblingIndex = siblings.findIndex((item) => item.id === currentId);
 
   const rootTitle = rootInfo?.title || t("hd.untitled");
   const cwd = rootInfo?.cwd || currentView?.info.cwd;
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
-  const active =
-    Boolean(currentView?.running) ||
-    agentInfo?.status === "running" ||
-    agentInfo?.status === "queued";
+  const active = isSubagentActive(agentInfo?.status, currentView?.running);
   const model = agentInfo?.model || currentView?.info.model;
 
   const titleOf = (id: string, idx: number): string => {
@@ -194,12 +194,81 @@ export function SubagentFocusHeader({
             <Fragment key={id}>
               <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary" />
               {isLast ? (
-                <span className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-foreground">
-                  {status && <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />}
-                  <span className="min-w-0 truncate" title={label}>
-                    {label}
+                siblings.length > 1 ? (
+                  <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        title={t("ag.switch_sibling")}
+                        className="flex max-w-[260px] min-w-0 items-center gap-1.5 rounded-md bg-accent/70 px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent data-[state=open]:bg-accent"
+                      >
+                        {status && (
+                          <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />
+                        )}
+                        <span className="min-w-0 truncate">{label}</span>
+                        {siblingIndex >= 0 && (
+                          <span className="shrink-0 font-mono text-2xs tabular-nums text-text-tertiary">
+                            {siblingIndex + 1}/{siblings.length}
+                          </span>
+                        )}
+                        <ChevronDownIcon className="size-3 shrink-0 text-text-tertiary" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      side="bottom"
+                      align="start"
+                      sideOffset={6}
+                      className="w-72 max-h-80 overflow-y-auto p-1"
+                    >
+                      <div className="flex items-center justify-between px-2 py-1 text-2xs text-text-tertiary">
+                        <span>{t("ov.subagents")}</span>
+                        <span className="font-mono">Alt [ / ]</span>
+                      </div>
+                      {siblings.map((item) => {
+                        const itemStatus = AGENT_STATUS_STYLE[item.status];
+                        const selected = item.id === currentId;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setSwitcherOpen(false);
+                              switchFocusedSubagent(rootSessionId, item.id);
+                            }}
+                            className={cn(
+                              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors",
+                              selected
+                                ? "bg-accent font-medium text-foreground"
+                                : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                            )}
+                          >
+                            <span
+                              className={cn("size-1.5 shrink-0 rounded-full", itemStatus.dot)}
+                            />
+                            <span className="min-w-0 flex-1 truncate">{item.title || item.id}</span>
+                            {item.preset && (
+                              <span className="shrink-0 rounded-md bg-code px-1.5 py-0.5 text-2xs text-text-tertiary">
+                                {item.preset}
+                              </span>
+                            )}
+                            {selected && (
+                              <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </PopoverContent>
+                  </Popover>
+                ) : (
+                  <span className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-foreground">
+                    {status && (
+                      <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />
+                    )}
+                    <span className="min-w-0 truncate" title={label}>
+                      {label}
+                    </span>
                   </span>
-                </span>
+                )
               ) : (
                 <button
                   type="button"
@@ -213,13 +282,18 @@ export function SubagentFocusHeader({
             </Fragment>
           );
         })}
+        {agentInfo?.preset && (
+          <span className="ml-1 hidden shrink-0 rounded-md bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground md:inline">
+            {agentInfo.preset}
+          </span>
+        )}
         {model && (
-          <span className="ml-1 hidden shrink-0 text-xs text-text-tertiary lg:inline">
+          <span className="ml-1 hidden shrink-0 text-xs text-text-tertiary xl:inline">
             {modelName(model)}
           </span>
         )}
         {status && (
-          <span className="ml-1 hidden shrink-0 text-xs text-text-tertiary md:inline">
+          <span className="ml-1 hidden shrink-0 text-xs text-text-tertiary lg:inline">
             {t(status.label)}
           </span>
         )}
@@ -247,11 +321,12 @@ export function SubagentFocusHeader({
           type="button"
           onClick={() => dockSubagentToPanel(rootSessionId, currentId)}
           className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-          title={t("ag.side_panel")}
+          title={t("ag.dock_tip")}
         >
-          <PanelRightIcon className="size-3.5" />
-          <span className="hidden sm:inline">{t("ag.side_panel")}</span>
+          <Minimize2Icon className="size-3.5" />
+          <span className="hidden sm:inline">{t("ag.dock")}</span>
         </button>
+        <OverviewPanel sessionId={rootSessionId} />
         <InspectorToggle sessionId={rootSessionId} />
       </div>
     </header>
@@ -402,16 +477,6 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
-        {!isDraft && (
-          <IconButton
-            label={t("hd.jobs")}
-            onClick={() =>
-              usePanel.getState().openTab(sessionId, { kind: "jobs" }, { preview: false })
-            }
-          >
-            <ListTodoIcon />
-          </IconButton>
-        )}
         {view.readOnly && !view.info.parent_session_id && (
           <Button
             variant="ghost"
@@ -487,6 +552,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
+        {!isDraft && <OverviewPanel sessionId={sessionId} />}
         <InspectorToggle sessionId={sessionId} />
       </div>
     </header>

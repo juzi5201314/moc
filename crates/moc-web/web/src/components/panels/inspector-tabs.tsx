@@ -25,16 +25,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatDuration, relativeTime } from "@/lib/format";
-import { type MsgKey, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { compactTokens, modelCost, modelName, sessionCost } from "@/lib/models";
+import { AGENT_STATUS_STYLE, isSubagentActive, sortSubagents } from "@/lib/subagents";
 import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage";
 import { type FetchState, useFetch } from "@/lib/use-fetch";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type { AgentInfo, AgentListResult, AgentStatus, SessionUsageResult } from "@/protocol/types";
+import type { AgentInfo, AgentListResult, SessionUsageResult } from "@/protocol/types";
 import { useBtw } from "@/store/btw";
 import { selectModels, useConnection } from "@/store/connection";
-import { openAgentTab } from "@/store/panel-actions";
+import { focusSubagentInMain } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 
@@ -116,15 +117,6 @@ function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => 
 
 // ---------- 子代理 ----------
 
-const AGENT_STATUS: Record<AgentStatus, { label: MsgKey; dot: string }> = {
-  queued: { label: "ag.queued", dot: "bg-warn" },
-  running: { label: "ag.running", dot: "bg-brand animate-pulse" },
-  idle: { label: "ag.idle", dot: "bg-text-tertiary" },
-  completed: { label: "ag.completed", dot: "bg-success" },
-  stopped: { label: "ag.stopped", dot: "bg-text-tertiary" },
-  failed: { label: "ag.failed", dot: "bg-destructive" },
-};
-
 export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: () => void }) {
   const t = useT();
   const live = useTranscript((state) => state.bySession[sessionId]?.agents);
@@ -146,7 +138,7 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
     const byId = new Map<string, AgentInfo>();
     for (const agent of data?.agents ?? []) byId.set(agent.id, agent);
     for (const agent of Object.values(live ?? {})) byId.set(agent.id, agent);
-    return [...byId.values()].toSorted((left, right) => right.updated_at_ms - left.updated_at_ms);
+    return sortSubagents(byId.values());
   }, [data, live]);
 
   const spawn = async () => {
@@ -258,19 +250,15 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
       ) : (
         <ul className="space-y-px px-2 pb-3">
           {agents.map((agent) => {
-            const status = AGENT_STATUS[agent.status];
-            const active = agent.status === "running" || agent.status === "queued";
+            const status = AGENT_STATUS_STYLE[agent.status];
+            const active = isSubagentActive(agent.status);
             return (
               <li key={agent.id} className="group/agent relative">
                 <button
                   type="button"
                   onClick={() => {
                     useUi.getState().set({ statusPopover: null });
-                    openAgentTab(sessionId, agent.id, true);
-                  }}
-                  onDoubleClick={() => {
-                    useUi.getState().set({ statusPopover: null });
-                    openAgentTab(sessionId, agent.id, false);
+                    focusSubagentInMain(sessionId, agent.id);
                   }}
                   className="flex w-full flex-col gap-1 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover"
                 >

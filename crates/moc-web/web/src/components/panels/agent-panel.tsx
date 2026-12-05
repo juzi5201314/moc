@@ -1,14 +1,7 @@
-// 子代理侧面板标签视图：在不切走主舞台的情况下查看与对话干预子代理，
-// 支持顶栏一键切换 Full View 与面板内可折叠的多子代理分组清单。
+// 子代理侧面板标签视图：在不切走主舞台的情况下对照查看与对话干预子代理，
+// 点击顶栏子代理标题可直接进入 Full View，支持面板内可折叠的多子代理分组清单。
 
-import {
-  ArrowUpRightIcon,
-  ListIcon,
-  Loader2Icon,
-  PlusIcon,
-  RefreshCwIcon,
-  SquareIcon,
-} from "lucide-react";
+import { ListIcon, Loader2Icon, PlusIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChatThread } from "@/components/chat/chat-thread";
@@ -18,21 +11,13 @@ import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { Button } from "@/components/ui/button";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { modelName } from "@/lib/models";
+import { AGENT_STATUS_STYLE, isSubagentActive, sortSubagents } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type { AgentInfo, AgentStatus } from "@/protocol/types";
+import type { AgentInfo } from "@/protocol/types";
 import { loadReadOnlySession, reloadReadOnly } from "@/store/lifecycle";
 import { focusSubagentInMain, openAgentTab, switchAgentTabTarget } from "@/store/panel-actions";
 import { refreshAgents, useTranscript } from "@/store/transcript";
-
-const STATUS_STYLE: Record<AgentStatus, { label: MsgKey; dot: string }> = {
-  queued: { label: "ag.queued", dot: "bg-warn" },
-  running: { label: "ag.running", dot: "bg-brand animate-pulse" },
-  idle: { label: "ag.idle", dot: "bg-text-tertiary" },
-  completed: { label: "ag.completed", dot: "bg-success" },
-  stopped: { label: "ag.stopped", dot: "bg-text-tertiary" },
-  failed: { label: "ag.failed", dot: "bg-destructive" },
-};
 
 /** 面板宽度达到此值时内嵌子代理清单与转写并排展示；更窄时整洁全宽切换。 */
 const WIDE_ROSTER_MIN = 520;
@@ -43,9 +28,8 @@ function groupAgents(agents: AgentInfo[]): AgentGroup[] {
   const running: AgentInfo[] = [];
   const completed: AgentInfo[] = [];
   const other: AgentInfo[] = [];
-  const sorted = agents.toSorted((left, right) => right.updated_at_ms - left.updated_at_ms);
-  for (const agent of sorted) {
-    if (agent.status === "running" || agent.status === "queued") running.push(agent);
+  for (const agent of sortSubagents(agents)) {
+    if (isSubagentActive(agent.status)) running.push(agent);
     else if (agent.status === "completed" || agent.status === "idle") completed.push(agent);
     else other.push(agent);
   }
@@ -127,9 +111,8 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
     }
   };
 
-  const status = agentInfo ? STATUS_STYLE[agentInfo.status] : null;
-  const active =
-    Boolean(view?.running) || agentInfo?.status === "running" || agentInfo?.status === "queued";
+  const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
+  const active = isSubagentActive(agentInfo?.status, view?.running);
   const title = agentInfo?.title || view?.info.title || agentId;
   const model = agentInfo?.model || view?.info.model;
   const rosterCovering = rosterOpen && !wide;
@@ -147,7 +130,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
                   {t(group.label)}
                 </h3>
                 {group.items.map((item) => {
-                  const itemStatus = STATUS_STYLE[item.status];
+                  const itemStatus = AGENT_STATUS_STYLE[item.status];
                   const selected = item.id === agentId;
                   return (
                     <div
@@ -208,10 +191,15 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
   return (
     <div ref={hostRef} className="flex h-full min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
-        {status && <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />}
-        <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground" title={title}>
-          {title}
-        </span>
+        <button
+          type="button"
+          onClick={() => focusSubagentInMain(sessionId, agentId)}
+          title={`${title} · ${t("ag.open_full_tip")}`}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left text-ui font-medium text-foreground transition-colors hover:text-brand"
+        >
+          {status && <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />}
+          <span className="min-w-0 truncate">{title}</span>
+        </button>
         {model && (
           <span className="hidden shrink-0 text-2xs text-text-tertiary sm:inline">
             {modelName(model)}
@@ -236,15 +224,6 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
           <IconButton label={t("it.refresh")} size="xs" disabled={loading} onClick={refresh}>
             {loading ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
           </IconButton>
-          <button
-            type="button"
-            onClick={() => focusSubagentInMain(sessionId, agentId)}
-            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-            title={t("panel.open_in_main")}
-          >
-            <span>{t("ag.full_view")}</span>
-            <ArrowUpRightIcon className="size-3.5" />
-          </button>
           <button
             type="button"
             onClick={() => setRosterOpen((open) => !open)}

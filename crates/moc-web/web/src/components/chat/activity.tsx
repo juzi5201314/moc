@@ -71,7 +71,7 @@ import { rpc } from "@/protocol/client";
 import type { ImageSource, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
 import { openFile } from "@/store/files";
-import { openAgentTab } from "@/store/panel-actions";
+import { navigateToSubagent } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
 
@@ -699,25 +699,10 @@ function ToolRow({
     );
   const toggle = () => setLevel(toggledLevel(axis, level));
   const openAgent = (agentId: string) => {
-    const owner =
-      useTranscript.getState().bySession[sessionId]?.info.parent_session_id || sessionId;
-    openAgentTab(owner, agentId);
+    navigateToSubagent(sessionId, agentId);
   };
   const body = toolBody(tool, level, () => setLevel("full"), openAgent);
-  // read / edit / write 的目标路径可点击：在文件分页打开（read 带 offset 行号）。
-  const targetClick = (() => {
-    if (tool.preview || (tool.name !== "read" && tool.name !== "edit" && tool.name !== "write"))
-      return undefined;
-    const target = headline.target;
-    if (!target) return undefined;
-    return () => {
-      const cwd = useTranscript.getState().bySession[sessionId]?.info.cwd ?? "";
-      const parsed = parseLinkTarget(target, cwd);
-      const offset = tool.name === "read" ? argOffset(tool) : undefined;
-      if (parsed) openFile(sessionId, parsed.target, { line: parsed.line ?? offset });
-    };
-  })();
-  // 单目标子代理工具在行尾提供 Open 入口直达侧面板，不与点击行头展开/收起冲突。
+  // 单目标子代理工具：点击标题直接进入 Full View，不再追加行尾 Open 按钮。
   const targetAgentId = (() => {
     if (tool.preview) return null;
     if (tool.name === "spawn_agent") {
@@ -734,6 +719,20 @@ function ToolRow({
         : null;
     }
     return null;
+  })();
+  // read / edit / write 点击目标路径在文件分页打开；单目标子代理工具点击标题直达 Full View。
+  const targetClick = (() => {
+    if (targetAgentId) return () => openAgent(targetAgentId);
+    if (tool.preview || (tool.name !== "read" && tool.name !== "edit" && tool.name !== "write"))
+      return undefined;
+    const target = headline.target;
+    if (!target) return undefined;
+    return () => {
+      const cwd = useTranscript.getState().bySession[sessionId]?.info.cwd ?? "";
+      const parsed = parseLinkTarget(target, cwd);
+      const offset = tool.name === "read" ? argOffset(tool) : undefined;
+      if (parsed) openFile(sessionId, parsed.target, { line: parsed.line ?? offset });
+    };
   })();
   // wait_agent / sidekick 的进度行已由 toolBody 渲染，避免在 ToolExtras 中重复展示。
   const showExtraProgress =
@@ -789,19 +788,6 @@ function ToolRow({
       }}
     >
       {t("act.reask")}
-    </Button>
-  ) : targetAgentId ? (
-    <Button
-      type="button"
-      variant="ghost"
-      size="xs"
-      className="h-auto rounded px-1 text-2xs text-brand hover:bg-brand/10 hover:text-brand"
-      onClick={(event) => {
-        event.stopPropagation();
-        openAgent(targetAgentId);
-      }}
-    >
-      {t("sb.open")}
     </Button>
   ) : undefined;
   const isFileTool = tool.name === "read" || tool.name === "edit" || tool.name === "write";
@@ -915,12 +901,7 @@ function ToolExtras({
               )}
               <button
                 type="button"
-                onClick={() => {
-                  const owner =
-                    useTranscript.getState().bySession[sessionId]?.info.parent_session_id ||
-                    sessionId;
-                  openAgentTab(owner, row.agent_id);
-                }}
+                onClick={() => navigateToSubagent(sessionId, row.agent_id)}
                 className="min-w-0 flex-1 truncate text-left transition-colors hover:text-foreground"
               >
                 {row.title}
@@ -1207,13 +1188,12 @@ function AgentReportRow({
   const head = headLines(block.body, BRIEF_BODY_ROWS);
   const lines = level === "full" ? block.body : head.lines.join("\n");
   const delivery = result ? undefined : block.delivery;
-  // 面板挂靠在顶层/父会话下：主会话内点击子代理名、或子代理内点击兄弟代理名均可直达侧面板。
-  const panelOwner = parentSessionId || sessionId;
+  // 点击子代理名称直达主舞台 Full View（同父兄弟原地替换、子代理压栈）。
   const openTargetAgent =
-    panelOwner && result && block.meta.agent_id
-      ? () => openAgentTab(panelOwner, block.meta.agent_id)
-      : panelOwner && !result && !fromParent && block.fromId
-        ? () => openAgentTab(panelOwner, block.fromId as string)
+    sessionId && result && block.meta.agent_id
+      ? () => navigateToSubagent(sessionId, block.meta.agent_id)
+      : sessionId && !result && !fromParent && block.fromId
+        ? () => navigateToSubagent(sessionId, block.fromId as string)
         : undefined;
   const failed = result ? block.meta.status === "failed" : delivery === "failed";
 
@@ -1223,22 +1203,7 @@ function AgentReportRow({
         atMs={block.atMs}
         verb={result ? t("act.agent_result") : fromParent ? t("act.msg_from_parent") : t("act.irc")}
         target={result ? block.meta.title : fromParent ? undefined : `◀ ${block.from}`}
-        action={
-          openTargetAgent ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="h-auto rounded px-1 text-2xs text-brand hover:bg-brand/10 hover:text-brand"
-              onClick={(event) => {
-                event.stopPropagation();
-                openTargetAgent();
-              }}
-            >
-              {t("sb.open")}
-            </Button>
-          ) : undefined
-        }
+        onTargetClick={openTargetAgent}
         failed={failed}
         inlineSuffix
         suffix={

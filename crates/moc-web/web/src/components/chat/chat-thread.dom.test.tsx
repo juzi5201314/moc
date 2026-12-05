@@ -13,6 +13,7 @@ import { usePrefs } from "@/store/prefs";
 import { useSessions } from "@/store/sessions";
 import { getThreadScroll, resolveInitialScrollOffset } from "@/store/thread-scroll";
 import { attentionCount, useTranscript } from "@/store/transcript";
+import { useUi } from "@/store/ui";
 import { ChatThread } from "./chat-thread";
 
 const info: SessionInfo = {
@@ -683,7 +684,7 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
     await waitFor(() => {
       expect(Boolean(thread.queryByText("父代理回复"))).toBe(!late);
       expect(thread.queryByText("已折叠的处理过程")).toBeNull();
-      expect(thread.queryByRole("button", { name: /探查者/ })).toBeNull();
+      expect(thread.queryByRole("button", { name: /Subagent result 探查者/ })).toBeNull();
       expect(thread.queryByText("第一段")).toBeNull();
     });
     fireEvent.click(thread.getByRole("button", { name: /Worked/ }));
@@ -695,15 +696,19 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
       fireEvent.click(folds[1]);
     }
     expect(thread.getByText("第一段")).toBeTruthy();
-    const header = thread.getByRole("button", { name: /探查者/ });
+    const header = thread.getByRole("button", { name: /Subagent result 探查者/ });
     fireEvent.click(header);
     expect(thread.getByText("报告末尾")).toBeTruthy();
     act(() => usePrefs.setState({ toolDetail: "hidden" }));
-    expect(thread.getByRole("button", { name: /探查者/ })).toBeTruthy();
+    expect(thread.getByRole("button", { name: /Subagent result 探查者/ })).toBeTruthy();
     expect(thread.queryByText("第一段")).toBeNull();
     act(() => usePrefs.setState({ toolDetail: "brief" }));
     expect(thread.getByText("第一段")).toBeTruthy();
     expect(thread.queryByText("报告末尾")).toBeNull();
+    // 直接点击子代理标题本身应进入 Full View（不再依赖行尾 Open 按钮）。
+    fireEvent.click(thread.getByRole("button", { name: "探查者" }));
+    expect(useUi.getState().focusedAgents[info.id]).toEqual(["child"]);
+    useUi.setState({ focusedAgents: {} });
     thread.unmount();
   }
 });
