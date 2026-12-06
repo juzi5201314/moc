@@ -269,6 +269,7 @@ impl ToolCtx {
                     self.state.lock().await.session.autonomy,
                 ),
                 web_widgets: self.core.effective_web_widgets_enabled(&caps, self.subagent),
+                web_sketches: self.core.effective_web_sketches_enabled(&caps, self.subagent),
             }),
         }
     }

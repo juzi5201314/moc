@@ -1,7 +1,12 @@
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { buildStandaloneHtml, buildWidgetDocument, readWidgetTokens } from "./widget-document";
-import { isWidgetArtifactUri, sanitizeFilename, splitWidgetParts } from "./widget-fence";
+import {
+  isWidgetArtifactUri,
+  sanitizeFilename,
+  splitMessageParts,
+  splitWidgetParts,
+} from "./widget-fence";
 
 describe("widget-fence 与文档组装", () => {
   it("拆分顶层 widget 围栏并保留普通代码块与流式状态", () => {
@@ -247,6 +252,49 @@ describe("widget-fence 与文档组装", () => {
     expect(isWidgetArtifactUri("artifact://widgets/a..b.html")).toBe(false);
     expect(isWidgetArtifactUri("artifact://widgets/sub/x.html")).toBe(false);
     expect(isWidgetArtifactUri("file:///etc/passwd")).toBe(false);
+  });
+
+  it("拆分顶层 sketch 围栏、解析 src/style 属性并拦截非法 URI", () => {
+    const md = [
+      '```sketch title="架构草图" src="artifact://sketches/arch-v1.json" style=blueprint',
+      "```",
+      "",
+      '```sketch title="内联草图" style="clean"',
+      '{"nodes":[{"id":"a","label":"A"}]}',
+      "```",
+      "",
+      '```sketch src="artifact://widgets/nope.html"',
+      "```",
+    ].join("\n");
+
+    const parts = splitMessageParts(md, { allowWidgets: true, allowSketches: true });
+    expect(parts).toHaveLength(3);
+    expect(parts[0]).toMatchObject({
+      kind: "sketch",
+      title: "架构草图",
+      src: "artifact://sketches/arch-v1.json",
+      srcError: undefined,
+      style: "blueprint",
+      complete: true,
+    });
+    expect(parts[1]).toMatchObject({
+      kind: "sketch",
+      title: "内联草图",
+      src: undefined,
+      style: "clean",
+      code: '{"nodes":[{"id":"a","label":"A"}]}',
+      complete: true,
+    });
+    expect(parts[2]).toMatchObject({
+      kind: "sketch",
+      src: undefined,
+      complete: true,
+    });
+    expect((parts[2] as { srcError?: string }).srcError).toContain("Unsupported sketch src");
+
+    // 关闭 allowSketches 时保持原样 Markdown
+    const disabled = splitMessageParts(md, { allowWidgets: true, allowSketches: false });
+    expect(disabled).toEqual([{ kind: "markdown", text: md }]);
   });
 
   it("桥接脚本忽略浏览器扩展来源的报错，并保留组件自身及混合调用栈报错", () => {

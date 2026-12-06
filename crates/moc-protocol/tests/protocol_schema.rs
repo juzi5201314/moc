@@ -149,6 +149,7 @@ fn register_all(
     client::<ResourceInspect>(generator, client_map);
     client::<ResourceList>(generator, client_map);
     client::<ResourceRead>(generator, client_map);
+    client::<ResourceWrite>(generator, client_map);
     // skills.rs
     client::<SkillsList>(generator, client_map);
     client::<SkillsCompact>(generator, client_map);

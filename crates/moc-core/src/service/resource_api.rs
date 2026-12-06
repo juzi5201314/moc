@@ -17,7 +17,12 @@ use moc_protocol::methods::ResourceListParams;
 use moc_protocol::methods::ResourceListResult;
 use moc_protocol::methods::ResourceReadParams;
 use moc_protocol::methods::ResourceReadResult;
+use moc_protocol::methods::ResourceWriteParams;
+use moc_protocol::methods::ResourceWriteResult;
 use serde_json::json;
+
+/// `resource/write` 单次写入字节上限（8 MiB），覆盖复杂矢量画板与交互组件同时防止滥用。
+const RESOURCE_WRITE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) async fn resource_complete(
     core: &Core,
@@ -211,6 +216,75 @@ pub(super) async fn resource_read(
     .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
 }
 
+pub(super) async fn resource_write(
+    core: &Core,
+    _ctx: RequestContext,
+    params: ResourceWriteParams,
+) -> Result<ResourceWriteResult, RpcError> {
+    let (record, _cwd, _skills) = core.resource_context(&params.session_id).await?;
+    tokio::task::spawn_blocking(move || {
+        write_resource_file(
+            &record.paths,
+            &params.uri,
+            &params.content,
+            params.create_only,
+        )
+    })
+    .await
+    .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
+}
+
+fn write_resource_file(
+    paths: &crate::session::store::SessionPaths,
+    uri: &str,
+    content: &str,
+    create_only: bool,
+) -> Result<ResourceWriteResult, RpcError> {
+    use std::io::Write;
+    if content.len() > RESOURCE_WRITE_MAX_BYTES {
+        return Err(invalid_params(format!(
+            "resource content exceeds maximum size of {RESOURCE_WRITE_MAX_BYTES} bytes"
+        )));
+    }
+    let resolved = crate::resources::ResourceRouter::resolve_write(paths, uri, true)
+        .map_err(|error| invalid_params(error.to_string()))?
+        .ok_or_else(|| invalid_params("resource/write requires a writable internal resource URI"))?;
+    let parent = resolved
+        .path
+        .parent()
+        .ok_or_else(|| invalid_params("target resource path has no parent directory"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| invalid_params(error.to_string()))?;
+    temp.write_all(content.as_bytes())
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|error| invalid_params(error.to_string()))?;
+    if create_only {
+        temp.persist_noclobber(&resolved.path).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                invalid_params(format!("E_ALREADY_EXISTS: {} already exists", resolved.uri))
+            } else {
+                invalid_params(error.error.to_string())
+            }
+        })?;
+    } else {
+        temp.persist(&resolved.path)
+            .map_err(|error| invalid_params(error.error.to_string()))?;
+    }
+    let metadata = std::fs::metadata(&resolved.path).ok();
+    let size = metadata
+        .as_ref()
+        .map_or(content.len() as u64, std::fs::Metadata::len);
+    let modified_ms = metadata
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64);
+    Ok(ResourceWriteResult {
+        uri: resolved.uri,
+        size,
+        modified_ms,
+    })
+}
+
 pub(super) async fn chart_analyze(
     _ctx: RequestContext,
     params: ChartAnalyzeParams,
@@ -287,4 +361,45 @@ pub(super) async fn chart_analyze(
             "notes": spec.notes,
         })),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::store::SessionPaths;
+
+    #[test]
+    fn resource_write_enforces_create_only_and_writable_uris() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = SessionPaths::new(dir.path().join("s.jsonl"), dir.path().join("s"));
+
+        let first = write_resource_file(
+            &paths,
+            "artifact://sketches/arch-v1.json",
+            r#"{"title":"Arch v1","nodes":[]}"#,
+            true,
+        )
+        .expect("initial create_only write");
+        assert_eq!(first.uri, "artifact://sketches/arch-v1.json");
+        assert!(first.size > 0);
+
+        // create_only = true 拒绝覆写已有不可变历史版本
+        let dup = write_resource_file(
+            &paths,
+            "artifact://sketches/arch-v1.json",
+            r#"{"title":"Overwrite"}"#,
+            true,
+        )
+        .expect_err("duplicate create_only must fail");
+        assert!(dup.message.contains("E_ALREADY_EXISTS"));
+
+        // 原始版本内容完好无损
+        let stored =
+            std::fs::read_to_string(paths.sketches().join("arch-v1.json")).expect("read stored");
+        assert!(stored.contains("Arch v1"));
+
+        // 拒绝只读命名空间与非 .json 后缀
+        assert!(write_resource_file(&paths, "artifact://jobs/a.log", "x", true).is_err());
+        assert!(write_resource_file(&paths, "artifact://sketches/bad.html", "x", true).is_err());
+    }
 }

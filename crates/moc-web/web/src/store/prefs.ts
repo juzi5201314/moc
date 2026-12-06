@@ -15,6 +15,7 @@ import type {
   SessionPermission,
   WebChatWidth,
   WebDetailLevel,
+  WebSketchStyle,
   WebState,
   WebStateDocument,
 } from "@/protocol/types";
@@ -66,6 +67,10 @@ export type Prefs = {
   toolDetail: WebDetailLevel;
   /** 允许在主对话中渲染交互式 widget，并向模型暴露组件能力与文档。 */
   widgets: boolean;
+  /** 允许在主对话中渲染矢量画板 sketch，并向模型暴露画板能力与文档。 */
+  sketches: boolean;
+  /** 全局画板默认视觉风格预设（Agent 出图与手动打开画板共用）。 */
+  sketchStyle: WebSketchStyle;
 };
 
 type PrefsStore = Prefs & {
@@ -141,6 +146,8 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
     thinking_detail: prefs.thinkingDetail,
     tool_detail: prefs.toolDetail,
     widgets: prefs.widgets,
+    sketches: prefs.sketches,
+    sketch_style: prefs.sketchStyle,
     workspaces,
   };
 }
@@ -148,6 +155,10 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
 function fromWire(state: WebState): Prefs {
   const chatWidth: ChatWidth =
     state.chat_width === "wide" || state.chat_width === "full" ? state.chat_width : "standard";
+  const sketchStyle: WebSketchStyle =
+    state.sketch_style === "clean" || state.sketch_style === "blueprint"
+      ? state.sketch_style
+      : "hand_drawn";
   return {
     // 全字段 serde(default)：缺省键按 Rust `Default for WebState` 的同一组值兜底。
     theme: state.theme ?? "system",
@@ -163,6 +174,8 @@ function fromWire(state: WebState): Prefs {
     thinkingDetail: state.thinking_detail ?? "brief",
     toolDetail: state.tool_detail === "hidden" ? "hidden" : "brief",
     widgets: state.widgets ?? true,
+    sketches: state.sketches ?? true,
+    sketchStyle,
   };
 }
 
@@ -208,6 +221,8 @@ async function sync(): Promise<void> {
     thinkingDetail,
     toolDetail,
     widgets,
+    sketches,
+    sketchStyle,
   } = usePrefs.getState();
   try {
     const doc = await rpc.call<WebStateDocument>("web/state_save", {
@@ -227,6 +242,8 @@ async function sync(): Promise<void> {
           thinkingDetail,
           toolDetail,
           widgets,
+          sketches,
+          sketchStyle,
         },
         workspaces,
       ),
@@ -327,6 +344,8 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   thinkingDetail: "brief",
   toolDetail: "brief",
   widgets: true,
+  sketches: true,
+  sketchStyle: "hand_drawn",
   workspaces: [],
 
   set: (patch) => {

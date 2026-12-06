@@ -24,7 +24,8 @@ use moc_protocol::methods::{
     PluginReloadParams, PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult,
     PromptResult, ResourceCompleteParams, ResourceCompleteResult, ResourceInspectParams,
     ResourceInspectResult, ResourceListParams, ResourceListResult, ResourceReadParams,
-    ResourceReadResult, ServerCapabilities, ServerInfo, SessionAttachParams, SessionAttachResult,
+    ResourceReadResult, ResourceWriteParams, ResourceWriteResult, ServerCapabilities, ServerInfo,
+    SessionAttachParams, SessionAttachResult,
     SessionBash, SessionBtw, SessionCancelParams, SessionCancelResult, SessionCompact,
     SessionCompactParams, SessionContextContentParams, SessionContextParams, SessionDeleteParams,
     SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
@@ -596,6 +597,14 @@ impl AgentService for Core {
         params: ResourceReadParams,
     ) -> Result<ResourceReadResult, RpcError> {
         resource_api::resource_read(self, ctx, params).await
+    }
+
+    async fn resource_write(
+        &self,
+        ctx: RequestContext,
+        params: ResourceWriteParams,
+    ) -> Result<ResourceWriteResult, RpcError> {
+        resource_api::resource_write(self, ctx, params).await
     }
 
     async fn fs_list_dir(

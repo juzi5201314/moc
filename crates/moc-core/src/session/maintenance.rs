@@ -49,7 +49,7 @@ impl SessionTable {
                 continue;
             };
             for (directory, days) in [
-                // 仅清理临时过程产物（`outputs/`、`browser/`、`jobs/`）；面向用户的 `artifacts/`、`plans/`、`widgets/` 不自动删除。
+                // 仅清理临时过程产物（`outputs/`、`browser/`、`jobs/`）；面向用户的 `artifacts/`、`plans/`、`widgets/`、`sketches/` 不自动删除。
                 (paths.outputs(), policy.artifacts_days),
                 // `browser/` 归顶层根会话持有，这里只按本会话自身 sidecar 扫描，避免子会话重复扫描或绕过根锁。
                 (paths.sidecar.join("browser"), policy.artifacts_days),

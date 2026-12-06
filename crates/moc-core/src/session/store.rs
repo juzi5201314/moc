@@ -106,6 +106,11 @@ impl SessionPaths {
         self.sidecar.join("widgets")
     }
 
+    /// 会话私有矢量画板目录：`<sidecar>/sketches/<name>.json`，仅允许 `artifact://sketches/*.json` 读写。
+    pub fn sketches(&self) -> PathBuf {
+        self.sidecar.join("sketches")
+    }
+
     /// 沿 `ses_` 目录链向上回溯至顶层根会话的 sidecar 目录（代理树与目录树同构）。
     pub fn root_sidecar(&self) -> &Path {
         let mut current = self.sidecar.as_path();

@@ -98,6 +98,29 @@ impl CoreInner {
             .unwrap_or(true)
     }
 
+    /// 当前请求所属会话是否启用 WebUI 矢量画板（仅顶层 webui 会话且 `web.toml` 的 `sketches = true`）。
+    pub(crate) fn web_sketches_enabled(&self, ctx: &RequestContext, subagent: bool) -> bool {
+        let caps = self.capability_snapshot_for_connection(
+            ctx.connection_id(),
+            &ctx.client().frontend,
+        );
+        self.effective_web_sketches_enabled(&caps, subagent)
+    }
+
+    pub(crate) fn effective_web_sketches_enabled(
+        &self,
+        caps: &ClientCapabilitySnapshot,
+        subagent: bool,
+    ) -> bool {
+        if subagent || !caps.web_widgets {
+            return false;
+        }
+        let home = self.config().home.clone();
+        crate::config::web::load(&home)
+            .map(|doc| doc.state.sketches)
+            .unwrap_or(true)
+    }
+
     /// 获取或创建会话的有序事件中心；卸载后重新创建时保证 `epoch` 严格递增。
     pub(crate) fn session_hub(&self, session_id: &str) -> Arc<SessionEventHub> {
         let mut hubs = self.session_hubs.lock();

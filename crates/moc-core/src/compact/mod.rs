@@ -183,6 +183,8 @@ pub(crate) async fn model_context(
     let webui = !state.session.is_subagent() && effective_caps.frontend == "webui";
     let web_widgets =
         inner.effective_web_widgets_enabled(&effective_caps, state.session.is_subagent());
+    let web_sketches =
+        inner.effective_web_sketches_enabled(&effective_caps, state.session.is_subagent());
     let prompt = crate::system_prompt::build(
         config,
         model,
@@ -195,6 +197,7 @@ pub(crate) async fn model_context(
         subagent.as_ref().map(|prompt| prompt.block.as_str()),
         webui,
         web_widgets,
+        web_sketches,
     );
     let system = prompt.messages;
     let plugins = inner.plugin_tools(cwd).await;

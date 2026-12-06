@@ -64,6 +64,7 @@ import {
 } from "@/lib/pastes";
 import { useRefInfo } from "@/lib/ref-inspect";
 import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
+import { persistSketchSnapshot } from "@/lib/sketch-actions";
 import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
@@ -900,29 +901,57 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     });
   };
 
-  /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处。 */
-  const applySketchResult = (result: SketchResult, replaceId?: string, targetKey = draftKey) => {
+  /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处；真实会话内同步落盘不可变版本。 */
+  const applySketchResult = async (
+    result: SketchResult,
+    replaceTarget?: { id: string; sketchUri?: string },
+    targetKey = draftKey,
+  ) => {
     const source: ImageSource = {
       Base64: { media_type: result.mediaType, data: result.base64 },
     };
+    const canPersist = !isDraft && targetKey === sessionId && result.document.elements.length > 0;
+    let savedUri: string | null = null;
+    if (canPersist) {
+      try {
+        savedUri = await persistSketchSnapshot(sessionId, result.document, {
+          sourceUri: replaceTarget?.sketchUri,
+          title: result.document.title,
+        });
+      } catch (error) {
+        toast.error(t("sk.save_version_failed", { error: errorText(error) }));
+      }
+    }
+
     const composer = useComposer.getState();
     const exists =
-      replaceId !== undefined &&
-      (composer.drafts[targetKey]?.images.some((img) => img.id === replaceId) ?? false);
-    if (result.mode === "replace" && replaceId && exists) {
-      composer.updateImage(targetKey, replaceId, {
+      replaceTarget !== undefined &&
+      (composer.drafts[targetKey]?.images.some((img) => img.id === replaceTarget.id) ?? false);
+    if (result.mode === "replace" && replaceTarget && exists) {
+      composer.updateImage(targetKey, replaceTarget.id, {
         name: result.file.name,
         source,
         sketch: result.document,
+        sketchUri: savedUri ?? replaceTarget.sketchUri,
       });
+      if (savedUri) {
+        const curText = useComposer.getState().drafts[targetKey]?.text ?? "";
+        if (replaceTarget.sketchUri && curText.includes(replaceTarget.sketchUri)) {
+          composer.setText(targetKey, curText.replace(replaceTarget.sketchUri, savedUri));
+        } else {
+          insertRef(savedUri, targetKey);
+        }
+      }
     } else {
       composer.addImage(targetKey, {
         id: nanoid(),
         name: result.file.name,
         source,
         sketch: result.document,
+        sketchUri: savedUri ?? undefined,
       });
       insertRef(`#${useComposer.getState().drafts[targetKey]?.images.length ?? 1}`, targetKey);
+      if (savedUri) insertRef(savedUri, targetKey);
     }
     requestAnimationFrame(() => editorRef.current?.focus());
   };
@@ -930,22 +959,53 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   /** 打开空画板绘制新草图。 */
   const openDrawSketch = () => {
     const targetKey = draftKey;
+    const realSession = !isDraft && targetKey === sessionId ? sessionId : undefined;
     openSketch({
+      sessionId: realSession,
+      defaultCanvasMode: "infinite",
+      draftScope: "chat",
       allowReplace: false,
       onConfirm: (result) => applySketchResult(result, undefined, targetKey),
+      onSaveVersion: realSession
+        ? async (result) => {
+            const uri = await persistSketchSnapshot(realSession, result.document, {
+              title: result.document.title,
+            });
+            if (uri) {
+              toast.success(t("sk.save_version_ok", { uri }), { position: "bottom-center" });
+            }
+          }
+        : undefined,
     });
   };
 
   /** 对草稿中的图片附件打开画板（草图无损二次编辑，普通图片打底标注，支持 Replace/Append 切换）。 */
   const editDraftImage = (image: ComposerAttachment) => {
     const targetKey = draftKey;
+    const realSession = !isDraft && targetKey === sessionId ? sessionId : undefined;
     setPreviewImage(null);
     openSketch({
+      sessionId: realSession,
+      sourceUri: image.sketchUri,
       initialDocument: image.sketch,
       backgroundImage: image.sketch ? undefined : { src: imageUrl(image.source), name: image.name },
+      defaultCanvasMode: "infinite",
+      draftScope: "chat",
       defaultName: image.name,
       allowReplace: true,
-      onConfirm: (result) => applySketchResult(result, image.id, targetKey),
+      onConfirm: (result) =>
+        applySketchResult(result, { id: image.id, sketchUri: image.sketchUri }, targetKey),
+      onSaveVersion: realSession
+        ? async (result) => {
+            const uri = await persistSketchSnapshot(realSession, result.document, {
+              sourceUri: image.sketchUri,
+              title: result.document.title ?? image.name,
+            });
+            if (uri) {
+              toast.success(t("sk.save_version_ok", { uri }), { position: "bottom-center" });
+            }
+          }
+        : undefined,
     });
   };
 

@@ -160,7 +160,7 @@ pub use resources::{
     ResourceCandidate, ResourceComplete, ResourceCompleteParams, ResourceCompleteResult,
     ResourceInspect, ResourceInspectParams, ResourceInspectResult, ResourceList, ResourceListEntry,
     ResourceListParams, ResourceListResult, ResourceRead, ResourceReadParams, ResourceReadResult,
-    ResourceRefInfo,
+    ResourceRefInfo, ResourceWrite, ResourceWriteParams, ResourceWriteResult,
 };
 pub use session::{
     CompactResult, ContextContentResult, ContextContentSection, ContextReadResult,
@@ -195,8 +195,8 @@ pub use update::{
 };
 pub use web::{
     DEFAULT_WEB_CODE_FONT_SIZE, DEFAULT_WEB_FONT_SIZE, MAX_WEB_CODE_FONT_SIZE, MAX_WEB_FONT_SIZE,
-    MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE, WebChatWidth, WebDetailLevel, WebState,
-    WebStateDocument, WebStateGet, WebStateGetParams, WebStateSave, WebStateSaveParams,
+    MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE, WebChatWidth, WebDetailLevel, WebSketchStyle,
+    WebState, WebStateDocument, WebStateGet, WebStateGetParams, WebStateSave, WebStateSaveParams,
     WebStateUpdated, WebSubmitAction, WebTheme,
 };
 pub use workflow::{
@@ -308,6 +308,7 @@ mod tests {
             (<ResourceInspect as Method>::NAME, "resource/inspect"),
             (<ResourceList as Method>::NAME, "resource/list"),
             (<ResourceRead as Method>::NAME, "resource/read"),
+            (<ResourceWrite as Method>::NAME, "resource/write"),
             (<FsListDir as Method>::NAME, "fs/list_dir"),
             (<FsCreateDir as Method>::NAME, "fs/create_dir"),
             (<FsReadFile as Method>::NAME, "fs/read_file"),

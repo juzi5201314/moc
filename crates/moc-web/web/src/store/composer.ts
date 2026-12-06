@@ -13,6 +13,8 @@ export type Attachment = {
   source: ImageSource;
   /** 草图矢量源数据：仅在前端内存保留，用于发送前无损二次编辑，不发给后端。 */
   sketch?: SketchDocument;
+  /** 若该草图已落盘为不可变会话画板，记录其 URI（如 `artifact://sketches/sketch-v1.json`）便于后续版本递增。 */
+  sketchUri?: string;
 };
 
 /** 按路径引用的文件：正文用 `#name` 指代；core 只拿到路径与大小，不内联内容。 */

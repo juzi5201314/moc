@@ -42,9 +42,10 @@ import { codePlugin } from "@/lib/streamdown-plugins";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { MermaidBlock } from "./mermaid-block";
+import { SketchCard } from "./sketch-card";
 import { SVG_ALLOWED_TAGS, liftSvgFences, readFigureTokens } from "./svg-figure";
 import { WidgetCard } from "./widget-card";
-import { splitWidgetParts } from "./widget-fence";
+import { splitMessageParts } from "./widget-fence";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: UIMessage["role"];
@@ -339,7 +340,9 @@ export function useStreamdownTranslations(): Partial<StreamdownTranslations> {
 export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
   /** 仅主对话助手正文开启内嵌交互组件渲染，防止文件预览或工具预览执行脚本。 */
   allowWidgets?: boolean;
-  /** 所属会话 ID，供组件运行报错「发给助手修复」填入输入框。 */
+  /** 仅主对话助手正文开启内嵌矢量画板渲染。 */
+  allowSketches?: boolean;
+  /** 所属会话 ID，供组件运行报错「发给助手修复」填入输入框与画板版本回传。 */
   sessionId?: string;
 };
 
@@ -496,6 +499,7 @@ export const MessageResponse = memo(
     className,
     children,
     allowWidgets = false,
+    allowSketches = false,
     sessionId,
     isAnimating,
     ...props
@@ -504,8 +508,11 @@ export const MessageResponse = memo(
     const translations = useStreamdownTranslations();
     const tokens = useMemo(() => readFigureTokens(dark), [dark]);
     const parts = useMemo(
-      () => (allowWidgets && typeof children === "string" ? splitWidgetParts(children) : null),
-      [allowWidgets, children],
+      () =>
+        (allowWidgets || allowSketches) && typeof children === "string"
+          ? splitMessageParts(children, { allowWidgets, allowSketches })
+          : null,
+      [allowWidgets, allowSketches, children],
     );
 
     const renderMarkdown = (
@@ -547,6 +554,17 @@ export const MessageResponse = memo(
               Boolean(isAnimating) && index === parts.length - 1,
               `md-${index}`,
             )
+          ) : part.kind === "sketch" ? (
+            <SketchCard
+              key={`sketch-${part.index}`}
+              code={part.code}
+              title={part.title}
+              src={part.src}
+              srcError={part.srcError}
+              style={part.style}
+              complete={part.complete}
+              sessionId={sessionId}
+            />
           ) : (
             <WidgetCard
               key={`widget-${part.index}`}
@@ -576,6 +594,7 @@ export const MessageResponse = memo(
     prevProps.isAnimating === nextProps.isAnimating &&
     prevProps.mode === nextProps.mode &&
     prevProps.allowWidgets === nextProps.allowWidgets &&
+    prevProps.allowSketches === nextProps.allowSketches &&
     prevProps.sessionId === nextProps.sessionId,
 );
 

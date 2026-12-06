@@ -40,6 +40,9 @@ pub const WEBUI_MEDIA_PIECE: &str = "WebUI renders local and session images inli
 /// WebUI 嵌入式交互组件能力声明：仅在启用了组件的顶层 webui 会话追加到 `webui render` 片段。
 /// 详细语法、沙盒与主题契约按需由 `tool://widget` 提供，避免在普通编码对话里常驻整段规范。
 pub const WEB_WIDGET_PIECE: &str = "WebUI renders interactive HTML/CSS/JS widgets flush inside the chat stream (inline fenced `widget` blocks or session files at `artifact://widgets/<name>.html`). Use only when interactivity, live simulation, visual comparison, calculation, data exploration, or a runnable UI demo adds clear value over text, tables, `mermaid`, or `svg` (or when requested); never wrap static diagrams or plain code examples. Read `tool://widget` before emitting your first widget for the syntax, local Tailwind v4 runtime, theme tokens, bridge API, and layout contract.";
+/// WebUI 矢量画板能力声明：仅在启用了画板的顶层 webui 会话追加到 `webui render` 片段。
+/// 详细声明式 DSL、ELK 自动布局、底图归一化标注与历史版本保留规范按需由 `tool://sketch` 提供。
+pub const WEB_SKETCH_PIECE: &str = "WebUI renders editable vector diagrams and annotated images inside the chat stream (inline fenced `sketch` blocks or session files at `artifact://sketches/<name>.json`; default hand-drawn style, user-configurable, one-click editable with version history). Prefer `sketch` over `mermaid`/`svg` for architectures, flowcharts, module/data flows, concept diagrams, wireframes, and screenshot callout annotations; reserve `mermaid` for sequence/gantt/git graphs, `svg` for exact math geometry, and `widget` for interactive Web controls. Read `tool://sketch` before emitting your first sketch.";
 /// 模型写给用户看的文本的语言要求；语言名按 `language` 配置解析后拼接。
 const USER_TEXT_RULE_PREFIX: &str = "Write text the user reads in";
 const USER_TEXT_RULE_SCOPE: &str = "tool-call descriptions, plan and todo items, ask options, artifact titles and descriptions, log lines.";
@@ -48,7 +51,7 @@ const TOOL_POLICY: &str = "Use read for files and directories, grep for content,
 const TOOL_POLICY_BUILTIN: &str = "Do not use bash (cat/grep/rg/find/ls/sed/awk/redirection) or external scripts (Python/Node/Perl/Ruby via bash) to read, search, or edit workspace files; scripting via execute over built-in tools is fine.";
 /// tools.bash.prefer_builtin 开启时追加在 TOOL_POLICY_BUILTIN 之后的一句。
 const TOOL_POLICY_PREFER_BUILTIN: &str = "Pure file-only bash calls are routed to built-in tools: read-only cat/head/tail/sed -n/ls/rg/grep/find/fd run directly via read/grep/find (prefer calling them directly); single-file sed -i/perl -pi and literal redirections fail with E_PREFER_BUILTIN without executing (use edit/write). Command-output pipes, multi-file mechanical edits, and mixed build/test chains stay in bash. Set force_bash=true only when no built-in tool suffices.";
-const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here) and `artifact://widgets/<name>.html` (session-private WebUI widgets). Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `local://<id>.md` (plan-mode plans), `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.\n\nBackground jobs report completion automatically. Continue independent work; use job op=output for logs or op=wait when blocked; never sleep or poll in bash.\n\nExecution modes restrict workspace mutations, not discovery; session state, todo, and user-facing `artifact://artifacts/<name>` remain available. Non-default modes add a tail reminder; otherwise workspace edits are permitted.";
+const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here), `artifact://sketches/<name>.json` (session-private editable vector sketches; allowed even in Ask/Plan mode), and `artifact://widgets/<name>.html` (session-private WebUI widgets). Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `local://<id>.md` (plan-mode plans), `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.\n\nBackground jobs report completion automatically. Continue independent work; use job op=output for logs or op=wait when blocked; never sleep or poll in bash.\n\nExecution modes restrict workspace mutations, not discovery; session state, todo, and user-facing `artifact://artifacts/<name>` / `artifact://sketches/<name>.json` remain available. Non-default modes add a tail reminder; otherwise workspace edits are permitted.";
 /// 项目指令块的开头一句：告诉模型下面是仓库规则文件，别和工具政策混着读。
 const REPO_RULES_INTRO: &str = "MUST follow these context files for all tasks:";
 
@@ -139,6 +142,7 @@ pub fn build(
     subagent: Option<&str>,
     webui: bool,
     web_widgets: bool,
+    web_sketches: bool,
 ) -> SystemPrompt {
     compose(pieces(
         config,
@@ -152,6 +156,7 @@ pub fn build(
         subagent,
         webui,
         web_widgets,
+        web_sketches,
     ))
 }
 
@@ -190,6 +195,7 @@ pub fn pieces(
     subagent: Option<&str>,
     webui: bool,
     web_widgets: bool,
+    web_sketches: bool,
 ) -> Vec<PromptPiece> {
     let mut sections = Vec::new();
     sections.push(intro_piece(config));
@@ -292,16 +298,18 @@ pub fn pieces(
         });
     }
     if webui && subagent.is_none() {
-        let text = if web_widgets {
-            format!("{WEBUI_MEDIA_PIECE}\n\n{WEB_WIDGET_PIECE}")
-        } else {
-            WEBUI_MEDIA_PIECE.to_owned()
-        };
+        let mut parts = vec![WEBUI_MEDIA_PIECE];
+        if web_sketches {
+            parts.push(WEB_SKETCH_PIECE);
+        }
+        if web_widgets {
+            parts.push(WEB_WIDGET_PIECE);
+        }
         sections.push(PromptPiece {
             title: "system",
             name: PIECE_WEBUI_RENDER,
             scope: PieceScope::Project,
-            text,
+            text: parts.join("\n\n"),
         });
     }
     sections.push(environment_piece(config, model, cwd));
@@ -577,6 +585,7 @@ mod tests {
             None,
             false,
             false,
+            false,
         )
         .into_iter()
         .find(|piece| piece.name == PIECE_TOOL_POLICY)
@@ -632,6 +641,7 @@ mod tests {
             None,
             false,
             false,
+            false,
         );
         assert_eq!(off_prompt.static_prefix, vec![4]);
         assert!(!prompt_text(&off_prompt).contains(MOC_CO_AUTHOR_TRAILER));
@@ -648,6 +658,7 @@ mod tests {
             "",
             "",
             None,
+            false,
             false,
             false,
         );
@@ -714,6 +725,7 @@ mod tests {
             None,
             false,
             false,
+            false,
         );
         let text = prompt_text(&prompt);
         assert!(text.starts_with(DEFAULT_INTRO));
@@ -758,6 +770,7 @@ mod tests {
                 None,
                 false,
                 false,
+                false,
             );
             let text = prompt_text(&prompt);
             assert!(
@@ -786,6 +799,7 @@ mod tests {
             "",
             "",
             None,
+            false,
             false,
             false,
         );
@@ -818,6 +832,7 @@ mod tests {
             None,
             false,
             false,
+            false,
         );
         let blocks = blocks(&prompt);
         let declarations = blocks
@@ -847,9 +862,11 @@ mod tests {
             None,
             false,
             false,
+            false,
         );
         assert!(!prompt_text(&off).contains(WEBUI_MEDIA_PIECE));
         assert!(!prompt_text(&off).contains("tool://widget"));
+        assert!(!prompt_text(&off).contains("tool://sketch"));
 
         let media_only = build(
             &config,
@@ -863,6 +880,7 @@ mod tests {
             None,
             true,
             false,
+            false,
         );
         assert_eq!(media_only.static_prefix, off.static_prefix);
         let media_blocks = blocks(&media_only);
@@ -875,6 +893,7 @@ mod tests {
             "webui render 必须落在 Project 作用域，不能分裂静态前缀缓存"
         );
         assert!(!prompt_text(&media_only).contains("tool://widget"));
+        assert!(!prompt_text(&media_only).contains("tool://sketch"));
 
         let on = build(
             &config,
@@ -888,12 +907,17 @@ mod tests {
             None,
             true,
             true,
+            true,
         );
         assert_eq!(on.static_prefix, off.static_prefix);
         let on_blocks = blocks(&on);
         let widget_idx = on_blocks
             .iter()
-            .position(|block| block.contains(WEBUI_MEDIA_PIECE) && block.contains(WEB_WIDGET_PIECE))
+            .position(|block| {
+                block.contains(WEBUI_MEDIA_PIECE)
+                    && block.contains(WEB_WIDGET_PIECE)
+                    && block.contains(WEB_SKETCH_PIECE)
+            })
             .expect("webui render 完整片段");
         assert!(
             widget_idx >= on.static_prefix[0],
@@ -912,9 +936,11 @@ mod tests {
             Some("<subagent>child</subagent>"),
             true,
             true,
+            true,
         );
         assert!(!prompt_text(&subagent).contains(WEBUI_MEDIA_PIECE));
         assert!(!prompt_text(&subagent).contains("tool://widget"));
+        assert!(!prompt_text(&subagent).contains("tool://sketch"));
     }
 
     #[test]
@@ -944,6 +970,7 @@ mod tests {
             "",
             "",
             None,
+            false,
             false,
             false,
         );

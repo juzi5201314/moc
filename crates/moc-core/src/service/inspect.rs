@@ -351,6 +351,7 @@ fn group_resource_uri(name: &str) -> Option<&'static str> {
         "plans" => Some("local://"),
         "artifacts" => Some("artifact://artifacts"),
         "widgets" => Some("artifact://widgets"),
+        "sketches" => Some("artifact://sketches"),
         "outputs" => Some("artifact://outputs"),
         "jobs" => Some("artifact://jobs"),
         "browser" => Some("artifact://browser"),

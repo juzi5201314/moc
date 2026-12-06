@@ -187,6 +187,43 @@ pub struct ResourceReadResult {
     pub truncated: bool,
 }
 
+/// `resource/write`：向会话可写私有资源写入 UTF-8 内容（如 `artifact://sketches/<name>.json`）；
+/// `create_only = true` 时若目标已存在则拒绝覆写，保证历史版本快照不可篡改。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResourceWrite;
+
+impl Method for ResourceWrite {
+    const NAME: &'static str = "resource/write";
+    type Params = ResourceWriteParams;
+    type Result = ResourceWriteResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for ResourceWrite {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceWriteParams {
+    pub session_id: String,
+    pub uri: String,
+    pub content: String,
+    /// 为 `true` 时原子新建文件，目标已存在时报错而不覆盖旧版本。
+    #[serde(default)]
+    pub create_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceWriteResult {
+    /// 回显规范化后的目标 URI。
+    pub uri: String,
+    /// 写入后的实际字节数。
+    pub size: u64,
+    /// 写入后的修改时间（epoch 毫秒）；取不到时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +322,46 @@ mod tests {
                 "encoding": "utf8",
                 "content": "# plan",
                 "truncated": false
+            })
+        );
+    }
+
+    #[test]
+    fn write_wire_shape_is_stable() {
+        assert_eq!(<ResourceWrite as Method>::NAME, "resource/write");
+        assert_eq!(
+            serde_json::to_value(ResourceWriteParams {
+                session_id: "ses_1".into(),
+                uri: "artifact://sketches/arch-v2.json".into(),
+                content: "{}".into(),
+                create_only: true,
+            })
+            .expect("参数可序列化"),
+            serde_json::json!({
+                "session_id": "ses_1",
+                "uri": "artifact://sketches/arch-v2.json",
+                "content": "{}",
+                "create_only": true
+            })
+        );
+        let parsed: ResourceWriteParams = serde_json::from_value(serde_json::json!({
+            "session_id": "ses_1",
+            "uri": "artifact://sketches/arch-v1.json",
+            "content": "{}"
+        }))
+        .expect("create_only 缺省为 false");
+        assert!(!parsed.create_only);
+        assert_eq!(
+            serde_json::to_value(ResourceWriteResult {
+                uri: "artifact://sketches/arch-v2.json".into(),
+                size: 2,
+                modified_ms: Some(10),
+            })
+            .expect("结果可序列化"),
+            serde_json::json!({
+                "uri": "artifact://sketches/arch-v2.json",
+                "size": 2,
+                "modified_ms": 10
             })
         );
     }

@@ -202,6 +202,8 @@ export function PlaygroundComposer({
 
   const openNewSketch = () => {
     openSketch({
+      defaultCanvasMode: "fixed",
+      draftScope: "playground",
       allowReplace: false,
       onConfirm: (result) => {
         addSketchUpload(sessionId, result.file, result.document);
@@ -217,6 +219,8 @@ export function PlaygroundComposer({
       backgroundImage: upload.sketch
         ? undefined
         : { src: upload.previewUrl, name: upload.file.name },
+      defaultCanvasMode: "fixed",
+      draftScope: "playground",
       defaultName: upload.file.name,
       allowReplace: true,
       onConfirm: (result) => {
@@ -235,6 +239,8 @@ export function PlaygroundComposer({
     openSketch({
       initialDocument: sketch,
       backgroundImage: sketch ? undefined : { src, name },
+      defaultCanvasMode: "fixed",
+      draftScope: "playground",
       defaultName: name,
       allowReplace: true,
       onConfirm: (result) => {

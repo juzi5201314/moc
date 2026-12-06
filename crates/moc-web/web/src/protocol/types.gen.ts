@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: b069421284f01728
+// schema sha256: 3c8cd414256f7eb5
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1543,6 +1543,13 @@ export type WebChatWidth = "standard" | "wide" | "full";
  * via the `definition` "WebDetailLevel".
  */
 export type WebDetailLevel = "hidden" | "brief" | "full";
+/**
+ * 画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSketchStyle".
+ */
+export type WebSketchStyle = "hand_drawn" | "clean" | "blueprint";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WebSubmitAction".
@@ -4573,6 +4580,37 @@ export interface ResourceReadResult {
   uri: string;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceWriteParams".
+ */
+export interface ResourceWriteParams {
+  content: string;
+  /**
+   * 为 `true` 时原子新建文件，目标已存在时报错而不覆盖旧版本。
+   */
+  create_only?: boolean;
+  session_id: string;
+  uri: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceWriteResult".
+ */
+export interface ResourceWriteResult {
+  /**
+   * 写入后的修改时间（epoch 毫秒）；取不到时为 `None`。
+   */
+  modified_ms?: number | null;
+  /**
+   * 写入后的实际字节数。
+   */
+  size: number;
+  /**
+   * 回显规范化后的目标 URI。
+   */
+  uri: string;
+}
+/**
  * 一次模型响应的展示元信息。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -7397,6 +7435,14 @@ export interface WebState {
    * 运行中互换 Enter 与 Ctrl+Enter：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
    */
   queue_on_enter?: boolean;
+  /**
+   * 全局画板默认视觉风格预设（Agent 出图与手动开画板共用）。
+   */
+  sketch_style?: "hand_drawn" | "clean" | "blueprint";
+  /**
+   * 允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露画板能力与 `tool://sketch` 文档。
+   */
+  sketches?: boolean;
   /**
    * 界面主题；`system` 跟随系统明暗。
    */

@@ -18,16 +18,18 @@ enum Topic {
     Workflow,
     Execute,
     Widget,
+    Sketch,
 }
 
 impl Topic {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Agents,
         Self::Web,
         Self::Goals,
         Self::Workflow,
         Self::Execute,
         Self::Widget,
+        Self::Sketch,
     ];
 
     fn name(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Topic {
             Self::Workflow => "workflow",
             Self::Execute => "execute",
             Self::Widget => "widget",
+            Self::Sketch => "sketch",
         }
     }
 
@@ -49,6 +52,7 @@ impl Topic {
             Self::Workflow => "Create, run, and inspect activated workflows",
             Self::Execute => "Compose tool calls, discover MCP tools, and persist named state",
             Self::Widget => "Inline interactive HTML/CSS/JS widgets in WebUI",
+            Self::Sketch => "Editable vector diagrams and image annotations in WebUI",
         }
     }
 
@@ -119,6 +123,54 @@ impl Topic {
                 "- Use `await window.moc.fillPrompt(text)` to place a follow-up prompt into the user's composer draft for review (never auto-sends).\n",
                 "- Use `window.moc.isDark()` and `window.moc.getTokens()` to read current theme state synchronously."
             ),
+            Self::Sketch => concat!(
+                "Two authoring modes:\n",
+                "1. Inline fence (quick one-off diagram): emit a top-level fenced block:\n",
+                "   ```sketch title=\"...\" [style=hand-drawn|clean|blueprint]\n",
+                "   { ...JSON... }\n",
+                "   ```\n",
+                "2. Session artifact (preferred for architecture diagrams, multi-turn collaboration, or large drawings): write `artifact://sketches/<name>.json` (single ASCII filename ending in `.json`, allowed even in Ask/Plan mode; include top-level `\"title\"` in the user's language), then embed:\n",
+                "   ```sketch src=\"artifact://sketches/<name>.json\" title=\"...\"\n",
+                "   ```\n\n",
+                "Version preservation (critical):\n",
+                "- NEVER overwrite an existing `artifact://sketches/<name>.json` that was already shown in an earlier message — earlier messages keep immutable history snapshots.\n",
+                "- Always write revisions to a new versioned file (e.g. `auth-flow-v1.json` -> `auth-flow-v2.json`) and embed the new URI.\n",
+                "- When the user edits a sketch in WebUI and sends back a new `artifact://sketches/<name>-vN.json` (often with `#1` PNG), `read` that JSON first so you preserve their manual layout/edits, then write the next version.\n\n",
+                "Declarative SketchSpec JSON (compiled by WebUI into full editable SketchDocument):\n",
+                "- Top-level fields:\n",
+                "  - `title?: string`: concise diagram title in user's language.\n",
+                "  - `style?: \"hand-drawn\" | \"clean\" | \"blueprint\"`: omit to follow user's global preset (default hand-drawn).\n",
+                "  - `background?: \"transparent\" | \"auto\" | \"white\" | \"dark\" | \"grid\"`: omit for seamless transparent stage.\n",
+                "  - `layout?: \"TB\" | \"LR\" | \"RL\" | \"BT\"`: enables ELK layered auto-layout with nested groups and orthogonal routing (recommended for architectures, flowcharts, module/data flows).\n",
+                "  - `spacing?: { node?: number, layer?: number }`: optional layout spacing overrides.\n",
+                "  - `backgroundImage?: string`: workspace path or session URI (e.g. `artifact://browser/shot.png`) for screenshot/UI annotation.\n",
+                "  - `coords?: \"pixel\" | \"normalized\"`: use `\"normalized\"` (`0..1` relative to backgroundImage width/height) when annotating screenshots.\n",
+                "- Semantic `tone` palette (auto-adapts to light & dark theme — prefer `tone` over raw hex colors):\n",
+                "  `\"neutral\" | \"blue\" | \"green\" | \"amber\" | \"violet\" | \"rose\" | \"cyan\"`\n\n",
+                "Auto-layout mode (`layout` set):\n",
+                "- `groups?: [{ id, label, tone?, parent?, dashed? }]` — nested container frames.\n",
+                "- `nodes: [{ id, label, sublabel?, shape?: \"rect\"|\"ellipse\"|\"diamond\"|\"cylinder\"|\"pill\", tone?, group?, width?, height?, fillMode?: \"translucent\"|\"solid\"|\"hachure\"|\"none\", strokeStyle?: \"solid\"|\"dashed\"|\"dotted\" }]`\n",
+                "- `edges?: [{ from, to, label?, tone?, arrow?: \"elbow\"|\"curved\"|\"sharp\", style?: \"solid\"|\"dashed\"|\"dotted\", startArrow?: \"none\"|\"arrow\"|\"triangle\"|\"circle\"|\"diamond\", endArrow?: \"arrow\"|\"triangle\"|\"none\"|\"circle\"|\"diamond\" }]`\n",
+                "- Node boxes auto-grow to fit text; do not invent pixel coordinates when `layout` is set.\n",
+                "- Keep edge labels brief (1-4 words; place detailed notes in node `sublabel` instead of stacking multi-line paragraphs on edges) and prefer `\"TB\"` for dense or multi-stage flows so diagrams stay legible in chat columns.\n\n",
+                "Freeform / Wireframe / Annotation mode (`elements` array; can also overlay an auto-layout diagram or `backgroundImage`):\n",
+                "- `box`: `{ kind: \"box\", id?, shape?: \"rect\"|\"ellipse\"|\"diamond\"|\"cylinder\"|\"pill\", x, y, w, h, text?, tone?, color?, fillColor?, fillMode?, strokeStyle?, cornerStyle? }`\n",
+                "- `frame`: `{ kind: \"frame\", id?, x, y, w, h, title?, tone?, dashed? }`\n",
+                "- `line`: `{ kind: \"line\", shape?: \"arrow\"|\"line\", from?, to?, x1?, y1?, x2?, y2?, points?, label?, arrowType?, startArrowhead?, endArrowhead?, tone?, strokeStyle? }`\n",
+                "- `callout`: `{ kind: \"callout\", x, y, number?, radius?, pointer?: { x, y }, tone? }` (numbered badge + pointer arrow, ideal for screenshot walkthroughs)\n",
+                "- `spotlight`: `{ kind: \"spotlight\", shape?: \"rect\"|\"ellipse\", x, y, w, h, dimOpacity? }` (dims outside region to highlight target)\n",
+                "- `text`: `{ kind: \"text\", x, y, text, fontSize?, pill?, tone?, align?, width? }` (`pill: true` adds high-contrast backing for screenshots)\n",
+                "- `redact`: `{ kind: \"redact\", x, y, w, h, mode?: \"pixelate\"|\"blur\" }`\n",
+                "- You may also write/edit a native materialized `SketchDocument` (`version: 1`, `elements: [...]`) directly when iterating on user-edited snapshots.\n\n",
+                "Example 1 (auto-layout architecture):\n",
+                "```json\n",
+                "{\"title\":\"Auth Flow\",\"layout\":\"LR\",\"groups\":[{\"id\":\"backend\",\"label\":\"Backend\",\"tone\":\"neutral\",\"dashed\":true}],\"nodes\":[{\"id\":\"ui\",\"label\":\"WebUI\",\"shape\":\"pill\",\"tone\":\"blue\"},{\"id\":\"api\",\"label\":\"API Gateway\",\"group\":\"backend\",\"tone\":\"violet\"},{\"id\":\"db\",\"label\":\"PostgreSQL\",\"shape\":\"cylinder\",\"group\":\"backend\",\"tone\":\"green\"}],\"edges\":[{\"from\":\"ui\",\"to\":\"api\",\"label\":\"JWT\"},{\"from\":\"api\",\"to\":\"db\",\"label\":\"SQL\"}]}\n",
+                "```\n",
+                "Example 2 (screenshot callout annotation):\n",
+                "```json\n",
+                "{\"title\":\"Header Review\",\"backgroundImage\":\"artifact://browser/page.png\",\"coords\":\"normalized\",\"elements\":[{\"kind\":\"spotlight\",\"x\":0.05,\"y\":0.02,\"w\":0.9,\"h\":0.12,\"dimOpacity\":0.5},{\"kind\":\"callout\",\"number\":1,\"x\":0.78,\"y\":0.22,\"pointer\":{\"x\":0.88,\"y\":0.07},\"tone\":\"rose\"},{\"kind\":\"text\",\"x\":0.52,\"y\":0.2,\"text\":\"Action button overflows\",\"pill\":true,\"tone\":\"rose\"}]}\n",
+                "```"
+            ),
         }
     }
 }
@@ -136,9 +188,13 @@ fn available(
     ask_supported: bool,
     config: &ResolvedConfig,
     web_widgets: bool,
+    web_sketches: bool,
 ) -> bool {
     if topic == Topic::Widget {
         return web_widgets;
+    }
+    if topic == Topic::Sketch {
+        return web_sketches;
     }
     if topic == Topic::Execute {
         return catalog.scope.permits("execute")
@@ -151,7 +207,7 @@ fn available(
         .any(|tool| Topic::of_tool(tool.name()) == Some(topic))
 }
 
-/// 系统前缀只放稳定的工具能力目录；`tool://widget` 由系统提示的独立片段声明，不在此重复。
+/// 系统前缀只放稳定的工具能力目录；`tool://widget` 与 `tool://sketch` 由系统提示的独立片段声明，不在此重复。
 pub(crate) fn index(
     catalog: &ToolCatalog,
     engine: SessionEngine,
@@ -159,7 +215,7 @@ pub(crate) fn index(
     ask_supported: bool,
     config: &ResolvedConfig,
 ) -> String {
-    render_index(catalog, engine, mode, ask_supported, config, false)
+    render_index(catalog, engine, mode, ask_supported, config, false, false)
 }
 
 fn render_index(
@@ -169,22 +225,23 @@ fn render_index(
     ask_supported: bool,
     config: &ResolvedConfig,
     include_widget: bool,
+    include_sketch: bool,
 ) -> String {
     if !catalog.scope.permits("read") {
         return catalog.role_instructions();
     }
     if !catalog.scope.permits("execute") {
         let mut text = catalog.role_instructions();
-        if include_widget {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
+        for (enabled, topic) in [
+            (include_widget, Topic::Widget),
+            (include_sketch, Topic::Sketch),
+        ] {
+            if enabled {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                let _ = writeln!(text, "- tool://{}: {}", topic.name(), topic.summary());
             }
-            let _ = writeln!(
-                text,
-                "- tool://{}: {}",
-                Topic::Widget.name(),
-                Topic::Widget.summary()
-            );
         }
         return text;
     }
@@ -195,6 +252,9 @@ fn render_index(
         if topic == Topic::Widget && !include_widget {
             continue;
         }
+        if topic == Topic::Sketch && !include_sketch {
+            continue;
+        }
         if available(
             topic,
             catalog,
@@ -203,6 +263,7 @@ fn render_index(
             ask_supported,
             config,
             include_widget,
+            include_sketch,
         ) {
             let _ = writeln!(text, "- tool://{}: {}", topic.name(), topic.summary());
         }
@@ -219,6 +280,7 @@ pub struct ToolDocumentation {
     pub mode: Mode,
     pub ask_supported: bool,
     pub web_widgets: bool,
+    pub web_sketches: bool,
 }
 
 impl ToolDocumentation {
@@ -232,6 +294,7 @@ impl ToolDocumentation {
                 self.ask_supported,
                 &self.config,
                 self.web_widgets,
+                self.web_sketches,
             )
             .then_some((topic.name(), topic.summary()))
         })
@@ -246,6 +309,7 @@ impl ToolDocumentation {
                 self.ask_supported,
                 &self.config,
                 self.web_widgets,
+                self.web_sketches,
             ));
         }
         let uri = crate::resources::InternalUri::parse(input)
@@ -290,13 +354,14 @@ impl ToolDocumentation {
             self.ask_supported,
             &self.config,
             self.web_widgets,
+            self.web_sketches,
         ) {
             return Err(ToolError::new(
                 "E_TOOL_NOT_FOUND",
                 "This capability is unavailable in the current session or mode",
             ));
         }
-        if topic == Topic::Widget {
+        if matches!(topic, Topic::Widget | Topic::Sketch) {
             return Ok(format!("# {}\n\n{}\n", topic.summary(), topic.guide()));
         }
         let mut text = format!("# {}\n\n{}\n\n", topic.summary(), topic.guide());

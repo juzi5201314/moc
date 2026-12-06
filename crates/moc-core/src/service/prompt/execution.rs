@@ -249,6 +249,7 @@ pub(super) async fn run_prompt_locked(
     let plugin_prompt = plugins.prompt_text(&plugin_context).await;
     let webui = !subagent && effective_caps.frontend == "webui";
     let web_widgets = inner.effective_web_widgets_enabled(&effective_caps, subagent);
+    let web_sketches = inner.effective_web_sketches_enabled(&effective_caps, subagent);
     let system = build(
         &project_config,
         &model,
@@ -261,6 +262,7 @@ pub(super) async fn run_prompt_locked(
         subagent_prompt.as_ref().map(|prompt| prompt.block.as_str()),
         webui,
         web_widgets,
+        web_sketches,
     );
     // 代理列表随兄弟代理的状态变化，放在尾部提醒里，免得每次变化都让系统前缀缓存失效。
     let roster = subagent_prompt.map(|prompt| prompt.roster);

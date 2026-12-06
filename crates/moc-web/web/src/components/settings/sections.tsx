@@ -100,7 +100,7 @@ function Segmented<T extends string>({
             if (option.value !== value) onChange(option.value);
           }}
           className={cn(
-            "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors",
+            "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors",
             value === option.value
               ? "bg-accent text-foreground"
               : "text-muted-foreground hover:text-foreground",
@@ -315,6 +315,26 @@ export function GeneralSection() {
                 onCheckedChange={(widgets) => prefs.set({ widgets })}
               />
             </div>
+          </SettingRow>
+          <SettingRow label={t("ss.sketches")} description={t("ss.sketches_desc")}>
+            <div className="flex justify-end">
+              <Switch
+                aria-label={t("ss.sketches")}
+                checked={prefs.sketches}
+                onCheckedChange={(sketches) => prefs.set({ sketches })}
+              />
+            </div>
+          </SettingRow>
+          <SettingRow label={t("ss.sketch_style")} description={t("ss.sketch_style_desc")}>
+            <Segmented
+              value={prefs.sketchStyle}
+              onChange={(sketchStyle) => prefs.set({ sketchStyle })}
+              options={[
+                { value: "hand_drawn", label: t("sk.style_hand") },
+                { value: "clean", label: t("sk.style_clean") },
+                { value: "blueprint", label: t("sk.style_blueprint") },
+              ]}
+            />
           </SettingRow>
         </Card>
       </section>

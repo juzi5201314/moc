@@ -17,6 +17,7 @@ import {
   Loader2Icon,
   NetworkIcon,
   PanelRightIcon,
+  PencilIcon,
   PlusIcon,
   RefreshCwIcon,
   SquareIcon,
@@ -94,7 +95,7 @@ type RawResourceArtifact = {
   uri: string;
   name: string;
   title?: string | null;
-  kind: "widget" | "artifact";
+  kind: "widget" | "sketch" | "artifact";
   modifiedMs?: number | null;
 };
 
@@ -102,7 +103,7 @@ type ArtifactEntry = {
   key: string;
   uri: string;
   label: string;
-  kind: "plan" | "widget" | "artifact";
+  kind: "plan" | "widget" | "sketch" | "artifact";
   subtype?: ArtifactSubtype;
   meta?: string;
 };
@@ -126,6 +127,7 @@ function ArtifactIcon({ item }: { item: ArtifactEntry }) {
   const cls = "size-4 shrink-0 text-muted-foreground";
   if (item.kind === "plan") return <ListChecksIcon className={cls} />;
   if (item.kind === "widget") return <AppWindowIcon className={cls} />;
+  if (item.kind === "sketch") return <PencilIcon className={cls} />;
   switch (item.subtype) {
     case "image":
       return <ImageIcon className={cls} />;
@@ -260,7 +262,11 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
           kind: entry.kind,
           backendTitle: entry.title,
           widgetFenceTitle:
-            entry.kind === "widget" ? sessionArtifactTitles.widgetTitles.get(entry.uri) : undefined,
+            entry.kind === "widget"
+              ? sessionArtifactTitles.widgetTitles.get(entry.uri)
+              : entry.kind === "sketch"
+                ? sessionArtifactTitles.sketchTitles.get(entry.uri)
+                : undefined,
           linkLabel: sessionArtifactTitles.linkLabels.get(entry.uri),
         });
         return {
@@ -283,7 +289,11 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
         kind: entry.kind,
         subtype,
         meta:
-          entry.kind === "widget" ? t("ov.widget") : artifactSubtypeLabel(subtype ?? "other", t),
+          entry.kind === "widget"
+            ? t("ov.widget")
+            : entry.kind === "sketch"
+              ? t("ov.sketch")
+              : artifactSubtypeLabel(subtype ?? "other", t),
       });
     }
     return out;
@@ -293,7 +303,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
     if (isDraft) return;
     setLoading(true);
     try {
-      const [agentList, artList, widgetList] = await Promise.all([
+      const [agentList, artList, widgetList, sketchList] = await Promise.all([
         rpc.call<AgentListResult>("agent/list", { session_id: sessionId }).catch(() => null),
         rpc
           .call<ResourceListResult>("resource/list", {
@@ -307,6 +317,12 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
             uri: "artifact://widgets",
           })
           .catch(() => null),
+        rpc
+          .call<ResourceListResult>("resource/list", {
+            session_id: sessionId,
+            uri: "artifact://sketches",
+          })
+          .catch(() => null),
       ]);
       if (agentList) {
         setRoles(agentList.roles);
@@ -315,7 +331,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
       const nextResources: RawResourceArtifact[] = [];
       const pushResources = (
         entries: ResourceListEntry[] | undefined,
-        kind: "artifact" | "widget",
+        kind: "artifact" | "widget" | "sketch",
       ) => {
         for (const entry of entries ?? []) {
           if (entry.kind !== "file") continue;
@@ -330,6 +346,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
       };
       pushResources(artList?.entries, "artifact");
       pushResources(widgetList?.entries, "widget");
+      pushResources(sketchList?.entries, "sketch");
       rememberResourceTitles(sessionId, nextResources);
       setResourceEntries(nextResources);
     } finally {

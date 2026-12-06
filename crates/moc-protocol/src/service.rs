@@ -43,6 +43,7 @@ use crate::methods::{
     PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult, PromptParams, PromptResult,
     ResourceCompleteParams, ResourceCompleteResult, ResourceInspectParams, ResourceInspectResult,
     ResourceListParams, ResourceListResult, ResourceReadParams, ResourceReadResult,
+    ResourceWriteParams, ResourceWriteResult,
     SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
     SessionCompactParams, SessionContextContentParams, SessionContextParams, SessionDeleteParams,
     SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
@@ -520,6 +521,15 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: ResourceReadParams,
     ) -> impl Future<Output = Result<ResourceReadResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 向会话可写资源写入内容；只读资源或路径非法回 `-32602`。
+    fn resource_write(
+        &self,
+        _ctx: RequestContext,
+        _params: ResourceWriteParams,
+    ) -> impl Future<Output = Result<ResourceWriteResult, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 

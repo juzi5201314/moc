@@ -1,43 +1,176 @@
-// 画板跨组件快捷动作：编排 Agent 会话草稿与 Image Playground 的草图回填，避免 store 间循环依赖。
+// 画板跨组件快捷动作：编排 Agent 会话草稿、不可变历史版本落盘与 Image Playground 的草图回填。
 
 import { nanoid } from "nanoid";
-import type { SketchResult } from "@/components/sketch/types";
+import { toast } from "sonner";
+import type { SketchDocument, SketchResult } from "@/components/sketch/types";
+import { t } from "@/lib/i18n";
 import { insertToken } from "@/lib/refs";
 import { useComposer } from "@/store/composer";
 import { PLAYGROUND_DRAFT_ID, useImagePlayground } from "@/store/image-playground";
 import { openSketch } from "@/store/sketch";
+import { saveNextSketchVersion } from "@/store/sketch-artifacts";
 import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
 
-/** 将画板确认导出的图片追加到指定 Agent 会话草稿末尾，并自动插入 `#N`。 */
-export function appendSketchToSession(sessionId: string, result: SketchResult): void {
+/**
+ * 序列化用于落盘至 `artifact://sketches/<name>.json` 的文档：
+ * 保留全部矢量元素与元信息，若底图是超大内联 `data:` Base64 则剔除以防污染模型上下文（视觉由 `#N` PNG 传递）。
+ */
+export function serializeSketchForArtifact(doc: SketchDocument, title?: string): string {
+  const cleanedBg =
+    doc.backgroundImage && !doc.backgroundImage.src.startsWith("data:")
+      ? doc.backgroundImage
+      : null;
+  const cleanedElements = doc.elements.map((el) =>
+    el.kind === "image" && el.src.startsWith("data:") ? { ...el, src: "" } : el,
+  );
+  const payload: SketchDocument = {
+    ...doc,
+    title: doc.title?.trim() || title?.trim() || undefined,
+    backgroundImage: cleanedBg,
+    elements: cleanedElements,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+/** 将画板结果落盘为不可变新版本（严格 `create_only`，绝不覆写历史版本）。 */
+export async function persistSketchSnapshot(
+  sessionId: string,
+  doc: SketchDocument,
+  options?: { sourceUri?: string; title?: string; defaultBase?: string },
+): Promise<string | null> {
+  if (!sessionId || sessionId === "draft-session") return null;
+  const content = serializeSketchForArtifact(doc, options?.title);
+  const saved = await saveNextSketchVersion(sessionId, content, {
+    baseUri: options?.sourceUri,
+    title: doc.title ?? options?.title,
+    defaultBase: options?.defaultBase ?? "sketch",
+  });
+  return saved.uri;
+}
+
+/**
+ * 将画板确认导出的图片追加到指定 Agent 会话草稿末尾，自动插入 `#N`；
+ * 处于真实会话且存在矢量元素时，同步落盘不可变新版本 `artifact://sketches/<base>-vN.json` 并附带引用，
+ * 让助手同时获得视觉画面（PNG）与精确矢量结构（JSON）。
+ */
+export async function appendSketchToSession(
+  sessionId: string,
+  result: SketchResult,
+  options?: { sourceUri?: string; title?: string },
+): Promise<void> {
   const composer = useComposer.getState();
-  const currentText = composer.drafts[sessionId]?.text ?? "";
+  let savedUri: string | null = null;
+  if (sessionId && sessionId !== "draft-session" && result.document.elements.length > 0) {
+    try {
+      savedUri = await persistSketchSnapshot(sessionId, result.document, {
+        sourceUri: options?.sourceUri,
+        title: result.document.title ?? options?.title,
+      });
+    } catch (error) {
+      toast.error(
+        t("sk.save_version_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+  }
+
   composer.addImage(sessionId, {
     id: nanoid(),
     name: result.file.name,
     source: { Base64: { media_type: result.mediaType, data: result.base64 } },
     sketch: result.document,
+    sketchUri: savedUri ?? undefined,
   });
   const index = useComposer.getState().drafts[sessionId]?.images.length ?? 1;
-  const next = insertToken(currentText, currentText.length, `#${index}`);
-  composer.setText(sessionId, next.text);
+  let currentText = useComposer.getState().drafts[sessionId]?.text ?? "";
+  let next = insertToken(currentText, currentText.length, `#${index}`);
+  currentText = next.text;
+  if (savedUri) {
+    next = insertToken(currentText, currentText.length, savedUri);
+    currentText = next.text;
+  }
+  composer.setText(sessionId, currentText);
   requestComposerFocus();
 }
 
-/** 为 Agent 会话打开画板（新建空白或以历史/工具图片打底标注），确认后追加进输入框草稿。 */
+/** 为 Agent 会话打开空白画板或以历史/工具图片打底标注，确认后落盘新版本并追加进输入框草稿。 */
 export function openSessionSketch(
   sessionId: string,
   options?: { backgroundImage?: { src: string; name?: string }; defaultName?: string },
 ): void {
   if (useTranscript.getState().bySession[sessionId]?.readOnly) return;
   openSketch({
+    sessionId,
     backgroundImage: options?.backgroundImage,
+    defaultCanvasMode: "infinite",
+    draftScope: "chat",
     defaultName: options?.defaultName ?? options?.backgroundImage?.name,
     allowReplace: false,
-    onConfirm: (result) => {
-      appendSketchToSession(sessionId, result);
+    onConfirm: async (result) => {
+      await appendSketchToSession(sessionId, result, {
+        title: options?.defaultName ?? options?.backgroundImage?.name,
+      });
     },
+    onSaveVersion:
+      sessionId && sessionId !== "draft-session"
+        ? async (result) => {
+            const uri = await persistSketchSnapshot(sessionId, result.document, {
+              title: options?.defaultName ?? options?.backgroundImage?.name,
+            });
+            if (uri) {
+              toast.success(t("sk.save_version_ok", { uri }), { position: "bottom-center" });
+            }
+          }
+        : undefined,
+  });
+}
+
+/** 从对话流内联画板或侧栏预览一键进入无损二次编辑，确认后自动保存新版本并支持发回助手继续协作。 */
+export function openSketchForEdit(
+  sessionId: string | undefined,
+  doc: SketchDocument,
+  options?: { sourceUri?: string; title?: string },
+): void {
+  const effectiveSession = sessionId && sessionId !== "draft-session" ? sessionId : undefined;
+  const readOnly = effectiveSession
+    ? Boolean(useTranscript.getState().bySession[effectiveSession]?.readOnly)
+    : false;
+  const resolvedTitle = doc.title?.trim() || options?.title?.trim();
+
+  openSketch({
+    sessionId: effectiveSession,
+    initialDocument: {
+      ...doc,
+      title: resolvedTitle,
+    },
+    sourceUri: options?.sourceUri,
+    title: resolvedTitle,
+    defaultCanvasMode: doc.backgroundImage ? "fixed" : "infinite",
+    draftScope: "chat",
+    defaultName: resolvedTitle,
+    allowReplace: false,
+    onConfirm: async (result) => {
+      if (effectiveSession && !readOnly) {
+        await appendSketchToSession(effectiveSession, result, {
+          sourceUri: options?.sourceUri,
+          title: resolvedTitle,
+        });
+      }
+    },
+    onSaveVersion:
+      effectiveSession && !readOnly
+        ? async (result) => {
+            const uri = await persistSketchSnapshot(effectiveSession, result.document, {
+              sourceUri: options?.sourceUri,
+              title: resolvedTitle,
+            });
+            if (uri) {
+              toast.success(t("sk.save_version_ok", { uri }), { position: "bottom-center" });
+            }
+          }
+        : undefined,
   });
 }
 
@@ -48,6 +181,8 @@ export function openPlaygroundAnnotate(image: { src: string; name: string }): vo
   store.setLightbox(null);
   openSketch({
     backgroundImage: { src: image.src, name: image.name },
+    defaultCanvasMode: "fixed",
+    draftScope: "playground",
     defaultName: image.name,
     allowReplace: false,
     onConfirm: (result) => {

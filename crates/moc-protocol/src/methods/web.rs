@@ -113,6 +113,10 @@ pub struct WebState {
     pub tool_detail: WebDetailLevel,
     /// 允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露组件能力与 `tool://widget` 文档。
     pub widgets: bool,
+    /// 允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露画板能力与 `tool://sketch` 文档。
+    pub sketches: bool,
+    /// 全局画板默认视觉风格预设（Agent 出图与手动开画板共用）。
+    pub sketch_style: WebSketchStyle,
     /// 侧栏「工作区」里用户手动添加的目录，按添加先后排列。
     pub workspaces: Vec<String>,
 }
@@ -145,6 +149,8 @@ impl Default for WebState {
             thinking_detail: WebDetailLevel::Brief,
             tool_detail: WebDetailLevel::Brief,
             widgets: true,
+            sketches: true,
+            sketch_style: WebSketchStyle::HandDrawn,
             workspaces: Vec::new(),
         }
     }
@@ -184,6 +190,16 @@ pub enum WebDetailLevel {
     #[default]
     Brief,
     Full,
+}
+
+/// 画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSketchStyle {
+    #[default]
+    HandDrawn,
+    Clean,
+    Blueprint,
 }
 
 /// 一份带版本戳的状态文档。
@@ -243,6 +259,8 @@ mod tests {
                 thinking_detail: WebDetailLevel::Full,
                 tool_detail: WebDetailLevel::Hidden,
                 widgets: false,
+                sketches: false,
+                sketch_style: WebSketchStyle::Clean,
                 workspaces: vec!["/repo".into()],
             },
         };
@@ -265,6 +283,8 @@ mod tests {
                     "thinking_detail": "full",
                     "tool_detail": "hidden",
                     "widgets": false,
+                    "sketches": false,
+                    "sketch_style": "clean",
                     "workspaces": ["/repo"],
                 },
             })

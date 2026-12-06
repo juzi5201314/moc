@@ -227,6 +227,7 @@ async fn snapshot(
     let state = record.state.lock().await;
     let webui = !state.session.is_subagent() && ctx.client().frontend == "webui";
     let web_widgets = inner.web_widgets_enabled(ctx, state.session.is_subagent());
+    let web_sketches = inner.web_sketches_enabled(ctx, state.session.is_subagent());
     let pieces = crate::system_prompt::pieces(
         &config,
         &model,
@@ -239,6 +240,7 @@ async fn snapshot(
         subagent.as_ref().map(|p| p.block.as_str()),
         webui,
         web_widgets,
+        web_sketches,
     );
     let system = crate::system_prompt::compose(pieces.clone());
     let tools = inner.tools.definitions(

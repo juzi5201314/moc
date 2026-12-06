@@ -57,6 +57,7 @@ const NS_LABEL: Record<string, MsgKey> = {
   "local://": "ft.ns_plan",
   "artifact://artifacts": "ft.ns_artifacts",
   "artifact://widgets": "ft.ns_widgets",
+  "artifact://sketches": "ft.ns_sketches",
   "artifact://outputs": "ft.ns_outputs",
   "artifact://jobs": "ft.ns_jobs",
   "artifact://browser": "ft.ns_browser",

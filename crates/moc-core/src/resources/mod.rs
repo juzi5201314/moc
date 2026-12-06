@@ -51,7 +51,7 @@ pub struct ResolvedResource {
     pub backing: ResourceBacking,
 }
 
-/// 可写内部资源的解析结果（开放 `artifact://artifacts/<name>` 与 `artifact://widgets/<name>.html`）。
+/// 可写内部资源的解析结果（开放 `artifact://artifacts/<name>`、`artifact://widgets/<name>.html` 与 `artifact://sketches/<name>.json`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedWriteResource {
     pub uri: String,
@@ -113,6 +113,7 @@ impl ArtifactStore {
             ("outputs", self.paths.outputs()),
             ("artifacts", self.paths.artifacts()),
             ("widgets", self.paths.widgets()),
+            ("sketches", self.paths.sketches()),
             ("browser", self.paths.browser()),
         ] {
             let Ok(root) = fs::canonicalize(&root) else {
@@ -139,6 +140,7 @@ impl ArtifactStore {
             let listing = [
                 ("artifact://artifacts", self.paths.artifacts()),
                 ("artifact://widgets", self.paths.widgets()),
+                ("artifact://sketches", self.paths.sketches()),
                 ("artifact://outputs", self.paths.outputs()),
                 ("artifact://jobs", self.paths.jobs()),
                 ("artifact://browser", self.paths.browser()),
@@ -154,6 +156,7 @@ impl ArtifactStore {
                     entries: vec![
                         ("artifact://artifacts/".to_owned(), self.paths.artifacts()),
                         ("artifact://widgets/".to_owned(), self.paths.widgets()),
+                        ("artifact://sketches/".to_owned(), self.paths.sketches()),
                         ("artifact://outputs/".to_owned(), self.paths.outputs()),
                         ("artifact://jobs/".to_owned(), self.paths.jobs()),
                         ("artifact://browser/".to_owned(), self.paths.browser()),
@@ -168,6 +171,7 @@ impl ArtifactStore {
             "outputs" => ("outputs", self.paths.outputs()),
             "artifacts" => ("artifacts", self.paths.artifacts()),
             "widgets" => ("widgets", self.paths.widgets()),
+            "sketches" => ("sketches", self.paths.sketches()),
             "browser" => ("browser", self.paths.browser()),
             _ => return Err(ResourceError::new("E_ARTIFACT_URI", artifact_shape())),
         };
@@ -197,7 +201,7 @@ impl ArtifactStore {
         }
     }
 
-    /// 校验并解析可写的会话产物目标路径（`artifact://artifacts/<name>` 与 `artifact://widgets/<name>.html`）。
+    /// 校验并解析可写的会话产物目标路径（`artifact://artifacts/<name>`、`artifact://widgets/<name>.html` 与 `artifact://sketches/<name>.json`）。
     ///
     /// `create_dir` 为 true 时会在需要时创建目标目录（供 `write`）；
     /// 为 false 时要求目标文件已存在（供 `edit`）。任何情况下都禁止符号链接逃逸。
@@ -211,20 +215,21 @@ impl ArtifactStore {
         let (kind, root_dir) = match uri.authority() {
             "artifacts" => ("artifacts", self.paths.artifacts()),
             "widgets" => ("widgets", self.paths.widgets()),
+            "sketches" => ("sketches", self.paths.sketches()),
             _ => {
                 return Err(ResourceError::new(
                     "E_URI_READ_ONLY",
-                    "only artifact://artifacts/<name> and artifact://widgets/<name>.html are writable; other session resource URIs are read-only",
+                    "only artifact://artifacts/<name>, artifact://widgets/<name>.html, and artifact://sketches/<name>.json are writable; other session resource URIs are read-only",
                 ));
             }
         };
         let [name] = uri.segments() else {
             return Err(ResourceError::new(
                 "E_ARTIFACT_URI",
-                if kind == "widgets" {
-                    "widget URI must be artifact://widgets/<name>.html (single safe filename ending in .html)"
-                } else {
-                    "artifact URI must be artifact://artifacts/<name> (single safe ASCII filename)"
+                match kind {
+                    "widgets" => "widget URI must be artifact://widgets/<name>.html (single safe filename ending in .html)",
+                    "sketches" => "sketch URI must be artifact://sketches/<name>.json (single safe filename ending in .json)",
+                    _ => "artifact URI must be artifact://artifacts/<name> (single safe ASCII filename)",
                 },
             ));
         };
@@ -233,6 +238,13 @@ impl ArtifactStore {
                 return Err(ResourceError::new(
                     "E_ARTIFACT_PATH",
                     "widget filename must be 1-128 ASCII chars [A-Za-z0-9._-], not start with '.', and end with .html",
+                ));
+            }
+        } else if kind == "sketches" {
+            if !is_valid_sketch_filename(name) {
+                return Err(ResourceError::new(
+                    "E_ARTIFACT_PATH",
+                    "sketch filename must be 1-128 ASCII chars [A-Za-z0-9._-], not start with '.', and end with .json",
                 ));
             }
         } else if !is_valid_artifact_filename(name) {
@@ -303,6 +315,7 @@ impl ArtifactStore {
             ("outputs", self.paths.outputs()),
             ("artifacts", self.paths.artifacts()),
             ("widgets", self.paths.widgets()),
+            ("sketches", self.paths.sketches()),
             ("browser", self.paths.browser()),
         ] {
             let Ok(entries) = fs::read_dir(root) else {
@@ -333,6 +346,7 @@ impl ArtifactStore {
                 description: match kind {
                     "artifacts" => "user-facing session artifact".into(),
                     "widgets" => "interactive widget HTML for the current session".into(),
+                    "sketches" => "editable vector sketch JSON for the current session".into(),
                     "outputs" => "read-only archived tool or web output".into(),
                     "browser" => "read-only browser artifact for the current session".into(),
                     _ => "read-only job log for the current session".into(),
@@ -360,6 +374,12 @@ pub fn is_resource_uri(input: &str) -> bool {
 pub fn is_user_artifact_uri(input: &str) -> bool {
     InternalUri::parse(input)
         .is_ok_and(|uri| uri.scheme() == "artifact" && uri.authority() == "artifacts")
+}
+
+/// 是否指向会话矢量画板命名空间（`artifact://sketches/...`）；只读模式下允许模型绘制架构/讨论草图交付用户。
+pub fn is_sketch_artifact_uri(input: &str) -> bool {
+    InternalUri::parse(input)
+        .is_ok_and(|uri| uri.scheme() == "artifact" && uri.authority() == "sketches")
 }
 
 /// 读取输入前缀里的已注册 scheme；不是资源 URI 时返回 `None`。
@@ -400,7 +420,7 @@ impl ResourceRouter {
     }
 
     /// 解析 `write` / `edit` 的目标：非内部 URI 返回 `Ok(None)`（交给工作区路径）；
-    /// 仅放行 `artifact://artifacts/<name>` 与 `artifact://widgets/<name>.html`，其余内部 URI 返回 `E_URI_READ_ONLY`。
+    /// 仅放行 `artifact://artifacts/<name>`、`artifact://widgets/<name>.html` 与 `artifact://sketches/<name>.json`，其余内部 URI 返回 `E_URI_READ_ONLY`。
     pub fn resolve_write(
         paths: &SessionPaths,
         input: &str,
@@ -413,7 +433,7 @@ impl ResourceRouter {
                 .map(Some),
             Some(_) => Err(ResourceError::new(
                 "E_URI_READ_ONLY",
-                "session resource URIs are read-only; only artifact://artifacts/<name> and artifact://widgets/<name>.html are writable, and plans use the plan tool",
+                "session resource URIs are read-only; only artifact://artifacts/<name>, artifact://widgets/<name>.html, and artifact://sketches/<name>.json are writable, and plans use the plan tool",
             )),
         }
     }
@@ -625,9 +645,14 @@ pub(crate) fn is_valid_widget_filename(name: &str) -> bool {
     name.len() > ".html".len() && name.ends_with(".html") && is_valid_artifact_filename(name)
 }
 
+/// sketch 文件名校验：单段安全 ASCII 文件名，禁止隐藏文件与双点穿越，强制 `.json` 后缀。
+pub(crate) fn is_valid_sketch_filename(name: &str) -> bool {
+    name.len() > ".json".len() && name.ends_with(".json") && is_valid_artifact_filename(name)
+}
+
 /// artifact URI 的合法形状；错误信息直接带上它，模型据此一次改对。
 fn artifact_shape() -> String {
-    "artifact URI must be artifact://artifacts/<name>, artifact://widgets/<name>.html, artifact://outputs/<file>, artifact://jobs/<file>, or artifact://browser/<file>; copy output/job URIs from notices or `job` op=list".to_owned()
+    "artifact URI must be artifact://artifacts/<name>, artifact://widgets/<name>.html, artifact://sketches/<name>.json, artifact://outputs/<file>, artifact://jobs/<file>, or artifact://browser/<file>; copy output/job URIs from notices or `job` op=list".to_owned()
 }
 
 /// 目录里的文件条目（非隐藏普通文件）：mtime 降序、同名按 URI 升序。

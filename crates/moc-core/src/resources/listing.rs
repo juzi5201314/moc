@@ -29,6 +29,7 @@ pub fn list(context: &ResourceContext<'_>, input: &str) -> Result<ResourceListin
                 "local://",
                 "artifact://artifacts",
                 "artifact://widgets",
+                "artifact://sketches",
                 "artifact://outputs",
                 "artifact://jobs",
                 "artifact://browser",
@@ -94,6 +95,7 @@ pub(super) fn list_artifact(
         return Ok(vec![
             ListedEntry::namespace("artifact://artifacts"),
             ListedEntry::namespace("artifact://widgets"),
+            ListedEntry::namespace("artifact://sketches"),
             ListedEntry::namespace("artifact://outputs"),
             ListedEntry::namespace("artifact://jobs"),
             ListedEntry::namespace("artifact://browser"),
@@ -106,6 +108,7 @@ pub(super) fn list_artifact(
         "outputs" => ("artifact://outputs/", context.paths.outputs(), false),
         "artifacts" => ("artifact://artifacts/", context.paths.artifacts(), true),
         "widgets" => ("artifact://widgets/", context.paths.widgets(), true),
+        "sketches" => ("artifact://sketches/", context.paths.sketches(), true),
         "browser" => ("artifact://browser/", context.paths.browser(), false),
         _ => return Err(ResourceError::new("E_ARTIFACT_URI", artifact_shape())),
     };

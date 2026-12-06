@@ -72,13 +72,14 @@ fn artifact_namespaces_list_files_and_expose_scan_entries() {
     };
     assert_eq!(
         listing,
-        "artifact://artifacts  1 files\nartifact://widgets  0 files\nartifact://outputs  0 files\nartifact://jobs  1 files\nartifact://browser  0 files"
+        "artifact://artifacts  1 files\nartifact://widgets  0 files\nartifact://sketches  0 files\nartifact://outputs  0 files\nartifact://jobs  1 files\nartifact://browser  0 files"
     );
     assert_eq!(
         entries,
         &vec![
             ("artifact://artifacts/".to_owned(), paths.artifacts()),
             ("artifact://widgets/".to_owned(), paths.widgets()),
+            ("artifact://sketches/".to_owned(), paths.sketches()),
             ("artifact://outputs/".to_owned(), paths.outputs()),
             ("artifact://jobs/".to_owned(), paths.jobs()),
             ("artifact://browser/".to_owned(), paths.browser()),
@@ -363,6 +364,7 @@ fn list_exposes_namespaces_as_structured_entries() {
             ("local://", true),
             ("artifact://artifacts", true),
             ("artifact://widgets", true),
+            ("artifact://sketches", true),
             ("artifact://outputs", true),
             ("artifact://jobs", true),
             ("artifact://browser", true),
@@ -445,6 +447,20 @@ fn widget_artifact_write_enforces_safe_filename_and_preserves_read_only_uris() {
     assert!(!is_user_artifact_uri("artifact://widgets/logo-lab.html"));
     assert!(!is_user_artifact_uri("src/report.md"));
 
+    // 矢量画板 artifact://sketches/<name>.json 可写/可编辑且在 Ask/Plan 下放行。
+    let sketch = ResourceRouter::resolve_write(&paths, "artifact://sketches/auth-v1.json", true)
+        .expect("合法 sketch URI")
+        .expect("内部资源");
+    assert_eq!(sketch.uri, "artifact://sketches/auth-v1.json");
+    assert!(
+        sketch
+            .path
+            .starts_with(paths.sketches().canonicalize().unwrap())
+    );
+    fs::write(&sketch.path, "{\"title\":\"Auth Flow\"}\n").unwrap();
+    assert!(is_sketch_artifact_uri("artifact://sketches/auth-v1.json"));
+    assert!(!is_sketch_artifact_uri("artifact://widgets/logo-lab.html"));
+
     // 非法文件名、子目录与路径穿越一律拒绝。
     for bad in [
         "artifact://widgets/.hidden.html",
@@ -453,6 +469,11 @@ fn widget_artifact_write_enforces_safe_filename_and_preserves_read_only_uris() {
         "artifact://widgets/sub/demo.html",
         "artifact://widgets/space name.html",
         "artifact://widgets/.html",
+        "artifact://sketches/.hidden.json",
+        "artifact://sketches/demo.txt",
+        "artifact://sketches/a..b.json",
+        "artifact://sketches/sub/demo.json",
+        "artifact://sketches/.json",
         "artifact://artifacts/.hidden.md",
         "artifact://artifacts/-lead.md",
         "artifact://artifacts/report.",

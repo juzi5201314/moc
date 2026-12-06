@@ -127,6 +127,7 @@ type TurnContext = {
   readOnly: boolean;
   running: boolean;
   widgets: boolean;
+  sketches: boolean;
   onRewind: (target: RewindTarget) => void;
 };
 
@@ -209,6 +210,7 @@ export function ChatThread({
   const turnIds = useTurnIds(sessionId);
   const lastDialogueTurnId = useLastDialogueTurnId(sessionId);
   const widgets = usePrefs((state) => state.widgets);
+  const sketches = usePrefs((state) => state.sketches);
   const [confirmRewind, setConfirmRewind] = useState<Omit<RewindTarget, "confirm"> | null>(null);
   const [rewinding, setRewinding] = useState(false);
   const rewindingRef = useRef(false);
@@ -257,6 +259,7 @@ export function ChatThread({
       readOnly: Boolean(view?.readOnly),
       running: Boolean(view?.running),
       widgets,
+      sketches,
       onRewind: requestRewind,
     }),
     [
@@ -266,6 +269,7 @@ export function ChatThread({
       view?.readOnly,
       view?.running,
       widgets,
+      sketches,
       requestRewind,
     ],
   );
@@ -1321,6 +1325,7 @@ function AssistantTurn({
           <MessageResponse
             key={segment.id}
             allowWidgets={context.widgets}
+            allowSketches={context.sketches}
             sessionId={context.sessionId}
             isAnimating={isAnimating}
             mode={isAnimating ? "streaming" : "static"}

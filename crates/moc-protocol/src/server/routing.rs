@@ -121,6 +121,10 @@ impl<S: AgentService> ServerDispatch<S> {
                 let params = params_from_value::<ResourceRead>(params)?;
                 value_from(service.resource_read(ctx, params).await?)
             }
+            <ResourceWrite as Method>::NAME => {
+                let params = params_from_value::<ResourceWrite>(params)?;
+                value_from(service.resource_write(ctx, params).await?)
+            }
             <FsListDir as Method>::NAME => {
                 let params = params_from_value::<FsListDir>(params)?;
                 value_from(service.fs_list_dir(ctx, params).await?)

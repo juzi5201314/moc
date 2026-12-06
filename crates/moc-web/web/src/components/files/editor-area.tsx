@@ -18,6 +18,7 @@ import {
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { SketchPreviewView } from "@/components/ai-elements/sketch-card";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
 import { buildStandaloneHtml, readWidgetTokens } from "@/components/ai-elements/widget-document";
 import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/widget-fence";
@@ -39,6 +40,7 @@ import { Button } from "@/components/ui/button";
 import { extractTitleFromContent, humanizeFilename } from "@/lib/artifacts";
 import type { FileTarget } from "@/lib/file-target";
 import { useI18n, useT } from "@/lib/i18n";
+import { isSketchArtifactUri } from "@/lib/sketch-uri";
 import { useIsDark } from "@/lib/use-dark";
 import { cn, formatBytes } from "@/lib/utils";
 import { rawFileUrl } from "@/lib/web-api";
@@ -143,12 +145,14 @@ function FileView({
   const [wrap, setWrap] = useState(false);
   const [markdownPreview, setMarkdownPreview] = useState(true);
   const [widgetPreview, setWidgetPreview] = useState(true);
+  const [sketchPreview, setSketchPreview] = useState(true);
   const [widgetReloadNonce, setWidgetReloadNonce] = useState(0);
   const [widgetError, setWidgetError] = useState<string | null>(null);
   const isMarkdown = tabTitle(tab).toLowerCase().endsWith(".md");
   const isResource = tab.target.kind === "resource";
   // 仅对会话私有产物 `artifact://widgets/*.html` 开启沙盒实时预览，工作区普通 HTML 保持源码视图。
   const isWidgetHtml = tab.target.kind === "resource" && isWidgetArtifactUri(tab.target.uri);
+  const isSketchJson = tab.target.kind === "resource" && isSketchArtifactUri(tab.target.uri);
   const plans = useTranscript((state) => state.bySession[sessionId]?.plans);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
 
@@ -278,7 +282,17 @@ function FileView({
             </IconButton>
           </>
         )}
-        {!(isWidgetHtml && widgetPreview) && (
+        {isSketchJson && (
+          <IconButton
+            label={sketchPreview ? t("fe.view_source") : t("sk.view_diagram")}
+            size="xs"
+            active={!sketchPreview}
+            onClick={() => setSketchPreview((value) => !value)}
+          >
+            {sketchPreview ? <CodeIcon /> : <EyeIcon />}
+          </IconButton>
+        )}
+        {!(isWidgetHtml && widgetPreview) && !(isSketchJson && sketchPreview) && (
           <IconButton
             label={t("fe.wrap")}
             size="xs"
@@ -338,6 +352,17 @@ function FileView({
               </div>
             )}
           </div>
+        ) : isSketchJson &&
+          sketchPreview &&
+          !tab.loading &&
+          !tab.error &&
+          !tab.truncated &&
+          tab.target.kind === "resource" ? (
+          <SketchPreviewView
+            sessionId={sessionId}
+            uri={tab.target.uri}
+            content={tab.content ?? ""}
+          />
         ) : (
           <ContentView
             sessionId={sessionId}

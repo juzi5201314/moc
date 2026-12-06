@@ -99,6 +99,11 @@ pub(super) fn context_artifact_candidates(
             "namespace",
         ));
         values.push(namespace(
+            "artifact://sketches/",
+            "current session editable vector sketches",
+            "namespace",
+        ));
+        values.push(namespace(
             "artifact://outputs/",
             "current session archived tool & web outputs",
             "namespace",

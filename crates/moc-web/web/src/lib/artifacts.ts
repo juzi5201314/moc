@@ -1,10 +1,10 @@
 // 会话面向用户工件（Plan / Widget / Artifact）的自然语言标题解析、类型细分与兜底格式化。
 // 供 Overview Panel、右侧工作台标签与文件视图共用，避免直接向用户暴露内部 ASCII 文件名。
 
-import { splitWidgetParts } from "@/components/ai-elements/widget-fence";
+import { splitMessageParts } from "@/components/ai-elements/widget-fence";
 import type { Block } from "@/lib/transcript-model";
 
-export type UserArtifactKind = "plan" | "widget" | "artifact";
+export type UserArtifactKind = "plan" | "widget" | "sketch" | "artifact";
 export type ArtifactSubtype = "doc" | "image" | "data" | "code" | "other";
 
 const MAX_TITLE_CHARS = 120;
@@ -53,11 +53,13 @@ const GENERIC_LINK_LABELS = new Set([
   "链接",
 ]);
 
-const ARTIFACT_LINK_RE = /!?\[([^\]]+)\]\(\s*(artifact:\/\/(?:artifacts|widgets)\/[^)\s]+)\s*\)/g;
+const ARTIFACT_LINK_RE =
+  /!?\[([^\]]+)\]\(\s*(artifact:\/\/(?:artifacts|widgets|sketches)\/[^)\s]+)\s*\)/g;
 
 export function artifactKindOf(uri: string): UserArtifactKind | null {
   if (/^local:\/\/[^/]+\.md$/i.test(uri)) return "plan";
   if (/^artifact:\/\/widgets\/[^/]+\.html$/i.test(uri)) return "widget";
+  if (/^artifact:\/\/sketches\/[^/]+\.json$/i.test(uri)) return "sketch";
   if (/^artifact:\/\/artifacts\/[^/]+$/i.test(uri)) return "artifact";
   return null;
 }
@@ -217,6 +219,8 @@ export function extractTitleFromContent(uri: string, content: string): string | 
 export type SessionArtifactTitles = {
   /** 来自 ` ```widget src="artifact://widgets/..." title="..." ` 的标题（最新覆盖旧值）。 */
   widgetTitles: Map<string, string>;
+  /** 来自 ` ```sketch src="artifact://sketches/..." title="..." ` 的标题（最新覆盖旧值）。 */
+  sketchTitles: Map<string, string>;
   /** 来自对话正文 Markdown 链接 / 图片 `[label](artifact://...)` 的自然语言文本。 */
   linkLabels: Map<string, string>;
 };
@@ -237,20 +241,32 @@ export function collectSessionArtifactTitles(
   blocks: readonly Block[] | undefined,
 ): SessionArtifactTitles {
   const widgetTitles = new Map<string, string>();
+  const sketchTitles = new Map<string, string>();
   const linkLabels = new Map<string, string>();
-  if (!blocks || blocks.length === 0) return { widgetTitles, linkLabels };
+  if (!blocks || blocks.length === 0) return { widgetTitles, sketchTitles, linkLabels };
 
   for (const block of blocks) {
     if (block.kind !== "text") continue;
     const text = block.text;
     if (!text.includes("artifact://")) continue;
 
-    if (text.includes("artifact://widgets/") && /(?:```|~~~)\s*widget/i.test(text)) {
-      for (const part of splitWidgetParts(text)) {
-        if (part.kind !== "widget" || !part.src || !part.title) continue;
-        const normalized = normalizeTitle(part.title);
-        if (normalized && normalized.toLowerCase() !== basenameOfUri(part.src).toLowerCase()) {
-          widgetTitles.set(part.src, normalized);
+    const hasWidget = text.includes("artifact://widgets/") && /(?:```|~~~)\s*widget/i.test(text);
+    const hasSketch = text.includes("artifact://sketches/") && /(?:```|~~~)\s*sketch/i.test(text);
+    if (hasWidget || hasSketch) {
+      for (const part of splitMessageParts(text, {
+        allowWidgets: hasWidget,
+        allowSketches: hasSketch,
+      })) {
+        if (part.kind === "widget" && part.src && part.title) {
+          const normalized = normalizeTitle(part.title);
+          if (normalized && normalized.toLowerCase() !== basenameOfUri(part.src).toLowerCase()) {
+            widgetTitles.set(part.src, normalized);
+          }
+        } else if (part.kind === "sketch" && part.src && part.title) {
+          const normalized = normalizeTitle(part.title);
+          if (normalized && normalized.toLowerCase() !== basenameOfUri(part.src).toLowerCase()) {
+            sketchTitles.set(part.src, normalized);
+          }
         }
       }
     }
@@ -265,7 +281,7 @@ export function collectSessionArtifactTitles(
     }
   }
 
-  return { widgetTitles, linkLabels };
+  return { widgetTitles, sketchTitles, linkLabels };
 }
 
 /** 面向单个 URI 的轻量上下文标题查询（供标签条 selector 使用，返回原始值避免无关流式 delta 触发重渲染）。 */
@@ -278,15 +294,23 @@ export function findArtifactContextTitle(
   let widgetFenceTitle: string | undefined;
   let linkLabel: string | undefined;
   const checkWidget = kind === "widget";
+  const checkSketch = kind === "sketch";
   for (const block of blocks) {
     if (block.kind !== "text" || !block.text.includes(uri)) continue;
     const text = block.text;
-    if (checkWidget && /(?:```|~~~)\s*widget/i.test(text)) {
-      for (const part of splitWidgetParts(text)) {
-        if (part.kind !== "widget" || part.src !== uri || !part.title) continue;
-        const normalized = normalizeTitle(part.title);
-        if (normalized && normalized.toLowerCase() !== basenameOfUri(uri).toLowerCase()) {
-          widgetFenceTitle = normalized;
+    if (
+      (checkWidget && /(?:```|~~~)\s*widget/i.test(text)) ||
+      (checkSketch && /(?:```|~~~)\s*sketch/i.test(text))
+    ) {
+      for (const part of splitMessageParts(text, {
+        allowWidgets: checkWidget,
+        allowSketches: checkSketch,
+      })) {
+        if ((part.kind === "widget" || part.kind === "sketch") && part.src === uri && part.title) {
+          const normalized = normalizeTitle(part.title);
+          if (normalized && normalized.toLowerCase() !== basenameOfUri(uri).toLowerCase()) {
+            widgetFenceTitle = normalized;
+          }
         }
       }
     }
@@ -327,7 +351,7 @@ export function resolveArtifactTitle(input: {
       humanizeFilename(name)
     );
   }
-  if (kind === "widget") {
+  if (kind === "widget" || kind === "sketch") {
     return (
       normalizeTitle(input.widgetFenceTitle) ??
       normalizeTitle(input.backendTitle) ??

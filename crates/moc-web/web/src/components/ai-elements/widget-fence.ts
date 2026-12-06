@@ -1,5 +1,8 @@
-// 顶层 ```widget 围栏拆分器：把 Markdown 拆为普通文本段与嵌入式交互组件段。
+// 顶层 ```widget / ```sketch 围栏拆分器：把 Markdown 拆为普通文本段、交互组件段与矢量画板段。
 // 遵循 CommonMark 顶层围栏规则，跳过缩进/引用/列表以及其它语言代码块内部示例，避免误切。
+
+import { normalizeSketchStyle, type SketchStylePreset } from "@/components/sketch/theme";
+import { isSketchArtifactUri, sketchTitleFromUri } from "@/lib/sketch-uri";
 
 export type WidgetChrome = "flush" | "card";
 
@@ -16,6 +19,19 @@ export type MessagePart =
       srcError?: string;
       chrome: WidgetChrome;
       tailwind: boolean;
+      code: string;
+      complete: boolean;
+    }
+  | {
+      kind: "sketch";
+      index: number;
+      title?: string;
+      /** 经白名单校验的会话画板 URI（`artifact://sketches/<name>.json`）。 */
+      src?: string;
+      /** 围栏里写了非法 `src` 时的错误说明。 */
+      srcError?: string;
+      /** 围栏可选显式覆盖的风格预设。 */
+      style?: SketchStylePreset;
       code: string;
       complete: boolean;
     };
@@ -88,13 +104,17 @@ function isBlockStart(line: string, fence: Fence | null): boolean {
   );
 }
 
-function parseMeta(rest: string): {
+function parseMeta(
+  rest: string,
+  lang: "widget" | "sketch",
+): {
   title?: string;
   height?: number;
   src?: string;
   srcError?: string;
   chrome: WidgetChrome;
   tailwind: boolean;
+  style?: SketchStylePreset;
 } {
   let title: string | undefined;
   let height: number | undefined;
@@ -102,6 +122,7 @@ function parseMeta(rest: string): {
   let srcError: string | undefined;
   let chrome: WidgetChrome = "flush";
   let tailwind = true;
+  let style: SketchStylePreset | undefined;
   let cursor = 0;
 
   while (cursor < rest.length) {
@@ -141,36 +162,48 @@ function parseMeta(rest: string): {
     if (key === "title") {
       const trimmed = value.trim();
       if (trimmed) title = trimmed;
-    } else if (key === "height") {
+    } else if (key === "height" && lang === "widget") {
       const numeric = Number.parseInt(value.replace(/px$/i, ""), 10);
       if (Number.isFinite(numeric) && numeric > 0) {
         height = Math.max(MIN_WIDGET_HEIGHT, Math.min(MAX_WIDGET_HEIGHT, numeric));
       }
     } else if (key === "src") {
       const trimmed = value.trim();
-      if (isWidgetArtifactUri(trimmed)) {
-        src = trimmed;
-        srcError = undefined;
-      } else if (trimmed) {
-        src = undefined;
-        srcError = `Unsupported widget src "${trimmed}" (must be artifact://widgets/<name>.html)`;
+      if (lang === "widget") {
+        if (isWidgetArtifactUri(trimmed)) {
+          src = trimmed;
+          srcError = undefined;
+        } else if (trimmed) {
+          src = undefined;
+          srcError = `Unsupported widget src "${trimmed}" (must be artifact://widgets/<name>.html)`;
+        }
+      } else {
+        if (isSketchArtifactUri(trimmed)) {
+          src = trimmed;
+          srcError = undefined;
+        } else if (trimmed) {
+          src = undefined;
+          srcError = `Unsupported sketch src "${trimmed}" (must be artifact://sketches/<name>.json)`;
+        }
       }
-    } else if (key === "chrome") {
+    } else if (key === "chrome" && lang === "widget") {
       const normalized = value.trim().toLowerCase();
       if (normalized === "card" || normalized === "flush") {
         chrome = normalized;
       }
-    } else if (key === "tailwind") {
+    } else if (key === "tailwind" && lang === "widget") {
       const normalized = value.trim().toLowerCase();
       if (normalized === "false" || normalized === "0" || normalized === "off") {
         tailwind = false;
       } else if (normalized === "true" || normalized === "1" || normalized === "on") {
         tailwind = true;
       }
+    } else if (key === "style" && lang === "sketch") {
+      style = normalizeSketchStyle(value);
     }
   }
 
-  return { title, height, src, srcError, chrome, tailwind };
+  return { title, height, src, srcError, chrome, tailwind, style };
 }
 
 function extractHtmlTitle(code: string): string | undefined {
@@ -180,18 +213,39 @@ function extractHtmlTitle(code: string): string | undefined {
   return text || undefined;
 }
 
+function extractSketchJsonTitle(code: string): string | undefined {
+  const match = /"title"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(code);
+  if (!match) return undefined;
+  try {
+    const decoded = JSON.parse(`"${match[1]}"`) as string;
+    const trimmed = decoded.replace(/\s+/g, " ").trim();
+    return trimmed || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function titleFromUri(uri: string): string {
   return uri.slice("artifact://widgets/".length);
 }
 
 /**
- * 将 Markdown 文本拆分为顺序保留的 `markdown` 与 `widget` 片段。
- * - 快速路径：不含 `widget` 顶层围栏标记时零拷贝返回单个 `markdown` 段。
- * - 遇到非 `widget` 围栏时整体跳过到其闭合行，防止普通代码块内的 `widget` 示例被误切。
+ * 将 Markdown 文本拆分为顺序保留的 `markdown`、`widget` 与 `sketch` 片段。
  */
-export function splitWidgetParts(markdown: string): MessagePart[] {
+export function splitMessageParts(
+  markdown: string,
+  options: { allowWidgets?: boolean; allowSketches?: boolean },
+): MessagePart[] {
+  const allowWidgets = Boolean(options.allowWidgets);
+  const allowSketches = Boolean(options.allowSketches);
   const normalized = markdown.replace(/\r\n/g, "\n");
-  if (!/^ {0,3}(?:`{3,}|~{3,})[ \t]*widget(?=$|\s)/im.test(normalized)) {
+  if (!allowWidgets && !allowSketches) {
+    return [{ kind: "markdown", text: normalized }];
+  }
+  const hasCandidate =
+    (allowWidgets && /^ {0,3}(?:`{3,}|~{3,})[ \t]*widget(?=$|\s)/im.test(normalized)) ||
+    (allowSketches && /^ {0,3}(?:`{3,}|~{3,})[ \t]*sketch(?=$|\s)/im.test(normalized));
+  if (!hasCandidate) {
     return [{ kind: "markdown", text: normalized }];
   }
 
@@ -199,6 +253,7 @@ export function splitWidgetParts(markdown: string): MessagePart[] {
   let proseStart = 0;
   let lineStart = 0;
   let widgetIndex = 0;
+  let sketchIndex = 0;
   const listItems: ListItemContext[] = [];
   let previousLineWasBlank = false;
 
@@ -250,7 +305,6 @@ export function splitWidgetParts(markdown: string): MessagePart[] {
       continue;
     }
 
-    // 扫描到匹配的闭合围栏。
     let scan = newline < 0 ? normalized.length + 1 : newline + 1;
     let closeStart = -1;
     let closeEnd = normalized.length;
@@ -266,15 +320,15 @@ export function splitWidgetParts(markdown: string): MessagePart[] {
       scan = nextNl + 1;
     }
 
-    if (fence.lang !== "widget" || insideList) {
-      // 普通代码块和列表项内的 widget 示例都留在 Markdown 中，不作为组件执行。
+    const isWidget = allowWidgets && fence.lang === "widget";
+    const isSketch = allowSketches && fence.lang === "sketch";
+    if ((!isWidget && !isSketch) || insideList) {
       if (closeStart < 0) break;
       if (closeEnd >= normalized.length) break;
       lineStart = closeEnd + 1;
       continue;
     }
 
-    // 把组件前面的普通 Markdown 片段推入。
     if (proseStart < lineStart) {
       pushMarkdown(normalized.slice(proseStart, lineStart - 1));
     }
@@ -283,21 +337,39 @@ export function splitWidgetParts(markdown: string): MessagePart[] {
     const complete = closeStart >= 0;
     const bodyEnd = complete ? Math.max(bodyStart, closeStart - 1) : normalized.length;
     const code = bodyStart <= bodyEnd ? normalized.slice(bodyStart, bodyEnd) : "";
-    const meta = parseMeta(fence.rest);
-    const title = meta.title ?? extractHtmlTitle(code) ?? (meta.src ? titleFromUri(meta.src) : undefined);
+    const meta = parseMeta(fence.rest, isWidget ? "widget" : "sketch");
 
-    parts.push({
-      kind: "widget",
-      index: widgetIndex++,
-      title,
-      height: meta.height,
-      src: meta.src,
-      srcError: meta.srcError,
-      chrome: meta.chrome,
-      tailwind: meta.tailwind,
-      code,
-      complete,
-    });
+    if (isWidget) {
+      const title =
+        meta.title ?? extractHtmlTitle(code) ?? (meta.src ? titleFromUri(meta.src) : undefined);
+      parts.push({
+        kind: "widget",
+        index: widgetIndex++,
+        title,
+        height: meta.height,
+        src: meta.src,
+        srcError: meta.srcError,
+        chrome: meta.chrome,
+        tailwind: meta.tailwind,
+        code,
+        complete,
+      });
+    } else {
+      const title =
+        meta.title ??
+        extractSketchJsonTitle(code) ??
+        (meta.src ? sketchTitleFromUri(meta.src) : undefined);
+      parts.push({
+        kind: "sketch",
+        index: sketchIndex++,
+        title,
+        src: meta.src,
+        srcError: meta.srcError,
+        style: meta.style,
+        code,
+        complete,
+      });
+    }
 
     if (!complete) {
       return parts.length > 0 ? parts : [{ kind: "markdown", text: "" }];
@@ -312,6 +384,11 @@ export function splitWidgetParts(markdown: string): MessagePart[] {
   }
 
   return parts.length > 0 ? parts : [{ kind: "markdown", text: "" }];
+}
+
+/** 仅拆分顶层 `widget` 围栏的向后兼容快捷入口。 */
+export function splitWidgetParts(markdown: string): MessagePart[] {
+  return splitMessageParts(markdown, { allowWidgets: true, allowSketches: false });
 }
 
 /** 生成用于下载的 `.html` 安全文件名。 */

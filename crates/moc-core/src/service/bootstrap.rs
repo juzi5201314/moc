@@ -198,6 +198,9 @@ impl Core {
             web_widgets: self
                 .inner
                 .web_widgets_enabled(ctx, metadata.session.is_subagent()),
+            web_sketches: self
+                .inner
+                .web_sketches_enabled(ctx, metadata.session.is_subagent()),
         }))
     }
 

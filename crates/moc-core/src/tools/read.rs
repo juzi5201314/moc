@@ -151,7 +151,8 @@ impl Tool for ReadTool {
                 && (!resource
                     || display.starts_with("local://")
                     || display.starts_with("artifact://artifacts/")
-                    || display.starts_with("artifact://widgets/"));
+                    || display.starts_with("artifact://widgets/")
+                    || display.starts_with("artifact://sketches/"));
             // tag 固定 4 个字符：先按最终头部长度（含换行）预留预算，登记后再写入头部。
             let header_len = display.len() + if anchored { 8 } else { 3 };
             let mut notices = String::new();

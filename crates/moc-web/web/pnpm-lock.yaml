@@ -274,6 +274,9 @@ importers:
       cn:
         specifier: ^0.5.0
         version: 0.5.0
+      elkjs:
+        specifier: ^0.12.2
+        version: 0.12.2
       immer:
         specifier: 11.2.9
         version: 11.2.9
@@ -313,6 +316,9 @@ importers:
       remark-gfm:
         specifier: 4.0.1
         version: 4.0.1
+      roughjs:
+        specifier: ^4.6.6
+        version: 4.6.6
       shiki:
         specifier: 4.5.0
         version: 4.5.0
@@ -2438,6 +2444,9 @@ packages:
 
   dompurify@3.4.17:
     resolution: {integrity: sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==}
+
+  elkjs@0.12.2:
+    resolution: {integrity: sha512-YC42gyUwsOeKWB/EVTr1abEnNhDEoz+qeLshCBufNW0qrJPcxk+/s1lih4Sbke4BOgjficJGvJ2D9jL/QTC/ew==}
 
   enhanced-resolve@5.26.0:
     resolution: {integrity: sha512-9vhedylFonb2YGogzUKX6+Ja72gOJbN1QHAqdrvqLwhdl/QWbKopzoUC9EbQNVsAns/bx/4uyqalrQAoy1IByw==}
@@ -5848,6 +5857,8 @@ snapshots:
   dompurify@3.4.17:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
+
+  elkjs@0.12.2: {}
 
   enhanced-resolve@5.26.0:
     dependencies:

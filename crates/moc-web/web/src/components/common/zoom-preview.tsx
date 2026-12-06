@@ -294,6 +294,12 @@ export function ZoomPreviewDialog({
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
+        tabIndex={-1}
+        onOpenAutoFocus={(event) => {
+          // 阻止自动聚焦到右上角带 Tooltip 的首个按钮（否则会弹出 Tooltip 并截走首次 Esc）
+          event.preventDefault();
+          (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+        }}
         className="inset-0 block h-dvh w-dvw max-w-none translate-x-0 translate-y-0 gap-0 rounded-none border-0 bg-transparent p-0 shadow-none sm:max-w-none"
       >
         <DialogTitle className="sr-only">{title}</DialogTitle>
