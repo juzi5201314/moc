@@ -18,10 +18,22 @@ type StatusBlock = Extract<Block, { kind: "status" }>;
 export type Segment =
   | { kind: "activity"; id: string; blocks: Block[] }
   | { kind: "text"; id: string; block: TextBlock }
+  | { kind: "yield"; id: string; block: ToolBlock }
   | { kind: "plan"; id: string; block: PlanBlock }
   | { kind: "notice"; id: string; block: StatusBlock }
   | { kind: "compaction"; id: string; block: StatusBlock }
   | { kind: "job-notice"; id: string; blocks: Extract<Block, { kind: "job-notice" }>[] };
+
+/** 已成功交付的 `yield` 工具块：提升到正文位置展示，不藏进 Worked 折叠；失败或进行中仍留在活动流。 */
+export function isDeliveredYield(block: Block): block is ToolBlock {
+  return (
+    block.kind === "tool" &&
+    block.name === "yield" &&
+    !block.preview &&
+    block.status === "completed" &&
+    !block.isError
+  );
+}
 
 export type Turn = {
   /** 轮次 id：优先用用户块或独立 note 块，续接轮退回首个块的 id。 */
@@ -47,6 +59,10 @@ function pushSegment(turn: Turn, block: Block): void {
   }
   if (block.kind === "plan") {
     turn.segments.push({ kind: "plan", id: block.id, block });
+    return;
+  }
+  if (isDeliveredYield(block)) {
+    turn.segments.push({ kind: "yield", id: block.id, block });
     return;
   }
   // 成功与停止只更新原工具；每轮异常合成一个随工作流折叠的日志入口，不展示模型通知原文。
@@ -398,9 +414,14 @@ export function workDurationMs(turn: Turn, final: TextBlock | undefined): number
   return turnDurationMs(turn);
 }
 
-/** 常显片段含计划卡、会话告警与上下文压缩分隔条；后台任务异常随工作流折叠。 */
+/** 常显片段含子代理交付卡、计划卡、会话告警与上下文压缩分隔条；后台任务异常随工作流折叠。 */
 export function pinnedSegment(segment: Segment): boolean {
-  return segment.kind === "plan" || segment.kind === "notice" || segment.kind === "compaction";
+  return (
+    segment.kind === "yield" ||
+    segment.kind === "plan" ||
+    segment.kind === "notice" ||
+    segment.kind === "compaction"
+  );
 }
 
 /** 「工作了」段：两段正文之间的全部活动与常显片段。 */

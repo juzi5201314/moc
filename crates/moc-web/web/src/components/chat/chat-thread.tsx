@@ -54,6 +54,7 @@ import { CompactionDivider, NoteBlockCard } from "@/components/chat/note-block";
 import { RefText } from "@/components/chat/ref-text";
 import { PermissionCard } from "@/components/chat/requests";
 import { CopyButton } from "@/components/chat/tool-views";
+import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
 import {
@@ -1233,7 +1234,7 @@ function AssistantTurn({
       finalIndex = index;
       break;
     }
-    if (segments[index].kind === "activity") break;
+    if (segments[index].kind === "activity" || segments[index].kind === "yield") break;
   }
   const processCount = segments.filter(
     (segment, index) => !userShell && index !== finalIndex && !pinnedSegment(segment),
@@ -1328,6 +1329,15 @@ function AssistantTurn({
           </MessageResponse>
         );
       }
+      case "yield":
+        return (
+          <YieldCard
+            key={segment.id}
+            sessionId={context.sessionId}
+            block={segment.block}
+            compact={context.compact}
+          />
+        );
       case "plan":
         return <PlanCard key={segment.id} sessionId={context.sessionId} block={segment.block} />;
       case "job-notice":

@@ -686,6 +686,141 @@ export function parseArgs(raw: string): Record<string, unknown> {
   }
 }
 
+/**
+ * 从未闭合或被历史投影截断的工具入参 JSON 中增量提取顶层键值，
+ * 避免直接暴露损坏的原始 JSON 字符流。
+ */
+export function parsePartialArgs(raw: string): [string, string][] {
+  const full = parseArgs(raw);
+  const fullEntries = Object.entries(full);
+  if (fullEntries.length > 0) {
+    return fullEntries.map(([key, value]) => [
+      key,
+      typeof value === "string" ? value : JSON.stringify(value, null, 2),
+    ]);
+  }
+  const entries: [string, string][] = [];
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return entries;
+  // 只扫顶层键值（跳过嵌套对象/数组内容，避免误把子对象键当顶层键）。
+  let i = 1;
+  const len = trimmed.length;
+  const skipWs = () => {
+    while (i < len && /\s/.test(trimmed[i])) i++;
+  };
+  const readString = (): string => {
+    let out = "";
+    i++; // skip opening "
+    while (i < len) {
+      const ch = trimmed[i++];
+      if (ch === "\\") {
+        if (i >= len) break;
+        const esc = trimmed[i++];
+        if (esc === "n") out += "\n";
+        else if (esc === "t") out += "\t";
+        else if (esc === "r") out += "\r";
+        else if (esc === "u" && i + 4 <= len) {
+          const code = Number.parseInt(trimmed.slice(i, i + 4), 16);
+          if (!Number.isNaN(code)) out += String.fromCharCode(code);
+          i += 4;
+        } else out += esc;
+      } else if (ch === '"') {
+        break;
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  };
+  while (i < len) {
+    skipWs();
+    if (i >= len || trimmed[i] === "}") break;
+    if (trimmed[i] === ",") {
+      i++;
+      continue;
+    }
+    if (trimmed[i] !== '"') break;
+    const key = readString();
+    skipWs();
+    if (i >= len || trimmed[i] !== ":") break;
+    i++;
+    skipWs();
+    if (i >= len) break;
+    if (trimmed[i] === '"') {
+      entries.push([key, readString()]);
+    } else if (trimmed[i] === "{" || trimmed[i] === "[") {
+      const start = i;
+      let depth = 0;
+      let inStr = false;
+      while (i < len) {
+        const ch = trimmed[i++];
+        if (inStr) {
+          if (ch === "\\") i++;
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"') {
+          inStr = true;
+        } else if (ch === "{" || ch === "[") {
+          depth++;
+        } else if (ch === "}" || ch === "]") {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      entries.push([key, trimmed.slice(start, i)]);
+    } else {
+      const start = i;
+      while (i < len && !/[\s,}]/.test(trimmed[i])) i++;
+      entries.push([key, trimmed.slice(start, i)]);
+    }
+  }
+  return entries;
+}
+
+export type YieldPayload = {
+  report: string;
+  /** 存在且通过 JSON 解析的结构化结果（`output_schema` 子代理）。 */
+  result?: unknown;
+  /** 历史投影截断导致 `result` 非完整 JSON 时的原始文本回退。 */
+  resultRaw?: string;
+};
+
+/** 解析 `yield` 工具入参：优先完整 JSON 解析，历史预算截断时回退增量键值提取以保住正文。 */
+export function parseYieldPayload(raw: string): YieldPayload {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const record = value as Record<string, unknown>;
+      const report = typeof record.report === "string" ? record.report : "";
+      const result =
+        "result" in record && record.result !== undefined && record.result !== null
+          ? record.result
+          : undefined;
+      return result !== undefined ? { report, result } : { report };
+    }
+  } catch {
+    // 历史回放中超长入参可能被预算截断成非法 JSON，走下方增量提取。
+  }
+  let report = "";
+  let result: unknown;
+  let resultRaw: string | undefined;
+  for (const [key, val] of parsePartialArgs(raw)) {
+    if (key === "report") {
+      report = val;
+    } else if (key === "result" && val && val !== "null") {
+      try {
+        result = JSON.parse(val);
+      } catch {
+        resultRaw = val;
+      }
+    }
+  }
+  return {
+    report,
+    ...(result !== undefined ? { result } : {}),
+    ...(resultRaw !== undefined ? { resultRaw } : {}),
+  };
+}
+
 function str(args: Record<string, unknown>, key: string): string {
   const value = args[key];
   return typeof value === "string" ? value : "";

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { recordBlockChange } from "@/lib/block-changes";
+import { parseYieldPayload } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import {
   activitySnippet,
   createTurnGrouper,
   formatDuration,
   groupTurns,
+  pinnedSegment,
   summarizeActivity,
   turnDurationMs,
   workDurationMs,
@@ -173,6 +175,50 @@ describe("groupTurns", () => {
     const dismissed = stream.filter((block) => block.id !== "n-idle");
     expect(group(dismissed)).toEqual(groupTurns(dismissed));
     expect(group(dismissed).map((turn) => turn.id)).toEqual(["u1", "n-idle-2"]);
+  });
+
+  it("仅成功交付的 yield 提升为常显片段，失败/进行中/预览留在活动流，截断 JSON 仍可提取报告", () => {
+    const turns = groupTurns([
+      userBlock("u1"),
+      tool("read", { id: "r1", atMs: 2 }),
+      tool("yield", {
+        id: "y-err",
+        status: "error",
+        isError: true,
+        arguments: JSON.stringify({ report: "失败草稿" }),
+      }),
+      tool("yield", {
+        id: "y-run",
+        status: "running",
+        arguments: JSON.stringify({ report: "执行中" }),
+      }),
+      tool("yield", {
+        id: "y-ok",
+        status: "completed",
+        isError: false,
+        arguments: JSON.stringify({ report: "完整报告", result: { status: "done" } }),
+      }),
+    ]);
+
+    expect(turns[0]?.segments.map((segment) => segment.kind)).toEqual(["activity", "yield"]);
+    expect(pinnedSegment(turns[0]?.segments[1])).toBe(true);
+    const activity = turns[0]?.segments[0];
+    expect(activity?.kind === "activity" && activity.blocks.map((block) => block.id)).toEqual([
+      "r1",
+      "y-err",
+      "y-run",
+    ]);
+    expect(workParts(turns[0]).length).toBe(1);
+    const run = workParts(turns[0])[0];
+    expect(run?.kind === "work" && run.blocks.map((block) => block.id)).toEqual([
+      "r1",
+      "y-err",
+      "y-run",
+    ]);
+
+    expect(parseYieldPayload('{"report":"首段\\n…[truncated]…\\n尾段')).toEqual({
+      report: "首段\n…[truncated]…\n尾段",
+    });
   });
 });
 

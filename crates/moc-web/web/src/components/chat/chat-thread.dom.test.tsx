@@ -1047,6 +1047,181 @@ it("子代理会话把首条父任务渲染为无框 Task 引导线块，后续�
   thread.unmount();
 });
 
+it("子代理成功交付的 yield 卡片直接呈现在 Worked 之外的正文位置，失败 yield 仍留在过程折叠", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  usePrefs.setState({ toolDetail: "hidden" });
+  const childInfo: SessionInfo = {
+    ...info,
+    id: "child-yield-session",
+    parent_session_id: "parent-session",
+  };
+  const report = [
+    "## 调研结论",
+    "",
+    "- 第 1 项检查通过",
+    "- 第 2 项检查通过",
+    "- 第 3 项检查通过",
+    "- 第 4 项检查通过",
+    "- 第 5 项检查通过",
+    "- 完整报告尾部验证标记",
+  ].join("\n");
+  const view = createView(childInfo);
+  view.blocks = entriesToBlocks([
+    { id: "u1", at_ms: 0, message: { role: "User", content: [{ Text: "排查渲染问题" }] } },
+    {
+      id: "a1",
+      at_ms: 1000,
+      message: {
+        role: "Assistant",
+        content: [
+          { ToolCall: { id: "c-read", name: "read", arguments: '{"path":"src/app.tsx"}' } },
+        ],
+      },
+    },
+    {
+      id: "t1",
+      at_ms: 1500,
+      message: {
+        role: "Tool",
+        content: [{ ToolResult: { tool_call_id: "c-read", content: "ok", is_error: false } }],
+      },
+    },
+    {
+      id: "a2",
+      at_ms: 2500,
+      message: {
+        role: "Assistant",
+        content: [
+          { Text: "即将提交最终报告" },
+          { ToolCall: { id: "c-y-err", name: "yield", arguments: '{"report":"缺字段"}' } },
+        ],
+      },
+      response: { model: "test/gpt-test", text_spans: [{ start_ms: 2000, end_ms: 2400 }] },
+    },
+    {
+      id: "t2",
+      at_ms: 2600,
+      message: {
+        role: "Tool",
+        content: [
+          {
+            ToolResult: {
+              tool_call_id: "c-y-err",
+              content: "yield requires result",
+              is_error: true,
+            },
+          },
+        ],
+      },
+    },
+    {
+      id: "a3",
+      at_ms: 4000,
+      message: {
+        role: "Assistant",
+        content: [
+          {
+            ToolCall: {
+              id: "c-y-ok",
+              name: "yield",
+              arguments: JSON.stringify({ report, result: { status: "done", count: 5 } }),
+            },
+          },
+        ],
+      },
+    },
+    {
+      id: "t3",
+      at_ms: 4100,
+      finish_reason: "Stop",
+      message: {
+        role: "Tool",
+        content: [
+          {
+            ToolResult: {
+              tool_call_id: "c-y-ok",
+              content: "Final report delivered to the parent agent; this turn ends now.",
+              is_error: false,
+            },
+          },
+        ],
+      },
+    },
+    // 纯 yield 轮次：无前置过程时不出现空 Worked 折叠行。
+    { id: "u2", at_ms: 5000, message: { role: "User", content: [{ Text: "直接汇报" }] } },
+    {
+      id: "a4",
+      at_ms: 6000,
+      message: {
+        role: "Assistant",
+        content: [
+          { ToolCall: { id: "c-y-pure", name: "yield", arguments: '{"report":"极简直出报告"}' } },
+        ],
+      },
+    },
+    {
+      id: "t4",
+      at_ms: 6100,
+      finish_reason: "Stop",
+      message: {
+        role: "Tool",
+        content: [
+          {
+            ToolResult: {
+              tool_call_id: "c-y-pure",
+              content: "Final report delivered to the parent agent; this turn ends now.",
+              is_error: false,
+            },
+          },
+        ],
+      },
+    },
+  ]);
+  useTranscript.setState({ bySession: { [childInfo.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={childInfo.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+
+  // 即使全局工具档位为 hidden，成功交付的 yield 卡片仍完整展现在正文位置，且只有第一轮有 Worked。
+  expect(thread.getAllByRole("button", { name: /^Worked / })).toHaveLength(1);
+  expect(thread.getByText("调研结论")).toBeTruthy();
+  expect(thread.getByText("完整报告尾部验证标记")).toBeTruthy();
+  expect(thread.getByText("极简直出报告")).toBeTruthy();
+  expect(thread.queryByText("即将提交最终报告")).toBeNull();
+  expect(thread.queryByText("src/app.tsx")).toBeNull();
+
+  // 结构化 result 默认收起，点击可展开查看 JSON。
+  expect(thread.queryByText(/"count": 5/)).toBeNull();
+  fireEvent.click(thread.getByRole("button", { name: "Structured result" }));
+  expect(thread.getByText(/"count": 5/)).toBeTruthy();
+
+  // 卡片顶栏支持收起为单行摘要并重新展开。
+  const yieldToggle = thread.getAllByRole("button", { name: /^Yield/ })[0];
+  fireEvent.click(yieldToggle);
+  expect(thread.queryByText("完整报告尾部验证标记")).toBeNull();
+  expect(thread.getByText("调研结论")).toBeTruthy();
+  fireEvent.click(yieldToggle);
+  expect(thread.getByText("完整报告尾部验证标记")).toBeTruthy();
+
+  // 展开 Worked 只包含过程工具、过渡文本与失败的 yield，不重复展示已提升的成功 yield。
+  fireEvent.click(thread.getByRole("button", { name: /^Worked / }));
+  expect(thread.getByText("即将提交最终报告")).toBeTruthy();
+  const innerFolds = thread.getAllByRole("button", { name: /^Worked / });
+  fireEvent.click(innerFolds[2]);
+  expect(thread.getAllByRole("button", { name: /Yield Final report/ })).toHaveLength(1);
+  thread.unmount();
+});
+
 it("回退对话默认弹二次确认，但最后一条仅遇上游错误的消息免确认直接回退", async () => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(

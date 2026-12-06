@@ -707,6 +707,7 @@ export const zh = {
   "ag.open_full_tip": "点击进入全屏聚焦视图",
   "ag.switch_sibling": "切换兄弟 subagent",
   "ag.task": "Task",
+  "ag.yield_result": "Structured result",
   "ag.inject": "Inject",
   "ag.wake": "Wake",
   "ag.inject_hint": "运行中 · 发送内容将在下一轮边界注入收件箱",

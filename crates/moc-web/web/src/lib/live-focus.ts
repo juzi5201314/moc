@@ -248,6 +248,8 @@ export function formatToolFocus(tool: ToolBlock): string | null {
       const msg = firstNonEmptyLine(str(args, "message"));
       return msg ? `Sidekick: ${clip(msg, 64)}` : "Running sidekick";
     }
+    case "yield":
+      return "Delivering final report";
     case "skill": {
       const name = str(args, "name") || pTarget;
       return name ? `Loading skill ${name}` : "Loading skill";
