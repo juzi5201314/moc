@@ -1,7 +1,8 @@
 // 会话状态单浮层（原地钻取）：`xx tps` 触发器 → 总览 → Usage / MCP / Skills（及 /agents）二级视图。
 
 import { ChevronDownIcon, ChevronRightIcon, Loader2Icon } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import { AnimatedHeight, DrillView, useFrozenValue } from "@/components/common/motion";
 import { AgentsTab, UsageTab } from "@/components/panels/inspector-tabs";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -35,7 +36,17 @@ export function SessionStatusPopover({
   const kind = useUi((state) =>
     state.statusPopover?.sessionId === sessionId ? state.statusPopover.kind : null,
   );
+  const displayKind = useFrozenValue(kind);
   const open = kind !== null;
+  const [drill, setDrill] = useState<{ last: PopoverKind | null; dir: -1 | 0 | 1 }>({
+    last: kind,
+    dir: 0,
+  });
+  if (kind !== drill.last) {
+    const dir: -1 | 0 | 1 =
+      !kind || !drill.last ? 0 : kind === "session" ? -1 : drill.last === "session" ? 1 : 0;
+    setDrill({ last: kind, dir });
+  }
   const isDraft = sessionId === "draft-session";
   // 复用上下文的合并刷新，覆盖工具完成、轮次结束、压缩、回退和模型切换。
   const revision = useTranscript((state) => state.bySession[sessionId]?.context);
@@ -59,13 +70,13 @@ export function SessionStatusPopover({
 
   const tpsLabel = formatTpsLabel(usage.data?.total);
   const contentLabel =
-    kind === "usage"
+    displayKind === "usage"
       ? t("pop.usage")
-      : kind === "mcp"
+      : displayKind === "mcp"
         ? t("pop.mcp")
-        : kind === "skills"
+        : displayKind === "skills"
           ? t("pop.skills")
-          : kind === "agents"
+          : displayKind === "agents"
             ? t("pop.agents")
             : t("pop.session_status");
 
@@ -82,7 +93,7 @@ export function SessionStatusPopover({
           aria-label={t("pop.session_status")}
           title={t("pop.session_status")}
           className={cn(
-            "inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums text-muted-foreground transition-colors data-[state=open]:bg-accent data-[state=open]:text-foreground",
+            "group/status inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums text-muted-foreground transition-colors data-[state=open]:bg-accent data-[state=open]:text-foreground",
             variant === "welcome"
               ? "h-8 rounded-lg px-2.5 hover:bg-accent hover:text-foreground"
               : "h-6 rounded-md px-1.5 hover:text-foreground",
@@ -99,7 +110,10 @@ export function SessionStatusPopover({
           )}
           <span>{tpsLabel}</span>
           {variant === "welcome" && (
-            <ChevronDownIcon className="size-3 shrink-0 opacity-60" aria-hidden="true" />
+            <ChevronDownIcon
+              className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/status:rotate-180"
+              aria-hidden="true"
+            />
           )}
         </button>
       </PopoverTrigger>
@@ -111,8 +125,8 @@ export function SessionStatusPopover({
         collisionPadding={12}
         aria-label={contentLabel}
         className={cn(
-          "max-w-[calc(100vw-2rem)] overflow-hidden p-0 transition-[width] duration-150",
-          kind === "session" ? "w-80" : "w-96",
+          "max-w-[calc(100vw-2rem)] overflow-hidden p-0 motion-safe:transition-[width] motion-safe:duration-180 motion-safe:ease-[var(--ease-out-expo)]",
+          displayKind === "session" ? "w-80" : "w-96",
         )}
         onOpenAutoFocus={(event) => {
           // 非搜索视图先聚焦浮层容器，避免自动聚焦图标按钮触发 Tooltip 或截获 Esc。
@@ -127,16 +141,20 @@ export function SessionStatusPopover({
           }
         }}
       >
-        {kind && (
-          <SessionStatusBody
-            key={`${sessionId}:${cwd ?? ""}`}
-            sessionId={sessionId}
-            cwd={cwd}
-            kind={kind}
-            usage={usage}
-            mcp={mcp}
-            onNavigate={setKind}
-          />
+        {displayKind && (
+          <AnimatedHeight>
+            <DrillView viewKey={displayKind} direction={drill.dir}>
+              <SessionStatusBody
+                key={`${sessionId}:${cwd ?? ""}`}
+                sessionId={sessionId}
+                cwd={cwd}
+                kind={displayKind}
+                usage={usage}
+                mcp={mcp}
+                onNavigate={setKind}
+              />
+            </DrillView>
+          </AnimatedHeight>
         )}
       </PopoverContent>
     </Popover>

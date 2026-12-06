@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useFrozenValue } from "@/components/common/motion";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -150,6 +151,7 @@ export function GitBranchPicker({
     () => localBranches.some((item) => item.name === trimmedQuery),
     [localBranches, trimmedQuery],
   );
+  const displayConfirm = useFrozenValue(confirm);
 
   if (!branchInfo || !cwd) return null;
 
@@ -255,7 +257,7 @@ export function GitBranchPicker({
         disabled && disabledReason ? disabledReason : t("git.switch_branch", { branch: label })
       }
       className={cn(
-        "inline-flex min-w-0 items-center transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-foreground",
+        "group/git-branch inline-flex min-w-0 items-center transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-foreground",
         variant === "welcome"
           ? "h-8 gap-1.5 rounded-lg px-2 text-text-tertiary"
           : "h-7 gap-1 rounded-md px-1.5 text-muted-foreground",
@@ -267,15 +269,17 @@ export function GitBranchPicker({
         <GitBranchIcon className="size-3.5 shrink-0" />
       )}
       <span className="max-w-[160px] truncate font-mono text-xs">{label}</span>
-      {!disabled && <ChevronDownIcon className="size-3 shrink-0 opacity-60" />}
+      {!disabled && (
+        <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/git-branch:rotate-180" />
+      )}
     </button>
   );
 
-  const confirmHasDirty = confirm ? hasDirtyChanges(confirm.status) : false;
-  const confirmFiles = confirm
-    ? confirm.overwriteConflict && confirm.conflictFiles.length > 0
-      ? confirm.conflictFiles
-      : confirm.dirtyFiles
+  const confirmHasDirty = displayConfirm ? hasDirtyChanges(displayConfirm.status) : false;
+  const confirmFiles = displayConfirm
+    ? displayConfirm.overwriteConflict && displayConfirm.conflictFiles.length > 0
+      ? displayConfirm.conflictFiles
+      : displayConfirm.dirtyFiles
     : [];
 
   return (
@@ -496,16 +500,16 @@ export function GitBranchPicker({
         <DialogContent showCloseButton={!switching}>
           <DialogHeader>
             <DialogTitle>
-              {t("git.confirm_title", { branch: confirm?.target.branch ?? "" })}
+              {t("git.confirm_title", { branch: displayConfirm?.target.branch ?? "" })}
             </DialogTitle>
             <DialogDescription>
-              {confirm?.overwriteConflict
-                ? t("git.confirm_conflict_desc", { branch: confirm.target.branch })
-                : confirmHasDirty && confirm
+              {displayConfirm?.overwriteConflict
+                ? t("git.confirm_conflict_desc", { branch: displayConfirm.target.branch })
+                : confirmHasDirty && displayConfirm
                   ? t("git.confirm_dirty_desc", {
-                      summary: formatDirtySummary(t, confirm.status),
+                      summary: formatDirtySummary(t, displayConfirm.status),
                     })
-                  : confirm?.detached
+                  : displayConfirm?.detached
                     ? t("git.confirm_detached_desc")
                     : t("git.confirm_unsaved_desc")}
             </DialogDescription>
@@ -521,15 +525,15 @@ export function GitBranchPicker({
             </ul>
           )}
 
-          {confirm?.detached && confirmHasDirty && (
+          {displayConfirm?.detached && confirmHasDirty && (
             <div className="rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">
               {t("git.detached_hint")}
             </div>
           )}
 
-          {confirm && confirm.unsavedEditorFiles.length > 0 && (
+          {displayConfirm && displayConfirm.unsavedEditorFiles.length > 0 && (
             <div className="rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">
-              {t("git.unsaved_warning", { files: confirm.unsavedEditorFiles.join(", ") })}
+              {t("git.unsaved_warning", { files: displayConfirm.unsavedEditorFiles.join(", ") })}
             </div>
           )}
 
@@ -537,11 +541,12 @@ export function GitBranchPicker({
             <Button variant="ghost" disabled={switching} onClick={() => setConfirm(null)}>
               {t("common.cancel")}
             </Button>
-            {confirm && confirmHasDirty && !confirm.overwriteConflict && (
+            {displayConfirm && confirmHasDirty && !displayConfirm.overwriteConflict && (
               <Button
                 variant="secondary"
                 disabled={switching}
                 onClick={() =>
+                  confirm &&
                   void executeSwitch({
                     branch: confirm.target.branch,
                     create: false,
@@ -553,10 +558,11 @@ export function GitBranchPicker({
                 {t("git.carry_changes")}
               </Button>
             )}
-            {confirm && (confirmHasDirty || confirm.overwriteConflict) ? (
+            {displayConfirm && (confirmHasDirty || displayConfirm.overwriteConflict) ? (
               <Button
                 disabled={switching}
                 onClick={() =>
+                  confirm &&
                   void executeSwitch({
                     branch: confirm.target.branch,
                     create: false,
@@ -569,10 +575,11 @@ export function GitBranchPicker({
                 {t("git.stash_and_switch")}
               </Button>
             ) : (
-              confirm && (
+              displayConfirm && (
                 <Button
                   disabled={switching}
                   onClick={() =>
+                    confirm &&
                     void executeSwitch({
                       branch: confirm.target.branch,
                       create: false,

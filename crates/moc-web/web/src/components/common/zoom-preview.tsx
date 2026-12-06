@@ -122,6 +122,7 @@ function ZoomStage({
   const suppressBackdropClickRef = useRef(false);
   const [transform, setTransform] = useState<ViewTransform>(INITIAL_TRANSFORM);
   const [dragging, setDragging] = useState(false);
+  const [smoothZoom, setSmoothZoom] = useState(false);
   const setContent = useCallback((node: HTMLElement | null) => {
     contentRef.current = node;
   }, []);
@@ -132,6 +133,7 @@ function ZoomStage({
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       if (event.deltaY === 0) return;
+      setSmoothZoom(false);
       const factor = wheelZoomFactor(event);
       setTransform((prev) =>
         zoomAroundPoint(
@@ -161,9 +163,10 @@ function ZoomStage({
     ref: setContent,
     className: cn(
       "touch-none select-none",
-      dragging
-        ? "cursor-grabbing"
-        : "cursor-grab transition-transform duration-100 motion-reduce:transition-none",
+      dragging ? "cursor-grabbing" : "cursor-grab",
+      smoothZoom &&
+        !dragging &&
+        "transition-transform duration-180 ease-[var(--ease-out-expo)] motion-reduce:transition-none",
     ),
     style: {
       transform: `translate3d(${transform.offset.x}px, ${transform.offset.y}px, 0) scale(${transform.zoom})`,
@@ -173,6 +176,7 @@ function ZoomStage({
       event.preventDefault();
       event.currentTarget.setPointerCapture?.(event.pointerId);
       dragRef.current = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY };
+      setSmoothZoom(false);
       setDragging(true);
     },
     onPointerMove: (event) => {
@@ -196,6 +200,7 @@ function ZoomStage({
     onPointerCancel: endDrag,
     onLostPointerCapture: endDrag,
     onDoubleClick: (event) => {
+      setSmoothZoom(true);
       setTransform((prev) => {
         if (prev.zoom > MIN_ZOOM || prev.offset.x !== 0 || prev.offset.y !== 0) {
           return INITIAL_TRANSFORM;
@@ -300,7 +305,7 @@ export function ZoomPreviewDialog({
           event.preventDefault();
           (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
         }}
-        className="inset-0 block h-dvh w-dvw max-w-none translate-x-0 translate-y-0 gap-0 rounded-none border-0 bg-transparent p-0 shadow-none sm:max-w-none"
+        className="inset-0 block h-dvh w-dvw max-w-none translate-x-0 translate-y-0 gap-0 rounded-none border-0 bg-transparent p-0 shadow-none data-[state=closed]:slide-out-to-bottom-0 data-[state=open]:slide-in-from-bottom-0 sm:max-w-none"
       >
         <DialogTitle className="sr-only">{title}</DialogTitle>
         <div className="absolute top-4 right-4 z-10 flex items-center gap-2">

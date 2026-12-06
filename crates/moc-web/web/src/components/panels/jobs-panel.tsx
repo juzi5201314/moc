@@ -12,6 +12,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { FoldPanel, useFrozenValue } from "@/components/common/motion";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { Button } from "@/components/ui/button";
 import { formatDuration } from "@/lib/format";
@@ -41,6 +42,7 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
     () => (selectedId ? (jobs.find((item) => item.job_id === selectedId) ?? null) : null),
     [jobs, selectedId],
   );
+  const displaySelected = useFrozenValue(selected);
 
   const reload = () => {
     if (isDraft) return;
@@ -161,36 +163,45 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
         )}
       </div>
 
-      {selected && (
-        <div className="flex max-h-[48%] min-h-36 shrink-0 flex-col border-t border-border-subtle">
-          <div className="flex h-9 shrink-0 items-center justify-between gap-2 px-4 text-xs text-muted-foreground">
-            <span className="truncate font-mono">
-              {selected.job_id} · {t("job.log_tail")}
-            </span>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <IconButton
-                label={t("job.copy_log")}
-                size="xs"
-                disabled={output === null}
-                onClick={() => {
-                  if (output !== null) {
-                    void navigator.clipboard.writeText(output);
-                    toast.success(t("job.log_copied"));
-                  }
-                }}
-              >
-                <ClipboardIcon />
-              </IconButton>
-              <IconButton label={t("job.open_log")} size="xs" onClick={() => openFullLog(selected)}>
-                <ExternalLinkIcon />
-              </IconButton>
+      <FoldPanel open={Boolean(selected)} className="shrink-0">
+        {displaySelected && (
+          <div className="flex max-h-64 min-h-36 flex-col border-t border-border-subtle">
+            <div className="flex h-9 shrink-0 items-center justify-between gap-2 px-4 text-xs text-muted-foreground">
+              <span className="truncate font-mono">
+                {displaySelected.job_id} · {t("job.log_tail")}
+              </span>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <IconButton
+                  label={t("job.copy_log")}
+                  size="xs"
+                  disabled={output === null}
+                  onClick={() => {
+                    if (output !== null) {
+                      void navigator.clipboard.writeText(output);
+                      toast.success(t("job.log_copied"));
+                    }
+                  }}
+                >
+                  <ClipboardIcon />
+                </IconButton>
+                <IconButton
+                  label={t("job.open_log")}
+                  size="xs"
+                  onClick={() => openFullLog(displaySelected)}
+                >
+                  <ExternalLinkIcon />
+                </IconButton>
+              </div>
             </div>
+            <pre
+              key={displaySelected.job_id}
+              className="moc-fade-in min-h-0 flex-1 overflow-auto bg-code px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground"
+            >
+              {output ?? <Loader2Icon className="size-3.5 animate-spin" />}
+            </pre>
           </div>
-          <pre className="min-h-0 flex-1 overflow-auto bg-code px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-            {output ?? <Loader2Icon className="size-3.5 animate-spin" />}
-          </pre>
-        </div>
-      )}
+        )}
+      </FoldPanel>
     </div>
   );
 }

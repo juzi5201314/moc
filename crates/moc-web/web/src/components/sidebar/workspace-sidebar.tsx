@@ -19,6 +19,7 @@ import { type DragEvent, Fragment, type ReactNode, useMemo, useRef, useState } f
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { IconButton } from "@/components/common/icon-button";
+import { FOLD_HEIGHT_LIMIT, FoldPanel } from "@/components/common/motion";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -335,29 +336,27 @@ export function WorkspaceSidebar() {
           </IconButton>
         </div>
       </div>
-      {searching && (
-        <div className="shrink-0 px-2 pb-1">
-          <div className={cn(ROW, "bg-sidebar-accent")}>
-            <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
-            <input
-              // biome-ignore lint/a11y/noAutofocus: 搜索行由用户点击展开，立即可输入
-              autoFocus
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setExtraShown({});
-              }}
-              onKeyDown={(event) => event.key === "Escape" && closeSearch()}
-              aria-label={t("sb.filter_ph")}
-              placeholder={t("sb.filter_ph")}
-              className="min-w-0 flex-1 bg-transparent text-sm outline-none"
-            />
-            <IconButton label={t("sb.filter_close")} size="xs" onClick={closeSearch}>
-              <XIcon />
-            </IconButton>
-          </div>
+      <FoldPanel open={searching} className="shrink-0 px-2 pb-1">
+        <div className={cn(ROW, "bg-sidebar-accent")}>
+          <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            // biome-ignore lint/a11y/noAutofocus: 搜索行由用户点击展开，立即可输入
+            autoFocus
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setExtraShown({});
+            }}
+            onKeyDown={(event) => event.key === "Escape" && closeSearch()}
+            aria-label={t("sb.filter_ph")}
+            placeholder={t("sb.filter_ph")}
+            className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+          />
+          <IconButton label={t("sb.filter_close")} size="xs" onClick={closeSearch}>
+            <XIcon />
+          </IconButton>
         </div>
-      )}
+      </FoldPanel>
 
       {/* 原生滚动容器：Radix ScrollArea 的 table 布局会让 truncate 失效 */}
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2.5 pb-3">
@@ -551,8 +550,8 @@ export function WorkspaceSidebar() {
                     </div>
                   </div>
 
-                  {!isFolded && (
-                    /* biome-ignore lint/a11y/noStaticElementInteractions: 容器仅承接会话行间隙的原生拖放落点 */
+                  <FoldPanel open={!isFolded} longList={visible.length > FOLD_HEIGHT_LIMIT}>
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions: 容器仅承接会话行间隙的原生拖放落点 */}
                     <div
                       className="mt-0.5 space-y-0.5"
                       onDragOver={(event) => {
@@ -657,7 +656,7 @@ export function WorkspaceSidebar() {
                         </div>
                       )}
                     </div>
-                  )}
+                  </FoldPanel>
                 </div>
               );
             })}

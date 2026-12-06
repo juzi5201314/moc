@@ -1,9 +1,11 @@
 import { Loader2Icon } from "lucide-react";
+import { MotionConfig } from "motion/react";
 import { lazy, Suspense, useEffect } from "react";
 import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
+import { useDelayedFlag } from "@/components/common/motion";
 import { ContextDialog } from "@/components/context/context-dialog";
 import { CommandPalette } from "@/components/dialogs/command-palette";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
@@ -54,9 +56,6 @@ export function App() {
   const needsDraft = route === "agent" || route === "plugins";
 
   const toolsSession = useUi((state) => state.toolsSession);
-  const featuresOpen = useUi((state) => state.features);
-  const doctorOpen = useUi((state) => state.doctor);
-  const monitorOpen = useUi((state) => state.monitor);
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
   const wfApproval = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvals[0] ?? null);
@@ -76,6 +75,8 @@ export function App() {
     if (!view) return sessionId === "draft-session" ? "welcome" : "loading";
     return view.blocks.length === 0 && !view.running && !view.hasMore ? "welcome" : "chat";
   });
+  const showStageSpinner = useDelayedFlag(stage === "loading", 150);
+  const showFocusedSpinner = useDelayedFlag(Boolean(focusedAgentId && !focusedReady), 150);
 
   useEffect(() => {
     rpc.connect();
@@ -130,104 +131,121 @@ export function App() {
   }, [focusedAgentId, panelOpen, panelMaximized, sessionId]);
 
   return (
-    <TooltipProvider delayDuration={300}>
-      {inPlayground ? (
-        <Suspense
-          fallback={
-            <div className="flex h-dvh w-screen items-center justify-center bg-background">
-              <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
-            </div>
-          }
-        >
-          <ImagePlaygroundApp />
-        </Suspense>
-      ) : route === "plugins" ? (
-        <AppFrame main={<PluginsPage />} rightbar={null} />
-      ) : route === "reports" ? (
-        <AppFrame
-          main={
-            <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center">
-                  <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
-                </div>
-              }
-            >
-              <ReportsPage />
-            </Suspense>
-          }
-          rightbar={null}
-        />
-      ) : (
-        <>
-          <AppFrame
-            sidebar={<WorkspaceSidebar />}
-            location={sessionId}
-            main={
-              focusedAgentId ? (
-                <div className="flex h-full min-h-0 flex-1 flex-col">
-                  <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
-                  {focusedReady ? (
-                    <ChatThread sessionId={focusedAgentId} />
-                  ) : (
-                    <div className="flex flex-1 items-center justify-center">
-                      <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
-                    </div>
-                  )}
-                  <SubagentComposer
-                    parentSessionId={focusedParentId}
-                    agentId={focusedAgentId}
-                    variant="full"
-                    onEscapeEmpty={() => popSubagentFocus(sessionId)}
-                  />
-                </div>
-              ) : stage === "welcome" ? (
-                <WelcomeView sessionId={sessionId} />
-              ) : stage === "loading" ? (
-                <div className="flex h-full flex-1 items-center justify-center">
-                  <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
-                </div>
-              ) : (
-                <div className="flex h-full min-h-0 flex-1 flex-col">
-                  <SessionHeader sessionId={sessionId} />
-                  <ChatThread sessionId={sessionId} />
-                  <ComposerBar sessionId={sessionId} />
-                </div>
-              )
+    <MotionConfig reducedMotion="user">
+      <TooltipProvider delayDuration={300}>
+        {inPlayground ? (
+          <Suspense
+            fallback={
+              <div className="flex h-dvh w-screen items-center justify-center bg-background">
+                <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+              </div>
             }
-            rightbar={<InspectorPanel sessionId={sessionId} />}
-            rightbarOpen={panelOpen}
-            rightbarMaximized={panelMaximized}
-            onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}
-            onRestoreRightbar={() => usePanel.getState().setMaximized(sessionId, false)}
+          >
+            <ImagePlaygroundApp />
+          </Suspense>
+        ) : route === "plugins" ? (
+          <AppFrame
+            main={
+              <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                <PluginsPage />
+              </div>
+            }
+            rightbar={null}
           />
-          <WorkflowApprovalDialog
-            sessionId={sessionId}
-            approval={wfApproval}
-            open={wfApprovalOpen && wfApproval !== null}
-            onOpenChange={(open) => setWorkflowApprovalOpen(sessionId, open)}
+        ) : route === "reports" ? (
+          <AppFrame
+            main={
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center">
+                    <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                  </div>
+                }
+              >
+                <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                  <ReportsPage />
+                </div>
+              </Suspense>
+            }
+            rightbar={null}
           />
-          <WorkspacePicker />
-          <CommandPalette />
-          <QuickOpenDialog sessionId={sessionId} />
-          <DeleteSessionDialog />
-          <DeleteWorkspaceDialog />
-          {toolsSession ? (
+        ) : (
+          <>
+            <AppFrame
+              sidebar={<WorkspaceSidebar />}
+              location={sessionId}
+              main={
+                focusedAgentId ? (
+                  <div
+                    key={`agent:${focusedAgentId}`}
+                    className="moc-fade-in flex h-full min-h-0 flex-1 flex-col"
+                  >
+                    <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
+                    {focusedReady ? (
+                      <ChatThread sessionId={focusedAgentId} />
+                    ) : (
+                      <div className="flex flex-1 items-center justify-center">
+                        {showFocusedSpinner && (
+                          <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
+                        )}
+                      </div>
+                    )}
+                    <SubagentComposer
+                      parentSessionId={focusedParentId}
+                      agentId={focusedAgentId}
+                      variant="full"
+                      onEscapeEmpty={() => popSubagentFocus(sessionId)}
+                    />
+                  </div>
+                ) : stage === "welcome" ? (
+                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                    <WelcomeView sessionId={sessionId} />
+                  </div>
+                ) : stage === "loading" ? (
+                  <div className="flex h-full flex-1 items-center justify-center">
+                    {showStageSpinner && (
+                      <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
+                    )}
+                  </div>
+                ) : (
+                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                    <SessionHeader sessionId={sessionId} />
+                    <ChatThread sessionId={sessionId} />
+                    <ComposerBar sessionId={sessionId} />
+                  </div>
+                )
+              }
+              rightbar={<InspectorPanel sessionId={sessionId} />}
+              rightbarOpen={panelOpen}
+              rightbarMaximized={panelMaximized}
+              onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}
+              onRestoreRightbar={() => usePanel.getState().setMaximized(sessionId, false)}
+            />
+            <WorkflowApprovalDialog
+              sessionId={sessionId}
+              approval={wfApproval}
+              open={wfApprovalOpen && wfApproval !== null}
+              onOpenChange={(open) => setWorkflowApprovalOpen(sessionId, open)}
+            />
+            <WorkspacePicker />
+            <CommandPalette />
+            <QuickOpenDialog sessionId={sessionId} />
+            <DeleteSessionDialog />
+            <DeleteWorkspaceDialog />
             <ToolsDialog
-              key={toolsSession}
               sessionId={toolsSession}
               onClose={() => useUi.getState().set({ toolsSession: null })}
             />
-          ) : null}
-          {featuresOpen && <FeaturesDialog />}
-          {doctorOpen && <DoctorDialog />}
-          {monitorOpen && <MonitorDialog />}
-          <ContextDialog />
-        </>
-      )}
-      <SettingsDialog />
-      <SketchModalHost />
-      <Toaster />
-    </TooltipProvider>
+            <FeaturesDialog />
+            <DoctorDialog />
+            <MonitorDialog />
+            <ContextDialog />
+          </>
+        )}
+        <SettingsDialog />
+        <SketchModalHost />
+        <Toaster />
+      </TooltipProvider>
+    </MotionConfig>
   );
 }

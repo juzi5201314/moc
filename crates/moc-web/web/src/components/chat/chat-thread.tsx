@@ -1595,7 +1595,10 @@ function NoticeRow({
               >
                 <span>{t("th.details")}</span>
                 <ChevronRightIcon
-                  className={cn("size-3.5 motion-safe:transition-transform", open && "rotate-90")}
+                  className={cn(
+                    "size-3.5 motion-safe:transition-transform duration-180 ease-[var(--ease-out-expo)]",
+                    open && "rotate-90",
+                  )}
                 />
               </button>
             )}
@@ -1613,13 +1616,15 @@ function NoticeRow({
           </div>
         )}
       </div>
-      {detail && open && (
-        <div className="group/ndetail relative ml-[22px] whitespace-pre-wrap break-words rounded-xl bg-code px-3.5 py-2.5 pr-9 text-xs leading-5 text-muted-foreground">
-          {detail}
-          <div className="absolute top-1.5 right-1.5 opacity-0 transition-opacity group-hover/ndetail:opacity-100 focus-within:opacity-100">
-            <CopyButton text={detail} />
+      {detail && (
+        <FoldPanel open={open}>
+          <div className="group/ndetail relative ml-[22px] whitespace-pre-wrap break-words rounded-xl bg-code px-3.5 py-2.5 pr-9 text-xs leading-5 text-muted-foreground">
+            {detail}
+            <div className="absolute top-1.5 right-1.5 opacity-0 transition-opacity group-hover/ndetail:opacity-100 focus-within:opacity-100">
+              <CopyButton text={detail} />
+            </div>
           </div>
-        </div>
+        </FoldPanel>
       )}
     </div>
   );

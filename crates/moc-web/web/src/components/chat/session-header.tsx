@@ -242,7 +242,7 @@ export function SubagentFocusHeader({
                       <button
                         type="button"
                         title={t("ag.switch_sibling")}
-                        className="flex max-w-[260px] min-w-0 items-center gap-1.5 rounded-md bg-accent/70 px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent data-[state=open]:bg-accent"
+                        className="group/sibling flex max-w-[260px] min-w-0 items-center gap-1.5 rounded-md bg-accent/70 px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent data-[state=open]:bg-accent"
                       >
                         {status && (
                           <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />
@@ -253,7 +253,7 @@ export function SubagentFocusHeader({
                             {siblingIndex + 1}/{siblings.length}
                           </span>
                         )}
-                        <ChevronDownIcon className="size-3 shrink-0 text-text-tertiary" />
+                        <ChevronDownIcon className="size-3 shrink-0 text-text-tertiary transition-transform duration-150 group-data-[state=open]/sibling:rotate-180" />
                       </button>
                     </PopoverTrigger>
                     <PopoverContent

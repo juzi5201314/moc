@@ -1208,7 +1208,7 @@ it("子代理成功交付的 yield 卡片直接呈现在 Worked 之外的正文�
   // 卡片顶栏支持收起为单行摘要并重新展开。
   const yieldToggle = thread.getAllByRole("button", { name: /^Yield/ })[0];
   fireEvent.click(yieldToggle);
-  expect(thread.queryByText("完整报告尾部验证标记")).toBeNull();
+  await waitFor(() => expect(thread.queryByText("完整报告尾部验证标记")).toBeNull());
   expect(thread.getByText("调研结论")).toBeTruthy();
   fireEvent.click(yieldToggle);
   expect(thread.getByText("完整报告尾部验证标记")).toBeTruthy();
@@ -1456,7 +1456,7 @@ it("本地命令 Note 渲染结构化视图，支持折叠/关闭，且不隐藏
   expect(thread.queryByText("Denied")).toBeNull();
   // 折叠后隐藏表格并显示单行摘要，点击关闭从视图移除。
   fireEvent.click(thread.getByRole("button", { name: /\/debuginfo/ }));
-  expect(thread.queryByText("edit")).toBeNull();
+  await waitFor(() => expect(thread.queryByText("edit")).toBeNull());
   expect(thread.getByText(/10 calls · 70.0% success/)).toBeTruthy();
   fireEvent.click(thread.getByRole("button", { name: "Dismiss" }));
   expect(thread.queryByText("/debuginfo")).toBeNull();

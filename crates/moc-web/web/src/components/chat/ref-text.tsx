@@ -104,20 +104,22 @@ export const RefText = memo(function RefText({
   return (
     <>
       <LineBlocks lines={splitInlineNodesByLine(out)} className={className} />
-      {preview !== null && (
-        <ImagePreviewDialog
-          open
-          src={preview.src}
-          alt={t("th.image_preview")}
-          title={preview.title}
-          onOpenChange={(open) => !open && setPreview(null)}
-          onAnnotate={() => {
-            const src = preview.src;
-            setPreview(null);
-            openSessionSketch(sessionId, { backgroundImage: { src } });
-          }}
-        />
-      )}
+      <ImagePreviewDialog
+        open={preview !== null}
+        src={preview?.src ?? null}
+        alt={t("th.image_preview")}
+        title={preview?.title ?? t("th.image_preview")}
+        onOpenChange={(open) => !open && setPreview(null)}
+        onAnnotate={
+          preview
+            ? () => {
+                const src = preview.src;
+                setPreview(null);
+                openSessionSketch(sessionId, { backgroundImage: { src } });
+              }
+            : undefined
+        }
+      />
     </>
   );
 });

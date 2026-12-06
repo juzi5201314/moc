@@ -35,11 +35,14 @@ const FEATURE_SUMMARY = new Map<string, MsgKey>([
 
 export function FeaturesDialog() {
   const t = useT();
+  const open = useUi((state) => state.features);
   const [features, setFeatures] = useState<FeatureRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!open) return;
     let alive = true;
+    setError(null);
     void fetchFeatures()
       .then((result) => alive && setFeatures(result.features))
       .catch(
@@ -49,10 +52,10 @@ export function FeaturesDialog() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [open]);
 
   return (
-    <Dialog open onOpenChange={(open) => !open && useUi.getState().set({ features: false })}>
+    <Dialog open={open} onOpenChange={(next) => !next && useUi.getState().set({ features: false })}>
       <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("feat.title")}</DialogTitle>

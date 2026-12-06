@@ -5,6 +5,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { CopyButton } from "@/components/chat/tool-views";
+import { FoldPanel } from "@/components/common/motion";
 import { clockTime } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { parseYieldPayload } from "@/lib/tool-view";
@@ -78,7 +79,7 @@ export function YieldCard({
         >
           <ChevronRightIcon
             className={cn(
-              "size-3.5 shrink-0 text-text-tertiary motion-safe:transition-transform",
+              "size-3.5 shrink-0 text-text-tertiary motion-safe:transition-transform duration-180 ease-[var(--ease-out-expo)]",
               open && "rotate-90",
             )}
           />
@@ -104,7 +105,7 @@ export function YieldCard({
         {copyText && <CopyButton text={copyText} label={t("th.copy")} />}
       </div>
 
-      {open && (hasReport || hasResult) && (
+      <FoldPanel open={open && (hasReport || hasResult)}>
         <div>
           {hasReport && (
             <div
@@ -136,7 +137,7 @@ export function YieldCard({
                 >
                   <ChevronRightIcon
                     className={cn(
-                      "size-3 shrink-0 motion-safe:transition-transform",
+                      "size-3 shrink-0 motion-safe:transition-transform duration-180 ease-[var(--ease-out-expo)]",
                       resultOpen && "rotate-90",
                     )}
                   />
@@ -144,7 +145,7 @@ export function YieldCard({
                 </button>
                 <CopyButton text={formattedResult} label={t("th.copy")} />
               </div>
-              {resultOpen && (
+              <FoldPanel open={resultOpen}>
                 <pre
                   className={cn(
                     "max-h-72 overflow-auto border-t border-border-subtle py-2.5 font-mono text-mono whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]",
@@ -153,11 +154,11 @@ export function YieldCard({
                 >
                   {formattedResult}
                 </pre>
-              )}
+              </FoldPanel>
             </div>
           )}
         </div>
-      )}
+      </FoldPanel>
     </div>
   );
 }

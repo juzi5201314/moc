@@ -122,7 +122,7 @@ export function MermaidBlock({ code, language, isIncomplete }: CustomRendererPro
   return (
     <div
       data-streamdown="mermaid"
-      className="group/mermaid relative mx-auto my-[1em]"
+      className="moc-fade-in group/mermaid relative mx-auto my-[1em]"
       // 宽度取图的原始宽度，再受栏宽与内联高度上限约束；外框始终贴合图，放大钮落在图的右上角。
       style={{
         width: diagram.width,

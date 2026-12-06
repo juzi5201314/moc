@@ -208,9 +208,11 @@
 
 ## 8. 动效
 
-- 只做状态过渡：颜色、透明度、`box-shadow`，时长约 120–200ms。
-- 浮层进出用淡入 + 轻微缩放（模态框 0.98）。
-- 不做几何跳变或装饰动画；加载、工作流和会话运行只用轻量状态反馈，并尊重 `prefers-reduced-motion`。
+- 全站采用「丝滑平衡」动效尺度，核心令牌定义于 `index.css`（`--motion-fast: 140ms`、`--motion-normal: 180ms`、`--motion-panel: 220ms`，缓动 `--ease-standard: cubic-bezier(0.2, 0, 0, 1)` 与主曲线 `--ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1)`），共享原语集中在 `components/common/motion.tsx`（`FoldPanel`、`FadePresence`、`AnimatedHeight`、`DrillView`、`useFrozenValue`、`useDelayedFlag`），顶层以 `<MotionConfig reducedMotion="user">` 兜底。
+- 浮层与弹窗使用对称进出动画（无回弹/过冲）：Dialog / AlertDialog `200ms` 进 / `150ms` 出（`scale 0.975` + `4px` 轻浮起）；Popover / Menu / Select / HoverCard `180ms` 进 / `140ms` 出（`scale 0.96` + 对称 `4px` 贴边方向位移）；Tooltip `140ms` 进 / `110ms` 出。所有受控弹窗与补全浮层保持常驻受控并用 `useFrozenValue` 冻结退场期间最后一帧内容，禁止条件挂载硬卸载导致无退场或关窗塌陷。
+- 抽屉与工作台面板（侧栏、检查区、Explorer、子代理清单）采用 `220ms` 进 / `170ms` 出 `expo-out`，拖拽调宽期间自动关闭过渡保证 1:1 跟手；折叠区统一复用 `FoldPanel`（展开 `180ms` / 收起 `150ms`，稳态恢复 `overflow: visible`，长列表超阈值自动降级纯淡入淡出）。
+- 单浮层原地钻取（`SessionStatusPopover`、`ContextRing`、`ContextDialog`）同步过渡宽高（`AnimatedHeight` + 宽度过渡）并辅以 `±8px` 轻方向淡入（`DrillView`）；短于 `150ms` 的本地加载跳过旋转占位避免闪屏。
+- 坚持克制与可读性：不做弹跳过冲或装饰性动画，所有 CSS / Motion 动画均严格尊重 `prefers-reduced-motion`。
 
 ## 9. 改动流程
 

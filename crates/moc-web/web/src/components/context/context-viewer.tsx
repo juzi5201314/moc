@@ -2,6 +2,7 @@
 import { ArrowLeftIcon, ChevronRightIcon, CopyIcon, RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { DrillView } from "@/components/common/motion";
 import { PlanMarkdown } from "@/components/plan/plan-markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,9 +31,14 @@ export function ContextViewer({
 }) {
   const t = useT();
   const snapshot = useContextView(sessionId);
-  const [navigation, setNavigation] = useState<{ current: Location; parents: Location[] }>({
+  const [navigation, setNavigation] = useState<{
+    current: Location;
+    parents: Location[];
+    dir: -1 | 0 | 1;
+  }>({
     current: { node: null, scroll: 0 },
     parents: [],
+    dir: 0,
   });
   const [raw, setRaw] = useState(false);
   // 临时筛选：只在本窗口生效，不落盘
@@ -66,7 +72,7 @@ export function ContextViewer({
   const back = useCallback(() => {
     setNavigation((current) => {
       const parent = current.parents.at(-1);
-      return parent ? { current: parent, parents: current.parents.slice(0, -1) } : current;
+      return parent ? { current: parent, parents: current.parents.slice(0, -1), dir: -1 } : current;
     });
   }, []);
   useEffect(() => {
@@ -81,12 +87,13 @@ export function ContextViewer({
         { ...current.current, scroll: scroll.current?.scrollTop ?? 0, focus: next.id },
       ],
       current: { node: next, scroll: 0 },
+      dir: 1,
     }));
     setRaw(next.kind === "json");
     if (!snapshot.pages.has(next.id)) void snapshot.load(next);
   };
   const refresh = () => {
-    setNavigation({ current: { node: null, scroll: 0 }, parents: [] });
+    setNavigation({ current: { node: null, scroll: 0 }, parents: [], dir: 0 });
     snapshot.refresh();
   };
   const paginate = (cursor: number, previous: number[]) => {
@@ -135,7 +142,10 @@ export function ContextViewer({
               return (
                 <div
                   key={section.id}
-                  className={tone.className}
+                  className={cn(
+                    tone.className,
+                    "motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]",
+                  )}
                   style={{
                     width: `${window > 0 ? (section.tokens / window) * 100 : 0}%`,
                     opacity: tone.opacity,
@@ -188,121 +198,126 @@ export function ContextViewer({
         ref={scroll}
         className={cn("min-h-0 overflow-y-auto overscroll-contain px-5 pb-5", node && "flex-1")}
       >
-        {snapshot.loading && (
-          <p className="py-5 text-sm text-muted-foreground">{t("cv.loading")}</p>
-        )}
-        {(snapshot.error || snapshot.view?.error) && (
-          <p role="alert" className="py-3 text-sm text-destructive">
-            {snapshot.error ?? snapshot.view?.error}
-          </p>
-        )}
-        {page?.error && (
-          <div role="alert" className="py-3 text-sm text-destructive">
-            {page.error}
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => node && void snapshot.load(node, page.cursor, page.previous)}
-            >
-              {t("common.retry")}
-            </Button>
-          </div>
-        )}
-        {node && (!page || page.loading) && (
-          <p className="py-4 text-sm text-muted-foreground">{t("cv.reading")}</p>
-        )}
-        {!body &&
-          shown.map((row) => {
-            const disabled = !!row.hidden || (row.kind === "category" && row.children === 0);
-            return (
-              <button
-                key={row.id}
-                type="button"
-                disabled={disabled}
-                data-context-node={row.id}
-                className="flex w-full items-start gap-3 rounded-md py-3 text-left transition-colors outline-none enabled:hover:bg-muted/60 enabled:focus-visible:bg-muted/60 disabled:cursor-default"
-                onClick={() => enter(row)}
+        <DrillView viewKey={node?.id ?? "__root__"} direction={navigation.dir}>
+          {snapshot.loading && (
+            <p className="py-5 text-sm text-muted-foreground">{t("cv.loading")}</p>
+          )}
+          {(snapshot.error || snapshot.view?.error) && (
+            <p role="alert" className="py-3 text-sm text-destructive">
+              {snapshot.error ?? snapshot.view?.error}
+            </p>
+          )}
+          {page?.error && (
+            <div role="alert" className="py-3 text-sm text-destructive">
+              {page.error}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => node && void snapshot.load(node, page.cursor, page.previous)}
               >
-                {(!node || row.origin) && (
-                  <span
-                    className={cn(
-                      "mt-1.5 size-1.5 shrink-0 rounded-full",
-                      row.origin
-                        ? originTone(row.origin)
-                        : row.name === "messages"
-                          ? "bg-brand/60"
-                          : "bg-foreground/25",
-                    )}
-                  />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-sm">{row.name}</span>
-                    {row.role && <RoleBadge role={row.role} />}
-                  </span>
-                  {(row.hidden || (node && row.source)) && (
+                {t("common.retry")}
+              </Button>
+            </div>
+          )}
+          {node && (!page || page.loading) && (
+            <p className="py-4 text-sm text-muted-foreground">{t("cv.reading")}</p>
+          )}
+          {!body &&
+            shown.map((row) => {
+              const disabled = !!row.hidden || (row.kind === "category" && row.children === 0);
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  disabled={disabled}
+                  data-context-node={row.id}
+                  className="flex w-full items-start gap-3 rounded-md py-3 text-left transition-colors outline-none enabled:hover:bg-muted/60 enabled:focus-visible:bg-muted/60 disabled:cursor-default"
+                  onClick={() => enter(row)}
+                >
+                  {(!node || row.origin) && (
                     <span
-                      className="mt-1 block truncate text-xs text-muted-foreground"
-                      title={row.hidden ?? row.source ?? undefined}
-                    >
-                      {row.hidden ?? row.source}
+                      className={cn(
+                        "mt-1.5 size-1.5 shrink-0 rounded-full",
+                        row.origin
+                          ? originTone(row.origin)
+                          : row.name === "messages"
+                            ? "bg-brand/60"
+                            : "bg-foreground/25",
+                      )}
+                    />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-sm">{row.name}</span>
+                      {row.role && <RoleBadge role={row.role} />}
+                    </span>
+                    {(row.hidden || (node && row.source)) && (
+                      <span
+                        className="mt-1 block truncate text-xs text-muted-foreground"
+                        title={row.hidden ?? row.source ?? undefined}
+                      >
+                        {row.hidden ?? row.source}
+                      </span>
+                    )}
+                  </span>
+                  <span className="pt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                    {compactTokens(row.tokens) || "0"}
+                  </span>
+                  {!node && (
+                    <span className="w-10 pt-0.5 text-right font-mono text-xs text-muted-foreground tabular-nums">
+                      {total > 0 ? `${Math.round((row.tokens / total) * 100)}%` : "0%"}
                     </span>
                   )}
-                </span>
-                <span className="pt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                  {compactTokens(row.tokens) || "0"}
-                </span>
-                {!node && (
-                  <span className="w-10 pt-0.5 text-right font-mono text-xs text-muted-foreground tabular-nums">
-                    {total > 0 ? `${Math.round((row.tokens / total) * 100)}%` : "0%"}
-                  </span>
-                )}
-                <ChevronRightIcon
-                  className={cn(
-                    "mt-0.5 size-3.5 shrink-0 text-muted-foreground",
-                    disabled && "invisible",
-                  )}
-                />
-              </button>
-            );
-          })}
-        {node && !body && page?.result && shown.length === 0 && (
-          <div className="flex items-center justify-between gap-3 py-6 text-sm text-muted-foreground">
-            <p>{rows.length > 0 ? t("cv.filtered_empty") : t("cv.empty")}</p>
-            {rows.length > 0 && filtered && filtered.activeCount > 0 && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => setFilter(EMPTY_MESSAGE_FILTER)}
-              >
-                {t("cv.filter_reset")}
-              </Button>
-            )}
-          </div>
-        )}
-        {body &&
-          page?.result?.text &&
-          (raw ? (
-            <pre className="whitespace-pre-wrap break-words py-4 font-mono text-xs leading-6">
-              {page.result.text}
-            </pre>
-          ) : (
-            <div className="py-4">
-              {splitToolCalls(page.result.text).map((segment, index) =>
-                segment.kind === "tool" ? (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 片段按正文顺序切分，不会重排
-                  <ToolCallCard key={index} call={segment.call} />
-                ) : (
-                  <PlanMarkdown
-                    // biome-ignore lint/suspicious/noArrayIndexKey: 同上
-                    key={index}
-                    markdown={segment.text.replace(/^([ \t]*<[^>\n]+>)[ \t]*$/gm, "`$1`")}
+                  <ChevronRightIcon
+                    className={cn(
+                      "mt-0.5 size-3.5 shrink-0 text-muted-foreground",
+                      disabled && "invisible",
+                    )}
                   />
-                ),
+                </button>
+              );
+            })}
+          {node && !body && page?.result && shown.length === 0 && (
+            <div className="flex items-center justify-between gap-3 py-6 text-sm text-muted-foreground">
+              <p>{rows.length > 0 ? t("cv.filtered_empty") : t("cv.empty")}</p>
+              {rows.length > 0 && filtered && filtered.activeCount > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setFilter(EMPTY_MESSAGE_FILTER)}
+                >
+                  {t("cv.filter_reset")}
+                </Button>
               )}
             </div>
-          ))}
+          )}
+          {body &&
+            page?.result?.text &&
+            (raw ? (
+              <pre
+                key="raw"
+                className="moc-fade-in whitespace-pre-wrap break-words py-4 font-mono text-xs leading-6"
+              >
+                {page.result.text}
+              </pre>
+            ) : (
+              <div key="read" className="moc-fade-in py-4">
+                {splitToolCalls(page.result.text).map((segment, index) =>
+                  segment.kind === "tool" ? (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: 片段按正文顺序切分，不会重排
+                    <ToolCallCard key={index} call={segment.call} />
+                  ) : (
+                    <PlanMarkdown
+                      // biome-ignore lint/suspicious/noArrayIndexKey: 同上
+                      key={index}
+                      markdown={segment.text.replace(/^([ \t]*<[^>\n]+>)[ \t]*$/gm, "`$1`")}
+                    />
+                  ),
+                )}
+              </div>
+            ))}
+        </DrillView>
       </div>
       {node && page && (page.previous.length > 0 || page.result?.next_cursor != null) && (
         <div className="flex justify-between border-t px-5 py-2">

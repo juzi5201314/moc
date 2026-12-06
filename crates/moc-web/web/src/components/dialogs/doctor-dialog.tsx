@@ -26,6 +26,7 @@ function errorText(error: unknown): string {
 
 export function DoctorDialog() {
   const t = useT();
+  const open = useUi((state) => state.doctor);
   const server = useConnection((state) => state.server);
   const status = useConnection((state) => state.status);
   const handshakeError = useConnection((state) => state.handshakeError);
@@ -36,7 +37,9 @@ export function DoctorDialog() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!open) return;
     let alive = true;
+    setError(null);
     void fetchDoctor()
       .then((result) => alive && setInfo(result))
       .catch((failure: unknown) => alive && setError(errorText(failure)));
@@ -66,7 +69,7 @@ export function DoctorDialog() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [open]);
 
   const online = status === "online";
   const featureStates = config?.features ?? {};
@@ -153,7 +156,7 @@ export function DoctorDialog() {
   ];
 
   return (
-    <Dialog open onOpenChange={(open) => !open && useUi.getState().set({ doctor: false })}>
+    <Dialog open={open} onOpenChange={(next) => !next && useUi.getState().set({ doctor: false })}>
       <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{t("dr.title")}</DialogTitle>

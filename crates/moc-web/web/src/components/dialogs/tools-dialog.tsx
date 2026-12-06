@@ -10,13 +10,22 @@ import { useT } from "@/lib/i18n";
 import { rpc } from "@/protocol/client";
 import type { ToolDefinition } from "@/protocol/types";
 
-export function ToolsDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+export function ToolsDialog({
+  sessionId,
+  onClose,
+}: {
+  sessionId: string | null;
+  onClose: () => void;
+}) {
   const t = useT();
   const [tools, setTools] = useState<ToolDefinition[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!sessionId) return;
     let active = true;
+    setTools(null);
+    setError(null);
     void rpc
       .call<ToolDefinition[]>("session/tools", { session_id: sessionId })
       .then((result) => {
@@ -31,7 +40,7 @@ export function ToolsDialog({ sessionId, onClose }: { sessionId: string; onClose
   }, [sessionId]);
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={sessionId !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>

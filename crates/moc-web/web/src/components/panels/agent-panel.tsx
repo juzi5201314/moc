@@ -2,11 +2,18 @@
 // 点击顶栏子代理标题可直接进入 Full View，支持面板内可折叠的多子代理分组清单。
 
 import { ListIcon, Loader2Icon, PlusIcon, SquareIcon } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChatThread } from "@/components/chat/chat-thread";
 import { SessionSyncBadge } from "@/components/chat/session-header";
 import { IconButton } from "@/components/common/icon-button";
+import {
+  EASE_OUT_EXPO,
+  EASE_STANDARD,
+  MOTION_PANEL,
+  MOTION_PANEL_EXIT,
+} from "@/components/common/motion";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { Button } from "@/components/ui/button";
@@ -236,7 +243,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
 
       <div className="flex min-h-0 min-w-0 flex-1">
         {rosterCovering ? (
-          <div className="min-h-0 min-w-0 flex-1">{roster}</div>
+          <div className="moc-fade-in min-h-0 min-w-0 flex-1">{roster}</div>
         ) : (
           <>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -254,11 +261,27 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
               )}
               <SubagentComposer parentSessionId={sessionId} agentId={agentId} variant="panel" />
             </div>
-            {rosterOpen && wide && (
-              <div className="h-full w-48 shrink-0 overflow-hidden border-l border-border-subtle">
-                {roster}
-              </div>
-            )}
+            <AnimatePresence initial={false}>
+              {rosterOpen && wide && (
+                <motion.div
+                  key="wide-roster"
+                  initial={{ width: 0, opacity: 0 }}
+                  animate={{
+                    width: 192,
+                    opacity: 1,
+                    transition: { duration: MOTION_PANEL, ease: EASE_OUT_EXPO },
+                  }}
+                  exit={{
+                    width: 0,
+                    opacity: 0,
+                    transition: { duration: MOTION_PANEL_EXIT, ease: EASE_STANDARD },
+                  }}
+                  className="h-full shrink-0 overflow-hidden border-l border-border-subtle"
+                >
+                  <div className="h-full w-48">{roster}</div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </>
         )}
       </div>

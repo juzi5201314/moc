@@ -28,6 +28,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { IconButton } from "@/components/common/icon-button";
+import { FoldPanel } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -613,7 +614,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
             </div>
           </div>
 
-          {spawnDraft !== null && (
+          <FoldPanel open={spawnDraft !== null}>
             <div className="mx-1.5 mb-1.5 rounded-xl bg-code p-2.5 ring-1 ring-inset ring-border-subtle">
               <div className="flex items-center gap-2 px-0.5 pb-2 text-xs text-muted-foreground">
                 <span className="shrink-0">{t("it.role")}</span>
@@ -641,7 +642,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
               <textarea
                 // biome-ignore lint/a11y/noAutofocus: 点开即输入任务
                 autoFocus
-                value={spawnDraft}
+                value={spawnDraft ?? ""}
                 onChange={(event) => setSpawnDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void spawn();
@@ -660,7 +661,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
                 </Button>
                 <Button
                   size="xs"
-                  disabled={!spawnDraft.trim() || !selectedRole || busyId === "spawn"}
+                  disabled={!spawnDraft?.trim() || !selectedRole || busyId === "spawn"}
                   onClick={() => void spawn()}
                 >
                   {busyId === "spawn" && <Loader2Icon className="animate-spin" />}
@@ -668,7 +669,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
                 </Button>
               </div>
             </div>
-          )}
+          </FoldPanel>
 
           {agents.length === 0 ? (
             <p className="px-2 py-2 text-xs text-text-tertiary">{t("it.no_agents")}</p>

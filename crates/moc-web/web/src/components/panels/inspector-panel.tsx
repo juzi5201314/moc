@@ -15,7 +15,14 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
+import {
+  EASE_OUT_EXPO,
+  EASE_STANDARD,
+  MOTION_PANEL,
+  MOTION_PANEL_EXIT,
+} from "@/components/common/motion";
 import { FileCloseConfirm } from "@/components/files/editor-area";
 import { ExplorerDrawer, ExplorerResizer } from "@/components/panels/explorer";
 import { LauncherTab } from "@/components/panels/launcher-tab";
@@ -50,6 +57,7 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
   const treeWidth = useLayout((state) => state.filesTreeWidth);
   const hostRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
+  const [explorerResizing, setExplorerResizing] = useState(false);
 
   useEffect(() => {
     const node = hostRef.current;
@@ -175,22 +183,37 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
         {/* 下方主体：宽面板左树右内容并排；窄面板 Explorer 开启时整洁全宽切换。 */}
         <div className="flex min-h-0 min-w-0 flex-1">
           {explorerCovering ? (
-            <div className="min-h-0 min-w-0 flex-1">
+            <div className="moc-fade-in min-h-0 min-w-0 flex-1">
               <ExplorerDrawer sessionId={sessionId} onSelect={closeNarrowExplorer} />
             </div>
           ) : (
             <>
-              {showExplorer && wide && (
-                <>
-                  <div
+              <AnimatePresence initial={false}>
+                {showExplorer && wide && (
+                  <motion.div
+                    key="wide-explorer"
+                    initial={{ width: 0, opacity: 0 }}
+                    animate={{
+                      width: treeWidth,
+                      opacity: 1,
+                      transition: explorerResizing
+                        ? { duration: 0 }
+                        : { duration: MOTION_PANEL, ease: EASE_OUT_EXPO },
+                    }}
+                    exit={{
+                      width: 0,
+                      opacity: 0,
+                      transition: { duration: MOTION_PANEL_EXIT, ease: EASE_STANDARD },
+                    }}
                     className="h-full min-w-0 shrink-0 overflow-hidden border-r border-border-subtle"
-                    style={{ width: treeWidth }}
                   >
-                    <ExplorerDrawer sessionId={sessionId} />
-                  </div>
-                  <ExplorerResizer />
-                </>
-              )}
+                    <div className="h-full" style={{ width: treeWidth }}>
+                      <ExplorerDrawer sessionId={sessionId} />
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              {showExplorer && wide && <ExplorerResizer onResizingChange={setExplorerResizing} />}
 
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {panel.split === "vertical" ? (
@@ -258,17 +281,21 @@ function GroupBody({ sessionId, groupId }: { sessionId: string; groupId: GroupId
         if (panel.focusedGroup !== groupId) usePanel.getState().focusGroup(sessionId, groupId);
       }}
     >
-      {showLauncher ? (
-        <LauncherTab
-          key={`${sessionId}:${groupId}:launcher`}
-          sessionId={sessionId}
-          groupId={groupId}
-          autoFocus={group.launcher}
-          dismissible={group.launcher && (group.tabs.length > 0 || groupId === "secondary")}
-        />
-      ) : (
-        <TabContent sessionId={sessionId} tab={activeTab} />
-      )}
+      <div
+        key={showLauncher ? `${sessionId}:${groupId}:launcher` : `${sessionId}:${activeTab.key}`}
+        className="moc-fade-in flex h-full min-h-0 min-w-0 flex-1 flex-col"
+      >
+        {showLauncher ? (
+          <LauncherTab
+            sessionId={sessionId}
+            groupId={groupId}
+            autoFocus={group.launcher}
+            dismissible={group.launcher && (group.tabs.length > 0 || groupId === "secondary")}
+          />
+        ) : (
+          <TabContent sessionId={sessionId} tab={activeTab} />
+        )}
+      </div>
     </div>
   );
 }

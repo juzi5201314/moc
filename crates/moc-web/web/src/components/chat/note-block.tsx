@@ -17,6 +17,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { MessageResponse } from "@/components/ai-elements/message";
 import { CopyButton } from "@/components/chat/tool-views";
 import { IconButton } from "@/components/common/icon-button";
+import { FoldPanel } from "@/components/common/motion";
 import { PlainLines } from "@/components/common/plain-lines";
 import { clockTime, formatBytes, formatTokens, localDateTime } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
@@ -285,11 +286,11 @@ export function NoteBlockCard({ sessionId, block }: { sessionId: string; block: 
         </div>
       </div>
 
-      {open && (
+      <FoldPanel open={open}>
         <div className="mt-0.5 rounded-lg bg-card px-3.5 py-3 ring-1 ring-inset ring-border-subtle">
           <NoteBodyContent sessionId={sessionId} block={block} />
         </div>
-      )}
+      </FoldPanel>
     </div>
   );
 }
@@ -847,7 +848,7 @@ function SessionInspectView({
             )}
           </div>
 
-          {emptyOpen && emptyGroups.length > 0 && (
+          <FoldPanel open={emptyOpen && emptyGroups.length > 0}>
             <div className="flex flex-wrap gap-1.5">
               {emptyGroups.map((group) =>
                 group.resource_uri ? (
@@ -873,7 +874,7 @@ function SessionInspectView({
                 ),
               )}
             </div>
-          )}
+          </FoldPanel>
         </div>
       )}
     </div>
@@ -915,13 +916,13 @@ function SkillsCompactView({ data }: { data: SkillsCompactNoteData }) {
             >
               <ChevronRightIcon
                 className={cn(
-                  "size-3.5 shrink-0 motion-safe:transition-transform",
+                  "size-3.5 shrink-0 motion-safe:transition-transform duration-180 ease-[var(--ease-out-expo)]",
                   warningsOpen && "rotate-90",
                 )}
               />
               <span>{t("note.skills_warnings", { n: warnings.length })}</span>
             </button>
-            {warningsOpen && (
+            <FoldPanel open={warningsOpen}>
               <ul className="mt-1.5 ml-1.5 space-y-1 border-l border-border-strong pl-3">
                 {warnings.map((warning, index) => (
                   <li
@@ -933,7 +934,7 @@ function SkillsCompactView({ data }: { data: SkillsCompactNoteData }) {
                   </li>
                 ))}
               </ul>
-            )}
+            </FoldPanel>
           </div>
         )}
       </div>

@@ -407,7 +407,7 @@ it.each([false, true])("纯文本模型发送时保留图片，附带文字：%s
   expect(useComposer.getState().drafts[SESSION_ID].text).toBe("#1");
 
   act(() => setImageSupport(true));
-  expect(view.queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(view.queryByRole("alert")).toBeNull());
   expect(view.getByRole("button", { name: t("th.image_preview") }).className).not.toContain(
     "grayscale",
   );

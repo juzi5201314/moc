@@ -127,7 +127,10 @@ function PermissionCommand({ command, highlight }: { command: string; highlight?
 
   return (
     <div className="group relative overflow-hidden rounded-xl bg-code">
-      <pre className="max-h-56 overflow-auto px-3 py-2.5 pr-12 font-mono text-mono leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-muted-foreground">
+      <pre
+        key={showSteps ? "steps" : "raw"}
+        className="moc-fade-in max-h-56 overflow-auto px-3 py-2.5 pr-12 font-mono text-mono leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-muted-foreground"
+      >
         {showSteps
           ? steps.map((step, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: 只读命令快照，段序即身份
@@ -197,7 +200,7 @@ export function PermissionCard({
     <section
       aria-label={heading}
       className={cn(
-        "space-y-2 border-l-2 pl-3.5",
+        "moc-fade-in space-y-2 border-l-2 pl-3.5",
         dangerous ? "border-destructive/50" : "border-border-strong",
       )}
     >

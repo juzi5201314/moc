@@ -28,6 +28,7 @@ import {
   Attachments,
 } from "@/components/ai-elements/attachments";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import { FoldPanel, useFrozenValue } from "@/components/common/motion";
 import type { SketchResult } from "@/components/sketch/types";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -110,7 +111,7 @@ import { useSubscriptions } from "@/store/subscriptions";
 import { resolveAsk, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { AddContextMenu, type AttachKind } from "./add-context-menu";
-import { AskParkedBar, AskTrayContent } from "./ask-panel";
+import { AskTray } from "./ask-panel";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
 import { ComposerEditor, type ComposerEditorHandle, type EditorChip } from "./composer-editor";
@@ -645,6 +646,19 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           : stage2?.kind === "hint"
             ? "hint"
             : null;
+  const liveOverlayPayload = useMemo(() => {
+    if (activeOverlay === "commands") return { kind: "commands" as const, entries: commandEntries };
+    if (activeOverlay === "args" && stage2?.kind === "choices")
+      return { kind: "args" as const, state: stage2 };
+    if (activeOverlay === "hint" && stage2?.kind === "hint")
+      return { kind: "hint" as const, state: stage2 };
+    if (activeOverlay === "resources")
+      return { kind: "resources" as const, items: activeResourceSuggestions };
+    return null;
+  }, [activeOverlay, commandEntries, stage2, activeResourceSuggestions]);
+  const overlayPayload = useFrozenValue(liveOverlayPayload);
+  const displayParsedCommand = useFrozenValue(parsedCommand?.editable ? parsedCommand : null);
+  const displayPending = useFrozenValue(pending.length > 0 ? pending : null);
   const activeCommandEntry =
     activeOverlay === "commands"
       ? commandEntries[Math.min(Math.max(activeIndex, 0), commandEntries.length - 1)]
@@ -1744,33 +1758,27 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           )}
         >
           {!inline && !askExpanded && <ComposerStatus sessionId={sessionId} todos={todos} />}
-          {!inline && !askExpanded && pending.length > 0 && (
-            <div className="pb-1.5">
-              <PendingList
-                items={pending}
-                onRemove={(item) => void removePending(item)}
-                onEdit={editPending}
-                onSendNow={sendPendingNow}
-                onMove={(key, toIndex) =>
-                  useComposer.getState().movePending(sessionId, key, toIndex)
-                }
-              />
-            </div>
-          )}
-          {activeAsk && !askExpanded && (
-            <AskParkedBar
+          <FoldPanel open={!inline && !askExpanded && pending.length > 0}>
+            {displayPending && (
+              <div className="pb-1.5">
+                <PendingList
+                  items={displayPending}
+                  onRemove={(item) => void removePending(item)}
+                  onEdit={editPending}
+                  onSendNow={sendPendingNow}
+                  onMove={(key, toIndex) =>
+                    useComposer.getState().movePending(sessionId, key, toIndex)
+                  }
+                />
+              </div>
+            )}
+          </FoldPanel>
+          {activeAsk && (
+            <AskTray
               request={activeAsk}
+              expanded={askExpanded}
               currentIndex={askIndex}
               answeredCount={askAnsweredCount}
-              queueCount={asks.length}
-              onExpand={() => useAsk.getState().setParked(activeAsk.request_id, false)}
-              onSkip={skipAsk}
-            />
-          )}
-          {activeAsk && askExpanded && (
-            <AskTrayContent
-              request={activeAsk}
-              currentIndex={askIndex}
               selectedByQuestion={askState.selected}
               highlightByQuestion={askState.highlight}
               drafts={allDrafts}
@@ -1780,7 +1788,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 useAsk.getState().setHighlight(activeAsk.request_id, questionId, optionIndex)
               }
               onPickOption={pickAskOption}
-              onPark={() => useAsk.getState().setParked(activeAsk.request_id, true)}
+              onToggleExpanded={() =>
+                useAsk.getState().setParked(activeAsk.request_id, askExpanded)
+              }
               onSkip={skipAsk}
             />
           )}
@@ -1809,7 +1819,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
             />
 
-            {images.length > 0 && !acceptsImages && (
+            <FoldPanel open={images.length > 0 && !acceptsImages}>
               <div className="px-3 pt-3">
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -1821,7 +1831,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   <TooltipContent>{t("cb.model_no_images")}</TooltipContent>
                 </Tooltip>
               </div>
-            )}
+            </FoldPanel>
             {images.length > 0 && (
               <Attachments variant="grid" className="px-3 pt-3">
                 {images.map((image, index) => (
@@ -1963,11 +1973,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   />
                 </div>
               </PopoverAnchor>
-              {activeOverlay === "commands" && (
+              {overlayPayload?.kind === "commands" && (
                 <CommandMenu
                   id={suggestionsId}
                   side={inline ? "bottom" : "top"}
-                  entries={commandEntries}
+                  entries={overlayPayload.entries}
                   active={activeIndex}
                   focusPane={focusPane}
                   subActive={subActiveIndex}
@@ -1986,32 +1996,32 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   inputRef={editorBoxRef}
                 />
               )}
-              {activeOverlay === "args" && stage2?.kind === "choices" && (
+              {overlayPayload?.kind === "args" && (
                 <CommandArgMenu
                   id={suggestionsId}
                   side={inline ? "bottom" : "top"}
-                  state={stage2}
+                  state={overlayPayload.state}
                   active={activeIndex}
                   onPick={pickArgChoice}
                   onHover={setActiveIndex}
                   inputRef={editorBoxRef}
                 />
               )}
-              {activeOverlay === "hint" && stage2?.kind === "hint" && (
+              {overlayPayload?.kind === "hint" && (
                 <CommandParamHint
                   side={inline ? "bottom" : "top"}
-                  state={stage2}
+                  state={overlayPayload.state}
                   missingError={missingParamError}
                   inputRef={editorBoxRef}
                 />
               )}
-              {activeOverlay === "resources" && (
+              {overlayPayload?.kind === "resources" && (
                 <SuggestionMenu
                   id={suggestionsId}
                   side={inline ? "bottom" : "top"}
                   wide
                   heading={t("cb.resources")}
-                  items={activeResourceSuggestions}
+                  items={overlayPayload.items}
                   active={activeIndex}
                   onPick={pickResource}
                   onHover={setActiveIndex}
@@ -2020,11 +2030,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               )}
             </Popover>
 
-            {parsedCommand?.editable && (
+            {displayParsedCommand && (
               <CommandChipEditor
-                open={chipEditorOpen}
+                open={chipEditorOpen && Boolean(parsedCommand?.editable)}
                 side={inline ? "bottom" : "top"}
-                parsed={parsedCommand}
+                parsed={displayParsedCommand}
                 text={text}
                 ctx={commandCtx}
                 getAnchorElement={getChipAnchor}
@@ -2171,9 +2181,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <button
+                            key="btn-stop"
                             type="button"
                             onClick={stop}
-                            className="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95"
+                            className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95"
                             aria-label={t("cb.stop_gen")}
                           >
                             <SquareIcon className="size-3 fill-current" />
@@ -2183,7 +2194,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       </Tooltip>
                     ) : running && !bashMode ? (
                       // 运行中有草稿：左半排队（Ctrl+Enter），右半按偏好补充或中断（Enter）
-                      <ButtonGroup className="ml-1">
+                      <ButtonGroup key="btn-split" className="moc-fade-in ml-1">
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
@@ -2229,10 +2240,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <button
+                            key="btn-send"
                             type="button"
                             onClick={() => send()}
                             disabled={!canSend}
-                            className="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
+                            className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
                             aria-label={t("cb.send")}
                           >
                             <ArrowUpIcon className="size-4" strokeWidth={2.4} />

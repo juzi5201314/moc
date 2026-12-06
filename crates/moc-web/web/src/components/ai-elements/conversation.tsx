@@ -5,6 +5,7 @@ import { ArrowDownIcon, DownloadIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import { useCallback } from "react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
+import { FadePresence } from "@/components/common/motion";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -82,10 +83,17 @@ export const ConversationScrollButton = ({
   }, [scrollToBottom]);
 
   return (
-    !isAtBottom && (
+    <FadePresence
+      show={!isAtBottom}
+      y={6}
+      scale={0.95}
+      duration={0.16}
+      exitDuration={0.12}
+      className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2"
+    >
       <Button
         className={cn(
-          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full bg-popover text-foreground shadow-[var(--elevation-popover)] hover:bg-accent",
+          "pointer-events-auto rounded-full bg-popover text-foreground shadow-[var(--elevation-popover)] hover:bg-accent",
           className,
         )}
         onClick={handleScrollToBottom}
@@ -96,7 +104,7 @@ export const ConversationScrollButton = ({
       >
         <ArrowDownIcon className="size-4" />
       </Button>
-    )
+    </FadePresence>
   );
 };
 

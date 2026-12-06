@@ -53,14 +53,16 @@ function WorkspaceSwitch({ sessionId }: { sessionId: string }) {
         <DropdownMenuTrigger asChild disabled={!isDraft}>
           <button
             type="button"
-            className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none data-[state=open]:bg-accent"
+            className="group/ws-switch inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none data-[state=open]:bg-accent"
             title={cwd}
           >
             <FolderOpenIcon className="size-3.5 shrink-0" />
             <span className="max-w-[min(48vw,360px)] truncate font-medium text-foreground">
               {cwd ? workspaceName(cwd) : t("wel.pick_dir")}
             </span>
-            {isDraft && <ChevronDownIcon className="size-3 shrink-0 opacity-60" />}
+            {isDraft && (
+              <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/ws-switch:rotate-180" />
+            )}
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent

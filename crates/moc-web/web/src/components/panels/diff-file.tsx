@@ -2,6 +2,7 @@
 
 import { ChevronRightIcon, FileCodeIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { FoldPanel } from "@/components/common/motion";
 import { cn } from "@/lib/utils";
 import type { DiffLine, ToolFileDiff } from "@/protocol/types";
 
@@ -137,6 +138,7 @@ export function DiffFile({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const stats = diffStats(file);
+  const totalLines = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
   const path = relativeToCwd(file.path, cwd);
   const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
@@ -144,7 +146,7 @@ export function DiffFile({
 
   return (
     <section className="overflow-hidden rounded-xl bg-card ring-1 ring-inset ring-border-subtle">
-      <div className="flex h-10 items-center gap-1 pr-2 hover:bg-surface-hover">
+      <div className="flex h-10 items-center gap-1 pr-2 transition-colors hover:bg-surface-hover">
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
@@ -153,7 +155,7 @@ export function DiffFile({
         >
           <ChevronRightIcon
             className={cn(
-              "size-3.5 shrink-0 text-text-tertiary transition-transform",
+              "size-3.5 shrink-0 text-text-tertiary transition-transform duration-180 ease-[var(--ease-out-expo)]",
               open && "rotate-90",
             )}
           />
@@ -167,11 +169,11 @@ export function DiffFile({
         </button>
         {actions && <div className="flex shrink-0 items-center gap-0.5">{actions}</div>}
       </div>
-      {open && (
+      <FoldPanel open={open} longList={totalLines > 200}>
         <div className="border-t border-border-subtle">
           <DiffBody file={file} maxHeight={maxHeight} />
         </div>
-      )}
+      </FoldPanel>
     </section>
   );
 }

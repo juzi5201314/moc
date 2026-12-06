@@ -34,6 +34,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { FadePresence, FoldPanel, useFrozenValue } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
 import { Button } from "@/components/ui/button";
 import {
@@ -74,13 +75,16 @@ export function ShellModeNotice({
   permission?: SessionPermission;
 }) {
   const t = useT();
-  if (!text.startsWith("!")) return null;
+  const active = text.startsWith("!");
+  const exclude = useFrozenValue(active ? text.startsWith("!!") : null) ?? false;
   return (
-    <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5 text-xs font-medium text-warn">
-      <TerminalIcon className="size-3.5 shrink-0" />
-      <span>{text.startsWith("!!") ? t("cb.bash_exclude") : t("cb.bash_include")}</span>
-      {permission && permission !== "full" && <span>{t("cb.bash_full_access")}</span>}
-    </div>
+    <FoldPanel open={active}>
+      <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5 text-xs font-medium text-warn">
+        <TerminalIcon className="size-3.5 shrink-0" />
+        <span>{exclude ? t("cb.bash_exclude") : t("cb.bash_include")}</span>
+        {permission && permission !== "full" && <span>{t("cb.bash_full_access")}</span>}
+      </div>
+    </FoldPanel>
   );
 }
 
@@ -235,6 +239,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
   const running = Boolean(view?.running);
   const [open, setOpen] = useState(false);
   const { tip, canRefresh, refresh: refreshTip } = useTip(sessionId, running);
+  const displayTodos = useFrozenValue(todos.length > 0 ? todos : null) ?? todos;
 
   const changes = useMemo(() => {
     const paths = new Set<string>();
@@ -292,7 +297,10 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
                 </ScrollLine>
               )}
               <ChevronDownIcon
-                className={cn("size-3 shrink-0 transition-transform", !open && "rotate-180")}
+                className={cn(
+                  "size-3 shrink-0 transition-transform duration-180 ease-[var(--ease-out-expo)]",
+                  !open && "rotate-180",
+                )}
               />
             </button>
           ) : changes.files > 0 ? (
@@ -344,9 +352,9 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
         )}
         <SessionStatusPopover sessionId={sessionId} />
       </div>
-      {open && todos.length > 0 && (
+      <FoldPanel open={open && todos.length > 0}>
         <ul className="max-h-48 space-y-0.5 overflow-y-auto px-5 pt-0.5 pb-2 text-ui">
-          {todos.map((item, index) => (
+          {displayTodos.map((item, index) => (
             <li
               // biome-ignore lint/suspicious/noArrayIndexKey: todo 由 core 整表替换，位置即身份，任务文本可重复
               key={index}
@@ -376,7 +384,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
             </li>
           ))}
         </ul>
-      )}
+      </FoldPanel>
     </div>
   );
 }
@@ -436,10 +444,13 @@ export function PendingList({
       >
         <span>{t(items.length === 1 ? "q.count_one" : "q.count_many", { n: items.length })}</span>
         <ChevronDownIcon
-          className={cn("ml-auto size-4 transition-transform", collapsed && "rotate-180")}
+          className={cn(
+            "ml-auto size-4 transition-transform duration-180 ease-[var(--ease-out-expo)]",
+            collapsed && "rotate-180",
+          )}
         />
       </button>
-      {!collapsed && (
+      <FoldPanel open={!collapsed}>
         <ul className="max-h-48 space-y-0.5 overflow-y-auto">
           {items.map((item) => {
             const locked = item.kind === "steer" && item.steerId === undefined;
@@ -531,7 +542,7 @@ export function PendingList({
             );
           })}
         </ul>
-      )}
+      </FoldPanel>
     </>
   );
 }
@@ -587,7 +598,12 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button type="button" disabled={disabled} className={CHIP} aria-label={t("cp.options")}>
+        <button
+          type="button"
+          disabled={disabled}
+          className={cn(CHIP, "group/opts")}
+          aria-label={t("cp.options")}
+        >
           <Icon className="size-3.5 shrink-0" />
           <span className="truncate">{t(current.label)}</span>
           {autonomy.id !== "default" && (
@@ -596,7 +612,7 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
           {engine.id !== "standard" && (
             <span className="text-text-tertiary">· {t(engine.label)}</span>
           )}
-          <ChevronDownIcon className="size-3 shrink-0 opacity-60" />
+          <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/opts:rotate-180" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" sideOffset={8} className="w-72 p-1">
@@ -714,26 +730,27 @@ function OptionItem({
 export function PlanToggle({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
   const t = useT();
   const active = useTranscript((state) => Boolean(state.bySession[sessionId]?.info.plan_active));
-  if (!active) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() =>
-            void togglePlanMode(sessionId, false).catch((error) =>
-              toast.error(t("slash.plan_failed", { error: errorText(error) })),
-            )
-          }
-          className={cn(CHIP, "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand")}
-        >
-          <ListChecksIcon className="size-3.5" />
-          <span>{t("cp.plan")}</span>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="top">{t("cp.plan_exit")} · Alt+J</TooltipContent>
-    </Tooltip>
+    <FadePresence show={active} scale={0.95} duration={0.14} exitDuration={0.12}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() =>
+              void togglePlanMode(sessionId, false).catch((error) =>
+                toast.error(t("slash.plan_failed", { error: errorText(error) })),
+              )
+            }
+            className={cn(CHIP, "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand")}
+          >
+            <ListChecksIcon className="size-3.5" />
+            <span>{t("cp.plan")}</span>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="top">{t("cp.plan_exit")} · Alt+J</TooltipContent>
+      </Tooltip>
+    </FadePresence>
   );
 }
 

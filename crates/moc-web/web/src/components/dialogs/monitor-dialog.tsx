@@ -117,10 +117,12 @@ function Chart({
 
 export function MonitorDialog() {
   const t = useT();
+  const open = useUi((state) => state.monitor);
   const [stats, setStats] = useState<ProcStats | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!open) return;
     let alive = true;
     const load = () =>
       fetchProcStats()
@@ -139,13 +141,13 @@ export function MonitorDialog() {
       alive = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [open]);
 
   const samples = stats?.samples ?? [];
   const latest = samples.at(-1);
 
   return (
-    <Dialog open onOpenChange={(open) => !open && useUi.getState().set({ monitor: false })}>
+    <Dialog open={open} onOpenChange={(next) => !next && useUi.getState().set({ monitor: false })}>
       <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("mon.title")}</DialogTitle>

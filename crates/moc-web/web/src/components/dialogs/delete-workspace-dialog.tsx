@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
+import { useFrozenValue } from "@/components/common/motion";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,6 +23,8 @@ export function DeleteWorkspaceDialog() {
   const count = useSessions((state) =>
     target ? allSessions(state).filter((session) => session.cwd === target.cwd).length : 0,
   );
+  const displayTarget = useFrozenValue(target);
+  const displayCount = useFrozenValue(target ? count : null) ?? 0;
   const [busy, setBusy] = useState(false);
   const close = () => useUi.getState().set({ confirmDeleteWorkspace: null });
 
@@ -50,8 +53,8 @@ export function DeleteWorkspaceDialog() {
           <AlertDialogTitle>{t("sb.delete_ws")}</AlertDialogTitle>
           <AlertDialogDescription className="break-words">
             {t("ws.delete_description", {
-              name: target ? workspaceName(target.cwd) : "",
-              n: count,
+              name: displayTarget ? workspaceName(displayTarget.cwd) : "",
+              n: displayCount,
             })}
           </AlertDialogDescription>
         </AlertDialogHeader>

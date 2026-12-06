@@ -6,15 +6,22 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import {
+  EASE_OUT_EXPO,
+  FOLD_HEIGHT_LIMIT,
+  FoldPanel,
+  MOTION_FAST,
+  MOTION_NORMAL,
+} from "@/components/common/motion";
 import type { LiveFocus } from "@/lib/live-focus";
 import { cn } from "@/lib/utils";
+
+export { FOLD_HEIGHT_LIMIT, FoldPanel };
 
 /** 两个离散工作状态之间的最小驻留时间（与 160ms 切词过渡匹配），避免工具高速连发时标题频繁闪切。 */
 const MIN_DWELL_MS = 180;
 /** 从具体工作状态回退到通用 `Working` 的宽限时间，掩平相邻工具间的短空档。 */
 const FALLBACK_GRACE_MS = 380;
-/** 展开项超过该阈值时退化为纯淡入淡出，避免大列表逐帧改高度惊动虚拟列表测量。 */
-export const FOLD_HEIGHT_LIMIT = 24;
 
 function shimmerSpread(text: string): number {
   return text.length > 40 ? Math.max(0.4, 80 / text.length) : 2;
@@ -133,7 +140,7 @@ export function LiveFocusLabel({ focus, className }: { focus: LiveFocus; classNa
           initial={{ opacity: 0, clipPath: "inset(0 100% 0 0)" }}
           animate={{ opacity: 1, clipPath: "inset(0 0% 0 0)" }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
+          transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
           className="block max-w-full"
         >
           {shown.mode === "stream" ? (
@@ -151,63 +158,6 @@ export function LiveFocusLabel({ focus, className }: { focus: LiveFocus; classNa
         </motion.span>
       </AnimatePresence>
     </span>
-  );
-}
-
-/** 过程折叠面板：常规列表做轻量淡出收拢，长列表降级纯淡出；稳态由 transitionEnd 恢复 overflow-visible，避免首帧裁切竞态或破坏内部 sticky 标题与时间槽。 */
-export function FoldPanel({
-  open,
-  longList,
-  className,
-  children,
-}: {
-  open: boolean;
-  longList?: boolean;
-  className?: string;
-  children: ReactNode;
-}) {
-  const reducedMotion = useReducedMotion();
-
-  if (reducedMotion) {
-    return open ? <div className={className}>{children}</div> : null;
-  }
-
-  if (longList) {
-    return (
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.12, ease: "easeOut" }}
-            className={className}
-          >
-            {children}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    );
-  }
-
-  return (
-    <AnimatePresence initial={false}>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0, height: 0, overflow: "hidden" }}
-          animate={{
-            opacity: 1,
-            height: "auto",
-            overflow: "hidden",
-            transitionEnd: { overflow: "visible" },
-          }}
-          exit={{ opacity: 0, height: 0, overflow: "hidden" }}
-          transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
-        >
-          <div className={className}>{children}</div>
-        </motion.div>
-      )}
-    </AnimatePresence>
   );
 }
 
@@ -236,7 +186,7 @@ export function StreamRow({
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
-        transition={{ duration: 0.12, ease: "easeOut" }}
+        transition={{ duration: MOTION_FAST, ease: "easeOut" }}
       >
         {children}
       </motion.div>
@@ -252,7 +202,7 @@ export function StreamRow({
         overflow: "hidden",
         transitionEnd: { overflow: "visible" },
       }}
-      transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
+      transition={{ duration: MOTION_NORMAL, ease: EASE_OUT_EXPO }}
     >
       {children}
     </motion.div>

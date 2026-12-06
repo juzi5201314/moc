@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useFrozenValue } from "@/components/common/motion";
 import { AppFrame } from "@/components/layout/AppFrame";
 import {
   AlertDialog,
@@ -37,10 +38,12 @@ export default function ImagePlaygroundApp() {
   const removeImage = useImagePlayground((s) => s.removeImage);
 
   const confirmDeleteSession = useImagePlayground((s) => s.confirmDeleteSession);
+  const displayDeleteSession = useFrozenValue(confirmDeleteSession);
   const setConfirmDeleteSession = useImagePlayground((s) => s.setConfirmDeleteSession);
   const removeSession = useImagePlayground((s) => s.removeSession);
 
   const pendingConvert = useImagePlayground((s) => s.pendingConvert);
+  const displayConvert = useFrozenValue(pendingConvert);
   const setPendingConvert = useImagePlayground((s) => s.setPendingConvert);
   const convertImage = useImagePlayground((s) => s.convertImage);
   const config = useImagePlayground((s) => s.config);
@@ -73,13 +76,15 @@ export default function ImagePlaygroundApp() {
         sidebar={<PlaygroundSidebar />}
         location={`${view}:${activeSessionId}`}
         main={
-          view === "gallery" ? (
-            <PlaygroundGalleryView />
-          ) : view === "favorites" ? (
-            <PlaygroundFavoritesView />
-          ) : (
-            <PlaygroundChatView />
-          )
+          <div key={view} className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+            {view === "gallery" ? (
+              <PlaygroundGalleryView />
+            ) : view === "favorites" ? (
+              <PlaygroundFavoritesView />
+            ) : (
+              <PlaygroundChatView />
+            )}
+          </div>
         }
         rightbar={null}
       />
@@ -97,22 +102,22 @@ export default function ImagePlaygroundApp() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {pendingConvert
+              {displayConvert
                 ? t("ip.convert_lossy_title", {
-                    format: convertOptionLabel(pendingConvert.format),
+                    format: convertOptionLabel(displayConvert.format),
                   })
                 : ""}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingConvert
+              {displayConvert
                 ? t("ip.convert_lossy_desc", {
-                    from: pendingConvert.image.format.toUpperCase(),
-                    size: formatFileSize(pendingConvert.image.size_bytes),
-                    to: convertOptionLabel(pendingConvert.format),
+                    from: displayConvert.image.format.toUpperCase(),
+                    size: formatFileSize(displayConvert.image.size_bytes),
+                    to: convertOptionLabel(displayConvert.format),
                   })
                 : ""}
-              {pendingConvert?.format === "jpeg" && ` ${t("ip.convert_jpeg_alpha_note")}`}
-              {pendingConvert?.format === "avif" && ` ${t("ip.convert_avif_note")}`}
+              {displayConvert?.format === "jpeg" && ` ${t("ip.convert_jpeg_alpha_note")}`}
+              {displayConvert?.format === "avif" && ` ${t("ip.convert_avif_note")}`}
             </AlertDialogDescription>
           </AlertDialogHeader>
 
@@ -204,7 +209,7 @@ export default function ImagePlaygroundApp() {
           <AlertDialogHeader>
             <AlertDialogTitle>{t("ip.delete_session_title")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("ip.delete_session_desc", { title: confirmDeleteSession?.title ?? "" })}
+              {t("ip.delete_session_desc", { title: displayDeleteSession?.title ?? "" })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

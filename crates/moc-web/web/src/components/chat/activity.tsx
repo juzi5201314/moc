@@ -936,20 +936,22 @@ function ToolExtras({
           })}
         </div>
       )}
-      {preview !== null && (
-        <ImagePreviewDialog
-          open
-          src={preview}
-          alt={t("act.tool_image")}
-          title={t("act.tool_image")}
-          onOpenChange={(open) => !open && setPreview(null)}
-          onAnnotate={() => {
-            const src = preview;
-            setPreview(null);
-            openSessionSketch(sessionId, { backgroundImage: { src } });
-          }}
-        />
-      )}
+      <ImagePreviewDialog
+        open={preview !== null}
+        src={preview}
+        alt={t("act.tool_image")}
+        title={t("act.tool_image")}
+        onOpenChange={(open) => !open && setPreview(null)}
+        onAnnotate={
+          preview
+            ? () => {
+                const src = preview;
+                setPreview(null);
+                openSessionSketch(sessionId, { backgroundImage: { src } });
+              }
+            : undefined
+        }
+      />
     </>
   );
 }

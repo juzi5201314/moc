@@ -4,6 +4,7 @@
 import { FileCodeIcon, FolderIcon, LayoutListIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconButton } from "@/components/common/icon-button";
+import { useFrozenValue } from "@/components/common/motion";
 import { FileTree } from "@/components/files/file-tree";
 import { FilesExplorerActions, FilesRootPicker } from "@/components/files/files-toolbar";
 import { DiffStat, diffStats, relativeToCwd } from "@/components/panels/diff-file";
@@ -68,6 +69,7 @@ export function ExplorerDrawer({
 }) {
   const t = useT();
   const explorer = usePanel((state) => selectSessionPanel(state, sessionId).explorer);
+  const displayExplorer = useFrozenValue(explorer);
   const isDraft = sessionId === "draft-session";
   const draft = useSessions((state) => state.draftSession);
   const diffs = useTranscript((state) => state.bySession[sessionId]?.diffs);
@@ -82,7 +84,7 @@ export function ExplorerDrawer({
     [diffs],
   );
 
-  if (explorer === null) return null;
+  if (!displayExplorer) return null;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -94,7 +96,7 @@ export function ExplorerDrawer({
             onClick={() => usePanel.getState().setExplorer(sessionId, "files")}
             className={cn(
               "inline-flex h-7 items-center rounded-md px-2 text-ui transition-colors",
-              explorer === "files"
+              displayExplorer === "files"
                 ? "bg-accent font-medium text-foreground"
                 : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
             )}
@@ -106,7 +108,7 @@ export function ExplorerDrawer({
             onClick={() => usePanel.getState().setExplorer(sessionId, "changes")}
             className={cn(
               "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-ui transition-colors",
-              explorer === "changes"
+              displayExplorer === "changes"
                 ? "bg-accent font-medium text-foreground"
                 : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
             )}
@@ -120,7 +122,7 @@ export function ExplorerDrawer({
           </button>
         </div>
 
-        {explorer === "files" ? (
+        {displayExplorer === "files" ? (
           <FilesExplorerActions sessionId={sessionId} workspaceRoot={workspaceRoot} />
         ) : (
           <IconButton
@@ -136,17 +138,19 @@ export function ExplorerDrawer({
         )}
       </div>
 
-      {explorer === "files" ? (
-        <FilesExplorerBody
-          sessionId={sessionId}
-          isDraft={isDraft}
-          cwd={cwd}
-          workspaceRoot={workspaceRoot}
-          onSelectFile={onSelect}
-        />
-      ) : (
-        <ChangesExplorerBody sessionId={sessionId} onSelect={onSelect} />
-      )}
+      <div key={displayExplorer} className="moc-fade-in flex min-h-0 flex-1 flex-col">
+        {displayExplorer === "files" ? (
+          <FilesExplorerBody
+            sessionId={sessionId}
+            isDraft={isDraft}
+            cwd={cwd}
+            workspaceRoot={workspaceRoot}
+            onSelectFile={onSelect}
+          />
+        ) : (
+          <ChangesExplorerBody sessionId={sessionId} onSelect={onSelect} />
+        )}
+      </div>
     </div>
   );
 }
@@ -266,23 +270,30 @@ function ChangesExplorerBody({
                   <span className="min-w-0 flex-1 truncate text-2xs text-text-tertiary">{dir}</span>
                 )}
               </button>
-              <DiffStat {...stats} className="group-hover/chg:hidden" />
-              <button
-                type="button"
-                aria-label={t("panel.open_file")}
-                title={t("panel.open_file")}
-                onClick={() => {
-                  openFile(
-                    sessionId,
-                    isUri ? { kind: "resource", uri: file.path } : { kind: "fs", path: file.path },
-                    { pin: true },
-                  );
-                  onSelect?.();
-                }}
-                className="hidden size-6 shrink-0 items-center justify-center rounded-md text-text-tertiary hover:text-foreground group-hover/chg:flex"
-              >
-                <FileCodeIcon className="size-3.5" />
-              </button>
+              <div className="relative flex shrink-0 items-center justify-end">
+                <DiffStat
+                  {...stats}
+                  className="transition-opacity duration-140 group-hover/chg:opacity-0"
+                />
+                <button
+                  type="button"
+                  aria-label={t("panel.open_file")}
+                  title={t("panel.open_file")}
+                  onClick={() => {
+                    openFile(
+                      sessionId,
+                      isUri
+                        ? { kind: "resource", uri: file.path }
+                        : { kind: "fs", path: file.path },
+                      { pin: true },
+                    );
+                    onSelect?.();
+                  }}
+                  className="pointer-events-none absolute right-0 flex size-6 items-center justify-center rounded-md text-text-tertiary opacity-0 transition-opacity duration-140 hover:text-foreground group-hover/chg:pointer-events-auto group-hover/chg:opacity-100"
+                >
+                  <FileCodeIcon className="size-3.5" />
+                </button>
+              </div>
             </div>
           );
         })}
@@ -292,7 +303,11 @@ function ChangesExplorerBody({
 }
 
 /** 宽屏并排模式下的 Explorer 拖拽调宽手柄。 */
-export function ExplorerResizer() {
+export function ExplorerResizer({
+  onResizingChange,
+}: {
+  onResizingChange?: (dragging: boolean) => void;
+} = {}) {
   const [dragging, setDragging] = useState(false);
   const drag = useRef<number | null>(null);
   return (
@@ -305,6 +320,7 @@ export function ExplorerResizer() {
         event.preventDefault();
         drag.current = event.clientX;
         setDragging(true);
+        onResizingChange?.(true);
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={(event) => {
@@ -316,10 +332,12 @@ export function ExplorerResizer() {
       onPointerUp={() => {
         drag.current = null;
         setDragging(false);
+        onResizingChange?.(false);
       }}
       onPointerCancel={() => {
         drag.current = null;
         setDragging(false);
+        onResizingChange?.(false);
       }}
     >
       <div

@@ -863,10 +863,10 @@ export function ExecutionModelPicker({
           variant="secondary"
           disabled={disabled}
           title={t("pr.new_model_title")}
-          className="gap-1.5 bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent"
+          className="group/mp gap-1.5 bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent"
         >
           <span className="max-w-[140px] truncate">{label}</span>
-          <ChevronDownIcon className="size-3.5 opacity-60" />
+          <ChevronDownIcon className="size-3.5 opacity-60 transition-transform duration-150 group-data-[state=open]/mp:rotate-180" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -913,13 +913,13 @@ export function RoleModelPicker({
           size="sm"
           variant="secondary"
           aria-label={ariaLabel}
-          className="h-8 w-full justify-between gap-2 rounded-lg bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent"
+          className="group/rmp h-8 w-full justify-between gap-2 rounded-lg bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent"
         >
           <span className="min-w-0 truncate text-left">
             {displayLabel}
             {displayLevel && <span className="text-text-tertiary"> · {displayLevel}</span>}
           </span>
-          <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+          <ChevronDownIcon className="size-3.5 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/rmp:rotate-180" />
         </Button>
       </PopoverTrigger>
       <PopoverContent

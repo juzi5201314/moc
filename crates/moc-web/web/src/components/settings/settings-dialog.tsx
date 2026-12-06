@@ -21,7 +21,9 @@ import {
   SparklesIcon,
   WrenchIcon,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { EASE_OUT_EXPO, EASE_STANDARD } from "@/components/common/motion";
 import { ImagePlaygroundSettingsSection } from "@/components/image-playground/playground-settings";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { type MsgKey, useI18n, useT } from "@/lib/i18n";
@@ -206,19 +208,34 @@ export function SaveStatus() {
     return () => window.clearTimeout(timer);
   }, [savedAt]);
   // 固定槽宽避免保存态显隐时把右侧范围切换按钮挤得左右跳动。
+  const statusKey = saving > 0 ? "saving" : recent ? "saved" : null;
   return (
     <span className="inline-flex min-w-[60px] shrink-0 items-center justify-end gap-1 text-xs">
-      {saving > 0 ? (
-        <span className="flex items-center gap-1.5 text-text-tertiary">
-          <Loader2Icon className="size-3.5 animate-spin" />
-          {t("sd.saving")}
-        </span>
-      ) : recent ? (
-        <span className="flex items-center gap-1 text-success">
-          <CheckIcon className="size-3.5" />
-          {t("sd.saved")}
-        </span>
-      ) : null}
+      <AnimatePresence mode="wait" initial={false}>
+        {statusKey === "saving" ? (
+          <motion.span
+            key="saving"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: { duration: 0.14, ease: EASE_OUT_EXPO } }}
+            exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_STANDARD } }}
+            className="flex items-center gap-1.5 text-text-tertiary"
+          >
+            <Loader2Icon className="size-3.5 animate-spin" />
+            {t("sd.saving")}
+          </motion.span>
+        ) : statusKey === "saved" ? (
+          <motion.span
+            key="saved"
+            initial={{ opacity: 0, y: 2 }}
+            animate={{ opacity: 1, y: 0, transition: { duration: 0.16, ease: EASE_OUT_EXPO } }}
+            exit={{ opacity: 0, transition: { duration: 0.14, ease: EASE_STANDARD } }}
+            className="flex items-center gap-1 text-success"
+          >
+            <CheckIcon className="size-3.5" />
+            {t("sd.saved")}
+          </motion.span>
+        ) : null}
+      </AnimatePresence>
     </span>
   );
 }
@@ -533,7 +550,9 @@ export function SettingsDialog() {
             </div>
           </header>
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] md:px-7 md:py-5">
-            {body}
+            <div key={query ? "__search__" : section} className="moc-fade-in">
+              {body}
+            </div>
           </div>
         </div>
       </DialogContent>

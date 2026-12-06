@@ -4,6 +4,7 @@
 import { nanoid } from "nanoid";
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { FadePresence } from "@/components/common/motion";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useT } from "@/lib/i18n";
 import { useIsDark } from "@/lib/use-dark";
@@ -177,9 +178,11 @@ function cloneSelectionElements(
 }
 
 export default function SketchDialog({
+  open = true,
   request,
   onClose,
 }: {
+  open?: boolean;
   request: SketchOpenRequest;
   onClose: () => void;
 }) {
@@ -1387,6 +1390,7 @@ export default function SketchDialog({
 
   // 剪贴板粘贴（图片 / 内部元素 / .excalidraw JSON / 纯文本直接生成文字块）
   useEffect(() => {
+    if (!open) return;
     const onPaste = (event: ClipboardEvent) => {
       if (editingText || isEditableInputTarget(event.target)) return;
       const files = [...(event.clipboardData?.files ?? [])].filter((f) =>
@@ -1460,10 +1464,12 @@ export default function SketchDialog({
     fontFamily,
     textAlign,
     textPill,
+    open,
   ]);
 
   // 全量快捷键（自动放行输入态与表单控件）
   useEffect(() => {
+    if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
       if (editingText || isEditableInputTarget(event.target)) return;
@@ -1775,6 +1781,7 @@ export default function SketchDialog({
     handleChangeStrokeSize,
     deleteSelection,
     commitDoc,
+    open,
   ]);
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -1820,9 +1827,9 @@ export default function SketchDialog({
 
   return (
     <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) handleRequestClose();
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) handleRequestClose();
       }}
     >
       <DialogContent
@@ -2241,7 +2248,14 @@ export default function SketchDialog({
             onConfirm={() => void handleConfirm()}
           />
 
-          {shortcutsOpen && <SketchShortcutsOverlay onClose={() => setShortcutsOpen(false)} />}
+          <FadePresence
+            show={shortcutsOpen}
+            duration={0.18}
+            exitDuration={0.14}
+            className="absolute inset-0 z-40"
+          >
+            <SketchShortcutsOverlay onClose={() => setShortcutsOpen(false)} />
+          </FadePresence>
         </div>
       </DialogContent>
     </Dialog>

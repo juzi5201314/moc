@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
+import { useFrozenValue } from "@/components/common/motion";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,6 +18,7 @@ import { useUi } from "@/store/ui";
 export function DeleteSessionDialog() {
   const t = useT();
   const target = useUi((state) => state.confirmDelete);
+  const displayTarget = useFrozenValue(target);
   const [busy, setBusy] = useState(false);
   const close = () => useUi.getState().set({ confirmDelete: null });
 
@@ -44,7 +46,9 @@ export function DeleteSessionDialog() {
         <AlertDialogHeader>
           <AlertDialogTitle>{t("hd.delete")}</AlertDialogTitle>
           <AlertDialogDescription className="break-words">
-            {t("session.delete_description", { title: target?.title || t("session.new_title") })}
+            {t("session.delete_description", {
+              title: displayTarget?.title || t("session.new_title"),
+            })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

@@ -59,6 +59,12 @@
   --font-size-chat: var(--moc-font-size);
   --font-size-title: calc(15px * var(--moc-font-scale));
   --font-size-heading: calc(17px * var(--moc-font-scale));
+  /* 动效节奏令牌（方案 B · 丝滑平衡）：fast 微交互、normal 折叠/浮层、panel 面板/模态框 */
+  --motion-fast: 140ms;
+  --motion-normal: 180ms;
+  --motion-panel: 220ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --chrome: #ededed;
   --background: #fcfcfc;
   --foreground: #191919;
@@ -395,10 +401,25 @@
   }
 }
 
+@keyframes moc-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.moc-fade-in {
+  animation: moc-fade-in var(--motion-fast) var(--ease-out-expo) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-spin,
   .animate-pulse,
-  .animate-in {
+  .animate-in,
+  .animate-out,
+  .moc-fade-in {
     animation: none;
   }
   :is(
@@ -407,9 +428,11 @@
     [data-slot="alert-dialog-content"],
     [data-slot="alert-dialog-overlay"],
     [data-slot="popover-content"],
+    [data-slot="hover-card-content"],
     [data-slot="dropdown-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
     [data-slot="context-menu-content"],
+    [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
     [data-slot="tooltip-content"]
   ) {

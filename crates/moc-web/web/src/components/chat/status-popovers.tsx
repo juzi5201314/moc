@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { AnimatedHeight, DrillView } from "@/components/common/motion";
 import { sectionTone } from "@/components/context/section-tone";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -38,6 +39,7 @@ export function ContextRing({
   const t = useT();
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [confirmDir, setConfirmDir] = useState<-1 | 0 | 1>(0);
   const [instructions, setInstructions] = useState("");
   const running = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
@@ -63,6 +65,7 @@ export function ContextRing({
     void sessionId;
     setOpen(false);
     setConfirming(false);
+    setConfirmDir(0);
     setInstructions("");
   }, [sessionId]);
 
@@ -77,11 +80,11 @@ export function ContextRing({
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
-    if (!next) {
-      setConfirming(false);
-      setInstructions("");
-      return;
-    }
+    if (!next) return;
+    // 打开时回到总览态并刷新数据（关闭期间保持当前视图，避免退场动画里闪回总览）。
+    setConfirming(false);
+    setConfirmDir(0);
+    setInstructions("");
     // 圆环数据只在会话事件后刷新，打开时重读一次，读不到沿用旧值。
     void refreshContext(sessionId).catch(() => undefined);
   };
@@ -90,8 +93,6 @@ export function ContextRing({
     if (compactDisabled) return;
     const focus = instructions;
     setOpen(false);
-    setConfirming(false);
-    setInstructions("");
     void triggerSessionCompact(sessionId, focus);
   };
 
@@ -102,7 +103,7 @@ export function ContextRing({
           <PopoverTrigger asChild>
             <button
               type="button"
-              className="flex size-7 items-center justify-center rounded-lg hover:bg-accent data-[state=open]:bg-accent"
+              className="flex size-7 items-center justify-center rounded-lg transition-colors hover:bg-accent data-[state=open]:bg-accent"
               aria-label={t("pop.context", { n: percent })}
               disabled={sessionId === "draft-session"}
             >
@@ -111,7 +112,7 @@ export function ContextRing({
                 height={size}
                 viewBox={`0 0 ${size} ${size}`}
                 className={cn(
-                  "-rotate-90",
+                  "-rotate-90 transition-colors duration-300",
                   percent >= 90
                     ? "text-destructive"
                     : percent >= 75
@@ -139,6 +140,7 @@ export function ContextRing({
                   strokeLinecap="round"
                   strokeDasharray={circumference}
                   strokeDashoffset={circumference * (1 - percent / 100)}
+                  className="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]"
                 />
               </svg>
             </button>
@@ -153,146 +155,169 @@ export function ContextRing({
         side="top"
         align="end"
         sideOffset={8}
-        className="w-72 p-0"
+        className="w-72 overflow-hidden p-0"
         onEscapeKeyDown={(event) => {
           if (confirming) {
             event.preventDefault();
+            setConfirmDir(-1);
             setConfirming(false);
           }
         }}
       >
-        {confirming ? (
-          <div>
-            <div className="space-y-2.5 px-3.5 pt-3 pb-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">
-                  {t("pop.ctx_compact_title")}
-                </span>
-                <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                  {share(used)}
-                </span>
-              </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                {t("pop.ctx_compact_desc")}
-              </p>
-              <Textarea
-                rows={2}
-                autoFocus
-                value={instructions}
-                onChange={(event) => setInstructions(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    handleConfirmCompact();
-                  }
-                }}
-                placeholder={t("pop.ctx_compact_placeholder")}
-                aria-label={t("pop.ctx_compact_focus_label")}
-                className="min-h-14 resize-none rounded-lg px-2.5 py-2 text-xs"
-              />
-            </div>
-            <div className="flex items-center justify-end gap-1.5 border-t border-border-subtle px-3 py-2">
-              <Button type="button" variant="ghost" size="xs" onClick={() => setConfirming(false)}>
-                {t("common.cancel")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                disabled={compactDisabled}
-                title={compactBlockedReason ?? undefined}
-                onClick={handleConfirmCompact}
-              >
-                {t("pop.ctx_compact")}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="px-3.5 pt-3 pb-2">
-              <div className="text-xs text-muted-foreground">{t("cv.title")}</div>
-              <div className="mt-1 flex items-baseline justify-between gap-3 text-ui tabular-nums">
-                <span className="font-medium text-foreground">
-                  {t("pop.ctx_used", { n: share(used) })}
-                </span>
-                <span className="text-muted-foreground">
-                  {compactTokens(used) || 0} / {compactTokens(windowSize)}
-                </span>
-              </div>
-              {/* 轨道与 Free space 用前景色透明度：bg-muted 在深色下与浮层同色，会整段消失。 */}
-              <div
-                className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-foreground/10"
-                aria-hidden="true"
-              >
-                {context.sections.map((section, index) => {
-                  const tone = sectionTone(section.name, index);
-                  return (
-                    <div
-                      key={section.name}
-                      className={tone.className}
-                      style={{ width: share(section.tokens), opacity: tone.opacity }}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-            <ul className="px-3.5 pb-2">
-              {[
-                ...context.sections.map((section, index) => ({
-                  name: section.name,
-                  tokens: section.tokens,
-                  tone: sectionTone(section.name, index),
-                })),
-                {
-                  name: t("pop.ctx_free"),
-                  tokens: Math.max(0, windowSize - used),
-                  tone: { className: "bg-foreground/10", opacity: 1 },
-                },
-              ].map((row) => (
-                <li key={row.name} className="flex h-7 items-center gap-2.5 text-ui">
-                  <span
-                    className={cn("size-2 shrink-0 rounded-[3px]", row.tone.className)}
-                    style={{ opacity: row.tone.opacity }}
+        <AnimatedHeight>
+          <DrillView viewKey={confirming ? "confirm" : "overview"} direction={confirmDir}>
+            {confirming ? (
+              <div>
+                <div className="space-y-2.5 px-3.5 pt-3 pb-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground">
+                      {t("pop.ctx_compact_title")}
+                    </span>
+                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                      {share(used)}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t("pop.ctx_compact_desc")}
+                  </p>
+                  <Textarea
+                    rows={2}
+                    autoFocus
+                    value={instructions}
+                    onChange={(event) => setInstructions(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault();
+                        handleConfirmCompact();
+                      }
+                    }}
+                    placeholder={t("pop.ctx_compact_placeholder")}
+                    aria-label={t("pop.ctx_compact_focus_label")}
+                    className="min-h-14 resize-none rounded-lg px-2.5 py-2 text-xs"
                   />
-                  <span className="min-w-0 flex-1 truncate text-foreground">{row.name}</span>
-                  <span className="tabular-nums text-muted-foreground">
-                    {compactTokens(row.tokens) || 0}
-                  </span>
-                  <span className="w-12 text-right tabular-nums text-foreground">
-                    {share(row.tokens)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <div className="grid grid-cols-2 divide-x divide-border-subtle border-t border-border-subtle">
-              <button
-                type="button"
-                disabled={compactDisabled}
-                title={compactBlockedReason ?? undefined}
-                onClick={() => setConfirming(true)}
-                className={cn(
-                  "flex h-9 w-full items-center gap-1.5 px-3.5 text-xs transition-colors enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40",
-                  compacting ? "text-brand" : "text-muted-foreground",
-                )}
-              >
-                {compacting && <Loader2Icon className="size-3 shrink-0 animate-spin" />}
-                <span className="truncate">
-                  {compacting ? t("pop.ctx_compacting") : t("pop.ctx_compact")}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleOpenChange(false);
-                  useUi.getState().set({ contextDialog: sessionId });
-                }}
-                className="flex h-9 w-full items-center gap-2 px-3.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              >
-                {t("pop.ctx_details")}
-                <ChevronRightIcon className="ml-auto size-3.5" />
-              </button>
-            </div>
-          </>
-        )}
+                </div>
+                <div className="flex items-center justify-end gap-1.5 border-t border-border-subtle px-3 py-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setConfirmDir(-1);
+                      setConfirming(false);
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={compactDisabled}
+                    title={compactBlockedReason ?? undefined}
+                    onClick={handleConfirmCompact}
+                  >
+                    {t("pop.ctx_compact")}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="px-3.5 pt-3 pb-2">
+                  <div className="text-xs text-muted-foreground">{t("cv.title")}</div>
+                  <div className="mt-1 flex items-baseline justify-between gap-3 text-ui tabular-nums">
+                    <span className="font-medium text-foreground">
+                      {t("pop.ctx_used", { n: share(used) })}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {compactTokens(used) || 0} / {compactTokens(windowSize)}
+                    </span>
+                  </div>
+                  {/* 轨道与 Free space 用前景色透明度：bg-muted 在深色下与浮层同色，会整段消失。 */}
+                  <div
+                    className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-foreground/10"
+                    aria-hidden="true"
+                  >
+                    {context.sections.map((section, index) => {
+                      const tone = sectionTone(section.name, index);
+                      return (
+                        <div
+                          key={section.name}
+                          className={cn(
+                            tone.className,
+                            "motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]",
+                          )}
+                          style={{ width: share(section.tokens), opacity: tone.opacity }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+                <ul className="px-3.5 pb-2">
+                  {[
+                    ...context.sections.map((section, index) => ({
+                      name: section.name,
+                      tokens: section.tokens,
+                      tone: sectionTone(section.name, index),
+                    })),
+                    {
+                      name: t("pop.ctx_free"),
+                      tokens: Math.max(0, windowSize - used),
+                      tone: { className: "bg-foreground/10", opacity: 1 },
+                    },
+                  ].map((row) => (
+                    <li key={row.name} className="flex h-7 items-center gap-2.5 text-ui">
+                      <span
+                        className={cn("size-2 shrink-0 rounded-[3px]", row.tone.className)}
+                        style={{ opacity: row.tone.opacity }}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-foreground">{row.name}</span>
+                      <span className="tabular-nums text-muted-foreground">
+                        {compactTokens(row.tokens) || 0}
+                      </span>
+                      <span className="w-12 text-right tabular-nums text-foreground">
+                        {share(row.tokens)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="grid grid-cols-2 divide-x divide-border-subtle border-t border-border-subtle">
+                  <button
+                    type="button"
+                    disabled={compactDisabled}
+                    title={compactBlockedReason ?? undefined}
+                    onClick={() => {
+                      setConfirmDir(1);
+                      setConfirming(true);
+                    }}
+                    className={cn(
+                      "flex h-9 w-full items-center gap-1.5 px-3.5 text-xs transition-colors enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40",
+                      compacting ? "text-brand" : "text-muted-foreground",
+                    )}
+                  >
+                    {compacting && <Loader2Icon className="size-3 shrink-0 animate-spin" />}
+                    <span className="truncate">
+                      {compacting ? t("pop.ctx_compacting") : t("pop.ctx_compact")}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleOpenChange(false);
+                      useUi.getState().set({ contextDialog: sessionId });
+                    }}
+                    className="flex h-9 w-full items-center gap-2 px-3.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    {t("pop.ctx_details")}
+                    <ChevronRightIcon className="ml-auto size-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
+          </DrillView>
+        </AnimatedHeight>
       </PopoverContent>
     </Popover>
   );
