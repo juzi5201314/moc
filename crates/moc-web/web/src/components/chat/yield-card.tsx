@@ -1,5 +1,6 @@
-// 子代理最终交付卡片（yield）：从 Worked 折叠中提升到正文位置，默认展开呈现完整 Markdown 报告，
-// 有结构化输出（output_schema 的 result）时在底部附可展开 JSON 区块。
+// 子代理最终交付块（yield）：从 Worked 折叠中提升到正文位置，复用与 InitialParentTask 一致的
+// 无框左引导线视觉语言（去灰底外框，直接落在主舞台画布上），默认展开完整呈现 Markdown 报告，
+// 顶栏支持收起为单行摘要与悬停复制；含结构化输出（output_schema 的 result）时附可展开 JSON 区块。
 
 import { ChevronRightIcon } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -31,15 +32,7 @@ function collapsedSummary(report: string, hasResult: boolean, resultLabel: strin
   return hasResult ? resultLabel : "";
 }
 
-export function YieldCard({
-  sessionId,
-  block,
-  compact = false,
-}: {
-  sessionId: string;
-  block: ToolBlock;
-  compact?: boolean;
-}) {
+export function YieldCard({ sessionId, block }: { sessionId: string; block: ToolBlock }) {
   const t = useT();
   const payload = useMemo(() => parseYieldPayload(block.arguments), [block.arguments]);
   const hasReport = payload.report.trim().length > 0;
@@ -49,6 +42,7 @@ export function YieldCard({
     return undefined;
   }, [payload.result, payload.resultRaw]);
   const hasResult = formattedResult !== undefined;
+  const hasBody = hasReport || hasResult;
 
   const [open, setOpen] = useState(true);
   const [resultOpen, setResultOpen] = useState(!hasReport);
@@ -60,104 +54,90 @@ export function YieldCard({
   const copyText = hasReport ? payload.report : (formattedResult ?? "");
 
   return (
-    <div
-      data-yield-card=""
-      className="group/yield overflow-hidden rounded-xl bg-code ring-1 ring-inset ring-border-subtle"
-    >
-      <div
-        className={cn(
-          "flex min-h-9 items-center gap-2 py-1.5",
-          compact ? "px-3" : "px-3.5",
-          open && (hasReport || hasResult) && "border-b border-border-subtle",
-        )}
-      >
+    <div data-yield-card="" className="group/yield border-l-2 border-border pl-3.5">
+      <div className="flex min-h-6 items-center gap-2 text-xs text-text-tertiary">
         <button
           type="button"
-          aria-expanded={open}
+          aria-expanded={hasBody ? open : undefined}
+          disabled={!hasBody}
           onClick={() => setOpen((value) => !value)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left transition-colors hover:text-foreground"
+          className="group/toggle flex min-h-6 min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-foreground disabled:cursor-default disabled:hover:text-text-tertiary"
         >
-          <ChevronRightIcon
-            className={cn(
-              "size-3.5 shrink-0 text-text-tertiary motion-safe:transition-transform duration-180 ease-[var(--ease-out-expo)]",
-              open && "rotate-90",
-            )}
-          />
-          <span className="shrink-0 text-xs font-medium text-foreground">Yield</span>
+          <span className="shrink-0 font-medium text-muted-foreground transition-colors group-hover/toggle:text-foreground">
+            Yield
+          </span>
           {open ? (
             <>
-              <span className="shrink-0 text-xs text-text-tertiary" aria-hidden="true">
-                ·
-              </span>
-              <span className="truncate text-xs text-text-tertiary">{t("tool.report")}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{t("tool.report")}</span>
               {block.atMs !== undefined && (
-                <span className="shrink-0 text-2xs tabular-nums text-text-tertiary/80">
-                  {clockTime(block.atMs)}
-                </span>
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0 tabular-nums">{clockTime(block.atMs)}</span>
+                </>
               )}
             </>
           ) : (
             summary && (
-              <span className="min-w-0 truncate text-xs text-text-tertiary">{summary}</span>
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="min-w-0 truncate">{summary}</span>
+              </>
             )
           )}
+          {hasBody && (
+            <ChevronRightIcon
+              className={cn(
+                "size-3 shrink-0 text-text-tertiary/75 motion-safe:transition-[transform,opacity] duration-180 ease-[var(--ease-out-expo)] group-hover/toggle:text-foreground",
+                open
+                  ? "rotate-90 opacity-0 group-hover/yield:opacity-100 group-focus-within/yield:opacity-100 pointer-coarse:opacity-100"
+                  : "opacity-100",
+              )}
+            />
+          )}
         </button>
-        {copyText && <CopyButton text={copyText} label={t("th.copy")} />}
+        {copyText && (
+          <div className="ml-auto shrink-0 opacity-0 transition-opacity group-hover/yield:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+            <CopyButton text={copyText} label={t("th.copy")} />
+          </div>
+        )}
       </div>
 
-      <FoldPanel open={open && (hasReport || hasResult)}>
-        <div>
-          {hasReport && (
-            <div
-              className={cn(
-                compact ? "px-3 py-2.5" : "px-4 py-3",
-                "[--moc-prose-bg:var(--code-bg)] [--moc-prose-color:var(--foreground)]",
-                "[&_[data-streamdown=code-block]]:bg-background/60 [&_[data-streamdown=code-block]]:ring-1 [&_[data-streamdown=code-block]]:ring-inset [&_[data-streamdown=code-block]]:ring-border-subtle",
-              )}
-            >
-              <MessageResponse sessionId={sessionId} mode="static">
-                {payload.report}
-              </MessageResponse>
-            </div>
-          )}
+      <FoldPanel open={open && hasBody} className="pt-1">
+        {hasReport && (
+          <MessageResponse sessionId={sessionId} mode="static">
+            {payload.report}
+          </MessageResponse>
+        )}
 
-          {hasResult && formattedResult && (
-            <div className={cn(hasReport && "border-t border-border-subtle")}>
-              <div
-                className={cn(
-                  "flex min-h-8 items-center gap-1.5 py-1",
-                  compact ? "px-3" : "px-3.5",
-                )}
+        {hasResult && formattedResult && (
+          <div className={cn(hasReport && "mt-2.5")}>
+            <div className="group/result flex min-h-6 items-center gap-1.5">
+              <button
+                type="button"
+                aria-expanded={resultOpen}
+                onClick={() => setResultOpen((value) => !value)}
+                className="flex min-w-0 items-center gap-1.5 text-left text-xs text-text-tertiary transition-colors hover:text-foreground"
               >
-                <button
-                  type="button"
-                  aria-expanded={resultOpen}
-                  onClick={() => setResultOpen((value) => !value)}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-text-tertiary transition-colors hover:text-foreground"
-                >
-                  <ChevronRightIcon
-                    className={cn(
-                      "size-3 shrink-0 motion-safe:transition-transform duration-180 ease-[var(--ease-out-expo)]",
-                      resultOpen && "rotate-90",
-                    )}
-                  />
-                  <span>{t("ag.yield_result")}</span>
-                </button>
+                <ChevronRightIcon
+                  className={cn(
+                    "size-3 shrink-0 motion-safe:transition-transform duration-180 ease-[var(--ease-out-expo)]",
+                    resultOpen && "rotate-90",
+                  )}
+                />
+                <span>{t("ag.yield_result")}</span>
+              </button>
+              <div className="ml-auto shrink-0 opacity-0 transition-opacity group-hover/result:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
                 <CopyButton text={formattedResult} label={t("th.copy")} />
               </div>
-              <FoldPanel open={resultOpen}>
-                <pre
-                  className={cn(
-                    "max-h-72 overflow-auto border-t border-border-subtle py-2.5 font-mono text-mono whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]",
-                    compact ? "px-3" : "px-4",
-                  )}
-                >
-                  {formattedResult}
-                </pre>
-              </FoldPanel>
             </div>
-          )}
-        </div>
+            <FoldPanel open={resultOpen} className="pt-1.5">
+              <pre className="max-h-72 overflow-auto rounded-xl bg-code px-3.5 py-2.5 font-mono text-mono whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+                {formattedResult}
+              </pre>
+            </FoldPanel>
+          </div>
+        )}
       </FoldPanel>
     </div>
   );

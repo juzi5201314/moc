@@ -1335,14 +1335,7 @@ function AssistantTurn({
         );
       }
       case "yield":
-        return (
-          <YieldCard
-            key={segment.id}
-            sessionId={context.sessionId}
-            block={segment.block}
-            compact={context.compact}
-          />
-        );
+        return <YieldCard key={segment.id} sessionId={context.sessionId} block={segment.block} />;
       case "plan":
         return <PlanCard key={segment.id} sessionId={context.sessionId} block={segment.block} />;
       case "job-notice":

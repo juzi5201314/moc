@@ -1192,8 +1192,12 @@ it("子代理成功交付的 yield 卡片直接呈现在 Worked 之外的正文�
   );
   await act(async () => {});
 
-  // 即使全局工具档位为 hidden，成功交付的 yield 卡片仍完整展现在正文位置，且只有第一轮有 Worked。
+  // 即使全局工具档位为 hidden，成功交付的 yield 块仍以无框左引导线样式完整展现在正文位置，且只有第一轮有 Worked。
   expect(thread.getAllByRole("button", { name: /^Worked / })).toHaveLength(1);
+  const yieldCard = thread.container.querySelector("[data-yield-card]");
+  expect(yieldCard?.className).toContain("border-l-2");
+  expect(yieldCard?.className).not.toContain("bg-code");
+  expect(yieldCard?.className).not.toContain("ring-border-subtle");
   expect(thread.getByText("调研结论")).toBeTruthy();
   expect(thread.getByText("完整报告尾部验证标记")).toBeTruthy();
   expect(thread.getByText("极简直出报告")).toBeTruthy();
