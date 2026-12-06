@@ -217,7 +217,7 @@ function FileView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* 头部：面包屑 + 操作 */}
-      <div className="flex h-8 shrink-0 items-center gap-1 px-3">
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle px-4">
         <Breadcrumb path={breadcrumb} />
         {newer && (
           <button
@@ -292,16 +292,20 @@ function FileView({
             {sketchPreview ? <CodeIcon /> : <EyeIcon />}
           </IconButton>
         )}
-        {!(isWidgetHtml && widgetPreview) && !(isSketchJson && sketchPreview) && (
-          <IconButton
-            label={t("fe.wrap")}
-            size="xs"
-            active={wrap}
-            onClick={() => setWrap((v) => !v)}
-          >
-            <WrapTextIcon />
-          </IconButton>
-        )}
+        {!(isMarkdown && markdownPreview) &&
+          !(isWidgetHtml && widgetPreview) &&
+          !(isSketchJson && sketchPreview) &&
+          tab.encoding !== "binary" &&
+          !plan && (
+            <IconButton
+              label={t("fe.wrap")}
+              size="xs"
+              active={wrap}
+              onClick={() => setWrap((v) => !v)}
+            >
+              <WrapTextIcon />
+            </IconButton>
+          )}
       </div>
 
       {tab.diskConflict && (
@@ -472,7 +476,7 @@ function ContentView({
   }
   if (markdownPreview) {
     return (
-      <div className="p-4">
+      <div className="mx-auto w-full max-w-3xl px-6 py-5">
         <MessageResponse sessionId={sessionId}>{text}</MessageResponse>
       </div>
     );

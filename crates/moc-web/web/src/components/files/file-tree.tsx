@@ -97,10 +97,10 @@ function Row({
       role="treeitem"
       aria-expanded={isDir ? open : undefined}
       className={cn(
-        "group/row mx-1.5 flex h-[26px] cursor-default items-center gap-1.5 rounded-md pr-2 text-ui text-foreground/85 hover:bg-surface-hover hover:text-foreground",
+        "group/row mx-2 flex h-7 cursor-default items-center gap-2 rounded-md pr-2.5 text-ui text-foreground/85 hover:bg-surface-hover hover:text-foreground",
         selected && "bg-accent text-foreground hover:bg-accent",
       )}
-      style={{ paddingLeft: 4 + depth * 12 }}
+      style={{ paddingLeft: 6 + depth * 12 }}
       data-key={node.key}
     >
       {isDir ? (

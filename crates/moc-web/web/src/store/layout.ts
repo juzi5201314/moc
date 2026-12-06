@@ -9,9 +9,15 @@ export const SIDEBAR_DEFAULT = 300;
 /** 窗口窄于此值时侧栏改为浮层，主舞台不被挤压。 */
 export const NARROW_VIEWPORT = 1080;
 
-export const RIGHTBAR_MIN = 320;
-export const RIGHTBAR_DEFAULT = 480;
-export const RIGHTBAR_MAX_RATIO = 0.65;
+export const RIGHTBAR_MIN = 360;
+export const RIGHTBAR_DEFAULT = 560;
+export const RIGHTBAR_MAX_RATIO = 0.7;
+const LEGACY_RIGHTBAR_DEFAULT = 480;
+const RAIL_WIDTH = 52;
+const MAIN_MIN_WIDTH = 440;
+const FILES_TREE_MIN = 216;
+const FILES_TREE_MAX = 380;
+const FILES_TREE_DEFAULT = 248;
 
 type LegacyInspectorTab = "files" | "terminal" | "changes" | "btw" | "launcher";
 
@@ -27,7 +33,8 @@ type Persisted = {
   filesTreeWidth: number;
 };
 
-const STORAGE_KEY = "moc-web-layout-v4";
+const STORAGE_KEY = "moc-web-layout-v5";
+const V4_STORAGE_KEY = "moc-web-layout-v4";
 const RAIL_STORAGE_KEY = "moc-web-layout-v3";
 const LEGACY_STORAGE_KEY = "moc-web-layout-v2";
 const LEGACY_RAIL_WIDTH = 46;
@@ -36,12 +43,13 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(value)));
 }
 
-/** 右栏宽度上限：全局比例之外再给主舞台留 400px（扣掉当前可见侧栏）。 */
+/** 右栏宽度上限：扣除左侧标签轨与可见会话栏后，再给主舞台保底留出舒适阅读宽。 */
 function rightbarMax(): number {
   const { sidebarCollapsed, sidebarWidth } = useLayout.getState();
-  return Math.min(
-    window.innerWidth * RIGHTBAR_MAX_RATIO,
-    window.innerWidth - (sidebarCollapsed ? 0 : sidebarWidth) - 400,
+  const occupied = RAIL_WIDTH + (sidebarCollapsed ? 0 : sidebarWidth) + 12;
+  return Math.max(
+    RIGHTBAR_MIN,
+    Math.min(window.innerWidth * RIGHTBAR_MAX_RATIO, window.innerWidth - occupied - MAIN_MIN_WIDTH),
   );
 }
 
@@ -59,14 +67,18 @@ function load(): Persisted {
     expandedWorkspaces: {},
     rightbarWidth: RIGHTBAR_DEFAULT,
     filesShowHidden: false,
-    filesTreeWidth: 240,
+    filesTreeWidth: FILES_TREE_DEFAULT,
   };
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    const withRail = saved === null ? localStorage.getItem(RAIL_STORAGE_KEY) : null;
-    const parsed: unknown = JSON.parse(
-      saved ?? withRail ?? localStorage.getItem(LEGACY_STORAGE_KEY) ?? "null",
-    );
+    const fromV4 = saved === null ? localStorage.getItem(V4_STORAGE_KEY) : null;
+    const withRail =
+      saved === null && fromV4 === null ? localStorage.getItem(RAIL_STORAGE_KEY) : null;
+    const legacy =
+      saved === null && fromV4 === null && withRail === null
+        ? localStorage.getItem(LEGACY_STORAGE_KEY)
+        : null;
+    const parsed: unknown = JSON.parse(saved ?? fromV4 ?? withRail ?? legacy ?? "null");
     if (!parsed || typeof parsed !== "object") return fallback;
     const raw = parsed as Partial<Persisted> & { inspectorTab?: unknown };
     if (
@@ -78,6 +90,13 @@ function load(): Persisted {
     ) {
       legacyInspectorTabCache = raw.inspectorTab;
     }
+    // 从旧布局迁移时，若右侧栏仍停在旧默认 480px，则升级为更舒展的新默认宽度；手动拖宽/拖窄过则尊重原值。
+    const rawRightbar =
+      typeof raw.rightbarWidth === "number" && Number.isFinite(raw.rightbarWidth)
+        ? saved === null && raw.rightbarWidth === LEGACY_RIGHTBAR_DEFAULT
+          ? RIGHTBAR_DEFAULT
+          : raw.rightbarWidth
+        : RIGHTBAR_DEFAULT;
     return {
       sidebarCollapsed: Boolean(raw.sidebarCollapsed),
       sidebarWidth: clamp(
@@ -90,9 +109,13 @@ function load(): Persisted {
       expandedWorkspaces: Object.fromEntries(
         Object.entries(raw.expandedWorkspaces ?? {}).filter(([, expanded]) => expanded === true),
       ),
-      rightbarWidth: Math.max(RIGHTBAR_MIN, raw.rightbarWidth ?? RIGHTBAR_DEFAULT),
+      rightbarWidth: Math.max(RIGHTBAR_MIN, rawRightbar),
       filesShowHidden: Boolean(raw.filesShowHidden),
-      filesTreeWidth: Math.min(360, Math.max(200, raw.filesTreeWidth ?? 240)),
+      filesTreeWidth: clamp(
+        raw.filesTreeWidth ?? FILES_TREE_DEFAULT,
+        FILES_TREE_MIN,
+        FILES_TREE_MAX,
+      ),
     };
   } catch {
     return fallback;
@@ -169,7 +192,7 @@ export const useLayout = create<LayoutState>()((set, get) => {
       persist();
     },
     setFilesTreeWidth: (width) => {
-      set({ filesTreeWidth: Math.min(360, Math.max(200, width)) });
+      set({ filesTreeWidth: clamp(width, FILES_TREE_MIN, FILES_TREE_MAX) });
       persist();
     },
   };

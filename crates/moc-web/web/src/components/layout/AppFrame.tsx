@@ -5,7 +5,7 @@ import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "
 import { useT } from "@/lib/i18n";
 import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
-import { SIDEBAR_DEFAULT, useLayout } from "@/store/layout";
+import { RIGHTBAR_MIN, SIDEBAR_DEFAULT, useLayout } from "@/store/layout";
 import { AppRail } from "./app-rail";
 
 type AppFrameProps = {
@@ -109,6 +109,9 @@ export function AppFrame({
 
   const sidebarVisible = narrow ? sidebarOverlay : !sidebarCollapsed;
   const maximized = Boolean(rightbar) && rightbarOpen && rightbarMaximized;
+  // 按左侧实际占用动态计算右栏上限，宽屏不设死上限、窄桌面屏仍为主舞台保底留出 440px。
+  const leftOccupied = 52 + (sidebar && !narrow && sidebarVisible ? sidebarWidth : 0) + 12;
+  const rightbarMaxWidth = `max(${RIGHTBAR_MIN}px, calc(100% - ${leftOccupied + 440}px))`;
 
   // 从窄窗口拉宽时收起浮层，避免回到宽布局后仍盖着一层遮罩。
   useEffect(() => {
@@ -219,8 +222,8 @@ export function AppFrame({
             />
             <aside
               className={cn(
-                "absolute inset-y-0 right-0 z-40 overflow-hidden bg-panel shadow-[var(--elevation-popover)] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-right-2 motion-safe:duration-160",
-                maximized ? "w-full" : "w-[min(460px,92%)] rounded-l-xl",
+                "absolute inset-y-0 right-0 z-40 overflow-hidden bg-background shadow-[var(--elevation-popover)] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-right-2 motion-safe:duration-160",
+                maximized ? "w-full" : "w-[min(560px,94%)] rounded-l-xl",
               )}
             >
               {rightbar}
@@ -229,13 +232,17 @@ export function AppFrame({
         )}
       </div>
 
-      {/* 宽屏检查面板是窗框里独立的一张卡片，最大化时接管主舞台全部宽度。 */}
+      {/* 宽屏检查面板与主舞台同质嵌在 chrome 窗框内，留等宽 6px 呼吸缝；最大化时接管主舞台全部宽度。 */}
       {rightbar && rightbarOpen && !narrow && (
         <aside
-          style={maximized ? undefined : { width: rightbarWidth }}
+          style={maximized ? undefined : { width: rightbarWidth, maxWidth: rightbarMaxWidth }}
           className={cn(
-            "relative h-full rounded-xl bg-background shadow-[var(--elevation-ring)]",
-            maximized ? "ml-1 min-w-0 flex-1" : "ml-1 max-w-[max(320px,calc(100%-560px))] shrink-0",
+            "relative h-full rounded-xl bg-background",
+            maximized
+              ? sidebar && sidebarVisible
+                ? "ml-1.5 min-w-0 flex-1"
+                : "min-w-0 flex-1"
+              : "ml-1.5 shrink-0",
           )}
         >
           {!maximized && (

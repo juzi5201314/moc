@@ -84,7 +84,7 @@ export function DiffTabView({ sessionId, path }: { sessionId: string; path: stri
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border-subtle px-3">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-4">
         <PathBreadcrumb path={displayPath} />
         <DiffStat {...stats} />
         <IconButton
@@ -131,13 +131,13 @@ export function ChangesTabView({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
-      <div className="flex h-9 shrink-0 items-center gap-2 px-4">
+      <div className="flex h-10 shrink-0 items-center gap-2 px-4">
         <span className="text-xs font-medium text-muted-foreground">
           {t("cp.files_n", { n: files.length })}
         </span>
         <DiffStat {...totals} />
       </div>
-      <div className="flex flex-col gap-2 px-3 pb-4">
+      <div className="flex flex-col gap-3 px-4 pb-6">
         {files.map((file) => {
           const isUri = /^[\w+.-]+:\/\//.test(file.path);
           return (

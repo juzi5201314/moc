@@ -189,7 +189,7 @@ function defaultPanelForLegacy(): SessionPanel {
     splitRatio: DEFAULT_SPLIT_RATIO,
     focusedGroup: "primary",
     groups: { primary: emptyGroup("primary"), secondary: emptyGroup("secondary") },
-    explorer: "files",
+    explorer: legacy === "files" ? "files" : null,
     closed: [],
   };
   if (legacy === "changes") {
@@ -232,7 +232,7 @@ export const DEFAULT_SESSION_PANEL: SessionPanel = {
   splitRatio: DEFAULT_SPLIT_RATIO,
   focusedGroup: "primary",
   groups: { primary: emptyGroup("primary"), secondary: emptyGroup("secondary") },
-  explorer: "files",
+  explorer: null,
   closed: [],
 };
 
@@ -328,7 +328,7 @@ function loadPersisted(): Record<string, SessionPanel> {
       const explorer: ExplorerView =
         item.explorer === "files" || item.explorer === "changes" || item.explorer === null
           ? item.explorer
-          : "files";
+          : null;
       out[id] = normalizePanel({
         open: Boolean(item.open),
         maximized: false,

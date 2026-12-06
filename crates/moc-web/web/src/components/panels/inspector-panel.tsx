@@ -1,5 +1,5 @@
-// 右侧检查工作台：顶部全宽主标签条（永不被遮挡）+ 下方 Explorer 与多标签内容组。
-// 宽面板（≥580px）左树右编辑区并排；窄面板（<580px）Explorer 整洁全宽切换，零黑遮罩与切片碎渣。
+// 右侧检查工作台：h-12 全宽主顶栏（与左栏、主舞台严丝合缝对齐）+ 下方 Explorer 与多标签内容组。
+// 宽面板（≥660px）左树右内容舒展并排；窄面板（<660px）Explorer 整洁全宽切换，零遮罩零重头。
 
 import {
   type CollisionDetection,
@@ -15,23 +15,18 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { PlusIcon, SquareTerminalIcon } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileCloseConfirm } from "@/components/files/editor-area";
 import { ExplorerDrawer, ExplorerResizer } from "@/components/panels/explorer";
 import { LauncherTab } from "@/components/panels/launcher-tab";
 import { TabContent } from "@/components/panels/registry";
 import { TabDragOverlay, TabStrip } from "@/components/panels/tab-strip";
-import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { useT } from "@/lib/i18n";
-import { SHORTCUTS } from "@/lib/shortcuts";
 import { useLayout } from "@/store/layout";
 import { type GroupId, type PanelTab, selectSessionPanel, usePanel } from "@/store/panel";
-import { openNewTerminalTab } from "@/store/panel-actions";
 
-/** 面板宽度达到此值时 Explorer 与内容区并排展示；更窄时在标签条下方整洁全宽切换。 */
-const WIDE_EXPLORER_MIN = 580;
+/** 面板宽度达到此值时 Explorer 与内容区并排展示（保证树与编辑区双向舒展）；更窄时整洁全宽切换。 */
+const WIDE_EXPLORER_MIN = 660;
 
 /** 指针落点优先（跨组拖向空白标签条时也能准确命中），回退最近中心点。 */
 const collisionDetection: CollisionDetection = (args) => {
@@ -146,11 +141,6 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
 
   const showExplorer = panel.explorer !== null;
   const explorerCovering = showExplorer && !wide;
-  const hasStageContent =
-    panel.groups.primary.tabs.length > 0 ||
-    panel.groups.secondary.tabs.length > 0 ||
-    panel.groups.primary.launcher ||
-    panel.groups.secondary.launcher;
   const closeNarrowExplorer = () => {
     if (!wide && panel.explorer !== null) usePanel.getState().setExplorer(sessionId, null);
   };
@@ -171,7 +161,7 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
           setOverGroup(null);
         }}
       >
-        {/* 主顶栏全宽常驻最上方：Explorer 切换 + 主组标签 + 新建/分屏/最大化/收起，永不被遮挡。 */}
+        {/* 主顶栏全宽常驻最上方：与左栏、主舞台 h-12 严丝合缝对齐。 */}
         <TabStrip
           sessionId={sessionId}
           groupId="primary"
@@ -182,15 +172,11 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
           onSelectTab={closeNarrowExplorer}
         />
 
-        {/* 下方主体：宽屏左树右编辑区并排；窄屏 Explorer 开启时整洁全宽切换，无遮罩无切片。 */}
+        {/* 下方主体：宽面板左树右内容并排；窄面板 Explorer 开启时整洁全宽切换。 */}
         <div className="flex min-h-0 min-w-0 flex-1">
           {explorerCovering ? (
             <div className="min-h-0 min-w-0 flex-1">
-              <ExplorerDrawer
-                sessionId={sessionId}
-                onSelect={closeNarrowExplorer}
-                onClose={hasStageContent ? closeNarrowExplorer : undefined}
-              />
+              <ExplorerDrawer sessionId={sessionId} onSelect={closeNarrowExplorer} />
             </div>
           ) : (
             <>
@@ -263,6 +249,7 @@ function GroupBody({ sessionId, groupId }: { sessionId: string; groupId: GroupId
   const panel = usePanel((state) => selectSessionPanel(state, sessionId));
   const group = panel.groups[groupId];
   const activeTab = group.active ? group.tabs.find((item) => item.key === group.active) : undefined;
+  const showLauncher = group.launcher || !activeTab;
 
   return (
     <div
@@ -271,54 +258,17 @@ function GroupBody({ sessionId, groupId }: { sessionId: string; groupId: GroupId
         if (panel.focusedGroup !== groupId) usePanel.getState().focusGroup(sessionId, groupId);
       }}
     >
-      {group.launcher ? (
+      {showLauncher ? (
         <LauncherTab
           key={`${sessionId}:${groupId}:launcher`}
           sessionId={sessionId}
           groupId={groupId}
+          autoFocus={group.launcher}
+          dismissible={group.launcher && (group.tabs.length > 0 || groupId === "secondary")}
         />
-      ) : activeTab ? (
-        <TabContent sessionId={sessionId} tab={activeTab} />
       ) : (
-        <EmptyGroupStage sessionId={sessionId} groupId={groupId} />
+        <TabContent sessionId={sessionId} tab={activeTab} />
       )}
-    </div>
-  );
-}
-
-const HINT_KEYS = new Set(["keys.quick_open", "keys.terminal", "keys.inspector", "keys.palette"]);
-
-/** 空工作区：安静的快捷键指引与常用入口按钮，不放装饰插画。 */
-function EmptyGroupStage({ sessionId, groupId }: { sessionId: string; groupId: GroupId }) {
-  const t = useT();
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 px-6">
-      <dl className="grid w-56 grid-cols-[1fr_auto] gap-x-6 gap-y-2.5 text-xs">
-        {SHORTCUTS.filter((item) => HINT_KEYS.has(item.label)).map((item) => (
-          <Fragment key={item.label}>
-            <dt className="text-text-tertiary">{t(item.label)}</dt>
-            <dd className="text-right text-text-tertiary tabular-nums">{item.keys}</dd>
-          </Fragment>
-        ))}
-      </dl>
-      <div className="flex items-center gap-2">
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() => usePanel.getState().openLauncher(sessionId, groupId)}
-        >
-          <PlusIcon data-icon="inline-start" />
-          {t("nt.open")}
-        </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() => void openNewTerminalTab(sessionId, undefined, { group: groupId })}
-        >
-          <SquareTerminalIcon data-icon="inline-start" />
-          {t("insp.terminal")}
-        </Button>
-      </div>
     </div>
   );
 }

@@ -100,7 +100,7 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
         <span className="truncate text-xs text-muted-foreground">{t("job.desc")}</span>
         {!isDraft && (
           <IconButton label={t("it.refresh")} size="xs" onClick={reload} disabled={loading}>
@@ -109,7 +109,7 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
         {jobs.length === 0 ? (
           <PanelEmpty title={t("job.empty")} />
         ) : (
@@ -118,14 +118,14 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
               <div
                 key={job.job_id}
                 className={cn(
-                  "flex items-center rounded-lg transition-colors",
+                  "flex items-center rounded-xl transition-colors",
                   selected?.job_id === job.job_id ? "bg-accent" : "hover:bg-surface-hover",
                 )}
               >
                 <button
                   type="button"
                   onClick={() => loadOutput(job)}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left"
+                  className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-3 py-2.5 text-left"
                 >
                   <TerminalIcon className={cn("size-4 shrink-0", jobStatusClass(job, true))} />
                   <span className="min-w-0 flex-1">
@@ -163,7 +163,7 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
 
       {selected && (
         <div className="flex max-h-[48%] min-h-36 shrink-0 flex-col border-t border-border-subtle">
-          <div className="flex h-8 shrink-0 items-center justify-between gap-2 px-3 text-xs text-muted-foreground">
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 px-4 text-xs text-muted-foreground">
             <span className="truncate font-mono">
               {selected.job_id} · {t("job.log_tail")}
             </span>

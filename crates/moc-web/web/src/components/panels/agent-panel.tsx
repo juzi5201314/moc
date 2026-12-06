@@ -183,7 +183,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
 
   return (
     <div ref={hostRef} className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-4">
         <button
           type="button"
           onClick={() => focusSubagentInMain(sessionId, agentId)}

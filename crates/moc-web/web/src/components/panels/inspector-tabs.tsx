@@ -45,7 +45,7 @@ function errorText(error: unknown): string {
 
 export function PanelEmpty({ title, hint }: { title: string; hint?: string }) {
   return (
-    <div className="flex flex-col items-center gap-1 px-6 py-16 text-center">
+    <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 py-12 text-center">
       <p className="text-ui text-muted-foreground">{title}</p>
       {hint && <p className="max-w-64 text-xs leading-5 text-balance text-text-tertiary">{hint}</p>}
     </div>
@@ -546,7 +546,7 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
           </IconButton>
         </SectionBar>
       )}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-4">
+      <div className="flex min-h-0 flex-1 flex-col space-y-4 overflow-y-auto px-5 pt-2 pb-4">
         {turns.length === 0 && (
           <PanelEmpty title={t("it.btw_empty")} hint={t("it.btw_empty_hint")} />
         )}
@@ -578,8 +578,8 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
         ))}
         <div ref={endRef} />
       </div>
-      <div className="shrink-0 p-3 pt-0">
-        <div className="flex items-end gap-1.5 rounded-xl bg-code p-1.5">
+      <div className="shrink-0 px-4 pt-2 pb-4">
+        <div className="flex items-end gap-1.5 rounded-2xl bg-code p-2">
           <textarea
             ref={inputRef}
             value={question}

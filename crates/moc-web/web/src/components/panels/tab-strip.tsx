@@ -1,5 +1,6 @@
-// 统一标签条：基于 @dnd-kit 实现组内排序与跨组移动，支持预览/固定、脏标记、中键关闭、
-// 右键菜单、边缘渐隐、溢出搜索下拉与最大化/分屏控制。
+// 统一标签条：h-12 对齐全站顶栏基线，主操作克制降噪；
+// 基于 @dnd-kit 实现组内排序与跨组移动，支持预览/固定、脏标记、中键关闭、右键菜单、
+// 边缘渐隐、按需溢出搜索下拉，并将分屏/快捷操作收纳进面板更多菜单。
 
 import { useDroppable } from "@dnd-kit/core";
 import { horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
@@ -8,16 +9,16 @@ import {
   ChevronDownIcon,
   Maximize2Icon,
   Minimize2Icon,
+  MoreHorizontalIcon,
   PanelRightIcon,
   PinIcon,
   PlusIcon,
-  Rows2Icon,
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
-import { ExplorerToggles } from "@/components/panels/explorer";
+import { ExplorerToggle } from "@/components/panels/explorer";
 import { useTabMeta } from "@/components/panels/registry";
 import {
   Command,
@@ -34,12 +35,20 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { expandTo, setFileRoot } from "@/store/files";
 import { type GroupId, type PanelTab, selectSessionPanel, usePanel } from "@/store/panel";
 import {
+  openNewTerminalTab,
   requestCloseAllTabs,
   requestCloseOtherTabs,
   requestClosePanelTab,
@@ -48,9 +57,10 @@ import {
 } from "@/store/panel-actions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
+import { useUi } from "@/store/ui";
 
 const TAB_BASE =
-  "group/tab relative inline-flex h-7 max-w-40 shrink-0 cursor-default select-none items-center gap-1.5 rounded-md px-2 text-ui transition-colors";
+  "group/tab relative inline-flex h-8 max-w-48 shrink-0 cursor-default select-none items-center gap-2 rounded-lg px-2.5 text-ui transition-colors";
 
 /**
  * 标签条横向滚动管理：
@@ -172,6 +182,7 @@ function SortableTab({
   groupId,
   tab,
   active,
+  groupFocused,
   split,
   registerTab,
   onActivate,
@@ -181,6 +192,7 @@ function SortableTab({
   groupId: GroupId;
   tab: PanelTab;
   active: boolean;
+  groupFocused: boolean;
   split: "none" | "vertical";
   registerTab: (key: string, node: HTMLDivElement | null) => void;
   onActivate: () => void;
@@ -248,7 +260,9 @@ function SortableTab({
           className={cn(
             TAB_BASE,
             active
-              ? "bg-accent text-foreground"
+              ? groupFocused
+                ? "bg-accent font-medium text-foreground"
+                : "bg-accent/55 text-muted-foreground"
               : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
             tab.preview && "italic",
             isDragging && "opacity-35",
@@ -266,7 +280,7 @@ function SortableTab({
             {meta.title}
           </span>
           {meta.badge}
-          <span className="relative flex size-4 shrink-0 items-center justify-center">
+          <span className="relative -mr-0.5 flex size-4 shrink-0 items-center justify-center">
             {tab.pinned ? (
               <button
                 type="button"
@@ -298,7 +312,7 @@ function SortableTab({
                     meta.dirty
                       ? "opacity-0 group-hover/tab:opacity-100"
                       : active
-                        ? "opacity-60 hover:opacity-100"
+                        ? "opacity-45 hover:opacity-100"
                         : "opacity-0 group-hover/tab:opacity-100",
                   )}
                 >
@@ -448,11 +462,13 @@ function TabsOverflowButton({
   sessionId,
   tabs,
   activeKey,
+  size,
   onSelectTab,
 }: {
   sessionId: string;
   tabs: PanelTab[];
   activeKey: string | null;
+  size: "xs" | "sm";
   onSelectTab?: () => void;
 }) {
   const t = useT();
@@ -461,7 +477,7 @@ function TabsOverflowButton({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <span>
-          <IconButton label={t("panel.all_tabs")} size="xs" active={open}>
+          <IconButton label={t("panel.all_tabs")} size={size} active={open}>
             <ChevronDownIcon />
           </IconButton>
         </span>
@@ -494,6 +510,72 @@ function TabsOverflowButton({
   );
 }
 
+/** 面板布局与快捷操作菜单：收敛分屏、快速打开、新建终端与标签管理，保持顶栏安静清爽。 */
+function PanelActionsMenu({
+  sessionId,
+  split,
+  hasTabs,
+  onSelectTab,
+}: {
+  sessionId: string;
+  split: "none" | "vertical";
+  hasTabs: boolean;
+  onSelectTab?: () => void;
+}) {
+  const t = useT();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <span>
+          <IconButton label={t("sb.more")} size="sm">
+            <MoreHorizontalIcon />
+          </IconButton>
+        </span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        <DropdownMenuItem
+          onSelect={() => {
+            if (split === "vertical") usePanel.getState().mergeSplit(sessionId);
+            else usePanel.getState().splitDown(sessionId);
+            onSelectTab?.();
+          }}
+        >
+          {split === "vertical" ? t("panel.merge_split") : t("panel.split_down")}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => useUi.getState().set({ quickOpen: true })}>
+          <span className="flex-1">{t("nt.quick_open")}</span>
+          <span className="font-mono text-2xs text-text-tertiary">Ctrl P</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            void openNewTerminalTab(sessionId);
+            onSelectTab?.();
+          }}
+        >
+          <span className="flex-1">{t("insp.terminal")}</span>
+          <span className="font-mono text-2xs text-text-tertiary">Ctrl `</span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => usePanel.getState().setExplorer(sessionId, "files")}>
+          {t("insp.files")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => usePanel.getState().setExplorer(sessionId, "changes")}>
+          {t("insp.changes")}
+        </DropdownMenuItem>
+        {hasTabs && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => requestCloseAllTabs(sessionId, "primary")}>
+              {t("panel.close_all")}
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function TabStrip({
   sessionId,
   groupId,
@@ -513,13 +595,17 @@ export function TabStrip({
   const panel = usePanel((state) => selectSessionPanel(state, sessionId));
   const group = panel.groups[groupId];
   const isPrimary = groupId === "primary";
+  const groupFocused = panel.split !== "vertical" || panel.focusedGroup === groupId;
   const { setNodeRef } = useDroppable({ id: `group:${groupId}`, data: { groupId } });
   const activeTabKey = group.launcher ? null : group.active;
   const tabOrderKey = group.tabs.map((item) => item.key).join("|");
   const [centerNonce, setCenterNonce] = useState(0);
   const requestCenter = useCallback(() => setCenterNonce((value) => value + 1), []);
   const strip = useTabStripScroll(activeTabKey, tabOrderKey, centerNonce);
-  const showOverflow = group.tabs.length > 1 || strip.overflowing;
+  const middleRef = useRef<HTMLDivElement>(null);
+  const showOverflow = strip.overflowing || group.tabs.length >= 4;
+  const showAddButton = !isPrimary || group.tabs.length > 0 || explorerCovering;
+  const btnSize = isPrimary ? "sm" : "xs";
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: 双击标签条空白处切换最大化
@@ -530,6 +616,7 @@ export function TabStrip({
         if (
           isPrimary &&
           (event.target === event.currentTarget ||
+            event.target === middleRef.current ||
             event.target === strip.scrollRef.current ||
             event.target === strip.contentRef.current)
         ) {
@@ -537,101 +624,101 @@ export function TabStrip({
         }
       }}
       className={cn(
-        "flex shrink-0 items-center gap-1 px-2 transition-colors",
-        isPrimary ? "h-11" : "h-9",
+        "flex shrink-0 items-center px-3 transition-colors",
+        isPrimary ? "h-12 gap-1.5" : "h-10 gap-1 border-t border-border-subtle",
         isDropTarget && "bg-accent/50",
       )}
     >
-      {isPrimary && (
-        <>
-          <ExplorerToggles sessionId={sessionId} />
-          <div className="mx-0.5 h-4 w-px shrink-0 bg-border-subtle" />
-        </>
-      )}
+      {isPrimary && <ExplorerToggle sessionId={sessionId} />}
 
-      <div
-        ref={strip.scrollRef}
-        data-slot="tab-strip-scroll"
-        className={cn(
-          "flex min-w-0 flex-1 items-center overflow-x-auto overscroll-x-contain [scrollbar-width:none]",
-          strip.mask,
-        )}
-      >
-        <div ref={strip.contentRef} className="flex w-max items-center gap-0.5">
-          <SortableContext
-            items={group.tabs.map((item) => item.key)}
-            strategy={horizontalListSortingStrategy}
-          >
-            {group.tabs.map((tab) => (
-              <SortableTab
-                key={tab.key}
-                sessionId={sessionId}
-                groupId={groupId}
-                tab={tab}
-                active={activeTabKey === tab.key}
-                split={panel.split}
-                registerTab={strip.registerTab}
-                onActivate={requestCenter}
-                onSelectTab={onSelectTab}
-              />
-            ))}
-          </SortableContext>
-        </div>
-      </div>
-
-      {/* `+` 固定在滚动区右侧外，无论打开多少标签都始终可点击、不被滚出视野。 */}
-      <div className="flex shrink-0 items-center gap-0.5">
-        <IconButton
-          label={t("nt.open")}
-          size="xs"
-          active={group.launcher}
-          onClick={() => {
-            if (explorerCovering && group.launcher) {
-              usePanel.getState().openLauncher(sessionId, groupId);
-            } else {
-              usePanel.getState().toggleLauncher(sessionId, groupId);
-            }
-            onSelectTab?.();
-          }}
+      {/* 标签流与 `+`：未溢出时 `+` 自然紧贴末标签，溢出时自动固定在滚动区右缘。 */}
+      <div ref={middleRef} className="flex min-w-0 flex-1 items-center gap-1">
+        <div
+          ref={strip.scrollRef}
+          data-slot="tab-strip-scroll"
+          className={cn(
+            "flex min-w-0 max-w-full items-center overflow-x-auto overscroll-x-contain [scrollbar-width:none]",
+            strip.mask,
+          )}
         >
-          <PlusIcon />
-        </IconButton>
+          <div ref={strip.contentRef} className="flex w-max items-center gap-1">
+            <SortableContext
+              items={group.tabs.map((item) => item.key)}
+              strategy={horizontalListSortingStrategy}
+            >
+              {group.tabs.map((tab) => (
+                <SortableTab
+                  key={tab.key}
+                  sessionId={sessionId}
+                  groupId={groupId}
+                  tab={tab}
+                  active={activeTabKey === tab.key}
+                  groupFocused={groupFocused}
+                  split={panel.split}
+                  registerTab={strip.registerTab}
+                  onActivate={requestCenter}
+                  onSelectTab={onSelectTab}
+                />
+              ))}
+            </SortableContext>
+          </div>
+        </div>
+
+        {showAddButton && (
+          <IconButton
+            label={t("nt.open")}
+            size={btnSize}
+            active={group.launcher}
+            className="shrink-0"
+            onClick={() => {
+              if (explorerCovering && group.launcher) {
+                usePanel.getState().openLauncher(sessionId, groupId);
+              } else {
+                usePanel.getState().toggleLauncher(sessionId, groupId);
+              }
+              onSelectTab?.();
+            }}
+          >
+            <PlusIcon />
+          </IconButton>
+        )}
+
         {showOverflow && (
           <TabsOverflowButton
             sessionId={sessionId}
             tabs={group.tabs}
             activeKey={activeTabKey}
+            size={btnSize}
             onSelectTab={() => {
               requestCenter();
               onSelectTab?.();
             }}
           />
         )}
+      </div>
+
+      {/* 窗口控制区：与主舞台顶栏右端对称，仅放 3 个安静按钮。 */}
+      <div className="flex shrink-0 items-center gap-0.5">
         {isPrimary ? (
           <>
             <IconButton
-              label={panel.split === "vertical" ? t("panel.merge_split") : t("panel.split_down")}
-              size="xs"
-              active={panel.split === "vertical"}
-              onClick={() => {
-                usePanel.getState().splitDown(sessionId);
-                onSelectTab?.();
-              }}
-            >
-              <Rows2Icon />
-            </IconButton>
-            <IconButton
               label={panel.maximized ? t("panel.restore") : t("panel.maximize")}
-              size="xs"
+              size="sm"
               active={panel.maximized}
               onClick={() => usePanel.getState().setMaximized(sessionId)}
             >
               {panel.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
             </IconButton>
+            <PanelActionsMenu
+              sessionId={sessionId}
+              split={panel.split}
+              hasTabs={group.tabs.length > 0}
+              onSelectTab={onSelectTab}
+            />
             <IconButton
               label={t("insp.close")}
               shortcut="Alt R"
-              size="xs"
+              size="sm"
               onClick={() => usePanel.getState().setOpen(sessionId, false)}
             >
               <PanelRightIcon />
