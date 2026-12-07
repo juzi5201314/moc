@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { useConnection } from "@/store/connection";
 import { setDraftCwd } from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
 import { allSessions, useSessions, workspaceName } from "@/store/sessions";
@@ -26,13 +27,18 @@ function WorkspaceSwitch({ sessionId }: { sessionId: string }) {
   const t = useT();
   const cwd = useTranscript((state) => state.bySession[sessionId]?.info.cwd ?? "");
   const workspaces = usePrefs((state) => state.workspaces);
+  const defaultWorkspace = useConnection((state) => state.config?.default_workspace);
   const list = useSessions((state) => state.list);
   const extra = useSessions((state) => state.extra);
   const isDraft = sessionId === "draft-session";
 
-  // 手动添加的目录在前，其余按最近会话出现的顺序去重。
+  // 手动添加的目录在前，其后为内置工作区与会话目录。
   const dirs = [
-    ...new Set([...workspaces, ...allSessions({ list, extra }).map((session) => session.cwd)]),
+    ...new Set([
+      ...workspaces,
+      ...(defaultWorkspace ? [defaultWorkspace] : []),
+      ...allSessions({ list, extra }).map((session) => session.cwd),
+    ]),
   ].filter(Boolean);
 
   const addDirectory = () =>

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: ff259e1d759f9177
+// schema sha256: 5b2b42b91fc5d4f9
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2660,6 +2660,10 @@ export interface ConfigGetResult {
    * 最近主动选择且在当前配置可用的完整模型 selector；供新会话使用。
    */
   default_model?: string | null;
+  /**
+   * 内置默认工作区路径（用户主目录下的 `MocProject`）；缺少主目录时为空。
+   */
+  default_workspace?: string | null;
   /**
    * 特性开关快照（`[features]` 覆盖合成后的有效状态）；旧报文没有时按注册表默认。
    */

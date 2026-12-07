@@ -19,3 +19,8 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     }
     std::env::var_os("HOME").map(PathBuf::from)
 }
+
+/// 返回用户主目录下的内置默认工作区路径。
+pub(crate) fn default_workspace(home: &std::path::Path) -> PathBuf {
+    home.join("MocProject")
+}

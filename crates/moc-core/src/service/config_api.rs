@@ -1,6 +1,7 @@
 //! 配置快照协议投影。
 
 use super::Core;
+use crate::paths::default_workspace;
 use crate::service::to_rpc;
 use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
@@ -81,6 +82,11 @@ pub(super) async fn config_get(
         }],
         default_agent: Some("moc".into()),
         cwd: config.cwd.to_string_lossy().into_owned(),
+        default_workspace: config
+            .user_home
+            .as_deref()
+            .map(default_workspace)
+            .map(|path| path.to_string_lossy().into_owned()),
         fusion,
         features: config.features,
         language: Some(config.language.clone()),

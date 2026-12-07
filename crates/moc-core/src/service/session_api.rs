@@ -8,6 +8,8 @@ use super::mode;
 use super::operation::{OperationContext, OperationGuard};
 use super::plugin_events;
 use super::prompt;
+use crate::error::CoreError;
+use crate::paths::default_workspace;
 use crate::service::invalid_params;
 use crate::service::to_rpc;
 use crate::session::TranscriptEntryId;
@@ -29,19 +31,31 @@ use moc_protocol::methods::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+fn ensure_default_workspace(cwd: &Path, default_workspace: Option<&Path>) -> std::io::Result<()> {
+    if default_workspace == Some(cwd) {
+        std::fs::create_dir_all(cwd)?;
+    }
+    Ok(())
+}
 
 pub(super) async fn session_new(
     core: &Core,
     ctx: RequestContext,
     params: SessionNewParams,
 ) -> Result<SessionInfo, RpcError> {
+    let config = core.inner.config();
+    let default_workspace = config.user_home.as_deref().map(default_workspace);
     let cwd = params
         .cwd
         .as_deref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| core.inner.config().cwd.clone());
+        .unwrap_or_else(|| config.cwd.clone());
+    ensure_default_workspace(&cwd, default_workspace.as_deref())
+        .map_err(CoreError::Io)
+        .map_err(to_rpc)?;
     let cwd = std::fs::canonicalize(&cwd)
         .map_err(|error| invalid_params(t!("core.err.cwd_invalid", error = error).into_owned()))?;
     let config = core.inner.project_config(&cwd).map_err(to_rpc)?;
@@ -920,4 +934,31 @@ pub(super) async fn session_plan_approve(
     let inner = Arc::clone(&core.inner);
     core.run_operation(cancel, mode::run_plan_approve(inner, op, guard, params))
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_default_workspace;
+    use crate::paths::default_workspace;
+    use std::fs;
+
+    #[test]
+    fn default_workspace_is_created_only_at_its_path_and_keeps_existing_files() {
+        let root = tempfile::tempdir().expect("临时目录");
+        let workspace = default_workspace(&root.path().join("home"));
+        ensure_default_workspace(&workspace, Some(&workspace)).expect("创建默认工作区");
+        assert!(workspace.is_dir());
+
+        let existing_file = workspace.join("keep.txt");
+        fs::write(&existing_file, "保留").expect("写入现有文件");
+        ensure_default_workspace(&workspace, Some(&workspace)).expect("重用默认工作区");
+        assert_eq!(
+            fs::read_to_string(existing_file).expect("读取现有文件"),
+            "保留"
+        );
+
+        let other = root.path().join("other");
+        ensure_default_workspace(&other, Some(&workspace)).expect("忽略其他路径");
+        assert!(!other.exists());
+    }
 }

@@ -219,6 +219,7 @@ export function WorkspaceSidebar() {
   const list = useSessions((state) => state.list);
   const extra = useSessions((state) => state.extra);
   const workspaces = usePrefs((state) => state.workspaces);
+  const defaultWorkspace = useConnection((state) => state.config?.default_workspace);
   const orderByCwd = useSessionMeta((state) => state.orderByCwd);
   const workspaceOrder = useSessionMeta((state) => state.workspaceOrder);
   const recentWorkspaces = useSessionMeta((state) => state.recentWorkspaces);
@@ -291,13 +292,22 @@ export function WorkspaceSidebar() {
     () =>
       groupWorkspaces(
         [...Object.values(extra), ...list],
-        workspaces,
+        [...workspaces, ...(defaultWorkspace ? [defaultWorkspace] : [])],
         query,
         orderByCwd,
         workspaceOrder,
         recentWorkspaces,
       ),
-    [list, extra, workspaces, query, orderByCwd, workspaceOrder, recentWorkspaces],
+    [
+      list,
+      extra,
+      workspaces,
+      defaultWorkspace,
+      query,
+      orderByCwd,
+      workspaceOrder,
+      recentWorkspaces,
+    ],
   );
   const groupCwds = groups.map((group) => group.cwd);
   const canDragWorkspaces = !query.trim() && groups.length > 1;
@@ -557,7 +567,9 @@ export function WorkspaceSidebar() {
                           </IconButton>
                           <WorkspaceMenu
                             cwd={group.cwd}
-                            removable={workspaces.includes(group.cwd)}
+                            removable={
+                              workspaces.includes(group.cwd) && group.cwd !== defaultWorkspace
+                            }
                             sessionCount={group.sessions.length}
                           />
                         </div>

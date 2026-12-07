@@ -101,6 +101,20 @@ afterEach(() => {
   vi.mocked(prefsMock.state.set).mockImplementation(prefsMock.update);
 });
 
+it("新草稿默认使用 MocProject，并保留活动会话和手动工作区优先级", () => {
+  useConnection.setState({
+    config: { ...config, default_workspace: "/home/user/MocProject" },
+  });
+  expect(createQuickSession().cwd).toBe("/home/user/MocProject");
+
+  prefsMock.state.workspaces = ["/workspace/saved"];
+  expect(createQuickSession().cwd).toBe("/workspace/saved");
+
+  useTranscript.getState().ensureView(previous);
+  useTabs.getState().add(previous.id);
+  expect(createQuickSession().cwd).toBe(previous.cwd);
+});
+
 it("侧栏在手动发送时上提会话，自动生成的提示保持原位", async () => {
   const newer = { ...previous, id: "newer", updated_at_ms: 10 };
   vi.mocked(rpc.call).mockImplementation(async (method) => {

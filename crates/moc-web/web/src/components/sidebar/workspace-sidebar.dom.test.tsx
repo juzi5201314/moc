@@ -5,7 +5,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import type { PlaygroundSessionSummary } from "@/lib/image-playground-api";
 import { rpc } from "@/protocol/client";
-import type { SessionInfo } from "@/protocol/types";
+import type { ConfigGetResult, SessionInfo } from "@/protocol/types";
+import { useConnection } from "@/store/connection";
 import { useImagePlayground } from "@/store/image-playground";
 import { useLayout } from "@/store/layout";
 import { usePrefs } from "@/store/prefs";
@@ -37,6 +38,7 @@ const initialTranscript = useTranscript.getState();
 const initialPlayground = useImagePlayground.getState();
 const initialLayout = useLayout.getState();
 const initialPrefs = usePrefs.getState();
+const initialConnection = useConnection.getState();
 afterEach(() => {
   cleanup();
   localStorage.removeItem(SESSION_ORDER_KEY);
@@ -47,6 +49,7 @@ afterEach(() => {
   localStorage.removeItem(RECENT_WORKSPACES_KEY);
   localStorage.removeItem("moc-web-layout-v4");
   useLayout.setState(initialLayout, true);
+  useConnection.setState(initialConnection, true);
   usePrefs.setState(initialPrefs, true);
   useSessionMeta.setState({
     orderByCwd: {},
@@ -99,6 +102,26 @@ it("工作区默认收起，展开与收起按目录持久化并在刷新后恢�
   await reload();
   expect(expanded("moc")).toBe("false");
   expect(expanded("other")).toBe("true");
+});
+
+it("侧栏展示内置 MocProject 工作区，但不提供移除操作", () => {
+  const config: ConfigGetResult = {
+    models: [],
+    agents: [],
+    cwd: "/repo",
+    default_workspace: "/home/user/MocProject",
+  };
+  useConnection.setState({ config });
+  usePrefs.setState({ workspaces: ["/home/user/MocProject"] });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+
+  expect(sidebar.getByRole("button", { name: "MocProject" })).toBeTruthy();
+  fireEvent.click(sidebar.getByRole("button", { name: "Workspace actions" }));
+  expect(sidebar.queryByRole("menuitem", { name: "Remove" })).toBeNull();
 });
 
 it("会话栏内可打开搜索，并在退出搜索后恢复焦点", () => {

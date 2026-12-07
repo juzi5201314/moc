@@ -54,6 +54,9 @@ pub struct ConfigGetResult {
     pub default_agent: Option<String>,
     /// core 的当前工作目录（`session/new` 不带 `cwd` 时用它）。
     pub cwd: String,
+    /// 内置默认工作区路径（用户主目录下的 `MocProject`）；缺少主目录时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workspace: Option<String>,
     /// `[models.fusion]` 配置的组合；两侧都配置时才有值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fusion: Option<FusionPair>,
@@ -181,6 +184,7 @@ mod tests {
             }],
             default_agent: Some("build".into()),
             cwd: "/home/soeur/project/moc".into(),
+            default_workspace: Some("/home/soeur/MocProject".into()),
             fusion: Some(FusionPair {
                 lead: "deepseek-flash:max".into(),
                 sidekick: "deepseek-flash:off".into(),
@@ -198,6 +202,7 @@ mod tests {
                 "agents": [{ "id": "build", "display_name": "Build" }],
                 "default_agent": "build",
                 "cwd": "/home/soeur/project/moc",
+                "default_workspace": "/home/soeur/MocProject",
                 "fusion": {"lead": "deepseek-flash:max", "sidekick": "deepseek-flash:off"},
                 "features": {"clm": true, "ptc": true, "workflow": true, "plugins": true, "mcp": true, "skills": true, "web_fetch": true, "browser": true, "report": false},
                 "language": "zh"

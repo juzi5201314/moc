@@ -687,7 +687,14 @@ export function createQuickSession(targetCwd?: string): SessionInfo {
   const { list } = useSessions.getState();
   const { workspaces, permission } = usePrefs.getState();
   const config = useConnection.getState().config;
-  const cwd = targetCwd ?? activeInfo?.cwd ?? workspaces[0] ?? list[0]?.cwd ?? config?.cwd ?? "";
+  const cwd =
+    targetCwd ??
+    activeInfo?.cwd ??
+    workspaces[0] ??
+    list[0]?.cwd ??
+    config?.default_workspace ??
+    config?.cwd ??
+    "";
   // 新会话采用 core 的最近选择，打开旧会话不会改变它。
   const model = config?.default_model;
   const fast = activeInfo?.fast_mode ?? false;

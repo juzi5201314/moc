@@ -701,6 +701,7 @@ impl AgentService for ScriptedService {
             agents: state.agents.clone(),
             default_agent: state.default_agent.clone(),
             cwd: state.cwd.clone(),
+            default_workspace: None,
             fusion: None,
             features: moc_protocol::features::FeatureStates::defaults(),
             language: None,
