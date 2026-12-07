@@ -759,14 +759,18 @@ function SessionRow({
 }) {
   const t = useT();
   const statusSummary = useSessions((state) => state.statuses[session.id]);
-  const running = useTranscript(
-    (state) =>
-      Boolean(state.activity[session.id]?.running) ||
-      statusSummary?.state === "running" ||
-      statusSummary?.state === "waiting_interaction",
+  // 切走后详细事件可能已解除订阅，后台条目由全局摘要驱动。
+  const runningInView = useTranscript(
+    (state) => active && Boolean(state.activity[session.id]?.running),
   );
-  const attention = useTranscript(
-    (state) => attentionCount(state, session.id, session.pending_plans ?? 0, statusSummary) > 0,
+  const running =
+    runningInView ||
+    statusSummary?.state === "running" ||
+    statusSummary?.state === "waiting_interaction";
+  const attention = useTranscript((state) =>
+    !active && statusSummary
+      ? (statusSummary.pending_interactions ?? 0) + (statusSummary.pending_plans ?? 0) > 0
+      : attentionCount(state, session.id, session.pending_plans ?? 0, statusSummary) > 0,
   );
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
   const [renaming, setRenaming] = useState<string | null>(null);

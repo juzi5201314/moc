@@ -549,3 +549,52 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   });
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
 });
+
+it("切走后收到后台会话完成状态时停止转圈，并显示未读蓝点", () => {
+  const session: SessionInfo = {
+    id: "s-bg-done",
+    title: "后台回复",
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 100,
+    updated_at_ms: 100,
+  };
+  useSessions.setState({ list: [session] });
+  useTabs.setState({ open: [session.id, "other"], active: session.id });
+  useTranscript.getState().ensureView(session);
+  useTranscript.setState({ activity: { [session.id]: { running: true } } });
+  useSessions.getState().applyStatus({
+    session_id: session.id,
+    version: 1,
+    state: "running",
+    active_operation_id: "op_prompt",
+    active_operation_kind: "prompt",
+  });
+
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
+  const row = sidebar.getByRole("button", { name: "后台回复" }).parentElement;
+  expect(sidebar.getByText("Working")).toBeTruthy();
+  expect(row?.querySelector('[class~="motion-safe:animate-spin"]')).toBeTruthy();
+
+  // 切走后本地对话视图保留旧运行标记，完成时只收到全局状态摘要。
+  act(() => useTabs.setState({ active: "other" }));
+  expect(sidebar.getByText("Working")).toBeTruthy();
+  act(() =>
+    useSessions.getState().applyStatus({ session_id: session.id, version: 2, state: "idle" }),
+  );
+
+  expect(sidebar.queryByText("Working")).toBeNull();
+  expect(row?.querySelector('[class~="motion-safe:animate-spin"]')).toBeNull();
+  expect(row?.querySelector('[data-indicator="unread"]')).toBeTruthy();
+});

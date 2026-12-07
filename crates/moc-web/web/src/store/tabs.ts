@@ -1,6 +1,7 @@
 // 顶部标签页：打开的会话与当前会话，持久化到 localStorage，重连后按顺序重开。
 
 import { create } from "zustand";
+import { routeOf } from "@/lib/route";
 
 const TABS_KEY = "moc-web-tabs";
 
@@ -83,3 +84,10 @@ export const useTabs = create<TabsState>()((set, get) => {
     },
   };
 });
+
+export function isViewingSession(sessionId: string): boolean {
+  return (
+    useTabs.getState().active === sessionId &&
+    (typeof window === "undefined" || routeOf(window.location.pathname) === "agent")
+  );
+}

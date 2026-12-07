@@ -12,6 +12,7 @@ import type {
   SessionStatusSummary,
 } from "@/protocol/types";
 import { applyManualOrder, applySessionOrder, useSessionMeta } from "./session-meta";
+import { isViewingSession } from "./tabs";
 
 /** 本地草稿会话的参数；权限默认沿用上次记忆（初始 `full`），不存在 Default 态。 */
 export type DraftSession = {
@@ -111,8 +112,21 @@ export const useSessions = create<SessionsState>()((set, get) => ({
         : {}),
       pending_plans: summary.pending_plans,
     });
-    const inList = list.some((session) => session.id === summary.session_id);
-    if (inList) {
+    const listed = list.find((session) => session.id === summary.session_id);
+    const known = listed ?? extra[summary.session_id];
+    // 后台回复结束时，侧栏可能只收到全局摘要，没有详细的 prompt_finished 事件。
+    if (
+      known &&
+      !known.parent_session_id &&
+      existing &&
+      (existing.active_operation_kind === "prompt" || existing.active_operation_kind === "retry") &&
+      existing.active_operation_id !== summary.active_operation_id &&
+      summary.state !== "deleted" &&
+      !isViewingSession(summary.session_id)
+    ) {
+      useSessionMeta.getState().markUnread(summary.session_id);
+    }
+    if (listed) {
       set({
         statuses: nextStatuses,
         list: list.map((session) =>

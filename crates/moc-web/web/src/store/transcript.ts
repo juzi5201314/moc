@@ -8,7 +8,6 @@ import { toast } from "sonner";
 import { create } from "zustand";
 import { recordBlockChange } from "@/lib/block-changes";
 import { t } from "@/lib/i18n";
-import { routeOf } from "@/lib/route";
 import {
   appendLocalStatus,
   appendLocalUser,
@@ -41,7 +40,7 @@ import { usePrefs } from "./prefs";
 import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
 import { subscribeSessionUpdate } from "./subscriptions";
-import { useTabs } from "./tabs";
+import { isViewingSession } from "./tabs";
 import { clearThreadScroll } from "./thread-scroll";
 import { useUi } from "./ui";
 import { cancelAllViewReads, cancelViewReads, startViewReads, viewReadSignal } from "./view-reads";
@@ -325,10 +324,7 @@ function shouldMarkUnread(sessionId: string): boolean {
   if (openParent) return false;
   const sessions = useSessions.getState();
   const known = sessions.extra[sessionId] ?? sessions.list.find((item) => item.id === sessionId);
-  if (known?.parent_session_id) return false;
-  const inAgentView =
-    typeof window === "undefined" || routeOf(window.location.pathname) === "agent";
-  return !(inAgentView && useTabs.getState().active === sessionId);
+  return !known?.parent_session_id && !isViewingSession(sessionId);
 }
 
 /** 页面在后台且用户开了通知时，提醒有待处理的请求。 */
