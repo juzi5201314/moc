@@ -328,14 +328,11 @@ export function ChatThread({
 }
 
 type Row =
-  | { kind: "older"; estimate: number }
   | { kind: "turn"; turnId: string; index: number; estimate: number }
   | { kind: "perm"; request: PermissionRequestParams; estimate: number };
 
 function rowKey(row: Row): string {
   switch (row.kind) {
-    case "older":
-      return "older";
     case "turn":
       return `turn:${row.turnId}`;
     case "perm":
@@ -500,17 +497,21 @@ function TranscriptRows({
       ? `turn:${turnKeyAliasRef.current.get(row.turnId) ?? row.turnId}`
       : rowKey(row);
   const gap = compact ? 20 : 32;
-  const paddingStart = compact ? 16 : 32;
+  // 加载入口一旦出现就保留留白，最后一页仅补齐首轮时也不会因入口消失而移动正文。
+  const [historyHeaderHeight, setHistoryHeaderHeight] = useState(() =>
+    view.hasMore ? 40 + gap : 0,
+  );
+  if (view.hasMore && historyHeaderHeight === 0) setHistoryHeaderHeight(40 + gap);
+  const paddingStart = (compact ? 16 : 32) + historyHeaderHeight;
   const paddingEnd = compact ? 32 : 64;
   const rows = useMemo<Row[]>(() => {
     const rows: Row[] = [];
-    if (view.hasMore) rows.push({ kind: "older", estimate: 40 });
     turnIds.forEach((turnId, index) => {
       rows.push({ kind: "turn", turnId, index, estimate: 240 });
     });
     for (const request of permissions) rows.push({ kind: "perm", request, estimate: 160 });
     return rows;
-  }, [view.hasMore, turnIds, permissions]);
+  }, [turnIds, permissions]);
 
   const [initialOffset] = useState(() =>
     resolveInitialScrollOffset(
@@ -552,13 +553,13 @@ function TranscriptRows({
   });
 
   // 向上滚动期间，完全位于视口顶缘之上的已测行若发生异步尺寸变化（如 Mermaid、图片、Widget），
-  // 仍须同步补偿 scrollTop；默认逻辑在 backward 时跳过重测补偿，而 React 改写 style.top 又会抑制
-  // 浏览器原生 overflow-anchor，导致视口内容突然跳变。跨视口顶缘的行仍不补偿（保持展开/流式向下生长）。
+  // 仍须同步补偿 scrollTop。滚动容器关闭原生 overflow-anchor，由虚拟器统一维护位置；
+  // 跨视口顶缘的行仍不补偿（保持展开/流式向下生长）。
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
     const scrollOffset = instance.scrollOffset ?? 0;
     if (mergedPrependKeyRef.current === String(item.key)) {
       mergedPrependKeyRef.current = null;
-      return item.start < scrollOffset;
+      return true;
     }
     if (!instance.itemSizeCache.has(item.key)) {
       return item.start < scrollOffset;
@@ -649,8 +650,6 @@ function TranscriptRows({
 
   const renderRow = (row: Row): ReactNode => {
     switch (row.kind) {
-      case "older":
-        return <LoadOlder sessionId={sessionId} loading={view.loadingOlder} />;
       case "turn": {
         const isLastDialogue = row.turnId === lastDialogueTurnId;
         return (
@@ -696,10 +695,25 @@ function TranscriptRows({
     });
   };
 
+  const virtualItems = virtualizer.getVirtualItems();
+
   return (
-    <ConversationContent className="moc-chat-column gap-0 p-0" onClickCapture={keepViewOnExpand}>
+    <ConversationContent
+      className="moc-chat-column gap-0 p-0"
+      scrollClassName="[overflow-anchor:none]"
+      onClickCapture={keepViewOnExpand}
+    >
       <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-        {virtualizer.getVirtualItems().map((item) => (
+        {/* 加载入口不参与虚拟行锚定，否则触顶分页会一直锚定它并连续加载所有旧页。 */}
+        {view.hasMore && (rows.length === 0 || virtualItems[0]?.index === 0) && (
+          <div
+            className="absolute left-0 w-full"
+            style={{ top: paddingStart - historyHeaderHeight }}
+          >
+            <LoadOlder sessionId={sessionId} loading={view.loadingOlder} />
+          </div>
+        )}
+        {virtualItems.map((item) => (
           <div
             key={item.key}
             data-index={item.index}
@@ -721,12 +735,12 @@ function LoadOlder({ sessionId, loading }: { sessionId: string; loading: boolean
   const { scrollRef } = useStickToBottomContext();
   const sentinel = useRef<HTMLDivElement>(null);
 
-  const load = () => {
+  const load = useCallback(() => {
     if (loading) return;
     void loadOlder(sessionId).catch((error) =>
       toast.error(t("th.history_failed", { error: errorText(error) })),
     );
-  };
+  }, [loading, sessionId, t]);
 
   useEffect(() => {
     const node = sentinel.current;
@@ -738,7 +752,7 @@ function LoadOlder({ sessionId, loading }: { sessionId: string; loading: boolean
     );
     observer.observe(node);
     return () => observer.disconnect();
-  });
+  }, [load, scrollRef]);
 
   return (
     <div ref={sentinel} className="flex justify-center">

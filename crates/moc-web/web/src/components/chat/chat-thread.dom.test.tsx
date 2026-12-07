@@ -11,7 +11,11 @@ import * as fileActions from "@/store/files";
 import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
 import { useSessions } from "@/store/sessions";
-import { getThreadScroll, resolveInitialScrollOffset } from "@/store/thread-scroll";
+import {
+  getThreadScroll,
+  resolveInitialScrollOffset,
+  saveThreadScroll,
+} from "@/store/thread-scroll";
 import { attentionCount, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { ChatThread } from "./chat-thread";
@@ -1583,20 +1587,16 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
     expect(saved.measurements.some((item) => item.size === 320)).toBe(true);
 
     // 验证离开期间顶部 prepend 更早轮次时，按 anchorKey 能精准补偿新增高度。
-    const rowsBefore = [
-      { key: "older", estimate: 40 },
-      ...Array.from({ length: 20 }, (_, i) => ({
-        key: `turn:u-${i}`,
-        estimate: 240,
-      })),
-    ];
+    const rowsBefore = Array.from({ length: 20 }, (_, i) => ({
+      key: `turn:u-${i}`,
+      estimate: 240,
+    }));
     const rowsAfterPrepend = [
-      { key: "older", estimate: 40 },
       { key: "turn:older-1", estimate: 240 },
       { key: "turn:older-2", estimate: 240 },
-      ...rowsBefore.slice(1),
+      ...rowsBefore,
     ];
-    const metrics = { gap: 32, paddingStart: 32, paddingEnd: 64 };
+    const metrics = { gap: 32, paddingStart: 104, paddingEnd: 64 };
     const beforeOffset = resolveInitialScrollOffset(rowsBefore, saved, metrics);
     const afterOffset = resolveInitialScrollOffset(rowsAfterPrepend, saved, metrics);
     expect(afterOffset - beforeOffset).toBe(2 * (240 + 32));
@@ -1662,7 +1662,10 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
   expect(getThreadScroll(longInfo.id, false)).toBeUndefined();
 });
 
-it("向上滚动时上方已测行重测同步补偿 scrollTop，且跨页前插合并续接轮不重建行节点", async () => {
+it.each([
+  [true, 240],
+  [false, 0],
+] as const)("向上滚动补偿行高变化并保留跨页续接轮，后续页=%s，偏移=%s", async (hasMore, offset) => {
   vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
   const rowCallbacks = new Map<Element, ResizeObserverCallback>();
   vi.stubGlobal(
@@ -1690,10 +1693,9 @@ it("向上滚动时上方已测行重测同步补偿 scrollTop，且跨页前插
   );
 
   const rowHeights = new Map<string, number>([
-    ["0", 28],
-    ["1", 800],
+    ["0", 800],
+    ["1", 700],
     ["2", 700],
-    ["3", 700],
   ]);
   const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
@@ -1749,18 +1751,18 @@ it("向上滚动时上方已测行重测同步补偿 scrollTop，且跨页前插
       currentScrollTop = top;
     }) as HTMLElement["scrollTo"];
 
-    // 1. 模拟向上滚动（scrollDirection = "backward"）到第 3 轮，此时 row=1（start=92, end=892）完全在视口之上。
+    // 1. 模拟向上滚动（scrollDirection = "backward"）到第 3 轮，此时首轮完全在视口之上。
     currentScrollTop = 1700;
     fireEvent.scroll(scroller);
     currentScrollTop = 1500;
     fireEvent.scroll(scroller);
     scrollToCalls.length = 0;
 
-    // 2. 上方已测行 row=1 发生异步高度变化（800 -> 1050，+250px）：应同步补偿 scrollTop +250。
-    const row1Before = scroller.querySelector<HTMLElement>('[data-index="1"]');
+    // 2. 上方已测首轮发生异步高度变化（800 -> 1050，+250px）：应同步补偿 scrollTop +250。
+    const row1Before = scroller.querySelector<HTMLElement>('[data-index="0"]');
     expect(row1Before).not.toBeNull();
     if (!row1Before) throw new Error("missing row 1");
-    rowHeights.set("1", 1050);
+    rowHeights.set("0", 1050);
     const cb1 = rowCallbacks.get(row1Before);
     expect(cb1).toBeDefined();
     await act(async () => {
@@ -1776,26 +1778,27 @@ it("向上滚动时上方已测行重测同步补偿 scrollTop，且跨页前插
     });
     expect(scrollToCalls.at(-1)).toBe(1750);
 
-    // 3. 滚到 row=1 内部后，loadOlder 前插同一轮的用户块（首轮 id 从 tail-a0 变为 older-u0）：
-    //    row=1 DOM 节点应原位复用，不因换 key 丢缓存导致 1050-240=+810px 的大幅跳动。
-    currentScrollTop = 240;
+    // 3. 滚到首轮内部或顶部后，loadOlder 前插同一轮的用户块（首轮 id 从 tail-a0 变为 older-u0）：
+    //    DOM 节点应原位复用，不因换 key 丢缓存导致 1050-240=+810px 的大幅跳动。
+    currentScrollTop = offset;
     fireEvent.scroll(scroller);
     scrollToCalls.length = 0;
     await act(async () => {
       useTranscript.getState().mutate(splitInfo.id, (draft) => {
+        draft.hasMore = hasMore;
         draft.blocks = [
           { kind: "user", id: "older-u0", text: "前插的提问", images: [], atMs: 0 },
           ...draft.blocks,
         ];
       });
     });
-    const row1After = scroller.querySelector<HTMLElement>('[data-index="1"]');
+    const row1After = scroller.querySelector<HTMLElement>('[data-index="0"]');
     expect(row1After).toBe(row1Before);
     expect(scrollToCalls).toEqual([]);
 
     // 4. 模拟浏览器先执行 rAF 再执行 ResizeObserver：补回用户块使该行增高 +110px，合并标记仍须生效。
     act(() => vi.advanceTimersToNextFrame());
-    rowHeights.set("1", 1160);
+    rowHeights.set("0", 1160);
     await act(async () => {
       cb1?.(
         [
@@ -1807,7 +1810,7 @@ it("向上滚动时上方已测行重测同步补偿 scrollTop，且跨页前插
         {} as ResizeObserver,
       );
     });
-    expect(scrollToCalls.at(-1)).toBe(350);
+    expect(scrollToCalls.at(-1)).toBe(offset + 110);
 
     thread.unmount();
     const saved = getThreadScroll(splitInfo.id, false);
@@ -1821,5 +1824,83 @@ it("向上滚动时上方已测行重测同步补偿 scrollTop，且跨页前插
       Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
     }
     useTranscript.getState().drop(splitInfo.id);
+  }
+});
+
+it.each([true, false])("快速上滚触顶后前插历史仍锚定原正文，后续页=%s", async (hasMore) => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.hasAttribute("data-index") ? 240 : 600;
+  });
+  const pageInfo = { ...info, id: "top-prepend-session" };
+  const view = createView(pageInfo);
+  view.hasMore = hasMore;
+  view.blocks = Array.from({ length: 10 }, (_, i) => [
+    { kind: "user" as const, id: `u-${i}`, text: `提问 ${i}`, images: [], atMs: i },
+    { kind: "text" as const, id: `a-${i}`, text: `回复 ${i}` },
+  ]).flat();
+  useTranscript.setState({ bySession: { [pageInfo.id]: view } });
+  saveThreadScroll(pageInfo.id, false, {
+    atBottom: false,
+    offset: 0,
+    viewportHeight: 600,
+    measurements: [],
+  });
+  const thread = render(<ChatThread sessionId={pageInfo.id} />, { wrapper: TooltipProvider });
+  try {
+    const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+    if (!scroller) throw new Error("缺少滚动容器");
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 600, configurable: true },
+      scrollHeight: { value: 6000, configurable: true },
+    });
+    scroller.scrollTo = ((options: ScrollToOptions) => {
+      scroller.scrollTop = options.top ?? 0;
+    }) as HTMLElement["scrollTo"];
+    fireEvent.scroll(scroller);
+    // 同时覆盖挂载后重同步才得知还有旧页的情况，加载入口仍须获得独立留白。
+    if (!hasMore) {
+      await act(async () => {
+        useTranscript.getState().mutate(pageInfo.id, (draft) => {
+          draft.hasMore = true;
+        });
+      });
+    }
+    const originalRow = thread.getByText("提问 0").closest<HTMLElement>("[data-index]");
+    if (!originalRow) throw new Error("缺少正文行");
+    const before = Number.parseFloat(originalRow.style.top) - scroller.scrollTop;
+    await act(async () => {
+      useTranscript.getState().mutate(pageInfo.id, (draft) => {
+        draft.hasMore = hasMore;
+        draft.blocks = [
+          { kind: "user", id: "older-u", text: "旧提问", images: [], atMs: -1 },
+          { kind: "text", id: "older-a", text: "旧回复" },
+          ...draft.blocks,
+        ];
+      });
+    });
+    const after = Number.parseFloat(originalRow.style.top) - scroller.scrollTop;
+    expect(after).toBe(before);
+    if (hasMore) expect(scroller.scrollTop).toBeGreaterThan(200);
+  } finally {
+    thread.unmount();
+    useTranscript.getState().drop(pageInfo.id);
   }
 });
