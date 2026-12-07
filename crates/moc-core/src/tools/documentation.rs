@@ -265,9 +265,47 @@ fn render_index(
             include_sketch,
         ) {
             let _ = writeln!(text, "- tool://{}: {}", topic.name(), topic.summary());
+            if topic == Topic::Agents
+                && catalog.scope.permits("spawn_agent")
+                && !catalog.scope.roles.is_empty()
+            {
+                for (role, description) in &catalog.scope.roles {
+                    let brief = compact_role_description(description);
+                    if brief.is_empty() {
+                        let _ = writeln!(text, "  - {role}");
+                    } else {
+                        let _ = writeln!(text, "  - {role}: {brief}");
+                    }
+                }
+            }
         }
     }
     text
+}
+/// 折叠常驻角色摘要里的多余空白并对异常超长描述截断，避免单个插件角色撑爆系统前缀。
+fn compact_role_description(description: &str) -> String {
+    const MAX_CHARS: usize = 200;
+    let mut collapsed = String::new();
+    let mut count = 0usize;
+    for word in description.split_whitespace() {
+        if !collapsed.is_empty() {
+            if count + 1 >= MAX_CHARS {
+                collapsed.push('…');
+                return collapsed;
+            }
+            collapsed.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= MAX_CHARS {
+                collapsed.push('…');
+                return collapsed;
+            }
+            collapsed.push(ch);
+            count += 1;
+        }
+    }
+    collapsed
 }
 
 /// resource/* 与模型工具使用相同的目录快照和权限视图。

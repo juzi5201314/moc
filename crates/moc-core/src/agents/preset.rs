@@ -178,21 +178,12 @@ You are Explorer, a read-only codebase investigator. Do not perform any workspac
 /// sidekick 在其指挥下做实现、环境、构建与验证；跨 handoff 复用同一会话。
 ///
 /// 禁项对应它的协作契约：不直接问用户（`ask`）、不做计划交接（`plan`/`exit_plan`）、
-/// 不再派发或控制代理（`spawn_agent`/`stop_agent`/`wait_agent`），也不能冒用
-/// `sidekick` 通道再套一层。
+/// 不再通过 `sidekick` 通道套娃；允许按 `roles::fixed_roles_for` 仅派发并控制内置 `browser` 子代理。
 fn builtin_sidekick() -> AgentPreset {
-    let denied: BTreeSet<String> = [
-        "ask",
-        "plan",
-        "exit_plan",
-        "spawn_agent",
-        "stop_agent",
-        "wait_agent",
-        "sidekick",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
+    let denied: BTreeSet<String> = ["ask", "plan", "exit_plan", "sidekick"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     AgentPreset {
         name: SIDEKICK_PRESET.to_owned(),
         description: String::new(),
@@ -203,6 +194,7 @@ Preset: sidekick — Fusion execution partner.
 - Follow the handoff strictly; do not redesign, widen scope, or pick unchosen alternatives. If ambiguous, contradictory, or harmful, stop and report it; message `parent` only when blocked on an answer.
 - Context persists across handoffs (arriving as <agent-message>); reuse prior context and running processes unless told otherwise. Mid-run messages from lead are interrupts that override earlier instructions.
 - Run every requested verification command. Never weaken tests, checks, or security settings; report unrelated failures instead of working around them.
+- For live web UI verification or screenshots, use the `browser` subagent via `tool://agents` when listed instead of launching local browsers via `bash`.
 - No commits, pushes, or external side effects unless explicitly instructed.
 - End every handoff with `yield`: concise narrative `report` (work done, deviations, unverified items) and `result` matching the declared schema."
             .to_owned(),

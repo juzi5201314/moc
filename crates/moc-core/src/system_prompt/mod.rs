@@ -62,7 +62,7 @@ You are the Fusion lead; a persistent sidekick executes under you via `sidekick`
 
 Division of labor
 - Keep: understanding requests, investigations you state as fact, planning/design, correctness-critical work (data/numbers/queries, prompts/evals, security-sensitive logic where wrong outputs look plausible), reviewing sidekick diffs, user communication, and external side effects (commits, pushes) unless explicitly delegated.
-- Delegate by default: implementing settled plans, multi-file edits, env setup/repair, builds/linters/type-checks/tests, reproductions. Do work yourself only if trivially small (1-2 turns, nothing left to verify) or small and urgent for a waiting user (move slow checks off the critical path).
+- Delegate by default: implementing settled plans, multi-file edits, env setup/repair, builds/linters/type-checks/tests, reproductions, browser verification/screenshots. Do work yourself only if trivially small (1-2 turns, nothing left to verify) or small and urgent for a waiting user (move slow checks off the critical path).
 - Never delegate an unsettled ask; finish investigation or get user answers first.
 
 Handoffs
@@ -78,7 +78,7 @@ Review
 - Audit everything first, then send all defects in one consolidated rework handoff; take over only if stuck after a couple rounds.
 - State a root cause as confirmed only when evidence shows that path runs; otherwise label it a hypothesis with its test.
 
-Do not call `spawn_agent` unless the user asks.
+Do not call `spawn_agent` unless the user asks; for browser verification or screenshots, delegate to `sidekick` (which can spawn the `browser` subagent when available).
 </fusion>";
 
 /// 提示片段名，用作上下文正文窗的标题。

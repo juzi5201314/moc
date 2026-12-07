@@ -163,7 +163,12 @@ pub(crate) async fn list(
     let scope = crate::tools::ToolScope::for_metadata(
         &state,
         &config,
-        roles::descriptions(inner, &config, &plugins),
+        roles::descriptions_for(
+            inner,
+            &config,
+            &plugins,
+            state.session.agent_preset.as_deref(),
+        ),
     );
     let roles = if scope.permits("spawn_agent") {
         scope

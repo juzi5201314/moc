@@ -40,7 +40,12 @@ pub(crate) async fn tools(
         crate::tools::ToolScope::for_metadata(
             &state,
             &config,
-            crate::agents::roles::descriptions(inner, &config, &plugins),
+            crate::agents::roles::descriptions_for(
+                inner,
+                &config,
+                &plugins,
+                state.session.agent_preset.as_deref(),
+            ),
         ),
         &plugin_tools,
     ))
@@ -211,7 +216,12 @@ async fn snapshot(
             crate::tools::ToolScope::for_session(
                 &state,
                 &config,
-                crate::agents::roles::descriptions(inner, &config, &plugins),
+                crate::agents::roles::descriptions_for(
+                    inner,
+                    &config,
+                    &plugins,
+                    state.session.agent_preset.as_deref(),
+                ),
             ),
         )
     };

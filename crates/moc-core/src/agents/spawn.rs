@@ -90,7 +90,12 @@ pub(super) async fn resolve_profile(
             let plugins = inner
                 .project_plugins(Path::new(&parent.session.cwd))
                 .await?;
-            let mut roles = roles::fixed_roles(inner, config, &plugins);
+            let mut roles = roles::fixed_roles_for(
+                inner,
+                config,
+                &plugins,
+                parent.session.agent_preset.as_deref(),
+            );
             let role = roles.remove(&name).ok_or_else(|| {
                 invalid(format!(
                     "unknown or disabled role `{name}`; available roles: {}",
@@ -186,10 +191,10 @@ pub(crate) async fn spawn(
     let parent = parent_snapshot(&inner, &session_id).await?;
     let config = inner.project_config(Path::new(&parent.session.cwd))?;
     let depth = parent.session.delegation_depth + 1;
-    if depth > config.agents.max_depth {
+    let max_depth = roles::max_depth_for(parent.session.agent_preset.as_deref(), &config);
+    if depth > max_depth {
         return Err(invalid(format!(
-            "max delegation depth {} reached; cannot spawn subagents",
-            config.agents.max_depth
+            "max delegation depth {max_depth} reached; cannot spawn subagents"
         )));
     }
     let (model, agent_meta) = resolve_profile(&inner, &parent, &config, spec.profile).await?;

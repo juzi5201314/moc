@@ -268,6 +268,12 @@ async fn fusion_lead_hands_off_to_a_persistent_sidekick() {
         .expect("系统提示");
     assert!(system.contains("<fusion>"), "{system}");
     assert!(
+        system.contains("- tool://agents:")
+            && system.contains("  - browser:")
+            && system.contains("  - explorer:"),
+        "lead 常驻能力目录应直接透出可用角色：{system}"
+    );
+    assert!(
         tool_names(lead_reqs[0]).contains(&"sidekick"),
         "lead 工具表必须含 sidekick"
     );
@@ -309,6 +315,12 @@ async fn fusion_lead_hands_off_to_a_persistent_sidekick() {
         !sidekick_system.contains("<fusion>"),
         "sidekick 不得拿到 lead 契约：{sidekick_system}"
     );
+    assert!(
+        sidekick_system.contains("- tool://agents:")
+            && sidekick_system.contains("  - browser:")
+            && !sidekick_system.contains("  - explorer:"),
+        "sidekick 常驻能力目录应只透出 browser 角色：{sidekick_system}"
+    );
     let woken = sidekick_reqs[1].to_string();
     assert!(woken.contains("HANDOFF_ONE"), "上下文必须跨 handoff 延续");
     assert!(woken.contains("HANDOFF_TWO"), "唤醒消息必须进入上下文");
@@ -342,17 +354,29 @@ async fn fusion_lead_hands_off_to_a_persistent_sidekick() {
         .await
         .expect("sidekick 仍可发现消息工具");
     assert!(documentation.content.unwrap().contains("message_agent"));
-    assert!(
-        harness
-            .client
-            .call::<moc_protocol::ResourceRead>(moc_protocol::ResourceReadParams {
-                session_id: sidekick_id.to_owned(),
-                uri: "tool://spawn_agent".into(),
-                max_bytes: None,
-            })
-            .await
-            .is_err(),
-        "按需读取不能绕过 sidekick 的禁止再委派策略"
+    let spawn_doc = harness
+        .client
+        .call::<moc_protocol::ResourceRead>(moc_protocol::ResourceReadParams {
+            session_id: sidekick_id.to_owned(),
+            uri: "tool://spawn_agent".into(),
+            max_bytes: None,
+        })
+        .await
+        .expect("开启 browser 时 sidekick 应可发现 spawn_agent")
+        .content
+        .unwrap();
+    let spawn_schema = spawn_doc
+        .split("```json\n")
+        .nth(1)
+        .unwrap()
+        .split("\n```")
+        .next()
+        .unwrap();
+    let spawn_schema: Value = serde_json::from_str(spawn_schema).unwrap();
+    assert_eq!(
+        spawn_schema["inputSchema"]["properties"]["role"]["enum"],
+        json!(["browser"]),
+        "sidekick 的 spawn_agent 只允许 browser 角色"
     );
 
     // 普通子代理 inherit 的是 lead 的真实 selector，不是组合写法。
@@ -669,4 +693,204 @@ async fn deferred_agent_documentation_dispatch_and_hooks() {
         "按需读取才获得参数"
     );
     harness.close().await;
+}
+
+/// Fusion sidekick 允许派发内置 `browser` 子代理（即使 `agents.max_depth = 1`），
+/// 禁止派发 `explorer` 等其他角色；未手动指定 `models.roles.browser` 时继承调用者
+/// `sidekick` 的模型而非 lead 模型，手动指定时使用配置模型，关闭 browser 时不可发现。
+#[tokio::test]
+async fn fusion_sidekick_spawns_browser_inheriting_sidekick_model() {
+    let upstream = MockServer::builder().start().await;
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            let system = body["messages"][0]["content"]
+                .as_str()
+                .unwrap_or_default();
+            if system.contains("Preset: browser") {
+                return yield_call("call_browser_yield", "BROWSER_SHOT_OK");
+            }
+            return sidekick_yield_call("SIDEKICK_READY");
+        }
+        if is_subagent_request(body) {
+            return yield_call("call_browser_yield", "BROWSER_OVERRIDE_OK");
+        }
+        let last = body["messages"]
+            .as_array()
+            .and_then(|messages| messages.last());
+        if last.is_some_and(|message| message["role"] == "tool") {
+            return text_response("LEAD_OK");
+        }
+        ResponseTemplate::new(200).set_body_raw(
+            support::tool_stream(vec![(
+                "call_sk",
+                "sidekick",
+                json!({"message": "RUN_CHECK"}),
+            )]),
+            "text/event-stream",
+        )
+    })
+    .await;
+
+    // 1. 默认 roles.browser = "inherit"：sidekick 派发 browser 继承 sidekick 模型。
+    let harness = fusion_harness(&upstream).await;
+    let lead_id = harness.session(moc_protocol::SessionEngine::Standard).await;
+    assert_eq!(
+        harness.prompt(&lead_id, "验收界面").await.message.text(),
+        "LEAD_OK"
+    );
+    let agents = harness
+        .client
+        .call::<AgentList>(AgentListParams {
+            session_id: lead_id.clone(),
+        })
+        .await
+        .unwrap();
+    let sidekick_id = agents
+        .agents
+        .iter()
+        .find(|agent| agent.preset.as_deref() == Some("sidekick"))
+        .expect("sidekick 会话存在")
+        .id
+        .clone();
+
+    let explorer_err = harness
+        .client
+        .call::<AgentSpawn>(AgentSpawnParams {
+            session_id: sidekick_id.clone(),
+            task: "EXPLORE_TASK".into(),
+            title: None,
+            role: "explorer".into(),
+        })
+        .await
+        .expect_err("sidekick 不得派发 explorer 角色");
+    assert!(
+        explorer_err.to_string().contains("unknown or disabled role"),
+        "{explorer_err:?}"
+    );
+
+    let browser = harness
+        .client
+        .call::<AgentSpawn>(AgentSpawnParams {
+            session_id: sidekick_id.clone(),
+            task: "CAPTURE_SCREENSHOT".into(),
+            title: None,
+            role: "browser".into(),
+        })
+        .await
+        .expect("sidekick 应可派发 browser 子代理");
+    assert_eq!(
+        browser.agent.model, "test/gpt-cheap:off",
+        "未手动指定 browser 模型时应继承调用者 sidekick 的模型而非 lead"
+    );
+    assert_eq!(
+        browser.agent.preset.as_deref(),
+        Some("browser"),
+        "派发出的子代理 preset 应为 browser"
+    );
+    wait_children(&harness, &sidekick_id, Some(vec![browser.agent.id]), Some(10)).await;
+    harness.close().await;
+
+    // 2. 手动指定 models.roles.browser 时，sidekick 派发应使用手动模型而非 inherit。
+    let override_harness = fusion_harness(&upstream).await;
+    let project_moc = override_harness.root.path().join("work/.moc");
+    std::fs::create_dir_all(&project_moc).unwrap();
+    std::fs::write(
+        project_moc.join("config.toml"),
+        "[models.roles]\nbrowser='test/gpt-test'\n",
+    )
+    .unwrap();
+    let lead_id = override_harness
+        .session(moc_protocol::SessionEngine::Standard)
+        .await;
+    assert_eq!(
+        override_harness
+            .prompt(&lead_id, "验收界面")
+            .await
+            .message
+            .text(),
+        "LEAD_OK"
+    );
+    let agents = override_harness
+        .client
+        .call::<AgentList>(AgentListParams {
+            session_id: lead_id.clone(),
+        })
+        .await
+        .unwrap();
+    let sidekick_id = agents
+        .agents
+        .iter()
+        .find(|agent| agent.preset.as_deref() == Some("sidekick"))
+        .expect("sidekick 会话存在")
+        .id
+        .clone();
+    let browser = override_harness
+        .client
+        .call::<AgentSpawn>(AgentSpawnParams {
+            session_id: sidekick_id.clone(),
+            task: "CAPTURE_OVERRIDE".into(),
+            title: None,
+            role: "browser".into(),
+        })
+        .await
+        .expect("手动指定模型时 sidekick 仍可派发 browser");
+    assert_eq!(browser.agent.model, "test/gpt-test:off");
+    wait_children(
+        &override_harness,
+        &sidekick_id,
+        Some(vec![browser.agent.id]),
+        Some(10),
+    )
+    .await;
+    override_harness.close().await;
+
+    // 3. 关闭 tools.browser.enabled 时，sidekick 不可发现也不可调用 spawn_agent。
+    let disabled_harness = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "fusion",
+        "fusion",
+        "[providers.test.models.gpt-cheap]\ncontext_window=1000000\nmax_output_tokens=4096\n\
+         [models.fusion]\nlead='test/gpt-test'\nsidekick='test/gpt-cheap'\n\
+         [tools.browser]\nenabled=false\n",
+    )
+    .await;
+    let lead_id = disabled_harness
+        .session(moc_protocol::SessionEngine::Standard)
+        .await;
+    assert_eq!(
+        disabled_harness
+            .prompt(&lead_id, "验收界面")
+            .await
+            .message
+            .text(),
+        "LEAD_OK"
+    );
+    let agents = disabled_harness
+        .client
+        .call::<AgentList>(AgentListParams {
+            session_id: lead_id,
+        })
+        .await
+        .unwrap();
+    let sidekick_id = agents
+        .agents
+        .iter()
+        .find(|agent| agent.preset.as_deref() == Some("sidekick"))
+        .expect("sidekick 会话存在")
+        .id
+        .clone();
+    assert!(
+        disabled_harness
+            .client
+            .call::<moc_protocol::ResourceRead>(moc_protocol::ResourceReadParams {
+                session_id: sidekick_id.clone(),
+                uri: "tool://spawn_agent".into(),
+                max_bytes: None,
+            })
+            .await
+            .is_err(),
+        "关闭 browser 后 sidekick 不应再发现 spawn_agent"
+    );
+    disabled_harness.close().await;
 }

@@ -179,7 +179,12 @@ impl Core {
         let scope = crate::tools::ToolScope::for_metadata(
             &metadata,
             &config,
-            crate::agents::roles::descriptions(&self.inner, &config, &plugins),
+            crate::agents::roles::descriptions_for(
+                &self.inner,
+                &config,
+                &plugins,
+                metadata.session.agent_preset.as_deref(),
+            ),
         );
         let manager = self.inner.project_mcp(cwd).await.map_err(to_rpc)?;
         let snapshot = manager.snapshot().await;
@@ -298,6 +303,7 @@ impl Core {
                     Some(state.session.title.clone()),
                     Some(state.session.updated_at_ms),
                     pending_plans,
+                    state.last_finish_reason.clone(),
                 );
                 let active_op = inner.active_main_operation_id(session_id);
                 match event {

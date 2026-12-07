@@ -395,7 +395,11 @@ impl ToolScope {
         roles: std::collections::BTreeMap<String, String>,
     ) -> Self {
         Self {
-            control_agents: state.session.delegation_depth < config.agents.max_depth,
+            control_agents: crate::agents::roles::can_control_agents(
+                state.session.delegation_depth,
+                state.session.agent_preset.as_deref(),
+                config,
+            ),
             subagent: state.session.is_subagent(),
             fusion: !state.session.is_subagent()
                 && crate::config::model::is_fusion_selector(&state.model),

@@ -166,7 +166,12 @@ pub(super) async fn run_prompt_locked(
     let tool_scope = crate::tools::ToolScope::for_metadata(
         &state_snapshot,
         &project_config,
-        crate::agents::roles::descriptions(&inner, &project_config, &plugins),
+        crate::agents::roles::descriptions_for(
+            &inner,
+            &project_config,
+            &plugins,
+            state_snapshot.session.agent_preset.as_deref(),
+        ),
     );
     let catalog = Arc::new(
         inner
@@ -1095,7 +1100,11 @@ pub(super) async fn run_prompt_locked(
             engine,
             mode,
             permission,
-            allow_agents: state_snapshot.session.delegation_depth < project_config.agents.max_depth,
+            allow_agents: crate::agents::roles::can_control_agents(
+                state_snapshot.session.delegation_depth,
+                state_snapshot.session.agent_preset.as_deref(),
+                &project_config,
+            ),
             subagent,
             user_initiated: agent_meta.is_none() && goal_meta.is_none(),
             goal_round: goal_meta.clone(),

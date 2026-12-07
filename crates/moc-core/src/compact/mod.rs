@@ -165,7 +165,12 @@ pub(crate) async fn model_context(
     let tool_scope = crate::tools::ToolScope::for_session(
         state,
         config,
-        crate::agents::roles::descriptions(inner, config, &plugins),
+        crate::agents::roles::descriptions_for(
+            inner,
+            config,
+            &plugins,
+            state.session.agent_preset.as_deref(),
+        ),
     );
     let effective_caps = inner
         .effective_session_capabilities(&state.session.id, caps)
