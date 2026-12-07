@@ -107,8 +107,8 @@ fn usage_table_aligns_columns_with_units() {
     assert!(lines[2].contains("4m08s"), "工具调用用时：{table}");
     assert!(lines[3].contains("6.0s"), "平均 TTFT = 12s / 2 次：{table}");
     assert!(
-        lines[4].contains("246.9 tok/s"),
-        "TPS 只除生成时间：{table}"
+        lines[4].contains("199.1 tok/s"),
+        "TPS 按模型请求总耗时计算：{table}"
     );
     assert_eq!(lines[5], "", "统计和表格之间留一个空行");
     let table_lines = &lines[6..];
@@ -134,6 +134,12 @@ fn usage_table_aligns_columns_with_units() {
     let total = table_lines.last().expect("合计行");
     assert!(total.trim_start().starts_with("Total"), "{table}");
     assert!(total.contains("15"), "合计行用 total 的调用次数：{table}");
+    for row in [table_lines[2], table_lines[3], *total] {
+        assert!(
+            row.trim_end().ends_with("199.1"),
+            "明细和合计采用相同 TPS 口径：{table}"
+        );
+    }
     // note 渲染时按 71 列折行：换行必须是硬断行，表格才能逐行保持对齐。
     assert_eq!(
         crate::render::wrap::wrap_text(&table, 71),

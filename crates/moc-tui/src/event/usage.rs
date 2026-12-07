@@ -97,7 +97,7 @@ pub(super) fn usage_summary(result: &moc_protocol::SessionUsageResult) -> Vec<St
     if let Some(ttft) = average_ttft(total) {
         rows.push((t!("tui.usage.ttft").into_owned(), format_active(ttft)));
     }
-    if let Some(tps) = usage_tps(total) {
+    if let Some(tps) = total.output_tps() {
         rows.push((t!("tui.usage.tps").into_owned(), format!("{tps:.1} tok/s")));
     }
     let label_width = rows
@@ -242,28 +242,15 @@ pub(super) fn usage_row(summary: &moc_protocol::ModelUsageSummary, label: &str) 
             "—".to_owned()
         },
         average_ttft(summary).map_or_else(|| "—".to_owned(), format_active),
-        usage_tps(summary).map_or_else(|| "—".to_owned(), |tps| format!("{tps:.1}")),
+        summary
+            .output_tps()
+            .map_or_else(|| "—".to_owned(), |tps| format!("{tps:.1}")),
     ]
 }
 
 /// 平均首 token 等待；没有请求上报过首 token 时返回 `None`（旧会话或全部失败）。
 pub(super) fn average_ttft(summary: &moc_protocol::ModelUsageSummary) -> Option<u64> {
     (summary.ttft_calls > 0).then(|| summary.ttft_ms / summary.ttft_calls)
-}
-
-/// 输出速率：优先用生成阶段耗时；没有可拆分数据（旧会话）时退回整段用时。
-pub(super) fn usage_tps(summary: &moc_protocol::ModelUsageSummary) -> Option<f64> {
-    if summary.output_tokens == 0 {
-        return None;
-    }
-    let ms = if summary.gen_ms > 0 {
-        summary.gen_ms
-    } else if summary.ttft_calls == 0 {
-        summary.active_ms
-    } else {
-        return None;
-    };
-    (ms > 0).then(|| summary.output_tokens as f64 * 1000.0 / ms as f64)
 }
 
 /// 时长：毫秒级给毫秒，分钟以上用 `1m02s` / `1h05m`，

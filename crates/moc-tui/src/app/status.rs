@@ -125,29 +125,12 @@ impl App {
         })
     }
 
-    /// 会话累计输出速率（tok/s），与 `/usage` 同源：输出 token 总量除以生成阶段
-    /// 耗时（首 token 等待与工具执行不计入）。没有可拆分数据（旧会话）时退回
-    /// 整段请求用时，与升级前的口径一致。
+    /// 会话累计输出速率（tok/s），与 `/usage` 同源。
     pub fn session_tokens_per_second(&self) -> f64 {
-        let Some(usage) = &self.session_usage else {
-            return 0.0;
-        };
-        let total = &usage.total;
-        if total.output_tokens == 0 {
-            return 0.0;
-        }
-        let ms = if total.gen_ms > 0 {
-            total.gen_ms
-        } else if total.ttft_calls == 0 {
-            total.active_ms
-        } else {
-            return 0.0;
-        };
-        if ms == 0 {
-            0.0
-        } else {
-            total.output_tokens as f64 * 1000.0 / ms as f64
-        }
+        self.session_usage
+            .as_ref()
+            .and_then(|usage| usage.total.output_tps())
+            .unwrap_or_default()
     }
 
     /// todo 完成进度 `(done, total)`。

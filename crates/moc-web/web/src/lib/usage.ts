@@ -1,14 +1,12 @@
 import type { ModelUsageSummary, SessionUsageResult } from "@/protocol/types";
 
-/** 累计输出速率数值（tok/s，保留一位小数）；无输出或耗时无效返回 null。 */
+/** 累计输出速率（tok/s，保留一位小数），按含首 token 等待与压缩摘要的请求总耗时计算。 */
 export function outputTpsValue(summary: ModelUsageSummary | undefined): string | null {
-  if (!summary?.output_tokens) return null;
-  let ms = summary.gen_ms ?? 0;
-  if (ms <= 0 && (summary.ttft_calls ?? 0) === 0) ms = summary.active_ms;
-  return ms > 0 ? ((summary.output_tokens * 1000) / ms).toFixed(1) : null;
+  if (!summary?.output_tokens || summary.active_ms <= 0) return null;
+  return ((summary.output_tokens * 1000) / summary.active_ms).toFixed(1);
 }
 
-/** 与 /usage 共用累计输出速率；旧记录无首 token 采样时沿用请求耗时口径。 */
+/** 格式化用量详情里的累计输出速率。 */
 export function outputTps(summary: ModelUsageSummary): string {
   const value = outputTpsValue(summary);
   return value ? `${value} tok/s` : "—";

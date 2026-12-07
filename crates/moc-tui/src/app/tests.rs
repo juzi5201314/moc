@@ -358,7 +358,7 @@ fn session_usage_is_authoritative_and_ordered() {
     let summary = |output: u64, active_ms: u64| ModelUsageSummary {
         model: "p/m".into(),
         source: moc_protocol::methods::UsageSource::Session,
-        calls: 2,
+        calls: 3,
         input_tokens: 12_000,
         output_tokens: output,
         cached_input_tokens: None,
@@ -367,7 +367,7 @@ fn session_usage_is_authoritative_and_ordered() {
         active_ms,
         ttft_ms: 12_000,
         ttft_calls: 2,
-        gen_ms: active_ms.saturating_sub(12_000),
+        gen_ms: 45_000,
     };
     let usage = |output: u64, active_ms: u64| SessionUsageResult {
         models: Vec::new(),
@@ -378,10 +378,10 @@ fn session_usage_is_authoritative_and_ordered() {
     let first = app.begin_usage_request();
     app.apply_session_usage(first, usage(1_200, 60_000));
     assert_eq!(app.session_tokens(), (12_000, 1_200));
-    // TPS 只除生成阶段（60s - 12s），不把首 token 等待算进去。
-    assert!((app.session_tokens_per_second() - 25.0).abs() < 1e-9);
+    // 两次流式请求（首 token 等待 12s，生成 45s）加一次非流式压缩（3s）。
+    assert!((app.session_tokens_per_second() - 20.0).abs() < 1e-9);
 
-    // 旧会话没有首 token 数据：退回整段用时。
+    // 旧会话缺少首 token 数据时也采用相同口径。
     let mut legacy = usage(1_200, 60_000);
     legacy.total.gen_ms = 0;
     legacy.total.ttft_ms = 0;

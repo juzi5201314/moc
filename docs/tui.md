@@ -73,7 +73,7 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
 | `/compact` | 手动压缩 context |
 | `/context` | 打开 context 占用明细面板 |
 | `/tools` | 查看下一轮请求实际开放给模型的工具列表 |
-| `/usage` | 查看各 model 调用次数、token 用量、缓存命中率、首字延迟与输出速率 |
+| `/usage` | 查看各 model 调用次数、token 用量、缓存命中率、首字延迟与 TPS（总输出 token ÷ 模型请求总耗时，含首 token 等待和压缩摘要请求） |
 | `/debuginfo`、`/session` | 查看工具统计与压缩次数 / session ID、日志路径与存储占用（不发给模型，口径见 [用户侧信息命令](../crates/moc-core/README.md#用户侧信息命令)） |
 | `/export [path]` | 导出 session 历史为 Markdown（自动脱敏常见密钥，不覆盖已有文件） |
 | `/jobs` | 打开后台任务弹窗（`x` 连按两次终止选中任务） |

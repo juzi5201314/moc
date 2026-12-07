@@ -78,10 +78,12 @@ describe("sessionCost", () => {
     );
   });
 
-  it("缓存缺失、零命中和不同耗时下的累计 TPS 保持明确口径", () => {
+  it("缓存缺失区别于零命中，累计 TPS 纳入首 token 等待和压缩请求耗时", () => {
     const summary = {
-      ...row("p/m", "session", 100, 0, 20),
-      active_ms: 3000,
+      ...row("p/m", "session", 100, 0, 25),
+      calls: 2,
+      // 流式输出 20 token 耗时 3s，非流式压缩输出 5 token 耗时 2s。
+      active_ms: 5000,
       ttft_ms: 1000,
       ttft_calls: 1,
       gen_ms: 2000,
@@ -94,10 +96,10 @@ describe("sessionCost", () => {
     expect(
       cacheHitRate({ ...usage, models: [{ ...summary, cached_input_tokens: undefined }] }),
     ).toBe("—");
-    expect(outputTps(summary)).toBe("10.0 tok/s");
-    expect(outputTps({ ...summary, gen_ms: 0 })).toBe("—");
-    expect(formatTpsLabel(summary)).toBe("10.0 tps");
-    expect(formatTpsLabel({ ...summary, gen_ms: 0 })).toBe("— tps");
+    expect(outputTps(summary)).toBe("5.0 tok/s");
+    expect(outputTps({ ...summary, gen_ms: 0 })).toBe("5.0 tok/s");
+    expect(formatTpsLabel(summary)).toBe("5.0 tps");
+    expect(formatTpsLabel({ ...summary, active_ms: 0 })).toBe("— tps");
     expect(formatTpsLabel(undefined)).toBe("— tps");
   });
 });

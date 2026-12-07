@@ -77,6 +77,17 @@ pub struct ModelUsageSummary {
     pub gen_ms: u64,
 }
 
+impl ModelUsageSummary {
+    /// 累计输出速率（tok/s），按模型请求从开始到结束的总耗时计算，
+    /// 包含首 token 等待和非流式压缩摘要请求。
+    pub fn output_tps(&self) -> Option<f64> {
+        if self.output_tokens == 0 || self.active_ms == 0 {
+            return None;
+        }
+        Some(self.output_tokens as f64 * 1000.0 / self.active_ms as f64)
+    }
+}
+
 /// 当前会话的模型用量与全部模型总和
 /// （会话自身 + 未被回退孤立的全部后代会话）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

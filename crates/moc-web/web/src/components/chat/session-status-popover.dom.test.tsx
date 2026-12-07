@@ -98,7 +98,7 @@ describe("会话状态单浮层（原地钻取）", () => {
   it("触发器直接显示 xx tps，原地钻取 Usage 并按 Esc 逐层返回", async () => {
     mount();
     const trigger = screen.getByRole("button", { name: "会话状态" });
-    await waitFor(() => expect(trigger.textContent).toContain("100.0 tps"));
+    await waitFor(() => expect(trigger.textContent).toContain("50.0 tps"));
     expect(trigger.textContent).not.toContain("Session");
     expect(screen.queryByRole("dialog")).toBeNull();
 
@@ -106,7 +106,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     const main = await screen.findByRole("button", { name: "查看本 session 用量" });
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(main.textContent).toContain("0.0%");
-    expect(main.textContent).toContain("100.0/s");
+    expect(main.textContent).toContain("50.0/s");
     expect(main.textContent).toContain("—");
     expect(main.textContent).not.toContain("$0");
 

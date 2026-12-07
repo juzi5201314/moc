@@ -92,7 +92,9 @@ pub(super) fn print_usage(result: &moc_protocol::SessionUsageResult) {
             String::new()
         };
         let ttft = average_ttft(summary).map_or_else(|| "—".to_owned(), format_duration);
-        let tps = usage_tps(summary).map_or_else(|| "—".to_owned(), |tps| format!("{tps:.2}"));
+        let tps = summary
+            .output_tps()
+            .map_or_else(|| "—".to_owned(), |tps| format!("{tps:.2}"));
         // 后代会话的用量行标出来源：Fusion sidekick 与普通子代理。
         let model_label = match summary.source {
             moc_protocol::methods::UsageSource::Sidekick => {
@@ -130,21 +132,6 @@ pub(super) fn print_usage(result: &moc_protocol::SessionUsageResult) {
 
 pub(super) fn average_ttft(summary: &moc_protocol::ModelUsageSummary) -> Option<u64> {
     (summary.ttft_calls > 0).then(|| summary.ttft_ms / summary.ttft_calls)
-}
-
-/// 输出速率：优先用生成阶段耗时；没有可拆分数据（旧会话）时退回整段用时。
-pub(super) fn usage_tps(summary: &moc_protocol::ModelUsageSummary) -> Option<f64> {
-    if summary.output_tokens == 0 {
-        return None;
-    }
-    let ms = if summary.gen_ms > 0 {
-        summary.gen_ms
-    } else if summary.ttft_calls == 0 {
-        summary.active_ms
-    } else {
-        return None;
-    };
-    (ms > 0).then(|| summary.output_tokens as f64 * 1000.0 / ms as f64)
 }
 
 pub(super) fn format_duration(active_ms: u64) -> String {
