@@ -39,6 +39,7 @@ import { ButtonGroup, ButtonGroupText } from "@/components/ui/button-group";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Locale, t, useI18n, useT } from "@/lib/i18n";
 import { codePlugin } from "@/lib/streamdown-plugins";
+import { applyTableColumnMinWidths } from "@/lib/table-layout";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { MermaidBlock } from "./mermaid-block";
@@ -445,9 +446,12 @@ const MarkdownTable = memo(
       };
     }, [maxHeight, updateFade]);
 
-    // 首帧绘制前同步测量，避免长表格闪现无虚化；流式新增行且未手动上滚时保持贴底。
-    // biome-ignore lint/correctness/useExhaustiveDependencies: 表格子内容变化后需重测溢出与贴底
+    // 首帧绘制前同步写入列宽下限并测量溢出，避免闪现挤压或无虚化；流式新增行且未手动上滚时保持贴底。
+    // biome-ignore lint/correctness/useExhaustiveDependencies: 表格子内容变化后需重算列宽与溢出
     useLayoutEffect(() => {
+      if (tableRef.current) {
+        applyTableColumnMinWidths(tableRef.current);
+      }
       if (isAnimating !== wasAnimatingRef.current) {
         stickToBottomRef.current = true;
         wasAnimatingRef.current = isAnimating;
@@ -464,6 +468,7 @@ const MarkdownTable = memo(
         <div
           ref={scrollRef}
           data-streamdown="table-scroll"
+          data-capped={maxHeight ? "true" : undefined}
           style={maxHeight ? { maxHeight } : undefined}
         >
           <table ref={tableRef} data-streamdown="table" className={className} {...props}>
@@ -502,6 +507,7 @@ export const MessageResponse = memo(
     allowSketches = false,
     sessionId,
     isAnimating,
+    tableMaxHeight = 0,
     ...props
   }: MessageResponseProps) => {
     const dark = useIsDark();
@@ -533,6 +539,7 @@ export const MessageResponse = memo(
           lineNumbers={false}
           plugins={streamdownPlugins}
           remarkPlugins={messageRemarkPlugins}
+          tableMaxHeight={tableMaxHeight}
           translations={translations}
           {...props}
         >
@@ -595,7 +602,8 @@ export const MessageResponse = memo(
     prevProps.mode === nextProps.mode &&
     prevProps.allowWidgets === nextProps.allowWidgets &&
     prevProps.allowSketches === nextProps.allowSketches &&
-    prevProps.sessionId === nextProps.sessionId,
+    prevProps.sessionId === nextProps.sessionId &&
+    prevProps.tableMaxHeight === nextProps.tableMaxHeight,
 );
 
 MessageResponse.displayName = "MessageResponse";

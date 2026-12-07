@@ -510,14 +510,28 @@ describe("MessageResponse GitHub 风格渲染", () => {
     ].join("\n");
 
     try {
-      const view = render(<MessageResponse>{tableMd}</MessageResponse>);
-      const scrollEl = view.container.querySelector<HTMLElement>('[data-streamdown="table-scroll"]');
+      // 正文默认取消固定纵向限高，避免普通表格出现双轴滚动与裁切
+      const defaultView = render(<MessageResponse>{tableMd}</MessageResponse>);
+      const defaultScroll = defaultView.container.querySelector<HTMLElement>(
+        '[data-streamdown="table-scroll"]',
+      );
+      expect(defaultScroll).not.toBeNull();
+      expect(defaultScroll?.dataset.capped).toBeUndefined();
+      expect(defaultScroll?.style.maxHeight).toBe("");
+      expect(defaultView.container.querySelector('[data-streamdown="table-fade"]')).toBeNull();
+      defaultView.unmount();
+
+      // 显式传入 tableMaxHeight 时开启限高、粘性表头标记与底部渐隐提示
+      const view = render(<MessageResponse tableMaxHeight={300}>{tableMd}</MessageResponse>);
+      const scrollEl = view.container.querySelector<HTMLElement>(
+        '[data-streamdown="table-scroll"]',
+      );
       const fadeEl = view.container.querySelector<HTMLElement>('[data-streamdown="table-fade"]');
       expect(scrollEl).not.toBeNull();
+      expect(scrollEl?.dataset.capped).toBe("true");
       expect(fadeEl).not.toBeNull();
       // 初始未溢出：隐藏渐隐
       expect(fadeEl?.dataset.visible).toBe("false");
-
       // 模拟表格高度溢出且存在原生占位滚动条
       let scrollTop = 0;
       let scrollHeight = 520;
@@ -572,13 +586,40 @@ describe("MessageResponse GitHub 风格渲染", () => {
         expect(fadeEl?.dataset.visible).toBe("false");
       });
       view.unmount();
-
-      // 禁用限高时不渲染渐隐遮罩
-      const unlimited = render(<MessageResponse tableMaxHeight={0}>{tableMd}</MessageResponse>);
-      expect(unlimited.container.querySelector('[data-streamdown="table-fade"]')).toBeNull();
-      unlimited.unmount();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("按列内容写入最小宽度变量防止中文列被压成单字竖排，并统一 PlanMarkdown 滚动容器", () => {
+    const wideMd = [
+      "| 优先级 | 分组 | 后端权威来源 | 视觉语义（遵循 `DESIGN.md` 克制规范） |",
+      "| ------ | ---- | ------------ | ------------------------------------ |",
+      "| P0 | 等待人工介入（阻塞，不点进去就永远停住） | `PendingInteraction::Permission` | 琥珀色 `warn` 呼吸点 + `warn` 次行标签 |",
+    ].join("\n");
+
+    const view = render(<MessageResponse>{wideMd}</MessageResponse>);
+    const headers = [...view.container.querySelectorAll<HTMLElement>('[data-streamdown="table-header-cell"]')];
+    expect(headers).toHaveLength(4);
+    const minWidths = headers.map((el) => Number.parseFloat(el.style.getPropertyValue("--moc-col-min")));
+    // 短列（优先级 / P0）保持紧凑，仅保底表头宽
+    expect(minWidths[0]).toBeGreaterThan(2);
+    expect(minWidths[0]).toBeLessThan(5);
+    // 长中文列与代码列获得足够可读下限且封顶，不会塌陷成单字竖排
+    expect(minWidths[1]).toBeGreaterThanOrEqual(7.5);
+    expect(minWidths[1]).toBeLessThanOrEqual(9);
+    expect(minWidths[2]).toBeGreaterThanOrEqual(7.5);
+    view.unmount();
+
+    const planView = render(<PlanMarkdown markdown={wideMd} />);
+    expect(planView.container.querySelector('[data-streamdown="table-wrapper"]')).not.toBeNull();
+    expect(planView.container.querySelector('[data-streamdown="table-scroll"]')).not.toBeNull();
+    const planHeaders = [
+      ...planView.container.querySelectorAll<HTMLElement>('[data-streamdown="table-header-cell"]'),
+    ];
+    expect(Number.parseFloat(planHeaders[1].style.getPropertyValue("--moc-col-min"))).toBeGreaterThanOrEqual(
+      7.5,
+    );
+    planView.unmount();
   });
 });

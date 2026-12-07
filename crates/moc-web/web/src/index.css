@@ -687,7 +687,7 @@
 .moc-prose [data-streamdown="table-fade"] {
   position: absolute;
   left: 0;
-  z-index: 1;
+  z-index: 2;
   height: 2.5rem;
   max-height: 100%;
   pointer-events: none;
@@ -712,34 +712,64 @@
 }
 .moc-prose [data-streamdown="table-header-cell"],
 .moc-prose [data-streamdown="table-cell"] {
-  padding: 7px 24px 7px 16px;
+  padding: 7px 16px 7px 12px;
   border: 0;
   border-bottom: 1px solid var(--border-subtle);
   font-size: var(--font-size-ui);
   line-height: 1.45;
   vertical-align: top;
 }
-/* 表头做成弱化的列标签：中等字重、次级色，比行线稍深的一条线与数据区分开 */
+/* 表头做成弱化的列标签：中等字重、次级色，压过 Streamdown 默认 whitespace-nowrap 允许长表头折行；
+   同时按 --moc-col-min 保护各列可读下限，防止多列/长代码把中文列挤成单字竖排。 */
 .moc-prose [data-streamdown="table-header-cell"] {
+  --moc-cell-px: 28px;
+  min-width: calc(var(--moc-col-min, 0em) + var(--moc-cell-px));
   padding-block: 6px;
   border-bottom-color: var(--border);
   font-size: calc(12.5px * var(--moc-font-scale));
   font-weight: 500;
   color: var(--muted-foreground);
   text-align: left;
+  white-space: normal;
+}
+/* 显式限高纵向滚动时表头粘性吸顶，用 inset 阴影保留底线避免 border-collapse 滚丢边框 */
+.moc-prose
+  [data-streamdown="table-scroll"][data-capped="true"]
+  [data-streamdown="table-header-cell"] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--moc-prose-bg, var(--background));
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 .moc-prose [data-streamdown="table-header-cell"]:first-child,
 .moc-prose [data-streamdown="table-cell"]:first-child {
   padding-left: 0;
 }
+.moc-prose [data-streamdown="table-header-cell"]:first-child {
+  --moc-cell-px: 16px;
+}
 .moc-prose [data-streamdown="table-header-cell"]:last-child,
 .moc-prose [data-streamdown="table-cell"]:last-child {
   padding-right: 0;
 }
-/* 单元格里的行内代码与引用胶囊多是路径与标识符，不在连字符处折断；整表放不下时由外层横向滚动 */
-.moc-prose [data-streamdown="table-cell"] [data-streamdown="inline-code"],
+.moc-prose [data-streamdown="table-header-cell"]:last-child {
+  --moc-cell-px: 12px;
+}
+.moc-prose [data-streamdown="table-header-cell"]:only-child {
+  --moc-cell-px: 0px;
+}
+/* 单元格里的行内代码空间充足时保持单行，超长路径/标识符在放不下时折行，避免把邻列压成单字竖排；
+   引用胶囊多为短文件名，保持单行不劈开图标与名称。 */
+.moc-prose [data-streamdown="table-header-cell"] [data-streamdown="inline-code"],
+.moc-prose [data-streamdown="table-cell"] [data-streamdown="inline-code"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .moc-prose [data-streamdown="table-cell"] .moc-ref-chip {
   white-space: nowrap;
+  max-width: 100%;
 }
 
 /* 代码块：填充灰底 + 大圆角，无语言头/行号/卡片边框，仅右上角线框复制按钮 */

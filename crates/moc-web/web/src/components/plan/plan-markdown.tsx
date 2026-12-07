@@ -6,7 +6,7 @@
 // 标记，标题/列表/表格/代码的样式就只有一份。
 
 import type { CSSProperties, ElementType, MouseEvent } from "react";
-import { createContext, type ReactNode, useContext, useMemo } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -20,6 +20,7 @@ import {
 import { MarkdownBreak } from "@/components/common/plain-lines";
 import { useT } from "@/lib/i18n";
 import { type PlanLineRange, rangeFromSelection } from "@/lib/plan-annotation";
+import { applyTableColumnMinWidths } from "@/lib/table-layout";
 import { cn } from "@/lib/utils";
 import type { PlanAnnotation } from "@/protocol/types";
 
@@ -133,6 +134,26 @@ function Pre({ children, ...props }: BlockProps) {
   );
 }
 
+// 表格外层补齐与正文一致的横向滚动壳与列宽下限，避免窄侧栏下宽表撑破布局或把中文列压成单字竖排。
+function PlanTable({ children, ...props }: BlockProps) {
+  const tableRef = useRef<HTMLTableElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 表格子内容变化后重算各列最小宽度
+  useLayoutEffect(() => {
+    if (tableRef.current) {
+      applyTableColumnMinWidths(tableRef.current);
+    }
+  }, [children]);
+  return (
+    <Annotated tag="div" data-streamdown="table-wrapper" {...props}>
+      <div data-streamdown="table-scroll">
+        <table ref={tableRef} data-streamdown="table">
+          {children}
+        </table>
+      </div>
+    </Annotated>
+  );
+}
+
 const components = {
   h1: block("h1", "heading-1"),
   h2: block("h2", "heading-2"),
@@ -152,7 +173,7 @@ const components = {
   br: MarkdownBreak,
   strong: mark("strong", "strong"),
   hr: mark("hr", "horizontal-rule"),
-  table: block("table", "table"),
+  table: PlanTable,
   thead: mark("thead", "table-header"),
   th: mark("th", "table-header-cell"),
   td: mark("td", "table-cell"),
