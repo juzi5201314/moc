@@ -111,7 +111,7 @@ export function PlaygroundChatView() {
               </div>
             )}
           </ConversationContent>
-          <ConversationScrollButton className="bottom-4 size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
+          <ConversationScrollButton className="size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
         </Conversation>
       </div>
 

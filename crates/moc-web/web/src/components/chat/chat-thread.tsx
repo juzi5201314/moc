@@ -409,7 +409,7 @@ function SessionConversation({
         settled={settled}
         smoothResize={smoothResize}
       />
-      <ConversationScrollButton className="bottom-4 z-30 size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
+      <ConversationScrollButton className="size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
     </Conversation>
   );
 }

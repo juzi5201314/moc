@@ -13,7 +13,7 @@ export type ConversationProps = ComponentProps<typeof StickToBottom>;
 
 export const Conversation = ({ className, ...props }: ConversationProps) => (
   <StickToBottom
-    className={cn("relative flex-1 overflow-y-hidden", className)}
+    className={cn("relative isolate flex-1 overflow-y-hidden", className)}
     initial="instant"
     resize="smooth"
     role="log"
@@ -32,7 +32,8 @@ export const ConversationContent = ({
     className={cn("flex flex-col gap-8 p-4", className)}
     // DOM 创建即具备 overflow: auto（与 StickToBottom 兼容 handleWheel 的判断），
     // 保证子组件首帧 useLayoutEffect 写入 scrollTop 立即生效而非等到父组件补设样式。
-    scrollClassName={cn("overflow-auto", scrollClassName)}
+    // 隔离正文层叠上下文，避免粘性标题及高层级卡片盖住滚动区外的浮动控件。
+    scrollClassName={cn("isolate overflow-auto", scrollClassName)}
     {...props}
   />
 );
@@ -89,13 +90,15 @@ export const ConversationScrollButton = ({
       scale={0.95}
       duration={0.16}
       exitDuration={0.12}
-      className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2"
+      // 动画容器本身是层叠上下文，层级必须设在这里。
+      className="pointer-events-none absolute bottom-4 left-1/2 z-30 -translate-x-1/2"
     >
       <Button
         className={cn(
           "pointer-events-auto rounded-full bg-popover text-foreground shadow-[var(--elevation-popover)] hover:bg-accent",
           className,
         )}
+        aria-label="Scroll to bottom"
         onClick={handleScrollToBottom}
         size="icon"
         type="button"

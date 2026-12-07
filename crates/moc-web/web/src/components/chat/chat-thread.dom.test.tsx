@@ -1560,6 +1560,12 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
       fireEvent.scroll(scroller);
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
+    // 浮动按钮的动画容器与正文滚动区分别占据独立层，正文的粘性标题不能越层遮挡按钮。
+    const scrollButton = await thread.findByRole("button", { name: "Scroll to bottom" });
+    expect(scroller.classList.contains("isolate")).toBe(true);
+    expect(scroller.parentElement?.classList.contains("isolate")).toBe(true);
+    expect(scrollButton.parentElement?.parentElement).toBe(scroller.parentElement);
+    expect(scrollButton.parentElement?.classList.contains("z-30")).toBe(true);
 
     thread.rerender(
       <TooltipProvider>
