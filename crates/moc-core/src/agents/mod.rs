@@ -175,6 +175,7 @@ async fn parent_snapshot(
 mod spawn;
 pub(crate) use spawn::spawn;
 mod lifecycle;
+mod result;
 pub(crate) use lifecycle::child_cancel;
 pub(crate) use lifecycle::note_activity;
 pub(crate) use lifecycle::note_activity_finished;

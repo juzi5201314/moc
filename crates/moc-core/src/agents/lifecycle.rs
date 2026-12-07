@@ -1,11 +1,11 @@
 use super::AgentProgressState;
 use super::AgentToolActivity;
-use super::RESULT_PREVIEW_CHARS;
 use super::Wakeup;
 use super::info_from_session;
 use super::parent_snapshot;
 use super::preview_text;
 use super::prune_terminal_agents;
+use super::result::{prepare_result, recorded_changes};
 use super::roster::current_info;
 use super::spawn::prepare_agent;
 use super::workflow_scope;
@@ -15,6 +15,7 @@ use crate::service::SessionRuntime;
 use crate::service::export::redact;
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use crate::service::prompt::PromptRun;
+use crate::session::SessionRecord;
 use crate::session::store::now_ms;
 use moc_llm::FinishReason;
 use moc_llm::Message;
@@ -228,7 +229,7 @@ pub(super) async fn activate(
                 goal_round: None,
                 max_turns: None,
             },
-            record,
+            Arc::clone(&record),
             prompt_lock,
             if retry {
                 PromptRun::Retry
@@ -239,15 +240,16 @@ pub(super) async fn activate(
             },
         )
         .await;
-        finish(task_inner, parent_id, agent_id, cancel, result).await;
+        finish(task_inner, parent_id, agent_id, record, cancel, result).await;
     });
     Ok(())
 }
 
-pub(super) async fn finish(
+async fn finish(
     inner: Arc<CoreInner>,
     parent_id: String,
     agent_id: String,
+    record: Arc<SessionRecord>,
     cancel: CancellationToken,
     result: Result<moc_protocol::methods::PromptResult, RpcError>,
 ) {
@@ -293,7 +295,8 @@ pub(super) async fn finish(
         }
     };
     let finish_for_event = finish_reason.clone();
-    let (message, last_message, title, notify, awaited) = {
+    let changes = recorded_changes(&record).await;
+    let (message, last_message, title, notify, notice) = {
         let mut registry = inner.agents.lock().await;
         let Some(runtime) = registry.items.get_mut(&agent_id) else {
             return;
@@ -304,27 +307,19 @@ pub(super) async fn finish(
         if let Some(yielded) = &yielded {
             runtime.structured = yielded.result.clone();
         }
-        let message = yielded
+        let mut message = yielded
             .map(|yielded| Message::assistant_text(yielded.report))
             .or(message);
-        let last_message = message.as_ref().map(|message| {
-            let text = message.text();
-            if let Some((index, _)) = text.char_indices().nth(2_000) {
-                text[..index].to_owned()
-            } else {
-                text
-            }
-        });
+        let (last_message, notice) = prepare_result(&mut message, &changes, runtime.awaited);
         runtime.info.last_message = last_message.clone();
         runtime.message = message.clone();
         runtime.finish_reason = finish_reason;
         let title = runtime.info.title.clone();
         let notify = Arc::clone(&runtime.notify);
-        let awaited = runtime.awaited;
-        (message, last_message, title, notify, awaited)
+        (message, last_message, title, notify, notice)
     };
     // 阻塞中的 `sidekick` 调用已把报告放在工具结果里，完成通知不再重复投递。
-    if !awaited
+    if let Some(notice) = notice
         && let Err(error) = deliver_result(
             &inner,
             &parent_id,
@@ -332,6 +327,7 @@ pub(super) async fn finish(
             &title,
             status,
             message.as_ref(),
+            &notice,
         )
         .await
     {
@@ -382,14 +378,15 @@ pub(super) async fn finish(
     }
 }
 
-/// 保存完整展示结果并推送卡片；模型仍只接收原有的有界结果提醒。
-pub(super) async fn deliver_result(
+/// 保存完整展示结果并推送卡片；模型接收独立截断的报告和文件清单预览。
+async fn deliver_result(
     inner: &CoreInner,
     parent_id: &str,
     agent_id: &str,
     title: &str,
     status: AgentStatus,
     message: Option<&Message>,
+    notice_suffix: &str,
 ) -> Result<(), CoreError> {
     let label = match status {
         AgentStatus::Completed => "completed",
@@ -408,15 +405,8 @@ pub(super) async fn deliver_result(
         return Ok(());
     }
     let parent = inner.sessions.get(parent_id).await?;
-    let mut notice = format!("Subagent \"{title}\" ({agent_id}) {label}");
+    let notice = format!("Subagent \"{title}\" ({agent_id}) {label}{notice_suffix}");
     let body = message.map_or_else(String::new, Message::text);
-    if !body.trim().is_empty() {
-        let (preview, truncated) = preview_text(&body, RESULT_PREVIEW_CHARS);
-        notice.push_str(&format!(". Result preview:\n{preview}"));
-        if truncated {
-            notice.push_str("\n(truncated; wait_agent returns the full result)");
-        }
-    }
     let meta = moc_protocol::methods::AgentResultMeta {
         agent_id: agent_id.to_owned(),
         title: title.to_owned(),

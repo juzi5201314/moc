@@ -1,10 +1,15 @@
 use super::support;
-use crate::agents::{WaitProgress, note_activity, note_activity_finished, wait};
+use crate::agents::{
+    SpawnProfile, SpawnSpec, WaitProgress, note_activity, note_activity_finished, spawn, wait,
+};
 use crate::service::operation::OperationContext;
-use moc_llm::ToolCall;
+use crate::session::entries::EntryPayload;
+use moc_llm::{FinishReason, ToolCall};
+use moc_protocol::methods::diff::build_tool_diff;
 use moc_protocol::methods::{
     AgentMessage, AgentMessageOutcome, AgentMessageParams, AgentProgressEvent, AgentSpawn,
-    AgentSpawnParams, AgentStatus, AgentWait, AgentWaitParams, SessionEngine, SessionUpdate,
+    AgentSpawnParams, AgentStatus, AgentStop, AgentStopParams, AgentWait, AgentWaitParams,
+    SessionEngine, SessionUpdate, ToolStatus, TranscriptChildCall,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -264,4 +269,183 @@ async fn message_wakeup_waits_for_old_finish_before_replacing_agent() {
         .collect();
     assert_eq!(persisted_reports, ["FIRST_REPORT", "SECOND_REPORT"]);
     harness.close().await;
+}
+
+#[tokio::test]
+async fn terminal_results_include_recorded_file_changes() {
+    for status in [
+        AgentStatus::Stopped,
+        AgentStatus::Failed,
+        AgentStatus::Completed,
+    ] {
+        let upstream = MockServer::builder().start().await;
+        let report = "Long report. ".repeat(100) + "END_OF_REPORT";
+        let structured = json!({"status":"done","changes":[],"verification":[],"open_issues":[]});
+        let next = match status {
+            AgentStatus::Stopped => ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
+            AgentStatus::Failed => ResponseTemplate::new(500),
+            AgentStatus::Completed => ResponseTemplate::new(200).set_body_raw(
+                support::tool_stream(vec![(
+                    "call_yield",
+                    "yield",
+                    json!({
+                        "report": report, "result": structured
+                    }),
+                )]),
+                "text/event-stream",
+            ),
+            _ => unreachable!(),
+        };
+        let requested = Arc::new(tokio::sync::Notify::new());
+        let requested_by_model = Arc::clone(&requested);
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let requests_by_model = Arc::clone(&requests);
+        Mock::given(method("POST"))
+            .respond_with(move |_: &Request| {
+                if requests_by_model.fetch_add(1, Ordering::Relaxed) == 0 {
+                    ResponseTemplate::new(200).set_body_raw(
+                        support::tool_stream(vec![(
+                            "call_write",
+                            "write",
+                            json!({
+                                "path": "changed.txt", "content": "context\nafter\n"
+                            }),
+                        )]),
+                        "text/event-stream",
+                    )
+                } else {
+                    // 下一次请求说明前一轮 write 的结果已经提交，而非仅执行完毕。
+                    requested_by_model.notify_one();
+                    next.clone()
+                }
+            })
+            .mount(&upstream)
+            .await;
+        let harness = support::Harness::with_roles(
+            &upstream.uri(),
+            "openai_chat",
+            "fusion",
+            "none",
+            "[providers.test.models.gpt-side]\ncontext_window=1000000\nmax_output_tokens=4096\n\
+             [models.fusion]\nlead='test/gpt-test'\nsidekick='test/gpt-side'\n",
+        )
+        .await;
+        let path = harness.root.path().join("work/changed.txt");
+        std::fs::write(&path, "context\nbefore\n").unwrap();
+        let recorded_path = path.canonicalize().unwrap().to_string_lossy().into_owned();
+        let parent_id = harness.session(SessionEngine::Standard).await;
+        let inner = &harness.core.inner;
+        let child = spawn(
+            Arc::clone(inner),
+            Default::default(),
+            parent_id.clone(),
+            SpawnSpec {
+                task: "Replace the line in changed.txt".into(),
+                title: Some("writer".into()),
+                profile: SpawnProfile::Sidekick {
+                    model: "test/gpt-side".into(),
+                },
+                seed_entries: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .agent;
+
+        let changes = if status == AgentStatus::Stopped {
+            timeout(Duration::from_secs(10), requested.notified())
+                .await
+                .unwrap();
+            // 模拟 execute 已提交的一次嵌套编辑，不依赖外部 PTC worker。
+            let mut diff = build_tool_diff(
+                &recorded_path,
+                &["context", "after"],
+                &["context", "after", "added"],
+            );
+            diff.truncated = true;
+            inner
+                .sessions
+                .append(
+                    &child.id,
+                    EntryPayload::ChildTool {
+                        call: TranscriptChildCall {
+                            id: "nested_edit".into(),
+                            parent_tool_call_id: "call_execute".into(),
+                            name: "edit".into(),
+                            arguments: "{}".into(),
+                            result: "edited".into(),
+                            status: ToolStatus::Completed,
+                            duration_ms: None,
+                            diff: Some(diff),
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            std::fs::write(&path, "context\nafter\nadded\n").unwrap();
+            let receipt = harness
+                .client
+                .call::<AgentStop>(AgentStopParams {
+                    session_id: parent_id.clone(),
+                    agent_id: child.id.clone(),
+                    reason: None,
+                })
+                .await
+                .unwrap();
+            assert!(receipt.stopped);
+
+            format!("Recorded file changes:\n{recorded_path} +2,-1 (partial diff)")
+        } else {
+            format!("Recorded file changes:\n{recorded_path} +1,-1")
+        };
+        let terminal = harness
+            .client
+            .call::<AgentWait>(AgentWaitParams {
+                session_id: parent_id.clone(),
+                agent_ids: Some(vec![child.id.clone()]),
+                timeout_secs: Some(10),
+            })
+            .await
+            .unwrap();
+        assert!(terminal.settled);
+        let result = &terminal.agents[0];
+        assert_eq!(result.status, status);
+        let expected_contents = if status == AgentStatus::Stopped {
+            "context\nafter\nadded\n"
+        } else {
+            "context\nafter\n"
+        };
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected_contents);
+        let body = result.message.as_ref().unwrap().text();
+        assert!(body.ends_with(&changes), "{status:?}: {body}");
+        match status {
+            AgentStatus::Stopped => assert_eq!(result.finish_reason, Some(FinishReason::Cancelled)),
+            AgentStatus::Failed => assert!(body.starts_with("Subagent prompt failed:")),
+            AgentStatus::Completed => {
+                assert_eq!(body, format!("{report}\n\n{changes}"));
+                assert_eq!(result.structured_result.as_ref(), Some(&structured));
+            }
+            _ => unreachable!(),
+        }
+        let parent = inner.sessions.get(&parent_id).await.unwrap();
+        {
+            let state = parent.state.lock().await;
+            let notice = &state
+                .notices
+                .iter()
+                .find(|notice| notice.text.contains(&child.id))
+                .unwrap()
+                .text;
+            assert!(notice.ends_with(&changes), "{status:?}: {notice}");
+            assert!(!notice.contains("END_OF_REPORT"));
+            assert!(state.transcript.iter().any(|entry| {
+                entry
+                    .agent_result
+                    .as_ref()
+                    .is_some_and(|meta| meta.agent_id == child.id)
+                    && entry.message.text() == body
+            }));
+        }
+        harness.close().await;
+    }
 }
