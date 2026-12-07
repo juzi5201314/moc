@@ -375,7 +375,7 @@ impl Tool for WaitAgentTool {
         "wait_agent"
     }
     fn description(&self) -> &'static str {
-        "Wait for completion, a message, or timeout (default 180s). Wait only when blocked; defaults to running children and returns full reports when finished."
+        "Wait for a child to finish or a message to arrive (defaults to running children). Timeout (default 180s) returns a progress checkpoint without stopping the child."
     }
     fn tier(&self) -> Tier {
         Tier::Read

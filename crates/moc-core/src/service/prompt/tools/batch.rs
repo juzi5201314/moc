@@ -30,6 +30,9 @@ async fn finish_committed_tool(
     observations: &mut Vec<(u128, bool, bool)>,
     end_prompt: &mut bool,
 ) -> Result<(), RpcError> {
+    if tool_ctx.subagent {
+        crate::agents::note_activity_finished(inner, session_id, &call.id).await;
+    }
     if let Some(observation) = committed.observation {
         observations.push(observation);
     }
@@ -129,8 +132,9 @@ pub(in super::super) async fn execute_tool_batch(
             }
         }
         started[index] = true;
-        // 子代理的最近一次工具调用记进注册表，wait/sidekick 的进度行据此展示。
-        crate::agents::note_activity(inner, session_id, call).await;
+        if tool_ctx.subagent {
+            crate::agents::note_activity(inner, session_id, call).await;
+        }
         tool_ctx.op.emit(SessionUpdate::ToolStarted {
             prompt_id: prompt_id.to_owned(),
             tool_call_id: call.id.clone(),

@@ -1,5 +1,29 @@
 {
   "$defs": {
+    "AgentActivitySnapshot": {
+      "additionalProperties": false,
+      "description": "wait_agent 返回给主代理的当前工具活动。",
+      "properties": {
+        "elapsed_ms": {
+          "description": "当前工具调用已运行的毫秒数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "summary",
+        "elapsed_ms"
+      ],
+      "type": "object"
+    },
     "AgentInfo": {
       "additionalProperties": false,
       "description": "子代理信息；`id` 直接使用持久化子会话 ID。",
@@ -230,6 +254,38 @@
       ],
       "type": "object"
     },
+    "AgentProgressEvent": {
+      "description": "子代理工具调用进度事件。",
+      "enum": [
+        "tool_started",
+        "tool_finished"
+      ],
+      "type": "string"
+    },
+    "AgentProgressSnapshot": {
+      "additionalProperties": false,
+      "description": "子代理最近一次可观测进展及距今时间。",
+      "properties": {
+        "age_ms": {
+          "description": "距最近一次工具开始或完成事件的毫秒数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "event": {
+          "$ref": "#/$defs/AgentProgressEvent"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "summary",
+        "age_ms"
+      ],
+      "type": "object"
+    },
     "AgentResultMeta": {
       "additionalProperties": false,
       "description": "子代理终态结果的来源；完整报告只供前端展示，模型仍消费原有结果提醒。",
@@ -363,6 +419,13 @@
       "additionalProperties": false,
       "description": "单个被等待代理的快照。",
       "properties": {
+        "current_activity": {
+          "description": "当前仍在执行的工具调用，包含并行调用。",
+          "items": {
+            "$ref": "#/$defs/AgentActivitySnapshot"
+          },
+          "type": "array"
+        },
         "finish_reason": {
           "anyOf": [
             {
@@ -375,6 +438,17 @@
         },
         "id": {
           "type": "string"
+        },
+        "last_progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentProgressSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "最近一次可观测工具进展；不代表模型当前是否在推理。"
         },
         "message": {
           "anyOf": [
@@ -421,7 +495,7 @@
           "type": "string"
         },
         "timeout_secs": {
-          "description": "无事件窗口；省略用默认 180 秒。",
+          "description": "最长等待时间；省略用默认 180 秒。",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -454,7 +528,7 @@
           "type": "boolean"
         },
         "timed_out": {
-          "description": "窗口内无任何事件而返回。",
+          "description": "等待窗口到期时仍无终态或待投递消息。",
           "type": "boolean"
         }
       },

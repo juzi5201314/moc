@@ -1,7 +1,10 @@
 use super::support;
+use crate::agents::{WaitProgress, note_activity, note_activity_finished, wait};
+use crate::service::operation::OperationContext;
+use moc_llm::ToolCall;
 use moc_protocol::methods::{
-    AgentMessage, AgentMessageOutcome, AgentMessageParams, AgentSpawn, AgentSpawnParams,
-    AgentStatus, AgentWait, AgentWaitParams, SessionEngine, SessionUpdate,
+    AgentMessage, AgentMessageOutcome, AgentMessageParams, AgentProgressEvent, AgentSpawn,
+    AgentSpawnParams, AgentStatus, AgentWait, AgentWaitParams, SessionEngine, SessionUpdate,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -111,37 +114,104 @@ async fn message_wakeup_waits_for_old_finish_before_replacing_agent() {
         assert!(agent.info.last_message.is_none());
         assert!(agent.message.is_none());
         assert!(agent.finish_reason.is_none());
+        assert!(agent.active_tools.is_empty());
+        assert!(agent.last_progress.is_none());
         assert!(!Arc::ptr_eq(&first_notify, &agent.notify));
     }
 
-    // 第二轮上游仍被门控，零等待窗口只能返回 Running，不能误用首轮结果。
-    let wait_params = AgentWaitParams {
-        session_id: parent_id.clone(),
-        agent_ids: Some(vec![child.id.clone()]),
-        timeout_secs: Some(0),
+    // 第二轮仍被门控，在等待已开始后更新进展，再推进时钟直达截止时刻。
+    let mut checkpoint_events = harness.events.subscribe();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let progress = WaitProgress {
+        op: OperationContext::new(
+            "op_checkpoint".into(),
+            parent_id.clone(),
+            cancel.clone(),
+            Default::default(),
+            inner.session_hub(&parent_id),
+        ),
+        prompt_id: "prompt_checkpoint".into(),
+        tool_call_id: "call_checkpoint".into(),
     };
-    let pending = harness
-        .client
-        .call::<AgentWait>(wait_params.clone())
-        .await
-        .unwrap();
+    tokio::time::pause();
+    let (pending, ()) = tokio::join!(
+        wait(
+            inner,
+            &parent_id,
+            Some(vec![child.id.clone()]),
+            Some(1),
+            Some(&progress),
+            &cancel
+        ),
+        async {
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    if let SessionUpdate::ToolProgress { tool_call_id, .. } =
+                        checkpoint_events.recv().await.unwrap()
+                        && tool_call_id == progress.tool_call_id
+                    {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("等待必须先读取初始快照");
+            note_activity(
+                inner,
+                &child.id,
+                &ToolCall::new(
+                    "call_bash",
+                    "bash",
+                    json!({"command":"PRIVATE_COMMAND", "description":"Check sk-example"})
+                        .to_string(),
+                ),
+            )
+            .await;
+            note_activity(
+                inner,
+                &child.id,
+                &ToolCall::new("call_read", "read", r#"{"path":"src/lib.rs"}"#),
+            )
+            .await;
+            note_activity_finished(inner, &child.id, "call_bash").await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+        },
+    );
+    tokio::time::resume();
+    let pending = pending.unwrap();
     assert!(!pending.settled);
     assert!(pending.timed_out);
     assert_eq!(pending.agents[0].status, AgentStatus::Running);
     assert!(pending.agents[0].message.is_none());
     assert!(pending.agents[0].finish_reason.is_none());
+    let [activity] = pending.agents[0].current_activity.as_slice() else {
+        panic!("先完成的工具不能覆盖或清除另一项活动");
+    };
+    assert_eq!(activity.tool, "read");
+    assert_eq!(activity.summary, "read src/lib.rs");
+    assert!(activity.elapsed_ms >= 1_000);
+    let last = pending.agents[0].last_progress.as_ref().unwrap();
+    assert_eq!(last.event, AgentProgressEvent::ToolFinished);
+    assert_eq!(last.summary, "bash Check [REDACTED]");
+    assert!(last.age_ms >= 1_000);
+    note_activity_finished(inner, &child.id, "call_read").await;
 
     second_gate.open();
     let completed = harness
         .client
         .call::<AgentWait>(AgentWaitParams {
+            session_id: parent_id.clone(),
+            agent_ids: Some(vec![child.id.clone()]),
             timeout_secs: Some(10),
-            ..wait_params
         })
         .await
         .unwrap();
     assert!(completed.settled);
     assert_eq!(completed.agents[0].status, AgentStatus::Completed);
+    assert!(completed.agents[0].current_activity.is_empty());
+    let last = completed.agents[0].last_progress.as_ref().unwrap();
+    assert_eq!(last.event, AgentProgressEvent::ToolFinished);
+    assert_eq!(last.summary, "yield");
     assert_eq!(
         completed.agents[0].message.as_ref().unwrap().text(),
         "SECOND_REPORT"

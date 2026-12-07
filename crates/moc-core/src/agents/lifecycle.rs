@@ -1,3 +1,5 @@
+use super::AgentProgressState;
+use super::AgentToolActivity;
 use super::RESULT_PREVIEW_CHARS;
 use super::Wakeup;
 use super::info_from_session;
@@ -10,6 +12,7 @@ use super::workflow_scope;
 use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::SessionRuntime;
+use crate::service::export::redact;
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use crate::service::prompt::PromptRun;
 use crate::session::store::now_ms;
@@ -17,11 +20,13 @@ use moc_llm::FinishReason;
 use moc_llm::Message;
 use moc_protocol::RpcError;
 use moc_protocol::methods::{
-    AgentStatus, InputPart, OperationKind, PromptParams, SessionInfo, SessionUpdate,
+    AgentProgressEvent, AgentStatus, InputPart, OperationKind, PromptParams, SessionInfo,
+    SessionUpdate,
 };
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// 提示锁会在 finish 之前释放；屏障必须保留到收尾结束，防止 prepare 替换仍在写的条目。
@@ -35,11 +40,7 @@ impl Drop for AgentFinishGuard {
     }
 }
 
-/// 把子代理最近一次工具调用记进注册表：wait_agent/sidekick 的进度行据此
-/// 显示「正在做什么」。注册表里没有条目（顶层会话）时是空操作。
-///
-/// 摘要 = 工具名 + 空格 + 参数里第一个常见字符串字段的首行；参数不是合法
-/// JSON 或没有这些字段就只写工具名。整体用 [`preview_text`] 截到 80 字符。
+/// 子代理工具开始时，同时维护现有进度行和独立的模型检查点。
 pub(crate) async fn note_activity(inner: &CoreInner, session_id: &str, call: &moc_llm::ToolCall) {
     const ARG_KEYS: [&str; 7] = [
         "command",
@@ -50,19 +51,72 @@ pub(crate) async fn note_activity(inner: &CoreInner, session_id: &str, call: &mo
         "url",
         "target",
     ];
-    let mut summary = call.name.clone();
-    if let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.arguments)
+    let args = serde_json::from_str::<serde_json::Value>(&call.arguments).ok();
+    let mut activity = call.name.clone();
+    if let Some(args) = &args
         && let Some(arg) = ARG_KEYS
             .iter()
             .find_map(|key| args.get(*key).and_then(serde_json::Value::as_str))
         && let Some(line) = arg.lines().next()
     {
-        summary.push(' ');
-        summary.push_str(line);
+        activity.push(' ');
+        activity.push_str(line);
     }
-    let (summary, _) = preview_text(&summary, 80);
+    let (activity, _) = preview_text(&activity, 80);
+    // 只向父模型透传白名单字段，不回传命令、搜索表达式或任意工具参数。
+    let tool = checkpoint_preview(&call.name);
+    let summary_key = match call.name.as_str() {
+        "bash" | "execute" => Some("description"),
+        "read" | "edit" | "write" | "find" | "grep" => Some("path"),
+        _ => None,
+    };
+    let summary = match summary_key
+        .and_then(|key| args.as_ref()?.get(key)?.as_str())
+        .map(checkpoint_preview)
+    {
+        Some(target) if !target.is_empty() => format!("{tool} {target}"),
+        _ => tool.clone(),
+    };
     if let Some(runtime) = inner.agents.lock().await.items.get_mut(session_id) {
-        runtime.activity = Some(summary);
+        let at = Instant::now();
+        runtime.activity = Some(activity);
+        runtime.active_tools.insert(
+            call.id.clone(),
+            AgentToolActivity {
+                tool,
+                summary: summary.clone(),
+                started_at: at,
+            },
+        );
+        runtime.last_progress = Some(AgentProgressState {
+            event: AgentProgressEvent::ToolStarted,
+            summary,
+            at,
+        });
+    }
+}
+
+fn checkpoint_preview(value: &str) -> String {
+    let line: String = value
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    preview_text(&redact(line.trim()), 80).0
+}
+
+/// 只结束已登记的调用；批次补交的未执行调用不算进展。
+pub(crate) async fn note_activity_finished(inner: &CoreInner, session_id: &str, call_id: &str) {
+    if let Some(runtime) = inner.agents.lock().await.items.get_mut(session_id)
+        && let Some(activity) = runtime.active_tools.remove(call_id)
+    {
+        runtime.last_progress = Some(AgentProgressState {
+            event: AgentProgressEvent::ToolFinished,
+            summary: activity.summary,
+            at: Instant::now(),
+        });
     }
 }
 
@@ -289,6 +343,7 @@ pub(super) async fn finish(
         if let Some(runtime) = registry.items.get_mut(&agent_id) {
             runtime.info.status = status;
             runtime.info.updated_at_ms = now_ms();
+            runtime.active_tools.clear();
         }
         prune_terminal_agents(&mut registry);
     }

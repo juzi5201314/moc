@@ -66,6 +66,8 @@ pub(super) async fn prepare_agent(inner: &CoreInner, info: &AgentInfo, cancel: C
             structured: None,
             awaited: false,
             activity: None,
+            active_tools: std::collections::BTreeMap::new(),
+            last_progress: None,
         },
     );
 }

@@ -11,6 +11,8 @@ use super::terminal;
 use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::session::store::now_ms;
+use moc_protocol::methods::AgentActivitySnapshot;
+use moc_protocol::methods::AgentProgressSnapshot;
 use moc_protocol::methods::AgentStatus;
 use moc_protocol::methods::AgentWaitEntry;
 use moc_protocol::methods::AgentWaitResult;
@@ -20,6 +22,7 @@ use moc_protocol::methods::ToolProgressRow;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::futures::OwnedNotified;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// 在注册表锁内建立等待者并读取快照。
@@ -32,6 +35,8 @@ pub(super) fn wait_snapshot(registry: &AgentRegistry, targets: &[SessionInfo]) -
     let mut watched = Vec::with_capacity(targets.len());
     let mut settled = false;
     let now = now_ms();
+    let checkpoint_at = Instant::now();
+    let elapsed_ms = |at| checkpoint_at.saturating_duration_since(at).as_millis() as u64;
     for session in targets {
         let Some(runtime) = registry.items.get(&session.id) else {
             // 注册表里没有条目：进程内没有在跑，按 `Idle` 回报。
@@ -44,6 +49,8 @@ pub(super) fn wait_snapshot(registry: &AgentRegistry, targets: &[SessionInfo]) -
                     message: None,
                     finish_reason: None,
                     structured_result: None,
+                    current_activity: Vec::new(),
+                    last_progress: None,
                 },
                 elapsed_ms: 0,
                 activity: None,
@@ -64,6 +71,22 @@ pub(super) fn wait_snapshot(registry: &AgentRegistry, targets: &[SessionInfo]) -
                 message: runtime.message.clone(),
                 finish_reason: runtime.finish_reason.clone(),
                 structured_result: runtime.structured.clone(),
+                current_activity: runtime
+                    .active_tools
+                    .values()
+                    .map(|activity| AgentActivitySnapshot {
+                        tool: activity.tool.clone(),
+                        summary: activity.summary.clone(),
+                        elapsed_ms: elapsed_ms(activity.started_at),
+                    })
+                    .collect(),
+                last_progress: runtime.last_progress.as_ref().map(|progress| {
+                    AgentProgressSnapshot {
+                        event: progress.event,
+                        summary: progress.summary.clone(),
+                        age_ms: elapsed_ms(progress.at),
+                    }
+                }),
             },
             elapsed_ms: if live(info.status) {
                 now.saturating_sub(info.updated_at_ms)
@@ -187,10 +210,11 @@ pub(crate) async fn wait(
     let targets = resolve_wait_targets(inner, session_id, agent_ids).await?;
     let session_runtime = inner.runtime(session_id).await;
     let window = Duration::from_secs(timeout_secs.unwrap_or(WAIT_DEFAULT_WINDOW_SECS));
-    let deadline = tokio::time::Instant::now() + window;
+    let deadline = Instant::now() + window;
     // 首个 tick 立即就绪：先消费掉，进度节奏由下面的循环控制。
     let mut ticker = tokio::time::interval(WAIT_PROGRESS_INTERVAL);
     ticker.tick().await;
+    let mut deadline_reached = false;
     loop {
         let WaitSnapshot {
             rows,
@@ -222,13 +246,17 @@ pub(crate) async fn wait(
         if settled || messages_pending || cancel.is_cancelled() {
             return Ok(wait_result(rows, settled, messages_pending, false));
         }
+        if deadline_reached {
+            return Ok(wait_result(rows, false, false, true));
+        }
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
                 return Ok(wait_result(rows, false, false, false));
             }
             _ = tokio::time::sleep_until(deadline) => {
-                return Ok(wait_result(rows, false, false, true));
+                // 重新读取快照，纳入窗口内发生的进展、终态和消息。
+                deadline_reached = true;
             }
             _ = ticker.tick() => {}
             _ = await_any(&mut watched) => {}

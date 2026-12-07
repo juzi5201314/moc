@@ -197,9 +197,37 @@ pub struct AgentWaitParams {
     /// 省略或空 = 全部运行中的直接子代理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_ids: Option<Vec<String>>,
-    /// 无事件窗口；省略用默认 180 秒。
+    /// 最长等待时间；省略用默认 180 秒。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+}
+
+/// 子代理工具调用进度事件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentProgressEvent {
+    ToolStarted,
+    ToolFinished,
+}
+
+/// wait_agent 返回给主代理的当前工具活动。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentActivitySnapshot {
+    pub tool: String,
+    pub summary: String,
+    /// 当前工具调用已运行的毫秒数。
+    pub elapsed_ms: u64,
+}
+
+/// 子代理最近一次可观测进展及距今时间。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentProgressSnapshot {
+    pub event: AgentProgressEvent,
+    pub summary: String,
+    /// 距最近一次工具开始或完成事件的毫秒数。
+    pub age_ms: u64,
 }
 
 /// 单个被等待代理的快照。
@@ -216,6 +244,12 @@ pub struct AgentWaitEntry {
     /// workflow/Fusion 契约声明的结构化交付；自由文本角色为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_result: Option<serde_json::Value>,
+    /// 当前仍在执行的工具调用，包含并行调用。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub current_activity: Vec<AgentActivitySnapshot>,
+    /// 最近一次可观测工具进展；不代表模型当前是否在推理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_progress: Option<AgentProgressSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -227,7 +261,7 @@ pub struct AgentWaitResult {
     pub settled: bool,
     /// 有消息待投递（子代理消息或用户补充消息），将在下一轮输入中出现。
     pub messages_pending: bool,
-    /// 窗口内无任何事件而返回。
+    /// 等待窗口到期时仍无终态或待投递消息。
     pub timed_out: bool,
 }
 
@@ -405,6 +439,8 @@ mod tests {
                 message: None,
                 finish_reason: None,
                 structured_result: None,
+                current_activity: Vec::new(),
+                last_progress: None,
             }],
             settled: false,
             messages_pending: false,
@@ -424,6 +460,13 @@ mod tests {
                 "timed_out": true
             })
         );
+        let mut checkpoint = value;
+        checkpoint["agents"][0]["current_activity"] =
+            json!([{"tool": "bash", "summary": "bash Run tests", "elapsed_ms": 500}]);
+        checkpoint["agents"][0]["last_progress"] =
+            json!({"event": "tool_started", "summary": "bash Run tests", "age_ms": 500});
+        let decoded: AgentWaitResult = serde_json::from_value(checkpoint.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), checkpoint);
         let params = AgentWaitParams {
             session_id: "ses_parent".into(),
             agent_ids: None,

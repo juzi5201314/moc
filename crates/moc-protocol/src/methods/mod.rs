@@ -74,11 +74,11 @@ pub use session::{
 pub use session::{SessionExport, SessionExportParams, SessionExportResult};
 
 pub use agent::{
-    AgentInfo, AgentList, AgentListParams, AgentListResult, AgentMessage, AgentMessageMeta,
-    AgentMessageOutcome, AgentMessageParams, AgentMessageReceipt, AgentMessageResult,
-    AgentResultMeta, AgentRole, AgentSpawn, AgentSpawnParams, AgentSpawnResult, AgentStatus,
-    AgentStop, AgentStopParams, AgentStopResult, AgentWait, AgentWaitEntry, AgentWaitParams,
-    AgentWaitResult, ToolProgressRow,
+    AgentActivitySnapshot, AgentInfo, AgentList, AgentListParams, AgentListResult, AgentMessage,
+    AgentMessageMeta, AgentMessageOutcome, AgentMessageParams, AgentMessageReceipt,
+    AgentMessageResult, AgentProgressEvent, AgentProgressSnapshot, AgentResultMeta, AgentRole,
+    AgentSpawn, AgentSpawnParams, AgentSpawnResult, AgentStatus, AgentStop, AgentStopParams,
+    AgentStopResult, AgentWait, AgentWaitEntry, AgentWaitParams, AgentWaitResult, ToolProgressRow,
 };
 pub use ask::{AskAnswer, AskOption, AskParams, AskQuestion, AskResult};
 pub use bash::{BashCommand, BashParams, BashResult, SessionBash};

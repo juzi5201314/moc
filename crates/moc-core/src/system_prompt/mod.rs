@@ -52,6 +52,7 @@ const TOOL_POLICY_BUILTIN: &str = "Do not use bash (cat/grep/rg/find/ls/sed/awk/
 /// tools.bash.prefer_builtin 开启时追加在 TOOL_POLICY_BUILTIN 之后的一句。
 const TOOL_POLICY_PREFER_BUILTIN: &str = "Pure file-only bash calls are routed to built-in tools: read-only cat/head/tail/sed -n/ls/rg/grep/find/fd run directly via read/grep/find (prefer calling them directly); single-file sed -i/perl -pi and literal redirections fail with E_PREFER_BUILTIN without executing (use edit/write). Command-output pipes, multi-file mechanical edits, and mixed build/test chains stay in bash. Set force_bash=true only when no built-in tool suffices.";
 const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here), `artifact://sketches/<name>.json` (session-private editable vector sketches; allowed even in Ask/Plan mode), and `artifact://widgets/<name>.html` (session-private WebUI widgets). Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `local://<id>.md` (plan-mode plans), `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.\n\nBackground jobs report completion automatically. Continue independent work; use job op=output for logs or op=wait when blocked; never sleep or poll in bash.\n\nExecution modes restrict workspace mutations, not discovery; session state, todo, and user-facing `artifact://artifacts/<name>` / `artifact://sketches/<name>.json` remain available. Non-default modes add a tail reminder; otherwise workspace edits are permitted.";
+const AGENT_POLICY: &str = "Do not stop or take over a subagent's work without evidence of a stall or failure or a change in task requirements.";
 /// 项目指令块的开头一句：告诉模型下面是仓库规则文件，别和工具政策混着读。
 const REPO_RULES_INTRO: &str = "MUST follow these context files for all tasks:";
 
@@ -210,7 +211,8 @@ pub fn pieces(
                 0
             }
             + TOOL_POLICY_REST.len()
-            + 4,
+            + AGENT_POLICY.len()
+            + 6,
     );
     tool_policy.push_str(TOOL_POLICY);
     tool_policy.push(' ');
@@ -221,6 +223,8 @@ pub fn pieces(
     }
     tool_policy.push(' ');
     tool_policy.push_str(TOOL_POLICY_REST);
+    tool_policy.push_str("\n\n");
+    tool_policy.push_str(AGENT_POLICY);
     sections.push(PromptPiece {
         title: "tools",
         name: PIECE_TOOL_POLICY,

@@ -12,11 +12,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use moc_llm::{FinishReason, Message};
+
 use moc_protocol::methods::{
-    AgentInfo, AgentMessageMeta, AgentStatus, AgentWaitEntry, SessionInfo,
+    AgentInfo, AgentMessageMeta, AgentProgressEvent, AgentStatus, AgentWaitEntry, SessionInfo,
 };
 use tokio::sync::Notify;
 use tokio::sync::futures::OwnedNotified;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::CoreError;
@@ -42,9 +44,24 @@ pub(crate) struct AgentRuntime {
     /// `sidekick` 工具的阻塞等待中：报告随工具结果直达 lead，
     /// 结束通知不再重复投递。
     pub awaited: bool,
-    /// 最近一次工具调用的一行摘要；wait/sidekick 的进度行据此显示
-    /// 「正在做什么」。每次提示前重建条目时清为 `None`。
+    /// 最近一次工具活动摘要，用于现有进度通知。
     pub activity: Option<String>,
+    /// 当前尚未完成的工具调用，key 为 tool call ID。
+    pub active_tools: BTreeMap<String, AgentToolActivity>,
+    /// 最近一次实际观察到的工具开始或完成事件。
+    pub last_progress: Option<AgentProgressState>,
+}
+
+pub(crate) struct AgentToolActivity {
+    pub tool: String,
+    pub summary: String,
+    pub started_at: Instant,
+}
+
+pub(crate) struct AgentProgressState {
+    pub event: AgentProgressEvent,
+    pub summary: String,
+    pub at: Instant,
 }
 
 /// 待投递的代理消息；`meta` 为 `None` 表示人类用户直发。
@@ -160,6 +177,7 @@ pub(crate) use spawn::spawn;
 mod lifecycle;
 pub(crate) use lifecycle::child_cancel;
 pub(crate) use lifecycle::note_activity;
+pub(crate) use lifecycle::note_activity_finished;
 pub(crate) use lifecycle::retry_wakeup;
 mod messaging;
 pub(crate) use messaging::close_inbox_if_empty;

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 928eae58173d09af
+// schema sha256: 40268f5429a6a69d
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -18,6 +18,13 @@ export type AgentStatus = "queued" | "running" | "completed" | "stopped" | "fail
  * via the `definition` "AgentMessageOutcome".
  */
 export type AgentMessageOutcome = "injected" | "woken" | "failed";
+/**
+ * 子代理工具调用进度事件。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentProgressEvent".
+ */
+export type AgentProgressEvent = "tool_started" | "tool_finished";
 /**
  * 结束原因。
  *
@@ -1639,6 +1646,20 @@ export type WorkspaceGitSwitchResult =
     };
 
 /**
+ * wait_agent 返回给主代理的当前工具活动。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentActivitySnapshot".
+ */
+export interface AgentActivitySnapshot {
+  /**
+   * 当前工具调用已运行的毫秒数。
+   */
+  elapsed_ms: number;
+  summary: string;
+  tool: string;
+}
+/**
  * 子代理信息；`id` 直接使用持久化子会话 ID。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1763,6 +1784,20 @@ export interface AgentProfile {
   id: string;
 }
 /**
+ * 子代理最近一次可观测进展及距今时间。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentProgressSnapshot".
+ */
+export interface AgentProgressSnapshot {
+  /**
+   * 距最近一次工具开始或完成事件的毫秒数。
+   */
+  age_ms: number;
+  event: AgentProgressEvent;
+  summary: string;
+}
+/**
  * 子代理终态结果的来源；完整报告只供前端展示，模型仍消费原有结果提醒。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1823,8 +1858,16 @@ export interface AgentStopResult {
  * via the `definition` "AgentWaitEntry".
  */
 export interface AgentWaitEntry {
+  /**
+   * 当前仍在执行的工具调用，包含并行调用。
+   */
+  current_activity?: AgentActivitySnapshot[];
   finish_reason?: FinishReason | null;
   id: string;
+  /**
+   * 最近一次可观测工具进展；不代表模型当前是否在推理。
+   */
+  last_progress?: AgentProgressSnapshot | null;
   message?: Message | null;
   status: AgentStatus;
   /**
@@ -1935,7 +1978,7 @@ export interface AgentWaitParams {
    */
   session_id: string;
   /**
-   * 无事件窗口；省略用默认 180 秒。
+   * 最长等待时间；省略用默认 180 秒。
    */
   timeout_secs?: number | null;
 }
@@ -1957,7 +2000,7 @@ export interface AgentWaitResult {
    */
   settled: boolean;
   /**
-   * 窗口内无任何事件而返回。
+   * 等待窗口到期时仍无终态或待投递消息。
    */
   timed_out: boolean;
 }
