@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 190809dc3e6854d9
+// schema sha256: 66594a042ad9bc10
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1340,6 +1340,11 @@ export type SessionUpdate =
       type: "context_compaction_started";
     }
   | {
+      duration_ms?: number | null;
+      /**
+       * 与历史投影同一条 checkpoint 的 ID，用于快照和实时事件去重。
+       */
+      entry_id?: string | null;
       /**
        * 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。
        */
@@ -2610,12 +2615,32 @@ export interface ParamChoiceMeta {
  * via the `definition` "CompactResult".
  */
 export interface CompactResult {
+  duration_ms?: number | null;
+  /**
+   * 最终 checkpoint 的稳定条目 ID；无操作或旧服务端没有此字段。
+   */
+  entry_id?: string | null;
   /**
    * 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。
    */
   full: boolean;
   method: string;
   summary_chars: number;
+  tokens_after: number;
+  tokens_before: number;
+}
+/**
+ * 上下文压缩的展示信息；不包含摘要正文，也不进入模型上下文。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CompactionInfo".
+ */
+export interface CompactionInfo {
+  /**
+   * 压缩开始至 checkpoint 提交前的耗时；旧日志没有此字段。
+   */
+  duration_ms?: number | null;
+  method: string;
   tokens_after: number;
   tokens_before: number;
 }
@@ -5013,6 +5038,10 @@ export interface TranscriptEntry {
    */
   bash?: BashCommand | null;
   /**
+   * 压缩 checkpoint 的展示投影，message 为空 Custom 消息。
+   */
+  compaction?: CompactionInfo | null;
+  /**
    * 该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。
    * 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
    */
@@ -7107,6 +7136,11 @@ export interface SessionUpdateParams {
         type: "context_compaction_started";
       }
     | {
+        duration_ms?: number | null;
+        /**
+         * 与历史投影同一条 checkpoint 的 ID，用于快照和实时事件去重。
+         */
+        entry_id?: string | null;
         /**
          * 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。
          */

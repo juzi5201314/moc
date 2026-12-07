@@ -93,6 +93,7 @@ async fn shake_preserves_concurrent_appends_and_replayed_state() {
         &config,
         &model,
         CompactionBudget {
+            started_at: std::time::Instant::now(),
             tokens_before: 100,
             fixed_tokens: 0,
         },

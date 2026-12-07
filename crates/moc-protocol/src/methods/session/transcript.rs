@@ -72,6 +72,18 @@ pub struct ResponseMeta {
     pub reasoning_tokens: Option<u64>,
 }
 
+/// 上下文压缩的展示信息；不包含摘要正文，也不进入模型上下文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompactionInfo {
+    pub method: String,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+    /// 压缩开始至 checkpoint 提交前的耗时；旧日志没有此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
 /// 一条 transcript 条目。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +121,9 @@ pub struct TranscriptEntry {
     /// 模型响应的展示元信息；其它消息与旧会话日志没有此字段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseMeta>,
+    /// 压缩 checkpoint 的展示投影，message 为空 Custom 消息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionInfo>,
     /// 该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。
     /// 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,7 +132,8 @@ pub struct TranscriptEntry {
 
 impl TranscriptEntry {
     pub fn in_context(&self) -> bool {
-        self.agent_result.is_none()
+        self.compaction.is_none()
+            && self.agent_result.is_none()
             && !(self.message.role == moc_llm::Role::Custom && self.finish_reason.is_some())
             && !self
                 .bash

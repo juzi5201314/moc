@@ -403,6 +403,7 @@ impl Renderer {
                 tokens_before,
                 tokens_after,
                 full,
+                ..
             } => {
                 if full {
                     let _ = writeln!(

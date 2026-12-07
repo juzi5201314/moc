@@ -1154,6 +1154,8 @@ impl AgentService for Core {
                         .any(|entry| entry.context_message().is_some())
                 {
                     return Ok(CompactResult {
+                        entry_id: None,
+                        duration_ms: None,
                         method: "noop".into(),
                         tokens_before: 0,
                         tokens_after: 0,

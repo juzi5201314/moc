@@ -7,6 +7,7 @@ import type {
   AgentInfo,
   AgentMessageOutcome,
   AgentResultMeta,
+  CompactionInfo,
   ContentPart,
   ContextUsageResult,
   FinishReason,
@@ -103,6 +104,7 @@ export type CompactionStatus = {
   method?: string;
   tokensBefore?: number;
   tokensAfter?: number;
+  durationMs?: number;
 };
 
 export type Block =
@@ -183,6 +185,7 @@ export type Block =
   | {
       kind: "status";
       id: string;
+      entryId?: string;
       tone: StatusTone;
       text: string;
       /** 活动行中替代默认 `Status` 的语义动词（如 `Todo`）。 */
@@ -571,6 +574,31 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
   return records;
 }
 
+function completedCompaction(
+  id: string,
+  entryId: string | undefined,
+  info: CompactionInfo,
+): Extract<Block, { kind: "status" }> {
+  return {
+    kind: "status",
+    id,
+    entryId,
+    tone: "info",
+    text: t("tm.compacted", {
+      method: info.method,
+      before: info.tokens_before,
+      after: info.tokens_after,
+    }),
+    compaction: {
+      phase: "done",
+      method: info.method,
+      tokensBefore: info.tokens_before,
+      tokensAfter: info.tokens_after,
+      durationMs: info.duration_ms ?? undefined,
+    },
+  };
+}
+
 /**
  * 把 transcript 条目转成块序列。`idPrefix` 让同一会话多次分页的 id 不冲突。
  */
@@ -586,6 +614,10 @@ export function entriesToBlocks(
 
   for (const entry of entries) {
     const message = entry.message;
+    if (entry.compaction) {
+      blocks.push(completedCompaction(nextId(), entry.id, entry.compaction));
+      continue;
+    }
     if (entry.bash) {
       const status = entry.tool?.status;
       blocks.push({
@@ -1682,33 +1714,35 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.compactingId = id;
       break;
     }
-    case "context_compacted":
-    case "context_compaction_failed": {
-      const compacted = update.type === "context_compacted";
-      const text = compacted
-        ? t("tm.compacted", {
-            method: update.method,
-            before: update.tokens_before,
-            after: update.tokens_after,
-          })
-        : t("tm.compact_failed", { error: update.message });
-      const tone: StatusTone = compacted ? "info" : "error";
-      const compaction: CompactionStatus | undefined = compacted
-        ? {
-            phase: "done",
-            method: update.method,
-            tokensBefore: update.tokens_before,
-            tokensAfter: update.tokens_after,
-          }
+    case "context_compacted": {
+      const entryId = update.entry_id ?? undefined;
+      const restored = entryId
+        ? view.blocks.find((block) => block.kind === "status" && block.entryId === entryId)
         : undefined;
+      const running = view.blocks.find((block) => block.id === view.compactingId);
+      // 快照可能已经带回 checkpoint，但压缩操作尚未发出终态：合并历史条目并移除占位。
+      if (restored && running && restored !== running) {
+        view.blocks = view.blocks.filter((block) => block.id !== running.id);
+      }
+      const block = restored ?? running;
+      if (block?.kind === "status") {
+        Object.assign(block, completedCompaction(block.id, entryId, update));
+      } else {
+        view.blocks.push(completedCompaction(nextId(view), entryId, update));
+      }
+      view.compactingId = null;
+      break;
+    }
+    case "context_compaction_failed": {
+      const text = t("tm.compact_failed", { error: update.message });
       const block = view.blocks.find((item) => item.id === view.compactingId);
       if (block?.kind === "status") {
         block.text = text;
-        block.tone = tone;
-        block.compaction = compaction;
+        block.tone = "error";
+        block.compaction = undefined;
       } else {
         const id = nextId(view);
-        view.blocks.push({ kind: "status", id, tone, text, compaction });
+        view.blocks.push({ kind: "status", id, tone: "error", text });
         trackLiveBlock(view, id);
       }
       view.compactingId = null;

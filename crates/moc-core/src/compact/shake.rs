@@ -17,6 +17,7 @@ pub(crate) async fn compact(
     let CompactionBudget {
         tokens_before,
         fixed_tokens,
+        ..
     } = budget;
     let record = inner.sessions.get(session_id).await?;
     let paths = record.paths.clone();
@@ -57,6 +58,7 @@ pub(crate) async fn compact(
         inner,
         &state.session.id,
         super::Checkpoint {
+            started_at: budget.started_at,
             method,
             model,
             summary: state

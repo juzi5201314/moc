@@ -1,6 +1,98 @@
 use super::*;
 
 #[tokio::test]
+async fn compaction_display_survives_reload_and_pagination_without_entering_context() {
+    let directory = tempfile::tempdir().expect("临时目录");
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let info = create_plugin_state_session(&table).await;
+    let user = table
+        .append_message(&info.id, Message::user_text("压缩前"), None, None)
+        .await
+        .unwrap();
+    let checkpoint = table
+        .append(
+            &info.id,
+            EntryPayload::Compaction {
+                method: "soft".into(),
+                summary: "供模型使用的摘要".into(),
+                first_kept_id: None,
+                tokens_before: 120_000,
+                tokens_after: 24_000,
+                duration_ms: Some(6_250),
+                instructions: None,
+                model: None,
+                reminder: None,
+            },
+        )
+        .await
+        .unwrap();
+    let next = table
+        .append_message(&info.id, Message::assistant_text("压缩后继续"), None, None)
+        .await
+        .unwrap();
+    table.unload(&info.id).await.unwrap();
+    let page = table.load_page(&info.id, None, 1, None).await.unwrap();
+    assert_eq!(page.entries[0].id, next.id());
+    let page = table
+        .load_page(&info.id, Some(next.id()), 1, None)
+        .await
+        .unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.entries.len(), 1);
+    let entry = &page.entries[0];
+    assert_eq!(entry.id, checkpoint.id());
+    let compact = entry.compaction.as_ref().expect("历史保留压缩统计");
+    assert_eq!(
+        (
+            compact.tokens_before,
+            compact.tokens_after,
+            compact.duration_ms
+        ),
+        (120_000, 24_000, Some(6_250))
+    );
+    assert!(entry.message.content.is_empty());
+    assert!(entry.context_message().is_none());
+    let older = table
+        .load_page(&info.id, Some(checkpoint.id()), 1, None)
+        .await
+        .unwrap();
+    assert_eq!(older.entries[0].id, user.id());
+    let loaded = table.load(&info.id, None).await.unwrap();
+    assert_eq!(
+        loaded
+            .entries
+            .iter()
+            .filter(|entry| entry.compaction.is_some())
+            .count(),
+        1
+    );
+    let record = table.get(&info.id).await.unwrap();
+    let state = record.state.lock().await;
+    assert_eq!(state.transcript.len(), state.transcript_token_counts.len());
+    assert_eq!(state.transcript_token_counts[1], 0);
+    let messages = crate::compact::replay::model_messages(&state, None, None);
+    assert!(messages.iter().all(|message| !message.content.is_empty()));
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.text().contains("供模型使用的摘要"))
+    );
+    // 老日志缺少耗时字段也能恢复统计，不伪造历史耗时。
+    let mut legacy = serde_json::to_value(checkpoint).unwrap();
+    legacy.as_object_mut().unwrap().remove("duration_ms");
+    let legacy: Entry = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        legacy
+            .transcript_entry()
+            .unwrap()
+            .compaction
+            .unwrap()
+            .duration_ms,
+        None
+    );
+}
+
+#[tokio::test]
 async fn plugin_state_corruption_does_not_affect_other_plugins_or_session_load() {
     let directory = tempfile::tempdir().expect("临时目录");
     let table = SessionTable::new(directory.path().join("sessions"), true);
@@ -132,6 +224,7 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         .append(
             &info.id,
             EntryPayload::Compaction {
+                duration_ms: None,
                 method: "soft".into(),
                 summary: "摘要".into(),
                 first_kept_id: None,
@@ -163,7 +256,16 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         .load_page(&info.id, None, 8, Some(1024))
         .await
         .expect("读取分页");
-    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries.len(), 3);
+    assert_eq!(
+        page.entries[2].compaction.as_ref().unwrap().tokens_before,
+        50_000
+    );
+    assert_eq!(
+        page.entries[2].compaction.as_ref().unwrap().duration_ms,
+        None
+    );
+    assert!(!page.entries[2].in_context());
     assert!(page.content_truncated);
     assert!(
         !frozen.archive_cache_loaded(),

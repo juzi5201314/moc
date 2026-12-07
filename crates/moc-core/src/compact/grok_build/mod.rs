@@ -282,6 +282,7 @@ async fn finish(
         sampler.inner,
         &state.session.id,
         super::Checkpoint {
+            started_at: budget.started_at,
             method: "grok_build".to_owned(),
             model: Some(sampler.model.selector.clone()),
             summary,
@@ -383,6 +384,7 @@ mod tests {
     fn compaction(state: &mut SessionState, method: &str, summary: &str) -> Entry {
         let entry = Entry::from_payload(
             EntryPayload::Compaction {
+                duration_ms: None,
                 method: method.into(),
                 summary: summary.into(),
                 first_kept_id: None,

@@ -17,7 +17,7 @@ import { CopyButton } from "@/components/chat/tool-views";
 import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { PlainLines } from "@/components/common/plain-lines";
-import { clockTime, formatBytes, formatTokens, localDateTime } from "@/lib/format";
+import { clockTime, formatBytes, formatDuration, formatTokens, localDateTime } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
 import type { Block, NoteBlock, SkillsCompactNoteData } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
@@ -954,10 +954,18 @@ export function CompactionDivider({ block }: { block: Extract<Block, { kind: "st
   const info = block.compaction;
   if (!info) return null;
   const running = info.phase === "running";
-  const hasTokens = !running && info.tokensBefore !== undefined && info.tokensAfter !== undefined;
-  const tooltip = hasTokens
-    ? `${info.method ? `${info.method} · ` : ""}${info.tokensBefore?.toLocaleString()} → ${info.tokensAfter?.toLocaleString()} tokens`
-    : block.text;
+  const before = info.tokensBefore;
+  const after = info.tokensAfter;
+  const hasTokens = !running && before !== undefined && after !== undefined;
+  const duration =
+    !running && info.durationMs !== undefined ? formatDuration(info.durationMs) : undefined;
+  const tooltip = [
+    info.method,
+    hasTokens ? `${before.toLocaleString()} → ${after.toLocaleString()} tokens` : block.text,
+    duration,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div
@@ -965,18 +973,18 @@ export function CompactionDivider({ block }: { block: Extract<Block, { kind: "st
       title={tooltip}
       className="flex items-center gap-3 py-1 text-xs text-text-tertiary"
     >
-      <span aria-hidden="true" className="h-px flex-1 bg-border-subtle" />
-      <span className="inline-flex shrink-0 items-center gap-1.5">
+      <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-border-subtle" />
+      <span className="inline-flex min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
         {running && <Loader2Icon className="size-3 animate-spin" />}
         <span>{running ? t("note.compacting") : t("note.compacted")}</span>
         {hasTokens && (
-          <span className="tabular-nums">
-            · {formatTokens(info.tokensBefore as number)} →{" "}
-            {formatTokens(info.tokensAfter as number)}
+          <span className="whitespace-nowrap tabular-nums">
+            · {formatTokens(before)} → {formatTokens(after)} tokens
           </span>
         )}
+        {duration && <span className="whitespace-nowrap tabular-nums">· {duration}</span>}
       </span>
-      <span aria-hidden="true" className="h-px flex-1 bg-border-subtle" />
+      <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-border-subtle" />
     </div>
   );
 }

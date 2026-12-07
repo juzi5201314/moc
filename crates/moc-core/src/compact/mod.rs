@@ -270,6 +270,8 @@ pub(crate) fn auto_threshold_enabled(config: &ResolvedConfig, engine: SessionEng
 pub(crate) struct CompactionBudget {
     pub tokens_before: u64,
     pub fixed_tokens: u64,
+    /// 一次压缩尝试共享起点，包含本地裁剪后转摘要的时间。
+    pub started_at: std::time::Instant,
 }
 
 #[derive(Debug)]
@@ -339,9 +341,11 @@ pub(crate) async fn compact(
         .resolve_model(model_selector.unwrap_or(&state.model))?
         .with_fast_mode(state.session.fast_mode);
     let measured = model_context(inner, &op.capabilities, &state, &config, &model).await?;
+    let compact_started = std::time::Instant::now();
     let budget = CompactionBudget {
         tokens_before: measured.tokens,
         fixed_tokens: measured.fixed_tokens,
+        started_at: compact_started,
     };
     let required_tokens = required_tokens(&config, model.context_window, reason);
     let reason_name = match reason {
@@ -351,7 +355,6 @@ pub(crate) async fn compact(
         CompactReason::PreApprove => "pre_approve",
         CompactReason::Switch => "switch",
     };
-    let compact_started = std::time::Instant::now();
     let plugin_host =
         crate::service::plugin_events::host_for(inner, std::path::Path::new(&state.session.cwd))
             .await;
@@ -473,6 +476,8 @@ pub(crate) async fn compact(
     match &outcome {
         Ok(report) => {
             op.emit(SessionUpdate::ContextCompacted {
+                entry_id: report.result.entry_id.clone(),
+                duration_ms: report.result.duration_ms,
                 method: report.result.method.clone(),
                 tokens_before: report.result.tokens_before,
                 tokens_after: report.result.tokens_after,
@@ -612,6 +617,7 @@ pub(crate) enum HistoryArchive {
 }
 
 pub(crate) struct Checkpoint {
+    pub started_at: std::time::Instant,
     /// 生成 checkpoint 的方法；沿用摘要时保留它，以维持对应的回放形状。
     pub method: String,
     /// 生成 checkpoint 的模型；沿用摘要时保留原来的来源。
@@ -634,6 +640,7 @@ pub(crate) async fn record_compaction(
     checkpoint: Checkpoint,
 ) -> Result<CompactResult, CoreError> {
     let Checkpoint {
+        started_at,
         method,
         model,
         mut summary,
@@ -648,7 +655,8 @@ pub(crate) async fn record_compaction(
     append_runtime_checkpoint(inner, session_id, &mut summary, archive).await?;
     inner.reset_loaded_skills(session_id).await;
     let summary_chars = summary.chars().count().min(u32::MAX as usize) as u32;
-    inner
+    let duration_ms = Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+    let entry = inner
         .sessions
         .append(
             session_id,
@@ -658,6 +666,7 @@ pub(crate) async fn record_compaction(
                 first_kept_id,
                 tokens_before,
                 tokens_after,
+                duration_ms,
                 instructions,
                 model,
                 reminder,
@@ -667,6 +676,8 @@ pub(crate) async fn record_compaction(
     // 本次压缩已经提交，提前生成的摘要对后续压缩都不再有效。
     inner.runtime(session_id).await.grok_prefire.clear();
     Ok(CompactResult {
+        entry_id: Some(entry.id().to_owned()),
+        duration_ms,
         method,
         tokens_before,
         tokens_after,

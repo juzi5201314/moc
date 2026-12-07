@@ -652,6 +652,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             tokens_before,
             tokens_after,
             full,
+            ..
         } => app.finish_compaction(
             compaction_done_note(full, tokens_before, tokens_after),
             NoteTone::Info,

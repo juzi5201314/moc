@@ -371,6 +371,11 @@ pub enum SessionUpdate {
     ContextCompactionStarted,
     /// 上下文压缩完成。
     ContextCompacted {
+        /// 与历史投影同一条 checkpoint 的 ID，用于快照和实时事件去重。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
         method: String,
         tokens_before: u64,
         tokens_after: u64,
@@ -838,6 +843,8 @@ mod tests {
             ),
             (
                 SessionUpdate::ContextCompacted {
+                    entry_id: None,
+                    duration_ms: None,
                     method: "soft".into(),
                     tokens_before: 10,
                     tokens_after: 4,
@@ -847,6 +854,8 @@ mod tests {
             ),
             (
                 SessionUpdate::ContextCompacted {
+                    entry_id: None,
+                    duration_ms: None,
                     method: "shake".into(),
                     tokens_before: 10,
                     tokens_after: 7,

@@ -216,6 +216,7 @@ async fn rewind_wheel_scrolls_timeline_not_selection() {
     use crossterm::event::MouseEventKind::ScrollUp;
     let (core, connection, mut app) = setup_test_app().await;
     let entry = |index: usize| moc_protocol::methods::TranscriptEntry {
+        compaction: None,
         id: format!("e{index}"),
         at_ms: index as u64,
         message: moc_protocol::Message::user_text(format!("提问 {index}")),

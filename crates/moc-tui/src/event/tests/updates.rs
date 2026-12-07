@@ -542,6 +542,8 @@ fn compaction_note_ticks_then_replaces_in_place() {
     apply_update(
         &mut app,
         SessionUpdate::ContextCompacted {
+            entry_id: None,
+            duration_ms: None,
             method: "soft".into(),
             tokens_before: 426_070,
             tokens_after: 247_960,
@@ -591,6 +593,8 @@ fn pruning_compaction_is_labelled_as_trim() {
     apply_update(
         &mut app,
         SessionUpdate::ContextCompacted {
+            entry_id: None,
+            duration_ms: None,
             method: "soft".into(),
             tokens_before: 426_070,
             tokens_after: 247_960,
@@ -610,6 +614,8 @@ fn pruning_compaction_is_labelled_as_trim() {
     apply_update(
         &mut app,
         SessionUpdate::ContextCompacted {
+            entry_id: None,
+            duration_ms: None,
             method: "shake".into(),
             tokens_before: 426_070,
             tokens_after: 247_960,

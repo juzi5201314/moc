@@ -1753,6 +1753,21 @@
       "additionalProperties": false,
       "description": "一次上下文压缩的结果。",
       "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "entry_id": {
+          "description": "最终 checkpoint 的稳定条目 ID；无操作或旧服务端没有此字段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "full": {
           "description": "本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。",
           "type": "boolean"
@@ -1782,6 +1797,40 @@
         "tokens_after",
         "full",
         "summary_chars"
+      ],
+      "type": "object"
+    },
+    "CompactionInfo": {
+      "additionalProperties": false,
+      "description": "上下文压缩的展示信息；不包含摘要正文，也不进入模型上下文。",
+      "properties": {
+        "duration_ms": {
+          "description": "压缩开始至 checkpoint 提交前的耗时；旧日志没有此字段。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "tokens_after": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens_before": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "method",
+        "tokens_before",
+        "tokens_after"
       ],
       "type": "object"
     },
@@ -9875,6 +9924,21 @@
         {
           "description": "上下文压缩完成。",
           "properties": {
+            "duration_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "entry_id": {
+              "description": "与历史投影同一条 checkpoint 的 ID，用于快照和实时事件去重。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "full": {
               "description": "本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。",
               "type": "boolean"
@@ -11460,6 +11524,17 @@
             }
           ],
           "description": "用户手动执行的命令；与 agent 工具调用区分，并控制模型可见性。"
+        },
+        "compaction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompactionInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "压缩 checkpoint 的展示投影，message 为空 Custom 消息。"
         },
         "finish_reason": {
           "anyOf": [

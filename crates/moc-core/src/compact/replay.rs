@@ -503,6 +503,7 @@ mod tests {
         for time in [2, 3] {
             let checkpoint = Entry::from_payload(
                 EntryPayload::Compaction {
+                    duration_ms: None,
                     method: "soft".into(),
                     summary: "旧计划已更新".into(),
                     first_kept_id: None,
@@ -538,6 +539,7 @@ mod tests {
         ));
         state.apply_entry(Entry::from_payload(
             EntryPayload::Compaction {
+                duration_ms: None,
                 method: "soft".into(),
                 summary: "新任务".into(),
                 first_kept_id: None,
@@ -583,6 +585,7 @@ mod tests {
         let first_id = first.id().to_owned();
         let compact = Entry::from_payload(
             EntryPayload::Compaction {
+                duration_ms: None,
                 method: "soft".into(),
                 summary: "keep intent".into(),
                 first_kept_id: Some(first_id.clone()),
@@ -758,6 +761,7 @@ mod tests {
         );
         let compact = Entry::from_payload(
             EntryPayload::Compaction {
+                duration_ms: None,
                 method: "grok_build".into(),
                 summary: "Summary:\n1. Primary Request and Intent: 实现可切换 soft 压缩".into(),
                 first_kept_id: None,

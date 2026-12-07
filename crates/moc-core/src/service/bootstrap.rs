@@ -308,7 +308,14 @@ impl Core {
                 let active_op = inner.active_main_operation_id(session_id);
                 match event {
                     crate::session::SessionCommitEvent::Appended(entry) => {
-                        if let Some(te) = entry.transcript_entry() {
+                        if matches!(entry, Entry::Compaction { .. }) {
+                            hub.publish(
+                                active_op,
+                                SessionUpdate::HistoryReset {
+                                    reason: moc_protocol::methods::HistoryResetReason::Compacted,
+                                },
+                            );
+                        } else if let Some(te) = entry.transcript_entry() {
                             match te.message.role {
                                 moc_llm::Role::User
                                     if te.bash.is_none()
@@ -335,13 +342,6 @@ impl Core {
                                 }
                                 _ => {}
                             }
-                        } else if matches!(entry, Entry::Compaction { .. }) {
-                            hub.publish(
-                                active_op,
-                                SessionUpdate::HistoryReset {
-                                    reason: moc_protocol::methods::HistoryResetReason::Compacted,
-                                },
-                            );
                         } else if let Entry::TitleChange { title, .. } = entry {
                             // 和 HistoryReset 在同一提交点排序，避免已回退的标题通知迟到。
                             hub.publish(None, SessionUpdate::TitleChanged { title });

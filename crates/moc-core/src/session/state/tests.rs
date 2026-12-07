@@ -90,6 +90,7 @@ fn out_of_order_tool_results_project_in_call_order() {
     let mut partial = SessionState::from_entries(vec![header, assistant, second]).unwrap();
     partial.apply_entry(Entry::from_payload(
         EntryPayload::Compaction {
+            duration_ms: None,
             method: "soft".into(),
             summary: "摘要".into(),
             first_kept_id: Some(kept_id.clone()),
@@ -107,7 +108,12 @@ fn out_of_order_tool_results_project_in_call_order() {
     assert!(Arc::ptr_eq(&snapshot.transcript, &partial.transcript));
     partial.apply_entry(first);
     assert_eq!(partial.transcript[partial.context_start].id, kept_id);
-    assert_eq!(snapshot.transcript.len(), 2, "追加不能改变冻结快照");
+    assert_eq!(snapshot.transcript.len(), 3, "追加不能改变冻结快照");
+    assert!(snapshot.transcript[2].compaction.is_some());
+    assert!(
+        partial.transcript[2].compaction.is_some(),
+        "工具重排不移动压缩分隔条"
+    );
     let messages = crate::compact::replay::model_messages(&partial, None, None);
     assert_eq!(
         crate::compact::cached_messages_tokens(&partial, &messages),

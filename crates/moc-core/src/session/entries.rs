@@ -159,6 +159,9 @@ pub enum Entry {
         first_kept_id: Option<String>,
         tokens_before: u64,
         tokens_after: u64,
+        /// 压缩实际耗时；旧日志省略，回放时不推算。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
         instructions: Option<String>,
         /// 仅用于读取旧会话的原生载荷；不参与回放，新 checkpoint 不写此字段。
         #[serde(default, skip_serializing)]
@@ -372,6 +375,7 @@ pub enum EntryPayload {
         first_kept_id: Option<String>,
         tokens_before: u64,
         tokens_after: u64,
+        duration_ms: Option<u64>,
         instructions: Option<String>,
         /// 生成该 checkpoint 的模型；沿用上一份 checkpoint 时保留原来的来源。
         model: Option<String>,

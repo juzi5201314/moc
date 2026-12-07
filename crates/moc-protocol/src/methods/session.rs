@@ -275,6 +275,7 @@ pub use usage::SessionUsageParams;
 pub use usage::SessionUsageResult;
 pub use usage::UsageSource;
 mod transcript;
+pub use transcript::CompactionInfo;
 pub use transcript::ReminderItem;
 pub use transcript::ReminderStamp;
 pub use transcript::ResponseMeta;
@@ -776,6 +777,11 @@ pub struct SessionCompactParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompactResult {
+    /// 最终 checkpoint 的稳定条目 ID；无操作或旧服务端没有此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     pub method: String,
     pub tokens_before: u64,
     pub tokens_after: u64,

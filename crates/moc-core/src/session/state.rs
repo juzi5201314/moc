@@ -355,27 +355,6 @@ impl SessionState {
                 {
                     self.tool_ms = self.tool_ms.saturating_add(duration_ms);
                 }
-                if let Some(projected) = projected.as_ref() {
-                    self.unfrozen_bytes = self
-                        .unfrozen_bytes
-                        .saturating_add(crate::session::message_storage_bytes(&projected.message));
-                    let tokens = projected
-                        .context_message()
-                        .map_or(0, |message| crate::compact::message_tokens(&message));
-                    Arc::make_mut(&mut self.transcript_token_counts).push(tokens);
-                    let is_tool = projected.message.role == Role::Tool;
-                    if Arc::make_mut(&mut self.transcript_positions)
-                        .insert(projected.id.clone(), self.transcript.len())
-                        .is_some()
-                    {
-                        self.transcript_ids_unique = false;
-                    }
-                    Arc::make_mut(&mut self.transcript_log_indices).push(self.entries.len());
-                    Arc::make_mut(&mut self.transcript).push(Arc::clone(projected));
-                    if is_tool {
-                        self.order_tool_group();
-                    }
-                }
             }
             Entry::Compaction {
                 method,
@@ -606,6 +585,27 @@ impl SessionState {
                 }
             }
         }
+        if let Some(projected) = projected.as_ref() {
+            self.unfrozen_bytes = self
+                .unfrozen_bytes
+                .saturating_add(crate::session::message_storage_bytes(&projected.message));
+            let tokens = projected
+                .context_message()
+                .map_or(0, |message| crate::compact::message_tokens(&message));
+            Arc::make_mut(&mut self.transcript_token_counts).push(tokens);
+            let is_tool = projected.message.role == Role::Tool;
+            if Arc::make_mut(&mut self.transcript_positions)
+                .insert(projected.id.clone(), self.transcript.len())
+                .is_some()
+            {
+                self.transcript_ids_unique = false;
+            }
+            Arc::make_mut(&mut self.transcript_log_indices).push(self.entries.len());
+            Arc::make_mut(&mut self.transcript).push(Arc::clone(projected));
+            if is_tool {
+                self.order_tool_group();
+            }
+        }
         self.last_entry_id = entry.id().to_owned();
         Arc::make_mut(&mut self.entries).push(super::stored::StoredEntry::new(entry, projected));
     }
@@ -617,7 +617,11 @@ impl SessionState {
     fn order_tool_group(&mut self) {
         let end = self.transcript.len();
         let mut start = end - 1;
-        while start > 0 && self.transcript[start - 1].message.role == Role::Tool {
+        // 压缩展示条目不进入模型上下文，也不切断并行工具结果的配对组。
+        while start > 0
+            && (self.transcript[start - 1].message.role == Role::Tool
+                || self.transcript[start - 1].compaction.is_some())
+        {
             start -= 1;
         }
         let Some(owner) = start.checked_sub(1) else {
@@ -633,22 +637,29 @@ impl SessionState {
         }
         let mut ranks = Vec::with_capacity(end - start);
         for entry in &self.transcript[start..end] {
+            if entry.compaction.is_some() {
+                ranks.push(None);
+                continue;
+            }
             let Some(result) = entry.message.tool_results().next() else {
                 return;
             };
             let Some(rank) = order.iter().position(|id| *id == result.tool_call_id) else {
                 return;
             };
-            ranks.push(rank);
+            ranks.push(Some(rank));
         }
-        if ranks.windows(2).all(|pair| pair[0] <= pair[1]) {
+        if ranks.iter().flatten().is_sorted() {
             return;
         }
         // 组内元素很少（一次并行批次），选择排序比建置换更直白。
         for offset in 0..ranks.len() {
+            if ranks[offset].is_none() {
+                continue;
+            }
             let mut best = offset;
             for candidate in offset + 1..ranks.len() {
-                if ranks[candidate] < ranks[best] {
+                if ranks[candidate].is_some() && ranks[candidate] < ranks[best] {
                     best = candidate;
                 }
             }

@@ -1597,3 +1597,55 @@ describe("本地 Note", () => {
     expect(order(fromHistory.blocks)).toEqual(order(committed));
   });
 });
+
+// 压缩落盘触发 history_reset，完成事件可能早于或晚于重建快照。
+it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且不重复", () => {
+  const entry = {
+    id: "compact-1",
+    at_ms: 8_000,
+    message: { role: "Custom", content: [] },
+    compaction: {
+      method: "soft",
+      tokens_before: 120_000,
+      tokens_after: 24_000,
+      duration_ms: 6_000,
+    },
+  } satisfies TranscriptEntry;
+  const done: SessionUpdate = {
+    type: "context_compacted",
+    entry_id: entry.id,
+    method: "soft",
+    tokens_before: 120_000,
+    tokens_after: 24_000,
+    duration_ms: 6_000,
+    full: true,
+  };
+  const view = createView(INFO);
+  applyUpdate(view, { type: "context_compaction_started" }, 2_000);
+  applyUpdate(view, done, 8_000);
+  expect(view.blocks).toMatchObject([
+    { kind: "status", entryId: entry.id, compaction: { phase: "done", durationMs: 6_000 } },
+  ]);
+  // 快照边界已包含完成事件时，不依赖再次收到该事件。
+  view.blocks = entriesToBlocks([entry]);
+  hydrateLiveOperation(view, null);
+  expect(view.blocks).toMatchObject([
+    {
+      kind: "status",
+      entryId: entry.id,
+      compaction: { phase: "done", tokensBefore: 120_000, tokensAfter: 24_000, durationMs: 6_000 },
+    },
+  ]);
+  expect(groupTurns(view.blocks)[0].segments[0].kind).toBe("compaction");
+  // 快照取在 checkpoint 落盘与完成通知之间，恢复出的占位不能留下第二条记录。
+  applyUpdate(view, { type: "context_compaction_started" }, 8_001);
+  applyUpdate(view, done, 8_002);
+  applyUpdate(view, done, 8_003);
+  expect(view.blocks).toHaveLength(1);
+  expect(view.compactingId).toBeNull();
+  expect(
+    entriesToBlocks([{ ...entry, compaction: { ...entry.compaction, duration_ms: undefined } }])[0],
+  ).toMatchObject({
+    compaction: { phase: "done", durationMs: undefined },
+  });
+});

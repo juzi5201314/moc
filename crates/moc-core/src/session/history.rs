@@ -177,6 +177,7 @@ pub(crate) fn build_load_page_result(
             reminder: entry.reminder.clone(),
             job_notice: entry.job_notice.clone(),
             response: entry.response.clone(),
+            compaction: entry.compaction.clone(),
             finish_reason: entry.finish_reason.clone(),
         };
         let mut size = serialized_bytes(&projected).saturating_add(1);

@@ -199,6 +199,7 @@ pub(crate) async fn compact(
     let CompactionBudget {
         tokens_before,
         fixed_tokens,
+        ..
     } = budget;
     let visible_start = visible_history_start(state);
     // `bash_flags` 与 `history` 一一对应：手动命令的输出是原文，不参与锚点校验，
@@ -400,6 +401,7 @@ pub(crate) async fn compact(
         inner,
         &state.session.id,
         super::Checkpoint {
+            started_at: budget.started_at,
             method: "soft".to_owned(),
             model: Some(model.selector.clone()),
             summary,

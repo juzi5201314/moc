@@ -14,6 +14,7 @@ fn rewind_modal_draws_omp_timeline_and_dock_in_buffer() {
     rewind_state.set_entries(
         vec![
             TranscriptEntry {
+                compaction: None,
                 id: "u1".into(),
                 at_ms: 1700000000000,
                 message: Message::user_text("第一句提问：实现快速排序"),
@@ -28,6 +29,7 @@ fn rewind_modal_draws_omp_timeline_and_dock_in_buffer() {
                 finish_reason: None,
             },
             TranscriptEntry {
+                compaction: None,
                 id: "a1".into(),
                 at_ms: 1700000001000,
                 message: Message::assistant_text("好的，已为你实现快排"),

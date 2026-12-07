@@ -213,10 +213,36 @@ async fn overflow_summarizes_the_old_prefix_and_retries_with_smaller_input() {
     let compacted = updates
         .iter()
         .position(|update| {
-            matches!(update, SessionUpdate::ContextCompacted { method, tokens_before, tokens_after, full } if method == "soft" && *full && tokens_before > tokens_after)
+            matches!(update, SessionUpdate::ContextCompacted { method, tokens_before, tokens_after, full, .. } if method == "soft" && *full && tokens_before > tokens_after)
         })
         .expect("摘要压缩应报完成");
     assert!(started < compacted, "开始必须早于完成：{updates:?}");
+    let SessionUpdate::ContextCompacted {
+        entry_id: Some(entry_id),
+        duration_ms: Some(duration_ms),
+        tokens_before,
+        tokens_after,
+        ..
+    } = &updates[compacted]
+    else {
+        panic!("完成通知必须携带持久条目 ID 和实际耗时");
+    };
+    let loaded = h.load(&id).await;
+    let records: Vec<_> = loaded
+        .entries
+        .iter()
+        .filter(|entry| &entry.id == entry_id)
+        .collect();
+    assert_eq!(records.len(), 1);
+    let stats = records[0]
+        .compaction
+        .as_ref()
+        .expect("压缩结果进入历史快照");
+    assert_eq!(
+        (stats.tokens_before, stats.tokens_after, stats.duration_ms),
+        (*tokens_before, *tokens_after, Some(*duration_ms))
+    );
+    assert!(records[0].context_message().is_none());
     h.close().await;
 }
 

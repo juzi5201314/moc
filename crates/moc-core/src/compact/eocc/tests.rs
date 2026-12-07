@@ -39,6 +39,7 @@ fn checkpoint(state: &mut SessionState, kept: Option<String>) {
     append(
         state,
         EntryPayload::Compaction {
+            duration_ms: None,
             method: "eocc".into(),
             summary: "变更尚未验证".into(),
             first_kept_id: kept,

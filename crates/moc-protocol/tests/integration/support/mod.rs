@@ -348,6 +348,7 @@ impl ScriptedService {
 fn transcript(session_id: &str) -> Vec<TranscriptEntry> {
     (0..5)
         .map(|index| TranscriptEntry {
+            compaction: None,
             id: format!("{session_id}_e{index}"),
             at_ms: 100 + index,
             message: Message {
@@ -555,6 +556,7 @@ impl ScriptedService {
             if let Some(record) = state.sessions.get_mut(session_id) {
                 record.info.updated_at_ms = 400;
                 record.entries.push(TranscriptEntry {
+                    compaction: None,
                     id: format!("{session_id}_prompt"),
                     at_ms: 400,
                     message: result.message.clone(),

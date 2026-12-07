@@ -288,6 +288,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
                     inner,
                     &state.session.id,
                     Checkpoint {
+                        started_at: budget.started_at,
                         method: "eocc".into(),
                         model: Some(model.selector.clone()),
                         summary,

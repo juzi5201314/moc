@@ -10,6 +10,7 @@ fn rewind_modal_panels_render_with_rounded_borders() {
     rewind_state.set_entries(
         vec![
             TranscriptEntry {
+                compaction: None,
                 id: "entry-1".into(),
                 at_ms: 1700000000000,
                 message: Message::user_text("提问一：详细提问内容"),
@@ -24,6 +25,7 @@ fn rewind_modal_panels_render_with_rounded_borders() {
                 finish_reason: None,
             },
             TranscriptEntry {
+                compaction: None,
                 id: "entry-2".into(),
                 at_ms: 1700000001000,
                 message: Message::assistant_text("回复一：详细回复内容"),

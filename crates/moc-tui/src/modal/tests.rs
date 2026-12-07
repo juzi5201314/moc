@@ -222,6 +222,7 @@ fn picker_keeps_selected_item_inside_viewport() {
 #[test]
 fn rewind_navigation_moves_within_turns_and_between_users() {
     let entry = |id: &str, message: Message| TranscriptEntry {
+        compaction: None,
         id: id.into(),
         at_ms: 0,
         message,
@@ -261,6 +262,7 @@ fn rewind_navigation_moves_within_turns_and_between_users() {
 #[test]
 fn test_rewind_omp_style_navigation_and_filtering() {
     let entry = |id: &str, message: Message| TranscriptEntry {
+        compaction: None,
         id: id.into(),
         at_ms: 1700000000000,
         message,

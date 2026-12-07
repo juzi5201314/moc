@@ -611,6 +611,7 @@ mod tests {
 
     fn transcript_entry(role_text: Message) -> TranscriptEntry {
         TranscriptEntry {
+            compaction: None,
             id: "e1".into(),
             at_ms: 0,
             message: role_text,

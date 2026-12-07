@@ -286,6 +286,7 @@ mod tests {
 
     fn entry(message: Message, tool: Option<ToolExecution>) -> TranscriptEntry {
         TranscriptEntry {
+            compaction: None,
             id: "entry".into(),
             at_ms: 0,
             message,

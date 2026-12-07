@@ -198,6 +198,7 @@ mod tests {
 
     fn entry(message: Message, tool: Option<ToolExecution>) -> Arc<TranscriptEntry> {
         Arc::new(TranscriptEntry {
+            compaction: None,
             id: String::new(),
             at_ms: 0,
             message,
