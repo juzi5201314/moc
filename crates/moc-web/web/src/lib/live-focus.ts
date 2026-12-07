@@ -4,7 +4,7 @@
 import { t } from "@/lib/i18n";
 import { parseArgs, toolDisplayName, toolHeadline } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
-import { activityKind, activitySnippet } from "@/lib/turn";
+import { activityKind, activitySnippet, isStreamingReasoning } from "@/lib/turn";
 
 export type LiveFocus = {
   /** 标题行展示的单行文案。 */
@@ -364,7 +364,7 @@ export function resolveLiveFocus(
   }
 
   const last = blocks.at(-1);
-  if (last?.kind === "reasoning" && last.durationMs === undefined) {
+  if (isStreamingReasoning(last)) {
     const { heading, pendingHeading } = extractReasoningHeading(last.text);
     if (heading) {
       return {

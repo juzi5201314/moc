@@ -115,7 +115,7 @@ describe("formatToolFocus & resolveLiveFocus", () => {
 
   it("在思考小标题、连续思考滚动与默认 Working 之间正确切换", () => {
     const blocks: Block[] = [
-      { kind: "reasoning", id: "r1", text: "**Preparing prefix tests**\nChecking" },
+      { kind: "reasoning", id: "r1", text: "**Preparing prefix tests**\nChecking", startedAt: 0 },
     ];
     expect(resolveLiveFocus(blocks)).toMatchObject({
       text: "Preparing prefix tests",
@@ -123,13 +123,14 @@ describe("formatToolFocus & resolveLiveFocus", () => {
     });
 
     const plain1 = resolveLiveFocus([
-      { kind: "reasoning", id: "r2", text: "Let me inspect the prefix table first" },
+      { kind: "reasoning", id: "r2", text: "Let me inspect the prefix table first", startedAt: 0 },
     ]);
     const plain2 = resolveLiveFocus([
       {
         kind: "reasoning",
         id: "r2",
         text: "Let me inspect the prefix table first and check span bindings",
+        startedAt: 0,
       },
     ]);
     expect(plain1).toMatchObject({ mode: "stream", key: "reasoning:r2" });
@@ -141,10 +142,12 @@ describe("formatToolFocus & resolveLiveFocus", () => {
 
     // 无来源、未闭合首行标题、或块均已收尾时回退到默认 Working。
     expect(resolveLiveFocus([])).toMatchObject({ text: "Working", fallback: true });
-    expect(resolveLiveFocus([{ kind: "reasoning", id: "r3", text: "**Prepa" }])).toMatchObject({
-      text: "Working",
-      fallback: true,
-    });
+    expect(
+      resolveLiveFocus([{ kind: "reasoning", id: "r3", text: "**Prepa", startedAt: 0 }]),
+    ).toMatchObject({ text: "Working", fallback: true });
+    expect(resolveLiveFocus([{ kind: "reasoning", id: "r4", text: "**历史思考**" }])).toMatchObject(
+      { text: "Working", fallback: true },
+    );
     expect(resolveLiveFocus([tool("read", { status: "completed", result: "ok" })])).toMatchObject({
       text: "Working",
       fallback: true,

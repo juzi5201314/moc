@@ -1,6 +1,5 @@
-// 执行轨迹：思考、工具、命令逐行排列。每行先是一条标题（图标 · 动作 · 对象 · 尾注），
-// 正文按显示档位（隐藏 / 简略 / 完整，见 lib/tool-view.ts）露出；点标题在「完整 ↔
-// 当前档位的收起形态」之间切换。全局档位一变，行按新档位重建，手动展开随之收回。
+// 执行轨迹：思考、工具、命令逐行排列。正文按显示档位（隐藏 / 简略 / 完整，见 lib/tool-view.ts）露出；
+// 点标题切换完整正文和收起形态，思考手动收起时只留标题。全局档位一变，行按新档位重建。
 
 import {
   AlertTriangleIcon,
@@ -65,7 +64,7 @@ import {
   toolWarnings,
 } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
-import { activitySnippet } from "@/lib/turn";
+import { activitySnippet, isStreamingReasoning } from "@/lib/turn";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { ImageSource, JobResult } from "@/protocol/types";
@@ -301,11 +300,10 @@ function ReasoningRow({
 }) {
   const t = useT();
   const [level, setLevel] = useState(axis);
-  const streaming = live && block.durationMs === undefined;
+  const streaming = live && isStreamingReasoning(block);
   const now = useNow(streaming);
   const hasText = block.text.trim().length > 0;
-  const elapsedMs =
-    streaming && block.startedAt !== undefined ? Math.max(0, now - block.startedAt) : undefined;
+  const elapsedMs = streaming ? Math.max(0, now - block.startedAt) : undefined;
   const verb = streaming
     ? t("verb.thinking_ing")
     : block.durationMs !== undefined
@@ -334,7 +332,7 @@ function ReasoningRow({
         open={level === "full"}
         sticky={hasText}
         inlineSuffix
-        onToggle={() => setLevel(toggledLevel(axis, level))}
+        onToggle={() => setLevel((current) => (current === "full" ? "hidden" : "full"))}
         suffix={
           streaming ? (
             <Duration ms={elapsedMs} />

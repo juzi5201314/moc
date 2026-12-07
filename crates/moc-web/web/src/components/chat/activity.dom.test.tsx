@@ -352,6 +352,44 @@ it("可折叠行的标题钉在滚动容器顶部，嵌套子工具与状态行�
   view.unmount();
 });
 
+it("简略档的流式思考手动收起后隐藏正文，继续输出时也保持收起", async () => {
+  usePrefs.setState({ thinkingDetail: "brief" });
+  const block = {
+    kind: "reasoning",
+    id: "live",
+    text: "**实时思考正文**",
+    startedAt: Date.now(),
+  } as const;
+  const view = render(<ActivityGroup blocks={[block]} live sessionId="s" />);
+  const toggle = view.getByRole("button", { name: "Thinking" });
+  expect(view.getByText("实时思考正文")).toBeTruthy();
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await waitFor(() => expect(view.queryByText("实时思考正文")).toBeNull());
+
+  view.rerender(
+    <ActivityGroup blocks={[{ ...block, text: "**后续思考正文**" }]} live sessionId="s" />,
+  );
+  expect(view.queryByText("后续思考正文")).toBeNull();
+  fireEvent.click(toggle);
+  expect(view.getByText("后续思考正文")).toBeTruthy();
+});
+
+it("进行中的轮次里，缺少耗时的历史思考只显示已完成标题和简略摘要", () => {
+  usePrefs.setState({ thinkingDetail: "brief" });
+  const block = { kind: "reasoning", id: "history", text: "**历史思考正文**" } as const;
+  const view = render(<ActivityGroup blocks={[block]} live sessionId="s" />);
+  const toggle = view.getByRole("button", { name: "Thought 历史思考正文" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  const prose = { selector: '[data-streamdown="strong"]' };
+  expect(view.queryByText("历史思考正文", prose)).toBeNull();
+  fireEvent.click(toggle);
+  expect(view.getByText("历史思考正文", prose)).toBeTruthy();
+});
+
 it("Ctrl+O 只切换隐藏和简略，点击展开只影响当前工具且会被全局切换收回", () => {
   usePrefs.setState({ toolDetail: "hidden" });
   const output = Array.from({ length: 12 }, (_, index) => `日志-${index}`).join("\n");

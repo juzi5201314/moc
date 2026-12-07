@@ -35,6 +35,15 @@ export function isDeliveredYield(block: Block): block is ToolBlock {
   );
 }
 
+/** 只有实时接收的思考块记录开始时间，历史回放缺少耗时也已结束。 */
+export function isStreamingReasoning(
+  block: Block | undefined,
+): block is Extract<Block, { kind: "reasoning" }> & { startedAt: number } {
+  return (
+    block?.kind === "reasoning" && block.startedAt !== undefined && block.durationMs === undefined
+  );
+}
+
 export type Turn = {
   /** 轮次 id：优先用用户块或独立 note 块，续接轮退回首个块的 id。 */
   id: string;
