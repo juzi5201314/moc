@@ -1,4 +1,4 @@
-// 会话侧栏视图元数据：会话顺序、工作区自动与手动顺序、未读会话标记。
+// 会话侧栏视图元数据：会话顺序、工作区稳定顺序与手动排序、未读会话标记。
 // 属于浏览器本地视图态（与 tabs / layout 同层），持久化在 localStorage。
 
 import { create } from "zustand";
@@ -235,9 +235,9 @@ export type SessionMetaState = {
   todos: TodoMap;
   /** 用户通过「标为已完成」或「标为 Todo」手动确认消隐的异常终态指纹（sessionId -> outcomeKey）。 */
   dismissedOutcomes: DismissedOutcomeMap;
-  /** 用户手动排过序的工作区 cwd 顺序；未记录的工作区置顶并按最近活动排列。 */
+  /** 用户手动排过序的工作区 cwd 顺序；未记录的工作区追加到末尾。 */
   workspaceOrder: string[];
-  /** 工作区的自动顺序。手动拖过的工作区仍按 workspaceOrder 排列。 */
+  /** 工作区首次出现时的稳定顺序；沿用原字段和存储键以保留已有位置。 */
   recentWorkspaces: string[];
 
   reorder: (
@@ -265,9 +265,9 @@ export type SessionMetaState = {
   removeSession: (sessionId: string) => void;
   /** 按传入顺序纳入新发现的顶层会话及其目录，保持已记录条目的相对顺序。 */
   trackSessions: (sessions: readonly SessionInfo[]) => void;
-  /** 已显示的空工作区也占据稳定位置，直到它自己产生活动。 */
+  /** 已显示的空工作区也占据稳定位置，不随会话活动改变。 */
   trackEmptyWorkspaces: (cwds: readonly string[]) => void;
-  /** 发出用户消息或工作结束时，上提会话与工作区的自动顺序。 */
+  /** 发出用户消息或工作结束时，仅上提工作区内的会话。 */
   bumpSession: (cwd: string, sessionId: string) => void;
   /** 用服务端权威存活会话集做 GC 裁剪，清理已删除或迁移目录的陈旧记录。 */
   prune: (liveCwdById: ReadonlyMap<string, string>) => void;
@@ -311,7 +311,7 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     const newWorkspaces = [...idsByCwd.keys()].filter((cwd) => !knownWorkspaces.has(cwd));
     if (nextOrder) persistOrder(nextOrder);
     const nextWorkspaces =
-      newWorkspaces.length > 0 ? [...newWorkspaces, ...recentWorkspaces] : null;
+      newWorkspaces.length > 0 ? [...recentWorkspaces, ...newWorkspaces] : null;
     if (nextWorkspaces) persistRecentWorkspaces(nextWorkspaces);
     if (nextOrder || nextWorkspaces) {
       set({
@@ -332,18 +332,12 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   },
 
   bumpSession: (cwd, sessionId) => {
-    const { orderByCwd, recentWorkspaces } = get();
+    const { orderByCwd } = get();
     const ids = orderByCwd[cwd] ?? [];
-    const patch: Partial<SessionMetaState> = {};
-    if (ids[0] !== sessionId) {
-      patch.orderByCwd = { ...orderByCwd, [cwd]: moveToFront(ids, sessionId) };
-      persistOrder(patch.orderByCwd);
-    }
-    if (recentWorkspaces[0] !== cwd) {
-      patch.recentWorkspaces = moveToFront(recentWorkspaces, cwd);
-      persistRecentWorkspaces(patch.recentWorkspaces);
-    }
-    if (patch.orderByCwd || patch.recentWorkspaces) set(patch);
+    if (ids[0] === sessionId) return;
+    const next = { ...orderByCwd, [cwd]: moveToFront(ids, sessionId) };
+    persistOrder(next);
+    set({ orderByCwd: next });
   },
 
   reorderWorkspaces: (currentCwds, fromCwd, targetCwd, edge) => {

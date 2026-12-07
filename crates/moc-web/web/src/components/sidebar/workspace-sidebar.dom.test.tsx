@@ -104,7 +104,7 @@ it("工作区默认收起，展开与收起按目录持久化并在刷新后恢�
   expect(expanded("other")).toBe("true");
 });
 
-it("侧栏展示内置 MocProject 工作区，但不提供移除操作", () => {
+it("内置 MocProject 工作区创建首个会话时保持原位，且不提供移除操作", () => {
   const config: ConfigGetResult = {
     models: [],
     agents: [],
@@ -112,15 +112,41 @@ it("侧栏展示内置 MocProject 工作区，但不提供移除操作", () => {
     default_workspace: "/home/user/MocProject",
   };
   useConnection.setState({ config });
-  usePrefs.setState({ workspaces: ["/home/user/MocProject"] });
   const sidebar = render(
     <TooltipProvider>
       <WorkspaceSidebar />
     </TooltipProvider>,
   );
 
-  expect(sidebar.getByRole("button", { name: "MocProject" })).toBeTruthy();
-  fireEvent.click(sidebar.getByRole("button", { name: "Workspace actions" }));
+  const names = () =>
+    sidebar
+      .getAllByRole("button", { expanded: false })
+      .map((el) => el.textContent)
+      .filter(Boolean);
+  expect(names()).toEqual(["MocProject"]);
+  act(() => usePrefs.setState({ workspaces: ["/repo/other", "/home/user/MocProject"] }));
+  expect(names()).toEqual(["MocProject", "other"]);
+  act(() => {
+    useSessions.getState().upsert({
+      id: "s-default",
+      title: "首个会话",
+      cwd: "/home/user/MocProject",
+      model: "p/m",
+      engine: "standard",
+      autonomy: "default",
+      permission: "workspace",
+      plan_active: false,
+      fast_mode: false,
+      engine_locked: false,
+      created_at_ms: 100,
+      updated_at_ms: 100,
+    });
+  });
+  expect(names()).toEqual(["MocProject", "other"]);
+  const workspace = sidebar.getByRole("button", { name: "MocProject" }).closest("[title]");
+  const actions = workspace?.querySelector("[data-ws-actions] button:last-child");
+  if (!actions) throw new Error("内置工作区操作按钮缺失");
+  fireEvent.click(actions);
   expect(sidebar.queryByRole("menuitem", { name: "Remove" })).toBeNull();
 });
 
@@ -443,7 +469,7 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   });
 });
 
-it("工作区可整组拖动排序，顺序持久化、新工作区置顶，且可重置", async () => {
+it("工作区可整组拖动排序，顺序持久化、新工作区追加到末尾，且可重置", async () => {
   usePrefs.setState({ workspaces: ["/repo/a", "/repo/b", "/repo/c"] });
   const sidebar = render(
     <TooltipProvider>
@@ -497,14 +523,20 @@ it("工作区可整组拖动排序，顺序持久化、新工作区置顶，且�
   if (!plus) throw new Error("操作按钮缺失");
   expect(fireEvent.dragStart(plus)).toBe(false);
 
-  // 未记录的新工作区置顶，已排序的保持手动位置。
+  // 未记录的新工作区追加到末尾，已排序的工作区保持手动位置。
   act(() => usePrefs.setState({ workspaces: ["/repo/a", "/repo/b", "/repo/c", "/repo/d"] }));
-  expect(names()).toEqual(["d", "c", "a", "b"]);
+  expect(names()).toEqual(["c", "a", "b", "d"]);
 
   // 刷新后从 localStorage 恢复。
   vi.resetModules();
   const { useSessionMeta: restored } = await import("@/store/session-meta");
   expect(restored.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
+  expect(restored.getState().recentWorkspaces).toEqual([
+    "/repo/a",
+    "/repo/b",
+    "/repo/c",
+    "/repo/d",
+  ]);
 
   // 重置入口在「Workspaces」标题行，而非单个工作区菜单。
   fireEvent.click(sidebar.getByRole("button", { name: "Reset workspace order" }));

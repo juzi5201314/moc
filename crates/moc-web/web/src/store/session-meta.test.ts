@@ -24,11 +24,12 @@ afterEach(() => {
   });
 });
 
-it("活动上提会话和自动工作区顺序，保持其余位置并持久化", () => {
+it("活动仅上提工作区内会话，保持工作区位置并持久化会话顺序", () => {
   useSessionMeta.setState({
     orderByCwd: { "/repo/a": ["s-1", "s-2", "s-3"], "/repo/b": ["s-4", "s-5"] },
-    recentWorkspaces: ["/repo/b", "/repo/a"],
   });
+  useSessionMeta.getState().trackEmptyWorkspaces(["/repo/b", "/repo/a"]);
+  const workspaces = useSessionMeta.getState().recentWorkspaces;
 
   useSessionMeta.getState().bumpSession("/repo/a", "s-3");
   expect(useSessionMeta.getState().orderByCwd).toEqual({
@@ -40,9 +41,10 @@ it("活动上提会话和自动工作区顺序，保持其余位置并持久化"
     "/repo/b": ["s-4", "s-5"],
   });
 
+  expect(useSessionMeta.getState().recentWorkspaces).toBe(workspaces);
   expect(JSON.parse(localStorage.getItem(RECENT_WORKSPACES_KEY) ?? "[]")).toEqual([
-    "/repo/a",
     "/repo/b",
+    "/repo/a",
   ]);
   const before = useSessionMeta.getState();
   before.bumpSession("/repo/a", "s-3");

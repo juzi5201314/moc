@@ -359,7 +359,7 @@ describe("2.0 订阅同步与断线恢复", () => {
     expect(useSessions.getState().statuses[s.id]?.state).toBe("running");
   });
 
-  it("侧栏仅在工作结束时响应后台状态，列表刷新和中间状态不改变顺序", async () => {
+  it("侧栏仅在工作结束时上提组内会话，工作区顺序始终稳定", async () => {
     const first = { ...makeSession("first"), cwd: "/first", updated_at_ms: 3 };
     const recent = { ...makeSession("recent"), updated_at_ms: 2 };
     const working = makeSession("working");
@@ -408,7 +408,7 @@ describe("2.0 订阅同步与断线恢复", () => {
     };
     vi.mocked(rpc.call).mockResolvedValueOnce({ sessions, statuses: [finished] });
     await useSessions.getState().refresh();
-    expect(groups()).toEqual([["working", "recent"], ["first"]]);
+    expect(groups()).toEqual([["first"], ["working", "recent"]]);
     expect(useSessionMeta.getState().unread[working.id]).toBe(true);
 
     // 重复的结束通知不覆盖之后的手动排序。
@@ -416,11 +416,22 @@ describe("2.0 订阅同步与断线恢复", () => {
       .getState()
       .reorder(working.cwd, [working.id, recent.id], recent.id, working.id, "before");
     notify?.(finished);
-    expect(groups()).toEqual([["recent", "working"], ["first"]]);
+    expect(groups()).toEqual([["first"], ["recent", "working"]]);
 
     notify?.({ ...running, version: 4, active_operation_id: "op_next" });
     notify?.({ ...finished, version: 5 });
-    expect(groups()).toEqual([["working", "recent"], ["first"]]);
+    expect(groups()).toEqual([["first"], ["working", "recent"]]);
+
+    // 刷新时发现的新工作区追加在末尾，已有工作区保持原位。
+    const added = { ...makeSession("added"), cwd: "/new", updated_at_ms: 20 };
+    vi.mocked(rpc.call).mockResolvedValueOnce({ sessions: [added, working, first, recent] });
+    await useSessions.getState().refresh();
+    expect(groups()).toEqual([["first"], ["working", "recent"], ["added"]]);
+    expect(JSON.parse(localStorage.getItem(RECENT_WORKSPACES_KEY) ?? "[]")).toEqual([
+      "/first",
+      "/tmp",
+      "/new",
+    ]);
   });
 
   it("workflow 状态严格按 sessionId 隔离，切换会话不串台", () => {

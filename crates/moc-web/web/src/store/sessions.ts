@@ -272,7 +272,7 @@ export function allSessions(state: Pick<SessionsState, "list" | "extra">): Sessi
 /**
  * 按 cwd 分组。手动添加的目录即使还没有会话也列出；
  * 搜索时只保留标题或路径命中的会话。会话和工作区按侧栏记录的顺序排列；
- * 工作区的手动拖拽顺序优先。
+ * 会话活动仅调整组内顺序，工作区保持原位，新工作区追加到末尾。
  */
 export function groupWorkspaces(
   sessions: SessionInfo[],
@@ -319,8 +319,8 @@ export function groupWorkspaces(
     (group) => !needle || group.sessions.length > 0 || group.cwd.toLowerCase().includes(needle),
   );
   const byCwd = (group: Workspace) => group.cwd;
-  const byActivity = applyStoredOrder(visible, recentWorkspaces, byCwd, "last");
-  return applyStoredOrder(byActivity, workspaceOrder, byCwd);
+  const stableOrder = applyStoredOrder(visible, recentWorkspaces, byCwd, "last");
+  return applyStoredOrder(stableOrder, workspaceOrder, byCwd, "last");
 }
 
 export function workspaceName(cwd: string): string {

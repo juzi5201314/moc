@@ -12,6 +12,7 @@ import {
   type InitializeResult,
   PROTOCOL_VERSION,
 } from "@/protocol/types";
+import { useSessionMeta } from "./session-meta";
 
 export type ConnectionState = {
   status: ConnectionStatus;
@@ -49,6 +50,14 @@ export const useConnection = create<ConnectionState>()((set) => ({
     if (response.ok) set({ commands: await response.json() });
   },
 }));
+
+// 内置工作区尚无会话时也记录位置，避免后续发现其他工作区时改变顺序。
+useConnection.subscribe(({ config }, previous) => {
+  const cwd = config?.default_workspace;
+  if (cwd && cwd !== previous.config?.default_workspace) {
+    useSessionMeta.getState().trackEmptyWorkspaces([cwd]);
+  }
+});
 
 const NO_MODELS: ConfigGetResult["models"] = [];
 const NO_COMMANDS: CommandMeta[] = [];
