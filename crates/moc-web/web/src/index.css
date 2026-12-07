@@ -783,6 +783,12 @@
   border-radius: 8px;
   background: var(--code-bg);
   overflow: hidden;
+  /* 虚拟列表已只挂载视口附近行，禁用 streamdown 内联 content-visibility: auto 的 200px 占位，
+     避免代码块首次滚入视口时突变为真实高度导致向上滚动闪现跳动。 */
+  /* biome-ignore lint/complexity/noImportantStyles: 覆盖 streamdown 内联 content-visibility */
+  content-visibility: visible !important;
+  /* biome-ignore lint/complexity/noImportantStyles: 覆盖 streamdown 内联 contain-intrinsic-size */
+  contain-intrinsic-size: none !important;
 }
 .moc-prose [data-streamdown="code-block-header"] {
   display: none;

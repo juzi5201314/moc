@@ -1661,3 +1661,165 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
   // 4. drop 后清理会话滚动快照，不遗留内存。
   expect(getThreadScroll(longInfo.id, false)).toBeUndefined();
 });
+
+it("向上滚动时上方已测行重测同步补偿 scrollTop，且跨页前插合并续接轮不重建行节点", async () => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  const rowCallbacks = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+      observe(target: Element) {
+        rowCallbacks.set(target, this.cb);
+      }
+      unobserve(target: Element) {
+        rowCallbacks.delete(target);
+      }
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+
+  const rowHeights = new Map<string, number>([
+    ["0", 28],
+    ["1", 800],
+    ["2", 700],
+    ["3", 700],
+  ]);
+  const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      const idx = this.getAttribute("data-index");
+      return idx !== null ? (rowHeights.get(idx) ?? 240) : 0;
+    },
+  });
+
+  const splitInfo: SessionInfo = { ...info, id: "split-prepend-scroll-session" };
+  const view = createView(splitInfo);
+  view.hasMore = true;
+  view.beforeEntryId = "tail-a0";
+  // 首轮缺用户块（被分页切在上一页），后两轮完整。
+  view.blocks = [
+    { kind: "text", id: "tail-a0", text: "续接轮正文" },
+    { kind: "footer", id: "tail-f0", atMs: 10 },
+    { kind: "user", id: "u-1", text: "第二轮提问", images: [], atMs: 20 },
+    { kind: "text", id: "a-1", text: "第二轮正文" },
+    { kind: "user", id: "u-2", text: "第三轮提问", images: [], atMs: 30 },
+    { kind: "text", id: "a-2", text: "第三轮正文" },
+  ];
+  useTranscript.setState({ bySession: { [splitInfo.id]: view } });
+
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={splitInfo.id} />
+    </TooltipProvider>,
+  );
+
+  try {
+    const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+    expect(scroller).not.toBeNull();
+    if (!scroller) throw new Error("missing scroller");
+
+    let currentScrollTop = 1800;
+    const scrollToCalls: number[] = [];
+    Object.defineProperties(scroller, {
+      clientHeight: { get: () => 600, configurable: true },
+      scrollHeight: { get: () => 2600, configurable: true },
+      scrollTop: {
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value;
+        },
+        configurable: true,
+      },
+    });
+    scroller.scrollTo = ((arg: ScrollToOptions | number, y?: number) => {
+      const top = typeof arg === "number" ? (y ?? 0) : (arg.top ?? 0);
+      scrollToCalls.push(top);
+      currentScrollTop = top;
+    }) as HTMLElement["scrollTo"];
+
+    // 1. 模拟向上滚动（scrollDirection = "backward"）到第 3 轮，此时 row=1（start=92, end=892）完全在视口之上。
+    currentScrollTop = 1700;
+    fireEvent.scroll(scroller);
+    currentScrollTop = 1500;
+    fireEvent.scroll(scroller);
+    scrollToCalls.length = 0;
+
+    // 2. 上方已测行 row=1 发生异步高度变化（800 -> 1050，+250px）：应同步补偿 scrollTop +250。
+    const row1Before = scroller.querySelector<HTMLElement>('[data-index="1"]');
+    expect(row1Before).not.toBeNull();
+    if (!row1Before) throw new Error("missing row 1");
+    rowHeights.set("1", 1050);
+    const cb1 = rowCallbacks.get(row1Before);
+    expect(cb1).toBeDefined();
+    await act(async () => {
+      cb1?.(
+        [
+          {
+            target: row1Before,
+            borderBoxSize: [{ blockSize: 1050, inlineSize: 700 }],
+          } as unknown as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      );
+    });
+    expect(scrollToCalls.at(-1)).toBe(1750);
+
+    // 3. 滚到 row=1 内部后，loadOlder 前插同一轮的用户块（首轮 id 从 tail-a0 变为 older-u0）：
+    //    row=1 DOM 节点应原位复用，不因换 key 丢缓存导致 1050-240=+810px 的大幅跳动。
+    currentScrollTop = 240;
+    fireEvent.scroll(scroller);
+    scrollToCalls.length = 0;
+    await act(async () => {
+      useTranscript.getState().mutate(splitInfo.id, (draft) => {
+        draft.blocks = [
+          { kind: "user", id: "older-u0", text: "前插的提问", images: [], atMs: 0 },
+          ...draft.blocks,
+        ];
+      });
+    });
+    const row1After = scroller.querySelector<HTMLElement>('[data-index="1"]');
+    expect(row1After).toBe(row1Before);
+    expect(scrollToCalls).toEqual([]);
+
+    // 4. 模拟浏览器先执行 rAF 再执行 ResizeObserver：补回用户块使该行增高 +110px，合并标记仍须生效。
+    act(() => vi.advanceTimersToNextFrame());
+    rowHeights.set("1", 1160);
+    await act(async () => {
+      cb1?.(
+        [
+          {
+            target: row1Before,
+            borderBoxSize: [{ blockSize: 1160, inlineSize: 700 }],
+          } as unknown as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      );
+    });
+    expect(scrollToCalls.at(-1)).toBe(350);
+
+    thread.unmount();
+    const saved = getThreadScroll(splitInfo.id, false);
+    expect(saved?.anchorKey).toBe("turn:older-u0");
+    expect(saved?.measurements.find((item) => item.key === "turn:older-u0")?.size).toBe(1160);
+  } finally {
+    thread.unmount();
+    if (origOffsetHeight) {
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+    } else {
+      Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+    }
+    useTranscript.getState().drop(splitInfo.id);
+  }
+});

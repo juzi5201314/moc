@@ -2,7 +2,7 @@
 // 正文把过程切成一个个「工作了」段：进行中的轮次收起已结束的段、当前段默认展开并可点动态标题折叠；
 // 完成的轮次再整体收进外层「工作了」，只露出最后一段正文。
 
-import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -100,7 +100,7 @@ import {
   type ThreadScrollSnapshot,
 } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
-import { useLastDialogueTurnId, useTurn, useTurnIds } from "@/store/turns";
+import { getTurn, useLastDialogueTurnId, useTurn, useTurnIds } from "@/store/turns";
 
 const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
 /** 用户消息超过这么多字符或行数时默认折叠。 */
@@ -343,6 +343,24 @@ function rowKey(row: Row): string {
   }
 }
 
+/** 判断合并后的轮次是否仍包含旧续接轮的首块 ID，用于向前翻页跨页合并时保活虚拟行 key。 */
+function turnContainsBlock(turn: Turn | undefined, blockId: string): boolean {
+  if (!turn) return false;
+  if (
+    turn.id === blockId ||
+    turn.user?.id === blockId ||
+    turn.note?.id === blockId ||
+    turn.footer?.id === blockId
+  ) {
+    return true;
+  }
+  return (
+    turn.texts.some((block) => block.id === blockId) ||
+    turn.activity.some((block) => block.id === blockId) ||
+    Boolean(turn.notes?.some((block) => block.id === blockId))
+  );
+}
+
 /** ChatThread 选择器取出的视图子集；只含渲染行需要的字段。 */
 type RowsView = {
   hasMore: boolean;
@@ -449,9 +467,38 @@ function TranscriptRows({
   // 点开折叠的那一刻暂停虚拟器的末尾锚定，见 keepViewOnExpand。
   const [anchorEnd, setAnchorEnd] = useState(true);
   const firstTurnId = turnIds[0];
-  const prevFirstTurnIdRef = useRef(firstTurnId);
-  const prepending = view.loadingOlder || prevFirstTurnIdRef.current !== firstTurnId;
+  const prevTurnIdsRef = useRef<readonly string[]>(turnIds);
+  // 历史分页若把同一轮切在两页边界，前插旧页后首轮会因补齐前置块而换 id；
+  // 保活该轮在本次挂载期内的虚拟行 key，避免虚拟器丢掉实测高度缓存并误触发大幅回跳；
+  // 同时标记本次跨页合并的行 key，让紧随其后的首帧顶部撑高（如补回 UserMessage 气泡）同步补偿 scrollTop。
+  const turnKeyAliasRef = useRef(new Map<string, string>());
+  const mergedPrependKeyRef = useRef<string | null>(null);
+  const prevTurnIds = prevTurnIdsRef.current;
+  const prevFirstTurnId = prevTurnIds[0];
+  if (
+    prevFirstTurnId !== undefined &&
+    firstTurnId !== prevFirstTurnId &&
+    !turnIds.includes(prevFirstTurnId)
+  ) {
+    const nextTurnId = prevTurnIds[1];
+    const candidateIndex =
+      nextTurnId !== undefined ? turnIds.indexOf(nextTurnId) - 1 : turnIds.length - 1;
+    const candidateId = candidateIndex >= 0 ? turnIds[candidateIndex] : undefined;
+    if (
+      candidateId !== undefined &&
+      turnContainsBlock(getTurn(sessionId, candidateId), prevFirstTurnId)
+    ) {
+      const canonical = turnKeyAliasRef.current.get(prevFirstTurnId) ?? prevFirstTurnId;
+      turnKeyAliasRef.current.set(candidateId, canonical);
+      mergedPrependKeyRef.current = `turn:${canonical}`;
+    }
+  }
+  const prepending = view.loadingOlder || prevFirstTurnId !== firstTurnId;
   const useEndAnchor = anchorEnd && (prepending || !(smoothResize && isAtBottom));
+  const rowKeyOf = (row: Row): string =>
+    row.kind === "turn"
+      ? `turn:${turnKeyAliasRef.current.get(row.turnId) ?? row.turnId}`
+      : rowKey(row);
   const gap = compact ? 20 : 32;
   const paddingStart = compact ? 16 : 32;
   const paddingEnd = compact ? 32 : 64;
@@ -481,7 +528,7 @@ function TranscriptRows({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => rows[index].estimate,
-    getItemKey: (index) => rowKey(rows[index]),
+    getItemKey: (index) => rowKeyOf(rows[index]),
     initialOffset,
     initialMeasurementsCache: initialSnapshot?.measurements,
     anchorTo: useEndAnchor ? "end" : "start",
@@ -489,6 +536,13 @@ function TranscriptRows({
     gap,
     paddingStart,
     paddingEnd,
+    scrollToFn: (offset, options, instance) => {
+      elementScroll(offset, options, instance);
+      const el = instance.scrollElement;
+      if (el && options.behavior !== "smooth") {
+        stickState.ignoreScrollToTop = el.scrollTop;
+      }
+    },
     // jsdom 与尚未完成布局的容器都测得 0 高，此时 range=null 一行不挂；
     // 0 高时给个兜底视口，真实尺寸一到就会被覆盖。
     observeElementRect: (instance, cb) =>
@@ -497,9 +551,37 @@ function TranscriptRows({
       ),
   });
 
+  // 向上滚动期间，完全位于视口顶缘之上的已测行若发生异步尺寸变化（如 Mermaid、图片、Widget），
+  // 仍须同步补偿 scrollTop；默认逻辑在 backward 时跳过重测补偿，而 React 改写 style.top 又会抑制
+  // 浏览器原生 overflow-anchor，导致视口内容突然跳变。跨视口顶缘的行仍不补偿（保持展开/流式向下生长）。
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    const scrollOffset = instance.scrollOffset ?? 0;
+    if (mergedPrependKeyRef.current === String(item.key)) {
+      mergedPrependKeyRef.current = null;
+      return item.start < scrollOffset;
+    }
+    if (!instance.itemSizeCache.has(item.key)) {
+      return item.start < scrollOffset;
+    }
+    return item.end <= scrollOffset;
+  };
+
   useLayoutEffect(() => {
-    prevFirstTurnIdRef.current = firstTurnId;
-  }, [firstTurnId]);
+    prevTurnIdsRef.current = turnIds;
+    if (!mergedPrependKeyRef.current) return;
+    let inner: number | null = null;
+    // 浏览器单帧渲染顺序为 rAF -> Layout -> ResizeObserver，须延后到下一帧清理，
+    // 保证本帧 ResizeObserver 能消费合并标记，同时在高度未变时不残留到后续交互。
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        mergedPrependKeyRef.current = null;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      if (inner !== null) cancelAnimationFrame(inner);
+    };
+  }, [turnIds]);
 
   const totalSize = virtualizer.getTotalSize();
 
@@ -537,13 +619,31 @@ function TranscriptRows({
       (stickState.isAtBottom && !stickState.escapedFromLock) ||
       distanceFromBottom <= AT_BOTTOM_THRESHOLD_PX;
     const anchor = !atBottom ? virtualizer.getVirtualItemForOffset(offset) : undefined;
+    const aliases = turnKeyAliasRef.current;
+    let remapKey: ((key: string) => string) | undefined;
+    if (aliases.size > 0) {
+      const reverse = new Map<string, string>();
+      for (const turnId of turnIds) {
+        const canonical = aliases.get(turnId);
+        if (canonical) reverse.set(`turn:${canonical}`, `turn:${turnId}`);
+      }
+      if (reverse.size > 0) remapKey = (key) => reverse.get(key) ?? key;
+    }
+    const snapshotMeasurements = virtualizer.takeSnapshot();
+    const measurements = remapKey
+      ? snapshotMeasurements.map((item) => {
+          const nextKey = remapKey(String(item.key));
+          return nextKey === item.key ? item : { ...item, key: nextKey };
+        })
+      : snapshotMeasurements;
+    const rawAnchorKey = anchor ? String(anchor.key) : undefined;
     saveThreadScroll(sessionId, compact, {
       atBottom,
       offset,
-      anchorKey: anchor ? String(anchor.key) : undefined,
+      anchorKey: rawAnchorKey && remapKey ? remapKey(rawAnchorKey) : rawAnchorKey,
       anchorDelta: anchor ? offset - anchor.start : undefined,
       viewportHeight: el.clientHeight,
-      measurements: virtualizer.takeSnapshot(),
+      measurements,
     });
   };
 

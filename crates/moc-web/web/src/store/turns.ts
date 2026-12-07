@@ -145,3 +145,7 @@ export function useTurn(sessionId: string, turnId: string): Turn | undefined {
     useCallback(() => getIndex(sessionId)?.byId.get(turnId), [sessionId, turnId]),
   );
 }
+
+export function getTurn(sessionId: string, turnId: string): Turn | undefined {
+  return getIndex(sessionId)?.byId.get(turnId);
+}
