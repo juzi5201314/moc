@@ -13,8 +13,8 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use moc_llm::{ContentPart, Message, ToolDef};
 use crate::service::operation::OperationContext;
+use moc_llm::{ContentPart, Message, ToolDef};
 
 use super::replay::visible_history_start;
 use super::{digest, guard};

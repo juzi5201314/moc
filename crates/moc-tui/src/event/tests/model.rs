@@ -208,7 +208,8 @@ async fn model_picker_asks_before_compacting() {
     assert!(app.modal.is_none(), "切换完成应关闭确认卡片");
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while app.session.as_ref().unwrap().model != "test/tiny:off" {
-            let crate::protocol::UiUpdate::Session(update) = connection.updates.recv().await.unwrap();
+            let crate::protocol::UiUpdate::Session(update) =
+                connection.updates.recv().await.unwrap();
             apply_update(&mut app, update.update);
         }
     })

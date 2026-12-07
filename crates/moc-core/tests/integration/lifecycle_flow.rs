@@ -302,7 +302,7 @@ async fn disconnect_mid_stream_completes_and_persists_before_shutdown() {
 
 #[tokio::test]
 async fn reattach_mid_stream_recovers_live_operation_and_cross_connection_cancel_respects_operation_id()
-{
+ {
     let (url, _release_tx, _upstream) = spawn_gated_stream("流式草稿", "不会到达").await;
     let h = Harness::new(&url, "openai_chat", "[compaction]\nenabled=false").await;
     let sid = h.session(SessionEngine::Standard).await;
@@ -384,7 +384,10 @@ async fn reattach_mid_stream_recovers_live_operation_and_cross_connection_cancel
         .expect("取消后 prompt 应迅速返回")
         .unwrap()
         .expect("取消返回终态结果");
-    assert_eq!(prompt_result.finish_reason, moc_protocol::FinishReason::Cancelled);
+    assert_eq!(
+        prompt_result.finish_reason,
+        moc_protocol::FinishReason::Cancelled
+    );
 
     client_a.handle.close().await;
     client_a.conn.wait().await;
@@ -424,8 +427,12 @@ async fn interaction_survives_disconnect_atomic_race_and_observe_rejected() {
         .mount(&upstream)
         .await;
 
-    let h = Harness::with_ask_support(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false")
-        .await;
+    let h = Harness::with_ask_support(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
     let sid = h.session(SessionEngine::Standard).await;
 
     // 客户端 A 发起提示并等到 InteractionRequested 到达后断线。
@@ -480,7 +487,10 @@ async fn interaction_survives_disconnect_atomic_race_and_observe_rejected() {
     let mut rx_b = client_b.events.subscribe();
 
     assert_eq!(snap_b.pending_interactions.len(), 1);
-    assert_eq!(snap_b.pending_interactions[0].interaction_id, interaction_id);
+    assert_eq!(
+        snap_b.pending_interactions[0].interaction_id,
+        interaction_id
+    );
     let op_id = snap_b.pending_interactions[0].operation_id.clone();
 
     let reply_params = SessionInteractionReplyParams {
@@ -514,7 +524,9 @@ async fn interaction_survives_disconnect_atomic_race_and_observe_rejected() {
         client_b
             .handle
             .call::<SessionInteractionReply>(reply_params.clone()),
-        client_d.handle.call::<SessionInteractionReply>(reply_params),
+        client_d
+            .handle
+            .call::<SessionInteractionReply>(reply_params),
     );
     let res_b = res_b.expect("控制端 B 回复成功");
     let res_d = res_d.expect("控制端 D 回复成功");
@@ -770,7 +782,12 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
         .mount(&upstream)
         .await;
 
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
     let sid = h
         .client
         .call::<SessionNew>(SessionNewParams {

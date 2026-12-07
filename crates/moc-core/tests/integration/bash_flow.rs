@@ -552,7 +552,12 @@ async fn model_kill_produces_no_notice_and_does_not_wake() {
         .mount(&upstream)
         .await;
 
-    let harness = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false\n").await;
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false\n",
+    )
+    .await;
     let id = harness.session(SessionEngine::Standard).await;
     let mut events = harness.events.subscribe();
 
@@ -588,10 +593,10 @@ async fn model_kill_produces_no_notice_and_does_not_wake() {
     );
     let loaded = harness.load(&id).await;
     assert!(
-        !loaded
-            .entries
-            .iter()
-            .any(|entry| entry.job_notice.as_ref().is_some_and(|job| job.job_id == "job_1")),
+        !loaded.entries.iter().any(|entry| entry
+            .job_notice
+            .as_ref()
+            .is_some_and(|job| job.job_id == "job_1")),
         "ModelKill 不得在历史中产生 JobNotice"
     );
     harness.close().await;
@@ -630,7 +635,12 @@ async fn user_kill_records_notice_without_waking_and_delivers_on_next_prompt() {
         .mount(&upstream)
         .await;
 
-    let harness = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false\n").await;
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false\n",
+    )
+    .await;
     let id = harness.session(SessionEngine::Standard).await;
     let first = harness.prompt(&id, "启动后台服务").await;
     assert_eq!(first.message.text(), "后台服务已启动");
@@ -664,10 +674,9 @@ async fn user_kill_records_notice_without_waking_and_delivers_on_next_prompt() {
     let loaded = harness.load(&id).await;
     assert!(
         loaded.entries.iter().any(|entry| {
-            entry
-                .job_notice
-                .as_ref()
-                .is_some_and(|job| job.job_id == "job_1" && job.status == JobStatus::Killed && job.signal.is_none())
+            entry.job_notice.as_ref().is_some_and(|job| {
+                job.job_id == "job_1" && job.status == JobStatus::Killed && job.signal.is_none()
+            })
         }),
         "历史记录必须保留 UserKill 的 JobNotice 以便回放"
     );
@@ -704,7 +713,12 @@ async fn foreground_bash_killed_by_user_reports_cancelled_status() {
         .mount(&upstream)
         .await;
 
-    let harness = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false\n").await;
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false\n",
+    )
+    .await;
     let id = harness.session(SessionEngine::Standard).await;
     let mut events = harness.events.subscribe();
     let client = harness.client.clone();
@@ -831,7 +845,12 @@ async fn persistent_unexpected_exit_zero_and_external_signal_notify_and_wake() {
         .mount(&upstream)
         .await;
 
-    let harness = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false\n").await;
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false\n",
+    )
+    .await;
     let gate = harness.root.path().join("work/persistent_gate");
     assert!(
         std::process::Command::new("mkfifo")
@@ -880,7 +899,11 @@ async fn persistent_unexpected_exit_zero_and_external_signal_notify_and_wake() {
     })
     .await
     .expect("子进程应写出 sig.pid");
-    let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     // SAFETY: 仅向本测试启动的独立子进程发送 SIGTERM 验证外部信号终止上报。
     assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
 

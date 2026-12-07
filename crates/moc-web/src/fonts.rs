@@ -225,7 +225,10 @@ fn strip_font_suffixes_for_name(raw: &str) -> String {
         .or_else(|| stem.split_once("_VariableFont"))
         .or_else(|| stem.split_once("[wght]"))
         .map_or(stem, |(head, _)| head);
-    let mut parts: Vec<&str> = without_vf.split(['-', '_']).filter(|p| !p.is_empty()).collect();
+    let mut parts: Vec<&str> = without_vf
+        .split(['-', '_'])
+        .filter(|p| !p.is_empty())
+        .collect();
     while parts.len() > 1 {
         let last = parts.last().unwrap().to_ascii_lowercase();
         let is_style_token = matches!(
@@ -334,7 +337,12 @@ fn write_index_sync(dir: &Path, fonts: &[UploadedFont]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn write_font_blob_sync(dir: &Path, file_id: &str, format: FontFormat, bytes: &[u8]) -> std::io::Result<()> {
+fn write_font_blob_sync(
+    dir: &Path,
+    file_id: &str,
+    format: FontFormat,
+    bytes: &[u8],
+) -> std::io::Result<()> {
     let target = dir.join(format!("{file_id}.{}", format.ext()));
     if target.is_file() {
         return Ok(());
@@ -437,7 +445,10 @@ fn extract_ttf_family_name(face: &ttf_parser::Face<'_>) -> Option<String> {
             _ => 1,
         };
         let score = base_score + lang_bonus;
-        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
             best = Some((score, cleaned));
         }
     }
@@ -758,9 +769,7 @@ fn prepare_single_font(bytes: Vec<u8>, raw_name: &str) -> Result<PreparedFontFam
         .unwrap_or_else(|| strip_font_suffixes_for_name(raw_name));
     let file_id = sha256_id(&bytes);
     let size = bytes.len() as u64;
-    let weight = meta
-        .wght_range
-        .map(|(min, max)| format!("{min} {max}"));
+    let weight = meta.wght_range.map(|(min, max)| format!("{min} {max}"));
     let face = UploadedFontFace {
         file_id,
         format: format.ext().to_owned(),
@@ -797,7 +806,12 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
     }
 
     // 先处理非 `static/` 目录的条目：如 Google Fonts ZIP 根目录已有可变字体，可跳过 `static/` 省去大量无谓解压。
-    font_entries.sort_by_key(|entry| (is_static_dir_path(&entry.path), entry.path.matches('/').count()));
+    font_entries.sort_by_key(|entry| {
+        (
+            is_static_dir_path(&entry.path),
+            entry.path.matches('/').count(),
+        )
+    });
 
     let mut total_uncompressed = 0u64;
     let mut candidates: Vec<ExtractedFontCandidate> = Vec::new();
@@ -850,7 +864,10 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
         candidates.retain(|c| c.meta.normal_width);
     }
     // 若同时存在主变体与无连字/未微调次级变体，优先保留主变体。
-    if candidates.iter().any(|c| !is_secondary_variant_path(&c.path)) {
+    if candidates
+        .iter()
+        .any(|c| !is_secondary_variant_path(&c.path))
+    {
         candidates.retain(|c| !is_secondary_variant_path(&c.path));
     }
 
@@ -871,7 +888,12 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
             let var_b = items_b.iter().any(|c| c.meta.is_variable);
             let min_depth_a = items_a.iter().map(|c| c.depth).min().unwrap_or(usize::MAX);
             let min_depth_b = items_b.iter().map(|c| c.depth).min().unwrap_or(usize::MAX);
-            (var_a, items_a.len(), std::cmp::Reverse(min_depth_a), std::cmp::Reverse(name_a.len()))
+            (
+                var_a,
+                items_a.len(),
+                std::cmp::Reverse(min_depth_a),
+                std::cmp::Reverse(name_a.len()),
+            )
                 .cmp(&(
                     var_b,
                     items_b.len(),
@@ -951,8 +973,10 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
         let replace = match best_by_slot.get(&key) {
             None => true,
             Some(prev) => {
-                (candidate.format.priority(), std::cmp::Reverse(candidate.depth))
-                    > (prev.format.priority(), std::cmp::Reverse(prev.depth))
+                (
+                    candidate.format.priority(),
+                    std::cmp::Reverse(candidate.depth),
+                ) > (prev.format.priority(), std::cmp::Reverse(prev.depth))
             }
         };
         if replace {
@@ -960,7 +984,8 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
         }
     }
 
-    let mut selected: Vec<((bool, u16), ExtractedFontCandidate)> = best_by_slot.into_iter().collect();
+    let mut selected: Vec<((bool, u16), ExtractedFontCandidate)> =
+        best_by_slot.into_iter().collect();
     if selected.len() > MAX_STATIC_FACES_PER_FAMILY {
         selected.sort_by_key(|((italic, weight), _)| (*italic, weight_keep_rank(*weight), *weight));
         selected.truncate(MAX_STATIC_FACES_PER_FAMILY);
@@ -1096,7 +1121,11 @@ async fn save_font(
         }
         size += bytes.len() as u64;
         let is_zip = is_zip_magic(&magic);
-        let limit = if is_zip { zip_max_bytes } else { single_max_bytes };
+        let limit = if is_zip {
+            zip_max_bytes
+        } else {
+            single_max_bytes
+        };
         if size > limit {
             return Err((
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -1135,8 +1164,11 @@ async fn save_font(
     let raw_name_for_save = raw_name.to_owned();
     tokio::task::spawn_blocking(move || -> Result<UploadedFont, Failure> {
         let mut fonts = read_index_sync(&dir_owned);
-        let face_metas: Vec<UploadedFontFace> =
-            prepared.faces.iter().map(|(meta, _, _)| meta.clone()).collect();
+        let face_metas: Vec<UploadedFontFace> = prepared
+            .faces
+            .iter()
+            .map(|(meta, _, _)| meta.clone())
+            .collect();
         let family_id = family_id_for_faces(&face_metas);
 
         if let Some(existing) = fonts.iter().find(|item| item.id == family_id) {
@@ -1284,7 +1316,10 @@ async fn serve_file_from(dir: &Path, id: &str) -> Response {
             continue;
         };
         let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(format.mime()));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(format.mime()),
+        );
         headers.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -1391,8 +1426,18 @@ mod tests {
         let store = FontStore::default();
 
         let cases = [
-            (b"wOF2".as_slice(), "MySans-Regular.woff2", "woff2", "font/woff2"),
-            (b"wOFF".as_slice(), "MySans-Regular.woff", "woff", "font/woff"),
+            (
+                b"wOF2".as_slice(),
+                "MySans-Regular.woff2",
+                "woff2",
+                "font/woff2",
+            ),
+            (
+                b"wOFF".as_slice(),
+                "MySans-Regular.woff",
+                "woff",
+                "font/woff",
+            ),
             (b"OTTO".as_slice(), "MySerif-Regular.otf", "otf", "font/otf"),
             (
                 &[0x00, 0x01, 0x00, 0x00][..],
@@ -1437,10 +1482,7 @@ mod tests {
             let response = serve_file_from(dir.path(), &uploaded.faces[0].file_id).await;
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.headers()[header::CONTENT_TYPE], expected_mime);
-            assert_eq!(
-                response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
-                "*"
-            );
+            assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
 
             // 删除后不可再读
             delete_font(dir.path(), &store, &uploaded.id)

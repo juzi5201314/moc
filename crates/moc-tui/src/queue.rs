@@ -395,8 +395,7 @@ pub fn steering_applied_with_entry(
     {
         return;
     }
-    let already_shown = current
-        && entry_id.is_some_and(|eid| app.seen_user_entries.contains(eid));
+    let already_shown = current && entry_id.is_some_and(|eid| app.seen_user_entries.contains(eid));
     if current && let Some(eid) = entry_id {
         app.seen_user_entries.insert(eid.to_owned());
     }

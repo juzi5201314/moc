@@ -431,13 +431,14 @@ async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
             "{label}: 工作区不得被写入"
         );
 
-        let workspace_dir = harness
-            .root
-            .path()
-            .join("sessions")
-            .join(moc_core::session::store::encode_cwd(
-                &cwd.canonicalize().unwrap(),
-            ));
+        let workspace_dir =
+            harness
+                .root
+                .path()
+                .join("sessions")
+                .join(moc_core::session::store::encode_cwd(
+                    &cwd.canonicalize().unwrap(),
+                ));
         let written = std::fs::read_to_string(
             workspace_dir
                 .join(&session)

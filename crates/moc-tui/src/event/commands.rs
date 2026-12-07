@@ -184,7 +184,9 @@ pub(super) fn dispatch_command(
                     .await
                 {
                     Ok(info) => {
-                        let _ = super::bootstrap::attach_and_notify(&client, &events, &info.id, false).await;
+                        let _ =
+                            super::bootstrap::attach_and_notify(&client, &events, &info.id, false)
+                                .await;
                         let _ = events.send(AppEvent::Loaded(
                             info,
                             Vec::new(),

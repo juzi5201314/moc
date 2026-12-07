@@ -168,7 +168,10 @@ pub(super) async fn reset_profile(
             removed_path: None,
             warning: Some(msg),
         }),
-        Err(err) => Err(RpcError::new(RpcErrorCode::InternalError.code(), err.to_string())),
+        Err(err) => Err(RpcError::new(
+            RpcErrorCode::InternalError.code(),
+            err.to_string(),
+        )),
     }
 }
 

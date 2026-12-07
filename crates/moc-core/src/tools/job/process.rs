@@ -440,8 +440,10 @@ impl JobManager {
                         }
                     }
                 };
-                let advance_cursor =
-                    matches!(stop_origin, Some(StopOrigin::ModelKill | StopOrigin::UserKill));
+                let advance_cursor = matches!(
+                    stop_origin,
+                    Some(StopOrigin::ModelKill | StopOrigin::UserKill)
+                );
                 {
                     let mut jobs = self.jobs.lock();
                     if let Some(job) = jobs.get_mut(id) {

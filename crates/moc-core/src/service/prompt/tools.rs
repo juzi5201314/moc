@@ -91,7 +91,16 @@ async fn commit_outcome_with_scope(
     } else {
         None
     };
-    commit_prepared(inner, ctx, call, outcome, duration_ms, observation, anchor_scope).await
+    commit_prepared(
+        inner,
+        ctx,
+        call,
+        outcome,
+        duration_ms,
+        observation,
+        anchor_scope,
+    )
+    .await
 }
 
 async fn commit_prepared(

@@ -151,8 +151,13 @@ impl Tool for GrepTool {
             }
             let cancel = ctx.cancel.child_token();
             let _cancel_on_drop = cancel.clone().drop_guard();
-            let search = Search::new(args.clone(), ctx.cwd.clone(), ctx.config.tools.grep.clone(), cancel)
-                .map_err(|error| attach_nested_regex_hint(error, &args, ctx.nested))?;
+            let search = Search::new(
+                args.clone(),
+                ctx.cwd.clone(),
+                ctx.config.tools.grep.clone(),
+                cancel,
+            )
+            .map_err(|error| attach_nested_regex_hint(error, &args, ctx.nested))?;
             let anchors = std::sync::Arc::clone(&ctx.anchors);
             let max_edit_bytes = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
             let result = tokio::task::spawn_blocking(move || search.run(&anchors, max_edit_bytes))
@@ -1553,20 +1558,25 @@ mod pattern_mode_tests {
     #[test]
     fn nested_bad_regex_hint_mentions_js_double_escape() {
         let args: GrepArgs =
-            serde_json::from_value(serde_json::json!({"pattern":"localStorage|persist("}))
-                .unwrap();
+            serde_json::from_value(serde_json::json!({"pattern":"localStorage|persist("})).unwrap();
         let direct = build_matcher(&args).unwrap_err();
         assert!(!direct.to_string().contains("JS string literals"));
 
         let nested = attach_nested_regex_hint(build_matcher(&args).unwrap_err(), &args, true);
         let text = nested.to_string();
-        assert!(text.contains(r#"double-escape backslashes like "\\(""#), "{text}");
+        assert!(
+            text.contains(r#"double-escape backslashes like "\\(""#),
+            "{text}"
+        );
         assert!(text.contains("literal=true"), "{text}");
 
         // 空 pattern 不附加无关的转义提示。
         let empty: GrepArgs = serde_json::from_value(serde_json::json!({"pattern":""})).unwrap();
-        let empty_err =
-            attach_nested_regex_hint(ToolError::new("E_BAD_REGEX", "pattern must not be empty"), &empty, true);
+        let empty_err = attach_nested_regex_hint(
+            ToolError::new("E_BAD_REGEX", "pattern must not be empty"),
+            &empty,
+            true,
+        );
         assert!(!empty_err.to_string().contains("Hint:"));
     }
 }

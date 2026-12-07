@@ -158,17 +158,35 @@ fn job_notice_block_matches_unified_status_semantics() {
 
     let cases = [
         (
-            make(JobLifecycle::Monitored, JobStatus::Killed, None, None, false),
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::Killed,
+                None,
+                None,
+                false,
+            ),
             "stopped",
             theme.gray_bright,
         ),
         (
-            make(JobLifecycle::Monitored, JobStatus::Exited, Some(0), None, false),
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                Some(0),
+                None,
+                false,
+            ),
             "exit 0",
             theme.accent_success,
         ),
         (
-            make(JobLifecycle::Monitored, JobStatus::Exited, Some(2), None, false),
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                Some(2),
+                None,
+                false,
+            ),
             "exit 2",
             theme.accent_warning,
         ),
@@ -184,17 +202,35 @@ fn job_notice_block_matches_unified_status_semantics() {
             theme.accent_warning,
         ),
         (
-            make(JobLifecycle::Monitored, JobStatus::Exited, None, None, false),
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                None,
+                None,
+                false,
+            ),
             "no exit code",
             theme.accent_warning,
         ),
         (
-            make(JobLifecycle::Monitored, JobStatus::TimedOut, None, None, false),
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::TimedOut,
+                None,
+                None,
+                false,
+            ),
             "timed out",
             theme.accent_error,
         ),
         (
-            make(JobLifecycle::Persistent, JobStatus::Exited, Some(0), None, false),
+            make(
+                JobLifecycle::Persistent,
+                JobStatus::Exited,
+                Some(0),
+                None,
+                false,
+            ),
             "exited unexpectedly · exit 0",
             theme.accent_error,
         ),
@@ -210,12 +246,24 @@ fn job_notice_block_matches_unified_status_semantics() {
             theme.accent_error,
         ),
         (
-            make(JobLifecycle::Monitored, JobStatus::Running, None, None, true),
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::Running,
+                None,
+                None,
+                true,
+            ),
             "stalled",
             theme.accent_warning,
         ),
         (
-            make(JobLifecycle::Monitored, JobStatus::Killing, None, None, false),
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::Killing,
+                None,
+                None,
+                false,
+            ),
             "stopping",
             theme.accent_warning,
         ),

@@ -50,9 +50,11 @@ impl WorkflowManager {
             InteractionOutcome::Dismissed | InteractionOutcome::Cancelled => {
                 Err(CoreError::Cancelled)
             }
-            InteractionOutcome::Unavailable(reason) => Err(CoreError::Session(
-                reason.unwrap_or_else(|| "workflow approval is unavailable".into()),
-            )),
+            InteractionOutcome::Unavailable(reason) => {
+                Err(CoreError::Session(reason.unwrap_or_else(|| {
+                    "workflow approval is unavailable".into()
+                })))
+            }
             InteractionOutcome::Answered(_) => {
                 Err(CoreError::Session("unexpected interaction answer".into()))
             }

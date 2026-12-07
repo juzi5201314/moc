@@ -407,7 +407,11 @@ async fn from_user_message_writes_plain_user_entries_and_rejects_broadcast() {
             .unwrap_or_else(|| panic!("必须落盘用户消息 {expected}"));
         assert!(entry.agent.is_none(), "from_user 不得带代理消息元信息");
         let context = entry.context_message().expect("在上下文内");
-        assert_eq!(context.text(), expected, "模型上下文不得包裹 <agent-message>");
+        assert_eq!(
+            context.text(),
+            expected,
+            "模型上下文不得包裹 <agent-message>"
+        );
         let echoed = harness.updates.lock().iter().any(|update| {
             matches!(
                 update,

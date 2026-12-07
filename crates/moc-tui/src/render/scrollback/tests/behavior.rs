@@ -708,7 +708,10 @@ fn foreground_bash_distinguishes_nonzero_signal_cancelled_and_infra_failure() {
     );
     let rendered = render_entry(0, &app.blocks[0], &app, 120);
     let title = &rendered.lines[0];
-    assert_eq!(title.spans[1].content, "◆ ", "纯非零退出不画红叉：{title:?}");
+    assert_eq!(
+        title.spans[1].content, "◆ ",
+        "纯非零退出不画红叉：{title:?}"
+    );
     assert_eq!(title.spans[1].style.fg, Some(app.theme.accent_tool));
     assert!(
         title
@@ -727,7 +730,8 @@ fn foreground_bash_distinguishes_nonzero_signal_cancelled_and_infra_failure() {
         body_line
             .spans
             .iter()
-            .any(|span| span.content.contains("(exit 1)") && span.style.fg == Some(app.theme.gray_bright)),
+            .any(|span| span.content.contains("(exit 1)")
+                && span.style.fg == Some(app.theme.gray_bright)),
         "纯非零退出正文不染红：{body_line:?}"
     );
     assert_eq!(estimate_entry_height_at(&app, 0, 120), rendered.lines.len());
@@ -746,10 +750,9 @@ fn foreground_bash_distinguishes_nonzero_signal_cancelled_and_infra_failure() {
     assert_eq!(title.spans[1].content, "▲ ");
     assert_eq!(title.spans[1].style.fg, Some(app.theme.accent_warning));
     assert!(
-        title
-            .spans
-            .iter()
-            .any(|span| span.content == "SIGTERM" && span.style.fg == Some(app.theme.accent_warning)),
+        title.spans.iter().any(
+            |span| span.content == "SIGTERM" && span.style.fg == Some(app.theme.accent_warning)
+        ),
         "尾注应展示信号名：{:?}",
         title.spans
     );
@@ -780,7 +783,11 @@ fn foreground_bash_distinguishes_nonzero_signal_cancelled_and_infra_failure() {
 
     // 4. 超时、沙箱拒绝、资源限制与 [E_ 错误前缀仍算工具故障（红叉 + 红字）。
     for (id, output, expect_tail) in [
-        ("b_timeout", "partial\n(killed after 30s timeout)", Some("timed out")),
+        (
+            "b_timeout",
+            "partial\n(killed after 30s timeout)",
+            Some("timed out"),
+        ),
         (
             "b_sandbox",
             "denied\n(exit 1)\n\n[sandbox: file access denied under workspace mode]",
@@ -811,12 +818,16 @@ fn foreground_bash_distinguishes_nonzero_signal_cancelled_and_infra_failure() {
                 title
                     .spans
                     .iter()
-                    .any(|span| span.content == tail && span.style.fg == Some(app.theme.accent_error)),
+                    .any(|span| span.content == tail
+                        && span.style.fg == Some(app.theme.accent_error)),
                 "{id} 尾注应标红 {tail}：{:?}",
                 title.spans
             );
         }
-        assert_eq!(estimate_entry_height_at(&app, idx, 120), rendered.lines.len());
+        assert_eq!(
+            estimate_entry_height_at(&app, idx, 120),
+            rendered.lines.len()
+        );
     }
 
     // 5. 批次统计：纯非零退出、信号终止与取消均不计入 failed，仅真实故障计入。
@@ -858,11 +869,15 @@ fn foreground_bash_distinguishes_nonzero_signal_cancelled_and_infra_failure() {
         "纯非零退出与信号终止不计入批次 failed：{header:?}"
     );
     assert!(
-        batch_lines.iter().any(|line| plain(line).contains("exit 1") && !plain(line).contains('✘')),
+        batch_lines
+            .iter()
+            .any(|line| plain(line).contains("exit 1") && !plain(line).contains('✘')),
         "批次成员行尾应展示 exit 1 且无红叉：{batch_lines:?}"
     );
     assert!(
-        batch_lines.iter().any(|line| plain(line).contains("SIGTERM") && !plain(line).contains('✘')),
+        batch_lines
+            .iter()
+            .any(|line| plain(line).contains("SIGTERM") && !plain(line).contains('✘')),
         "批次成员行尾应展示 SIGTERM 且无红叉：{batch_lines:?}"
     );
     assert_eq!(

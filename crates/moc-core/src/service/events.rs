@@ -70,8 +70,8 @@ impl SubscriberQueue {
         }
         // 第一条超大单事件（如完整大消息）允许独占空队列，避免必然滞后；队列非空则严格执行双上限。
         let count_over = guard.items.len() >= SUBSCRIBER_MAX_EVENTS;
-        let bytes_over = !guard.items.is_empty()
-            && guard.bytes.saturating_add(est_bytes) > SUBSCRIBER_MAX_BYTES;
+        let bytes_over =
+            !guard.items.is_empty() && guard.bytes.saturating_add(est_bytes) > SUBSCRIBER_MAX_BYTES;
         if count_over || bytes_over {
             guard.closed = true;
             guard.items.clear();
@@ -184,11 +184,7 @@ pub(crate) struct SessionEventHub {
 }
 
 impl SessionEventHub {
-    pub(crate) fn new(
-        session_id: String,
-        epoch: u64,
-        broadcaster: StatusBroadcaster,
-    ) -> Arc<Self> {
+    pub(crate) fn new(session_id: String, epoch: u64, broadcaster: StatusBroadcaster) -> Arc<Self> {
         Arc::new(Self {
             session_id,
             state: Mutex::new(HubState {
@@ -541,7 +537,10 @@ fn spawn_subscriber_drain(queue: Arc<SubscriberQueue>, sink: UpdateSink) {
 }
 
 fn send_lagged_or_close(sink: UpdateSink, params: SessionSubscriptionLaggedParams) {
-    if sink.try_notify::<SessionSubscriptionLagged>(params.clone()).is_ok() {
+    if sink
+        .try_notify::<SessionSubscriptionLagged>(params.clone())
+        .is_ok()
+    {
         return;
     }
     if tokio::runtime::Handle::try_current().is_err() {
@@ -674,10 +673,12 @@ fn outcome_status_of(state: &HubState) -> Option<SessionOutcomeStatus> {
 
 fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSummary {
     let workflow_running = u32::try_from(state.active_workflow_runs.len()).unwrap_or(u32::MAX);
-    let has_active_btw = state
-        .btw_turns
-        .iter()
-        .any(|turn| matches!(turn.status, BtwTurnStatus::Waiting | BtwTurnStatus::Generating));
+    let has_active_btw = state.btw_turns.iter().any(|turn| {
+        matches!(
+            turn.status,
+            BtwTurnStatus::Waiting | BtwTurnStatus::Generating
+        )
+    });
     let blocking_waiting = !state.pending_interactions.is_empty() || state.browser_waiting;
     let is_running = state.active_operation.is_some() || has_active_btw || workflow_running > 0;
     let run_state = if blocking_waiting {
@@ -688,27 +689,26 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
         SessionRunState::Idle
     };
 
-    let (activity_kind, retry_attempt, retry_max_attempts) = if let Some(op) =
-        state.active_operation.as_ref()
-    {
-        if let Some(retry) = op.retry_notice.as_ref() {
-            (
-                Some(SessionActivityKind::Retrying),
-                retry.attempt,
-                retry.max_attempts,
-            )
-        } else if op.compacting || op.kind == OperationKind::Compact {
-            (Some(SessionActivityKind::Compacting), None, None)
-        } else {
+    let (activity_kind, retry_attempt, retry_max_attempts) =
+        if let Some(op) = state.active_operation.as_ref() {
+            if let Some(retry) = op.retry_notice.as_ref() {
+                (
+                    Some(SessionActivityKind::Retrying),
+                    retry.attempt,
+                    retry.max_attempts,
+                )
+            } else if op.compacting || op.kind == OperationKind::Compact {
+                (Some(SessionActivityKind::Compacting), None, None)
+            } else {
+                (Some(SessionActivityKind::Working), None, None)
+            }
+        } else if has_active_btw {
             (Some(SessionActivityKind::Working), None, None)
-        }
-    } else if has_active_btw {
-        (Some(SessionActivityKind::Working), None, None)
-    } else if workflow_running > 0 {
-        (Some(SessionActivityKind::Workflow), None, None)
-    } else {
-        (None, None, None)
-    };
+        } else if workflow_running > 0 {
+            (Some(SessionActivityKind::Workflow), None, None)
+        } else {
+            (None, None, None)
+        };
 
     SessionStatusSummary {
         session_id: session_id.to_owned(),
@@ -1130,7 +1130,13 @@ fn apply_update_to_projection(
             question,
             update,
         } => {
-            apply_btw_update(&mut state.btw_turns, operation_id, *request_id, question.as_deref(), update);
+            apply_btw_update(
+                &mut state.btw_turns,
+                operation_id,
+                *request_id,
+                question.as_deref(),
+                update,
+            );
         }
         SessionUpdate::TitleChanged { title } => {
             state.title = Some(title.clone());
@@ -1351,11 +1357,7 @@ pub(crate) fn broadcast_skills_progress_to_sinks(
             dead.push(id);
             continue;
         }
-        if sink
-            .try_notify::<SkillsProgress>(snapshot.clone())
-            .is_err()
-            && sink.is_closed()
-        {
+        if sink.try_notify::<SkillsProgress>(snapshot.clone()).is_err() && sink.is_closed() {
             dead.push(id);
         }
     }
@@ -1394,11 +1396,19 @@ mod tests {
         let (hub, emitted) = new_test_hub();
 
         // 1. 持久化异常结束态在冷同步时可映射为 last_outcome
-        hub.sync_metadata(Some("标题".into()), Some(100), 0, Some(FinishReason::MaxTurns));
+        hub.sync_metadata(
+            Some("标题".into()),
+            Some(100),
+            0,
+            Some(FinishReason::MaxTurns),
+        );
         let summary = hub.status_summary().expect("未卸载会话应返回摘要");
         assert_eq!(summary.state, SessionRunState::Idle);
         assert_eq!(
-            summary.last_outcome.as_ref().and_then(|o| o.finish_reason.clone()),
+            summary
+                .last_outcome
+                .as_ref()
+                .and_then(|o| o.finish_reason.clone()),
             Some(FinishReason::MaxTurns)
         );
         assert_eq!(
@@ -1583,7 +1593,10 @@ mod tests {
             Some(OperationPhase::Failed)
         );
         assert_eq!(
-            summary.last_outcome.as_ref().and_then(|o| o.error.as_deref()),
+            summary
+                .last_outcome
+                .as_ref()
+                .and_then(|o| o.error.as_deref()),
             Some("upstream 500")
         );
         assert!(!emitted.lock().is_empty());

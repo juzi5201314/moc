@@ -414,10 +414,8 @@ pub(super) fn validate(
         ));
     }
     if api == Protocol::GeminiGenerateContent
-        && get(body, "generationConfig.thinkingConfig.thinkingLevel")
-            .is_some_and(|v| !v.is_null())
-        && get(body, "generationConfig.thinkingConfig.thinkingBudget")
-            .is_some_and(|v| !v.is_null())
+        && get(body, "generationConfig.thinkingConfig.thinkingLevel").is_some_and(|v| !v.is_null())
+        && get(body, "generationConfig.thinkingConfig.thinkingBudget").is_some_and(|v| !v.is_null())
     {
         return Err(CoreError::Config(
             t!("core.params.gemini_thinking_conflict", label = label).into_owned(),

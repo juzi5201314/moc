@@ -16,9 +16,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use moc_browser::page_session::ScreencastSubscription;
-use moc_browser::{
-    BrowserManager, HumanKeyEvent, HumanMouseEvent, ManagerEvent, ScreencastEvent,
-};
+use moc_browser::{BrowserManager, HumanKeyEvent, HumanMouseEvent, ManagerEvent, ScreencastEvent};
 use serde::Deserialize;
 use serde_json::json;
 

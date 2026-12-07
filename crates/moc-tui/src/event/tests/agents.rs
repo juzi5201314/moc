@@ -282,12 +282,7 @@ async fn agents_action_opens_keyboard_picker_and_switches_siblings() {
     if let Some(session) = app.session.as_mut() {
         session.id = "agent_done".into();
     }
-    handle_key(
-        &mut app,
-        &connection,
-        KeyModifiers::ALT,
-        KeyCode::Char(']'),
-    );
+    handle_key(&mut app, &connection, KeyModifiers::ALT, KeyCode::Char(']'));
     assert_eq!(app.subagent_selected.as_deref(), Some("agent_run"));
 
     // /agents 与 Ctrl+N 同路。
@@ -301,12 +296,7 @@ async fn agents_action_opens_keyboard_picker_and_switches_siblings() {
 
     // Alt+A 仍负责显隐宽屏侧栏。
     app.subagent_sidebar = Some(false);
-    handle_key(
-        &mut app,
-        &connection,
-        KeyModifiers::ALT,
-        KeyCode::Char('a'),
-    );
+    handle_key(&mut app, &connection, KeyModifiers::ALT, KeyCode::Char('a'));
     assert!(app.subagent_sidebar_visible(), "Alt+A 切换侧栏显隐");
 
     connection.shutdown().await;

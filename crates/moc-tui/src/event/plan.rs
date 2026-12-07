@@ -1039,9 +1039,10 @@ pub(crate) fn apply_plan_approval(
                 let client = connection.client.clone();
                 let events = app.events.clone();
                 tokio::spawn(async move {
-                    let loaded = load_and_attach_session(&client, &events, target_session_id, false)
-                        .await
-                        .map_err(anyhow::Error::from);
+                    let loaded =
+                        load_and_attach_session(&client, &events, target_session_id, false)
+                            .await
+                            .map_err(anyhow::Error::from);
                     let _ = events.send(AppEvent::PlanExecutionLoaded {
                         result: loaded,
                         auto_prompt: if started_in_core {

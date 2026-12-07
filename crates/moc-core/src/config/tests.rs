@@ -865,10 +865,7 @@ fn feature_flags_reject_unknown_and_foreign_keys() {
 
     fs::write(
         home.join("config.toml"),
-        format!(
-            "{}\n[features]\nreport=true\n",
-            provider_config("literal")
-        ),
+        format!("{}\n[features]\nreport=true\n", provider_config("literal")),
     )
     .expect("写配置");
     let error = match ResolvedConfig::load(&core_config(&home, dir.path(), Vec::new())) {

@@ -555,9 +555,9 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
         .expect("execute 结果");
     assert!(!exec_result.is_error, "{}", exec_result.content);
     assert!(
-        exec_result
-            .content
-            .contains("[Output truncated; edit anchors from reads/greps in this execute call were revoked."),
+        exec_result.content.contains(
+            "[Output truncated; edit anchors from reads/greps in this execute call were revoked."
+        ),
         "{}",
         exec_result.content
     );

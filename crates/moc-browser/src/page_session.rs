@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -532,7 +532,9 @@ impl BrowserSession {
                     let map = all.entry(sid.to_owned()).or_default();
                     if map.len() >= MAX_INFLIGHT_REQUESTS {
                         let stale_cutoff = Duration::from_secs(STALE_INFLIGHT_SECS);
-                        map.retain(|_, started| now.saturating_duration_since(*started) < stale_cutoff);
+                        map.retain(|_, started| {
+                            now.saturating_duration_since(*started) < stale_cutoff
+                        });
                         if map.len() >= MAX_INFLIGHT_REQUESTS {
                             map.clear();
                         }
@@ -564,7 +566,11 @@ impl BrowserSession {
                         let sid_owned = sid.to_owned();
                         tokio::spawn(async move {
                             let _ = cdp
-                                .call_session(&sid_owned, "Page.navigate", json!({"url": "about:blank"}))
+                                .call_session(
+                                    &sid_owned,
+                                    "Page.navigate",
+                                    json!({"url": "about:blank"}),
+                                )
                                 .await;
                         });
                         return;
@@ -973,7 +979,11 @@ impl BrowserSession {
             if waiting_for_debugger {
                 let _ = self
                     .cdp
-                    .call_session(&cdp_session_id, "Runtime.runIfWaitingForDebugger", json!({}))
+                    .call_session(
+                        &cdp_session_id,
+                        "Runtime.runIfWaitingForDebugger",
+                        json!({}),
+                    )
                     .await;
             }
             let _ = self
@@ -1070,7 +1080,11 @@ impl BrowserSession {
         if waiting_for_debugger {
             let _ = self
                 .cdp
-                .call_session(&cdp_session_id, "Runtime.runIfWaitingForDebugger", json!({}))
+                .call_session(
+                    &cdp_session_id,
+                    "Runtime.runIfWaitingForDebugger",
+                    json!({}),
+                )
                 .await;
         }
     }
@@ -1286,7 +1300,11 @@ impl BrowserSession {
         if waiting_for_debugger {
             let _ = self
                 .cdp
-                .call_session(&cdp_session_id, "Runtime.runIfWaitingForDebugger", json!({}))
+                .call_session(
+                    &cdp_session_id,
+                    "Runtime.runIfWaitingForDebugger",
+                    json!({}),
+                )
                 .await;
         }
 
@@ -1450,7 +1468,11 @@ impl BrowserSession {
                     .call_session_timeout(&sid, "Runtime.evaluate", params, dur)
                     .await?
             }
-            None => self.cdp.call_session(&sid, "Runtime.evaluate", params).await?,
+            None => {
+                self.cdp
+                    .call_session(&sid, "Runtime.evaluate", params)
+                    .await?
+            }
         };
 
         if let Some(exc) = resp.get("exceptionDetails") {
@@ -2276,7 +2298,8 @@ impl BrowserSession {
                             let is_complete = ready.as_deref() == Some("complete");
                             let active_reqs = self.active_inflight_count(&tab.cdp_session_id);
                             if is_complete && active_reqs == 0 {
-                                let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
+                                let since =
+                                    *idle_since.get_or_insert_with(tokio::time::Instant::now);
                                 since.elapsed() >= Duration::from_millis(NETWORK_IDLE_QUIET_MS)
                             } else {
                                 idle_since = None;
@@ -2288,7 +2311,8 @@ impl BrowserSession {
                     if satisfied {
                         return Ok(json!({"state": state, "readyState": ready}));
                     }
-                    let sleep_rem = op_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let sleep_rem =
+                        op_deadline.saturating_duration_since(tokio::time::Instant::now());
                     if sleep_rem.is_zero() {
                         return Err(BrowserError::Timeout(format!(
                             "waitForLoadState(\"{state}\") timed out"
@@ -2381,7 +2405,8 @@ impl BrowserSession {
                         return Ok(Value::String(url));
                     }
                     last_url = url;
-                    let sleep_rem = op_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let sleep_rem =
+                        op_deadline.saturating_duration_since(tokio::time::Instant::now());
                     if sleep_rem.is_zero() {
                         return Err(BrowserError::Timeout(format!(
                             "waitForURL timed out (current: {last_url})"
@@ -2446,13 +2471,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(
-                            &params,
-                            true,
-                            op != "hover",
-                            true,
-                            true,
-                        ),
+                        ActionabilityOptions::from_params(&params, true, op != "hover", true, true),
                         cancel,
                         deadline,
                     )
@@ -3161,10 +3180,13 @@ impl BrowserSession {
             } else {
                 "timeout"
             };
-            let requested = obj
-                .get(timeout_key)
-                .and_then(Value::as_u64)
-                .unwrap_or(if method == "waitForDomSettle" { 3000 } else { 10_000 });
+            let requested = obj.get(timeout_key).and_then(Value::as_u64).unwrap_or(
+                if method == "waitForDomSettle" {
+                    3000
+                } else {
+                    10_000
+                },
+            );
             effective_wait_ms = requested.min(rem_ms);
             obj.insert(timeout_key.into(), json!(effective_wait_ms));
         }
@@ -3461,7 +3483,10 @@ impl BrowserSession {
                 // 严格遵循 tabs -> active_target 锁序，且仅在关闭的是当前活动页签时切换焦点。
                 let mut active = self.active_target.lock();
                 if *active == target_id {
-                    *active = tabs.first().map(|t| t.target_id.clone()).unwrap_or_default();
+                    *active = tabs
+                        .first()
+                        .map(|t| t.target_id.clone())
+                        .unwrap_or_default();
                 }
             }
             removed
@@ -3547,7 +3572,10 @@ fn remaining_ms(deadline: tokio::time::Instant) -> Result<u64, BrowserError> {
     if now >= deadline {
         return Err(BrowserError::Timeout("browser operation timed out".into()));
     }
-    Ok(deadline.duration_since(now).as_millis().clamp(1, u64::MAX as u128) as u64)
+    Ok(deadline
+        .duration_since(now)
+        .as_millis()
+        .clamp(1, u64::MAX as u128) as u64)
 }
 
 /// 将原始 PNG 截图等比缩放至长边 ≤1024px 并重新编码为 PNG。
@@ -3835,9 +3863,13 @@ mod tests {
                 while let Some(Ok(raw)) = server.rx.recv().await {
                     let req: Value = serde_json::from_str(&raw).unwrap();
                     let method = req["method"].as_str().unwrap().to_owned();
-                    let sid = req.get("sessionId").and_then(Value::as_str).map(str::to_owned);
+                    let sid = req
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
                     if sid.as_deref() == Some("cdp-popup")
-                        && (method.starts_with("Fetch.") || method == "Runtime.runIfWaitingForDebugger")
+                        && (method.starts_with("Fetch.")
+                            || method == "Runtime.runIfWaitingForDebugger")
                     {
                         observed_tx.send(req.clone()).unwrap();
                     }
@@ -4157,7 +4189,8 @@ mod tests {
             let (sr, sw) = tokio::io::split(server_io);
             let cdp = CdpClient::new(CdpTransport::from_nul_pipe(cr, cw));
             let mut server = CdpTransport::from_nul_pipe(sr, sw);
-            let (observed_tx, mut observed) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+            let (observed_tx, mut observed) =
+                tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
 
             let mock = tokio::spawn(async move {
                 let mut tab_seq = 0u32;
@@ -4247,7 +4280,10 @@ mod tests {
                     created_count += 1;
                 }
             }
-            assert!(closed_page_1, "beforeunload 返回 errorText 时必须强制关闭卡死页签");
+            assert!(
+                closed_page_1,
+                "beforeunload 返回 errorText 时必须强制关闭卡死页签"
+            );
             assert_eq!(created_count, 2, "关闭唯一页签后必须自动重建干净空白页签");
             assert!(session.owns_target("page-2"));
 

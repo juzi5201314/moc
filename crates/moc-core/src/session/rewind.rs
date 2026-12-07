@@ -175,8 +175,7 @@ impl SessionTable {
             if remainder.is_empty() {
                 stash.pop();
             } else {
-                *stash.last_mut().expect("栈顶已校验非空") =
-                    std::sync::Arc::new(remainder.into());
+                *stash.last_mut().expect("栈顶已校验非空") = std::sync::Arc::new(remainder.into());
             }
             restored
         };

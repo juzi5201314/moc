@@ -63,7 +63,10 @@ pub(super) fn enqueue_interaction(
     connection: &EmbeddedConnection,
     interaction: PendingInteraction,
 ) {
-    if app.active_interactions.contains_key(&interaction.interaction_id) {
+    if app
+        .active_interactions
+        .contains_key(&interaction.interaction_id)
+    {
         return;
     }
     let interaction_id = interaction.interaction_id.clone();
@@ -213,12 +216,7 @@ pub(super) fn apply_update_and_refresh(
         return;
     }
     // 补充消息的落位事件对所有会话都要处理，否则切走期间回来的回执会留下幽灵项。
-    if let SessionUpdate::SteeringApplied {
-        id,
-        text,
-        entry_id,
-    } = &update
-    {
+    if let SessionUpdate::SteeringApplied { id, text, entry_id } = &update {
         crate::queue::steering_applied_with_entry(
             app,
             &session_id,
@@ -783,9 +781,9 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             let text = entry.message.text();
             // 若该消息属于当前待确认的 steering，交给紧随其后的 `SteeringApplied` 处理，不提前落块。
             if app.steers.get(session_id).is_some_and(|queue| {
-                queue
-                    .iter()
-                    .any(|p| p.display_text == text || (text.is_empty() && p.display_text.is_empty()))
+                queue.iter().any(|p| {
+                    p.display_text == text || (text.is_empty() && p.display_text.is_empty())
+                })
             }) {
                 return;
             }

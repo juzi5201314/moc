@@ -408,7 +408,12 @@ mod tests {
         }))
         .unwrap();
         assert!(!default_params.from_user);
-        assert!(serde_json::to_value(&default_params).unwrap().get("from_user").is_none());
+        assert!(
+            serde_json::to_value(&default_params)
+                .unwrap()
+                .get("from_user")
+                .is_none()
+        );
         let user_params: AgentMessageParams = serde_json::from_value(json!({
             "session_id": "ses_parent",
             "target": "ses_child",
@@ -417,7 +422,10 @@ mod tests {
         }))
         .unwrap();
         assert!(user_params.from_user);
-        assert_eq!(serde_json::to_value(&user_params).unwrap()["from_user"], json!(true));
+        assert_eq!(
+            serde_json::to_value(&user_params).unwrap()["from_user"],
+            json!(true)
+        );
         assert!(
             serde_json::from_value::<AgentMessageParams>(json!({
                 "session_id": "ses_parent",

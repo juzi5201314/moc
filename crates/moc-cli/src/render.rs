@@ -788,7 +788,10 @@ mod tests {
             Some(0),
             None,
         ));
-        assert!(persistent_zero.contains("意外退出 (0)"), "{persistent_zero}");
+        assert!(
+            persistent_zero.contains("意外退出 (0)"),
+            "{persistent_zero}"
+        );
 
         let persistent_sig = format_job_finished(&make(
             JobLifecycle::Persistent,

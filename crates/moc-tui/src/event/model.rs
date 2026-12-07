@@ -76,7 +76,9 @@ pub(super) fn request_session_model(
                 .await
             {
                 Ok(session) => {
-                    let _ = super::bootstrap::attach_and_notify(&client, &events, &session.id, false).await;
+                    let _ =
+                        super::bootstrap::attach_and_notify(&client, &events, &session.id, false)
+                            .await;
                     let _ = events.send(AppEvent::Loaded(
                         session,
                         Vec::new(),

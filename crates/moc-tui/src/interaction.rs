@@ -80,7 +80,13 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                         .await
                     {
                         Ok(session) => {
-                            let _ = crate::event::attach_and_notify(&client, &events, &session.id, false).await;
+                            let _ = crate::event::attach_and_notify(
+                                &client,
+                                &events,
+                                &session.id,
+                                false,
+                            )
+                            .await;
                             let _ = events.send(AppEvent::Loaded(
                                 session,
                                 Vec::new(),

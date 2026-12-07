@@ -343,26 +343,27 @@ fn render_content(value: &Value, out: &mut String) {
 /// 四种协议的工具调用（Chat `tool_calls[]`、Responses `function_call`、Anthropic `tool_use`、
 /// Gemini `functionCall`）统一写成 `tool-call` 代码块：`{name, id, arguments}`，字符串参数先按 JSON 解析，前端据此渲染卡片。
 fn render_tool_call(object: &serde_json::Map<String, Value>, out: &mut String) -> bool {
-    let (id, name, arguments) = if let Some(fc) = object.get("functionCall").and_then(Value::as_object) {
-        (fc.get("id"), fc.get("name"), fc.get("args"))
-    } else {
-        match object.get("type").and_then(Value::as_str) {
-            Some("function_call") => (
-                object.get("call_id"),
-                object.get("name"),
-                object.get("arguments"),
-            ),
-            Some("tool_use") => (object.get("id"), object.get("name"), object.get("input")),
-            _ => match object.get("function") {
-                Some(function) => (
-                    object.get("id"),
-                    function.get("name"),
-                    function.get("arguments"),
+    let (id, name, arguments) =
+        if let Some(fc) = object.get("functionCall").and_then(Value::as_object) {
+            (fc.get("id"), fc.get("name"), fc.get("args"))
+        } else {
+            match object.get("type").and_then(Value::as_str) {
+                Some("function_call") => (
+                    object.get("call_id"),
+                    object.get("name"),
+                    object.get("arguments"),
                 ),
-                None => return false,
-            },
-        }
-    };
+                Some("tool_use") => (object.get("id"), object.get("name"), object.get("input")),
+                _ => match object.get("function") {
+                    Some(function) => (
+                        object.get("id"),
+                        function.get("name"),
+                        function.get("arguments"),
+                    ),
+                    None => return false,
+                },
+            }
+        };
     let Some(name) = name.and_then(Value::as_str) else {
         return false;
     };

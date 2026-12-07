@@ -161,9 +161,7 @@ impl CdpClient {
             reader_reliable.lock().clear();
             let mut map = reader_pending.lock();
             for (_, sender) in map.drain() {
-                let _ = sender.send(Err(BrowserError::Transport(
-                    "CDP connection closed".into(),
-                )));
+                let _ = sender.send(Err(BrowserError::Transport("CDP connection closed".into())));
             }
         });
 
@@ -282,7 +280,9 @@ impl CdpClient {
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(BrowserError::Transport("CDP response channel closed".into())),
+            Ok(Err(_)) => Err(BrowserError::Transport(
+                "CDP response channel closed".into(),
+            )),
             Err(_) => {
                 self.inner.pending.lock().remove(&id);
                 Err(BrowserError::Timeout(format!(
@@ -300,9 +300,7 @@ impl CdpClient {
         self.inner.reliable_subs.lock().clear();
         let mut pending = self.inner.pending.lock();
         for (_, sender) in pending.drain() {
-            let _ = sender.send(Err(BrowserError::Transport(
-                "CDP connection closed".into(),
-            )));
+            let _ = sender.send(Err(BrowserError::Transport("CDP connection closed".into())));
         }
     }
 
@@ -344,7 +342,10 @@ mod tests {
                     ("Browser.getVersion", None) => {
                         server
                             .tx
-                            .send(json!({"id": id, "result": {"product": "MockChrome/136"}}).to_string())
+                            .send(
+                                json!({"id": id, "result": {"product": "MockChrome/136"}})
+                                    .to_string(),
+                            )
                             .unwrap();
                     }
                     ("Page.navigate", Some("sess-1")) => {
@@ -381,7 +382,11 @@ mod tests {
         assert_eq!(ver["product"], "MockChrome/136");
 
         let nav = client
-            .call_session("sess-1", "Page.navigate", json!({"url": "https://example.com"}))
+            .call_session(
+                "sess-1",
+                "Page.navigate",
+                json!({"url": "https://example.com"}),
+            )
             .await
             .unwrap();
         assert_eq!(nav["frameId"], "F1");

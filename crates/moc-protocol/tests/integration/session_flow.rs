@@ -128,8 +128,8 @@ async fn request_ask_round_trips_through_frontend_handler() {
     service.prompt_mode(PromptMode::Ask);
     let observed = Arc::new(std::sync::Mutex::new(None));
     let observed_by_handler = Arc::clone(&observed);
-    let frontend = builder(UpdateLog::default(), "allow_once")
-        .on_request::<TestRequestAsk, _, _>(move |params, _ctx| {
+    let frontend = builder(UpdateLog::default(), "allow_once").on_request::<TestRequestAsk, _, _>(
+        move |params, _ctx| {
             let observed = Arc::clone(&observed_by_handler);
             async move {
                 *observed.lock().expect("ask 请求锁可用") = Some(params);
@@ -142,7 +142,8 @@ async fn request_ask_round_trips_through_frontend_handler() {
                     }],
                 })
             }
-        });
+        },
+    );
     let (_server, _connection, handle, _) = local_client(service.clone(), frontend).await;
 
     handle

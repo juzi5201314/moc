@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use moc_protocol::methods::{OperationKind, SessionUpdate};
-use moc_protocol::{AdmittedOperation, Admission, RpcError, RpcErrorCode};
+use moc_protocol::{Admission, AdmittedOperation, RpcError, RpcErrorCode};
 use parking_lot::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
@@ -66,8 +66,7 @@ impl OperationContext {
 
     /// 同步向本会话事件中心发布事件；绝不因前端断连失败。
     pub(crate) fn emit(&self, update: SessionUpdate) -> u64 {
-        self.events
-            .publish(Some(self.operation_id.clone()), update)
+        self.events.publish(Some(self.operation_id.clone()), update)
     }
 
     /// 派生带独立子取消令牌的上下文（如 `PromptGuard` 或 PTC 子调用）。

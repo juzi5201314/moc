@@ -112,7 +112,9 @@ fn strip_unsupported_schema_keys(value: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(strip_unsupported_schema_keys).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(strip_unsupported_schema_keys).collect())
+        }
         other => other.clone(),
     }
 }
@@ -449,7 +451,10 @@ fn encode_contents(
                     let wire_index = push_content_parts(&mut contents, "user", parts);
                     if let Some(out) = sources.as_deref_mut() {
                         for (part_index, content) in message.content.iter().enumerate() {
-                            let ptr = format!("/contents/{wire_index}/parts/{}", base_offset + part_index);
+                            let ptr = format!(
+                                "/contents/{wire_index}/parts/{}",
+                                base_offset + part_index
+                            );
                             match content {
                                 ContentPart::Text(text) => super::super::inspection::source(
                                     out,
@@ -459,11 +464,7 @@ fn encode_contents(
                                     Some(0..text.len()),
                                 ),
                                 _ => super::super::inspection::source(
-                                    out,
-                                    index,
-                                    part_index,
-                                    ptr,
-                                    None,
+                                    out, index, part_index, ptr, None,
                                 ),
                             }
                         }
@@ -552,7 +553,10 @@ fn encode_assistant_parts(
                             if last.contains_key("functionCall") {
                                 any_fc_has_sig = true;
                             }
-                            last.insert("thoughtSignature".into(), Value::String(signature.clone()));
+                            last.insert(
+                                "thoughtSignature".into(),
+                                Value::String(signature.clone()),
+                            );
                         } else {
                             // Gemini Protobuf `Part` 要求至少携带一个 data 字段，独立签名使用空文本占位。
                             parts.push(json!({"text": "", "thoughtSignature": signature}));

@@ -440,7 +440,14 @@ mod tests {
         let mut p = JsonPreview::default();
         p.feed(r#"{"edits":{"delete":[{"from":2,"to":3}],"insert":[{"after":4,"text":"新行"}]},"move":{"target_path":"new.rs"},"path":"old.rs"}"#);
         let view = p.content("edit");
-        for text in ["op: delete", "from: 2", "to: 3", "op: insert", "新行", "new.rs"] {
+        for text in [
+            "op: delete",
+            "from: 2",
+            "to: 3",
+            "op: insert",
+            "新行",
+            "new.rs",
+        ] {
             assert!(view.body.contains(text), "{text}: {}", view.body);
         }
         assert_eq!(view.target, "old.rs");

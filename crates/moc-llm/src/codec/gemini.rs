@@ -15,8 +15,8 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-pub(super) use request::encode_inspected;
 pub(crate) use request::encode;
+pub(super) use request::encode_inspected;
 pub(crate) use response::{
     decode_response, parse_error_body_with_kind, parse_error_value_with_kind,
 };

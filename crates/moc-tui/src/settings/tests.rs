@@ -349,10 +349,7 @@ fn model_role_fields_carry_their_own_specials() {
     assert!(role_specials("plan").is_empty());
     let browser_specials = role_specials("browser");
     assert_eq!(
-        browser_specials
-            .iter()
-            .map(|(k, _)| *k)
-            .collect::<Vec<_>>(),
+        browser_specials.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
         ["inherit", "none"]
     );
     assert!(browser_specials[1].1.contains("Browser"));

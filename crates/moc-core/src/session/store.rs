@@ -165,13 +165,7 @@ mod transcript;
 use listing::{CachedListing, read_session_info};
 use transcript::read_entries_sync;
 
-type Listings = HashMap<
-    PathBuf,
-    (
-        crate::hashline::SnapshotId,
-        Option<CachedListing>,
-    ),
->;
+type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
 const LISTING_CACHE: &str = ".session-list-v5.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -519,8 +513,13 @@ impl SessionStore {
     /// 扫描会话列表，并附带每条会话最近一次落盘的结束原因（供侧栏冷恢复异常态）。
     pub async fn list_with_finish_reasons(
         &self,
-    ) -> Result<Vec<(moc_protocol::methods::SessionInfo, Option<moc_llm::FinishReason>)>, CoreError>
-    {
+    ) -> Result<
+        Vec<(
+            moc_protocol::methods::SessionInfo,
+            Option<moc_llm::FinishReason>,
+        )>,
+        CoreError,
+    > {
         let _listing = self.listing_gate.lock().await;
         if !self
             .listing_loaded

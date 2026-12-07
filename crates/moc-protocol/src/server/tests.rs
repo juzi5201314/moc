@@ -22,7 +22,10 @@ fn admitted_operation_guard_releases_unless_disarmed() {
             flag.store(true, Ordering::Release);
         });
     }
-    assert!(released.load(Ordering::Acquire), "未接管的准入凭据 drop 时必须释放占位");
+    assert!(
+        released.load(Ordering::Acquire),
+        "未接管的准入凭据 drop 时必须释放占位"
+    );
 
     let kept = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&kept);
@@ -33,5 +36,8 @@ fn admitted_operation_guard_releases_unless_disarmed() {
         let (id, _cancel) = op.into_owned();
         assert_eq!(id, "op_2");
     }
-    assert!(!kept.load(Ordering::Acquire), "Core 接管后不得随请求上下文释放占位");
+    assert!(
+        !kept.load(Ordering::Acquire),
+        "Core 接管后不得随请求上下文释放占位"
+    );
 }

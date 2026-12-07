@@ -896,7 +896,10 @@ async fn orphan_retries_preserve_resumed_runs() {
             })
             .await
             .unwrap_err();
-        assert_eq!(busy.code(), Some(moc_protocol::RpcErrorCode::SessionBusy.code()));
+        assert_eq!(
+            busy.code(),
+            Some(moc_protocol::RpcErrorCode::SessionBusy.code())
+        );
         harness
             .client
             .call::<SessionWorkflowStop>(SessionWorkflowRunParams {
@@ -905,9 +908,12 @@ async fn orphan_retries_preserve_resumed_runs() {
             })
             .await
             .unwrap();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), wait_terminal(&mut events))
-            .await
-            .expect("停止后 run 必须收尾");
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            wait_terminal(&mut events),
+        )
+        .await
+        .expect("停止后 run 必须收尾");
         harness
             .client
             .call::<SessionUnload>(SessionUnloadParams {
@@ -970,7 +976,10 @@ async fn unload_refuses_running_workflow_until_stopped_and_persisted() {
         })
         .await
         .unwrap_err();
-    assert_eq!(busy.code(), Some(moc_protocol::RpcErrorCode::SessionBusy.code()));
+    assert_eq!(
+        busy.code(),
+        Some(moc_protocol::RpcErrorCode::SessionBusy.code())
+    );
     let still_running: Value = serde_json::from_slice(&std::fs::read(&run_file).unwrap()).unwrap();
     assert_eq!(still_running["status"], "running");
 

@@ -669,12 +669,8 @@ mod tests {
         assert_eq!(outcome.error_code.as_deref(), Some("E_KILLED"));
 
         // 普通非零退出保持 is_error=true + E_BASH_EXIT，确保 PTC 异常控制流不断。
-        let nonzero = ProcessExit::pipe(
-            std::process::ExitStatus::from_raw(7 << 8),
-            false,
-            "",
-            false,
-        );
+        let nonzero =
+            ProcessExit::pipe(std::process::ExitStatus::from_raw(7 << 8), false, "", false);
         let outcome = exit_outcome(
             path,
             nonzero,

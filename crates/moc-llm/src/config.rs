@@ -504,7 +504,11 @@ impl LlmConfig {
                 }
             }
             (_, EndpointStyle::Default) => {
-                format!("{}/{}", normalize_base_url(&self.base_url), self.protocol.path())
+                format!(
+                    "{}/{}",
+                    normalize_base_url(&self.base_url),
+                    self.protocol.path()
+                )
             }
             (_, EndpointStyle::Azure { api_version }) => format!(
                 "{}/openai/deployments/{}/{}?api-version={api_version}",

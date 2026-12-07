@@ -242,7 +242,8 @@ async fn skills_compaction_never_publishes_a_successful_first_batch_when_later_b
                 .all(|pair| pair[0].completed <= pair[1].completed)
         );
         assert!(steps.iter().any(|step| {
-            (step.phase, step.completed, step.total) == (SkillsCompactStatePhase::Committing, 22, 22)
+            (step.phase, step.completed, step.total)
+                == (SkillsCompactStatePhase::Committing, 22, 22)
         }));
         let last = steps.last().unwrap();
         assert_eq!(
@@ -266,14 +267,10 @@ async fn skills_compaction_never_publishes_a_successful_first_batch_when_later_b
                 .iter()
                 .any(|step| step.completed > 0 && step.completed < step.total)
         );
-        assert!(
-            !steps
-                .iter()
-                .any(|step| matches!(
-                    step.phase,
-                    SkillsCompactStatePhase::Committing | SkillsCompactStatePhase::Done
-                ))
-        );
+        assert!(!steps.iter().any(|step| matches!(
+            step.phase,
+            SkillsCompactStatePhase::Committing | SkillsCompactStatePhase::Done
+        )));
         assert_eq!(steps.last().unwrap().phase, SkillsCompactStatePhase::Failed);
     }
     // 失败后写租约已释放，原有有效缓存仍完整可用。

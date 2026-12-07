@@ -264,12 +264,15 @@ impl ToolCtx {
                 config: Arc::clone(&self.config),
                 engine: self.engine,
                 mode: self.mode,
-                ask_supported: self.core.ask_available_for_caps(
-                    &caps,
-                    self.state.lock().await.session.autonomy,
-                ),
-                web_widgets: self.core.effective_web_widgets_enabled(&caps, self.subagent),
-                web_sketches: self.core.effective_web_sketches_enabled(&caps, self.subagent),
+                ask_supported: self
+                    .core
+                    .ask_available_for_caps(&caps, self.state.lock().await.session.autonomy),
+                web_widgets: self
+                    .core
+                    .effective_web_widgets_enabled(&caps, self.subagent),
+                web_sketches: self
+                    .core
+                    .effective_web_sketches_enabled(&caps, self.subagent),
             }),
         }
     }

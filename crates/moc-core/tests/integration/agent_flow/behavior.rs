@@ -703,9 +703,7 @@ async fn fusion_sidekick_spawns_browser_inheriting_sidekick_model() {
     let upstream = MockServer::builder().start().await;
     mount_router(&upstream, move |body| {
         if body["model"] == "gpt-cheap" {
-            let system = body["messages"][0]["content"]
-                .as_str()
-                .unwrap_or_default();
+            let system = body["messages"][0]["content"].as_str().unwrap_or_default();
             if system.contains("Preset: browser") {
                 return yield_call("call_browser_yield", "BROWSER_SHOT_OK");
             }
@@ -764,7 +762,9 @@ async fn fusion_sidekick_spawns_browser_inheriting_sidekick_model() {
         .await
         .expect_err("sidekick 不得派发 explorer 角色");
     assert!(
-        explorer_err.to_string().contains("unknown or disabled role"),
+        explorer_err
+            .to_string()
+            .contains("unknown or disabled role"),
         "{explorer_err:?}"
     );
 
@@ -787,7 +787,13 @@ async fn fusion_sidekick_spawns_browser_inheriting_sidekick_model() {
         Some("browser"),
         "派发出的子代理 preset 应为 browser"
     );
-    wait_children(&harness, &sidekick_id, Some(vec![browser.agent.id]), Some(10)).await;
+    wait_children(
+        &harness,
+        &sidekick_id,
+        Some(vec![browser.agent.id]),
+        Some(10),
+    )
+    .await;
     harness.close().await;
 
     // 2. 手动指定 models.roles.browser 时，sidekick 派发应使用手动模型而非 inherit。

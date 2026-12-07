@@ -13,12 +13,12 @@ use super::btw::BtwResult;
 use super::initialize::ClientCapabilities;
 use super::job::JobInfo;
 use super::permission::{PermissionRequestParams, PermissionResult};
-use super::session::{
-    PlanPageParams, RedoPageParams, SessionInfo, SessionLoadPageResult,
-};
+use super::session::{PlanPageParams, RedoPageParams, SessionInfo, SessionLoadPageResult};
 use super::skills::{SkillsCompactAction, SkillsCompactResult};
 use super::update::ToolPreviewContent;
-use super::workflow::{WorkflowApproval, WorkflowDecision, WorkflowRunSnapshot, WorkflowRunSummary};
+use super::workflow::{
+    WorkflowApproval, WorkflowDecision, WorkflowRunSnapshot, WorkflowRunSummary,
+};
 use crate::FinishReason;
 use crate::method::{ClientRequest, Method, ServerNotification};
 
@@ -235,15 +235,9 @@ pub struct SkillsCompactSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionPayload {
-    Ask {
-        params: AskParams,
-    },
-    Permission {
-        params: PermissionRequestParams,
-    },
-    WorkflowApproval {
-        approval: Box<WorkflowApproval>,
-    },
+    Ask { params: AskParams },
+    Permission { params: PermissionRequestParams },
+    WorkflowApproval { approval: Box<WorkflowApproval> },
 }
 
 /// Core 持有的一条待处理用户交互记录。

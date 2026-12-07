@@ -248,7 +248,9 @@ fn write_resource_file(
     }
     let resolved = crate::resources::ResourceRouter::resolve_write(paths, uri, true)
         .map_err(|error| invalid_params(error.to_string()))?
-        .ok_or_else(|| invalid_params("resource/write requires a writable internal resource URI"))?;
+        .ok_or_else(|| {
+            invalid_params("resource/write requires a writable internal resource URI")
+        })?;
     let parent = resolved
         .path
         .parent()

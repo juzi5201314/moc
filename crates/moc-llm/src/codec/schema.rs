@@ -313,7 +313,10 @@ fn pick_primary_type(types: &[String]) -> &str {
     if types.iter().any(|t| t == "string") {
         return "string";
     }
-    if types.iter().all(|t| matches!(t.as_str(), "integer" | "number")) {
+    if types
+        .iter()
+        .all(|t| matches!(t.as_str(), "integer" | "number"))
+    {
         return "number";
     }
     types.first().map(String::as_str).unwrap_or("string")
@@ -723,7 +726,10 @@ fn merge_schema_maps(
                 if let Some(rd) = right.get("description").and_then(Value::as_str) {
                     append_description(&mut out, rd);
                 }
-                append_description(&mut out, &format!("Conflicting type constraint: {a} & {b}."));
+                append_description(
+                    &mut out,
+                    &format!("Conflicting type constraint: {a} & {b}."),
+                );
                 out
             }
         };
@@ -1287,7 +1293,10 @@ mod tests {
         let filter = &flat["properties"]["filter"];
         assert_eq!(filter["type"], "object");
         assert_eq!(filter["required"], json!(["field"]));
-        assert_eq!(filter["properties"]["mode"]["enum"], json!(["exact", "prefix"]));
+        assert_eq!(
+            filter["properties"]["mode"]["enum"],
+            json!(["exact", "prefix"])
+        );
         assert_eq!(filter["properties"]["tag"]["type"], "string");
         assert!(
             filter["properties"]["tag"]["description"]

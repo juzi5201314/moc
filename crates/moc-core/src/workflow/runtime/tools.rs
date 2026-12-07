@@ -900,7 +900,14 @@ async fn resume_run(
         .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
         .await;
     manager
-        .launch(meta, compiled, capabilities, ctx.cwd.clone(), policy, cancel)
+        .launch(
+            meta,
+            compiled,
+            capabilities,
+            ctx.cwd.clone(),
+            policy,
+            cancel,
+        )
         .await
         .map_err(tool_err)?;
     wf_outcome(json!({"run_id": run_id, "status": "running", "resumed": true}))

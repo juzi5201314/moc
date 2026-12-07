@@ -468,10 +468,7 @@ mod tests {
             .find(|asset| asset.mime().starts_with("font/"))
             .expect("前端构建产物包含内嵌字体");
         let response = render(font, cache_control(font.path()), false);
-        assert_eq!(
-            response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
-            "*"
-        );
+        assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
     }
 
     #[tokio::test]

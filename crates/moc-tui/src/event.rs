@@ -104,9 +104,9 @@ pub async fn run(core: Arc<Core>, opts: TuiOptions) -> anyhow::Result<()> {
 }
 
 mod bootstrap;
+pub(crate) use bootstrap::attach_and_notify;
 use bootstrap::bootstrap;
 use bootstrap::init_logging;
-pub(crate) use bootstrap::attach_and_notify;
 use bootstrap::load_and_attach_session;
 #[cfg(test)]
 use bootstrap::load_display_session;

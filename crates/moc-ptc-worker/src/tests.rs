@@ -382,7 +382,8 @@ fn output_and_pending_limits_remain_enforced() {
 }
 #[test]
 fn setup_prelude_can_expose_custom_facade_and_hide_tools() {
-    let mut request = start("const res = await page.ping(); return { ok: res.pong, hasTools: typeof tools };");
+    let mut request =
+        start("const res = await page.ping(); return { ok: res.pong, hasTools: typeof tools };");
     request.setup = Some(
         "(() => { const op = globalThis.tools.__browser_op; delete globalThis.tools; globalThis.page = Object.freeze({ ping: () => op({ op: 'ping' }) }); })();".into(),
     );

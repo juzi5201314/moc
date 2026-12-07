@@ -153,7 +153,9 @@ impl Client {
         params: &ImageGenParams,
     ) -> Result<ImageGenResponse, ImageGenError> {
         if cfg.protocol == Protocol::GeminiGenerateContent {
-            return self.generate_images_gemini(cfg, prompt, inputs, params).await;
+            return self
+                .generate_images_gemini(cfg, prompt, inputs, params)
+                .await;
         }
         let http = self
             .http_for(cfg)
@@ -260,8 +262,8 @@ impl Client {
             .map_err(|error| ImageGenError::Transport(error.to_string()))?;
         let url = cfg.endpoint_url_for(false);
         let body = build_gemini_image_body(cfg, prompt, inputs, params);
-        let encoded = serde_json::to_vec(&body)
-            .map_err(|error| ImageGenError::Decode(error.to_string()))?;
+        let encoded =
+            serde_json::to_vec(&body).map_err(|error| ImageGenError::Decode(error.to_string()))?;
         record_tx(encoded.len() as u64);
 
         let mut req = http
@@ -398,7 +400,8 @@ fn parse_gemini_image_response(body: &[u8]) -> Result<ImageGenResponse, ImageGen
             .and_then(Value::as_u64)
             .and_then(|n| u16::try_from(n).ok())
             .unwrap_or(500);
-        let message = extract_upstream_message(&raw_body).unwrap_or_else(|| "Upstream error".into());
+        let message =
+            extract_upstream_message(&raw_body).unwrap_or_else(|| "Upstream error".into());
         return Err(ImageGenError::Upstream {
             status,
             message,

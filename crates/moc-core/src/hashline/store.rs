@@ -743,13 +743,21 @@ mod tests {
         };
         let store = AnchorStore::new();
         store.record_served(existing.clone(), &snapshot, std::slice::from_ref(&(0..1)));
-        store.record_served(overwritten.clone(), &snapshot, std::slice::from_ref(&(0..1)));
+        store.record_served(
+            overwritten.clone(),
+            &snapshot,
+            std::slice::from_ref(&(0..1)),
+        );
 
         let guard = store.begin_rollback_scope();
         // 作用域内为 existing 追加第 2 行、首次读取 fresh，并改写/失效 overwritten。
         store.record_served(existing.clone(), &snapshot, std::slice::from_ref(&(1..2)));
         store.record_served(fresh.clone(), &snapshot, std::slice::from_ref(&(0..2)));
-        store.record_served(overwritten.clone(), &snapshot, std::slice::from_ref(&(1..2)));
+        store.record_served(
+            overwritten.clone(),
+            &snapshot,
+            std::slice::from_ref(&(1..2)),
+        );
         store.invalidate(&overwritten);
         assert_eq!(guard.rollback(), 3);
 

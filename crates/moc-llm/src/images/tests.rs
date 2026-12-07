@@ -247,12 +247,7 @@ fn alpha_over_125kib_prefers_png_and_base64_allows_whitespace() {
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
-        image::Rgba([
-            state as u8,
-            (state >> 8) as u8,
-            (state >> 16) as u8,
-            180,
-        ])
+        image::Rgba([state as u8, (state >> 8) as u8, (state >> 16) as u8, 180])
     });
     let mut raw = Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(img)

@@ -1167,12 +1167,19 @@ mod tests {
                 .is_err(),
             "即便是 uploads 目录内的文件，只要命中 sandbox.deny_read_paths 也必须拒绝"
         );
-        assert!(strict_guard.validate(&["secrets/token.txt".into()]).is_err());
+        assert!(
+            strict_guard
+                .validate(&["secrets/token.txt".into()])
+                .is_err()
+        );
     }
 
     #[test]
     fn snapshot_and_screenshot_selectors_distinguish_ref_tokens() {
-        assert_eq!(snapshot_options_for_selector(Some("e12")), json!({"ref": "e12"}));
+        assert_eq!(
+            snapshot_options_for_selector(Some("e12")),
+            json!({"ref": "e12"})
+        );
         assert_eq!(
             snapshot_options_for_selector(Some("main > form")),
             json!({"selector": "main > form"})

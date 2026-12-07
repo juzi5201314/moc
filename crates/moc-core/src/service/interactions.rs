@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use moc_protocol::methods::{
     InteractionAnswer, InteractionPayload, InteractionResolution, PendingInteraction,
-    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionUpdate,
-    WorkflowDecision, WorkflowEvent,
+    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionUpdate, WorkflowDecision,
+    WorkflowEvent,
 };
 use moc_protocol::{RpcError, RpcErrorCode};
 use parking_lot::Mutex;
@@ -329,10 +329,7 @@ fn validate_resolution(
     };
     match (payload, answer) {
         (InteractionPayload::Ask { .. }, InteractionAnswer::Ask { .. }) => Ok(()),
-        (
-            InteractionPayload::Permission { params },
-            InteractionAnswer::Permission { result },
-        ) => {
+        (InteractionPayload::Permission { params }, InteractionAnswer::Permission { result }) => {
             if params
                 .options
                 .iter()

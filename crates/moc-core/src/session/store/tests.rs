@@ -559,7 +559,10 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
             .await
             .expect("列出会话");
         let replayed = store.read_state(&paths).await.expect("回放会话");
-        assert_eq!(listed[0].pending_plans, replayed.session_info().pending_plans);
+        assert_eq!(
+            listed[0].pending_plans,
+            replayed.session_info().pending_plans
+        );
         listed[0].pending_plans
     };
 
@@ -575,7 +578,10 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
 
     assert_eq!(append(plan("plan_1", PlanStatus::Draft, 0), 102).await, 0);
     assert!(!obsolete.exists(), "旧版本列表缓存已清理");
-    assert_eq!(append(plan("plan_1", PlanStatus::Submitted, 1), 103).await, 1);
+    assert_eq!(
+        append(plan("plan_1", PlanStatus::Submitted, 1), 103).await,
+        1
+    );
     assert_eq!(
         append(
             EntryPayload::PlanFeedback {
@@ -588,8 +594,14 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
         .await,
         0
     );
-    assert_eq!(append(plan("plan_2", PlanStatus::Submitted, 2), 105).await, 1);
-    assert_eq!(append(plan("plan_2", PlanStatus::Approved, 2), 106).await, 0);
+    assert_eq!(
+        append(plan("plan_2", PlanStatus::Submitted, 2), 105).await,
+        1
+    );
+    assert_eq!(
+        append(plan("plan_2", PlanStatus::Approved, 2), 106).await,
+        0
+    );
 }
 
 /// `last_finish_reason` 在列表缓存中的投影与回放 `SessionState` 一致，并在新用户消息后清零。

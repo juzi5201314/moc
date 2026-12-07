@@ -307,7 +307,11 @@ pub fn plan_edit(
         if let Some(other) = edits.iter().position(|existing| overlaps(existing, &edit)) {
             return Err(tool_error(
                 "E_OVERLAP",
-                &format!("{} overlaps {}", field_name(field), field_name(fields[other])),
+                &format!(
+                    "{} overlaps {}",
+                    field_name(field),
+                    field_name(fields[other])
+                ),
             ));
         }
         fields.push(field);

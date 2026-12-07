@@ -449,21 +449,33 @@ mod tests {
         assert_eq!(upstream.max_output_tokens, Some(64_000));
         assert_eq!(upstream.reasoning, Some(true));
 
-        let g25_native = model_entry_for_id_and_api("gemini-2.5-pro", Some("gemini_generate_content"));
+        let g25_native =
+            model_entry_for_id_and_api("gemini-2.5-pro", Some("gemini_generate_content"));
         assert_eq!(
             g25_native["compat"]["extra_body"]["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             -1
         );
         let g25_openai = model_entry_for_id_and_api("google/gemini-2.5-pro", Some("openai_chat"));
-        assert!(g25_openai.get("compat").is_none(), "非原生协议不写入 generationConfig");
+        assert!(
+            g25_openai.get("compat").is_none(),
+            "非原生协议不写入 generationConfig"
+        );
 
-        let g3_native = model_entry_for_id_and_api("gemini-3-pro-preview", Some("gemini_generate_content"));
-        assert!(g3_native.get("compat").is_none(), "Gemini 3 默认走 thinkingLevel");
+        let g3_native =
+            model_entry_for_id_and_api("gemini-3-pro-preview", Some("gemini_generate_content"));
+        assert!(
+            g3_native.get("compat").is_none(),
+            "Gemini 3 默认走 thinkingLevel"
+        );
 
-        let g_img = model_entry_for_id_and_api("gemini-3-pro-image-preview", Some("gemini_generate_content"));
+        let g_img = model_entry_for_id_and_api(
+            "gemini-3-pro-image-preview",
+            Some("gemini_generate_content"),
+        );
         assert_eq!(g_img, json!({"image_gen": true}));
 
-        let g25_img = model_entry_for_id_and_api("gemini-2.5-flash-image", Some("gemini_generate_content"));
+        let g25_img =
+            model_entry_for_id_and_api("gemini-2.5-flash-image", Some("gemini_generate_content"));
         assert_eq!(g25_img, json!({"image_gen": true}));
     }
 }

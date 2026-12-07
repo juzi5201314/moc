@@ -15,8 +15,8 @@ pub mod shake;
 pub mod soft;
 mod tail;
 
-use moc_llm::{ContentPart, Message, ToolDef};
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
+use moc_llm::{ContentPart, Message, ToolDef};
 use moc_protocol::methods::{CompactResult, SessionEngine, SessionUpdate};
 
 use crate::config::{CompactionMethod, ResolvedConfig};
@@ -207,13 +207,9 @@ pub(crate) async fn model_context(
     );
     let system = prompt.messages;
     let plugins = inner.plugin_tools(cwd).await;
-    let tools = inner.tools.definitions(
-        state.engine,
-        ask_supported,
-        config,
-        tool_scope,
-        &plugins,
-    );
+    let tools = inner
+        .tools
+        .definitions(state.engine, ask_supported, config, tool_scope, &plugins);
     let messages = replay::model_messages(state, None, Some(model));
     let mut measured = Vec::with_capacity(system.len() + messages.len());
     measured.extend(system.iter().cloned());

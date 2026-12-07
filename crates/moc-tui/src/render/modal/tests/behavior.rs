@@ -273,26 +273,61 @@ fn jobs_modal_icons_distinguish_stopped_nonzero_and_persistent_failure() {
     };
 
     let cases = [
-        (make(JobLifecycle::Monitored, JobStatus::Running, None, None), "●"),
-        (make(JobLifecycle::Monitored, JobStatus::Killing, None, None), "◌"),
-        (make(JobLifecycle::Monitored, JobStatus::Killed, None, None), "■"),
-        (make(JobLifecycle::Monitored, JobStatus::TimedOut, None, None), "◷"),
-        (make(JobLifecycle::Monitored, JobStatus::Exited, Some(0), None), "✓"),
-        (make(JobLifecycle::Monitored, JobStatus::Exited, Some(1), None), "!"),
         (
-            make(JobLifecycle::Monitored, JobStatus::Exited, None, Some("SIGTERM")),
+            make(JobLifecycle::Monitored, JobStatus::Running, None, None),
+            "●",
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Killing, None, None),
+            "◌",
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Killed, None, None),
+            "■",
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::TimedOut, None, None),
+            "◷",
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Exited, Some(0), None),
+            "✓",
+        ),
+        (
+            make(JobLifecycle::Monitored, JobStatus::Exited, Some(1), None),
             "!",
         ),
-        (make(JobLifecycle::Persistent, JobStatus::Exited, Some(0), None), "✗"),
         (
-            make(JobLifecycle::Persistent, JobStatus::Exited, None, Some("SIGKILL")),
+            make(
+                JobLifecycle::Monitored,
+                JobStatus::Exited,
+                None,
+                Some("SIGTERM"),
+            ),
+            "!",
+        ),
+        (
+            make(JobLifecycle::Persistent, JobStatus::Exited, Some(0), None),
+            "✗",
+        ),
+        (
+            make(
+                JobLifecycle::Persistent,
+                JobStatus::Exited,
+                None,
+                Some("SIGKILL"),
+            ),
             "✗",
         ),
     ];
 
     for (job, expected) in cases {
         let icon = job_modal_icon(&job);
-        assert_eq!(icon, expected, "{:?}/{:?} 图标不匹配", job.lifecycle, job.status);
+        assert_eq!(
+            icon, expected,
+            "{:?}/{:?} 图标不匹配",
+            job.lifecycle, job.status
+        );
         assert_eq!(line_width(icon), 1, "图标 {icon:?} 必须是单宽非 emoji");
     }
 }

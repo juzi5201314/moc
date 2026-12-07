@@ -940,9 +940,7 @@ pub async fn generate(
                     outputs,
                     thought_outputs,
                 } => {
-                    let revised_prompt = outputs
-                        .iter()
-                        .find_map(|img| img.revised_prompt.clone());
+                    let revised_prompt = outputs.iter().find_map(|img| img.revised_prompt.clone());
                     let output_ids: Vec<String> =
                         outputs.iter().map(|img| img.id.clone()).collect();
                     let thought_output_ids: Vec<String> =

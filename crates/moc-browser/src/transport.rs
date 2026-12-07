@@ -343,10 +343,10 @@ pub fn spawn_chromium_pipe(
         ))
     })?;
 
-    let pipe_sender = tokio::net::unix::pipe::Sender::from_owned_fd(p2c_write)
-        .map_err(BrowserError::Io)?;
-    let pipe_receiver = tokio::net::unix::pipe::Receiver::from_owned_fd(c2p_read)
-        .map_err(BrowserError::Io)?;
+    let pipe_sender =
+        tokio::net::unix::pipe::Sender::from_owned_fd(p2c_write).map_err(BrowserError::Io)?;
+    let pipe_receiver =
+        tokio::net::unix::pipe::Receiver::from_owned_fd(c2p_read).map_err(BrowserError::Io)?;
     let transport = CdpTransport::from_nul_pipe(pipe_receiver, pipe_sender);
     Ok((child, transport))
 }
@@ -364,11 +364,17 @@ mod tests {
         let mut client = CdpTransport::from_nul_pipe(cr, cw);
         let mut server = CdpTransport::from_nul_pipe(sr, sw);
 
-        client.tx.send(r#"{"id":1,"method":"Browser.getVersion"}"#.into()).unwrap();
+        client
+            .tx
+            .send(r#"{"id":1,"method":"Browser.getVersion"}"#.into())
+            .unwrap();
         let req = server.rx.recv().await.unwrap().unwrap();
         assert_eq!(req, r#"{"id":1,"method":"Browser.getVersion"}"#);
 
-        server.tx.send(r#"{"id":1,"result":{"product":"Chrome/136"}}"#.into()).unwrap();
+        server
+            .tx
+            .send(r#"{"id":1,"result":{"product":"Chrome/136"}}"#.into())
+            .unwrap();
         let resp = client.rx.recv().await.unwrap().unwrap();
         assert_eq!(resp, r#"{"id":1,"result":{"product":"Chrome/136"}}"#);
 

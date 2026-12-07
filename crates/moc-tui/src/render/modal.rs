@@ -783,7 +783,8 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                     let actual = offset + index;
                     hits.push((actual, lines.len()));
                     let selected = actual == picker.selected;
-                    let (symbol, color) = crate::render::subagent::status_glyph(agent.status, theme);
+                    let (symbol, color) =
+                        crate::render::subagent::status_glyph(agent.status, theme);
                     let elapsed = crate::subagent::agent_elapsed_ms(agent, now_ms)
                         .map(labels::elapsed)
                         .unwrap_or_default();
@@ -803,7 +804,11 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                     let tail_w = str_width(&tail);
                     let title_budget = width.saturating_sub(prefix_w + tail_w).max(4);
                     let title = truncate(agent.title.clone(), title_budget).into_owned();
-                    let row_bg = if selected { Some(theme.bg_visual) } else { None };
+                    let row_bg = if selected {
+                        Some(theme.bg_visual)
+                    } else {
+                        None
+                    };
                     let styled = |fg: ratatui::style::Color, bold: bool| {
                         let mut style = Style::new().fg(fg);
                         if let Some(bg) = row_bg {

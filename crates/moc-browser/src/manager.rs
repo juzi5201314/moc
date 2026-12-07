@@ -501,7 +501,12 @@ impl TargetRouter {
                             if !item.target_id.is_empty()
                                 && let Some(tx) = claim.waiters.remove(&item.target_id)
                             {
-                                Ok(Some((tx, item.target_id, item.cdp_session_id, item.waiting)))
+                                Ok(Some((
+                                    tx,
+                                    item.target_id,
+                                    item.cdp_session_id,
+                                    item.waiting,
+                                )))
                             } else if claim.creating
                                 && item.target_type == "page"
                                 && item.opener_id.is_none()
@@ -524,7 +529,10 @@ impl TargetRouter {
                                     tokio::spawn(async move {
                                         if !tid.is_empty() {
                                             let _ = close_cdp
-                                                .call("Target.closeTarget", json!({"targetId": tid}))
+                                                .call(
+                                                    "Target.closeTarget",
+                                                    json!({"targetId": tid}),
+                                                )
                                                 .await;
                                         } else {
                                             resume_and_detach(&close_cdp, &sid, waiting).await;
@@ -1210,9 +1218,7 @@ impl BrowserManager {
                 if let Some(ref old) = removed {
                     let old_key = &old.launch_key;
                     let still_used = state.sessions.values().any(|e| &e.launch_key == old_key);
-                    if !still_used
-                        && let Some(b) = state.browsers.get_mut(old_key)
-                    {
+                    if !still_used && let Some(b) = state.browsers.get_mut(old_key) {
                         b.idle_since = Some(Instant::now());
                     }
                 }
@@ -1257,9 +1263,7 @@ impl BrowserManager {
                         let active_on_conflict = state
                             .sessions
                             .values()
-                            .filter(|e| {
-                                &e.launch_key == key && e.session.state_snapshot().active
-                            })
+                            .filter(|e| &e.launch_key == key && e.session.state_snapshot().active)
                             .count();
                         if active_on_conflict > 0 {
                             busy_err = Some(BrowserError::Busy(format!(
@@ -1304,7 +1308,10 @@ impl BrowserManager {
 
         let browser_context_id = if cfg.profile_mode == ProfileMode::Ephemeral {
             let res = cdp
-                .call("Target.createBrowserContext", json!({"disposeOnDetach": true}))
+                .call(
+                    "Target.createBrowserContext",
+                    json!({"disposeOnDetach": true}),
+                )
                 .await?;
             res.get("browserContextId")
                 .and_then(Value::as_str)
@@ -1368,9 +1375,7 @@ impl BrowserManager {
             if let Some(ref entry) = removed {
                 let key = &entry.launch_key;
                 let still_used = state.sessions.values().any(|e| &e.launch_key == key);
-                if !still_used
-                    && let Some(browser) = state.browsers.get_mut(key)
-                {
+                if !still_used && let Some(browser) = state.browsers.get_mut(key) {
                     browser.idle_since = Some(Instant::now());
                 }
             }
@@ -1657,56 +1662,70 @@ async fn launch_or_attach(
     // 3. 决定 Profile 目录与跨进程锁：
     //    - Ephemeral 模式：使用独立临时目录，绝不读写宿主持久化 Profile；
     //    - Persistent 模式：获取持久化 Profile 跨进程共享锁后再启动浏览器。
-    let (host_profile_dir, browser_profile_arg, persistent_profile_dir, profile_lock, ephemeral_dir) =
-        if cfg.profile_mode == ProfileMode::Ephemeral {
-            let temp = if is_windows_host {
-                let (linux_ntfs, _) = wsl_windows_profile_dir("ephemeral-runs").ok_or_else(|| {
+    let (
+        host_profile_dir,
+        browser_profile_arg,
+        persistent_profile_dir,
+        profile_lock,
+        ephemeral_dir,
+    ) = if cfg.profile_mode == ProfileMode::Ephemeral {
+        let temp = if is_windows_host {
+            let (linux_ntfs, _) = wsl_windows_profile_dir("ephemeral-runs").ok_or_else(|| {
                     BrowserError::Launch(
                         "cannot resolve Windows %LOCALAPPDATA% path under /mnt/c/Users for ephemeral profile"
                             .into(),
                     )
                 })?;
-                std::fs::create_dir_all(&linux_ntfs)?;
-                tempfile::Builder::new()
-                    .prefix("moc-ephemeral-")
-                    .tempdir_in(&linux_ntfs)?
-            } else {
-                tempfile::Builder::new()
-                    .prefix("moc-browser-ephemeral-")
-                    .tempdir()?
-            };
-            let host_dir = temp.path().to_path_buf();
-            let arg = if is_windows_host {
-                wsl_to_windows_path(&host_dir).ok_or_else(|| {
-                    BrowserError::Launch(
-                        "cannot map ephemeral profile path to Windows host path".into(),
-                    )
-                })?
-            } else {
-                host_dir.to_string_lossy().into_owned()
-            };
-            (host_dir, arg, None, None, Some(temp))
-        } else if is_windows_host {
-            let (linux_ntfs, win_path) = wsl_windows_profile_dir("default").ok_or_else(|| {
-                BrowserError::Launch(
-                    "cannot resolve Windows %LOCALAPPDATA% path under /mnt/c/Users for browser profile"
-                        .into(),
-                )
-            })?;
-            let lock = ProfileFileLock::try_shared(&linux_ntfs)?;
             std::fs::create_dir_all(&linux_ntfs)?;
-            (linux_ntfs.clone(), win_path, Some(linux_ntfs), Some(lock), None)
+            tempfile::Builder::new()
+                .prefix("moc-ephemeral-")
+                .tempdir_in(&linux_ntfs)?
         } else {
-            let dir = cfg.profile_dir.clone();
-            let lock = ProfileFileLock::try_shared(&dir)?;
-            std::fs::create_dir_all(&dir)?;
-            let arg = dir.to_string_lossy().into_owned();
-            (dir.clone(), arg, Some(dir), Some(lock), None)
+            tempfile::Builder::new()
+                .prefix("moc-browser-ephemeral-")
+                .tempdir()?
         };
+        let host_dir = temp.path().to_path_buf();
+        let arg = if is_windows_host {
+            wsl_to_windows_path(&host_dir).ok_or_else(|| {
+                BrowserError::Launch(
+                    "cannot map ephemeral profile path to Windows host path".into(),
+                )
+            })?
+        } else {
+            host_dir.to_string_lossy().into_owned()
+        };
+        (host_dir, arg, None, None, Some(temp))
+    } else if is_windows_host {
+        let (linux_ntfs, win_path) = wsl_windows_profile_dir("default").ok_or_else(|| {
+            BrowserError::Launch(
+                "cannot resolve Windows %LOCALAPPDATA% path under /mnt/c/Users for browser profile"
+                    .into(),
+            )
+        })?;
+        let lock = ProfileFileLock::try_shared(&linux_ntfs)?;
+        std::fs::create_dir_all(&linux_ntfs)?;
+        (
+            linux_ntfs.clone(),
+            win_path,
+            Some(linux_ntfs),
+            Some(lock),
+            None,
+        )
+    } else {
+        let dir = cfg.profile_dir.clone();
+        let lock = ProfileFileLock::try_shared(&dir)?;
+        std::fs::create_dir_all(&dir)?;
+        let arg = dir.to_string_lossy().into_owned();
+        (dir.clone(), arg, Some(dir), Some(lock), None)
+    };
 
     let mut args = vec![
         format!("--user-data-dir={browser_profile_arg}"),
-        format!("--window-size={},{}", cfg.viewport_width, cfg.viewport_height),
+        format!(
+            "--window-size={},{}",
+            cfg.viewport_width, cfg.viewport_height
+        ),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-background-networking".into(),
@@ -1731,9 +1750,13 @@ async fn launch_or_attach(
             crate::transport::spawn_chromium_pipe(Path::new(&candidate.path), &args)?;
         let cdp = CdpClient::new(transport);
         // 握手验证浏览器已就绪
-        cdp.call("Browser.getVersion", json!({})).await.map_err(|err| {
-            BrowserError::Launch(format!("browser started but CDP pipe handshake failed: {err}"))
-        })?;
+        cdp.call("Browser.getVersion", json!({}))
+            .await
+            .map_err(|err| {
+                BrowserError::Launch(format!(
+                    "browser started but CDP pipe handshake failed: {err}"
+                ))
+            })?;
         let router = setup_cdp_router(&cdp, false).await;
         return Ok(ManagedBrowser {
             cdp,
@@ -1827,14 +1850,14 @@ async fn resolve_cdp_ws_url(raw: &str) -> Result<String, BrowserError> {
             .get(&endpoint)
             .send()
             .await
-            .map_err(|err| {
-                BrowserError::Transport(format!("failed to query `{endpoint}`: {err}"))
-            })?
+            .map_err(|err| BrowserError::Transport(format!("failed to query `{endpoint}`: {err}")))?
             .error_for_status()
             .map_err(|err| BrowserError::Transport(format!("`{endpoint}` returned error: {err}")))?
             .json()
             .await
-            .map_err(|err| BrowserError::Transport(format!("invalid JSON from `{endpoint}`: {err}")))?;
+            .map_err(|err| {
+                BrowserError::Transport(format!("invalid JSON from `{endpoint}`: {err}"))
+            })?;
         return json
             .get("webSocketDebuggerUrl")
             .and_then(Value::as_str)
@@ -2146,8 +2169,7 @@ mod tests {
             loop {
                 let (_, method, params) = observed.recv().await.unwrap();
                 if method == "Target.detachFromTarget"
-                    && params.get("sessionId").and_then(Value::as_str)
-                        == Some("startup-blank-sid")
+                    && params.get("sessionId").and_then(Value::as_str) == Some("startup-blank-sid")
                 {
                     break;
                 }
@@ -2202,7 +2224,10 @@ mod tests {
                     if method == "Fetch.enable" {
                         saw_fetch_enable = true;
                     } else if method == "Runtime.runIfWaitingForDebugger" {
-                        assert!(saw_fetch_enable, "共享 worker 必须先安装 Fetch.enable 再放行");
+                        assert!(
+                            saw_fetch_enable,
+                            "共享 worker 必须先安装 Fetch.enable 再放行"
+                        );
                         saw_run_debugger = true;
                     }
                 }

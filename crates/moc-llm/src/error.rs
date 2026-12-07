@@ -136,9 +136,7 @@ impl LlmError {
     /// 面向 UI 首行与自动重试通知的单行简洁摘要（不含多行诊断与排查建议）。
     pub fn summary(&self) -> String {
         match self {
-            Self::Encode(detail) => {
-                t!("llm.err.encode", detail = first_line(detail)).into_owned()
-            }
+            Self::Encode(detail) => t!("llm.err.encode", detail = first_line(detail)).into_owned(),
             Self::Transport(error) => {
                 t!("llm.err.transport", detail = first_line(error.message())).into_owned()
             }
@@ -146,9 +144,7 @@ impl LlmError {
                 t!("llm.err.decode", detail = first_line(message)).into_owned()
             }
             Self::Api(error) => error.summary(),
-            Self::Stream(detail) => {
-                t!("llm.err.stream", detail = first_line(detail)).into_owned()
-            }
+            Self::Stream(detail) => t!("llm.err.stream", detail = first_line(detail)).into_owned(),
             Self::Guard(violation) => violation.to_string(),
             Self::RetriesExhausted { attempts, last } => t!(
                 "llm.err.retries_exhausted",
@@ -583,7 +579,10 @@ impl ApiErrorKind {
             }
         }
         let coded = match code_lower.as_str() {
-            "invalid_api_key" | "authentication_error" | "unauthorized" | "unauthenticated"
+            "invalid_api_key"
+            | "authentication_error"
+            | "unauthorized"
+            | "unauthenticated"
             | "api_key_invalid" => Some(Self::Auth),
             "permission_denied" | "permission_error" | "access_denied" => Some(Self::Permission),
             "billing_error" | "payment_required" => Some(Self::Billing),
@@ -847,12 +846,8 @@ mod tests {
         assert!(display.contains("request_id=req_1"));
         assert!(display.contains("检查供应商账户余额"));
 
-        let mut redundant = ApiError::new(
-            Some(502),
-            ApiErrorKind::ServerError,
-            "error code: 502",
-            "",
-        );
+        let mut redundant =
+            ApiError::new(Some(502), ApiErrorKind::ServerError, "error code: 502", "");
         redundant.code = Some("internal_server_error".into());
         redundant.request_diagnostics = Some(crate::RequestDiagnostics {
             body_bytes: 304_285,
@@ -900,7 +895,10 @@ mod tests {
             Some(ApiErrorKind::ServerError)
         );
         let text = exhausted.to_string();
-        assert!(text.starts_with("HTTP 503 服务暂不可用 · unavailable（共尝试 3 次）\n"), "{text}");
+        assert!(
+            text.starts_with("HTTP 503 服务暂不可用 · unavailable（共尝试 3 次）\n"),
+            "{text}"
+        );
         assert_eq!(
             exhausted.summary(),
             "HTTP 503 服务暂不可用 · unavailable（共尝试 3 次）"

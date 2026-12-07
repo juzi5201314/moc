@@ -119,10 +119,7 @@ impl GeminiStreamDecoder {
 
         if part.get("thought").and_then(Value::as_bool) == Some(true) {
             self.active_text_index = None;
-            let text = part
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
             if text.is_empty() && signature.is_none() {
                 return;
             }

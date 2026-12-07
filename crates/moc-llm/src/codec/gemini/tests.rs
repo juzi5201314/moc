@@ -458,7 +458,10 @@ fn decodes_response_usage_tool_calls_and_google_rpc_errors() {
         ..Default::default()
     };
     let rt_body = inspect_request(&cfg, &roundtrip, false).unwrap().body;
-    assert_eq!(rt_body["contents"][1]["parts"][0]["functionCall"]["args"], json!({}));
+    assert_eq!(
+        rt_body["contents"][1]["parts"][0]["functionCall"]["args"],
+        json!({})
+    );
 }
 
 #[test]
@@ -541,7 +544,12 @@ async fn stream_decodes_trailing_usage_and_rejects_premature_eof() {
     while let Some(ev) = stream.next_event().await {
         events.push(ev.expect("正常事件"));
     }
-    assert!(events.iter().any(|e| matches!(e, StreamEvent::Done { finish_reason: FinishReason::Stop })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        StreamEvent::Done {
+            finish_reason: FinishReason::Stop
+        }
+    )));
     let resp = stream.finish().await.expect("完整终态");
     assert_eq!(resp.finish_reason, FinishReason::Stop);
     assert_eq!(resp.usage.input_tokens, 10);
@@ -577,8 +585,14 @@ async fn stream_decodes_trailing_usage_and_rejects_premature_eof() {
     let resp = stream.finish().await.expect("拦截帧带终态信号");
     assert_eq!(resp.finish_reason, FinishReason::ContentFilter);
     let detail = resp.finish_detail.as_deref().unwrap_or("");
-    assert!(detail.contains("blockReason=SAFETY: Blocked image"), "{detail}");
-    assert!(detail.contains("HARM_CATEGORY_DANGEROUS_CONTENT"), "{detail}");
+    assert!(
+        detail.contains("blockReason=SAFETY: Blocked image"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("HARM_CATEGORY_DANGEROUS_CONTENT"),
+        "{detail}"
+    );
 
     let raw_finish_msg = json!({
         "candidates": [{

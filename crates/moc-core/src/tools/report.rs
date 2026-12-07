@@ -529,10 +529,7 @@ fn collect_command(
 }
 
 #[cfg(not(test))]
-fn collect_command(
-    command: SinkCommand,
-    by_month: &mut BTreeMap<String, Vec<ToolReportRecord>>,
-) {
+fn collect_command(command: SinkCommand, by_month: &mut BTreeMap<String, Vec<ToolReportRecord>>) {
     match command {
         SinkCommand::Record { month, record } => {
             by_month.entry(month).or_default().push(*record);
@@ -786,7 +783,8 @@ fn write_compacted_atomic(
         .suffix(".tmp")
         .tempfile_in(reports_dir)?;
     {
-        let mut encoder = zstd::stream::write::Encoder::new(temp.as_file_mut(), ZSTD_COMPACT_LEVEL)?;
+        let mut encoder =
+            zstd::stream::write::Encoder::new(temp.as_file_mut(), ZSTD_COMPACT_LEVEL)?;
         encoder.include_checksum(true)?;
         for record in records.iter() {
             serde_json::to_writer(&mut encoder, record).map_err(std::io::Error::other)?;
@@ -1132,7 +1130,11 @@ mod tests {
 
         let (records, had_damage) = read_report_file(&path).expect("读取报告");
         assert!(!had_damage);
-        assert_eq!(records.len(), 3, "完全相同的三条应合并为一条，不同模型独立保留");
+        assert_eq!(
+            records.len(),
+            3,
+            "完全相同的三条应合并为一条，不同模型独立保留"
+        );
 
         // 重写时按 (tool, kind, severity, provider, model) 排序，edit 排在 grep 前。
         assert_eq!(records[0].tool, "edit");
@@ -1244,7 +1246,11 @@ mod tests {
         assert!(!still_damaged);
         assert_eq!(healed.len(), 3);
         assert_eq!(
-            healed.iter().find(|item| item.tool == "bash").unwrap().occurrences,
+            healed
+                .iter()
+                .find(|item| item.tool == "bash")
+                .unwrap()
+                .occurrences,
             2
         );
     }
@@ -1261,10 +1267,8 @@ mod tests {
         fs::create_dir_all(&home).unwrap();
 
         let registry = ToolRegistry::new();
-        let manager = moc_mcp::McpManager::new(
-            Vec::new(),
-            tokio_util::sync::CancellationToken::new(),
-        );
+        let manager =
+            moc_mcp::McpManager::new(Vec::new(), tokio_util::sync::CancellationToken::new());
         let snapshot = manager.snapshot_now();
 
         // 默认关闭：全链路隐藏。
@@ -1277,7 +1281,13 @@ mod tests {
         assert!(!disabled.tools.report.enabled);
         assert!(
             !registry
-                .definitions(SessionEngine::Standard, true, &disabled, ToolScope::top(), &[])
+                .definitions(
+                    SessionEngine::Standard,
+                    true,
+                    &disabled,
+                    ToolScope::top(),
+                    &[]
+                )
                 .iter()
                 .any(|d| d.name == "report")
         );

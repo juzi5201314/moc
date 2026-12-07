@@ -227,9 +227,15 @@ impl ArtifactStore {
             return Err(ResourceError::new(
                 "E_ARTIFACT_URI",
                 match kind {
-                    "widgets" => "widget URI must be artifact://widgets/<name>.html (single safe filename ending in .html)",
-                    "sketches" => "sketch URI must be artifact://sketches/<name>.json (single safe filename ending in .json)",
-                    _ => "artifact URI must be artifact://artifacts/<name> (single safe ASCII filename)",
+                    "widgets" => {
+                        "widget URI must be artifact://widgets/<name>.html (single safe filename ending in .html)"
+                    }
+                    "sketches" => {
+                        "sketch URI must be artifact://sketches/<name>.json (single safe filename ending in .json)"
+                    }
+                    _ => {
+                        "artifact URI must be artifact://artifacts/<name> (single safe ASCII filename)"
+                    }
                 },
             ));
         };

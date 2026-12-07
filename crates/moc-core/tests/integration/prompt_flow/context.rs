@@ -956,9 +956,9 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
 #[tokio::test]
 async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
     use moc_protocol::{
-        AskAnswer, AskResult, InteractionAnswer, InteractionPayload, InteractionResolution, McpList,
-        McpListParams, McpReconnect, McpReconnectParams, McpServerPhase, SessionInteractionReply,
-        SessionInteractionReplyParams,
+        AskAnswer, AskResult, InteractionAnswer, InteractionPayload, InteractionResolution,
+        McpList, McpListParams, McpReconnect, McpReconnectParams, McpServerPhase,
+        SessionInteractionReply, SessionInteractionReplyParams,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 

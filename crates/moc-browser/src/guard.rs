@@ -70,7 +70,11 @@ impl UrlGuard {
 
     /// 动态将已确认指向云元数据 IP 的主机名加入封禁集合（防 DNS Rebinding 后续复发）。
     pub fn block_metadata_host(&self, host: &str) {
-        let norm = host.trim().trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+        let norm = host
+            .trim()
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
         if !norm.is_empty() {
             self.runtime_metadata_hosts.write().insert(norm.clone());
             self.dns_cache.lock().remove(&norm);
@@ -176,7 +180,10 @@ impl UrlGuard {
         Ok(normalized)
     }
 
-    fn check_static_parts(&self, raw: &str) -> Result<(String, Option<(String, u16)>), BrowserError> {
+    fn check_static_parts(
+        &self,
+        raw: &str,
+    ) -> Result<(String, Option<(String, u16)>), BrowserError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err(BrowserError::BlockedUrl {
@@ -506,9 +513,10 @@ mod tests {
     async fn url_guard_blocks_dns_alias_resolving_to_metadata_ip() {
         let guard = UrlGuard::new(&[]);
         let err = guard
-            .check_with_resolver("http://imds-alias.example.test/latest/", |_host, _port| async {
-                Ok(vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))])
-            })
+            .check_with_resolver(
+                "http://imds-alias.example.test/latest/",
+                |_host, _port| async { Ok(vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))]) },
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, BrowserError::BlockedUrl { .. }));
@@ -517,7 +525,9 @@ mod tests {
 
         let err_v6 = guard
             .check_with_resolver("http://imds-v6.example.test/", |_host, _port| async {
-                Ok(vec![IpAddr::V6(Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254))])
+                Ok(vec![IpAddr::V6(Ipv6Addr::new(
+                    0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254,
+                ))])
             })
             .await
             .unwrap_err();
@@ -534,7 +544,10 @@ mod tests {
         // DNS 解析超时必须 fail-closed，防止慢速权威 DNS 绕过元数据校验
         let err_timeout = guard
             .check_with_resolver("http://slow-dns.example.test/", |_host, _port| async {
-                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "dns timed out"))
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "dns timed out",
+                ))
             })
             .await
             .unwrap_err();

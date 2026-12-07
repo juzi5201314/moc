@@ -3,11 +3,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
-use moc_llm::{ContentPart, ImageSource, ToolDef};
 use crate::service::CoreInner;
 use crate::service::interactions::InteractionOutcome;
 use crate::service::operation::OperationContext;
+use futures_util::future::BoxFuture;
+use moc_llm::{ContentPart, ImageSource, ToolDef};
 use moc_protocol::methods::InteractionAnswer;
 use moc_protocol::{AskOption, AskParams, AskQuestion, AskResult, InputPart};
 use serde::Deserialize;

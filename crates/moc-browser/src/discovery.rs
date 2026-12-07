@@ -210,7 +210,12 @@ pub fn probe() -> ProbeReport {
 
     sort_candidates(wsl_mode, &mut candidates);
     let recommended = candidates.iter().find(|c| c.usable).cloned();
-    let guidance = build_guidance(std::env::consts::OS, wsl_mode, &candidates, recommended.is_some());
+    let guidance = build_guidance(
+        std::env::consts::OS,
+        wsl_mode,
+        &candidates,
+        recommended.is_some(),
+    );
 
     ProbeReport {
         os: std::env::consts::OS.to_owned(),
@@ -234,12 +239,18 @@ pub fn sort_candidates(wsl_mode: WslMode, candidates: &mut [BrowserCandidate]) {
             (_, BrowserOrigin::Local) => 0u8,
             (_, BrowserOrigin::WindowsHost) => 1u8,
         };
-        (!left.usable, origin_rank(left), left.channel.rank(), left.path.as_str()).cmp(&(
-            !right.usable,
-            origin_rank(right),
-            right.channel.rank(),
-            right.path.as_str(),
-        ))
+        (
+            !left.usable,
+            origin_rank(left),
+            left.channel.rank(),
+            left.path.as_str(),
+        )
+            .cmp(&(
+                !right.usable,
+                origin_rank(right),
+                right.channel.rank(),
+                right.path.as_str(),
+            ))
     });
 }
 
@@ -336,9 +347,8 @@ pub fn resolve_executable(configured: &str) -> Result<BrowserCandidate, String> 
         }
         path
     } else {
-        find_in_path(trimmed, std::env::var_os("PATH").as_deref()).ok_or_else(|| {
-            format!("configured browser executable not found in PATH: {trimmed}")
-        })?
+        find_in_path(trimmed, std::env::var_os("PATH").as_deref())
+            .ok_or_else(|| format!("configured browser executable not found in PATH: {trimmed}"))?
     };
 
     let origin = detect_origin(&resolved_path);
@@ -366,10 +376,7 @@ pub fn resolve_executable(configured: &str) -> Result<BrowserCandidate, String> 
 }
 
 /// 测试指定可执行路径或 `cdp_url` 的版本与连通性。
-pub async fn test_target(
-    executable: Option<&str>,
-    cdp_url: Option<&str>,
-) -> BrowserTestReport {
+pub async fn test_target(executable: Option<&str>, cdp_url: Option<&str>) -> BrowserTestReport {
     if let Some(raw_url) = cdp_url.map(str::trim).filter(|s| !s.is_empty()) {
         return test_cdp_url(raw_url).await;
     }
@@ -434,50 +441,50 @@ async fn test_cdp_url(raw_url: &str) -> BrowserTestReport {
             }
         };
         match client.get(&endpoint).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
-                Ok(json) => {
-                    let browser = json
-                        .get("Browser")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
-                    let ws_ok = json
-                        .get("webSocketDebuggerUrl")
-                        .and_then(|v| v.as_str())
-                        .is_some();
-                    if ws_ok {
-                        let version = browser
-                            .as_deref()
-                            .and_then(parse_version_from_output);
-                        let label = browser.clone().unwrap_or_else(|| "Chromium CDP".into());
-                        BrowserTestReport {
-                            ok: true,
-                            kind: "cdp_url".into(),
-                            target: raw_url.to_owned(),
-                            name: Some(label.clone()),
-                            version,
-                            message: format!("Connected to {label}"),
-                        }
-                    } else {
-                        BrowserTestReport {
-                            ok: false,
-                            kind: "cdp_url".into(),
-                            target: raw_url.to_owned(),
-                            name: browser,
-                            version: None,
-                            message: "CDP /json/version response missing webSocketDebuggerUrl"
-                                .into(),
+            Ok(resp) if resp.status().is_success() => {
+                match resp.json::<serde_json::Value>().await {
+                    Ok(json) => {
+                        let browser = json
+                            .get("Browser")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned);
+                        let ws_ok = json
+                            .get("webSocketDebuggerUrl")
+                            .and_then(|v| v.as_str())
+                            .is_some();
+                        if ws_ok {
+                            let version = browser.as_deref().and_then(parse_version_from_output);
+                            let label = browser.clone().unwrap_or_else(|| "Chromium CDP".into());
+                            BrowserTestReport {
+                                ok: true,
+                                kind: "cdp_url".into(),
+                                target: raw_url.to_owned(),
+                                name: Some(label.clone()),
+                                version,
+                                message: format!("Connected to {label}"),
+                            }
+                        } else {
+                            BrowserTestReport {
+                                ok: false,
+                                kind: "cdp_url".into(),
+                                target: raw_url.to_owned(),
+                                name: browser,
+                                version: None,
+                                message: "CDP /json/version response missing webSocketDebuggerUrl"
+                                    .into(),
+                            }
                         }
                     }
+                    Err(err) => BrowserTestReport {
+                        ok: false,
+                        kind: "cdp_url".into(),
+                        target: raw_url.to_owned(),
+                        name: None,
+                        version: None,
+                        message: format!("invalid JSON from {endpoint}: {err}"),
+                    },
                 }
-                Err(err) => BrowserTestReport {
-                    ok: false,
-                    kind: "cdp_url".into(),
-                    target: raw_url.to_owned(),
-                    name: None,
-                    version: None,
-                    message: format!("invalid JSON from {endpoint}: {err}"),
-                },
-            },
+            }
             Ok(resp) => BrowserTestReport {
                 ok: false,
                 kind: "cdp_url".into(),
@@ -622,7 +629,9 @@ fn find_windows_user_dirs() -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(users_root) else {
         return Vec::new();
     };
-    let linux_user = std::env::var("USER").unwrap_or_default().to_ascii_lowercase();
+    let linux_user = std::env::var("USER")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let mut dirs = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -717,7 +726,10 @@ fn scan_wsl_windows_hosts(
         roots.push(user_dir.join("AppData").join("Local"));
     }
     let rels: &[(&str, BrowserChannel)] = &[
-        ("Google/Chrome/Application/chrome.exe", BrowserChannel::Chrome),
+        (
+            "Google/Chrome/Application/chrome.exe",
+            BrowserChannel::Chrome,
+        ),
         (
             "Google/Chrome Beta/Application/chrome.exe",
             BrowserChannel::ChromeBeta,
@@ -726,7 +738,10 @@ fn scan_wsl_windows_hosts(
             "Google/Chrome SxS/Application/chrome.exe",
             BrowserChannel::ChromeCanary,
         ),
-        ("Microsoft/Edge/Application/msedge.exe", BrowserChannel::Edge),
+        (
+            "Microsoft/Edge/Application/msedge.exe",
+            BrowserChannel::Edge,
+        ),
         (
             "Microsoft/Edge Beta/Application/msedge.exe",
             BrowserChannel::EdgeBeta,
@@ -759,14 +774,38 @@ fn scan_wsl_windows_hosts(
 #[cfg(target_os = "macos")]
 fn scan_macos_local(out: &mut Vec<BrowserCandidate>, seen: &mut HashSet<PathBuf>) {
     let apps: &[(&str, BrowserChannel)] = &[
-        ("Google Chrome.app/Contents/MacOS/Google Chrome", BrowserChannel::Chrome),
-        ("Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta", BrowserChannel::ChromeBeta),
-        ("Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary", BrowserChannel::ChromeCanary),
-        ("Microsoft Edge.app/Contents/MacOS/Microsoft Edge", BrowserChannel::Edge),
-        ("Microsoft Edge Beta.app/Contents/MacOS/Microsoft Edge Beta", BrowserChannel::EdgeBeta),
-        ("Brave Browser.app/Contents/MacOS/Brave Browser", BrowserChannel::Brave),
-        ("Chromium.app/Contents/MacOS/Chromium", BrowserChannel::Chromium),
-        ("Vivaldi.app/Contents/MacOS/Vivaldi", BrowserChannel::Vivaldi),
+        (
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            BrowserChannel::Chrome,
+        ),
+        (
+            "Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
+            BrowserChannel::ChromeBeta,
+        ),
+        (
+            "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+            BrowserChannel::ChromeCanary,
+        ),
+        (
+            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            BrowserChannel::Edge,
+        ),
+        (
+            "Microsoft Edge Beta.app/Contents/MacOS/Microsoft Edge Beta",
+            BrowserChannel::EdgeBeta,
+        ),
+        (
+            "Brave Browser.app/Contents/MacOS/Brave Browser",
+            BrowserChannel::Brave,
+        ),
+        (
+            "Chromium.app/Contents/MacOS/Chromium",
+            BrowserChannel::Chromium,
+        ),
+        (
+            "Vivaldi.app/Contents/MacOS/Vivaldi",
+            BrowserChannel::Vivaldi,
+        ),
     ];
     let mut bases = vec![PathBuf::from("/Applications")];
     if let Some(home) = std::env::var_os("HOME") {
@@ -791,12 +830,30 @@ fn scan_windows_local(out: &mut Vec<BrowserCandidate>, seen: &mut HashSet<PathBu
         }
     }
     let rels: &[(&str, BrowserChannel)] = &[
-        (r"Google\Chrome\Application\chrome.exe", BrowserChannel::Chrome),
-        (r"Google\Chrome Beta\Application\chrome.exe", BrowserChannel::ChromeBeta),
-        (r"Google\Chrome SxS\Application\chrome.exe", BrowserChannel::ChromeCanary),
-        (r"Microsoft\Edge\Application\msedge.exe", BrowserChannel::Edge),
-        (r"Microsoft\Edge Beta\Application\msedge.exe", BrowserChannel::EdgeBeta),
-        (r"BraveSoftware\Brave-Browser\Application\brave.exe", BrowserChannel::Brave),
+        (
+            r"Google\Chrome\Application\chrome.exe",
+            BrowserChannel::Chrome,
+        ),
+        (
+            r"Google\Chrome Beta\Application\chrome.exe",
+            BrowserChannel::ChromeBeta,
+        ),
+        (
+            r"Google\Chrome SxS\Application\chrome.exe",
+            BrowserChannel::ChromeCanary,
+        ),
+        (
+            r"Microsoft\Edge\Application\msedge.exe",
+            BrowserChannel::Edge,
+        ),
+        (
+            r"Microsoft\Edge Beta\Application\msedge.exe",
+            BrowserChannel::EdgeBeta,
+        ),
+        (
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            BrowserChannel::Brave,
+        ),
         (r"Chromium\Application\chrome.exe", BrowserChannel::Chromium),
         (r"Vivaldi\Application\vivaldi.exe", BrowserChannel::Vivaldi),
     ];

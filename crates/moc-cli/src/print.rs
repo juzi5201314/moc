@@ -545,7 +545,10 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&line).expect("合法 JSON");
         let object = parsed.as_object().expect("JSON 对象");
         assert_eq!(object.len(), 2, "只应包含 session_id 与 update: {line}");
-        assert_eq!(object.get("session_id").and_then(|v| v.as_str()), Some("ses_compat"));
+        assert_eq!(
+            object.get("session_id").and_then(|v| v.as_str()),
+            Some("ses_compat")
+        );
         assert!(object.contains_key("update"));
         assert!(!object.contains_key("subscription_id"));
         assert!(!object.contains_key("epoch"));

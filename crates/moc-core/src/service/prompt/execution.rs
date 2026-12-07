@@ -432,11 +432,8 @@ pub(super) async fn run_prompt_locked(
                 let mut overflow_attempts = 0;
                 let mut signature_recoveries = 0usize;
                 // 请求耗时过长只发一条警告，生成阶段不设硬性时限。
-                let request_warning = RequestWarning::spawn(
-                    op,
-                    &prompt_id,
-                    project_config.limits.request_warn_secs,
-                );
+                let request_warning =
+                    RequestWarning::spawn(op, &prompt_id, project_config.limits.request_warn_secs);
                 // 首 token 等待：从发出请求到收到第一个内容增量；每次重试都重新计时。
                 let mut first_token_ms: Option<u64>;
                 let mut attempt = 0u32;
@@ -1245,7 +1242,11 @@ pub(crate) fn empty_response_error(
         .map(|tokens| t!("core.err.empty_response_stats_reasoning", tokens = tokens).into_owned())
         .unwrap_or_default();
     let images = if request_images > 0 {
-        t!("core.err.empty_response_stats_images", count = request_images).into_owned()
+        t!(
+            "core.err.empty_response_stats_images",
+            count = request_images
+        )
+        .into_owned()
     } else {
         String::new()
     };

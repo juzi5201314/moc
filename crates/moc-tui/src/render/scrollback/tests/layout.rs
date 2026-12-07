@@ -1034,12 +1034,8 @@ fn notice_tones_separate_paging_info_from_warnings() {
         duration_ms: Some(1),
         diff: None,
     });
-    let rows = super::super::notices::rows(
-        app.tool_block("t1").unwrap(),
-        &app,
-        200,
-        DetailLevel::Brief,
-    );
+    let rows =
+        super::super::notices::rows(app.tool_block("t1").unwrap(), &app, 200, DetailLevel::Brief);
     assert_eq!(rows.len(), 4, "四条通知都应被识别：{rows:?}");
     assert_eq!(
         rows[0].spans[0].style.fg,

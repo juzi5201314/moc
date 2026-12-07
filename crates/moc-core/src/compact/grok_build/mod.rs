@@ -10,8 +10,8 @@ pub(crate) mod reminder;
 
 use std::time::Duration;
 
-use moc_llm::{Message, Role, ToolDef};
 use crate::service::operation::OperationContext;
+use moc_llm::{Message, Role, ToolDef};
 
 use crate::ResolvedModel;
 use crate::config::ResolvedConfig;

@@ -174,7 +174,10 @@ async fn steering_is_delivered_after_the_current_response_and_before_next_reques
     };
     assert_eq!(applied_id, steering_id);
     assert!(text.contains("先保留原文件"));
-    assert!(entry_id.is_some(), "SteeringApplied 必须携带落库的 entry_id");
+    assert!(
+        entry_id.is_some(),
+        "SteeringApplied 必须携带落库的 entry_id"
+    );
     let request = server.await.unwrap();
     let messages = request["messages"].as_array().unwrap();
     let original = messages
