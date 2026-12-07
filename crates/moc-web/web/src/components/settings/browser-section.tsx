@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
+import { setPath } from "@/lib/settings-doc";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type {
@@ -37,7 +38,7 @@ import type {
 } from "@/protocol/types";
 import { FieldRow, fieldValues, SettingRow } from "./field";
 import { Card, ModelSelectorRow } from "./sections";
-import { writeField } from "./settings-store";
+import { writeField, writeSettings } from "./settings-store";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -200,15 +201,21 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
   const commitViewport = () => {
     const w = Math.round(Number(widthDraft));
     const h = Math.round(Number(heightDraft));
-    if (Number.isFinite(w) && w >= 320 && w <= 3840 && w !== viewportWidth) {
-      void writeField(["tools", "browser", "viewport_width"], w);
-    } else {
-      setWidthDraft(String(viewportWidth));
-    }
-    if (Number.isFinite(h) && h >= 240 && h <= 2160 && h !== viewportHeight) {
-      void writeField(["tools", "browser", "viewport_height"], h);
-    } else {
-      setHeightDraft(String(viewportHeight));
+    const nextW =
+      Number.isFinite(w) && w >= 320 && w <= 3840 && w !== viewportWidth ? w : undefined;
+    const nextH =
+      Number.isFinite(h) && h >= 240 && h <= 2160 && h !== viewportHeight ? h : undefined;
+    if (nextW === undefined) setWidthDraft(String(viewportWidth));
+    if (nextH === undefined) setHeightDraft(String(viewportHeight));
+    if (nextW !== undefined || nextH !== undefined) {
+      void writeSettings((current) => {
+        let next = current;
+        if (nextW !== undefined)
+          next = setPath(next, ["tools", "browser", "viewport_width"], nextW);
+        if (nextH !== undefined)
+          next = setPath(next, ["tools", "browser", "viewport_height"], nextH);
+        return next;
+      });
     }
   };
 
@@ -575,8 +582,13 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
             description={t("brs.viewport_desc")}
             overridden={widthVal.explicit !== undefined || heightVal.explicit !== undefined}
             onReset={() => {
-              void writeField(["tools", "browser", "viewport_width"], undefined);
-              void writeField(["tools", "browser", "viewport_height"], undefined);
+              void writeSettings((current) =>
+                setPath(
+                  setPath(current, ["tools", "browser", "viewport_width"], undefined),
+                  ["tools", "browser", "viewport_height"],
+                  undefined,
+                ),
+              );
             }}
           >
             <div className="flex items-center justify-end gap-1.5">

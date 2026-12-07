@@ -2,7 +2,7 @@
 // 解析规则对齐 moc-tui `settings/forms.rs` 的 `parse`（数值支持 k/m 与千分位）。
 
 import { t } from "@/lib/i18n";
-import type { FieldKind } from "@/protocol/types";
+import type { ConfigField, ConfigScope, FieldKind, SettingsDocument } from "@/protocol/types";
 
 type Json = Record<string, unknown>;
 
@@ -128,4 +128,201 @@ export function choiceDisplay(option: { value: string; label: string }): string 
 export function choiceValue(path: string[], option: string): unknown {
   const modelInput = path.at(-1) === "input" && path.includes("models");
   return modelInput ? option.split(",").map((item) => item.trim()) : option;
+}
+
+/** 递归合并普通对象（对齐 core `editor::merge_json`），不修改入参。 */
+export function mergeJson(base: unknown, overlay: unknown): unknown {
+  if (!isObject(base) || !isObject(overlay)) {
+    return overlay === undefined ? base : overlay;
+  }
+  const next: Json = { ...base };
+  for (const [key, value] of Object.entries(overlay)) {
+    if (value === undefined) continue;
+    next[key] = key in next ? mergeJson(next[key], value) : value;
+  }
+  return next;
+}
+
+function hasKeys(value: unknown): value is Json {
+  return isObject(value) && Object.keys(value).length > 0;
+}
+
+/**
+ * 补齐供应商/模型的模板字段（对齐 core `catalog::complete_view`），
+ * 使乐观新增或修改的供应商、模型与通配规则在后台同步完成前立即可用。
+ */
+function completeOptimisticView(
+  raw: Json,
+  providerTemplate: unknown,
+  modelTemplate: unknown,
+): Json {
+  const next: Json = { ...raw };
+  const hasProviderTpl = hasKeys(providerTemplate);
+  const hasModelTpl = hasKeys(modelTemplate);
+
+  if (isObject(next.providers) && (hasProviderTpl || hasModelTpl)) {
+    const providers: Json = {};
+    for (const [pid, pval] of Object.entries(next.providers)) {
+      const mergedProvider = hasProviderTpl
+        ? (mergeJson(providerTemplate, pval) as Json)
+        : isObject(pval)
+          ? { ...pval }
+          : pval;
+      if (isObject(mergedProvider) && isObject(mergedProvider.models) && hasModelTpl) {
+        const providerBody = mergedProvider.extra_body;
+        const providerHeaders = mergedProvider.headers;
+        const models: Json = {};
+        for (const [mid, mval] of Object.entries(mergedProvider.models)) {
+          const mergedModel = mergeJson(modelTemplate, mval) as Json;
+          if (isObject(mergedModel.compat)) {
+            const compat: Json = { ...mergedModel.compat };
+            if (isObject(providerBody)) {
+              compat.extra_body = mergeJson(providerBody, compat.extra_body);
+            }
+            if (isObject(providerHeaders)) {
+              compat.headers = mergeJson(providerHeaders, compat.headers);
+            }
+            mergedModel.compat = compat;
+          }
+          models[mid] = mergedModel;
+        }
+        mergedProvider.models = models;
+      }
+      providers[pid] = mergedProvider;
+    }
+    next.providers = providers;
+  }
+
+  if (isObject(next.defaults) && isObject(next.defaults.models) && hasModelTpl) {
+    const models: Json = {};
+    for (const [pat, mval] of Object.entries(next.defaults.models)) {
+      models[pat] = mergeJson(modelTemplate, mval);
+    }
+    next.defaults = { ...next.defaults, models };
+  }
+
+  return next;
+}
+
+/**
+ * 为乐观新增/克隆/重命名的模型或通配规则补齐字段元数据：若同层已有兄弟项，
+ * 直接复用其字段模板替换路径键段，避免立即点进详情页时短暂空白。
+ */
+function deriveOptimisticFields(fields: ConfigField[], effective: Json): ConfigField[] {
+  let cloned: ConfigField[] | null = null;
+  const ensureCloned = () => {
+    if (!cloned) cloned = [...fields];
+    return cloned;
+  };
+
+  if (isObject(effective.providers)) {
+    for (const [pid, pval] of Object.entries(effective.providers)) {
+      if (!isObject(pval) || !isObject(pval.models)) continue;
+      const modelIds = Object.keys(pval.models);
+      const existingModels = new Set<string>();
+      let templateModel: string | null = null;
+      for (const field of fields) {
+        if (field.path[0] === "providers" && field.path[1] === pid && field.path[2] === "models") {
+          const mid = field.path[3];
+          if (mid) {
+            existingModels.add(mid);
+            if (!templateModel) templateModel = mid;
+          }
+        }
+      }
+      if (!templateModel) continue;
+      const templateFields = fields.filter(
+        (field) =>
+          field.path[0] === "providers" &&
+          field.path[1] === pid &&
+          field.path[2] === "models" &&
+          field.path[3] === templateModel,
+      );
+      for (const mid of modelIds) {
+        if (existingModels.has(mid)) continue;
+        const target = ensureCloned();
+        for (const tpl of templateFields) {
+          const nextPath = [...tpl.path];
+          nextPath[3] = mid;
+          target.push({ ...tpl, path: nextPath });
+        }
+      }
+    }
+  }
+
+  if (isObject(effective.defaults) && isObject(effective.defaults.models)) {
+    const patterns = Object.keys(effective.defaults.models);
+    const existingPatterns = new Set<string>();
+    let templatePattern: string | null = null;
+    for (const field of fields) {
+      if (field.path[0] === "defaults" && field.path[1] === "models" && field.path[2]) {
+        existingPatterns.add(field.path[2]);
+        if (!templatePattern) templatePattern = field.path[2];
+      }
+    }
+    if (templatePattern) {
+      const templateFields = fields.filter(
+        (field) =>
+          field.path[0] === "defaults" &&
+          field.path[1] === "models" &&
+          field.path[2] === templatePattern,
+      );
+      for (const pat of patterns) {
+        if (existingPatterns.has(pat)) continue;
+        const target = ensureCloned();
+        for (const tpl of templateFields) {
+          const nextPath = [...tpl.path];
+          nextPath[2] = pat;
+          target.push({ ...tpl, path: nextPath });
+        }
+      }
+    }
+  }
+
+  return cloned ?? fields;
+}
+
+/**
+ * 基于最近一次服务端确认文档与本地修改后的 `document`，同步推导出乐观 `SettingsDocument`
+ * （含 `effective` 与必要的新增模型/默认规则字段定义），让前端零等待生效。
+ */
+export function deriveOptimisticDoc(
+  committed: SettingsDocument,
+  nextDocument: Json,
+  scope: ConfigScope,
+  projectDocument?: Json,
+): SettingsDocument {
+  let merged = mergeJson(committed.inherited, nextDocument);
+  if (scope === "global" && isObject(projectDocument)) {
+    merged = mergeJson(merged, projectDocument);
+  }
+  const baseEffective: Json = isObject(merged) ? { ...merged } : {};
+
+  // 保留插件声明注入到 effective 的动态配置默认值（它们不在 inherited 中）。
+  if (isObject(committed.effective) && isObject(committed.effective.plugins)) {
+    const mergedPlugins: Json = isObject(baseEffective.plugins) ? { ...baseEffective.plugins } : {};
+    let touched = false;
+    for (const [name, pval] of Object.entries(committed.effective.plugins)) {
+      if (!isObject(pval) || !isObject(pval.config)) continue;
+      const currentEntry = isObject(mergedPlugins[name]) ? (mergedPlugins[name] as Json) : {};
+      const nextConfig = mergeJson(pval.config, currentEntry.config);
+      mergedPlugins[name] = { ...currentEntry, config: nextConfig };
+      touched = true;
+    }
+    if (touched) baseEffective.plugins = mergedPlugins;
+  }
+
+  const effective = completeOptimisticView(
+    baseEffective,
+    committed.provider_template,
+    committed.model_template,
+  );
+  const fields = deriveOptimisticFields(committed.fields, effective);
+
+  return {
+    ...committed,
+    document: nextDocument,
+    effective,
+    fields,
+  };
 }

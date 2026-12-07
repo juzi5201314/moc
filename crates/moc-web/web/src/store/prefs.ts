@@ -92,8 +92,11 @@ const LEGACY_WORKSPACES_KEY = "dsh-workspaces-paths";
 /** 最近一次 web/state 返回的版本戳；null 表示还没读到，不能写。 */
 let revision: string | null = null;
 let queue: Promise<unknown> = Promise.resolve();
-/** 本地改动已入队、还没被服务端确认；被外来文档覆盖时提示一次。 */
-let dirty = false;
+/** 本地单调递增代数与已确认代数；localGen > syncedGen 表示尚有未落盘的乐观改动。 */
+let localGen = 0;
+let syncedGen = 0;
+/** 队列尾部是否已挂好一次合并同步任务，防止高频连点堆积多余的 web/state_save RPC。 */
+let syncScheduled = false;
 /** 同浏览器标签页互通；BroadcastChannel 不可用时只靠服务端广播。 */
 const channel =
   typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("moc-web-state");
@@ -196,17 +199,29 @@ function apply(doc: WebStateDocument): void {
  */
 function adopt(doc: WebStateDocument): void {
   if (doc.revision === revision) return;
-  if (dirty) {
-    dirty = false;
+  if (localGen > syncedGen) {
+    syncedGen = localGen;
     toast.info(t("prefs.overwritten"));
   }
   apply(doc);
   channel?.postMessage(doc);
 }
 
+function scheduleSync(): void {
+  localGen += 1;
+  if (syncScheduled) return;
+  syncScheduled = true;
+  queue = queue.then(async () => {
+    syncScheduled = false;
+    if (localGen <= syncedGen) return;
+    await sync();
+  });
+}
+
 async function sync(): Promise<void> {
   if (revision === null) await read();
   if (revision === null) return;
+  const sentGen = localGen;
   const {
     workspaces,
     theme,
@@ -251,7 +266,7 @@ async function sync(): Promise<void> {
     });
     // 服务端原样回显，只收版本戳；乐观更新保持领先。
     revision = doc.revision;
-    dirty = false;
+    syncedGen = Math.max(syncedGen, sentGen);
     // core 不回推保存方自己；同浏览器的其他标签页经 BroadcastChannel 拿一份。
     channel?.postMessage(doc);
   } catch (error) {
@@ -372,23 +387,20 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
     ) {
       mirrorAppearance(get());
     }
-    dirty = true;
-    queue = queue.then(sync);
+    scheduleSync();
   },
 
   addWorkspace: (cwd) => {
     const clean = cleanPath(cwd);
     if (!clean || get().workspaces.includes(clean)) return;
     set({ workspaces: [clean, ...get().workspaces] });
-    dirty = true;
-    queue = queue.then(sync);
+    scheduleSync();
   },
 
   removeWorkspace: (cwd) => {
     const clean = cleanPath(cwd);
     set({ workspaces: get().workspaces.filter((item) => item !== clean) });
-    dirty = true;
-    queue = queue.then(sync);
+    scheduleSync();
   },
 }));
 

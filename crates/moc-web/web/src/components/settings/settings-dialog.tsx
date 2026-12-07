@@ -44,7 +44,7 @@ import {
   RolesSection,
   ShortcutsSection,
 } from "./sections";
-import { loadSettings, useSettings } from "./settings-store";
+import { flushSettings, loadSettings, useSettings } from "./settings-store";
 
 type SectionMeta = {
   id: SettingsSection;
@@ -394,7 +394,10 @@ export function SettingsDialog() {
   const cwd = activeCwd || coreCwd || "";
 
   useEffect(() => {
-    if (!settings.open) return;
+    if (!settings.open) {
+      flushSettings();
+      return;
+    }
     setSection(settings.section ?? "general");
     setQuery("");
   }, [settings.open, settings.section]);

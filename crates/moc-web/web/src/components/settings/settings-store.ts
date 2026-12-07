@@ -1,15 +1,21 @@
-// 设置文档状态：全局 / 项目两份 SettingsDocument，改动即保存（自动保存）。
-// 保存按队列串行：每次基于最新 revision 计算文档，避免连续编辑互相覆盖。
+// 设置文档状态：全局 / 项目两份 SettingsDocument，本地优先乐观更新 + 后台单飞合并同步。
+// 前端所有修改 0ms 生效且永不等待 RPC；同一 `(cwd, scope)` 最多同时存在 1 个在途保存，
+// 连续编辑自动合并为单次尾随冲刷，失败时精准回滚并重读。
 
 import { toast } from "sonner";
 import { create } from "zustand";
 import { t } from "@/lib/i18n";
-import { setPath } from "@/lib/settings-doc";
+import { deriveOptimisticDoc, setPath } from "@/lib/settings-doc";
 import { rpc } from "@/protocol/client";
 import type { ConfigAction, ConfigReply, ConfigScope, SettingsDocument } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 
 type Doc = Record<string, unknown>;
+
+/** 在途保存结束后若有后续编辑，等待一个极短静默窗把连续点击合并为一次写入。 */
+const TRAILING_DEBOUNCE_MS = 120;
+/** 持续连续编辑时的最长合并等待，防止长时间不停点击导致迟迟不落盘。 */
+const TRAILING_MAX_WAIT_MS = 600;
 
 type SettingsState = {
   cwd: string;
@@ -17,7 +23,7 @@ type SettingsState = {
   docs: Partial<Record<ConfigScope, SettingsDocument>>;
   errors: Partial<Record<ConfigScope, string>>;
   loading: boolean;
-  /** 在途保存数；>0 时顶栏显示「保存中」。 */
+  /** 存在待落盘或在途同步的 scope 数；>0 时顶栏显示「保存中」。 */
   saving: number;
   savedAt: number | null;
   /** 从搜索结果跳转至 Providers 时的目标上下文，被 ProvidersSection 消费后清空。 */
@@ -42,8 +48,99 @@ export const useSettings = create<SettingsState>()((set) => ({
   clearProviderFocus: () => set({ providerFocus: null }),
 }));
 
+type ScopeSync = {
+  key: string;
+  cwd: string;
+  scope: ConfigScope;
+  /** 最近一次经服务端确认的权威文档（提供 revision、模板与失败回滚基线）。 */
+  committed: SettingsDocument;
+  /** 当前前端展示的乐观文档。 */
+  local: SettingsDocument;
+  /** 本地改动单调递增代数；> committedGen 表示尚有未确认改动。 */
+  localGen: number;
+  /** 服务端已确认落盘的最高代数。 */
+  committedGen: number;
+  /** 当前在途保存或回滚重读 Promise（保证同一 scope 严格单飞，绝不并发踩踏）。 */
+  flight: Promise<void> | null;
+  /** 尾随合并防抖定时器句柄。 */
+  debounceTimer: number | null;
+  /** 本轮尾随未落盘改动的起始时间戳（用于 MAX_WAIT 上限）。 */
+  dirtySince: number | null;
+  /** 显式要求跳过尾随静默窗立即冲刷（如关闭设置弹窗）。 */
+  flushNow: boolean;
+};
+
+const slots = new Map<string, ScopeSync>();
+let unloadBound = false;
+
+function slotKey(cwd: string, scope: ConfigScope): string {
+  return `${cwd}\0${scope}`;
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isSlotPending(slot: ScopeSync): boolean {
+  return slot.flight !== null || slot.debounceTimer !== null || slot.localGen > slot.committedGen;
+}
+
+function onBeforeUnload(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+}
+
+function syncSavingIndicator(): void {
+  let pending = 0;
+  for (const slot of slots.values()) {
+    if (isSlotPending(slot)) pending += 1;
+  }
+  if (useSettings.getState().saving !== pending) {
+    useSettings.setState({ saving: pending });
+  }
+  if (typeof window === "undefined") return;
+  if (pending > 0 && !unloadBound) {
+    window.addEventListener("beforeunload", onBeforeUnload);
+    unloadBound = true;
+  } else if (pending === 0 && unloadBound) {
+    window.removeEventListener("beforeunload", onBeforeUnload);
+    unloadBound = false;
+  }
+}
+
+function currentProjectDoc(cwd: string): Doc | undefined {
+  const state = useSettings.getState();
+  if (state.cwd !== cwd) return undefined;
+  const doc = state.docs.project?.document;
+  return doc && typeof doc === "object" && !Array.isArray(doc) ? (doc as Doc) : undefined;
+}
+
+function resolveSlot(cwd: string, scope: ConfigScope): ScopeSync | null {
+  const storeDoc = useSettings.getState().docs[scope];
+  if (!storeDoc) return null;
+  const key = slotKey(cwd, scope);
+  const existing = slots.get(key);
+  if (existing && existing.local === storeDoc) {
+    return existing;
+  }
+  // 外部（或测试）直接替换了 store 文档时重锚 slot，避免跨会话/跨用例残留旧基线。
+  if (existing?.debounceTimer !== null && existing?.debounceTimer !== undefined) {
+    window.clearTimeout(existing.debounceTimer);
+  }
+  const fresh: ScopeSync = {
+    key,
+    cwd,
+    scope,
+    committed: storeDoc,
+    local: storeDoc,
+    localGen: 0,
+    committedGen: 0,
+    flight: null,
+    debounceTimer: null,
+    dirtySince: null,
+    flushNow: false,
+  };
+  slots.set(key, fresh);
+  return fresh;
 }
 
 async function readScope(scope: ConfigScope, cwd: string): Promise<SettingsDocument> {
@@ -53,9 +150,169 @@ async function readScope(scope: ConfigScope, cwd: string): Promise<SettingsDocum
   return reply.data;
 }
 
-/** 打开设置或切换工作目录时重读两份文档。 */
+/** 另一层配置落盘后静默刷新当前层继承值，绝不打扰存在未落盘改动的 scope。 */
+async function refreshOtherScopeIfClean(cwd: string, scope: ConfigScope): Promise<void> {
+  const state = useSettings.getState();
+  if (state.cwd !== cwd || !state.docs[scope]) return;
+  const key = slotKey(cwd, scope);
+  const existing = slots.get(key);
+  if (existing && isSlotPending(existing)) return;
+  try {
+    const fresh = await readScope(scope, cwd);
+    const latestSlot = slots.get(key);
+    if (latestSlot && isSlotPending(latestSlot)) return;
+    if (useSettings.getState().cwd !== cwd) return;
+    useSettings.setState((prev) => ({ docs: { ...prev.docs, [scope]: fresh } }));
+  } catch {
+    // 后台刷新继承值失败不影响主流程。
+  }
+}
+
+function shouldFlushImmediately(slot: ScopeSync): boolean {
+  return slot.dirtySince !== null && Date.now() - slot.dirtySince >= TRAILING_MAX_WAIT_MS;
+}
+
+function scheduleTrailingFlush(slot: ScopeSync): void {
+  if (slot.debounceTimer !== null) {
+    window.clearTimeout(slot.debounceTimer);
+    slot.debounceTimer = null;
+  }
+  if (shouldFlushImmediately(slot)) {
+    startFlight(slot);
+    return;
+  }
+  const remainingMax =
+    slot.dirtySince === null
+      ? TRAILING_DEBOUNCE_MS
+      : Math.max(0, TRAILING_MAX_WAIT_MS - (Date.now() - slot.dirtySince));
+  const delay = Math.min(TRAILING_DEBOUNCE_MS, remainingMax);
+  slot.debounceTimer = window.setTimeout(() => {
+    slot.debounceTimer = null;
+    if (slot.flight === null && slot.localGen > slot.committedGen) {
+      startFlight(slot);
+    } else if (!isSlotPending(slot)) {
+      slots.delete(slot.key);
+      syncSavingIndicator();
+    }
+  }, delay);
+  syncSavingIndicator();
+}
+
+function startFlight(slot: ScopeSync): void {
+  if (slot.debounceTimer !== null) {
+    window.clearTimeout(slot.debounceTimer);
+    slot.debounceTimer = null;
+  }
+  slot.flushNow = false;
+  const flight = runFlight(slot);
+  slot.flight = flight;
+  syncSavingIndicator();
+}
+
+async function runFlight(slot: ScopeSync): Promise<void> {
+  const sentGen = slot.localGen;
+  const sentDoc = slot.local.document;
+  const revision = slot.committed.revision;
+  let failed = false;
+  try {
+    const action: ConfigAction = {
+      action: "save",
+      scope: slot.scope,
+      cwd: slot.cwd,
+      document: sentDoc,
+      revision,
+    };
+    const reply = await rpc.call<ConfigReply>("config/manage", action);
+    if (reply.kind !== "settings") throw new Error(t("sd.bad_reply"));
+
+    slot.committed = reply.data;
+    slot.committedGen = sentGen;
+    slot.dirtySince = slot.localGen > sentGen ? (slot.dirtySince ?? Date.now()) : null;
+
+    if (slot.localGen === sentGen) {
+      // 同步期间没有新的本地改动：直接采用服务端权威文档（含完整 fields 与 revision）。
+      slot.local = reply.data;
+    } else {
+      // 用户在同步期间继续编辑：保留本地领先文档，只吸收服务端新 revision、模板与 fields。
+      const projectDoc = slot.scope === "global" ? currentProjectDoc(slot.cwd) : undefined;
+      slot.local = deriveOptimisticDoc(reply.data, slot.local.document, slot.scope, projectDoc);
+    }
+
+    if (useSettings.getState().cwd === slot.cwd) {
+      useSettings.setState((prev) => ({
+        docs: { ...prev.docs, [slot.scope]: slot.local },
+        ...(slot.localGen === sentGen ? { savedAt: Date.now() } : {}),
+      }));
+    }
+
+    if (slot.localGen === sentGen) {
+      void useConnection
+        .getState()
+        .refreshConfig()
+        .catch(() => undefined);
+      const otherScope: ConfigScope = slot.scope === "global" ? "project" : "global";
+      void refreshOtherScopeIfClean(slot.cwd, otherScope);
+    }
+  } catch (error) {
+    failed = true;
+    toast.error(t("sd.save_failed", { error: errorText(error) }));
+    // 回滚到上次确认快照，避免界面残留未落盘的错误乐观值。
+    const rollbackGen = slot.localGen + 1;
+    slot.local = slot.committed;
+    slot.localGen = rollbackGen;
+    slot.committedGen = rollbackGen;
+    slot.dirtySince = null;
+    if (useSettings.getState().cwd === slot.cwd) {
+      useSettings.setState((prev) => ({
+        docs: { ...prev.docs, [slot.scope]: slot.committed },
+      }));
+    }
+    // 串行重读以修复外部修改引起的 revision 冲突；重读期间若有新编辑则保留新编辑。
+    try {
+      const fresh = await readScope(slot.scope, slot.cwd);
+      slot.committed = fresh;
+      if (slot.localGen === rollbackGen) {
+        slot.local = fresh;
+      } else {
+        const projectDoc = slot.scope === "global" ? currentProjectDoc(slot.cwd) : undefined;
+        slot.local = deriveOptimisticDoc(fresh, slot.local.document, slot.scope, projectDoc);
+      }
+      if (useSettings.getState().cwd === slot.cwd) {
+        useSettings.setState((prev) => ({
+          docs: { ...prev.docs, [slot.scope]: slot.local },
+        }));
+      }
+    } catch {
+      // 断线等场景下重读失败，保留当前已确认快照。
+    }
+  } finally {
+    slot.flight = null;
+    if (slot.localGen > slot.committedGen) {
+      if (failed || slot.flushNow || shouldFlushImmediately(slot)) {
+        startFlight(slot);
+      } else {
+        scheduleTrailingFlush(slot);
+      }
+    } else if (slot.debounceTimer === null) {
+      slots.delete(slot.key);
+    }
+    syncSavingIndicator();
+  }
+}
+
+/** 打开设置或切换工作目录时重读两份文档；已有未落盘本地改动的 scope 不被覆盖。 */
 export async function loadSettings(cwd: string): Promise<void> {
-  useSettings.setState({ cwd, loading: true, errors: {} });
+  const cwdChanged = useSettings.getState().cwd !== cwd;
+  if (cwdChanged) {
+    const seeded: SettingsState["docs"] = {};
+    for (const scope of ["global", "project"] as ConfigScope[]) {
+      const slot = slots.get(slotKey(cwd, scope));
+      if (slot && isSlotPending(slot)) seeded[scope] = slot.local;
+    }
+    useSettings.setState({ cwd, docs: seeded, loading: true, errors: {} });
+  } else {
+    useSettings.setState({ cwd, loading: true, errors: {} });
+  }
   const scopes: ConfigScope[] = ["global", "project"];
   const results = await Promise.allSettled(scopes.map((scope) => readScope(scope, cwd)));
   if (useSettings.getState().cwd !== cwd) return;
@@ -63,64 +320,70 @@ export async function loadSettings(cwd: string): Promise<void> {
   const errors: SettingsState["errors"] = {};
   results.forEach((result, index) => {
     const scope = scopes[index];
+    const slot = slots.get(slotKey(cwd, scope));
+    if (slot && isSlotPending(slot)) {
+      docs[scope] = slot.local;
+      return;
+    }
     if (result.status === "fulfilled") docs[scope] = result.value;
     else errors[scope] = errorText(result.reason);
   });
   useSettings.setState({ docs, errors, loading: false });
 }
 
-let queue: Promise<unknown> = Promise.resolve();
+/** 立即冲刷所有处于尾随合并窗口的待保存改动（如关闭设置弹窗时调用）。 */
+export function flushSettings(): void {
+  for (const slot of slots.values()) {
+    if (slot.debounceTimer !== null) {
+      startFlight(slot);
+    } else if (slot.flight !== null && slot.localGen > slot.committedGen) {
+      slot.flushNow = true;
+    }
+  }
+}
 
 /**
- * 修改当前范围的文档并保存。`mutate` 拿到的是排队轮到时的最新文档。
- * 保存成功后刷新 `config/get`，让模型选择器等处立刻看到新配置。
+ * 本地立即应用改动并在后台异步合并同步。
+ * 调用方无需等待 RPC 即可继续交互；失败时由 store 自动回滚并弹出错误提示。
  */
 export function writeSettings(
   mutate: (doc: Doc) => Doc,
   label?: string,
   targetScope?: ConfigScope,
 ): Promise<boolean> {
-  const scope = targetScope ?? useSettings.getState().scope;
-  useSettings.setState((state) => ({ saving: state.saving + 1 }));
-  const task = queue.then(async () => {
-    const { docs, cwd } = useSettings.getState();
-    const current = docs[scope];
-    if (!current) return false;
-    try {
-      const action: ConfigAction = {
-        action: "save",
-        scope,
-        cwd,
-        document: mutate(current.document),
-        revision: current.revision,
-      };
-      const reply = await rpc.call<ConfigReply>("config/manage", action);
-      if (reply.kind !== "settings") throw new Error(t("sd.bad_reply"));
-      useSettings.setState((state) => ({
-        docs: { ...state.docs, [scope]: reply.data },
-        savedAt: Date.now(),
-      }));
-      if (label) toast.success(label);
-      void useConnection
-        .getState()
-        .refreshConfig()
-        .catch(() => undefined);
-      return true;
-    } catch (error) {
-      toast.error(t("sd.save_failed", { error: errorText(error) }));
-      // 本地文档没动；重读一次以防是 revision 冲突（文件被别处改过）。
-      void readScope(scope, cwd)
-        .then((data) =>
-          useSettings.setState((state) => ({ docs: { ...state.docs, [scope]: data } })),
-        )
-        .catch(() => undefined);
-      return false;
-    } finally {
-      useSettings.setState((state) => ({ saving: state.saving - 1 }));
-    }
-  });
-  queue = task;
-  return task;
+  const state = useSettings.getState();
+  const scope = targetScope ?? state.scope;
+  const cwd = state.cwd;
+  const slot = resolveSlot(cwd, scope);
+  if (!slot) return Promise.resolve(false);
+
+  const nextDocument = mutate(slot.local.document);
+  if (nextDocument === slot.local.document) {
+    return Promise.resolve(true);
+  }
+  const projectDoc = scope === "global" ? currentProjectDoc(cwd) : undefined;
+  const nextLocal = deriveOptimisticDoc(slot.committed, nextDocument, scope, projectDoc);
+
+  slot.local = nextLocal;
+  slot.localGen += 1;
+  if (slot.dirtySince === null) slot.dirtySince = Date.now();
+
+  if (useSettings.getState().cwd === cwd) {
+    useSettings.setState((prev) => ({
+      docs: { ...prev.docs, [scope]: nextLocal },
+    }));
+  }
+  if (label) toast.success(label);
+
+  if (slot.flight === null && slot.debounceTimer === null) {
+    // 空闲首改立即发车（leading-edge），零人工延迟落盘；后续连点自动合并进尾随冲刷。
+    startFlight(slot);
+  } else if (slot.flight === null) {
+    scheduleTrailingFlush(slot);
+  } else {
+    syncSavingIndicator();
+  }
+  return Promise.resolve(true);
 }
 
 /** 写一个字段；`undefined` 删除该键（回落到继承值 / 默认值）。 */

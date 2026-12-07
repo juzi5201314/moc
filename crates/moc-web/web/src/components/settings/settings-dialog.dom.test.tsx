@@ -8,7 +8,7 @@ import { usePrefs } from "@/store/prefs";
 import { useUi } from "@/store/ui";
 import { KeyValueEditor, PricingEditor } from "./provider-widgets";
 import { SettingsDialog } from "./settings-dialog";
-import { useSettings } from "./settings-store";
+import { flushSettings, useSettings, writeField } from "./settings-store";
 
 const initialSettings = useSettings.getState();
 const initialUi = useUi.getState();
@@ -675,5 +675,191 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
     if (prevScrollIntoView)
       Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
+it("开关改动 0ms 乐观生效、在途连点合并为单次尾随同步且不被慢回包覆盖", async () => {
+  const switchesDoc: SettingsDocument = {
+    ...doc,
+    revision: "rev-1",
+    defaults: { tools: { report: { enabled: false }, bash: { prefer_builtin: false } } },
+    inherited: { tools: { report: { enabled: false }, bash: { prefer_builtin: false } } },
+    effective: { tools: { report: { enabled: false }, bash: { prefer_builtin: false } } },
+    fields: [
+      {
+        tab: "Tools",
+        path: ["tools", "report", "enabled"],
+        label: "Enable report",
+        description: "Collect tool reports",
+        kind: { type: "bool" },
+        advanced: false,
+      },
+      {
+        tab: "Tools",
+        path: ["tools", "bash", "prefer_builtin"],
+        label: "Prefer builtin",
+        description: "Prefer builtin tools",
+        kind: { type: "bool" },
+        advanced: false,
+      },
+    ],
+  };
+  useSettings.setState({ docs: { global: switchesDoc }, cwd: "/work" });
+
+  const calls: {
+    revision: string;
+    document: Record<string, unknown>;
+    deferred: PromiseWithResolvers<unknown>;
+  }[] = [];
+  const callSpy = vi.spyOn(rpc, "call").mockImplementation((method, params) => {
+    if (method === "config/manage") {
+      const action = params as {
+        action: string;
+        revision?: string;
+        document?: Record<string, unknown>;
+      };
+      if (action.action === "save") {
+        const deferred = Promise.withResolvers<unknown>();
+        calls.push({
+          revision: action.revision ?? "",
+          document: structuredClone(action.document ?? {}),
+          deferred,
+        });
+        return deferred.promise;
+      }
+    }
+    return Promise.resolve({ kind: "updated", data: "" });
+  });
+
+  try {
+    const view = openDialog();
+    fireEvent.click(within(view.getByRole("navigation")).getByRole("button", { name: "Tools" }));
+    const reportSwitch = view.getByRole("switch", { name: "Enable report" });
+    const builtinSwitch = view.getByRole("switch", { name: "Prefer builtin" });
+
+    // 点击第一个开关：RPC 尚未返回，UI 立即生效，只发 1 个在途请求
+    fireEvent.click(reportSwitch);
+    expect(reportSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(calls).toHaveLength(1);
+
+    // RPC #1 仍在飞行时连续改第二个开关再翻转两次：全部 0ms 生效，不新发并发请求
+    fireEvent.click(builtinSwitch);
+    expect(builtinSwitch.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(reportSwitch);
+    expect(reportSwitch.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(reportSwitch);
+    expect(reportSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(calls).toHaveLength(1);
+
+    // 慢回包 #1 仅包含第一次改动，返回后不得把仍在领先的第二个开关回弹成 false
+    calls[0].deferred.resolve({
+      kind: "settings",
+      data: {
+        ...switchesDoc,
+        revision: "rev-2",
+        document: calls[0].document,
+        effective: {
+          tools: { report: { enabled: true }, bash: { prefer_builtin: false } },
+        },
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(builtinSwitch.getAttribute("aria-checked")).toBe("true");
+
+    // 立即冲刷：把期间所有连点合并为第 2 次保存，携带最新 revision="rev-2" 与最终状态
+    flushSettings();
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].revision).toBe("rev-2");
+    expect(calls[1].document).toEqual({
+      tools: { report: { enabled: true }, bash: { prefer_builtin: true } },
+    });
+
+    calls[1].deferred.resolve({
+      kind: "settings",
+      data: {
+        ...switchesDoc,
+        revision: "rev-3",
+        document: calls[1].document,
+        effective: calls[1].document,
+      },
+    });
+    await waitFor(() => expect(useSettings.getState().saving).toBe(0));
+  } finally {
+    callSpy.mockRestore();
+  }
+});
+
+it("后台同步失败时自动回滚，且切换目录不会跨项目串写", async () => {
+  const projADoc: SettingsDocument = {
+    ...doc,
+    path: "/proj-a/.moc/config.toml",
+    revision: "a-1",
+    document: {},
+    effective: { tools: { report: { enabled: false } } },
+    inherited: { tools: { report: { enabled: false } } },
+  };
+  const projBDoc: SettingsDocument = {
+    ...doc,
+    path: "/proj-b/.moc/config.toml",
+    revision: "b-1",
+    document: { git: { co_author: true } },
+    effective: { git: { co_author: true } },
+    inherited: {},
+  };
+
+  useSettings.setState({ cwd: "/proj-a", scope: "project", docs: { project: projADoc } });
+
+  const saveDeferred = Promise.withResolvers<unknown>();
+  const savedCwds: string[] = [];
+  const callSpy = vi.spyOn(rpc, "call").mockImplementation((method, params) => {
+    if (method === "config/manage") {
+      const action = params as { action: string; cwd?: string };
+      if (action.action === "save") {
+        savedCwds.push(action.cwd ?? "");
+        return saveDeferred.promise;
+      }
+      if (action.action === "read") {
+        return Promise.resolve({ kind: "settings", data: projADoc });
+      }
+    }
+    return Promise.resolve({ kind: "updated", data: "" });
+  });
+
+  try {
+    void writeField(["tools", "report", "enabled"], true, "project");
+    expect(useSettings.getState().docs.project?.document).toEqual({
+      tools: { report: { enabled: true } },
+    });
+    expect(savedCwds).toEqual(["/proj-a"]);
+
+    // 在途期间切换到另一个项目目录
+    useSettings.setState({ cwd: "/proj-b", docs: { project: projBDoc } });
+
+    // 旧项目保存失败并重读，不得覆盖当前 /proj-b 的文档
+    saveDeferred.reject(new Error("boom"));
+    await waitFor(() => expect(useSettings.getState().saving).toBe(0));
+    expect(useSettings.getState().docs.project).toEqual(projBDoc);
+
+    // 同目录保存失败时回滚到已确认快照
+    useSettings.setState({ cwd: "/proj-a", scope: "project", docs: { project: projADoc } });
+    const failDeferred = Promise.withResolvers<unknown>();
+    callSpy.mockImplementation((method, params) => {
+      if (method === "config/manage") {
+        const action = params as { action: string };
+        if (action.action === "save") return failDeferred.promise;
+        if (action.action === "read") return Promise.resolve({ kind: "settings", data: projADoc });
+      }
+      return Promise.resolve({ kind: "updated", data: "" });
+    });
+    void writeField(["tools", "report", "enabled"], true, "project");
+    expect(useSettings.getState().docs.project?.document).toEqual({
+      tools: { report: { enabled: true } },
+    });
+    failDeferred.reject(new Error("invalid"));
+    await waitFor(() => expect(useSettings.getState().saving).toBe(0));
+    expect(useSettings.getState().docs.project?.document).toEqual({});
+  } finally {
+    callSpy.mockRestore();
   }
 });
