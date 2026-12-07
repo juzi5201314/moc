@@ -430,10 +430,10 @@ fn file_args<'a>(
     files
 }
 
-/// `git apply` / `patch` 且补丁来自静态 heredoc/here-string/bash stdin 参数：
-/// 排除只读检查（`--check`/`--stat`/`--dry-run` 等）、无补丁文件操作数、无 `<` 文件输入。
+/// 只拦截从静态 stdin 直接修改工作树的补丁。
+/// 只读检查、涉及 Git 索引的选项、补丁文件操作数和 `<` 文件输入均放行。
 fn patch_from_stdin(name: &str, seg: &Simple, stdin_literal: bool) -> Option<&'static str> {
-    let (via, args, long_values, short_values, readonly_flags): (
+    let (via, args, long_values, short_values, shell_flags): (
         &'static str,
         &[Arg],
         &[&str],
@@ -445,7 +445,18 @@ fn patch_from_stdin(name: &str, seg: &Simple, stdin_literal: bool) -> Option<&'s
             &seg.argv[2..],
             &["directory", "whitespace", "include", "exclude"],
             "pC",
-            &["check", "stat", "numstat", "summary"],
+            &[
+                "check",
+                "stat",
+                "numstat",
+                "summary",
+                "cached",
+                "index",
+                "intent-to-add",
+                "N",
+                "3way",
+                "build-fake-ancestor",
+            ],
         ),
         "patch" => (
             "patch",
@@ -459,7 +470,7 @@ fn patch_from_stdin(name: &str, seg: &Simple, stdin_literal: bool) -> Option<&'s
                 "reject-file",
             ],
             "pdFiorB",
-            &["dry-run"],
+            &["dry-run", "i"],
         ),
         _ => return None,
     };
@@ -471,7 +482,14 @@ fn patch_from_stdin(name: &str, seg: &Simple, stdin_literal: bool) -> Option<&'s
         return None;
     }
     let toks = tokens(args, long_values, short_values, false);
-    if flag_names(&toks).any(|f| readonly_flags.contains(&f) || (name == "patch" && f == "i")) {
+    if flag_names(&toks).any(|flag| {
+        if name == "git" {
+            // Git 接受长选项缩写（如 `--cach`），`-3` 也是 `--3way` 的短选项。
+            shell_flags.iter().any(|full| full.starts_with(flag))
+        } else {
+            shell_flags.contains(&flag)
+        }
+    }) {
         return None;
     }
     if !operands(&toks).is_empty() {

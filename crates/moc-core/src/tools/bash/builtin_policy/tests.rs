@@ -370,6 +370,7 @@ fn legitimate_shell_usage_is_left_alone() {
         "env echo sed foo src/a.rs",
         "perl my_tool.pl -i src/a.rs",
         "git apply --check <<'EOF'\n--- a/x\n+++ b/x\nEOF",
+        "git apply --cached <<'EOF'\n--- a/x\n+++ b/x\nEOF",
         "patch --dry-run <<'EOF'\n--- a/x\n+++ b/x\nEOF",
         // 非法或 0 行边界不生成违背 schema 的建议。
         "head -n 0 src/a.rs",
@@ -462,6 +463,20 @@ fn legitimate_shell_usage_is_left_alone() {
         "bash -c \"$CMD\"",
     ] {
         miss(&root, command);
+    }
+    // 通过 bash 的 stdin 参数传入补丁时，涉及 Git 索引的操作也交给 Git。
+    for options in [
+        "--cached --unidiff-zero",
+        "--cach",
+        "--index",
+        "--intent-to-add",
+        "-Nv",
+        "--3way",
+        "-3",
+        "--build-fake-ancestor=base.index",
+    ] {
+        let command = format!("git apply {options}");
+        assert_eq!(blocked(&root, &root, true, &command), None, "{command}");
     }
     // stdin 参数下无操作数的搜索读的是字面量 stdin。
     assert_eq!(blocked(&root, &root, true, "rg foo"), None);
