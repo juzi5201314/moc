@@ -832,6 +832,10 @@ pub struct ChatResponse {
     pub reasoning_effort: Option<String>,
     /// assistant 消息，可直接 push 进下一轮请求的 [`ChatRequest::messages`]。
     pub message: Message,
+    /// 流式内容各部分的原始块序号，与 message.content 一一对应；非流式响应为空。
+    /// 仅供 core 将流式展示身份绑定到最终内容，不发送给模型或外部 API。
+    #[serde(skip)]
+    pub content_indices: Vec<usize>,
     /// 结束原因。
     pub finish_reason: FinishReason,
     /// 上游提供的终态补充说明（如 Gemini 的 `promptFeedback.blockReason` / `finishMessage`）。

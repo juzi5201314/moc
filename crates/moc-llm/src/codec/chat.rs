@@ -589,6 +589,7 @@ pub(crate) fn decode_response(
             role: Role::Assistant,
             content: content.into(),
         },
+        content_indices: Vec::new(),
         finish_reason,
         finish_detail: None,
         usage: value.get("usage").map_or_default(openai::decode_usage),

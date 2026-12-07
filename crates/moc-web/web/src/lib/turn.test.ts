@@ -143,7 +143,7 @@ describe("groupTurns", () => {
     expect(turns[0]?.id).toBe("t1");
   });
 
-  it("本地命令 Note 在空闲态独立成轮，进行中轮次外置不劈裂且增量分组一致", () => {
+  it("本地命令 Note 在空闲态独立成轮，进行中留在时间线原位并切分工作段，增量分组一致", () => {
     const group = createTurnGrouper();
     const note = (id: string, command = "/debuginfo"): Block => ({
       kind: "note",
@@ -157,6 +157,7 @@ describe("groupTurns", () => {
       userBlock("u1"),
       tool("read", { id: "t1", atMs: 2 }),
       note("n-live"),
+      tool("edit", { id: "t2", atMs: 11 }),
       { kind: "text", id: "txt1", text: "完成", startMs: 3, endMs: 4 },
       { kind: "footer", id: "f1", atMs: 5 },
       note("n-idle", "/session"),
@@ -168,7 +169,14 @@ describe("groupTurns", () => {
     }
     const turns = group(stream);
     expect(turns.map((turn) => turn.id)).toEqual(["u1", "n-idle", "n-idle-2"]);
-    expect(turns[0]?.notes?.map((item) => item.id)).toEqual(["n-live"]);
+    expect(turns[0]?.segments.map((segment) => segment.kind)).toEqual([
+      "activity",
+      "note",
+      "activity",
+      "text",
+    ]);
+    expect(pinnedSegment(turns[0]?.segments[1])).toBe(true);
+    expect(workParts(turns[0]).map((part) => part.kind)).toEqual(["work", "note", "work", "text"]);
     expect(turns[1]?.note?.id).toBe("n-idle");
     expect(turns[2]?.note?.id).toBe("n-idle-2");
     // 清除中间独立 Note 后增量分组仍与全量一致。

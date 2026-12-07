@@ -1988,9 +1988,7 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- Local Note & compaction divider ----------
   "note.local_hint": "Local command output; not persisted or sent to the model",
-  "note.refresh": "Refresh",
   "note.copy": "Copy",
-  "note.dismiss": "Dismiss",
   "note.loading": "Loading…",
   "note.debug_empty": "No tool calls recorded in this session yet.",
   "note.debug_col_tool": "Tool",

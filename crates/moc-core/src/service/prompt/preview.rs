@@ -94,6 +94,12 @@ impl Previews {
         }
     }
 
+    pub(super) fn block_id(&self, index: usize) -> Option<String> {
+        self.blocks
+            .get(&index)
+            .map(|block| block.preview_id.clone())
+    }
+
     pub(super) fn resolve(
         &mut self,
         op: &OperationContext,

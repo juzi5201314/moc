@@ -68,6 +68,7 @@ pub(crate) fn decode_response(
             role: Role::Assistant,
             content: content.into(),
         },
+        content_indices: Vec::new(),
         finish_reason: value
             .get("stop_reason")
             .and_then(Value::as_str)

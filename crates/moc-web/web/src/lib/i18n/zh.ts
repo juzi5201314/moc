@@ -1926,9 +1926,7 @@ export const zh = {
 
   // ---------- Local Note 与上下文压缩分隔条 ----------
   "note.local_hint": "本地命令输出，不写入历史或模型上下文",
-  "note.refresh": "Refresh",
   "note.copy": "Copy",
-  "note.dismiss": "Dismiss",
   "note.loading": "正在加载…",
   "note.debug_empty": "当前会话尚无工具调用记录。",
   "note.debug_col_tool": "Tool",

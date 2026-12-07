@@ -128,6 +128,7 @@ pub(crate) fn decode_response(
             role: Role::Assistant,
             content: content.into(),
         },
+        content_indices: Vec::new(),
         finish_reason,
         finish_detail,
         usage: decode_usage(value.get("usageMetadata")),

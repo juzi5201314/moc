@@ -88,12 +88,19 @@ impl ReasoningTiming {
 pub(super) fn forward_event(
     op: &crate::service::operation::OperationContext,
     prompt_id: &str,
+    response_id: &str,
     event: StreamEvent,
 ) {
-    let delta = match event {
-        StreamEvent::TextDelta { text, .. } => Some(AssistantDelta::Text { delta: text }),
-        StreamEvent::ReasoningDelta { text, .. } => Some(AssistantDelta::Reasoning { delta: text }),
-        StreamEvent::Usage(usage) => Some(AssistantDelta::Usage { usage }),
+    let (delta, block_id) = match event {
+        StreamEvent::TextDelta { index, text } => (
+            Some(AssistantDelta::Text { delta: text }),
+            Some(format!("{response_id}:text:{index}")),
+        ),
+        StreamEvent::ReasoningDelta { index, text } => (
+            Some(AssistantDelta::Reasoning { delta: text }),
+            Some(format!("{response_id}:reasoning:{index}")),
+        ),
+        StreamEvent::Usage(usage) => (Some(AssistantDelta::Usage { usage }), None),
         StreamEvent::Start { .. }
         | StreamEvent::Done { .. }
         | StreamEvent::ToolCallStart { .. }
@@ -103,12 +110,13 @@ pub(super) fn forward_event(
         | StreamEvent::ResponsePhase { .. }
         | StreamEvent::ReasoningSignature { .. }
         | StreamEvent::ThoughtSignature { .. }
-        | StreamEvent::ReasoningItem { .. } => None,
+        | StreamEvent::ReasoningItem { .. } => (None, None),
     };
     if let Some(delta) = delta {
         op.emit(SessionUpdate::AssistantDelta {
             prompt_id: prompt_id.to_owned(),
             delta,
+            block_id,
         });
     }
 }

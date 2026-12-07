@@ -426,6 +426,18 @@ describe("流式合帧", () => {
       expect(contents()).toEqual(["一二", "思考"]);
       act(() => send({ type: "generation_started", prompt_id: "p" }));
       expect(contents().join("")).toContain("三");
+      act(() => {
+        for (const block_id of ["r:text:0", "r:text:1"]) {
+          send({
+            type: "assistant_delta",
+            prompt_id: "p",
+            block_id,
+            delta: { type: "text", delta: "同文" },
+          });
+        }
+        vi.advanceTimersByTime(16);
+      });
+      expect(contents().slice(-2)).toEqual(["同文", "同文"]);
       delta("未完");
       act(() => useTranscript.getState().interruptAll());
       expect(contents().join("")).toContain("未完");

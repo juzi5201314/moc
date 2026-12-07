@@ -258,14 +258,16 @@ impl Accumulator {
 
     /// 折叠为完整响应。
     fn fold(&self, protocol: Protocol, interrupted: bool) -> ChatResponse {
+        let (content, content_indices) = self.content(protocol, interrupted);
         ChatResponse {
             id: self.id.clone(),
             model: self.model.clone(),
             reasoning_effort: self.effort.clone(),
             message: Message {
                 role: Role::Assistant,
-                content: self.content(protocol, interrupted).into(),
+                content: content.into(),
             },
+            content_indices,
             finish_reason: if interrupted {
                 FinishReason::Interrupted
             } else {
@@ -278,7 +280,7 @@ impl Accumulator {
     }
 
     /// 产出内容块；`interrupted` 为真时按协议做可回灌修剪。
-    fn content(&self, protocol: Protocol, interrupted: bool) -> Vec<ContentPart> {
+    fn content(&self, protocol: Protocol, interrupted: bool) -> (Vec<ContentPart>, Vec<usize>) {
         // 参数不是合法 JSON 对象的工具调用回灌后必然被上游拒绝（中断产生的是
         // JSON 前缀），因此先确定哪些工具调用能保留，再决定孤立 reasoning item
         // 的去留。
@@ -289,14 +291,25 @@ impl Accumulator {
         let has_tool_call = interrupted && self.blocks.iter().any(keeps_tool_call);
 
         let mut content = Vec::with_capacity(self.blocks.len());
-        for block in &self.blocks {
+        // slot 是 blocks 的密集下标；协议 index 可能稀疏，反查只在响应收尾时构建一次。
+        let mut source_indices = vec![0; self.blocks.len()];
+        for ((_, index), slot) in &self.slots {
+            debug_assert!(*slot < source_indices.len());
+            source_indices[*slot] = *index;
+        }
+        let mut content_indices = Vec::with_capacity(self.blocks.len());
+        for (slot, block) in self.blocks.iter().enumerate() {
+            let mut push = |part| {
+                content.push(part);
+                content_indices.push(source_indices[slot]);
+            };
             match block {
                 AccumulatedBlock::Text { text, phase } => {
                     if !text.is_empty() {
                         if let Some(phase) = phase {
-                            content.push(ContentPart::ResponsePhase(phase.clone()));
+                            push(ContentPart::ResponsePhase(phase.clone()));
                         }
-                        content.push(ContentPart::Text(text.clone()));
+                        push(ContentPart::Text(text.clone()));
                     }
                 }
                 AccumulatedBlock::Reasoning {
@@ -319,9 +332,7 @@ impl Accumulator {
                         if item.is_some() && protocol == Protocol::OpenAiResponses && !has_tool_call
                         {
                             if !text.is_empty() {
-                                content.push(ContentPart::Reasoning(ReasoningBlock::text(
-                                    text.clone(),
-                                )));
+                                push(ContentPart::Reasoning(ReasoningBlock::text(text.clone())));
                             }
                             continue;
                         }
@@ -337,7 +348,7 @@ impl Accumulator {
                         }
                     }
                     if let Some(data) = redacted {
-                        content.push(ContentPart::Reasoning(ReasoningBlock::Redacted {
+                        push(ContentPart::Reasoning(ReasoningBlock::Redacted {
                             data: data.clone(),
                         }));
                     } else if let Some(item) = item {
@@ -345,11 +356,11 @@ impl Accumulator {
                         if !text.is_empty() && *text != crate::ReasoningItem::visible_text(item) {
                             saved.display_text = Some(text.clone());
                         }
-                        content.push(ContentPart::Reasoning(ReasoningBlock::Item(Box::new(
+                        push(ContentPart::Reasoning(ReasoningBlock::Item(Box::new(
                             saved,
                         ))));
                     } else if !text.is_empty() || signature.is_some() {
-                        content.push(ContentPart::Reasoning(ReasoningBlock::Text {
+                        push(ContentPart::Reasoning(ReasoningBlock::Text {
                             text: text.clone(),
                             signature: signature.clone(),
                         }));
@@ -357,7 +368,7 @@ impl Accumulator {
                 }
                 AccumulatedBlock::ThoughtSignature { signature } => {
                     if !signature.is_empty() {
-                        content.push(ContentPart::Reasoning(ReasoningBlock::ThoughtSignature {
+                        push(ContentPart::Reasoning(ReasoningBlock::ThoughtSignature {
                             signature: signature.clone(),
                         }));
                     }
@@ -371,7 +382,7 @@ impl Accumulator {
                     if interrupted && !is_json_object(arguments) {
                         continue;
                     }
-                    content.push(ContentPart::ToolCall(ToolCall {
+                    push(ContentPart::ToolCall(ToolCall {
                         id: id.clone(),
                         name: name.clone(),
                         arguments: arguments.clone(),
@@ -379,7 +390,8 @@ impl Accumulator {
                 }
             }
         }
-        content
+        debug_assert_eq!(content.len(), content_indices.len());
+        (content, content_indices)
     }
 }
 
@@ -572,6 +584,7 @@ impl ChatStream {
             model: self.accumulator.model,
             reasoning_effort: self.accumulator.effort,
             message: Message::default(),
+            content_indices: Vec::new(),
             finish_reason: reason,
             finish_detail: None,
             usage: self.accumulator.usage,

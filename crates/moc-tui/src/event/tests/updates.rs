@@ -24,6 +24,7 @@ fn next_request_connection_retry_preserves_committed_text_and_thinking() {
             &mut app,
             SessionUpdate::AssistantDelta {
                 prompt_id: "p".into(),
+                block_id: None,
                 delta,
             },
         );
@@ -758,6 +759,7 @@ async fn foreign_session_updates_are_dropped_and_recycled() {
         old_session.clone(),
         SessionUpdate::AssistantDelta {
             prompt_id: "prompt_old".into(),
+            block_id: None,
             delta: AssistantDelta::Text {
                 delta: "旧会话内容".into(),
             },
@@ -834,6 +836,7 @@ fn thinking_duration_is_stamped_per_response() {
         &mut app,
         SessionUpdate::AssistantDelta {
             prompt_id: "prompt_1".into(),
+            block_id: None,
             delta: AssistantDelta::Reasoning {
                 delta: "再想".into(),
             },
@@ -845,6 +848,7 @@ fn thinking_duration_is_stamped_per_response() {
         &mut app,
         SessionUpdate::AssistantDelta {
             prompt_id: "prompt_1".into(),
+            block_id: None,
             delta: AssistantDelta::Text {
                 delta: "答案".into(),
             },

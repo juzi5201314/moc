@@ -163,6 +163,9 @@ pub enum SessionUpdate {
         prompt_id: String,
         /// 增量内容。
         delta: AssistantDelta,
+        /// 正文或思考块的稳定展示 ID，跨增量、运行态快照与最终响应保持一致。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block_id: Option<String>,
     },
     /// 模型仍在生成工具参数；同一 preview_id 的内容采用替换语义。
     ToolPreview {
@@ -564,6 +567,7 @@ impl SessionUpdate {
         Self::AssistantDelta {
             prompt_id: prompt_id.into(),
             delta,
+            block_id: None,
         }
     }
 }

@@ -643,6 +643,8 @@ pub(super) async fn run_prompt_locked(
                 op.emit(SessionUpdate::GenerationStarted {
                     prompt_id: prompt_id.clone(),
                 });
+                // 每次生成（含重试）都有独立身份，流式块到落盘内容使用同一组 ID。
+                let response_id = crate::ids::entry_id();
                 let mut interrupted = false;
                 let mut previews = super::preview::Previews::default();
                 let mut preview_tick = tokio::time::interval(super::preview::INTERVAL);
@@ -680,7 +682,7 @@ pub(super) async fn run_prompt_locked(
                                     if previews.apply(&event) {
                                         previews.flush(op, &prompt_id);
                                     }
-                                    forward_event(op, &prompt_id, event);
+                                    forward_event(op, &prompt_id, &response_id, event);
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation)))
                                     if violation.kind == moc_llm::LoopChannel::Reasoning
@@ -932,6 +934,22 @@ pub(super) async fn run_prompt_locked(
                         final_reason.clone(),
                         moc_protocol::ResponseMeta {
                             model: model.selector.clone(),
+                            block_ids: response
+                                .message
+                                .content
+                                .iter()
+                                .zip(&response.content_indices)
+                                .map(|(part, index)| match part {
+                                    moc_llm::ContentPart::Text(_) => {
+                                        Some(format!("{response_id}:text:{index}"))
+                                    }
+                                    moc_llm::ContentPart::Reasoning(_) => {
+                                        Some(format!("{response_id}:reasoning:{index}"))
+                                    }
+                                    moc_llm::ContentPart::ToolCall(_) => previews.block_id(*index),
+                                    _ => None,
+                                })
+                                .collect(),
                             text_spans: text_spans.into_spans(),
                             reasoning_duration_ms,
                             reasoning_tokens,

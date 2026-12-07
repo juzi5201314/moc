@@ -114,8 +114,19 @@ pub struct LiveToolSnapshot {
     pub progress: Vec<ToolProgressRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<u64>,
+    /// 首次出现的会话事件序号，用于与未提交正文/思考按原顺序恢复。
+    #[serde(default)]
+    pub sequence: u64,
 }
 
+/// 尚未提交的正文或思考块；delta 中保存该块的累计全文，不合并不同身份的块。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveAssistantBlock {
+    pub id: String,
+    pub sequence: u64,
+    pub delta: super::update::AssistantDelta,
+}
 /// 正在执行的主操作投影（用于 `session/attach` 恢复未落库状态）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -134,6 +145,9 @@ pub struct LiveOperationSnapshot {
     pub pending_text: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pending_reasoning: String,
+    /// 带稳定身份的未提交块，按首次出现顺序排列。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_blocks: Vec<LiveAssistantBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_started_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -12,10 +12,14 @@ import {
   appendLocalUser,
   applyUpdate,
   attachEntryIds,
+  type Block,
   createView,
   entriesToBlocks,
   historyDiffs,
+  hydrateLiveOperation,
   interruptLive,
+  mergeLocalNotes,
+  type NoteBlock,
   reconcileJobBlocks,
   syncJobsSnapshot,
   type ToolBlock,
@@ -1415,5 +1419,181 @@ describe("applyUpdate", () => {
       { entryId: "u2" },
       { entryId: "u3" },
     ]);
+  });
+});
+
+describe("本地 Note", () => {
+  const note = (id: string, atMs: number, open?: boolean): NoteBlock => ({
+    kind: "note",
+    id,
+    tone: "info",
+    text: id,
+    atMs,
+    open,
+  });
+
+  it("新用户消息收起此前未手动切换的 Note，快照重载按稳定身份放回原位且不依赖时钟", () => {
+    const view = createView(INFO);
+    view.blocks.push(note("n-kept", 1, true), note("n-old", 2));
+    appendLocalUser(view, "下一条", []);
+    expect(view.blocks.slice(0, 2)).toMatchObject([{ open: true }, { open: false }]);
+
+    const user = (id: string, entryId: string): Block => ({
+      kind: "user",
+      id,
+      entryId,
+      text: entryId,
+      images: [],
+      atMs: 0,
+    });
+    const footer = (id: string): Block => ({ kind: "footer", id, atMs: 0 });
+    // Note 时间故意与历史时间完全错开，定位只看稳定身份。
+    const previous: Block[] = [
+      user("l0", "e0"),
+      footer("l1"),
+      note("n-head", 9e12),
+      user("l2", "e1"),
+      { kind: "text", id: "l3", entryId: "e2", text: "回复" },
+      footer("l4"),
+      note("n-mid", 9e12),
+      user("l5", "e3"),
+      { kind: "reasoning", id: "l6", sourceId: "response:reasoning:0", text: "思考" },
+      note("n-tail", 0),
+    ];
+    // 重建后的首页不含更早的 e0，尾部多了新工具调用。
+    let blocks: Block[] = [
+      user("p0", "e1"),
+      { kind: "text", id: "p1", entryId: "e2", text: "回复" },
+      footer("p2"),
+      user("p3", "e3"),
+      { kind: "reasoning", id: "p4", sourceId: "response:reasoning:0", text: "思考" },
+      {
+        kind: "tool",
+        id: "p5",
+        toolCallId: "c1",
+        name: "read",
+        arguments: "{}",
+        status: "running",
+        isError: false,
+        images: [],
+        children: [],
+        awaitingPermission: false,
+      },
+    ];
+    blocks = mergeLocalNotes(previous, blocks);
+    expect(blocks.map((block) => (block.kind === "note" ? block.id : block.kind))).toEqual([
+      "n-head",
+      "user",
+      "text",
+      "footer",
+      "n-mid",
+      "user",
+      "reasoning",
+      "n-tail",
+      "tool",
+    ]);
+    // 末条用户消息之前的未结算 Note 收起，之后的保持展开。
+    expect((blocks[0] as NoteBlock).open).toBe(false);
+    expect((blocks[4] as NoteBlock).open).toBe(false);
+    expect((blocks[7] as NoteBlock).open).toBeUndefined();
+  });
+
+  it("快照与落库保持多段正文和工具预览的边界，临时提示消失不移动 Note", () => {
+    const user: TranscriptEntry = {
+      id: "u",
+      at_ms: 100,
+      message: { role: "User", content: [{ Text: "检查" }] },
+    };
+    const view = createView(INFO);
+    view.blocks = entriesToBlocks([user]);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 100 });
+    const delta = (block_id: string, text: string) =>
+      applyUpdate(view, {
+        type: "assistant_delta",
+        prompt_id: "p",
+        block_id,
+        delta: { type: "text", delta: text },
+      });
+    delta("r:text:0", "第一段");
+    view.blocks.push({ kind: "status", id: "temporary", tone: "warn", text: "临时提示" });
+    view.blocks.push(note("n-text", 9e12, true));
+    delta("r:text:1", "第二段");
+    applyUpdate(view, {
+      type: "tool_preview",
+      prompt_id: "p",
+      preview_id: "preview-1",
+      name: "read",
+      preview: { target: "file", summary: "", body: "", truncated: false },
+    });
+    view.blocks.push(note("n-tool", 0, false));
+    const restored = createView(INFO);
+    restored.blocks = entriesToBlocks([user]);
+    hydrateLiveOperation(restored, {
+      operation_id: "op",
+      kind: "prompt",
+      phase: "running",
+      prompt_id: "p",
+      started_at_ms: 100,
+      pending_blocks: [
+        { id: "r:text:0", sequence: 2, delta: { type: "text", delta: "第一段" } },
+        { id: "r:text:1", sequence: 4, delta: { type: "text", delta: "第二段" } },
+        { id: "r:text:3", sequence: 8, delta: { type: "text", delta: "新增正文" } },
+      ],
+      active_tools: [
+        {
+          tool_call_id: "real-1",
+          preview_id: "preview-1",
+          sequence: 6,
+          name: "read",
+          arguments: "",
+          status: "previewing",
+        },
+      ],
+    });
+    restored.blocks = mergeLocalNotes(view.blocks, restored.blocks);
+    const order = (blocks: Block[]) => blocks.map((b) => (b.kind === "note" ? b.id : b.kind));
+    expect(order(restored.blocks)).toEqual([
+      "user",
+      "text",
+      "n-text",
+      "text",
+      "tool",
+      "n-tool",
+      "text",
+    ]);
+    const entry: TranscriptEntry = {
+      id: "a",
+      at_ms: 200,
+      finish_reason: "ToolCalls",
+      response: { model: "m", block_ids: ["r:text:0", "r:text:1", "preview-1", "r:text:3"] },
+      message: {
+        role: "Assistant",
+        content: [
+          { Text: "第一段" },
+          { Text: "第二段" },
+          { ToolCall: { id: "real-1", name: "read", arguments: "{}" } },
+          { Text: "新增正文" },
+        ],
+      },
+    };
+    const committed = mergeLocalNotes(restored.blocks, entriesToBlocks([user, entry]));
+    expect(order(committed)).toEqual(order(restored.blocks));
+    expect(committed.filter((b) => b.kind === "note")).toMatchObject([
+      { id: "n-text", open: true },
+      { id: "n-tool", open: false },
+    ]);
+    const fromHistory = createView(INFO);
+    fromHistory.blocks = committed;
+    hydrateLiveOperation(fromHistory, {
+      operation_id: "op",
+      kind: "prompt",
+      phase: "running",
+      prompt_id: "p",
+      started_at_ms: 100,
+      active_tools: [
+        { tool_call_id: "real-1", name: "read", arguments: "{}", status: "running", sequence: 6 },
+      ],
+    });
+    expect(order(fromHistory.blocks)).toEqual(order(committed));
   });
 });

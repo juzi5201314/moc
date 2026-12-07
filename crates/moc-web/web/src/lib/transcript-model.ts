@@ -42,6 +42,8 @@ export type ToolBlock = {
   kind: "tool";
   id: string;
   toolCallId: string;
+  /** 从生成预览到持久化工具调用保持不变的身份。 */
+  sourceId?: string;
   name: string;
   arguments: string;
   status: ToolRunState;
@@ -92,8 +94,8 @@ export type NoteBlock = {
   atMs: number;
   /** 命令请求中或长操作执行中。 */
   loading?: boolean;
-  /** 支持原地刷新的只读检查命令。 */
-  refreshable?: "debuginfo" | "session";
+  /** 折叠状态：undefined 为尚未结算的新便签（展开），之后的用户消息落入时置 false；手动切换写入显式值。 */
+  open?: boolean;
 };
 
 export type CompactionStatus = {
@@ -157,6 +159,8 @@ export type Block =
       kind: "reasoning";
       id: string;
       text: string;
+      /** Core 分配的内容块身份，跨流式、提交与快照重建保持一致。 */
+      sourceId?: string;
       startedAt?: number;
       durationMs?: number;
       /** 思考开始的时刻（历史取 assistant 条目时间）；活动行悬停时在左侧槽显示。 */
@@ -168,6 +172,7 @@ export type Block =
       kind: "text";
       id: string;
       entryId?: string;
+      sourceId?: string;
       text: string;
       /** 首个与末个正文增量到达的时刻；划分轮内工作段用，旧会话历史没有。 */
       startMs?: number;
@@ -228,6 +233,7 @@ export type LiveTurn = {
   textId?: string;
   /** 尚未见到非空白字符的前导文本缓冲；只有真正落出可见字符才建正文块，避免纯空白切碎工作段。 */
   pendingText?: string;
+  pendingTextSourceId?: string;
   /** 活动块的位置提示；历史前插/回退后用 id 校验并重新定位。 */
   reasoningIndex?: number;
   textIndex?: number;
@@ -672,13 +678,15 @@ export function entriesToBlocks(
         let hasText = false;
         let textIndex = 0;
         let lastReasoning: Extract<Block, { kind: "reasoning" }> | undefined;
-        for (const part of message.content) {
+        for (const [partIndex, part] of message.content.entries()) {
+          const sourceId = entry.response?.block_ids?.[partIndex] ?? undefined;
           if ("Reasoning" in part) {
             const text = reasoningText(part);
             if (text) {
               const block: Extract<Block, { kind: "reasoning" }> = {
                 kind: "reasoning",
                 id: nextId(),
+                sourceId,
                 text,
                 atMs: entry.at_ms,
               };
@@ -695,6 +703,7 @@ export function entriesToBlocks(
               kind: "text",
               id: nextId(),
               entryId: entry.id,
+              sourceId,
               text: part.Text,
               startMs: span?.start_ms,
               endMs: span?.end_ms,
@@ -710,6 +719,7 @@ export function entriesToBlocks(
               entry.at_ms,
               entry.id,
             );
+            block.sourceId = sourceId;
             tools.set(call.id, block);
             blocks.push(block);
           }
@@ -984,18 +994,26 @@ function clearTrailingTurnErrors(view: SessionView): void {
   if (changed) view.blocks = [...view.blocks.slice(0, turnStart), ...tail];
 }
 
-function liveBlock(view: SessionView, kind: "text" | "reasoning"): Block | undefined {
+function liveBlock(
+  view: SessionView,
+  kind: "text" | "reasoning",
+  sourceId?: string,
+): Block | undefined {
   const live = view.live;
   if (!live) return;
-  const id = kind === "text" ? live.textId : live.reasoningId;
-  if (!id) return;
+  const idKey = kind === "text" ? "textId" : "reasoningId";
   const key = kind === "text" ? "textIndex" : "reasoningIndex";
+  if (!sourceId && !live[idKey]) return;
+  const matches = (block: Block | undefined) =>
+    block?.kind === kind && (sourceId ? block.sourceId === sourceId : block.id === live[idKey]);
   let index = live[key];
-  if (index === undefined || view.blocks[index]?.id !== id) {
-    index = view.blocks.findLastIndex((block) => block.id === id);
+  if (index === undefined || !matches(view.blocks[index])) {
+    index = view.blocks.findLastIndex(matches);
     live[key] = index;
   }
-  return view.blocks[index];
+  const block = view.blocks[index];
+  if (block) live[idKey] = block.id;
+  return block;
 }
 
 function closeReasoning(view: SessionView, now: number) {
@@ -1154,7 +1172,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
         break;
       }
-      if (!bound) view.blocks.push(userBlock);
+      if (!bound) pushUserBlock(view, userBlock);
       break;
     }
     case "assistant_response_committed": {
@@ -1284,10 +1302,18 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
       } else if (delta.type === "reasoning") {
         clearTransientNotice(view, update.prompt_id);
-        let block = liveBlock(view, "reasoning");
+        let block = liveBlock(view, "reasoning", update.block_id ?? undefined);
         if (block?.kind !== "reasoning") {
+          closeReasoning(view, now);
           const id = nextId(view);
-          view.blocks.push({ kind: "reasoning", id, text: "", startedAt: now, atMs: now });
+          view.blocks.push({
+            kind: "reasoning",
+            id,
+            sourceId: update.block_id ?? undefined,
+            text: "",
+            startedAt: now,
+            atMs: now,
+          });
           live.reasoningId = id;
           live.reasoningIndex = view.blocks.length - 1;
           live.lastReasoningId = id;
@@ -1299,16 +1325,28 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         if (!delta.delta) break;
         clearTransientNotice(view, update.prompt_id);
         closeReasoning(view, now);
-        const block = live.textId ? liveBlock(view, "text") : undefined;
+        const block = liveBlock(view, "text", update.block_id ?? undefined);
         if (block?.kind !== "text") {
-          const combined = (live.pendingText ?? "") + delta.delta;
+          const pending =
+            live.pendingTextSourceId === (update.block_id ?? undefined)
+              ? live.pendingText
+              : undefined;
+          const combined = (pending ?? "") + delta.delta;
           if (!combined.trim()) {
             live.pendingText = combined;
+            live.pendingTextSourceId = update.block_id ?? undefined;
             break;
           }
           live.pendingText = undefined;
           const id = nextId(view);
-          view.blocks.push({ kind: "text", id, text: combined, startMs: now, endMs: now });
+          view.blocks.push({
+            kind: "text",
+            id,
+            sourceId: update.block_id ?? undefined,
+            text: combined,
+            startMs: now,
+            endMs: now,
+          });
           live.textId = id;
           live.textIndex = view.blocks.length - 1;
           trackLiveBlock(view, id);
@@ -1342,6 +1380,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         view.blocks.push(block);
         trackLiveBlock(view, block.id);
       }
+      block.sourceId = update.preview_id;
       if (update.name) block.name = update.name;
       block.status = "generating";
       block.preview = update.preview;
@@ -1703,7 +1742,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       ) {
         break;
       }
-      view.blocks.push({
+      pushUserBlock(view, {
         kind: "user",
         id: nextId(view),
         entryId: update.entry_id ?? undefined,
@@ -1834,7 +1873,8 @@ export function hydrateLiveOperation(
   };
   view.live = live;
 
-  if (op.pending_reasoning) {
+  const pending = op.pending_blocks ?? [];
+  if (pending.length === 0 && op.pending_reasoning) {
     const id = nextId(view);
     view.blocks.push({
       kind: "reasoning",
@@ -1849,7 +1889,7 @@ export function hydrateLiveOperation(
     live.generationBlockIds.push(id);
   }
 
-  if (op.pending_text) {
+  if (pending.length === 0 && op.pending_text) {
     if (op.pending_text.trim()) {
       const id = nextId(view);
       view.blocks.push({
@@ -1867,25 +1907,45 @@ export function hydrateLiveOperation(
     }
   }
 
-  for (const tool of op.active_tools ?? []) {
+  // 会话事件序号只用于恢复服务端已经确定的顺序，不与浏览器时钟比较。
+  const items = [...pending, ...(op.active_tools ?? [])].sort(
+    (a, b) => (a.sequence ?? 0) - (b.sequence ?? 0),
+  );
+  for (const tool of items) {
+    if ("delta" in tool) {
+      applyUpdate(
+        view,
+        { type: "assistant_delta", prompt_id: promptId, block_id: tool.id, delta: tool.delta },
+        now,
+      );
+      continue;
+    }
     if (tool.batch_id) live.batchOf[tool.tool_call_id] = tool.batch_id;
-    const block = newTool(
-      nextId(view),
-      tool.tool_call_id,
-      tool.name,
-      tool.arguments,
-      tool.started_at_ms ?? now,
-      tool.batch_id ?? undefined,
-    );
+    const toolId =
+      tool.status === "previewing" ? (tool.preview_id ?? tool.tool_call_id) : tool.tool_call_id;
+    const existing = findTool(view.blocks, toolId) ?? findTool(view.blocks, tool.tool_call_id);
+    const block =
+      existing ??
+      newTool(
+        nextId(view),
+        toolId,
+        tool.name,
+        tool.arguments,
+        tool.started_at_ms ?? now,
+        tool.batch_id ?? undefined,
+      );
+    block.sourceId ??= tool.preview_id ?? undefined;
     block.status = tool.status === "previewing" ? "generating" : "running";
     if (tool.preview) block.preview = tool.preview;
     if (tool.progress && tool.progress.length > 0) block.progress = tool.progress;
     const parent = tool.parent_tool_call_id
       ? findTool(view.blocks, tool.parent_tool_call_id)
       : undefined;
-    if (parent) parent.children.push(block);
-    else view.blocks.push(block);
-    live.generationBlockIds.push(block.id);
+    if (!existing) {
+      if (parent) parent.children.push(block);
+      else view.blocks.push(block);
+      live.generationBlockIds.push(block.id);
+    }
   }
 
   if (op.retry_notice) {
@@ -1942,13 +2002,95 @@ export function interruptLive(view: SessionView): void {
   view.running = false;
 }
 
+/** 按持久身份索引块；尾注绑定上一条可恢复内容，临时提示不占位置。 */
+function anchorIds(blocks: readonly Block[]): (string | undefined)[] {
+  const seen = new Map<string, number>();
+  let last: string | undefined;
+  return blocks.map((block) => {
+    let key: string | undefined;
+    if ("sourceId" in block && block.sourceId) {
+      key = `source:${block.sourceId}`;
+    } else if ((block.kind === "tool" || block.kind === "bash") && block.toolCallId) {
+      key = `call:${block.toolCallId}`;
+    } else if ("entryId" in block && block.entryId) {
+      const base = `${block.kind}:${block.entryId}`;
+      const ordinal = seen.get(base) ?? 0;
+      seen.set(base, ordinal + 1);
+      key = `${base}:${ordinal}`;
+    } else if (block.kind === "plan") {
+      key = `plan:${block.planId}:${block.version}`;
+    } else if (block.kind === "footer" && last) {
+      return `footer:${last}`;
+    }
+    if (key) last = key;
+    return key;
+  });
+}
+
+/**
+ * 用户消息落入视图：上一条用户消息之后、尚未手动展开或折叠的本地 Note 收成单行摘要。
+ * 更早的 Note 已在各自之后的用户消息落入时结算，回扫到上一条用户块即可停止。
+ */
+function pushUserBlock(view: SessionView, block: Extract<Block, { kind: "user" }>): void {
+  for (let index = view.blocks.length - 1; index >= 0; index--) {
+    const item = view.blocks[index];
+    if (item.kind === "user") break;
+    if (item.kind === "note" && item.open === undefined) item.open = false;
+  }
+  view.blocks.push(block);
+}
+
+/**
+ * 按稳定内容身份恢复本地 Note：紧随仍存在的前驱；前驱已被回退/分页移除时置于后继前。
+ * 临时提示的消失不改变锚点，不比较时间、不估算块数。两次线性扫描定位，再线性合并。
+ */
+export function mergeLocalNotes(previous: readonly Block[], blocks: Block[]): Block[] {
+  if (!previous.some((block) => block.kind === "note")) return blocks;
+  const indexOf = new Map<string, number>();
+  anchorIds(blocks).forEach((id, index) => {
+    if (id !== undefined) indexOf.set(id, index);
+  });
+  const mapped = anchorIds(previous).map((id) => (id === undefined ? undefined : indexOf.get(id)));
+  const successors = new Array<number>(previous.length);
+  let next = blocks.length;
+  for (let index = previous.length - 1; index >= 0; index--) {
+    successors[index] = next;
+    const mappedIndex = mapped[index];
+    if (mappedIndex !== undefined) next = mappedIndex;
+  }
+  const merged: Block[] = [];
+  let cursor = 0;
+  let predecessor: number | undefined;
+  const lastUser = blocks.findLastIndex((block) => block.kind === "user");
+  for (let index = 0; index < previous.length; index++) {
+    const block = previous[index];
+    if (mapped[index] !== undefined) predecessor = mapped[index];
+    if (block.kind !== "note") continue;
+    const at = Math.max(
+      cursor,
+      Math.min(predecessor === undefined ? successors[index] : predecessor + 1, successors[index]),
+    );
+    while (cursor < at) merged.push(blocks[cursor++]);
+    merged.push(block.open === undefined && at <= lastUser ? { ...block, open: false } : block);
+  }
+  while (cursor < blocks.length) merged.push(blocks[cursor++]);
+  return merged;
+}
+
 export function appendLocalUser(
   view: SessionView,
   text: string,
   images: ImageSource[],
   attachments: UserAttachment[] = [],
 ): void {
-  view.blocks.push({ kind: "user", id: nextId(view), text, images, attachments, atMs: Date.now() });
+  pushUserBlock(view, {
+    kind: "user",
+    id: nextId(view),
+    text,
+    images,
+    attachments,
+    atMs: Date.now(),
+  });
 }
 
 export function appendLocalStatus(view: SessionView, tone: StatusTone, text: string): void {

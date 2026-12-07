@@ -63,8 +63,6 @@ export type TranscriptState = {
     attachments?: UserAttachment[],
   ) => void;
   localStatus: (sessionId: string, tone: "info" | "warn" | "error", text: string) => void;
-  /** 从当前会话视图移除临时块（如可关闭的本地命令 Note），不影响后端历史。 */
-  dismissBlock: (sessionId: string, blockId: string) => void;
   failPrompt: (sessionId: string) => void;
   /** 仅用于测试或显式本地中止；2.0 断线不再调用此方法。 */
   interruptAll: () => void;
@@ -182,17 +180,6 @@ export const useTranscript = create<TranscriptState>()((set) => ({
       withBlockChanges((state: TranscriptState) => {
         const view = state.bySession[sessionId];
         if (view) appendLocalStatus(view, tone, text);
-      }),
-    );
-  },
-  dismissBlock: (sessionId, blockId) => {
-    flushDeltas();
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        const view = state.bySession[sessionId];
-        if (!view) return;
-        const index = view.blocks.findIndex((block) => block.id === blockId);
-        if (index >= 0) view.blocks.splice(index, 1);
       }),
     );
   },
@@ -460,6 +447,7 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
     if (
       prior?.type === "assistant_delta" &&
       prior.prompt_id === update.prompt_id &&
+      prior.block_id === update.block_id &&
       prior.delta.type === update.delta.type
     ) {
       prior.delta.delta += update.delta.delta;

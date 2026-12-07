@@ -12,12 +12,13 @@ use moc_llm::FinishReason;
 use moc_protocol::UpdateSink;
 use moc_protocol::methods::{
     AssistantDelta, BrowserControlMode, BtwTurnSnapshot, BtwTurnStatus, BtwUpdate,
-    InteractionPayload, LiveGuardNotice, LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot,
-    LiveToolStatus, MAX_BTW_HISTORY_TURNS, OperationKind, OperationOutcomeSummary, OperationPhase,
-    PendingInteraction, PlanStatus, SessionActivityKind, SessionAttachMode, SessionOutcomeStatus,
-    SessionRunState, SessionStatusSummary, SessionStatusUpdated, SessionSubscriptionLagged,
-    SessionSubscriptionLaggedParams, SessionUpdate, SessionUpdateParams, SessionWaitingKind,
-    SkillsCompactSnapshot, SkillsProgress, WorkflowEvent, WorkflowRunStatus,
+    InteractionPayload, LiveAssistantBlock, LiveGuardNotice, LiveOperationSnapshot,
+    LiveRetryNotice, LiveToolSnapshot, LiveToolStatus, MAX_BTW_HISTORY_TURNS, OperationKind,
+    OperationOutcomeSummary, OperationPhase, PendingInteraction, PlanStatus, SessionActivityKind,
+    SessionAttachMode, SessionOutcomeStatus, SessionRunState, SessionStatusSummary,
+    SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
+    SessionUpdate, SessionUpdateParams, SessionWaitingKind, SkillsCompactSnapshot, SkillsProgress,
+    WorkflowEvent, WorkflowRunStatus,
 };
 use parking_lot::Mutex;
 use tokio::sync::Notify;
@@ -797,6 +798,7 @@ fn apply_update_to_projection(
                     user_entry_id: None,
                     pending_text: String::new(),
                     pending_reasoning: String::new(),
+                    pending_blocks: Vec::new(),
                     reasoning_started_at_ms: None,
                     mcp_connecting: Vec::new(),
                     compacting: *kind == OperationKind::Compact,
@@ -861,6 +863,7 @@ fn apply_update_to_projection(
             if let Some(op) = &mut state.active_operation {
                 op.pending_text.clear();
                 op.pending_reasoning.clear();
+                op.pending_blocks.clear();
                 op.reasoning_started_at_ms = None;
                 op.active_tools.retain(|tool| tool.preview_id.is_none());
                 op.retry_notice = Some(LiveRetryNotice {
@@ -878,13 +881,16 @@ fn apply_update_to_projection(
                 op.mcp_connecting = servers.clone();
             }
         }
-        SessionUpdate::AssistantDelta { delta, .. } => {
+        SessionUpdate::AssistantDelta {
+            delta, block_id, ..
+        } => {
             if let Some(op) = &mut state.active_operation {
                 op.retry_notice = None;
                 if op.guard_notice.as_ref().is_some_and(|g| g.transient) {
                     op.guard_notice = None;
                 }
                 match delta {
+                    // 正文/思考既保留旧前端使用的聚合文本，也保存带身份的块边界。
                     AssistantDelta::Text { delta } => op.pending_text.push_str(delta),
                     AssistantDelta::Reasoning { delta } => {
                         if op.reasoning_started_at_ms.is_none() {
@@ -894,12 +900,35 @@ fn apply_update_to_projection(
                     }
                     AssistantDelta::Usage { .. } => {}
                 }
+                if let Some(id) = block_id {
+                    if let Some(block) = op.pending_blocks.iter_mut().find(|block| block.id == *id)
+                    {
+                        match (&mut block.delta, delta) {
+                            (
+                                AssistantDelta::Text { delta: text },
+                                AssistantDelta::Text { delta },
+                            )
+                            | (
+                                AssistantDelta::Reasoning { delta: text },
+                                AssistantDelta::Reasoning { delta },
+                            ) => text.push_str(delta),
+                            _ => unreachable!("同一展示块的类型必须一致"),
+                        }
+                    } else {
+                        op.pending_blocks.push(LiveAssistantBlock {
+                            id: id.clone(),
+                            sequence: state.seq,
+                            delta: delta.clone(),
+                        });
+                    }
+                }
             }
         }
         SessionUpdate::AssistantResponseCommitted { .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.pending_text.clear();
                 op.pending_reasoning.clear();
+                op.pending_blocks.clear();
                 op.reasoning_started_at_ms = None;
                 op.retry_notice = None;
             }
@@ -938,6 +967,7 @@ fn apply_update_to_projection(
                         preview: Some(preview.clone()),
                         progress: Vec::new(),
                         started_at_ms: Some(now_ms()),
+                        sequence: state.seq,
                     });
                 }
             }
@@ -989,6 +1019,7 @@ fn apply_update_to_projection(
                             preview: None,
                             progress: Vec::new(),
                             started_at_ms: Some(now_ms()),
+                            sequence: state.seq,
                         });
                     }
                 }
@@ -1024,6 +1055,7 @@ fn apply_update_to_projection(
                         preview: None,
                         progress: Vec::new(),
                         started_at_ms: Some(now_ms()),
+                        sequence: state.seq,
                     });
                 }
             }
@@ -1045,6 +1077,7 @@ fn apply_update_to_projection(
                     preview: None,
                     progress: Vec::new(),
                     started_at_ms: Some(now_ms()),
+                    sequence: state.seq,
                 });
             }
         }
@@ -1389,6 +1422,66 @@ mod tests {
             }),
         );
         (hub, emitted)
+    }
+
+    #[test]
+    fn pending_blocks_keep_identity_and_first_event_order() {
+        let (hub, _) = new_test_hub();
+        let emit = |update| hub.publish(Some("op".into()), update);
+        emit(SessionUpdate::OperationStarted {
+            operation_id: "op".into(),
+            kind: OperationKind::Prompt,
+            prompt_id: Some("p".into()),
+            started_at_ms: 0,
+        });
+        let text = |id: &str, text: &str| SessionUpdate::AssistantDelta {
+            prompt_id: "p".into(),
+            block_id: Some(id.into()),
+            delta: AssistantDelta::Text { delta: text.into() },
+        };
+        let first = emit(text("r:text:0", "前"));
+        let tool = emit(SessionUpdate::ToolStarted {
+            prompt_id: "p".into(),
+            tool_call_id: "call".into(),
+            parent_tool_call_id: None,
+            name: "read".into(),
+            arguments: "{}".into(),
+        });
+        let second = emit(text("r:text:1", "后"));
+        emit(text("r:text:0", "半段"));
+        {
+            let state = hub.state.lock();
+            let op = state.active_operation.as_ref().unwrap();
+            assert_eq!(op.pending_blocks.len(), 2);
+            assert_eq!(op.pending_blocks[0].id, "r:text:0");
+            assert_eq!(op.pending_blocks[0].sequence, first);
+            assert_eq!(
+                op.pending_blocks[0].delta,
+                AssistantDelta::Text {
+                    delta: "前半段".into()
+                }
+            );
+            assert_eq!(op.pending_blocks[1].sequence, second);
+            assert_eq!(op.active_tools[0].sequence, tool);
+            assert!(first < tool && tool < second);
+        }
+        emit(SessionUpdate::GenerationRetry {
+            prompt_id: "p".into(),
+            message: "重试".into(),
+            retry_in_ms: 1,
+            attempt: None,
+            max_attempts: None,
+            reason: None,
+        });
+        assert!(
+            hub.state
+                .lock()
+                .active_operation
+                .as_ref()
+                .unwrap()
+                .pending_blocks
+                .is_empty()
+        );
     }
 
     #[test]

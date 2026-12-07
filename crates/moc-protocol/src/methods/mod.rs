@@ -121,8 +121,8 @@ pub use job::{
 pub use lifecycle::{
     BtwTurnSnapshot, BtwTurnStatus, ClientUpdateCapabilities, ClientUpdateCapabilitiesParams,
     HistoryResetReason, InteractionAnswer, InteractionPayload, InteractionResolution,
-    LiveGuardNotice, LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot, LiveToolStatus,
-    OperationKind, OperationOutcomeSummary, OperationPhase, PendingInteraction,
+    LiveAssistantBlock, LiveGuardNotice, LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot,
+    LiveToolStatus, OperationKind, OperationOutcomeSummary, OperationPhase, PendingInteraction,
     SessionActivityKind, SessionAttach, SessionAttachMode, SessionAttachParams,
     SessionAttachResult, SessionAttachSnapshotPayload, SessionDetach, SessionDetachParams,
     SessionInteractionReply, SessionInteractionReplyParams, SessionInteractionReplyResult,

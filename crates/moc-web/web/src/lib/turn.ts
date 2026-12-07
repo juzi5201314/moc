@@ -22,6 +22,7 @@ export type Segment =
   | { kind: "plan"; id: string; block: PlanBlock }
   | { kind: "notice"; id: string; block: StatusBlock }
   | { kind: "compaction"; id: string; block: StatusBlock }
+  | { kind: "note"; id: string; block: NoteBlock }
   | { kind: "job-notice"; id: string; blocks: Extract<Block, { kind: "job-notice" }>[] };
 
 /** 已成功交付的 `yield` 工具块：提升到正文位置展示，不藏进 Worked 折叠；失败或进行中仍留在活动流。 */
@@ -48,10 +49,8 @@ export type Turn = {
   /** 轮次 id：优先用用户块或独立 note 块，续接轮退回首个块的 id。 */
   id: string;
   user?: UserBlock;
-  /** 独立成行的本地命令 Note（空闲态或前轮已收尾时触发）。 */
+  /** 独立成行的本地命令 Note（空闲态或前轮已收尾时触发）；进行中回合里触发的 Note 作为常显片段留在时间线原位。 */
   note?: NoteBlock;
-  /** 进行中回合期间触发的本地命令 Note：外置在 AssistantTurn 下方，不劈裂正在运行的轮次。 */
-  notes?: NoteBlock[];
   /** 思考 / 命令 / 工具 / 状态 / 计划等非正文块，按原顺序。 */
   activity: Block[];
   texts: TextBlock[];
@@ -110,7 +109,7 @@ function groupTurnsWithStarts(blocks: Block[]): { turns: Turn[]; starts: number[
       continue;
     }
     if (block.kind === "note") {
-      // 进行中的模型轮次尚未收到 footer 时，不劈裂该轮，将 note 附挂到该轮外部末尾；
+      // 进行中的模型轮次尚未收到 footer 时，不劈裂该轮，将 note 作为常显片段放在触发时刻的位置；
       // 空闲态、空会话或上一轮已收尾（含独立 bash/note）时自成独立 Turn。
       const attachToOpenTurn =
         current !== null &&
@@ -120,8 +119,7 @@ function groupTurnsWithStarts(blocks: Block[]): { turns: Turn[]; starts: number[
           current.texts.length > 0 ||
           current.activity.some((item) => item.kind !== "status"));
       if (attachToOpenTurn && current) {
-        if (!current.notes) current.notes = [];
-        current.notes.push(block);
+        current.segments.push({ kind: "note", id: block.id, block });
       } else {
         turns.push({ id: block.id, note: block, activity: [], texts: [], segments: [] });
         starts.push(offset);
@@ -423,13 +421,14 @@ export function workDurationMs(turn: Turn, final: TextBlock | undefined): number
   return turnDurationMs(turn);
 }
 
-/** 常显片段含子代理交付卡、计划卡、会话告警与上下文压缩分隔条；后台任务异常随工作流折叠。 */
+/** 常显片段含子代理交付卡、计划卡、会话告警、上下文压缩分隔条与本地命令 Note；后台任务异常随工作流折叠。 */
 export function pinnedSegment(segment: Segment): boolean {
   return (
     segment.kind === "yield" ||
     segment.kind === "plan" ||
     segment.kind === "notice" ||
-    segment.kind === "compaction"
+    segment.kind === "compaction" ||
+    segment.kind === "note"
   );
 }
 
@@ -445,11 +444,15 @@ export type WorkRun = {
   durationMs?: number;
 };
 
-export type TurnPart = WorkRun | Extract<Segment, { kind: "text" }>;
+export type TurnPart =
+  | WorkRun
+  | Extract<Segment, { kind: "text" }>
+  | Extract<Segment, { kind: "note" }>;
 
 /**
- * 以正文为界把片段切成「工作了」段。时长从上一段正文的末个增量（首段从轮次开始）
- * 算到下一段正文的首个增量，没有后续正文时止于 footer；与整轮耗时一样不足 1 秒按 1 秒计，
+ * 以正文和本地 Note 为界把片段切成「工作了」段：Note 把进行中的工作段收尾，之后的活动另起一段，
+ * 使 Note 停在触发时刻的位置。时长从上一个边界（正文末个增量或 Note 时刻，首段从轮次开始）
+ * 算到下一个边界，没有后续边界时止于 footer；与整轮耗时一样不足 1 秒按 1 秒计，
  * 缺时间戳的旧会话给不出时长。
  */
 export function workParts(turn: Turn): TurnPart[] {
@@ -465,6 +468,12 @@ export function workParts(turn: Turn): TurnPart[] {
       close(segment.block.startMs);
       parts.push(segment);
       from = segment.block.endMs;
+      continue;
+    }
+    if (segment.kind === "note") {
+      close(segment.block.atMs);
+      parts.push(segment);
+      from = segment.block.atMs;
       continue;
     }
     if (!run) {

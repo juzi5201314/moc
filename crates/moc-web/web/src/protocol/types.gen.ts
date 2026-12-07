@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 5b2b42b91fc5d4f9
+// schema sha256: 190809dc3e6854d9
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1034,7 +1034,11 @@ export type SessionUpdate =
     }
   | {
       /**
-       * 增量内容。
+       * 正文或思考块的稳定展示 ID，跨增量、运行态快照与最终响应保持一致。
+       */
+      block_id?: string | null;
+      /**
+       * assistant 增量。
        */
       delta:
         | {
@@ -3836,6 +3840,17 @@ export interface JobTarget {
   session_id: string;
 }
 /**
+ * 尚未提交的正文或思考块；delta 中保存该块的累计全文，不合并不同身份的块。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "LiveAssistantBlock".
+ */
+export interface LiveAssistantBlock {
+  delta: AssistantDelta;
+  id: string;
+  sequence: number;
+}
+/**
  * 正在进行中的循环护栏或慢请求提示。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3860,6 +3875,10 @@ export interface LiveOperationSnapshot {
   mcp_connecting?: string[];
   model?: string | null;
   operation_id: string;
+  /**
+   * 带稳定身份的未提交块，按首次出现顺序排列。
+   */
+  pending_blocks?: LiveAssistantBlock[];
   pending_reasoning?: string;
   pending_text?: string;
   phase: OperationPhase;
@@ -3883,6 +3902,10 @@ export interface LiveToolSnapshot {
   preview?: ToolPreviewContent | null;
   preview_id?: string | null;
   progress?: ToolProgressRow[];
+  /**
+   * 首次出现的会话事件序号，用于与未提交正文/思考按原顺序恢复。
+   */
+  sequence?: number;
   started_at_ms?: number | null;
   status: LiveToolStatus;
   tool_call_id: string;
@@ -4698,6 +4721,10 @@ export interface ResourceWriteResult {
  * via the `definition` "ResponseMeta".
  */
 export interface ResponseMeta {
+  /**
+   * 与 message.content 对齐的稳定展示 ID，覆盖正文、思考和工具预览；其他部分为空，旧日志无此字段。
+   */
+  block_ids?: (string | null)[];
   /**
    * 生成该响应的模型选择器（`provider/model[:level]`）。
    */
@@ -6774,7 +6801,11 @@ export interface SessionUpdateParams {
       }
     | {
         /**
-         * 增量内容。
+         * 正文或思考块的稳定展示 ID，跨增量、运行态快照与最终响应保持一致。
+         */
+        block_id?: string | null;
+        /**
+         * assistant 增量。
          */
         delta:
           | {

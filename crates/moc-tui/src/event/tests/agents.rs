@@ -144,6 +144,7 @@ fn parent_error_preserves_delivered_agent_results() {
             &mut app,
             SessionUpdate::AssistantDelta {
                 prompt_id: "prompt_parent".into(),
+                block_id: None,
                 delta: AssistantDelta::Text {
                     delta: "未提交的父回复".into(),
                 },

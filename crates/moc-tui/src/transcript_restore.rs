@@ -465,6 +465,7 @@ mod tests {
         );
         record.response = Some(moc_protocol::ResponseMeta {
             model: "test/m".into(),
+            block_ids: Vec::new(),
             text_spans: Vec::new(),
             reasoning_duration_ms: Some(1_450),
             reasoning_tokens: Some(320),

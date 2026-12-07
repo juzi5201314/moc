@@ -111,37 +111,23 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * 执行 `/debuginfo` 或 `/session` 并将结构化结果写入本地 Note 块；
- * 传入 `existingNoteId` 时原地刷新而不重复刷屏。
- */
+/** 执行 `/debuginfo` 或 `/session` 并将结构化结果写入本地 Note 块；每次执行都是对话流中的一份新快照。 */
 export async function runInspectionNote(
   sessionId: string,
   command: "debuginfo" | "session",
-  existingNoteId?: string,
 ): Promise<void> {
-  const store = useTranscript.getState();
-  const noteId = existingNoteId ?? `${command}-${crypto.randomUUID()}`;
-  const isRefresh = Boolean(existingNoteId);
-  if (isRefresh) {
-    store.mutate(sessionId, (current) => {
-      const existing = current.blocks.find((item) => item.id === noteId);
-      if (existing?.kind === "note") existing.loading = true;
+  const noteId = `${command}-${crypto.randomUUID()}`;
+  useTranscript.getState().mutate(sessionId, (current) => {
+    current.blocks.push({
+      kind: "note",
+      id: noteId,
+      command: `/${command}`,
+      tone: "info",
+      text: "",
+      atMs: Date.now(),
+      loading: true,
     });
-  } else {
-    store.mutate(sessionId, (current) => {
-      current.blocks.push({
-        kind: "note",
-        id: noteId,
-        command: `/${command}`,
-        tone: "info",
-        text: "",
-        atMs: Date.now(),
-        loading: true,
-        refreshable: command,
-      });
-    });
-  }
+  });
   try {
     if (command === "debuginfo") {
       const data = await rpc.call<SessionDebugInfoResult>("session/debug_info", {
@@ -150,9 +136,7 @@ export async function runInspectionNote(
       useTranscript.getState().mutate(sessionId, (current) => {
         const block = current.blocks.find((item) => item.id === noteId);
         if (block?.kind === "note") {
-          block.tone = "info";
           block.loading = false;
-          block.atMs = Date.now();
           block.text = data.text;
           block.body = { kind: "debug-info", data };
         }
@@ -164,9 +148,7 @@ export async function runInspectionNote(
       useTranscript.getState().mutate(sessionId, (current) => {
         const block = current.blocks.find((item) => item.id === noteId);
         if (block?.kind === "note") {
-          block.tone = "info";
           block.loading = false;
-          block.atMs = Date.now();
           block.text = data.text;
           block.body = { kind: "session-inspect", data };
         }
@@ -174,22 +156,14 @@ export async function runInspectionNote(
     }
   } catch (error) {
     const message = t("slash.exec_failed", { name: command, error: errorText(error) });
-    let toasted = false;
     useTranscript.getState().mutate(sessionId, (current) => {
       const block = current.blocks.find((item) => item.id === noteId);
       if (block?.kind !== "note") return;
       block.loading = false;
-      // 原地刷新失败时保留已有的成功快照，用 toast 提示即可。
-      if (isRefresh && block.body && block.tone !== "error") {
-        toasted = true;
-        return;
-      }
       block.tone = "error";
-      block.atMs = Date.now();
       block.text = message;
       block.body = { kind: "plain", text: message };
     });
-    if (toasted) toast.error(message);
   }
 }
 

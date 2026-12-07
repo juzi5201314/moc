@@ -1400,7 +1400,57 @@ it.each([false, true])("中断原因与 Retry 常显，过程保持折叠，历�
   }
 });
 
-it("本地命令 Note 渲染结构化视图，支持折叠/关闭，且不隐藏上一轮 Retry 与压缩分隔条", async () => {
+it("回合完成后便签仍位于两段工作之间，折叠不改变顺序", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const view = createView(info);
+  applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+  view.blocks = [
+    { kind: "user", id: "u", text: "检查", images: [], atMs: 0 },
+    { kind: "reasoning", id: "r1", text: "前一段" },
+    { kind: "note", id: "n", command: "/session", tone: "info", text: "会话信息", atMs: 1 },
+    { kind: "reasoning", id: "r2", text: "后一段" },
+    { kind: "text", id: "t", text: "完成", startMs: 2, endMs: 2 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  const noteButton = thread.getByRole("button", { name: /\/session/ });
+  const checkOrder = () => {
+    const folds = thread.getAllByRole("button", { name: /Worked/ });
+    expect(folds).toHaveLength(2);
+    expect(
+      folds[0].compareDocumentPosition(noteButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      noteButton.compareDocumentPosition(folds[1]) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  };
+  checkOrder();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      current.running = false;
+      current.live = null;
+      current.blocks.push({ kind: "footer", id: "f", atMs: 2, finishReason: "Stop" });
+    }),
+  );
+  checkOrder();
+  expect(thread.getByRole("button", { name: /\/session/ })).toBe(noteButton);
+  expect(thread.queryByRole("button", { name: /Refresh|Dismiss/ })).toBeNull();
+  thread.unmount();
+});
+
+it("本地命令 Note 渲染结构化视图，支持折叠，且不隐藏上一轮 Retry 与压缩分隔条", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -1428,7 +1478,6 @@ it("本地命令 Note 渲染结构化视图，支持折叠/关闭，且不隐藏
       tone: "info",
       text: "Tool Usage\nedit: 10 calls",
       atMs: 3000,
-      refreshable: "debuginfo",
       body: {
         kind: "debug-info",
         data: {
@@ -1462,15 +1511,13 @@ it("本地命令 Note 渲染结构化视图，支持折叠/关闭，且不隐藏
   expect(thread.getByText("edit")).toBeTruthy();
   expect(thread.getAllByText("70.0%").length).toBeGreaterThanOrEqual(1);
   expect(thread.queryByText("Denied")).toBeNull();
-  // 折叠后隐藏表格并显示单行摘要，点击关闭从视图移除。
+  // 折叠后隐藏表格并显示单行摘要，折叠状态写回块数据（虚拟行卸载后仍保持）。
   fireEvent.click(thread.getByRole("button", { name: /\/debuginfo/ }));
   await waitFor(() => expect(thread.queryByText("edit")).toBeNull());
   expect(thread.getByText(/10 calls · 70.0% success/)).toBeTruthy();
-  fireEvent.click(thread.getByRole("button", { name: "Dismiss" }));
-  expect(thread.queryByText("/debuginfo")).toBeNull();
   expect(
-    useTranscript.getState().bySession[info.id].blocks.some((b) => b.id === "note-debug"),
-  ).toBe(false);
+    useTranscript.getState().bySession[info.id].blocks.find((b) => b.id === "note-debug"),
+  ).toMatchObject({ open: false });
   thread.unmount();
 });
 

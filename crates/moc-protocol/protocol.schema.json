@@ -4284,6 +4284,29 @@
       ],
       "type": "object"
     },
+    "LiveAssistantBlock": {
+      "additionalProperties": false,
+      "description": "尚未提交的正文或思考块；delta 中保存该块的累计全文，不合并不同身份的块。",
+      "properties": {
+        "delta": {
+          "$ref": "#/$defs/AssistantDelta"
+        },
+        "id": {
+          "type": "string"
+        },
+        "sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "sequence",
+        "delta"
+      ],
+      "type": "object"
+    },
     "LiveGuardNotice": {
       "additionalProperties": false,
       "description": "正在进行中的循环护栏或慢请求提示。",
@@ -4344,6 +4367,13 @@
         },
         "operation_id": {
           "type": "string"
+        },
+        "pending_blocks": {
+          "description": "带稳定身份的未提交块，按首次出现顺序排列。",
+          "items": {
+            "$ref": "#/$defs/LiveAssistantBlock"
+          },
+          "type": "array"
         },
         "pending_reasoning": {
           "type": "string"
@@ -4488,6 +4518,13 @@
             "$ref": "#/$defs/ToolProgressRow"
           },
           "type": "array"
+        },
+        "sequence": {
+          "default": 0,
+          "description": "首次出现的会话事件序号，用于与未提交正文/思考按原顺序恢复。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "started_at_ms": {
           "format": "uint64",
@@ -6423,6 +6460,16 @@
       "additionalProperties": false,
       "description": "一次模型响应的展示元信息。",
       "properties": {
+        "block_ids": {
+          "description": "与 message.content 对齐的稳定展示 ID，覆盖正文、思考和工具预览；其他部分为空，旧日志无此字段。",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": "array"
+        },
         "model": {
           "description": "生成该响应的模型选择器（`provider/model[:level]`）。",
           "type": "string"
@@ -9060,6 +9107,13 @@
         {
           "description": "assistant 增量。",
           "properties": {
+            "block_id": {
+              "description": "正文或思考块的稳定展示 ID，跨增量、运行态快照与最终响应保持一致。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "delta": {
               "$ref": "#/$defs/AssistantDelta",
               "description": "增量内容。"

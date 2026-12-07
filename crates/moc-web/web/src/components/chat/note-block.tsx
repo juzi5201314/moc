@@ -10,8 +10,6 @@ import {
   CircleXIcon,
   CopyIcon,
   Loader2Icon,
-  RefreshCwIcon,
-  XIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -21,7 +19,6 @@ import { FoldPanel } from "@/components/common/motion";
 import { PlainLines } from "@/components/common/plain-lines";
 import { clockTime, formatBytes, formatTokens, localDateTime } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
-import { runInspectionNote } from "@/lib/slash";
 import type { Block, NoteBlock, SkillsCompactNoteData } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
 import type {
@@ -188,20 +185,21 @@ function CollapsibleBody({ contentKey, children }: { contentKey: string; childre
   );
 }
 
-/** 本地命令便签主容器：外层灰托盘 + 内嵌净面卡，可折叠、可刷新（只读快照）、可复制、可关闭。 */
+/**
+ * 本地命令便签主容器：外层灰托盘 + 内嵌净面卡，是对话流中按触发时刻定位的只读快照，可折叠、可复制。
+ * 折叠状态写回块数据：虚拟列表卸载行后仍保持，且下一条用户消息落入时自动收起未手动切换过的便签。
+ */
 export function NoteBlockCard({ sessionId, block }: { sessionId: string; block: NoteBlock }) {
   const t = useT();
-  const [open, setOpen] = useState(true);
+  const open = block.open ?? true;
   const isError = block.tone === "error";
   const label = block.command ?? block.title ?? "Note";
   const summary = !open ? collapsedSummary(block) : undefined;
-  const dismiss = () => useTranscript.getState().dismissBlock(sessionId, block.id);
-  const refresh = block.refreshable
-    ? () => {
-        if (block.loading) return;
-        void runInspectionNote(sessionId, block.refreshable as "debuginfo" | "session", block.id);
-      }
-    : undefined;
+  const toggle = () =>
+    useTranscript.getState().mutate(sessionId, (view) => {
+      const target = view.blocks.find((item) => item.id === block.id);
+      if (target?.kind === "note") target.open = !open;
+    });
 
   return (
     <div
@@ -215,7 +213,7 @@ export function NoteBlockCard({ sessionId, block }: { sessionId: string; block: 
           type="button"
           aria-expanded={open}
           title={t("note.local_hint")}
-          onClick={() => setOpen((value) => !value)}
+          onClick={toggle}
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left transition-colors hover:text-foreground"
         >
           <span
@@ -249,41 +247,11 @@ export function NoteBlockCard({ sessionId, block }: { sessionId: string; block: 
           />
         </button>
 
-        <div
-          className={cn(
-            "flex shrink-0 items-center gap-0.5 transition-opacity duration-150",
-            block.loading
-              ? "opacity-100"
-              : "opacity-0 group-hover/note:opacity-100 group-focus-within/note:opacity-100 pointer-coarse:opacity-100",
-          )}
-        >
-          {refresh && (
-            <IconButton
-              label={t("note.refresh")}
-              size="xs"
-              disabled={block.loading}
-              className="text-text-tertiary"
-              onClick={(event) => {
-                event.stopPropagation();
-                refresh();
-              }}
-            >
-              <RefreshCwIcon className={cn(block.loading && "animate-spin")} />
-            </IconButton>
-          )}
-          {block.text.trim().length > 0 && <HeaderCopyButton text={block.text} />}
-          <IconButton
-            label={t("note.dismiss")}
-            size="xs"
-            className="text-text-tertiary"
-            onClick={(event) => {
-              event.stopPropagation();
-              dismiss();
-            }}
-          >
-            <XIcon />
-          </IconButton>
-        </div>
+        {block.text.trim().length > 0 && (
+          <div className="flex shrink-0 items-center opacity-0 transition-opacity duration-150 group-hover/note:opacity-100 group-focus-within/note:opacity-100 pointer-coarse:opacity-100">
+            <HeaderCopyButton text={block.text} />
+          </div>
+        )}
       </div>
 
       <FoldPanel open={open}>

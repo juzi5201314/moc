@@ -39,6 +39,7 @@ fn accumulates_text_and_tool_calls() {
         ],
     );
     let response = accumulator.fold(Protocol::OpenAiChat, false);
+    assert_eq!(response.content_indices, [0, 0]);
     assert_eq!(response.id.as_deref(), Some("chatcmpl-1"));
     assert_eq!(response.model.as_deref(), Some("test"));
     assert_eq!(response.finish_reason, FinishReason::ToolCalls);
@@ -265,6 +266,7 @@ fn interrupt_drops_unsigned_thinking() {
         ],
     );
     let response = accumulator.fold(Protocol::AnthropicMessages, true);
+    assert_eq!(response.content_indices, [1]);
     assert_eq!(
         response.message.content,
         vec![ContentPart::Text("正文".into())]
@@ -285,6 +287,7 @@ fn interrupt_drops_unsigned_thinking() {
         ],
     );
     let response = accumulator.fold(Protocol::AnthropicMessages, true);
+    assert_eq!(response.content_indices, [0]);
     assert_eq!(
         response.message.content,
         vec![ContentPart::Reasoning(ReasoningBlock::Text {
@@ -636,26 +639,36 @@ fn usage_is_merged_across_events() {
 }
 
 #[test]
-fn accumulator_ignores_empty_text_blocks() {
+fn accumulator_content_indices_follow_skips_and_phase_expansion() {
     let accumulator = accumulate(
-        Protocol::OpenAiChat,
+        Protocol::OpenAiResponses,
         &[
             StreamEvent::TextDelta {
-                index: 0,
+                index: 9,
                 text: String::new(),
+            },
+            StreamEvent::ResponsePhase {
+                index: 5,
+                phase: "final_answer".into(),
+            },
+            StreamEvent::TextDelta {
+                index: 5,
+                text: "答案".into(),
             },
             StreamEvent::Done {
                 finish_reason: FinishReason::Stop,
             },
         ],
     );
-    assert!(
-        accumulator
-            .fold(Protocol::OpenAiChat, false)
-            .message
-            .content
-            .is_empty()
+    let response = accumulator.fold(Protocol::OpenAiResponses, false);
+    assert_eq!(
+        response.message.content,
+        vec![
+            ContentPart::ResponsePhase("final_answer".into()),
+            ContentPart::Text("答案".into()),
+        ]
     );
+    assert_eq!(response.content_indices, [5, 5]);
 }
 
 #[test]

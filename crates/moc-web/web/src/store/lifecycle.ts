@@ -13,6 +13,7 @@ import {
   entriesToBlocks,
   historyDiffs,
   hydrateLiveOperation,
+  mergeLocalNotes,
   reconcileJobBlocks,
   type SkillsCompactNoteData,
   syncJobsSnapshot,
@@ -254,8 +255,8 @@ function applySnapshotToStores(
   const store = useTranscript.getState();
   store.ensureView(snapshot.session);
   store.mutate(sessionId, (view) => {
-    // 保留前端本地便签块（如 `/compact-skills`、`/debuginfo`），不因快照重载丢失。
-    const localNotes = view.blocks.filter((block) => block.kind === "note");
+    // 快照重建块序列时保留前端本地便签（如 `/compact-skills`、`/debuginfo`），按稳定身份放回对话流原位。
+    const previous = page ? view.blocks : undefined;
     view.info = snapshot.session;
     view.readOnly = snapshot.read_only;
     view.holder = snapshot.read_only ? (snapshot.session.lock ?? null) : null;
@@ -276,7 +277,7 @@ function applySnapshotToStores(
     }
     view.agents = nextAgents;
     hydrateLiveOperation(view, snapshot.active_operation);
-    if (localNotes.length > 0) view.blocks.push(...localNotes);
+    if (previous) view.blocks = mergeLocalNotes(previous, view.blocks);
   });
 
   useTranscript.setState((state) => {

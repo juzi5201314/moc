@@ -58,6 +58,9 @@ pub struct TextSpan {
 pub struct ResponseMeta {
     /// 生成该响应的模型选择器（`provider/model[:level]`）。
     pub model: String,
+    /// 与 message.content 对齐的稳定展示 ID，覆盖正文、思考和工具预览；其他部分为空，旧日志无此字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_ids: Vec<Option<String>>,
     /// 各正文段的流式时间窗，与 `message` 中的 Text 部分按序一一对应。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text_spans: Vec<TextSpan>,

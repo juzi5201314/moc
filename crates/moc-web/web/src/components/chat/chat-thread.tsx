@@ -354,7 +354,7 @@ function turnContainsBlock(turn: Turn | undefined, blockId: string): boolean {
   return (
     turn.texts.some((block) => block.id === blockId) ||
     turn.activity.some((block) => block.id === blockId) ||
-    Boolean(turn.notes?.some((block) => block.id === blockId))
+    turn.segments.some((segment) => segment.kind === "note" && segment.id === blockId)
   );
 }
 
@@ -821,13 +821,6 @@ const TurnView = memo(function TurnView({
           liveStartedAt={liveStartedAt}
           context={context}
         />
-      )}
-      {turn.notes && turn.notes.length > 0 && (
-        <div className="flex flex-col gap-3 pt-1">
-          {turn.notes.map((note) => (
-            <NoteBlockCard key={note.id} sessionId={context.sessionId} block={note} />
-          ))}
-        </div>
       )}
     </section>
   );
@@ -1378,11 +1371,11 @@ function AssistantTurn({
     (segment) => segment.kind === "notice" && segment.block.tone === "error",
   );
   const hasErrorNotice = Boolean(errorNotice);
-  // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白。
+  // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白（本地 Note 不算模型输出）。
   const emptyReplyNotice =
     !live &&
     !hasErrorNotice &&
-    segments.length === 0 &&
+    segments.every((segment) => segment.kind === "note") &&
     turn.texts.length === 0 &&
     Boolean(turn.footer && (finishText || turn.footer.empty));
   const hasModelOrUserTurn =
@@ -1458,6 +1451,10 @@ function AssistantTurn({
         );
       case "compaction":
         return <CompactionDivider key={segment.id} block={segment.block} />;
+      case "note":
+        return (
+          <NoteBlockCard key={segment.id} sessionId={context.sessionId} block={segment.block} />
+        );
       case "notice":
         return (
           <NoticeRow
@@ -1485,7 +1482,9 @@ function AssistantTurn({
   // 外层收起的是最后一段正文之外的全部内容；常显片段提到外层之外，内层只剩活动与中间正文。
   // 排除仅含常显片段的空工作段，避免在无中间正文时破坏 innerFlat、平白多套一层折叠。
   const inner = parts.filter((part) =>
-    part.kind === "text" ? finalIndex < 0 || part !== segments[finalIndex] : part.blocks.length > 0,
+    part.kind === "text"
+      ? finalIndex < 0 || part !== segments[finalIndex]
+      : part.kind === "work" && part.blocks.length > 0,
   );
   const innerFlat = inner.length === 1 && inner[0].kind === "work";
 
@@ -1494,59 +1493,60 @@ function AssistantTurn({
 
   // live 与完成态统一产出扁平数组：单工作段（innerFlat）在流式结束时保持同一 WorkFold key 与树位，
   // 原位触发 FoldPanel 收拢动画而不销毁重建；多段轮次则由外层 WorkFold 接管并平滑收拢。
-  const bodyNodes: ReactNode[] = live
-    ? parts.flatMap((part, index) => {
-        if (part.kind === "text") return [renderSegment(part)];
-        if (part.blocks.length === 0) return part.segments.map((segment) => renderSegment(segment));
-        const isCurrent = index === parts.length - 1;
-        return [
-          <WorkFold
-            key={part.id}
-            active={isCurrent}
-            durationMs={part.durationMs}
-            blocks={part.blocks}
-            sessionId={context.sessionId}
-            run={part}
-            startedAt={liveStartedAt}
-          >
-            {activityOf(part, isCurrent && turnMountedRef.current)}
-          </WorkFold>,
-          ...part.segments.filter(pinnedSegment).map((segment) => renderSegment(segment)),
+  // 便签所在轮次始终保持片段顺序，完成时只原位收起各工作段。
+  const bodyNodes: ReactNode[] =
+    live || parts.some((part) => part.kind === "note")
+      ? parts.flatMap((part, index) => {
+          if (part.kind !== "work") return [renderSegment(part)];
+          if (part.blocks.length === 0)
+            return part.segments.map((segment) => renderSegment(segment));
+          const isCurrent = live && index === parts.length - 1;
+          return [
+            <WorkFold
+              key={part.id}
+              active={isCurrent}
+              durationMs={part.durationMs}
+              blocks={part.blocks}
+              sessionId={context.sessionId}
+              run={part}
+              startedAt={liveStartedAt}
+            >
+              {activityOf(part, isCurrent && turnMountedRef.current)}
+            </WorkFold>,
+            ...part.segments.filter(pinnedSegment).map((segment) => renderSegment(segment)),
+          ];
+        })
+      : [
+          ...(processCount > 0
+            ? innerFlat
+              ? [
+                  <WorkFold
+                    key={(inner[0] as WorkRun).id}
+                    durationMs={durationMs}
+                    blocks={turn.activity}
+                  >
+                    {activityOf(inner[0] as WorkRun)}
+                  </WorkFold>,
+                ]
+              : [
+                  <WorkFold
+                    key={`turn-fold:${turn.id}`}
+                    autoCollapse={justFinished}
+                    durationMs={durationMs}
+                    blocks={turn.activity}
+                  >
+                    {inner.map((part) =>
+                      part.kind === "work" ? foldRun(part, true) : renderSegment(part),
+                    )}
+                  </WorkFold>,
+                ]
+            : []),
+          ...segments.flatMap((segment, index) =>
+            index === finalIndex || pinnedSegment(segment) || processCount === 0
+              ? [renderSegment(segment)]
+              : [],
+          ),
         ];
-      })
-    : [
-        ...(processCount > 0
-          ? innerFlat
-            ? [
-                <WorkFold
-                  key={(inner[0] as WorkRun).id}
-                  durationMs={durationMs}
-                  blocks={turn.activity}
-                >
-                  {activityOf(inner[0] as WorkRun)}
-                </WorkFold>,
-              ]
-            : [
-                <WorkFold
-                  key={`turn-fold:${turn.id}`}
-                  autoCollapse={justFinished}
-                  durationMs={durationMs}
-                  blocks={turn.activity}
-                >
-                  {inner.map((part) =>
-                    part.kind === "text"
-                      ? renderSegment(part)
-                      : part.blocks.length > 0 && foldRun(part, true),
-                  )}
-                </WorkFold>,
-              ]
-          : []),
-        ...segments.flatMap((segment, index) =>
-          index === finalIndex || pinnedSegment(segment) || processCount === 0
-            ? [renderSegment(segment)]
-            : [],
-        ),
-      ];
 
   return (
     <div className="group/assistant flex flex-col gap-4">
