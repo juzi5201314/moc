@@ -1,5 +1,5 @@
 // 执行轨迹：思考、工具、命令逐行排列。正文按显示档位（隐藏 / 简略 / 完整，见 lib/tool-view.ts）露出；
-// 点标题切换完整正文和收起形态，思考手动收起时只留标题。全局档位一变，行按新档位重建。
+// 点标题切换完整正文和收起形态，流式思考手动收起时只留标题，结束后非隐藏档保留单行预览。全局档位一变，行按新档位重建。
 
 import {
   AlertTriangleIcon,
@@ -321,12 +321,14 @@ function ReasoningRow({
   ) : level === "brief" && streaming ? (
     <ThinkingTail text={block.text} />
   ) : null;
+  // 流式手动收起隐藏实时尾行只留标题；思考结束后，非隐藏全局档位的折叠态恢复单行摘要预览。
+  const showSnippet = !body && !streaming && axis !== "hidden";
   return (
     <div>
       <RowHeader
         atMs={block.atMs}
         verb={verb}
-        target={body || level === "hidden" ? undefined : activitySnippet(block, 160)}
+        target={showSnippet ? activitySnippet(block, 160) : undefined}
         pulse={streaming}
         interactive={hasText}
         open={level === "full"}

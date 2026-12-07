@@ -247,7 +247,7 @@ describe("entriesToBlocks", () => {
       [],
     );
     expect(blocks.filter((block) => block.kind === "reasoning").map((block) => block.text)).toEqual(
-      ["流式摘要", "完整摘要\n\n第二段"],
+      ["流式摘要\n\n完整摘要\n\n第二段"],
     );
   });
 
@@ -1234,6 +1234,145 @@ describe("applyUpdate", () => {
     });
     expect(restored[1]).toMatchObject({ kind: "agent-message", from: "Scout", delivery: "woken" });
     expect(restored[2]).toMatchObject({ kind: "reasoning", durationMs: 2400, tokens: 512 });
+
+    // 同一次响应里连续多个不同 block_id 的思考段应合并为一块，累计完整耗时并归属整次响应的 token；
+    // 流式、快照、assistant_response_committed 回填、prompt_finished 与历史回放保持一致。
+    const multi = createView(INFO);
+    applyUpdate(multi, { type: "prompt_started", prompt_id: "p2", model: "m", at_ms: 0 }, 1000);
+    applyUpdate(
+      multi,
+      {
+        type: "assistant_delta",
+        prompt_id: "p2",
+        block_id: "resp:reasoning:0",
+        delta: { type: "reasoning", delta: "**Step 1**" },
+      },
+      1000,
+    );
+    applyUpdate(
+      multi,
+      {
+        type: "assistant_delta",
+        prompt_id: "p2",
+        block_id: "resp:reasoning:1",
+        delta: { type: "reasoning", delta: "**Step 2**" },
+      },
+      2500,
+    );
+    applyUpdate(
+      multi,
+      {
+        type: "tool_preview",
+        prompt_id: "p2",
+        preview_id: "pv2",
+        tool_call_id: null,
+        name: "read",
+        preview: { target: "fetch.ts", summary: "", body: "", language: null, truncated: false },
+      },
+      4200,
+    );
+    applyUpdate(
+      multi,
+      {
+        type: "assistant_response_committed",
+        prompt_id: "p2",
+        entry: {
+          id: "e4",
+          at_ms: 4200,
+          message: {
+            role: "Assistant",
+            content: [
+              { Reasoning: { Text: { text: "**Step 1**" } } },
+              { Reasoning: { Text: { text: "**Step 2**" } } },
+            ],
+          },
+          response: {
+            model: "m",
+            block_ids: ["resp:reasoning:0", "resp:reasoning:1"],
+            reasoning_duration_ms: 3200,
+            reasoning_tokens: 3213,
+          },
+        },
+      },
+      4250,
+    );
+    expect(multi.blocks.filter((block) => block.kind === "reasoning")).toMatchObject([
+      {
+        sourceId: "resp:reasoning:0",
+        text: "**Step 1**\n\n**Step 2**",
+        durationMs: 3200,
+        tokens: 3213,
+      },
+    ]);
+
+    const snapshot = createView(INFO);
+    hydrateLiveOperation(
+      snapshot,
+      {
+        operation_id: "op",
+        kind: "prompt",
+        phase: "running",
+        prompt_id: "p2",
+        started_at_ms: 1000,
+        reasoning_started_at_ms: 1000,
+        pending_blocks: [
+          {
+            id: "resp:reasoning:0",
+            sequence: 1,
+            delta: { type: "reasoning", delta: "**Step 1**" },
+          },
+          {
+            id: "resp:reasoning:1",
+            sequence: 2,
+            delta: { type: "reasoning", delta: "**Step 2**" },
+          },
+        ],
+        active_tools: [],
+      },
+      2500,
+    );
+    const snapshotReasoning = snapshot.blocks.filter((block) => block.kind === "reasoning");
+    expect(snapshotReasoning).toMatchObject([
+      {
+        sourceId: "resp:reasoning:0",
+        text: "**Step 1**\n\n**Step 2**",
+        startedAt: 1000,
+      },
+    ]);
+    expect(snapshotReasoning[0].durationMs).toBeUndefined();
+
+    const historyMulti = entriesToBlocks([
+      {
+        id: "e5",
+        at_ms: 4200,
+        message: {
+          role: "Assistant",
+          content: [
+            { Reasoning: { Text: { text: "**Step 1**" } } },
+            { Reasoning: { ThoughtSignature: { signature: "sig" } } },
+            { Reasoning: { Text: { text: "**Step 2**" } } },
+            { Text: "中间说明" },
+            { Reasoning: { Text: { text: "**Step 3**" } } },
+          ],
+        },
+        response: {
+          model: "m",
+          block_ids: [
+            "resp:reasoning:0",
+            null,
+            "resp:reasoning:1",
+            "resp:text:2",
+            "resp:reasoning:3",
+          ],
+          reasoning_duration_ms: 3200,
+          reasoning_tokens: 3213,
+        },
+      },
+    ]);
+    expect(historyMulti.filter((block) => block.kind === "reasoning")).toMatchObject([
+      { sourceId: "resp:reasoning:0", text: "**Step 1**\n\n**Step 2**" },
+      { sourceId: "resp:reasoning:3", text: "**Step 3**", durationMs: 3200, tokens: 3213 },
+    ]);
   });
 
   it("瞬态慢请求提醒原地更新并在输出/重试时自动清除，同回合重试清理旧终态错误", () => {

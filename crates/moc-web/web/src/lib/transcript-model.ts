@@ -231,7 +231,9 @@ export type LiveTurn = {
   startedAt: number;
   /** 当前一轮生成的思考块与正文块 id；首个增量到达时才创建。 */
   reasoningId?: string;
-  /** 本轮生成最近创建的思考块 id；不受 `tool_preview` 清空，供末尾 `usage` 回填思考 token。 */
+  /** 当前开放思考块最近一次追加的 block_id；同响应跨段合并时判断是否补段落空行。 */
+  reasoningSourceId?: string;
+  /** 本轮生成最近创建的思考块 id；不受 `tool_preview` / `closeReasoning` 清空，供末尾 `usage` 回填思考 token。 */
   lastReasoningId?: string;
   textId?: string;
   /** 尚未见到非空白字符的前导文本缓冲；只有真正落出可见字符才建正文块，避免纯空白切碎工作段。 */
@@ -375,6 +377,39 @@ export function messageAttachments(message: Message): UserAttachment[] {
     const attachment = parseAttachment(part.Text);
     return attachment ? [attachment] : [];
   });
+}
+
+/** 相邻思考段以双换行拼接，避免 `**A**` 与 `**B**` 直接粘连破坏 Markdown。 */
+function joinReasoningSegment(existing: string, incoming: string): string {
+  if (!incoming) return existing;
+  if (!existing) return incoming;
+  const trailing = existing.endsWith("\n\n") ? 2 : existing.endsWith("\n") ? 1 : 0;
+  const leading = incoming.startsWith("\n\n") ? 2 : incoming.startsWith("\n") ? 1 : 0;
+  const missing = Math.max(0, 2 - (trailing + leading));
+  return missing > 0 ? `${existing}${"\n".repeat(missing)}${incoming}` : existing + incoming;
+}
+
+/** 按可见正文/工具边界归并消息中的连续思考段，供 prompt_finished 权威对账。 */
+function collectReasoningSegments(content: readonly ContentPart[]): string[] {
+  const segments: string[] = [];
+  let open = false;
+  for (const part of content) {
+    if ("Reasoning" in part) {
+      const text = reasoningText(part);
+      if (!text) continue;
+      if (open && segments.length > 0) {
+        segments[segments.length - 1] = joinReasoningSegment(segments[segments.length - 1], text);
+      } else {
+        segments.push(text);
+        open = true;
+      }
+    } else if ("Text" in part) {
+      if (part.Text.trim()) open = false;
+    } else if ("ToolCall" in part) {
+      open = false;
+    }
+  }
+  return segments;
 }
 
 export function reasoningText(part: ContentPart): string {
@@ -715,15 +750,20 @@ export function entriesToBlocks(
           if ("Reasoning" in part) {
             const text = reasoningText(part);
             if (text) {
-              const block: Extract<Block, { kind: "reasoning" }> = {
-                kind: "reasoning",
-                id: nextId(),
-                sourceId,
-                text,
-                atMs: entry.at_ms,
-              };
-              lastReasoning = block;
-              blocks.push(block);
+              // 同一次响应中未被正文/工具隔开的连续思考段合并展示，保持耗时与 token 归属一致。
+              if (lastReasoning && blocks.at(-1) === lastReasoning) {
+                lastReasoning.text = joinReasoningSegment(lastReasoning.text, text);
+              } else {
+                const block: Extract<Block, { kind: "reasoning" }> = {
+                  kind: "reasoning",
+                  id: nextId(),
+                  sourceId,
+                  text,
+                  atMs: entry.at_ms,
+                };
+                lastReasoning = block;
+                blocks.push(block);
+              }
             }
           } else if ("Text" in part) {
             if (!part.Text) continue;
@@ -1048,6 +1088,15 @@ function liveBlock(
   return block;
 }
 
+function findLiveReasoning(view: SessionView): Extract<Block, { kind: "reasoning" }> | undefined {
+  const block =
+    liveBlock(view, "reasoning") ??
+    (view.live?.lastReasoningId
+      ? view.blocks.findLast((item) => item.id === view.live?.lastReasoningId)
+      : undefined);
+  return block?.kind === "reasoning" ? block : undefined;
+}
+
 function closeReasoning(view: SessionView, now: number) {
   const live = view.live;
   if (!live?.reasoningId) return;
@@ -1059,6 +1108,9 @@ function closeReasoning(view: SessionView, now: number) {
   ) {
     block.durationMs = now - block.startedAt;
   }
+  live.reasoningId = undefined;
+  live.reasoningIndex = undefined;
+  live.reasoningSourceId = undefined;
 }
 
 function trackLiveBlock(view: SessionView, id: string): void {
@@ -1150,6 +1202,24 @@ function reconcileGenerationText(
   return true;
 }
 
+/** 权威思考覆盖：分段数一致时逐段对账，否则保留前缀并回填末段。 */
+function reconcileGenerationReasoning(view: SessionView, segments: readonly string[]): boolean {
+  const ids = new Set(view.live?.generationBlockIds ?? []);
+  const blocks = view.blocks.filter(
+    (block): block is Extract<Block, { kind: "reasoning" }> =>
+      block.kind === "reasoning" && ids.has(block.id),
+  );
+  if (blocks.length === 0) return false;
+  if (blocks.length === segments.length) {
+    for (let index = 0; index < blocks.length; index++) {
+      blocks[index].text = segments[index];
+    }
+    return true;
+  }
+  const combined = segments.reduce(joinReasoningSegment, "");
+  return reconcileGenerationText(view, "reasoning", combined);
+}
+
 /** 只处理模型直发的临时预览；已开始执行的工具及其子调用保持原位。 */
 function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] = []): void {
   const mapping = new Map(calls.map((call) => [call.preview_id, call.tool_call_id]));
@@ -1222,6 +1292,16 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
             }
           }
         }
+        const resp = update.entry.response;
+        const reasoning = resp ? findLiveReasoning(view) : undefined;
+        if (reasoning && resp) {
+          if (resp.reasoning_tokens != null && resp.reasoning_tokens > 0) {
+            reasoning.tokens = resp.reasoning_tokens;
+          }
+          if (reasoning.durationMs === undefined && resp.reasoning_duration_ms != null) {
+            reasoning.durationMs = resp.reasoning_duration_ms;
+          }
+        }
       } else {
         const already = view.blocks.some(
           (block) =>
@@ -1263,6 +1343,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       live.mcpConnecting = undefined;
       live.reasoningId = undefined;
       live.reasoningIndex = undefined;
+      live.reasoningSourceId = undefined;
       live.lastReasoningId = undefined;
       live.textId = undefined;
       live.textIndex = undefined;
@@ -1288,6 +1369,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         live.pendingText = undefined;
         live.reasoningId = undefined;
         live.reasoningIndex = undefined;
+        live.reasoningSourceId = undefined;
         live.lastReasoningId = undefined;
         live.usage = undefined;
         live.generationBlockIds = [];
@@ -1323,40 +1405,45 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       if (delta.type === "usage") {
         live.usage = delta.usage;
         // 只回填本次响应自己的思考块：没有思考块的响应（上游可能报 0）不动上一块；
-        // tool_preview 清空 reasoningId 后仍通过 lastReasoningId 找到本次响应的思考块。
-        const reasoning =
-          liveBlock(view, "reasoning") ??
-          (live.lastReasoningId
-            ? view.blocks.findLast((block) => block.id === live.lastReasoningId)
-            : undefined);
-        if (reasoning?.kind === "reasoning" && delta.usage.reasoning_tokens) {
+        // tool_preview / closeReasoning 清空 reasoningId 后仍通过 lastReasoningId 找到本次响应的思考块。
+        const reasoning = findLiveReasoning(view);
+        if (reasoning && delta.usage.reasoning_tokens) {
           reasoning.tokens = delta.usage.reasoning_tokens;
         }
       } else if (delta.type === "reasoning") {
         clearTransientNotice(view, update.prompt_id);
-        let block = liveBlock(view, "reasoning", update.block_id ?? undefined);
-        if (block?.kind !== "reasoning") {
+        const sourceId = update.block_id ?? undefined;
+        const block = liveBlock(view, "reasoning");
+        if (block?.kind === "reasoning" && block.durationMs === undefined) {
+          // 同一响应内连续的思考块合并为一条，跨 block_id 时补段落空行，保持首个 sourceId 不变。
+          const newPart =
+            sourceId !== undefined &&
+            live.reasoningSourceId !== undefined &&
+            sourceId !== live.reasoningSourceId;
+          block.text = newPart
+            ? joinReasoningSegment(block.text, delta.delta)
+            : block.text + delta.delta;
+          if (sourceId !== undefined) live.reasoningSourceId = sourceId;
+        } else {
           closeReasoning(view, now);
           const id = nextId(view);
           view.blocks.push({
             kind: "reasoning",
             id,
-            sourceId: update.block_id ?? undefined,
-            text: "",
+            sourceId,
+            text: delta.delta,
             startedAt: now,
             atMs: now,
           });
           live.reasoningId = id;
           live.reasoningIndex = view.blocks.length - 1;
+          live.reasoningSourceId = sourceId;
           live.lastReasoningId = id;
           trackLiveBlock(view, id);
-          block = view.blocks.at(-1);
         }
-        if (block?.kind === "reasoning") block.text += delta.delta;
       } else if (delta.type === "text") {
         if (!delta.delta) break;
         clearTransientNotice(view, update.prompt_id);
-        closeReasoning(view, now);
         const block = liveBlock(view, "text", update.block_id ?? undefined);
         if (block?.kind !== "text") {
           const pending =
@@ -1369,6 +1456,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
             live.pendingTextSourceId = update.block_id ?? undefined;
             break;
           }
+          closeReasoning(view, now);
           live.pendingText = undefined;
           const id = nextId(view);
           view.blocks.push({
@@ -1384,6 +1472,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           trackLiveBlock(view, id);
           break;
         }
+        closeReasoning(view, now);
         block.text += delta.delta;
         block.endMs = now;
       }
@@ -1555,17 +1644,22 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       // 最后一轮的正文与思考以权威 message 为准；纯空白（如工具前换行）不作为正文块落入对话流。
       const rawText = messageText(update.message);
       const text = rawText.trim() ? rawText : "";
-      const reasoning = update.message.content.map(reasoningText).join("");
+      const reasoningSegments = collectReasoningSegments(update.message.content);
       if (live) {
         if (!reconcileGenerationText(view, "text", text) && text) {
           const id = nextId(view);
           view.blocks.push({ kind: "text", id, text, startMs: now, endMs: now });
           live.generationBlockIds.push(id);
         }
-        if (reasoning && !reconcileGenerationText(view, "reasoning", reasoning)) {
-          const id = nextId(view);
-          view.blocks.push({ kind: "reasoning", id, text: reasoning, atMs: now });
-          live.generationBlockIds.push(id);
+        if (
+          reasoningSegments.length > 0 &&
+          !reconcileGenerationReasoning(view, reasoningSegments)
+        ) {
+          for (const segment of reasoningSegments) {
+            const id = nextId(view);
+            view.blocks.push({ kind: "reasoning", id, text: segment, atMs: now });
+            live.generationBlockIds.push(id);
+          }
         }
       } else if (text) {
         view.blocks.push({ kind: "text", id: nextId(view), text, startMs: now, endMs: now });
@@ -1947,10 +2041,16 @@ export function hydrateLiveOperation(
   );
   for (const tool of items) {
     if ("delta" in tool) {
+      const at =
+        tool.delta.type === "reasoning" &&
+        !live.lastReasoningId &&
+        op.reasoning_started_at_ms != null
+          ? op.reasoning_started_at_ms
+          : now;
       applyUpdate(
         view,
         { type: "assistant_delta", prompt_id: promptId, block_id: tool.id, delta: tool.delta },
-        now,
+        at,
       );
       continue;
     }
