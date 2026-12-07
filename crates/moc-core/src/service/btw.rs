@@ -97,7 +97,8 @@ async fn run_inner(
         ));
     }
     let files = inner.project_context_files(&params.session_id, &cwd).await;
-    let system = crate::system_prompt::build_btw(&config, &model, &cwd, &files);
+    let system =
+        crate::system_prompt::build_btw(&config, &model, &cwd, &files, &op.capabilities.frontend);
     let mut base = system.messages;
     base.extend(messages.into_iter().map(|message| {
         compact::replay::repair_tool_history(textualize_tools(message), Some(&model))

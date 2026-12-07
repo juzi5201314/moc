@@ -266,6 +266,7 @@ pub(super) async fn run_prompt_locked(
         &plugin_prompt,
         subagent_prompt.as_ref().map(|prompt| prompt.block.as_str()),
         webui,
+        &effective_caps.frontend,
         web_widgets,
         web_sketches,
     );

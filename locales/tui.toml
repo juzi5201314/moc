@@ -1059,8 +1059,8 @@ rendering_chart = { zh = "Rendering chart…", en = "Rendering chart…" }
 ref_links = { zh = "References:", en = "References:" }
 more_links_fmt = { zh = "▸ %{count} more links", en = "▸ %{count} more links" }
 collapse_links = { zh = "▾ Collapse links", en = "▾ Collapse links" }
-widget_placeholder = { zh = "[Widget：%{title} - 仅可在 WebUI 中预览，共 %{lines} 行]", en = "[Widget: %{title} - preview in WebUI only, %{lines} lines]" }
-widget_placeholder_untitled = { zh = "[Widget - 仅可在 WebUI 中预览，共 %{lines} 行]", en = "[Widget - preview in WebUI only, %{lines} lines]" }
+widget_placeholder = { zh = "[Widget：%{title} - TUI 不支持预览，共 %{lines} 行]", en = "[Widget: %{title} - preview is not supported in TUI, %{lines} lines]" }
+widget_placeholder_untitled = { zh = "[Widget - TUI 不支持预览，共 %{lines} 行]", en = "[Widget - preview is not supported in TUI, %{lines} lines]" }
 
 [tui.subagent]
 title = { zh = "Subagents", en = "Subagents" }

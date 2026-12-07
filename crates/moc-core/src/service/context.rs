@@ -254,6 +254,7 @@ async fn snapshot(
         &plugin_prompt,
         subagent.as_ref().map(|p| p.block.as_str()),
         webui,
+        ctx.client().frontend.as_str(),
         web_widgets,
         web_sketches,
     );

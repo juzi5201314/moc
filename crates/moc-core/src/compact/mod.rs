@@ -201,6 +201,7 @@ pub(crate) async fn model_context(
         &plugin_prompt,
         subagent.as_ref().map(|prompt| prompt.block.as_str()),
         webui,
+        &effective_caps.frontend,
         web_widgets,
         web_sketches,
     );

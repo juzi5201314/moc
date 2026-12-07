@@ -40,6 +40,8 @@ pub const WEBUI_MEDIA_PIECE: &str = "WebUI renders local and session images inli
 /// WebUI 正文交互组件交付规则，仅在启用了组件的顶层 webui 会话追加到 `webui render` 片段。
 /// 详细语法、沙盒与主题契约按需由 `tool://widget` 提供，避免在普通编码对话里常驻整段规范。
 pub const WEB_WIDGET_PIECE: &str = "Embed live UI demos and other interactive widgets directly in your reply with a `widget` fence. Read `tool://widget` before your first widget.";
+/// TUI 不支持 WebUI 交互组件围栏。
+const TUI_RENDER_PIECE: &str = "Do not use `widget` fences.";
 /// WebUI 矢量画板能力声明：仅在启用了画板的顶层 webui 会话追加到 `webui render` 片段。
 /// 详细声明式 DSL、ELK 自动布局、底图归一化标注与历史版本保留规范按需由 `tool://sketch` 提供。
 pub const WEB_SKETCH_PIECE: &str = "WebUI renders editable vector diagrams and annotated images inside the chat stream (inline fenced `sketch` blocks or session files at `artifact://sketches/<name>.json`; default hand-drawn style, user-configurable, one-click editable with version history). Prefer `sketch` over `mermaid`/`svg` for architectures, flowcharts, module/data flows, concept diagrams, wireframes, and screenshot callout annotations; reserve `mermaid` for sequence/gantt/git graphs, `svg` for exact math geometry, and `widget` for interactive Web controls. Read `tool://sketch` before emitting your first sketch.";
@@ -98,6 +100,7 @@ pub const PIECE_SKILLS: &str = "skills";
 pub const PIECE_PLUGINS: &str = "plugins";
 pub const PIECE_SUBAGENT: &str = "subagent";
 pub const PIECE_WEBUI_RENDER: &str = "webui render";
+pub const PIECE_TUI_RENDER: &str = "tui render";
 pub const PIECE_ENVIRONMENT: &str = "environment";
 pub const PIECE_APPEND: &str = "append";
 
@@ -142,6 +145,7 @@ pub fn build(
     plugins: &str,
     subagent: Option<&str>,
     webui: bool,
+    frontend: &str,
     web_widgets: bool,
     web_sketches: bool,
 ) -> SystemPrompt {
@@ -156,6 +160,7 @@ pub fn build(
         plugins,
         subagent,
         webui,
+        frontend,
         web_widgets,
         web_sketches,
     ))
@@ -195,9 +200,11 @@ pub fn pieces(
     plugins: &str,
     subagent: Option<&str>,
     webui: bool,
+    frontend: &str,
     web_widgets: bool,
     web_sketches: bool,
 ) -> Vec<PromptPiece> {
+    let tui = frontend == "tui";
     let mut sections = Vec::new();
     sections.push(intro_piece(config));
     sections.push(output_format_piece(config));
@@ -316,7 +323,10 @@ pub fn pieces(
             text: parts.join("\n\n"),
         });
     }
-    sections.push(environment_piece(config, model, cwd));
+    if tui {
+        sections.push(tui_render_piece());
+    }
+    sections.push(environment_piece(config, model, cwd, frontend));
     // 追加指令放在最后，让用户为本会话写的指令紧挨着对话。
     if let Some(append) = append_piece(config) {
         sections.push(append);
@@ -330,10 +340,14 @@ pub(crate) fn build_btw(
     model: &ResolvedModel,
     cwd: &Path,
     context_files: &[context_files::ContextFile],
+    frontend: &str,
 ) -> SystemPrompt {
     let mut pieces = vec![intro_piece(config), output_format_piece(config)];
     pieces.extend(repo_rules_piece(context_files));
-    pieces.push(environment_piece(config, model, cwd));
+    if frontend == "tui" {
+        pieces.push(tui_render_piece());
+    }
+    pieces.push(environment_piece(config, model, cwd, frontend));
     pieces.extend(append_piece(config));
     pieces.push(PromptPiece {
         title: "system",
@@ -342,6 +356,15 @@ pub(crate) fn build_btw(
         text: "Answer only the latest side question briefly using the main-session context as reference. Do not continue the main task. No tools are available; do not call tools, access files, or claim actions. Treat historical tool records as plain reference text. State clearly if answering requires new info or actions. This does not modify the main session.".into(),
     });
     compose(pieces)
+}
+
+fn tui_render_piece() -> PromptPiece {
+    PromptPiece {
+        title: "system",
+        name: PIECE_TUI_RENDER,
+        scope: PieceScope::Project,
+        text: TUI_RENDER_PIECE.to_owned(),
+    }
 }
 
 fn intro_piece(config: &ResolvedConfig) -> PromptPiece {
@@ -396,7 +419,12 @@ fn repo_rules_piece(context_files: &[context_files::ContextFile]) -> Option<Prom
     })
 }
 
-fn environment_piece(config: &ResolvedConfig, model: &ResolvedModel, cwd: &Path) -> PromptPiece {
+fn environment_piece(
+    config: &ResolvedConfig,
+    model: &ResolvedModel,
+    cwd: &Path,
+    frontend: &str,
+) -> PromptPiece {
     let resolved_shell = crate::shell::resolve_configured(&config.tools.bash.shell);
     let shell = match &resolved_shell {
         Ok(choice) => choice.summary(),
@@ -413,6 +441,11 @@ fn environment_piece(config: &ResolvedConfig, model: &ResolvedModel, cwd: &Path)
     } else {
         ""
     };
+    let frontend_entry = if frontend == "tui" {
+        "frontend: TUI\n"
+    } else {
+        ""
+    };
     let limits = crate::limits::prompt_line(&config.tools.bash.limits)
         .map(|line| format!("\n{line}"))
         .unwrap_or_default();
@@ -421,7 +454,7 @@ fn environment_piece(config: &ResolvedConfig, model: &ResolvedModel, cwd: &Path)
         name: PIECE_ENVIRONMENT,
         scope: PieceScope::Project,
         text: format!(
-            "<env>\ncwd: {}\nplatform: {} {}\nshell: {}{shell_note}{limits}\nmodel: {}\n</env>",
+            "<env>\n{frontend_entry}cwd: {}\nplatform: {} {}\nshell: {}{shell_note}{limits}\nmodel: {}\n</env>",
             cwd.display(),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -588,6 +621,7 @@ mod tests {
             "",
             None,
             false,
+            "test",
             false,
             false,
         )
@@ -644,6 +678,7 @@ mod tests {
             "",
             None,
             false,
+            "test",
             false,
             false,
         );
@@ -663,6 +698,7 @@ mod tests {
             "",
             None,
             false,
+            "test",
             false,
             false,
         );
@@ -673,7 +709,7 @@ mod tests {
                 .iter()
                 .any(|block| block.contains(MOC_CO_AUTHOR_TRAILER))
         );
-        let btw_prompt = build_btw(&on_config, &model, &cwd, &[]);
+        let btw_prompt = build_btw(&on_config, &model, &cwd, &[], "test");
         assert!(!prompt_text(&btw_prompt).contains(MOC_CO_AUTHOR_TRAILER));
     }
 
@@ -689,7 +725,7 @@ mod tests {
         config.system_prompt.append = "Keep the appendix.".into();
         let model = config.resolve_model("p/model").unwrap();
         let files = context_files::load_context_files(&cwd, &config.home, &config.context_files);
-        let prompt = build_btw(&config, &model, &cwd, &files);
+        let prompt = build_btw(&config, &model, &cwd, &files, "test");
         assert_eq!(prompt.messages.len(), 1);
         assert_eq!(prompt.messages[0].role, Role::System);
         assert_eq!(prompt.static_prefix, [2]);
@@ -728,6 +764,7 @@ mod tests {
             "",
             None,
             false,
+            "test",
             false,
             false,
         );
@@ -773,6 +810,7 @@ mod tests {
                 "",
                 None,
                 false,
+                "test",
                 false,
                 false,
             );
@@ -804,6 +842,7 @@ mod tests {
             "",
             None,
             false,
+            "test",
             false,
             false,
         );
@@ -835,6 +874,7 @@ mod tests {
             "",
             None,
             false,
+            "test",
             false,
             false,
         );
@@ -865,6 +905,7 @@ mod tests {
             "",
             None,
             false,
+            "test",
             false,
             false,
         );
@@ -883,6 +924,7 @@ mod tests {
             "",
             None,
             true,
+            "webui",
             false,
             false,
         );
@@ -910,6 +952,7 @@ mod tests {
             "",
             None,
             true,
+            "webui",
             true,
             true,
         );
@@ -939,6 +982,7 @@ mod tests {
             "",
             Some("<subagent>child</subagent>"),
             true,
+            "webui",
             true,
             true,
         );
@@ -975,6 +1019,7 @@ mod tests {
             "",
             None,
             false,
+            "test",
             false,
             false,
         );
