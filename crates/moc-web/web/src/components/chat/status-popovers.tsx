@@ -164,7 +164,7 @@ export function ContextRing({
                     stroke="currentColor"
                     strokeWidth={1.5}
                     strokeLinecap="round"
-                    className="text-foreground"
+                    className="text-warn"
                   />
                 )}
               </svg>
