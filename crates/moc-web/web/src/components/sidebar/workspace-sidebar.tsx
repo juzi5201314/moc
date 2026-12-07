@@ -53,7 +53,7 @@ import {
 import { openWorkflowRunsTab } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { type DropEdge, moveSessionId, useSessionMeta } from "@/store/session-meta";
-import { allSessions, groupWorkspaces, useSessions } from "@/store/sessions";
+import { groupWorkspaces, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { attentionCount, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
@@ -213,6 +213,7 @@ export function WorkspaceSidebar() {
   const workspaces = usePrefs((state) => state.workspaces);
   const orderByCwd = useSessionMeta((state) => state.orderByCwd);
   const workspaceOrder = useSessionMeta((state) => state.workspaceOrder);
+  const recentWorkspaces = useSessionMeta((state) => state.recentWorkspaces);
   const expandedWorkspaces = useLayout((state) => state.expandedWorkspaces);
   const active = useTabs((state) => state.active);
 
@@ -280,8 +281,15 @@ export function WorkspaceSidebar() {
 
   const groups = useMemo(
     () =>
-      groupWorkspaces(allSessions({ list, extra }), workspaces, query, orderByCwd, workspaceOrder),
-    [list, extra, workspaces, query, orderByCwd, workspaceOrder],
+      groupWorkspaces(
+        [...Object.values(extra), ...list],
+        workspaces,
+        query,
+        orderByCwd,
+        workspaceOrder,
+        recentWorkspaces,
+      ),
+    [list, extra, workspaces, query, orderByCwd, workspaceOrder, recentWorkspaces],
   );
   const groupCwds = groups.map((group) => group.cwd);
   const canDragWorkspaces = !query.trim() && groups.length > 1;

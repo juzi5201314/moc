@@ -37,7 +37,6 @@ import {
   syncEntryIds,
 } from "./lifecycle";
 import { usePanel } from "./panel";
-import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
 import { isSessionSyncing } from "./subscriptions";
 import { useTabs } from "./tabs";
@@ -47,6 +46,8 @@ import { dispatchPaused, useUi } from "./ui";
 export type SendOptions = {
   mode?: PromptMode;
   echo?: boolean;
+  /** 计划执行等自动生成的提示不算用户手动发送的新消息。 */
+  automatic?: boolean;
   /** 还没有服务端路径的文件（草稿会话里选的本地文件）：建出会话后先上传再发送；
    * 上传失败时把 `draft` 恢复进输入框。 */
   uploads?: { files: ComposerFile[]; draft: Draft };
@@ -264,8 +265,7 @@ export async function sendPrompt(
     useTranscript.getState().localUser(target, text, images, attachments);
   }
   ensureListed(target);
-  // 自己发消息才上提；后台输出与标题生成不动手动顺序，避免列表自己跳。
-  useSessionMeta.getState().bumpSession(target);
+  if (!options.automatic) useSessions.getState().bumpSession(target);
   await ownPrompt(target, async (reportError) => {
     try {
       await rpc.call<PromptResult>("session/prompt", {
@@ -396,6 +396,8 @@ export async function approvePlan(
   }
   if (action === "execute_new_session") await openSession(result.session_id);
   if (!result.started_operation_id && result.auto_prompt) {
-    void sendPrompt(result.session_id, [{ type: "text", text: result.auto_prompt }]);
+    void sendPrompt(result.session_id, [{ type: "text", text: result.auto_prompt }], {
+      automatic: true,
+    });
   }
 }

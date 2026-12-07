@@ -1,17 +1,19 @@
 import { afterEach, expect, it } from "vitest";
-import { SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
+import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
 
 afterEach(() => {
   localStorage.removeItem(SESSION_ORDER_KEY);
-  useSessionMeta.setState({ orderByCwd: {}, unread: {}, workspaceOrder: [] });
+  localStorage.removeItem(RECENT_WORKSPACES_KEY);
+  useSessionMeta.setState({ orderByCwd: {}, unread: {}, workspaceOrder: [], recentWorkspaces: [] });
 });
 
-it("发消息上提：已排序会话移到所在工作区最前并持久化，未排序或已在最前时不变", () => {
+it("活动上提会话和自动工作区顺序，保持其余位置并持久化", () => {
   useSessionMeta.setState({
     orderByCwd: { "/repo/a": ["s-1", "s-2", "s-3"], "/repo/b": ["s-4", "s-5"] },
+    recentWorkspaces: ["/repo/b", "/repo/a"],
   });
 
-  useSessionMeta.getState().bumpSession("s-3");
+  useSessionMeta.getState().bumpSession("/repo/a", "s-3");
   expect(useSessionMeta.getState().orderByCwd).toEqual({
     "/repo/a": ["s-3", "s-1", "s-2"],
     "/repo/b": ["s-4", "s-5"],
@@ -21,8 +23,11 @@ it("发消息上提：已排序会话移到所在工作区最前并持久化，�
     "/repo/b": ["s-4", "s-5"],
   });
 
-  const before = useSessionMeta.getState().orderByCwd;
-  useSessionMeta.getState().bumpSession("s-3");
-  useSessionMeta.getState().bumpSession("s-unknown");
-  expect(useSessionMeta.getState().orderByCwd).toBe(before);
+  expect(JSON.parse(localStorage.getItem(RECENT_WORKSPACES_KEY) ?? "[]")).toEqual([
+    "/repo/a",
+    "/repo/b",
+  ]);
+  const before = useSessionMeta.getState();
+  before.bumpSession("/repo/a", "s-3");
+  expect(useSessionMeta.getState()).toBe(before);
 });

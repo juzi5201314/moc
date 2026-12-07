@@ -55,6 +55,7 @@ import {
   setSessionModel,
   setSessionPermission,
 } from "./lifecycle";
+import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
 import { allSessions, useSessions } from "./sessions";
 import { resetSubscriptionsForTest } from "./subscriptions";
 import { useTabs } from "./tabs";
@@ -86,6 +87,9 @@ const previous: SessionInfo = {
 afterEach(() => {
   resetSubscriptionsForTest();
   useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
+  useSessionMeta.setState({ orderByCwd: {}, recentWorkspaces: [] });
+  localStorage.removeItem(SESSION_ORDER_KEY);
+  localStorage.removeItem(RECENT_WORKSPACES_KEY);
   useTabs.setState({ active: null, open: [] });
   useTranscript.setState({ bySession: {} });
   useComposer.setState({ drafts: {}, pending: {} });
@@ -95,6 +99,24 @@ afterEach(() => {
   prefsMock.state.permission = "full";
   vi.clearAllMocks();
   vi.mocked(prefsMock.state.set).mockImplementation(prefsMock.update);
+});
+
+it("侧栏在手动发送时上提会话，自动生成的提示保持原位", async () => {
+  const newer = { ...previous, id: "newer", updated_at_ms: 10 };
+  vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/list") return { sessions: [newer, previous] };
+    if (method === "session/prompt") return {};
+    if (method === "session/history") return { type: "page", page: { entries: [] } };
+    throw new Error(`未预期的请求 ${method}`);
+  });
+  await useSessions.getState().refresh();
+  useTranscript.getState().ensureView(previous);
+  const order = () => useSessionMeta.getState().orderByCwd[previous.cwd];
+
+  await sendPrompt(previous.id, [{ type: "text", text: "自动执行计划" }], { automatic: true });
+  expect(order()).toEqual([newer.id, previous.id]);
+  await sendPrompt(previous.id, [{ type: "text", text: "新的手动消息" }]);
+  expect(order()).toEqual([previous.id, newer.id]);
 });
 
 it("回退编辑保留图片及文件引用，重发时仍包含附件", async () => {

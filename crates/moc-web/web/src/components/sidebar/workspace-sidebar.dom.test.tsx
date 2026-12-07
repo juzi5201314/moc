@@ -10,6 +10,7 @@ import { useImagePlayground } from "@/store/image-playground";
 import { useLayout } from "@/store/layout";
 import { usePrefs } from "@/store/prefs";
 import {
+  RECENT_WORKSPACES_KEY,
   SESSION_ORDER_KEY,
   SESSION_UNREAD_KEY,
   useSessionMeta,
@@ -39,10 +40,11 @@ afterEach(() => {
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(SESSION_UNREAD_KEY);
   localStorage.removeItem(WORKSPACE_ORDER_KEY);
+  localStorage.removeItem(RECENT_WORKSPACES_KEY);
   localStorage.removeItem("moc-web-layout-v4");
   useLayout.setState(initialLayout, true);
   usePrefs.setState(initialPrefs, true);
-  useSessionMeta.setState({ orderByCwd: {}, unread: {}, workspaceOrder: [] });
+  useSessionMeta.setState({ orderByCwd: {}, unread: {}, workspaceOrder: [], recentWorkspaces: [] });
   useWorkflow.setState(initial, true);
   useSessions.setState(initialSessions, true);
   useTabs.setState(initialTabs, true);
@@ -385,11 +387,10 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   fireEvent.drop(row1After);
   expect(titles()).toEqual(["会话 3", "会话 1", "会话 4", "会话 2"]);
 
-  // 删除与 prune 自动裁剪失效 ID，工作区剩余 <=1 条自定义项时回收整个 key。
+  // 删除与列表刷新会裁剪失效 ID，保留仍显示的会话顺序。
   act(() => {
     useSessions.getState().remove("s-3");
     useSessionMeta.getState().prune(
-      new Set(["s-4", "s-1"]),
       new Map([
         ["s-4", "/repo/moc"],
         ["s-1", "/repo/moc"],
@@ -402,8 +403,10 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   act(() => {
     useSessions.getState().remove("s-4");
   });
-  expect(localStorage.getItem(SESSION_ORDER_KEY)).toBeNull();
-  expect(useSessionMeta.getState().orderByCwd).toEqual({});
+  expect(useSessionMeta.getState().orderByCwd).toEqual({ "/repo/moc": ["s-1"] });
+  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
+    "/repo/moc": ["s-1"],
+  });
 });
 
 it("工作区可整组拖动排序，顺序持久化、新工作区置顶，且可重置", async () => {

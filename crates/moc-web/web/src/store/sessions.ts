@@ -11,7 +11,7 @@ import type {
   SessionPermission,
   SessionStatusSummary,
 } from "@/protocol/types";
-import { applyManualOrder, applySessionOrder, useSessionMeta } from "./session-meta";
+import { applyStoredOrder, useSessionMeta } from "./session-meta";
 import { isViewingSession } from "./tabs";
 
 /** 本地草稿会话的参数；权限默认沿用上次记忆（初始 `full`），不存在 Default 态。 */
@@ -32,7 +32,6 @@ export type Workspace = {
   name: string;
   /** 顶层会话（子代理会话挂在父会话的检查面板里） */
   sessions: SessionInfo[];
-  updatedAt: number;
 };
 
 export type SessionsState = {
@@ -48,6 +47,7 @@ export type SessionsState = {
   applyStatus: (summary: SessionStatusSummary) => void;
   mergeStatuses: (summaries: SessionStatusSummary[]) => void;
   upsert: (info: SessionInfo) => void;
+  bumpSession: (id: string) => void;
   /** 仅更新列表或 extra 中已存在的会话，不把空会话重新插进侧栏。 */
   patch: (info: SessionInfo) => void;
   patchTitle: (id: string, title: string) => void;
@@ -74,6 +74,36 @@ function mergeStatusMap(
   return next ?? current;
 }
 
+function findSession(
+  state: Pick<SessionsState, "list" | "extra">,
+  id: string,
+): SessionInfo | undefined {
+  return state.extra[id] ?? state.list.find((session) => session.id === id);
+}
+
+function recordWorkFinished(
+  session: SessionInfo | undefined,
+  previous: SessionStatusSummary | undefined,
+  current: SessionStatusSummary,
+): void {
+  if (
+    !session ||
+    session.parent_session_id ||
+    !previous ||
+    previous.version >= current.version ||
+    (previous.active_operation_kind !== "prompt" && previous.active_operation_kind !== "retry") ||
+    previous.active_operation_id === current.active_operation_id ||
+    current.state === "deleted"
+  ) {
+    return;
+  }
+
+  // 全局摘要也覆盖已离开或从未打开的顶层会话。
+  const meta = useSessionMeta.getState();
+  meta.bumpSession(session.cwd, session.id);
+  if (!isViewingSession(session.id)) meta.markUnread(session.id);
+}
+
 export const useSessions = create<SessionsState>()((set, get) => ({
   list: [],
   extra: {},
@@ -86,17 +116,26 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     if (seq !== refreshSeq) return;
     const listed = new Set(result.sessions.map((session) => session.id));
     const extra = Object.fromEntries(Object.entries(get().extra).filter(([id]) => !listed.has(id)));
-    const statuses = mergeStatusMap(get().statuses, result.statuses ?? []);
+    const previousStatuses = get().statuses;
+    const incomingStatuses = result.statuses ?? [];
+    const statuses = mergeStatusMap(previousStatuses, incomingStatuses);
+    const sessions = allSessions({ list: result.sessions, extra });
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const meta = useSessionMeta.getState();
+    // 服务端列表和本地尚未落盘的 extra 共同决定哪些会话需要保留侧栏记录。
+    meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])));
+    meta.trackSessions(sessions);
     set({ list: result.sessions, extra, statuses });
-    // 以服务端全量列表 + 本地尚未落盘的 extra 为权威存活集，自动清理陈旧排序与未读记录。
-    const liveIds = new Set<string>();
-    const liveCwdById = new Map<string, string>();
-    for (const session of [...Object.values(extra), ...result.sessions]) {
-      if (session.parent_session_id) continue;
-      liveIds.add(session.id);
-      liveCwdById.set(session.id, session.cwd);
+    // 重连时，列表响应也能补上已经观察到开始的工作终态。
+    for (const summary of incomingStatuses) {
+      if (statuses[summary.session_id] === summary) {
+        recordWorkFinished(
+          byId.get(summary.session_id),
+          previousStatuses[summary.session_id],
+          summary,
+        );
+      }
     }
-    useSessionMeta.getState().prune(liveIds, liveCwdById);
   },
 
   applyStatus: (summary) => {
@@ -114,18 +153,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     });
     const listed = list.find((session) => session.id === summary.session_id);
     const known = listed ?? extra[summary.session_id];
-    // 后台回复结束时，侧栏可能只收到全局摘要，没有详细的 prompt_finished 事件。
-    if (
-      known &&
-      !known.parent_session_id &&
-      existing &&
-      (existing.active_operation_kind === "prompt" || existing.active_operation_kind === "retry") &&
-      existing.active_operation_id !== summary.active_operation_id &&
-      summary.state !== "deleted" &&
-      !isViewingSession(summary.session_id)
-    ) {
-      useSessionMeta.getState().markUnread(summary.session_id);
-    }
+    recordWorkFinished(known, existing, summary);
     if (listed) {
       set({
         statuses: nextStatuses,
@@ -151,19 +179,31 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   upsert: (info) => {
     if (info.parent_session_id) return;
     const { list, extra } = get();
-    if (list.some((session) => session.id === info.id)) {
+    const existing = findSession({ list, extra }, info.id);
+    if (existing?.cwd !== info.cwd) useSessionMeta.getState().trackSessions([info]);
+    if (existing && !extra[info.id]) {
       set({ list: list.map((session) => (session.id === info.id ? info : session)) });
     } else {
       set({ extra: { ...extra, [info.id]: info } });
     }
   },
 
+  bumpSession: (id) => {
+    const session = findSession(get(), id);
+    if (session && !session.parent_session_id) {
+      useSessionMeta.getState().bumpSession(session.cwd, id);
+    }
+  },
+
   patch: (info) => {
     if (info.parent_session_id) return;
     const { list, extra } = get();
-    if (list.some((session) => session.id === info.id)) {
+    const existing = findSession({ list, extra }, info.id);
+    if (!existing) return;
+    if (existing.cwd !== info.cwd) useSessionMeta.getState().trackSessions([info]);
+    if (!extra[info.id]) {
       set({ list: list.map((session) => (session.id === info.id ? info : session)) });
-    } else if (extra[info.id]) {
+    } else {
       set({ extra: { ...extra, [info.id]: info } });
     }
   },
@@ -226,8 +266,8 @@ export function allSessions(state: Pick<SessionsState, "list" | "extra">): Sessi
 
 /**
  * 按 cwd 分组。手动添加的目录即使还没有会话也列出；
- * 搜索时只保留标题或路径命中的会话。工作区按最近活动降序，
- * 用户手动拖过的顺序（`workspaceOrder`）优先，未记录的新工作区置顶。
+ * 搜索时只保留标题或路径命中的会话。会话和工作区按侧栏记录的顺序排列；
+ * 工作区的手动拖拽顺序优先。
  */
 export function groupWorkspaces(
   sessions: SessionInfo[],
@@ -235,13 +275,14 @@ export function groupWorkspaces(
   query = "",
   orderByCwd: Record<string, string[]> = {},
   workspaceOrder: readonly string[] = [],
+  recentWorkspaces: readonly string[] = [],
 ): Workspace[] {
   const needle = query.trim().toLowerCase();
   const groups = new Map<string, Workspace>();
   const ensure = (cwd: string) => {
     let group = groups.get(cwd);
     if (!group) {
-      group = { cwd, name: workspaceName(cwd), sessions: [], updatedAt: 0 };
+      group = { cwd, name: workspaceName(cwd), sessions: [] };
       groups.set(cwd, group);
     }
     return group;
@@ -259,22 +300,22 @@ export function groupWorkspaces(
     }
     const group = ensure(session.cwd);
     group.sessions.push(session);
-    group.updatedAt = Math.max(group.updatedAt, session.updated_at_ms);
   }
 
   for (const group of groups.values()) {
-    const order = orderByCwd[group.cwd];
-    if (order && order.length > 0 && group.sessions.length > 1) {
-      group.sessions = applySessionOrder(group.sessions, order);
-    }
+    group.sessions = applyStoredOrder(
+      group.sessions,
+      orderByCwd[group.cwd],
+      (session) => session.id,
+    );
   }
 
-  const sorted = [...groups.values()]
-    .filter(
-      (group) => !needle || group.sessions.length > 0 || group.cwd.toLowerCase().includes(needle),
-    )
-    .sort((a, b) => b.updatedAt - a.updatedAt);
-  return applyManualOrder(sorted, workspaceOrder, (group) => group.cwd);
+  const visible = [...groups.values()].filter(
+    (group) => !needle || group.sessions.length > 0 || group.cwd.toLowerCase().includes(needle),
+  );
+  const byCwd = (group: Workspace) => group.cwd;
+  const byActivity = applyStoredOrder(visible, recentWorkspaces, byCwd, "last");
+  return applyStoredOrder(byActivity, workspaceOrder, byCwd);
 }
 
 export function workspaceName(cwd: string): string {

@@ -1,6 +1,5 @@
-// 会话侧栏视图元数据：按工作区保存的手动排序、工作区之间的手动排序与未读会话标记。
-// 属于浏览器本地视图态（与 tabs / layout 同层），持久化在 localStorage，不写 config.toml / web.toml
-// 与工作目录；随 session/list 刷新与删除会话自动 GC 裁剪，空态直接移除 key 不留垃圾数据。
+// 会话侧栏视图元数据：会话顺序、工作区自动与手动顺序、未读会话标记。
+// 属于浏览器本地视图态（与 tabs / layout 同层），持久化在 localStorage。
 
 import { create } from "zustand";
 import type { SessionInfo } from "@/protocol/types";
@@ -8,6 +7,7 @@ import type { SessionInfo } from "@/protocol/types";
 export const SESSION_ORDER_KEY = "moc-web-session-order";
 export const SESSION_UNREAD_KEY = "moc-web-session-unread";
 export const WORKSPACE_ORDER_KEY = "moc-web-workspace-order";
+export const RECENT_WORKSPACES_KEY = "moc-web-recent-workspaces";
 
 export type DropEdge = "before" | "after";
 
@@ -35,7 +35,7 @@ function loadOrder(): OrderByCwd {
     for (const [cwd, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (!cwd) continue;
       const ids = sanitizeIds(value);
-      if (ids.length > 1) out[cwd] = ids;
+      if (ids.length > 0) out[cwd] = ids;
     }
     return out;
   } catch {
@@ -62,6 +62,22 @@ function persistWorkspaceOrder(cwds: readonly string[]): void {
     }
   } catch {
     // 隐私模式或配额受限时忽略持久化失败，仅影响刷新后的恢复
+  }
+}
+
+function loadRecentWorkspaces(): string[] {
+  try {
+    return sanitizeIds(JSON.parse(localStorage.getItem(RECENT_WORKSPACES_KEY) ?? "null"));
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentWorkspaces(cwds: string[]): void {
+  try {
+    localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(cwds));
+  } catch {
+    // 隐私模式或配额受限时仅保留内存顺序。
   }
 }
 
@@ -103,39 +119,27 @@ function persistUnread(unread: UnreadMap): void {
   }
 }
 
-/**
- * 按自定义顺序排布条目：
- * 未记录的新条目自动置顶（保持传入顺序），已记录条目严格保持用户手动位置。
- */
-export function applyManualOrder<T>(
+/** 按保存的 ID 顺序排列条目，未记录的条目保留传入时的相对顺序。 */
+export function applyStoredOrder<T>(
   items: T[],
   order: readonly string[] | undefined,
   keyOf: (item: T) => string,
+  unranked: "first" | "last" = "first",
 ): T[] {
-  if (!order || order.length === 0 || items.length <= 1) return items;
-  const rank = new Map<string, number>();
-  for (let i = 0; i < order.length; i++) rank.set(order[i], i);
-
-  const unranked: T[] = [];
+  if (!order?.length || items.length <= 1) return items;
+  const remaining = new Map(items.map((item) => [keyOf(item), item]));
   const ranked: T[] = [];
-  for (const item of items) {
-    if (rank.has(keyOf(item))) ranked.push(item);
-    else unranked.push(item);
+  for (const id of order) {
+    const item = remaining.get(id);
+    if (item === undefined) continue;
+    ranked.push(item);
+    remaining.delete(id);
+    if (remaining.size === 0) return ranked;
   }
   if (ranked.length === 0) return items;
-  ranked.sort((a, b) => (rank.get(keyOf(a)) ?? 0) - (rank.get(keyOf(b)) ?? 0));
-  return unranked.length === 0 ? ranked : [...unranked, ...ranked];
-}
-
-/**
- * 按工作区自定义顺序排布会话：
- * 未记录的新会话自动置顶（保持原有按更新时间降序），已记录会话严格保持用户手动位置。
- */
-export function applySessionOrder(
-  sessions: SessionInfo[],
-  order: readonly string[] | undefined,
-): SessionInfo[] {
-  return applyManualOrder(sessions, order, (session) => session.id);
+  return unranked === "first"
+    ? [...remaining.values(), ...ranked]
+    : [...ranked, ...remaining.values()];
 }
 
 /**
@@ -170,13 +174,19 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+function moveToFront(ids: readonly string[], id: string): string[] {
+  return [id, ...ids.filter((item) => item !== id)];
+}
+
 export type SessionMetaState = {
-  /** 仅保存用户手动排过序、且至少有 2 条会话的工作区顺序。 */
+  /** 各工作区已见过的会话顺序；拖拽和明确的活动事件可以调整。 */
   orderByCwd: OrderByCwd;
   /** 工作停止后用户尚未查看过的会话 ID 集合（对象形态便于按单条做 O(1) 订阅）。 */
   unread: UnreadMap;
   /** 用户手动排过序的工作区 cwd 顺序；未记录的工作区置顶并按最近活动排列。 */
   workspaceOrder: string[];
+  /** 工作区的自动顺序。手动拖过的工作区仍按 workspaceOrder 排列。 */
+  recentWorkspaces: string[];
 
   reorder: (
     cwd: string,
@@ -195,16 +205,21 @@ export type SessionMetaState = {
   markUnread: (sessionId: string) => void;
   markRead: (sessionId: string) => void;
   removeSession: (sessionId: string) => void;
-  /** 用户在会话里发消息时把它移到所在工作区手动顺序的最前面。 */
-  bumpSession: (sessionId: string) => void;
+  /** 按传入顺序纳入新发现的顶层会话及其目录，保持已记录条目的相对顺序。 */
+  trackSessions: (sessions: readonly SessionInfo[]) => void;
+  /** 已显示的空工作区也占据稳定位置，直到它自己产生活动。 */
+  trackEmptyWorkspaces: (cwds: readonly string[]) => void;
+  /** 发出用户消息或工作结束时，上提会话与工作区的自动顺序。 */
+  bumpSession: (cwd: string, sessionId: string) => void;
   /** 用服务端权威存活会话集做 GC 裁剪，清理已删除或迁移目录的陈旧记录。 */
-  prune: (liveIds: ReadonlySet<string>, liveCwdById: ReadonlyMap<string, string>) => void;
+  prune: (liveCwdById: ReadonlyMap<string, string>) => void;
 };
 
 export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   orderByCwd: loadOrder(),
   unread: loadUnread(),
   workspaceOrder: loadWorkspaceOrder(),
+  recentWorkspaces: loadRecentWorkspaces(),
 
   reorder: (cwd, currentIds, fromId, targetId, edge) => {
     if (!cwd) return;
@@ -215,15 +230,60 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     set({ orderByCwd });
   },
 
-  bumpSession: (sessionId) => {
-    // 未记录在手动顺序里的会话属于置顶的未排序段，按更新时间自然上升，无需处理。
-    const current = get().orderByCwd;
-    const cwd = Object.keys(current).find((key) => current[key].includes(sessionId));
-    if (!cwd || current[cwd][0] === sessionId) return;
-    const ids = [sessionId, ...current[cwd].filter((id) => id !== sessionId)];
-    const orderByCwd = { ...current, [cwd]: ids };
-    persistOrder(orderByCwd);
-    set({ orderByCwd });
+  trackSessions: (sessions) => {
+    const { orderByCwd, recentWorkspaces } = get();
+    const idsByCwd = new Map<string, string[]>();
+    for (const { cwd, id } of sessions) {
+      const ids = idsByCwd.get(cwd);
+      if (ids) ids.push(id);
+      else idsByCwd.set(cwd, [id]);
+    }
+    let nextOrder: OrderByCwd | undefined;
+    for (const [cwd, ids] of idsByCwd) {
+      const previous = orderByCwd[cwd] ?? [];
+      const known = new Set(previous);
+      const added = ids.filter((id) => !known.has(id));
+      if (added.length === 0) continue;
+      nextOrder ??= { ...orderByCwd };
+      nextOrder[cwd] = [...added, ...previous];
+    }
+    const knownWorkspaces = new Set(recentWorkspaces);
+    const newWorkspaces = [...idsByCwd.keys()].filter((cwd) => !knownWorkspaces.has(cwd));
+    if (nextOrder) persistOrder(nextOrder);
+    const nextWorkspaces =
+      newWorkspaces.length > 0 ? [...newWorkspaces, ...recentWorkspaces] : null;
+    if (nextWorkspaces) persistRecentWorkspaces(nextWorkspaces);
+    if (nextOrder || nextWorkspaces) {
+      set({
+        orderByCwd: nextOrder ?? orderByCwd,
+        recentWorkspaces: nextWorkspaces ?? recentWorkspaces,
+      });
+    }
+  },
+
+  trackEmptyWorkspaces: (cwds) => {
+    const { recentWorkspaces } = get();
+    const known = new Set(recentWorkspaces);
+    const added = cwds.filter((cwd) => !known.has(cwd));
+    if (added.length === 0) return;
+    const order = [...recentWorkspaces, ...added];
+    persistRecentWorkspaces(order);
+    set({ recentWorkspaces: order });
+  },
+
+  bumpSession: (cwd, sessionId) => {
+    const { orderByCwd, recentWorkspaces } = get();
+    const ids = orderByCwd[cwd] ?? [];
+    const patch: Partial<SessionMetaState> = {};
+    if (ids[0] !== sessionId) {
+      patch.orderByCwd = { ...orderByCwd, [cwd]: moveToFront(ids, sessionId) };
+      persistOrder(patch.orderByCwd);
+    }
+    if (recentWorkspaces[0] !== cwd) {
+      patch.recentWorkspaces = moveToFront(recentWorkspaces, cwd);
+      persistRecentWorkspaces(patch.recentWorkspaces);
+    }
+    if (patch.orderByCwd || patch.recentWorkspaces) set(patch);
   },
 
   reorderWorkspaces: (currentCwds, fromCwd, targetCwd, edge) => {
@@ -270,7 +330,7 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
       }
       orderChanged = true;
       const filtered = ids.filter((id) => id !== sessionId);
-      if (filtered.length > 1) nextOrder[cwd] = filtered;
+      if (filtered.length > 0) nextOrder[cwd] = filtered;
     }
 
     const unreadChanged = Boolean(unread[sessionId]);
@@ -289,14 +349,14 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     });
   },
 
-  prune: (liveIds, liveCwdById) => {
+  prune: (liveCwdById) => {
     const { orderByCwd, unread } = get();
 
     let orderChanged = false;
     const nextOrder: OrderByCwd = {};
     for (const [cwd, ids] of Object.entries(orderByCwd)) {
-      const filtered = ids.filter((id) => liveIds.has(id) && liveCwdById.get(id) === cwd);
-      if (filtered.length <= 1) {
+      const filtered = ids.filter((id) => liveCwdById.get(id) === cwd);
+      if (filtered.length === 0) {
         orderChanged = true;
         continue;
       }
@@ -307,7 +367,7 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     let unreadChanged = false;
     const nextUnread: UnreadMap = {};
     for (const id of Object.keys(unread)) {
-      if (liveIds.has(id)) nextUnread[id] = true;
+      if (liveCwdById.has(id)) nextUnread[id] = true;
       else unreadChanged = true;
     }
 
@@ -330,6 +390,8 @@ if (typeof window !== "undefined") {
       useSessionMeta.setState({ unread: loadUnread() });
     } else if (event.key === WORKSPACE_ORDER_KEY) {
       useSessionMeta.setState({ workspaceOrder: loadWorkspaceOrder() });
+    } else if (event.key === RECENT_WORKSPACES_KEY) {
+      useSessionMeta.setState({ recentWorkspaces: loadRecentWorkspaces() });
     }
   });
 }

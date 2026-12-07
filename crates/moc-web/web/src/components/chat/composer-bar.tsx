@@ -1204,8 +1204,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           composer.updatePending(sessionId, item.key, { kind: "queue" });
           dispatchNext(sessionId);
           toast(t("cb.steer_queued"));
-        } else if (result.id != null) {
-          composer.updatePending(sessionId, item.key, { steerId: result.id });
+        } else {
+          useSessions.getState().bumpSession(sessionId);
+          if (result.id != null) {
+            composer.updatePending(sessionId, item.key, { steerId: result.id });
+          }
         }
       })
       .catch((error) => {

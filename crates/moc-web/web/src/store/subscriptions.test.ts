@@ -45,7 +45,8 @@ import { rpc } from "@/protocol/client";
 import { useBtw } from "./btw";
 import { useConnection } from "./connection";
 import { openSession, resyncSession } from "./lifecycle";
-import { useSessions } from "./sessions";
+import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
+import { groupWorkspaces, useSessions } from "./sessions";
 import {
   isSessionSyncing,
   resetSubscriptionsForTest,
@@ -147,6 +148,9 @@ afterEach(() => {
     void resyncSession(sessionId).catch(() => undefined);
   });
   useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
+  useSessionMeta.setState({ orderByCwd: {}, recentWorkspaces: [], unread: {} });
+  localStorage.removeItem(SESSION_ORDER_KEY);
+  localStorage.removeItem(RECENT_WORKSPACES_KEY);
   useTabs.setState({ active: null, open: [] });
   useTranscript.setState({
     bySession: {},
@@ -353,6 +357,70 @@ describe("2.0 订阅同步与断线恢复", () => {
     await useSessions.getState().refresh();
     expect(useSessions.getState().statuses[s.id]?.version).toBe(5);
     expect(useSessions.getState().statuses[s.id]?.state).toBe("running");
+  });
+
+  it("侧栏仅在工作结束时响应后台状态，列表刷新和中间状态不改变顺序", async () => {
+    const first = { ...makeSession("first"), cwd: "/first", updated_at_ms: 3 };
+    const recent = { ...makeSession("recent"), updated_at_ms: 2 };
+    const working = makeSession("working");
+    const sessions = [first, recent, working];
+    const notify = rpcState.handlers.get("session/status_updated");
+    const running: SessionStatusSummary = {
+      session_id: working.id,
+      version: 1,
+      state: "running",
+      active_operation_id: "op_work",
+      active_operation_kind: "retry",
+      pending_interactions: 0,
+      pending_plans: 0,
+    };
+    const groups = () => {
+      const { orderByCwd, recentWorkspaces } = useSessionMeta.getState();
+      const { list, extra } = useSessions.getState();
+      return groupWorkspaces(
+        [...Object.values(extra), ...list],
+        [],
+        "",
+        orderByCwd,
+        [],
+        recentWorkspaces,
+      ).map((group) => group.sessions.map((session) => session.id));
+    };
+    vi.mocked(rpc.call).mockResolvedValueOnce({ sessions });
+    await useSessions.getState().refresh();
+    expect(groups()).toEqual([["first"], ["recent", "working"]]);
+
+    notify?.(running);
+    notify?.({ ...running, version: 2, title: "新标题", updated_at_ms: 10 });
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      sessions: [{ ...working, updated_at_ms: 10 }, first, recent],
+    });
+    await useSessions.getState().refresh();
+    expect(groups()).toEqual([["first"], ["recent", "working"]]);
+
+    // 断线前已知会话正在工作，重连时只从 session/list 读到它结束。
+    const finished: SessionStatusSummary = {
+      session_id: working.id,
+      version: 3,
+      state: "idle",
+      pending_interactions: 0,
+      pending_plans: 0,
+    };
+    vi.mocked(rpc.call).mockResolvedValueOnce({ sessions, statuses: [finished] });
+    await useSessions.getState().refresh();
+    expect(groups()).toEqual([["working", "recent"], ["first"]]);
+    expect(useSessionMeta.getState().unread[working.id]).toBe(true);
+
+    // 重复的结束通知不覆盖之后的手动排序。
+    useSessionMeta
+      .getState()
+      .reorder(working.cwd, [working.id, recent.id], recent.id, working.id, "before");
+    notify?.(finished);
+    expect(groups()).toEqual([["recent", "working"], ["first"]]);
+
+    notify?.({ ...running, version: 4, active_operation_id: "op_next" });
+    notify?.({ ...finished, version: 5 });
+    expect(groups()).toEqual([["working", "recent"], ["first"]]);
   });
 
   it("workflow 状态严格按 sessionId 隔离，切换会话不串台", () => {

@@ -19,6 +19,7 @@ import type {
   WebState,
   WebStateDocument,
 } from "@/protocol/types";
+import { useSessionMeta } from "./session-meta";
 
 export type Theme = "system" | "light" | "dark";
 export type ChatWidth = WebChatWidth;
@@ -390,6 +391,11 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
     queue = queue.then(sync);
   },
 }));
+
+usePrefs.subscribe(({ workspaces }, previous) => {
+  if (workspaces === previous.workspaces) return;
+  useSessionMeta.getState().trackEmptyWorkspaces(workspaces);
+});
 
 // 每次握手（含重连）后重读：覆盖掉线期间别处的改动。
 clientListeners.ready.add(() => {
