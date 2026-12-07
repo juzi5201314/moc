@@ -77,13 +77,6 @@ pub(crate) fn synthetic_messages(state: &SessionState, system: Option<&[Message]
         }
         return messages;
     }
-    if let Some((method, summary)) = &state.summary
-        && !summary.is_empty()
-    {
-        messages.push(Message::user_text(format!(
-            "<compaction-summary method=\"{method}\">\n{summary}\n</compaction-summary>"
-        )));
-    }
     if state
         .summary
         .as_ref()
@@ -93,6 +86,13 @@ pub(crate) fn synthetic_messages(state: &SessionState, system: Option<&[Message]
         if let Some(request) = pinned_user_request(state, start, compact_end) {
             messages.push(request);
         }
+    }
+    if let Some((method, summary)) = &state.summary
+        && !summary.is_empty()
+    {
+        messages.push(Message::user_text(format!(
+            "<compaction-summary method=\"{method}\">\nResume from this checkpoint (earlier context was compacted; prior user messages may already be answered or in progress). Continue from Current Work / Next Step and any retained messages below without re-answering already handled prompts.\n\n{summary}\n</compaction-summary>"
+        )));
     }
     if let Some(plan) = state
         .plans
@@ -162,7 +162,7 @@ pub(super) fn user_request_excerpt(request: &Message) -> Message {
     const MAX_REQUEST_TOKENS: u64 = 4096;
     request_excerpt(
         request,
-        "<compaction-user-request>\nLatest actual user request at this checkpoint, quoted verbatim unless marked as an excerpt; later user messages supersede it.\n",
+        "<compaction-user-request>\nArchived reference: latest actual user message prior to compaction (quoted verbatim unless marked as an excerpt; may already be answered or in progress — check <compaction-summary> before responding; later user messages supersede it).\n",
         "\n</compaction-user-request>",
         MAX_REQUEST_TOKENS,
     )
@@ -518,12 +518,16 @@ mod tests {
             );
             state.apply_entry(checkpoint);
             let messages = model_messages(&state, None, None);
-            assert_eq!(
-                messages
-                    .iter()
-                    .filter(|message| message.text().contains("物品不要写死"))
-                    .count(),
-                1
+            assert_eq!(messages.len(), 2);
+            assert!(
+                messages[0].text().starts_with("<compaction-user-request>")
+                    && messages[0].text().contains("物品不要写死"),
+                "历史用户请求应放在摘要之前，避免悬在末尾被当成待回复的新消息"
+            );
+            assert!(
+                messages[1].text().starts_with("<compaction-summary method=\"soft\">")
+                    && messages[1].text().contains("Resume from this checkpoint"),
+                "摘要应位于历史请求之后并带续接提示"
             );
             assert!(
                 messages

@@ -108,20 +108,79 @@ pub(crate) fn message_tokens(message: &Message) -> u64 {
     })
 }
 
+/// 结合上游回报的 `reasoning_tokens` 估算单条 transcript 消息的 token。
+///
+/// 加密思维链（如 Responses 的 `encrypted_content`、Anthropic 的 `redacted_thinking`）
+/// 无法从密文长度估算真实 token；消息仍保留思维链块且有上游实测值时直接采用实测值，
+/// 否则退回到仅按可见文本估算的 [`message_tokens`]。
+pub(crate) fn entry_message_tokens(
+    message: &Message,
+    response: Option<&moc_protocol::ResponseMeta>,
+) -> u64 {
+    let Some(actual_reasoning) = response.and_then(|meta| meta.reasoning_tokens) else {
+        return message_tokens(message);
+    };
+    message.content.with_parts(|parts| {
+        let mut has_reasoning = false;
+        let mut other = 0u64;
+        for part in parts {
+            if matches!(part, ContentPart::Reasoning(_)) {
+                has_reasoning = true;
+            } else {
+                other = other.saturating_add(content_part_tokens(part));
+            }
+        }
+        if has_reasoning {
+            MESSAGE_TOKEN_OVERHEAD
+                .saturating_add(other)
+                .saturating_add(actual_reasoning)
+        } else {
+            MESSAGE_TOKEN_OVERHEAD.saturating_add(other)
+        }
+    })
+}
+
 fn content_part_tokens(part: &ContentPart) -> u64 {
     match part {
         ContentPart::Text(text) => estimate_tokens(text),
         ContentPart::ResponsePhase(phase) => estimate_tokens(phase),
         ContentPart::Image { .. } => images::IMAGE_TOKEN_ESTIMATE,
-        ContentPart::Reasoning(reasoning) => {
-            serde_json::to_string(reasoning).map_or(0, |text| estimate_tokens(&text))
-        }
+        ContentPart::Reasoning(reasoning) => reasoning_part_tokens(reasoning),
         ContentPart::ToolCall(call) => {
             serde_json::to_string(call).map_or(0, |text| estimate_tokens(&text))
         }
         ContentPart::ToolResult(result) => estimate_tokens(&result.content).saturating_add(
             (result.images.len() as u64).saturating_mul(images::IMAGE_TOKEN_ESTIMATE),
         ),
+    }
+}
+
+fn reasoning_part_tokens(reasoning: &moc_llm::ReasoningBlock) -> u64 {
+    match reasoning {
+        // 明文思维链只估算正文，不把 Anthropic 的不透明 signature 计入 token。
+        moc_llm::ReasoningBlock::Text { text, .. } => estimate_tokens(text),
+        // 不透明密文和签名不能按 Base64 字节数当明文估算。
+        moc_llm::ReasoningBlock::Redacted { .. }
+        | moc_llm::ReasoningBlock::ThoughtSignature { .. } => 0,
+        // Responses Item 含 Base64 encrypted_content 与元数据；仅估算可见正文或摘要。
+        moc_llm::ReasoningBlock::Item(item) => {
+            let texts = |key| -> u64 {
+                item.raw
+                    .get(key)
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+                    .map(estimate_tokens)
+                    .sum()
+            };
+            let content = texts("content");
+            if content > 0 {
+                content
+            } else {
+                texts("summary")
+            }
+        }
     }
 }
 
@@ -818,6 +877,11 @@ mod tests {
             panic!("context_window = 0 应被拒绝");
         };
         assert!(error.to_string().contains("context_window"), "{error}");
+        // 旧版 shake 轮次键应静默忽略，不因 deny_unknown_fields 导致旧配置加载失败。
+        let legacy = config_with(
+            "\n[compaction.shake]\nkeep_last_prompts = 3\nhard_clear_prompts = 10\nhard_clear_tool_tokens = 45000\n",
+        );
+        assert_eq!(legacy.compaction.shake.hard_clear_tool_tokens, 45_000);
     }
 
     #[test]
@@ -847,6 +911,49 @@ mod tests {
         assert_eq!(
             context_tokens(&state, &long_messages, &[]),
             messages_tokens(&long_messages)
+        );
+    }
+
+    #[test]
+    fn reasoning_tokens_ignore_opaque_ciphertext_and_prefer_reported_usage() {
+        let encrypted = Message {
+            role: moc_llm::Role::Assistant,
+            content: moc_llm::message_content![
+                ContentPart::Reasoning(moc_llm::ReasoningBlock::Item(Box::new(
+                    serde_json::json!({
+                        "type": "reasoning",
+                        "summary": [{"type": "summary_text", "text": "Plan next edit"}],
+                        "encrypted_content": "A".repeat(40_000),
+                    })
+                    .into()
+                ))),
+                ContentPart::Reasoning(moc_llm::ReasoningBlock::Redacted {
+                    data: "B".repeat(20_000),
+                }),
+                ContentPart::Reasoning(moc_llm::ReasoningBlock::ThoughtSignature {
+                    signature: "C".repeat(20_000),
+                }),
+                ContentPart::Reasoning(moc_llm::ReasoningBlock::Text {
+                    text: "abcd".into(),
+                    signature: Some("D".repeat(20_000)),
+                }),
+                ContentPart::Text("done".into()),
+            ],
+        };
+        // 密文和签名共 100 KB，不能把估算抬成数万 token。
+        let fallback = message_tokens(&encrypted);
+        assert!(fallback < 64, "不透明密文不应按明文计入：{fallback}");
+
+        let meta = moc_protocol::ResponseMeta {
+            model: "p/m".into(),
+            block_ids: Vec::new(),
+            text_spans: Vec::new(),
+            reasoning_duration_ms: None,
+            reasoning_tokens: Some(6499),
+        };
+        assert_eq!(
+            entry_message_tokens(&encrypted, Some(&meta)),
+            MESSAGE_TOKEN_OVERHEAD + estimate_tokens("done") + 6499
         );
     }
 

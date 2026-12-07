@@ -333,7 +333,7 @@ impl ResolvedConfig {
         overlays: Vec<PathBuf>,
     ) -> Result<Self, CoreError> {
         selection::remove_legacy_roles(&mut raw);
-        remove_deprecated_retention_keys(&mut raw);
+        remove_deprecated_keys(&mut raw);
         apply_model_defaults(&mut raw)?;
         let document: ConfigDocument = raw.try_into().map_err(|error| {
             CoreError::Config(t!("core.err.field_invalid", error = error).into_owned())
@@ -711,7 +711,7 @@ fn merge_value(target: &mut Value, overlay: Value) {
 }
 
 /// 清理已移除的配置键；其余未知字段仍由 schema 拒绝。
-fn remove_deprecated_retention_keys(raw: &mut Value) {
+fn remove_deprecated_keys(raw: &mut Value) {
     if let Some(retention) = raw
         .get_mut("session")
         .and_then(|session| session.get_mut("retention"))
@@ -723,6 +723,15 @@ fn remove_deprecated_retention_keys(raw: &mut Value) {
             "retain_newest_per_workspace",
         ] {
             retention.remove(key);
+        }
+    }
+    if let Some(shake) = raw
+        .get_mut("compaction")
+        .and_then(|compaction| compaction.get_mut("shake"))
+        .and_then(Value::as_table_mut)
+    {
+        for key in ["keep_last_prompts", "hard_clear_prompts"] {
+            shake.remove(key);
         }
     }
 }

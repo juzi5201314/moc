@@ -509,7 +509,7 @@ async fn grok_build_preserves_prunable_input_and_reads_archive() {
     let upstream = MockServer::builder().start().await;
     let harness = Harness::new(&upstream.uri(), "openai_chat",
         "[compaction]\nmethod='grok_build'\nauto=false\nprotect_recent_tool_tokens=0\n\
-         [compaction.shake]\nkeep_last_prompts=0\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n").await;
+         [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n").await;
     let file = harness.root.path().join("work/long.txt");
     let original = format!("{}\n{}", support::PRUNE_MARKER, "完整工具内容".repeat(800));
     std::fs::write(&file, &original).unwrap();

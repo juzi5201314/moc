@@ -780,7 +780,7 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
         })
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'\nprotect_recent_tool_tokens=0\nthreshold={mode='tokens',value=900000}\n[compaction.shake]\nkeep_last_prompts=0\nsoft_trim_chars=64").await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'\nprotect_recent_tool_tokens=0\nthreshold={mode='tokens',value=900000}\n[compaction.shake]\nsoft_trim_chars=64").await;
     std::fs::write(
         h.root.path().join("work/large.txt"),
         format!("{}\n", "内容".repeat(250)).repeat(10),
@@ -1233,8 +1233,7 @@ async fn prunable_session(extra: &str, summary: &str) -> (Harness, String, MockS
 }
 
 const PRUNABLE_MOC: &str = "[compaction]\nmethod='moc'\nthreshold={mode='tokens',value=900000}\n\
-    protect_recent_tool_tokens=0\n[compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n\
-    keep_last_prompts=0\n";
+    protect_recent_tool_tokens=0\n[compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n";
 
 #[tokio::test]
 async fn shake_archives_the_full_pre_compaction_history() {
@@ -1304,7 +1303,7 @@ async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event()
         "openai_chat",
         "[compaction]\nauto=false\nmethod='moc'\n\
          threshold={mode='tokens',value=1}\nprotect_recent_tool_tokens=0\n\
-         [compaction.shake]\nkeep_last_prompts=0\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10",
+         [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10",
     )
     .await;
     let id = h.session(SessionEngine::Standard).await;
@@ -1357,7 +1356,7 @@ async fn compaction_failure_keeps_entries_appended_by_the_failed_method() {
     let (h, id, _upstream) = prunable_session(
         "[compaction]\nmethod='moc'\nthreshold={mode='tokens',value=900000}\n\
          protect_recent_tool_tokens=0\n[compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\n\
-         tail_chars=10\nkeep_last_prompts=0\n",
+         tail_chars=10\n",
         "",
     )
     .await;

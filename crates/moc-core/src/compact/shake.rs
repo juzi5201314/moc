@@ -27,8 +27,13 @@ pub(crate) async fn compact(
     let (state, archive_uri) = inner
         .sessions
         .rewrite_current(session_id, move |state| async move {
+            let Some(visible_start) = state.visible_log_start() else {
+                return Err(CoreError::ContextOverflow(
+                    "local pruning found no reclaimable tool output".into(),
+                ));
+            };
             let mut entries = state.log_entries();
-            if !prune(&mut entries, &compaction) {
+            if !prune(&mut entries[visible_start..], &compaction) {
                 return Err(CoreError::ContextOverflow(
                     "local pruning found no reclaimable tool output".into(),
                 ));
@@ -39,7 +44,8 @@ pub(crate) async fn compact(
         })
         .await?;
     let snapshot = record.state.lock().await.clone();
-    let tokens_after = fixed_tokens.saturating_add(messages_tokens(
+    let tokens_after = fixed_tokens.saturating_add(super::cached_messages_tokens(
+        &snapshot,
         &super::replay::model_messages(&snapshot, None, Some(model)),
     ));
     let first_kept = state.first_kept_id.clone().or_else(|| {
@@ -104,8 +110,9 @@ fn prune(entries: &mut [Entry], config: &crate::config::CompactionConfig) -> boo
         }
     }
     let mut seen_reads = HashSet::new();
-    let mut prompts_ago = 0usize;
-    let mut protected_tokens = 0u64;
+    // 保护窗口与硬清理窗口均只按工具输出自身的 token 距离计算，与用户消息数无关，
+    // 避免单条 prompt 驱动的长工具链永远无法触发本地裁剪。
+    let mut recent_tool_tokens = 0u64;
     let mut changed = false;
     for entry in entries.iter_mut().rev() {
         let Entry::Message {
@@ -116,16 +123,13 @@ fn prune(entries: &mut [Entry], config: &crate::config::CompactionConfig) -> boo
         else {
             continue;
         };
-        if message.role == Role::User {
-            prompts_ago += 1;
-        }
         if message.role != Role::Tool {
             continue;
         }
         let cost = messages_tokens(std::slice::from_ref(message));
-        let protected = prompts_ago < config.shake.keep_last_prompts
-            || protected_tokens < config.protect_recent_tool_tokens as u64;
-        protected_tokens = protected_tokens.saturating_add(cost);
+        let protected = recent_tool_tokens < u64::from(config.protect_recent_tool_tokens);
+        let hard_clear = recent_tool_tokens >= u64::from(config.shake.hard_clear_tool_tokens);
+        recent_tool_tokens = recent_tool_tokens.saturating_add(cost);
         for part in &mut message.content {
             let ContentPart::ToolResult(result) = part else {
                 continue;
@@ -142,7 +146,7 @@ fn prune(entries: &mut [Entry], config: &crate::config::CompactionConfig) -> boo
             }
             let replacement = if superseded {
                 Some("[superseded by a later read]".to_owned())
-            } else if prompts_ago >= config.shake.hard_clear_prompts {
+            } else if hard_clear {
                 Some("[tool output pruned]".to_owned())
             } else if result.content.chars().count() > config.shake.soft_trim_chars {
                 Some(match artifact_path(&result.content) {
@@ -226,7 +230,6 @@ mod tests {
         later_is_error: bool,
     ) -> String {
         let mut config = crate::config::CompactionConfig::default();
-        config.shake.keep_last_prompts = 0;
         config.protect_recent_tool_tokens = 0;
         let read = |id: &str, args: &str| Message {
             role: Role::Assistant,
@@ -294,8 +297,7 @@ mod tests {
     #[test]
     fn prune_never_clears_ask_answers() {
         let mut config = crate::config::CompactionConfig::default();
-        config.shake.hard_clear_prompts = 1;
-        config.shake.keep_last_prompts = 0;
+        config.shake.hard_clear_tool_tokens = 0;
         config.protect_recent_tool_tokens = 0;
         let assistant = Message {
             role: Role::Assistant,
@@ -312,8 +314,6 @@ mod tests {
             entry(assistant, "root"),
             entry(Message::tool_result("ask1", "PostgreSQL", false), "e1"),
             entry(Message::tool_result("b1", "a.rs\nb.rs", false), "e2"),
-            entry(Message::user_text("下一步"), "e3"),
-            entry(Message::user_text("继续"), "e4"),
         ];
         assert!(prune(&mut entries, &config));
         let outputs: Vec<&str> = entries
@@ -329,6 +329,41 @@ mod tests {
         // 越过 hard_clear 后普通工具输出被清，ask 答复原样保留。
         assert!(outputs.contains(&"PostgreSQL"), "{outputs:?}");
         assert!(outputs.contains(&"[tool output pruned]"), "{outputs:?}");
+    }
+
+    #[test]
+    fn prune_reclaims_old_tool_outputs_within_single_user_prompt() {
+        let mut config = crate::config::CompactionConfig::default();
+        config.protect_recent_tool_tokens = 100;
+        config.shake.soft_trim_chars = 80;
+        config.shake.hard_clear_tool_tokens = 300;
+        let mut entries = vec![
+            entry(Message::user_text("一个 prompt 跑完整个长任务"), "root"),
+            entry(Message::tool_result("old_small", "short-old", false), "e1"),
+            entry(
+                Message::tool_result("mid_large", "m".repeat(1_000), false),
+                "e2",
+            ),
+            entry(
+                Message::tool_result("mid_small", "keep-mid-small", false),
+                "e3",
+            ),
+            entry(
+                Message::tool_result("recent", "r".repeat(600), false),
+                "e4",
+            ),
+        ];
+        assert!(prune(&mut entries, &config));
+        let output = |idx: usize| -> &str {
+            let Entry::Message { message, .. } = &entries[idx] else {
+                unreachable!();
+            };
+            message.tool_results().next().unwrap().content.as_str()
+        };
+        assert_eq!(output(1), "[tool output pruned]", "越过硬清理预算的旧小输出应清空");
+        assert_eq!(output(2), "[tool output pruned]", "保护窗口外超长输出应裁剪");
+        assert_eq!(output(3), "keep-mid-small", "软裁剪区内的短输出保留");
+        assert_eq!(output(4), "r".repeat(600), "保护窗口内的最新输出原样保留");
     }
 
     #[test]

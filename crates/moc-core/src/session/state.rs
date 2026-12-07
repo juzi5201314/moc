@@ -185,6 +185,12 @@ impl SessionState {
             .collect()
     }
 
+    /// 当前可见历史在 `log_entries()` 中的最早下标；没有可见消息时返回 `None`。
+    pub(crate) fn visible_log_start(&self) -> Option<usize> {
+        let start = crate::compact::replay::visible_history_start(self);
+        self.transcript_log_indices.get(start..)?.iter().copied().min()
+    }
+
     pub(crate) fn metadata(&self) -> SessionMetadata {
         SessionMetadata {
             session: self.session.clone(),
@@ -589,9 +595,9 @@ impl SessionState {
             self.unfrozen_bytes = self
                 .unfrozen_bytes
                 .saturating_add(crate::session::message_storage_bytes(&projected.message));
-            let tokens = projected
-                .context_message()
-                .map_or(0, |message| crate::compact::message_tokens(&message));
+            let tokens = projected.context_message().map_or(0, |message| {
+                crate::compact::entry_message_tokens(&message, projected.response.as_ref())
+            });
             Arc::make_mut(&mut self.transcript_token_counts).push(tokens);
             let is_tool = projected.message.role == Role::Tool;
             if Arc::make_mut(&mut self.transcript_positions)

@@ -59,7 +59,7 @@ pub fn read_document(boot: &CoreConfig, scope: ConfigScope, cwd: &Path) -> Resul
     let text = contents(&target)?;
     let mut document = parse(&text)?;
     super::selection::remove_legacy_roles(&mut document);
-    super::remove_deprecated_retention_keys(&mut document);
+    super::remove_deprecated_keys(&mut document);
     serde_json::to_value(document).map_err(|error| CoreError::Config(error.to_string()))
 }
 
@@ -218,9 +218,9 @@ fn build_view(
     mut effective: toml::Value,
 ) -> Result<SettingsDocument, CoreError> {
     super::selection::remove_legacy_roles(&mut inherited);
-    super::remove_deprecated_retention_keys(&mut inherited);
+    super::remove_deprecated_keys(&mut inherited);
     super::selection::remove_legacy_roles(&mut effective);
-    super::remove_deprecated_retention_keys(&mut effective);
+    super::remove_deprecated_keys(&mut effective);
     let defaults_section = effective
         .as_table()
         .and_then(|table| table.get("defaults").cloned());
@@ -259,7 +259,7 @@ pub fn inspect(
     let text = contents(&target)?;
     let mut document = parse(&text)?;
     super::selection::remove_legacy_roles(&mut document);
-    super::remove_deprecated_retention_keys(&mut document);
+    super::remove_deprecated_keys(&mut document);
     let layers = build_layers(boot, scope, cwd, &document, true)?;
     build_view(&target, &text, document, layers.inherited, layers.effective)
 }
@@ -339,7 +339,7 @@ fn save_inner(
     }
     let mut previous_raw = parse(&previous_text)?;
     super::selection::remove_legacy_roles(&mut previous_raw);
-    super::remove_deprecated_retention_keys(&mut previous_raw);
+    super::remove_deprecated_keys(&mut previous_raw);
     let previous_document =
         serde_json::to_value(previous_raw).map_err(|error| CoreError::Config(error.to_string()))?;
 
@@ -350,7 +350,7 @@ fn save_inner(
     let mut parsed =
         toml::Value::try_from(&document).map_err(|error| CoreError::Config(error.to_string()))?;
     super::selection::remove_legacy_roles(&mut parsed);
-    super::remove_deprecated_retention_keys(&mut parsed);
+    super::remove_deprecated_keys(&mut parsed);
     let text =
         toml::to_string_pretty(&parsed).map_err(|error| CoreError::Config(error.to_string()))?;
     let round_tripped = parse(&text)?;
@@ -521,7 +521,7 @@ pub fn patch_plugin(
         root.remove("plugins");
     }
     super::selection::remove_legacy_roles(&mut document);
-    super::remove_deprecated_retention_keys(&mut document);
+    super::remove_deprecated_keys(&mut document);
     let output = toml::to_string_pretty(&document).map_err(|error| {
         CoreError::Config(t!("core.err.config_serialize", error = error).into_owned())
     })?;

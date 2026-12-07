@@ -3,11 +3,21 @@
 use moc_llm::{Message, Role};
 
 pub(super) fn retained_start(history: &[Message], budget: u64) -> usize {
+    let costs: Vec<u64> = history.iter().map(super::message_tokens).collect();
+    retained_start_with_costs(history, &costs, budget)
+}
+
+pub(super) fn retained_start_with_costs(history: &[Message], costs: &[u64], budget: u64) -> usize {
+    debug_assert_eq!(history.len(), costs.len());
     // 冷路径上的顺序分组：组数随消息数增长，Vec 保存有序边界；pending 由工具调用 ID 点查。
     let mut groups: Vec<(usize, u64)> = Vec::new();
     let mut pending = std::collections::HashSet::new();
-    for (index, message) in history.iter().enumerate() {
-        if groups.is_empty() || (pending.is_empty() && message.role != Role::Tool) {
+    for (index, (message, &cost)) in history.iter().zip(costs).enumerate() {
+        // 运行时提醒（Role::Custom）依附在相邻前组上，不能在末尾单独占掉“最新原子组”席位，
+        // 否则紧前的真实工作组一旦超出预算就会被整段裁掉，只剩一条孤立提醒。
+        if groups.is_empty()
+            || (pending.is_empty() && !matches!(message.role, Role::Tool | Role::Custom))
+        {
             groups.push((index, 0));
         }
         for call in message.tool_calls() {
@@ -16,7 +26,8 @@ pub(super) fn retained_start(history: &[Message], budget: u64) -> usize {
         for result in message.tool_results() {
             pending.remove(result.tool_call_id.as_str());
         }
-        groups.last_mut().expect("每条消息都有所属组").1 += super::message_tokens(message);
+        groups.last_mut().expect("每条消息都有所属组").1 =
+            groups.last().expect("每条消息都有所属组").1.saturating_add(cost);
     }
     // 纯摘要仍不能吞掉尚待执行的工具调用，否则之后的结果会失去请求所有者。
     if budget == 0 && pending.is_empty() {
@@ -120,5 +131,17 @@ mod tests {
             retained_start(&history, super::super::messages_tokens(&history[1..])),
             1
         );
+    }
+
+    #[test]
+    fn trailing_custom_reminder_does_not_evict_latest_work_group() {
+        let history = vec![
+            Message::user_text("纠正目录"),
+            call("a"),
+            Message::tool_result("a", "x".repeat(4_000), false),
+            Message::custom("<system-reminder>3 todo items open.</system-reminder>"),
+        ];
+        // 即使最新真实工具组单独超过预算，末尾的系统提醒也不能顶掉它导致只剩提醒。
+        assert_eq!(retained_start(&history, 100), 1);
     }
 }

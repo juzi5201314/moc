@@ -10,7 +10,7 @@ async fn shake_preserves_concurrent_appends_and_replayed_state() {
     let directory = tempfile::tempdir().expect("临时目录");
     std::fs::write(
         directory.path().join("config.toml"),
-        "[models.roles]\ndefault='p/model'\n[providers.p]\napi='openai_chat'\nbase_url='http://127.0.0.1:1'\n[providers.p.models.model]\n[compaction]\nprotect_recent_tool_tokens=0\n[compaction.shake]\nkeep_last_prompts=0\nhard_clear_prompts=0\n",
+        "[models.roles]\ndefault='p/model'\n[providers.p]\napi='openai_chat'\nbase_url='http://127.0.0.1:1'\n[providers.p.models.model]\n[compaction]\nprotect_recent_tool_tokens=0\n[compaction.shake]\nhard_clear_tool_tokens=0\n",
     )
     .unwrap();
     let core = crate::Core::new_with_sandbox_support(

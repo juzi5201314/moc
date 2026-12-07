@@ -755,13 +755,9 @@ desc = { zh = "软修剪时保留开头的字符数。", en = "Characters kept f
 label = { zh = "Soft-Trim Tail (chars)", en = "Soft-Trim Tail (chars)" }
 desc = { zh = "软修剪时保留结尾的字符数。", en = "Characters kept from the end during soft trimming." }
 
-[core.config.keys.hard_clear_prompts]
-label = { zh = "Hard-Clear After Turns", en = "Hard-Clear After Turns" }
-desc = { zh = "距今超过该用户轮次的旧工具结果将被完全清空内容。", en = "Tool results older than this many user turns are completely cleared." }
-
-[core.config.keys.keep_last_prompts]
-label = { zh = "Protect Recent Turns", en = "Protect Recent Turns" }
-desc = { zh = "最近这些用户轮次内的工具结果不会被硬清理。", en = "Tool results within the most recent N user turns are never hard-cleared." }
+[core.config.keys.hard_clear_tool_tokens]
+label = { zh = "Hard-Clear Tool Tokens", en = "Hard-Clear Tool Tokens" }
+desc = { zh = "工具结果距末尾累计超过该 token 预算后直接清空内容（与用户消息数无关）。", en = "Old tool results beyond this recent tool-output token distance are completely cleared (independent of user message count)." }
 
 [core.config.keys.supersede_reads]
 label = { zh = "Supersede Old Reads", en = "Supersede Old Reads" }

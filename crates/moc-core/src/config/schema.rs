@@ -368,8 +368,8 @@ pub struct ShakeConfig {
     pub soft_trim_chars: usize,
     pub head_chars: usize,
     pub tail_chars: usize,
-    pub hard_clear_prompts: usize,
-    pub keep_last_prompts: usize,
+    /// 工具输出距离末尾累计超过该 token 后直接硬清空内容（与用户消息数无关）。
+    pub hard_clear_tool_tokens: u32,
     pub supersede_reads: bool,
 }
 
@@ -379,8 +379,7 @@ impl Default for ShakeConfig {
             soft_trim_chars: 4000,
             head_chars: 1500,
             tail_chars: 1500,
-            hard_clear_prompts: 10,
-            keep_last_prompts: 3,
+            hard_clear_tool_tokens: 60_000,
             supersede_reads: true,
         }
     }

@@ -214,8 +214,7 @@ auto_continue = true
 soft_trim_chars = 4000
 head_chars = 1500
 tail_chars = 1500
-hard_clear_prompts = 10
-keep_last_prompts = 3
+hard_clear_tool_tokens = 60000
 supersede_reads = true
 
 
