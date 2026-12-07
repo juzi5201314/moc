@@ -259,6 +259,7 @@ pub use inspection::{
 };
 
 mod context;
+pub use context::ContextCompaction;
 pub use context::ContextContentResult;
 pub use context::ContextContentSection;
 pub use context::ContextReadResult;

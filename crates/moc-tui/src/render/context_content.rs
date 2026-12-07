@@ -277,6 +277,7 @@ fn build_layout(state: &ContextContentState, width: usize, theme: &Theme) -> Con
         let usage = moc_protocol::methods::ContextUsageResult {
             context_window: content.context_window,
             total_tokens: content.total_tokens,
+            compaction: None,
             sections: content
                 .sections
                 .iter()

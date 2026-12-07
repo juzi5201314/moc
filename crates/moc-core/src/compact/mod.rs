@@ -17,7 +17,7 @@ mod tail;
 
 use moc_llm::{ContentPart, Message, ToolDef};
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
-use moc_protocol::methods::{CompactResult, SessionUpdate};
+use moc_protocol::methods::{CompactResult, SessionEngine, SessionUpdate};
 
 use crate::config::{CompactionMethod, ResolvedConfig};
 use crate::error::CoreError;
@@ -263,6 +263,12 @@ pub fn threshold(config: &ResolvedConfig, context_window: u64) -> u64 {
         crate::config::CompactionThreshold::Tokens(tokens) => tokens,
     }
 }
+
+/// 会话是否允许按阈值自动压缩，与溢出恢复和手动压缩分开判断。
+pub(crate) fn auto_threshold_enabled(config: &ResolvedConfig, engine: SessionEngine) -> bool {
+    config.compaction.enabled && config.compaction.auto && engine != SessionEngine::ClmExperimental
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CompactionBudget {
     pub tokens_before: u64,

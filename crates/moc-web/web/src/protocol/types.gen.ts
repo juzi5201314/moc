@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 40268f5429a6a69d
+// schema sha256: ff259e1d759f9177
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2811,6 +2811,22 @@ export interface MaintenanceReport {
   removed: string[];
 }
 /**
+ * 当前会话按阈值自动压缩的策略。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ContextCompaction".
+ */
+export interface ContextCompaction {
+  /**
+   * 当前会话是否启用按阈值自动压缩。
+   */
+  auto_enabled: boolean;
+  /**
+   * 针对当前模型解析后的阈值 token 数，可能大于上下文窗口。
+   */
+  threshold_tokens: number;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ContextContentResult".
  */
@@ -2873,6 +2889,10 @@ export interface ContextReadResult {
  * via the `definition` "ContextUsageResult".
  */
 export interface ContextUsageResult {
+  /**
+   * 当前会话的阈值压缩策略。旧服务端的响应省略此字段。
+   */
+  compaction?: ContextCompaction | null;
   /**
    * 模型上下文窗口上限。
    */

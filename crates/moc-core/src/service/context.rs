@@ -9,8 +9,8 @@ use crate::{
 use moc_i18n::t;
 use moc_llm::Message;
 use moc_protocol::methods::{
-    ContextContentResult, ContextUsageResult, ContextUsageSection, SessionContextContentParams,
-    SessionContextParams,
+    ContextCompaction, ContextContentResult, ContextUsageResult, ContextUsageSection,
+    SessionContextContentParams, SessionContextParams, SessionEngine,
 };
 use moc_protocol::{RequestContext, RpcError};
 use std::path::PathBuf;
@@ -53,6 +53,7 @@ pub(crate) async fn tools(
 
 struct Snapshot {
     model: crate::ResolvedModel,
+    engine: SessionEngine,
     config: Arc<crate::ResolvedConfig>,
     pieces: Vec<PromptPiece>,
     context_files: Arc<Vec<crate::system_prompt::context_files::ContextFile>>,
@@ -81,6 +82,10 @@ impl Snapshot {
         ContextUsageResult {
             context_window: self.model.context_window,
             total_tokens: system_tokens.saturating_add(tools).saturating_add(history),
+            compaction: Some(ContextCompaction {
+                threshold_tokens: compact::threshold(&self.config, self.model.context_window),
+                auto_enabled: compact::auto_threshold_enabled(&self.config, self.engine),
+            }),
             sections: [
                 (
                     "system",
@@ -272,6 +277,7 @@ async fn snapshot(
     Ok(Snapshot {
         history_tokens,
         model,
+        engine,
         config,
         pieces,
         context_files,

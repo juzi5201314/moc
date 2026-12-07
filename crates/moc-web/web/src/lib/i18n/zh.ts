@@ -492,6 +492,8 @@ export const zh = {
   // ---------- 状态浮层（status-popovers.tsx） ----------
   "pop.context": "Context {n}%",
   "pop.ctx_used": "{n} used",
+  "pop.ctx_auto_threshold": "自动压缩阈值 {percent} · {tokens} tokens",
+  "pop.ctx_auto_disabled": "自动压缩已关闭",
   "pop.ctx_free": "Free space",
   "pop.ctx_details": "Details",
   "pop.ctx_compact": "Compact",

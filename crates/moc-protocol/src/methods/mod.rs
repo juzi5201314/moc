@@ -164,6 +164,7 @@ pub use resources::{
     ResourceListParams, ResourceListResult, ResourceRead, ResourceReadParams, ResourceReadResult,
     ResourceRefInfo, ResourceWrite, ResourceWriteParams, ResourceWriteResult,
 };
+pub use session::ContextCompaction;
 pub use session::{
     CompactResult, ContextContentResult, ContextContentSection, ContextReadResult,
     ContextUsageResult, ContextUsageSection, GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta,

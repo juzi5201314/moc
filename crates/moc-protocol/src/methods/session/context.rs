@@ -31,6 +31,19 @@ pub struct ContextUsageResult {
     /// 按来源分类：`system`、`AGENTS.md (p+g)`、`skills`、`tools`、`messages`；
     /// 插件贡献提示词时额外显示 `plugins`。运行时提醒与工具结果归入 `messages`。
     pub sections: Vec<ContextUsageSection>,
+    /// 当前会话的阈值压缩策略。旧服务端的响应省略此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<ContextCompaction>,
+}
+
+/// 当前会话按阈值自动压缩的策略。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextCompaction {
+    /// 针对当前模型解析后的阈值 token 数，可能大于上下文窗口。
+    pub threshold_tokens: u64,
+    /// 当前会话是否启用按阈值自动压缩。
+    pub auto_enabled: bool,
 }
 
 /// 打开当前上下文；指定 view_id 时只读取已冻结视图的后续目录页。

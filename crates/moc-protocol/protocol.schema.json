@@ -2280,6 +2280,27 @@
         }
       ]
     },
+    "ContextCompaction": {
+      "additionalProperties": false,
+      "description": "当前会话按阈值自动压缩的策略。",
+      "properties": {
+        "auto_enabled": {
+          "description": "当前会话是否启用按阈值自动压缩。",
+          "type": "boolean"
+        },
+        "threshold_tokens": {
+          "description": "针对当前模型解析后的阈值 token 数，可能大于上下文窗口。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threshold_tokens",
+        "auto_enabled"
+      ],
+      "type": "object"
+    },
     "ContextContentResult": {
       "additionalProperties": false,
       "properties": {
@@ -2432,6 +2453,17 @@
       "additionalProperties": false,
       "description": "当前会话上下文估算结果。",
       "properties": {
+        "compaction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextCompaction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当前会话的阈值压缩策略。旧服务端的响应省略此字段。"
+        },
         "context_window": {
           "description": "模型上下文窗口上限。",
           "format": "uint64",

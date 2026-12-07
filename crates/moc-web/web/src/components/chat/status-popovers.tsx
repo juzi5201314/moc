@@ -77,6 +77,18 @@ export function ContextRing({
   const stroke = 2;
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
+  const compaction = context.compaction;
+  let thresholdPosition: number | null = null;
+  let compactionLabel: string | undefined;
+  if (compaction?.auto_enabled) {
+    thresholdPosition = Math.min(100, (compaction.threshold_tokens / windowSize) * 100);
+    compactionLabel = t("pop.ctx_auto_threshold", {
+      percent: share(compaction.threshold_tokens),
+      tokens: compaction.threshold_tokens.toLocaleString(),
+    });
+  } else if (compaction) {
+    compactionLabel = t("pop.ctx_auto_disabled");
+  }
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -112,7 +124,7 @@ export function ContextRing({
                 height={size}
                 viewBox={`0 0 ${size} ${size}`}
                 className={cn(
-                  "-rotate-90 transition-colors duration-300",
+                  "overflow-visible -rotate-90 transition-colors duration-300",
                   percent >= 90
                     ? "text-destructive"
                     : percent >= 75
@@ -142,13 +154,27 @@ export function ContextRing({
                   strokeDashoffset={circumference * (1 - percent / 100)}
                   className="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]"
                 />
+                {thresholdPosition !== null && (
+                  <line
+                    x1={size / 2 + radius - stroke}
+                    x2={size / 2 + radius + stroke}
+                    y1={size / 2}
+                    y2={size / 2}
+                    transform={`rotate(${thresholdPosition * 3.6} ${size / 2} ${size / 2})`}
+                    stroke="currentColor"
+                    strokeWidth={1.5}
+                    strokeLinecap="round"
+                    className="text-foreground"
+                  />
+                )}
               </svg>
             </button>
           </PopoverTrigger>
         </TooltipTrigger>
-        {/* 圆环只有弧长，悬停给出精确用量，不必打开上下文窗口。 */}
+        {/* 悬停可直接查看用量和自动压缩策略。 */}
         <TooltipContent side="top">
           {`${t("pop.context", { n: percent })} · ${compactTokens(used) || 0} / ${compactTokens(windowSize)}`}
+          {compactionLabel && <span className="block">{compactionLabel}</span>}
         </TooltipContent>
       </Tooltip>
       <PopoverContent
@@ -235,25 +261,36 @@ export function ContextRing({
                       {compactTokens(used) || 0} / {compactTokens(windowSize)}
                     </span>
                   </div>
-                  {/* 轨道与 Free space 用前景色透明度：bg-muted 在深色下与浮层同色，会整段消失。 */}
-                  <div
-                    className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-foreground/10"
-                    aria-hidden="true"
-                  >
-                    {context.sections.map((section, index) => {
-                      const tone = sectionTone(section.name, index);
-                      return (
-                        <div
-                          key={section.name}
-                          className={cn(
-                            tone.className,
-                            "motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]",
-                          )}
-                          style={{ width: share(section.tokens), opacity: tone.opacity }}
-                        />
-                      );
-                    })}
+                  <div className="relative mt-2" aria-hidden="true">
+                    {/* 轨道与 Free space 用前景色透明度，避免深色模式下与浮层同色。 */}
+                    <div className="flex h-1.5 overflow-hidden rounded-full bg-foreground/10">
+                      {context.sections.map((section, index) => {
+                        const tone = sectionTone(section.name, index);
+                        return (
+                          <div
+                            key={section.name}
+                            className={cn(
+                              tone.className,
+                              "motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]",
+                            )}
+                            style={{ width: share(section.tokens), opacity: tone.opacity }}
+                          />
+                        );
+                      })}
+                    </div>
+                    {thresholdPosition !== null && (
+                      <span
+                        data-slot="context-threshold-marker"
+                        className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-1 ring-popover"
+                        style={{ left: `${thresholdPosition}%` }}
+                      />
+                    )}
                   </div>
+                  {compactionLabel && (
+                    <p className="mt-2 text-xs tabular-nums text-muted-foreground">
+                      {compactionLabel}
+                    </p>
+                  )}
                 </div>
                 <ul className="px-3.5 pb-2">
                   {[

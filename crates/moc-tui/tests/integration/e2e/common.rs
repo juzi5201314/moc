@@ -390,6 +390,7 @@ pub fn sample_context_usage() -> ContextUsageResult {
     ContextUsageResult {
         context_window: 200_000,
         total_tokens: 80_000,
+        compaction: None,
         sections: vec![
             ContextUsageSection {
                 name: "system".into(),

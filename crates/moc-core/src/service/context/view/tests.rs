@@ -5,6 +5,7 @@ fn view() -> View {
         ContextUsageResult {
             context_window: 100_000,
             total_tokens: 100,
+            compaction: None,
             sections: vec![ContextUsageSection {
                 name: "messages".into(),
                 tokens: 100,

@@ -8,6 +8,7 @@ fn context_modal_handles_wide_names() {
     let usage = ContextUsageResult {
         context_window: 100_000,
         total_tokens: 50_000,
+        compaction: None,
         sections: vec![
             ContextUsageSection {
                 name: "very_long_custom_section_name_overflow".into(),

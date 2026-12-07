@@ -367,9 +367,7 @@ pub(super) async fn run_prompt_locked(
                     &op.cancel,
                 )
                 .await;
-                if engine != moc_protocol::methods::SessionEngine::ClmExperimental
-                    && project_config.compaction.enabled
-                    && project_config.compaction.auto
+                if compact::auto_threshold_enabled(&project_config, engine)
                     && (first_turn || project_config.compaction.mid_prompt)
                     && context_tokens > compact::threshold(&project_config, model.context_window)
                 {

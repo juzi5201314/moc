@@ -108,6 +108,13 @@ async fn fresh_session_shows_assembled_context_only() {
     assert_eq!(result.total_tokens, usage.total_tokens);
     assert_eq!(result.context_window, usage.context_window);
     assert_eq!(
+        usage.compaction,
+        Some(ContextCompaction {
+            threshold_tokens: 850_000,
+            auto_enabled: true,
+        })
+    );
+    assert_eq!(
         usage
             .sections
             .iter()
@@ -169,6 +176,40 @@ async fn fresh_session_shows_assembled_context_only() {
         upstream.received_requests().await.unwrap().is_empty(),
         "打开窗口不调用模型"
     );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn context_reports_project_threshold_and_session_engine_policy() {
+    let upstream = MockServer::builder().start().await;
+    let harness = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let project = harness.root.path().join("work/.moc");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("config.toml"),
+        "[compaction]\nthreshold = { mode = 'tokens', value = 1200000 }\nmid_prompt = false\n",
+    )
+    .unwrap();
+
+    for (engine, auto_enabled) in [
+        (SessionEngine::Standard, true),
+        (SessionEngine::ClmExperimental, false),
+    ] {
+        let session_id = harness.session(engine).await;
+        let usage = harness
+            .client
+            .call::<SessionContext>(SessionContextParams { session_id })
+            .await
+            .unwrap();
+        assert_eq!(usage.context_window, 1_000_000);
+        assert_eq!(
+            usage.compaction,
+            Some(ContextCompaction {
+                threshold_tokens: 1_200_000,
+                auto_enabled,
+            })
+        );
+    }
     harness.close().await;
 }
 
