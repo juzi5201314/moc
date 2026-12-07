@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 3c8cd414256f7eb5
+// schema sha256: fae525b57579f39b
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -5923,6 +5923,15 @@ export interface SessionRedoParams {
   /**
    * 目标会话。
    */
+  session_id: string;
+}
+/**
+ * `session/regenerate_title` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionRegenerateTitleParams".
+ */
+export interface SessionRegenerateTitleParams {
   session_id: string;
 }
 /**

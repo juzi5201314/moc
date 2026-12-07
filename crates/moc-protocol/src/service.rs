@@ -43,23 +43,22 @@ use crate::methods::{
     PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult, PromptParams, PromptResult,
     ResourceCompleteParams, ResourceCompleteResult, ResourceInspectParams, ResourceInspectResult,
     ResourceListParams, ResourceListResult, ResourceReadParams, ResourceReadResult,
-    ResourceWriteParams, ResourceWriteResult,
-    SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
-    SessionCompactParams, SessionContextContentParams, SessionContextParams, SessionDeleteParams,
-    SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
-    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
-    SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
-    SessionLoadResult, SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult,
-    SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams,
-    SessionPlanReviseResult, SessionReaskParams, SessionRedoParams, SessionRenameParams,
-    SessionRetryParams, SessionRewindParams, SessionSearchParams, SessionSearchResult,
-    SessionSetAutonomyParams, SessionSetEngineParams, SessionSetFastModeParams,
-    SessionSetModelParams, SessionSetModelResult, SessionSetPermissionParams, SessionUnloadParams,
-    SessionUnlockParams, SessionUpdateMethod, SessionUpdateParams, SessionUsageParams,
-    SessionUsageResult, UnsteerParams, UnsteerResult, WebStateDocument, WebStateGetParams,
-    WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
-    WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
-    WorkspaceGitSwitchResult,
+    ResourceWriteParams, ResourceWriteResult, SessionAttachParams, SessionAttachResult,
+    SessionCancelParams, SessionCancelResult, SessionCompactParams, SessionContextContentParams,
+    SessionContextParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
+    SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
+    SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
+    SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApproveParams,
+    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
+    SessionPlanReviseParams, SessionPlanReviseResult, SessionReaskParams, SessionRedoParams,
+    SessionRegenerateTitleParams, SessionRenameParams, SessionRetryParams, SessionRewindParams,
+    SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
+    SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
+    SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
+    SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
+    WebStateDocument, WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
+    WorkspaceGitBranchResult, WorkspaceGitBranchesParams, WorkspaceGitBranchesResult,
+    WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -727,6 +726,13 @@ pub trait AgentService: Send + Sync + 'static {
         ctx: RequestContext,
         params: SessionRenameParams,
     ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+
+    /// 用当前历史中的手动消息重生成标题，可与主提示并行。
+    fn session_regenerate_title(
+        &self,
+        ctx: RequestContext,
+        params: SessionRegenerateTitleParams,
+    ) -> impl Future<Output = Result<Empty, RpcError>> + Send;
 
     /// 删除会话；被他人持锁时回 [`crate::RpcErrorCode::SessionLocked`]。
     fn session_delete(

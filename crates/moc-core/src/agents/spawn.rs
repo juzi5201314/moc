@@ -250,14 +250,13 @@ pub(crate) async fn spawn(
             };
             inner
                 .sessions
-                .append_message(
+                .append_user_input(
                     &session.id,
                     Message {
                         role,
                         content: vec![moc_llm::ContentPart::Text(message.text)].into(),
                     },
-                    None,
-                    None,
+                    crate::session::entries::UserInput::Generated,
                 )
                 .await?;
         }

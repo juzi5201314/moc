@@ -8034,6 +8034,19 @@
       ],
       "type": "object"
     },
+    "SessionRegenerateTitleParams": {
+      "additionalProperties": false,
+      "description": "`session/regenerate_title` 的参数。",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
     "SessionRenameParams": {
       "additionalProperties": false,
       "description": "`session/rename` 的参数。",
@@ -13177,6 +13190,15 @@
           "$ref": "#/$defs/SessionLoadResult"
         },
         "type": "SessionRedo"
+      },
+      "session/regenerate_title": {
+        "params": {
+          "$ref": "#/$defs/SessionRegenerateTitleParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "SessionRegenerateTitle"
       },
       "session/rename": {
         "params": {

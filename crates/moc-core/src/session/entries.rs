@@ -65,6 +65,15 @@ pub enum PtcStateChange {
     },
 }
 
+/// 日志专用的输入来源。旧记录没有此字段。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserInput {
+    Manual,
+    Generated,
+    /// `/skill:` 展开前的用户正文，已经过插件改写。
+    BeforeSkill(String),
+}
 /// 一个会话 JSONL 文件的一行记录。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -129,6 +138,8 @@ pub enum Entry {
         /// 模型响应的展示元信息；其它消息与旧日志没有这个字段。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         response: Option<moc_protocol::ResponseMeta>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_input: Option<UserInput>,
     },
     /// 会话目标的完整快照（`session/goal` 与 `update_goal` 工具的每次变更写一条）；
     /// `goal` 为 `None` 是清除墓碑。
@@ -315,6 +326,10 @@ pub enum EntryPayload {
         agent: Option<moc_protocol::methods::AgentMessageMeta>,
         /// goal 续跑轮的来源信息；普通输入为 `None`。
         goal: Option<moc_protocol::methods::GoalRoundMeta>,
+    },
+    UserInput {
+        message: Message,
+        source: UserInput,
     },
     /// 一次完整的模型响应；比普通消息多带模型与正文段时间窗等展示元信息。
     Response {

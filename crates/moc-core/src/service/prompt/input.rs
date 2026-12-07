@@ -8,6 +8,7 @@ use super::skills::apply_skill_invocation;
 use crate::service::CoreInner;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
+use crate::session::entries::UserInput;
 use moc_llm::Message;
 use moc_protocol::RpcError;
 use moc_protocol::RpcErrorCode;
@@ -40,7 +41,14 @@ pub(super) async fn prepare(
     record: &Arc<crate::session::SessionRecord>,
     run: PromptRun,
 ) -> Result<Prepared, RpcError> {
-    let state_snapshot = record.state.lock().await.metadata();
+    let (state_snapshot, title_snapshot, has_plan) = {
+        let state = record.state.lock().await;
+        (
+            state.metadata(),
+            crate::session::persistence::TitleSnapshot::new(record, &state, false),
+            !state.plans.is_empty(),
+        )
+    };
     let project_config = inner
         .project_config(std::path::Path::new(&state_snapshot.session.cwd))
         .map_err(to_rpc)?;
@@ -133,13 +141,16 @@ pub(super) async fn prepare(
     });
     // 重试与后台唤醒没有新消息：不触发 `messageReceived`，也不做 `/skill:` 改写。
     let mut title_input = None;
+    let mut user_input = UserInput::Manual;
     let user_message = match user_message {
         Some(message) => {
+            let original_text = message.text();
+            let generated = has_plan && super::title::is_generated_plan_prompt(&original_text);
             let rewrite = crate::service::plugin_events::message_received(
                 &plugins,
                 &plugin_context,
                 source,
-                &message.text(),
+                &original_text,
                 images,
                 agent_meta.as_ref(),
             )
@@ -165,6 +176,7 @@ pub(super) async fn prepare(
                 ));
             }
             // 代理与 goal 续跑消息原样写入会话：skill 调用对用户输入的改写不适用。
+            let before_skill = message.clone();
             let message = if agent_meta.is_none() && goal_meta.is_none() {
                 apply_skill_invocation(
                     inner,
@@ -181,12 +193,21 @@ pub(super) async fn prepare(
             } else {
                 message
             };
+            user_input = if generated {
+                UserInput::Generated
+            } else if before_skill.content.storage_id() != message.content.storage_id() {
+                UserInput::BeforeSkill(
+                    super::title::TitleInput::from_message(&before_skill, Vec::new()).user_text,
+                )
+            } else {
+                UserInput::Manual
+            };
             Some(message)
         }
         None => None,
     };
-    let first_prompt =
-        matches!(run, PromptRun::Normal | PromptRun::AgentUserWake) && state_snapshot.prompt_sequence == 0;
+    let first_prompt = matches!(run, PromptRun::Normal | PromptRun::AgentUserWake)
+        && state_snapshot.prompt_sequence == 0;
     let mut user_entry_id = None;
     if let Some(user_message) = &user_message {
         match &agent_meta {
@@ -216,7 +237,7 @@ pub(super) async fn prepare(
                 None => {
                     let entry = inner
                         .sessions
-                        .append_message(&params.session_id, user_message.clone(), None, None)
+                        .append_user_input(&params.session_id, user_message.clone(), user_input)
                         .await
                         .map_err(to_rpc)?;
                     let entry_id = entry.id().to_owned();
@@ -236,6 +257,8 @@ pub(super) async fn prepare(
                 inner,
                 op,
                 &params.session_id,
+                record,
+                title_snapshot,
                 &state_snapshot.model,
                 &project_config,
                 title_input,

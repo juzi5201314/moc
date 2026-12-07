@@ -24,8 +24,8 @@ use moc_protocol::methods::{
     SessionDetachParams, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
     SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
     SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult, SessionReaskParams,
-    SessionRedoParams, SessionRenameParams, SessionRewindParams, SessionSnapshot,
-    SessionUnloadParams, SessionUnlockParams, SessionUpdate,
+    SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams, SessionRewindParams,
+    SessionSnapshot, SessionUnloadParams, SessionUnlockParams, SessionUpdate,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -135,14 +135,13 @@ pub(super) async fn session_new(
             };
             core.inner
                 .sessions
-                .append_message(
+                .append_user_input(
                     &info.id,
                     moc_llm::Message {
                         role,
                         content: vec![moc_llm::ContentPart::Text(message.text)].into(),
                     },
-                    None,
-                    None,
+                    crate::session::entries::UserInput::Generated,
                 )
                 .await
                 .map_err(to_rpc)?;
@@ -405,12 +404,11 @@ pub(super) async fn session_attach(
             }
         }
     } else {
-        session_info.lock = tokio::task::spawn_blocking(move || {
-            crate::session::lock::read(lock_file_path)
-        })
-        .await
-        .ok()
-        .flatten();
+        session_info.lock =
+            tokio::task::spawn_blocking(move || crate::session::lock::read(lock_file_path))
+                .await
+                .ok()
+                .flatten();
         None
     };
 
@@ -664,7 +662,10 @@ pub(super) async fn session_redo(
 fn session_busy_rpc() -> RpcError {
     RpcError::new(
         RpcErrorCode::SessionBusy.code(),
-        format!("SESSION_BUSY: {}", RpcError::of(RpcErrorCode::SessionBusy).message),
+        format!(
+            "SESSION_BUSY: {}",
+            RpcError::of(RpcErrorCode::SessionBusy).message
+        ),
     )
 }
 
@@ -743,7 +744,6 @@ pub(super) async fn session_rename(
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let session_id = params.session_id.clone();
     let record = core.inner.sessions.get(&session_id).await.map_err(to_rpc)?;
-    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     core.inner
         .sessions
         .ensure_write_lease(&session_id, &record, &ctx.client().frontend)
@@ -757,14 +757,27 @@ pub(super) async fn session_rename(
         .map_err(to_rpc)?;
     info.lock = None;
     info.permission = core.inner.effective_permission(info.permission);
-    core.inner.publish_session_update(
-        &session_id,
-        None,
-        SessionUpdate::TitleChanged {
-            title: info.title.clone(),
-        },
-    );
     Ok(info)
+}
+
+pub(super) async fn session_regenerate_title(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionRegenerateTitleParams,
+) -> Result<Empty, RpcError> {
+    let session_id = &params.session_id;
+    core.inner
+        .ensure_control_allowed(ctx.connection_id(), session_id)?;
+    let record = core.inner.sessions.get(session_id).await.map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(session_id, &record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, session_id, &record, error))?;
+    // 从侧栏直接操作时，会话可能尚未附着；确保提交钩子能向列表广播标题。
+    core.inner.session_hub(session_id);
+    prompt::title::regenerate(&core.inner, session_id, &record).await?;
+    Ok(Empty {})
 }
 
 pub(super) async fn session_delete(
@@ -900,9 +913,6 @@ pub(super) async fn session_plan_approve(
     );
     let cancel = guard.cancel.clone();
     let inner = Arc::clone(&core.inner);
-    core.run_operation(
-        cancel,
-        mode::run_plan_approve(inner, op, guard, params),
-    )
-    .await
+    core.run_operation(cancel, mode::run_plan_approve(inner, op, guard, params))
+        .await
 }

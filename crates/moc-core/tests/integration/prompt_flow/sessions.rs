@@ -476,6 +476,8 @@ async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
     let captured = Arc::clone(&title_requests);
     let title_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let delay_ref = Arc::clone(&title_delay_ms);
+    let live_prompt = Arc::new(tokio::sync::Notify::new());
+    let live_started = Arc::clone(&live_prompt);
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(move |request: &wiremock::Request| {
@@ -489,6 +491,11 @@ async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
                 captured.lock().push(body.clone());
                 let reply = if body["model"] == "titler-vision" {
                     "\"截图布局错位排查\"."
+                } else if body["messages"][1]["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(r#""source_message":"hi""#))
+                {
+                    "问候"
                 } else {
                     "Fix Image Title"
                 };
@@ -499,6 +506,16 @@ async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
                     template = template.set_delay(std::time::Duration::from_millis(delay));
                 }
                 return template;
+            }
+            if body["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .is_some_and(|message| message["content"] == "核对侧栏交互")
+            {
+                live_started.notify_one();
+                return ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_secs(2))
+                    .set_body_raw(text_stream("主回复完成"), "text/event-stream");
             }
             ResponseTemplate::new(200).set_body_raw(text_stream("主回复完成"), "text/event-stream")
         })
@@ -728,5 +745,97 @@ input=['text']\n";
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(title_requests.lock()[0]["model"], "vision-main");
+
+    // 回退首条消息后原会话恢复自动命名，改写后的首条消息应触发新的模型请求。
+    let id6 = h2.session(SessionEngine::Standard).await;
+    let initial_title = h2.load(&id6).await.session.title;
+    h2.prompt(&id6, "hi").await;
+    let original = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let loaded = h2.load(&id6).await;
+            if loaded.session.title == "问候" {
+                break loaded;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("首条消息的模型标题应已写入");
+    let rewound = h2
+        .client
+        .call::<moc_protocol::SessionRewind>(moc_protocol::SessionRewindParams {
+            session_id: id6.clone(),
+            entry_id: original.entries[0].id.clone(),
+            max_entries: None,
+            omit_auxiliary: false,
+        })
+        .await
+        .expect("回退首条用户消息");
+    assert_eq!(rewound.session.id, id6);
+    assert!(rewound.entries.is_empty());
+    assert_eq!(rewound.session.title, initial_title);
+    h2.prompt(&id6, "修复会话标题生成").await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while h2.load(&id6).await.session.title != "Fix Image Title" {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("改写后的首条消息应生成新标题");
+
+    // 场景 6：主请求仍在等待，标题请求使用完整历史内的两次手动输入，避开助手回复。
+    let id7 = h2.session(SessionEngine::Standard).await;
+    let rename = |title: &str| moc_protocol::SessionRenameParams {
+        session_id: id7.clone(),
+        title: title.to_owned(),
+    };
+    h2.client
+        .call::<moc_protocol::SessionRename>(rename("原会话标题"))
+        .await
+        .unwrap();
+    h2.prompt(&id7, &format!("核对工作区布局\n{}", "附录".repeat(2_500)))
+        .await;
+    let client = h2.client.clone();
+    let session_id = id7.clone();
+    let running = tokio::spawn(async move {
+        client
+            .call::<SessionPrompt>(PromptParams {
+                session_id,
+                input: vec![InputPart::Text {
+                    text: "核对侧栏交互".into(),
+                }],
+                mode: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(1), live_prompt.notified())
+        .await
+        .unwrap();
+    h2.client
+        .call::<moc_protocol::SessionRegenerateTitle>(moc_protocol::SessionRegenerateTitleParams {
+            session_id: id7.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(!running.is_finished(), "标题应在主请求完成前写回");
+    assert_eq!(h2.load(&id7).await.session.title, "Fix Image Title");
+    {
+        let requests = title_requests.lock();
+        let material = requests.last().unwrap()["messages"][1]["content"]
+            .as_str()
+            .unwrap();
+        assert!(material.contains("核对工作区布局"));
+        assert!(material.contains("核对侧栏交互"));
+        assert!(!material.contains("主回复完成"));
+    }
+    h2.client
+        .call::<moc_protocol::SessionRename>(rename("运行中手动改名"))
+        .await
+        .unwrap();
+    running.await.unwrap().unwrap();
+    assert_eq!(h2.load(&id7).await.session.title, "运行中手动改名");
     h2.close().await;
 }

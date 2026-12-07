@@ -77,10 +77,8 @@ impl CoreInner {
 
     /// 当前请求所属会话是否启用 WebUI 嵌入式交互组件（仅顶层 webui 会话且 `web.toml` 的 `widgets = true`）。
     pub(crate) fn web_widgets_enabled(&self, ctx: &RequestContext, subagent: bool) -> bool {
-        let caps = self.capability_snapshot_for_connection(
-            ctx.connection_id(),
-            &ctx.client().frontend,
-        );
+        let caps =
+            self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
         self.effective_web_widgets_enabled(&caps, subagent)
     }
 
@@ -100,10 +98,8 @@ impl CoreInner {
 
     /// 当前请求所属会话是否启用 WebUI 矢量画板（仅顶层 webui 会话且 `web.toml` 的 `sketches = true`）。
     pub(crate) fn web_sketches_enabled(&self, ctx: &RequestContext, subagent: bool) -> bool {
-        let caps = self.capability_snapshot_for_connection(
-            ctx.connection_id(),
-            &ctx.client().frontend,
-        );
+        let caps =
+            self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
         self.effective_web_sketches_enabled(&caps, subagent)
     }
 
@@ -591,15 +587,6 @@ impl CoreInner {
             }
         }
         self.browser.config()
-    }
-
-    /// 向指定会话的所有在线订阅者广播更新（兼容既有调用点，内部统一走有序 `SessionEventHub`）。
-    pub(crate) fn broadcast_session_update(
-        &self,
-        session_id: &str,
-        update: moc_protocol::methods::SessionUpdate,
-    ) {
-        self.publish_session_update(session_id, None, update);
     }
 
     /// 在后台拉起该项目的 MCP 连接而不等待，让首次握手与用户输入重叠，首条提示不必干等。

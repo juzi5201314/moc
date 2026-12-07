@@ -127,6 +127,110 @@ async fn rewind_truncates_user_message_and_keeps_tool_history_complete() {
     assert_eq!(rewound_again.entries[0].id, first_user.id());
 }
 
+#[tokio::test]
+async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
+    let directory = tempfile::tempdir().expect("临时目录");
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let info = create_plugin_state_session(&table).await;
+    let record = table.get(&info.id).await.unwrap();
+    table
+        .ensure_write_lease(&info.id, &record, "test")
+        .await
+        .unwrap();
+    let first = table
+        .append_message(&info.id, Message::user_text("修复配置\n旧任务"), None, None)
+        .await
+        .unwrap();
+    let old_title = table.append_title(&info.id, "修复配置").await.unwrap();
+    let rewound = table
+        .rewind(&info.id, &TranscriptEntryId::new(first.id()))
+        .await
+        .unwrap();
+    assert_eq!(rewound.session.title, info.title);
+
+    table
+        .append_message(&info.id, Message::user_text("修复配置\n新任务"), None, None)
+        .await
+        .unwrap();
+    let new_title = table.append_title(&info.id, "修复配置").await.unwrap();
+    assert!(
+        table
+            .apply_generated_title(
+                record.clone(),
+                &info.id,
+                super::super::persistence::TitleSnapshot {
+                    title_id: Some(old_title.id().to_owned()),
+                    generation: 0,
+                    tip: None,
+                },
+                "旧任务标题"
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        table
+            .apply_generated_title(
+                record.clone(),
+                &info.id,
+                super::super::persistence::TitleSnapshot {
+                    title_id: Some(new_title.id().to_owned()),
+                    tip: None,
+                    generation: 0,
+                },
+                "新任务标题"
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        table.load(&info.id, None).await.unwrap().session.title,
+        "新任务标题"
+    );
+
+    // 手动重生成时，即使当前标题没变，也不能用已经回退的消息写回。
+    let tail = table
+        .append_message(&info.id, Message::user_text("临时补充"), None, None)
+        .await
+        .unwrap();
+    let (_, snapshot, _) = record.begin_title_regeneration().await;
+    let rewound = table
+        .rewind(&info.id, &TranscriptEntryId::new(tail.id()))
+        .await
+        .unwrap();
+    assert_eq!(rewound.session.title, "新任务标题");
+    assert!(
+        table
+            .apply_generated_title(record.clone(), &info.id, snapshot, "已回退内容")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // 显式重生成一旦拿到快照，即使标题尚未变化，已在途的自动标题也不能写回。
+    let automatic = {
+        let state = record.state.lock().await;
+        super::super::persistence::TitleSnapshot::new(&record, &state, false)
+    };
+    let (_, latest, _) = record.begin_title_regeneration().await;
+    assert!(
+        table
+            .apply_generated_title(record.clone(), &info.id, automatic, "过期自动标题")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        table
+            .apply_generated_title(record, &info.id, latest, "手动重生成标题")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
 /// 重新作答前置：含调用的 assistant 消息保留，ask 的结果与之后全部截掉。
 #[tokio::test]
 async fn prepare_reask_keeps_call_drops_result_and_tail() {

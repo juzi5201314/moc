@@ -118,6 +118,10 @@ pub struct SessionUnload;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionRename;
 
+/// `session/regenerate_title`：用已提交的手动输入重生成标题。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionRegenerateTitle;
+
 /// `session/delete`。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionDelete;
@@ -643,6 +647,13 @@ pub struct SessionRenameParams {
     pub title: String,
 }
 
+/// `session/regenerate_title` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRegenerateTitleParams {
+    pub session_id: String,
+}
+
 /// `session/delete` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -859,6 +870,15 @@ impl Method for SessionRename {
 }
 
 impl ClientRequest for SessionRename {}
+
+impl Method for SessionRegenerateTitle {
+    const NAME: &'static str = "session/regenerate_title";
+    type Params = SessionRegenerateTitleParams;
+    type Result = crate::methods::Empty;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionRegenerateTitle {}
 
 impl Method for SessionDelete {
     const NAME: &'static str = "session/delete";

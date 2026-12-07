@@ -1,6 +1,6 @@
 //! 内存中的日志顺序只保存共享展示记录与少量日志专属字段。
 //! 对外持久化仍使用 Entry；消息元数据不在两份大数组中重复存储。
-use super::entries::Entry;
+use super::entries::{Entry, UserInput};
 use moc_protocol::TranscriptEntry;
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ pub enum StoredEntry {
     Message {
         parent_id: Option<String>,
         entry: Arc<TranscriptEntry>,
+        user_input: Option<UserInput>,
     },
     Other(Box<Entry>),
 }
@@ -16,8 +17,13 @@ pub enum StoredEntry {
 impl StoredEntry {
     pub(super) fn new(log: Entry, projected: Option<Arc<TranscriptEntry>>) -> Self {
         match log {
-            Entry::Message { parent_id, .. } => Self::Message {
+            Entry::Message {
                 parent_id,
+                user_input,
+                ..
+            } => Self::Message {
+                parent_id,
+                user_input,
                 entry: projected.expect("消息已有共享投影"),
             },
             other => Self::Other(Box::new(other)),
@@ -40,7 +46,11 @@ impl StoredEntry {
 
     pub fn to_entry(&self) -> Entry {
         match self {
-            Self::Message { parent_id, entry } => Entry::Message {
+            Self::Message {
+                parent_id,
+                entry,
+                user_input,
+            } => Entry::Message {
                 id: entry.id.clone(),
                 parent_id: parent_id.clone(),
                 at_ms: entry.at_ms,
@@ -54,6 +64,7 @@ impl StoredEntry {
                 reminder: entry.reminder.clone(),
                 job_notice: entry.job_notice.clone(),
                 response: entry.response.clone(),
+                user_input: user_input.clone(),
             },
             Self::Other(entry) => (**entry).clone(),
         }

@@ -12,6 +12,7 @@ use crate::service::plugin_tools_of;
 use crate::service::protocol_to_rpc;
 use crate::service::to_rpc;
 use crate::session::SessionTable;
+use crate::session::entries::Entry;
 use crate::tools::ToolRegistry;
 use moc_i18n::t;
 use moc_protocol::RequestContext;
@@ -233,8 +234,9 @@ impl Core {
         let resolved = Arc::new(resolved);
         std::fs::create_dir_all(&resolved.session.dir)?;
         let sessions = Arc::new(SessionTable::new(resolved.session.dir.clone(), true));
-        let browser =
-            moc_browser::BrowserManager::new(resolved.tools.browser.to_runtime_config(&resolved.home));
+        let browser = moc_browser::BrowserManager::new(
+            resolved.tools.browser.to_runtime_config(&resolved.home),
+        );
         let report_sink = crate::tools::report::ReportSink::new(&resolved.home);
         let inner = Arc::new(CoreInner {
             config: RwLock::new(resolved),
@@ -278,81 +280,80 @@ impl Core {
             report_sink,
         });
         let weak_inner = Arc::downgrade(&inner);
-        inner.sessions.set_commit_hook(Arc::new(move |session_id, state, event| {
-            let Some(inner) = weak_inner.upgrade() else {
-                return;
-            };
-            let Some(hub) = inner.session_hub_if_present(session_id) else {
-                return;
-            };
-            let pending_plans = state
-                .plans
-                .iter()
-                .filter(|plan| plan.status == moc_protocol::methods::PlanStatus::Submitted)
-                .count() as u32;
-            hub.sync_metadata(
-                Some(state.session.title.clone()),
-                Some(state.session.updated_at_ms),
-                pending_plans,
-            );
-            let active_op = inner.active_main_operation_id(session_id);
-            match event {
-                crate::session::SessionCommitEvent::Appended(entry) => {
-                    if let Some(te) = entry.transcript_entry() {
-                        match te.message.role {
-                            moc_llm::Role::User
-                                if te.bash.is_none()
-                                    && te.agent.is_none()
-                                    && te.goal_round.is_none()
-                                    && te.reminder.is_none()
-                                    && te.job_notice.is_none() =>
-                            {
-                                hub.publish(
-                                    active_op,
-                                    SessionUpdate::UserMessageCommitted {
-                                        entry: Box::new(te),
-                                    },
-                                );
+        inner
+            .sessions
+            .set_commit_hook(Arc::new(move |session_id, state, event| {
+                let Some(inner) = weak_inner.upgrade() else {
+                    return;
+                };
+                let Some(hub) = inner.session_hub_if_present(session_id) else {
+                    return;
+                };
+                let pending_plans = state
+                    .plans
+                    .iter()
+                    .filter(|plan| plan.status == moc_protocol::methods::PlanStatus::Submitted)
+                    .count() as u32;
+                hub.sync_metadata(
+                    Some(state.session.title.clone()),
+                    Some(state.session.updated_at_ms),
+                    pending_plans,
+                );
+                let active_op = inner.active_main_operation_id(session_id);
+                match event {
+                    crate::session::SessionCommitEvent::Appended(entry) => {
+                        if let Some(te) = entry.transcript_entry() {
+                            match te.message.role {
+                                moc_llm::Role::User
+                                    if te.bash.is_none()
+                                        && te.agent.is_none()
+                                        && te.goal_round.is_none()
+                                        && te.reminder.is_none()
+                                        && te.job_notice.is_none() =>
+                                {
+                                    hub.publish(
+                                        active_op,
+                                        SessionUpdate::UserMessageCommitted {
+                                            entry: Box::new(te),
+                                        },
+                                    );
+                                }
+                                moc_llm::Role::Assistant => {
+                                    hub.publish(
+                                        active_op,
+                                        SessionUpdate::AssistantResponseCommitted {
+                                            prompt_id: crate::ids::prompt_id(state.prompt_sequence),
+                                            entry: Box::new(te),
+                                        },
+                                    );
+                                }
+                                _ => {}
                             }
-                            moc_llm::Role::Assistant => {
-                                hub.publish(
-                                    active_op,
-                                    SessionUpdate::AssistantResponseCommitted {
-                                        prompt_id: crate::ids::prompt_id(state.prompt_sequence),
-                                        entry: Box::new(te),
-                                    },
-                                );
-                            }
-                            _ => {}
+                        } else if matches!(entry, Entry::Compaction { .. }) {
+                            hub.publish(
+                                active_op,
+                                SessionUpdate::HistoryReset {
+                                    reason: moc_protocol::methods::HistoryResetReason::Compacted,
+                                },
+                            );
+                        } else if let Entry::TitleChange { title, .. } = entry {
+                            // 和 HistoryReset 在同一提交点排序，避免已回退的标题通知迟到。
+                            hub.publish(None, SessionUpdate::TitleChanged { title });
                         }
-                    } else if matches!(entry, crate::session::entries::Entry::Compaction { .. }) {
-                        hub.publish(
-                            active_op,
-                            SessionUpdate::HistoryReset {
-                                reason: moc_protocol::methods::HistoryResetReason::Compacted,
-                            },
-                        );
                     }
+                    crate::session::SessionCommitEvent::Rewritten(Some(reason)) => {
+                        hub.publish(active_op, SessionUpdate::HistoryReset { reason });
+                    }
+                    crate::session::SessionCommitEvent::Rewritten(None) => {}
                 }
-                crate::session::SessionCommitEvent::Rewritten(Some(reason)) => {
-                    hub.publish(active_op, SessionUpdate::HistoryReset { reason });
-                }
-                crate::session::SessionCommitEvent::Rewritten(None) => {}
-            }
-        }));
+            }));
         Ok(Arc::new(Self { inner }))
     }
 
     /// 取消并等待所有提示与 workflow 结束，终止后台进程组和 MCP 连接，释放运行时状态。
     pub async fn shutdown(&self) {
         self.inner.shutdown.cancel();
-        let hubs: Vec<_> = self
-            .inner
-            .session_hubs
-            .lock()
-            .keys()
-            .cloned()
-            .collect();
+        let hubs: Vec<_> = self.inner.session_hubs.lock().keys().cloned().collect();
         for sid in &hubs {
             self.inner.interactions.cancel_all_for_session(sid);
         }

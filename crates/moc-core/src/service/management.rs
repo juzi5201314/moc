@@ -166,7 +166,11 @@ pub(super) async fn drain_steering(
         let text = entry.message.text();
         let appended = inner
             .sessions
-            .append_message(session, entry.message, None, None)
+            .append_user_input(
+                session,
+                entry.message,
+                crate::session::entries::UserInput::Manual,
+            )
             .await?;
         applied.push(AppliedSteering {
             id: entry.id,

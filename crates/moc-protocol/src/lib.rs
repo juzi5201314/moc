@@ -161,7 +161,7 @@
 //!     SessionLoadResult, SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult,
 //!     SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams,
 //!     SessionPlanReviseResult,
-//!     SessionRenameParams, SessionRewindParams, SessionSetAutonomyParams, SessionSetEngineParams,
+//!     SessionRegenerateTitleParams, SessionRenameParams, SessionRewindParams, SessionSetAutonomyParams, SessionSetEngineParams,
 //!     SessionSetFastModeParams, SessionSetModelParams,
 //!     SessionSetModelResult, SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams,
 //!     SessionUpdate, PromptResult,
@@ -279,6 +279,9 @@
 //!         Err(RpcError::of(RpcErrorCode::NotSupported))
 //!     }
 //!     async fn session_rename(&self, _ctx: RequestContext, _params: SessionRenameParams) -> Result<SessionInfo, RpcError> {
+//!         Err(RpcError::of(RpcErrorCode::NotSupported))
+//!     }
+//!     async fn session_regenerate_title(&self, _ctx: RequestContext, _params: SessionRegenerateTitleParams) -> Result<Empty, RpcError> {
 //!         Err(RpcError::of(RpcErrorCode::NotSupported))
 //!     }
 //!     async fn session_delete(&self, _ctx: RequestContext, _params: SessionDeleteParams) -> Result<Empty, RpcError> {

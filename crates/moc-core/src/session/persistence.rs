@@ -16,6 +16,42 @@ use moc_protocol::methods::ToolExecution;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+/// 标题生成读取到的标题与历史尾部。正常追加不会作废快照。
+pub(crate) struct TitleSnapshot {
+    pub title_id: Option<String>,
+    pub tip: Option<(usize, String)>,
+    pub generation: u64,
+}
+
+impl TitleSnapshot {
+    pub(crate) fn new(record: &SessionRecord, state: &SessionState, include_tip: bool) -> Self {
+        Self {
+            title_id: state.title_entry_id.clone(),
+            tip: include_tip.then(|| (state.entries.len() - 1, state.last_entry_id.clone())),
+            generation: record.title_generation.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl SessionRecord {
+    pub(crate) async fn begin_title_regeneration(
+        &self,
+    ) -> (
+        super::state::SessionMetadata,
+        TitleSnapshot,
+        Arc<Vec<StoredEntry>>,
+    ) {
+        // 与提交共用追加锁。手动请求取得快照后，旧的自动标题结果即失效。
+        let _append = self.append_lock.lock().await;
+        let state = self.state.lock().await;
+        self.title_generation.fetch_add(1, Ordering::Relaxed);
+        (
+            state.metadata(),
+            TitleSnapshot::new(self, &state, true),
+            Arc::clone(&state.entries),
+        )
+    }
+}
 impl SessionTable {
     /// 把内存里已缓冲、尚未落盘的条目（header 之后的簿记链）补写到刚创建的
     /// transcript；后续 append 的 parent_id 才不会指向没落盘的条目。
@@ -52,49 +88,40 @@ impl SessionTable {
         Ok(())
     }
 
-    /// 仅当当前标题仍等于 `expected` 且新标题不同于旧标题时原子改名；
-    /// 用于后台异步标题生成，防止覆盖用户在生成期间手动 `/rename` 的标题。
-    pub async fn rename_if_matches(
+    /// 在追加锁内检查标题和历史，再提交变更。
+    pub(crate) async fn apply_generated_title(
         &self,
+        record: Arc<SessionRecord>,
         session_id: &str,
-        expected: &str,
+        snapshot: TitleSnapshot,
         new_title: &str,
-    ) -> Result<Option<moc_protocol::methods::SessionInfo>, CoreError> {
+    ) -> Result<Option<Entry>, CoreError> {
         let title = super::sanitize_title(new_title);
         if title.is_empty() {
-            tracing::warn!(session_id, "模型标题清理后为空，跳过回写");
             return Ok(None);
         }
-        if title == expected {
-            tracing::info!(session_id, "模型标题与本地标题相同，无需回写");
-            return Ok(None);
-        }
-        let record = self.get(session_id).await?;
         let use_lease = self.locking;
-        if use_lease {
-            self.ensure_write_lease(session_id, &record, "moc-core")
-                .await?;
-        }
-        let expected = expected.to_owned();
+
         let sid = session_id.to_owned();
         let commit_hook = self.commit_hook();
         tokio::spawn(async move {
             let _append = record.append_lock.lock().await;
-            let _lease = if use_lease {
-                Some(record.lease.lock().clone().ok_or_else(|| {
-                    CoreError::Session(t!("core.err.lease_released").into_owned())
-                })?)
-            } else {
-                None
-            };
             if !record.active.load(Ordering::Acquire) {
                 tracing::info!(session_id = %sid, "会话已卸载或删除，跳过模型标题回写");
                 return Ok(None);
             }
             let entry = {
                 let state = record.state.lock().await;
-                if state.session.title != expected {
-                    tracing::info!(session_id = %sid, "会话标题已改变，跳过模型标题回写以保留现有标题");
+                if state.title_entry_id != snapshot.title_id
+                    || record.title_generation.load(Ordering::Relaxed) != snapshot.generation
+                    || snapshot.tip.is_some_and(|(index, id)| {
+                        state
+                            .entries
+                            .get(index)
+                            .is_none_or(|entry| entry.id() != id)
+                    })
+                    || state.session.title == title
+                {
                     return Ok(None);
                 }
                 Entry::from_payload(
@@ -103,6 +130,13 @@ impl SessionTable {
                     now_ms(),
                 )
             };
+            let _lease = if use_lease {
+                Some(record.lease.lock().clone().ok_or_else(|| {
+                    CoreError::Session(t!("core.err.title_lease_released").into_owned())
+                })?)
+            } else {
+                None
+            };
             let file_slot = record.file.lock().await;
             if let Some(file) = file_slot.as_ref() {
                 file.append(&entry, None).await?;
@@ -110,12 +144,14 @@ impl SessionTable {
             let mut state = record.state.lock().await;
             state.apply_entry(entry.clone());
             if let Some(hook) = &commit_hook {
-                hook(&sid, &state, super::SessionCommitEvent::Appended(entry));
+                hook(
+                    &sid,
+                    &state,
+                    super::SessionCommitEvent::Appended(entry.clone()),
+                );
             }
-            let mut info = state.session_info();
-            drop(state);
-            info.lock = super::lock::read(record.paths.lock_file(&sid));
-            Ok(Some(info))
+            record.rewind_stash.lock().clear();
+            Ok(Some(entry))
         })
         .await
         .map_err(|error| {
@@ -245,6 +281,16 @@ impl SessionTable {
         .await
     }
 
+    pub(crate) async fn append_user_input(
+        &self,
+        session_id: &str,
+        message: Message,
+        source: entries::UserInput,
+    ) -> Result<Entry, CoreError> {
+        self.append(session_id, EntryPayload::UserInput { message, source })
+            .await
+    }
+
     /// 追加一次完整的模型响应 entry（带模型与正文段时间窗等展示元信息）。
     pub async fn append_response(
         &self,
@@ -330,8 +376,12 @@ impl SessionTable {
 
     /// 原子替换 transcript，同时重建内存里的状态。
     pub async fn rewrite(&self, session_id: &str, entries: Vec<Entry>) -> Result<(), CoreError> {
-        self.rewrite_current_with_reason(session_id, None, move |_| async move { Ok((entries, ())) })
-            .await
+        self.rewrite_current_with_reason(
+            session_id,
+            None,
+            move |_| async move { Ok((entries, ())) },
+        )
+        .await
     }
 
     /// 原子替换 transcript 并附带重置原因，在持有状态锁期间同步发出 `HistoryReset`。

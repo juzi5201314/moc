@@ -4,6 +4,7 @@ import { PlaygroundSidebar } from "@/components/image-playground/playground-side
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import type { PlaygroundSessionSummary } from "@/lib/image-playground-api";
+import { rpc } from "@/protocol/client";
 import type { SessionInfo } from "@/protocol/types";
 import { useImagePlayground } from "@/store/image-playground";
 import { useLayout } from "@/store/layout";
@@ -597,4 +598,41 @@ it("切走后收到后台会话完成状态时停止转圈，并显示未读蓝�
   expect(sidebar.queryByText("Working")).toBeNull();
   expect(row?.querySelector('[class~="motion-safe:animate-spin"]')).toBeNull();
   expect(row?.querySelector('[data-indicator="unread"]')).toBeTruthy();
+});
+
+it("运行中的会话可以在 Rename 下方重生成标题", async () => {
+  const session: SessionInfo = {
+    id: "s-title",
+    title: "Previous title",
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: true,
+    created_at_ms: 1,
+    updated_at_ms: 1,
+  };
+  useSessions.setState({ list: [session] });
+  useSessions.getState().applyStatus({ session_id: session.id, version: 1, state: "running" });
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({});
+  try {
+    const sidebar = render(
+      <TooltipProvider>
+        <WorkspaceSidebar />
+      </TooltipProvider>,
+    );
+    fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
+    fireEvent.contextMenu(sidebar.getByRole("button", { name: session.title }));
+    const items = sidebar.getAllByRole("menuitem");
+    const rename = sidebar.getByRole("menuitem", { name: "Rename" });
+    const regenerate = sidebar.getByRole("menuitem", { name: "Regenerate title" });
+    expect(items[items.indexOf(rename) + 1]).toBe(regenerate);
+    await act(async () => fireEvent.click(regenerate));
+    expect(call).toHaveBeenCalledWith("session/regenerate_title", { session_id: session.id });
+  } finally {
+    call.mockRestore();
+  }
 });

@@ -467,14 +467,13 @@ async fn approve_plan_body(
                 };
                 inner
                     .sessions
-                    .append_message(
+                    .append_user_input(
                         &fork.id,
                         moc_llm::Message {
                             role,
                             content: vec![moc_llm::ContentPart::Text(message.text)].into(),
                         },
-                        None,
-                        None,
+                        crate::session::entries::UserInput::Generated,
                     )
                     .await
                     .map_err(to_rpc)?;
@@ -482,14 +481,13 @@ async fn approve_plan_body(
         }
         inner
             .sessions
-            .append_message(
+            .append_user_input(
                 &fork.id,
                 moc_llm::Message::user_text(format!(
                     "<active-plan id=\"{}\">\n{}\n</active-plan>",
                     plan.plan_id, plan.markdown
                 )),
-                None,
-                None,
+                crate::session::entries::UserInput::Generated,
             )
             .await
             .map_err(to_rpc)?;
@@ -507,14 +505,13 @@ async fn approve_plan_body(
     set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
     inner
         .sessions
-        .append_message(
+        .append_user_input(
             &params.session_id,
             moc_llm::Message::user_text(format!(
                 "<active-plan id=\"{}\">\n{}\n</active-plan>",
                 plan.plan_id, plan.markdown
             )),
-            None,
-            None,
+            crate::session::entries::UserInput::Generated,
         )
         .await
         .map_err(to_rpc)?;
@@ -955,7 +952,9 @@ pub fn tool_enabled(
         "skill" => config.skills.enabled,
         "web_fetch" => config.web_fetch.enabled,
         "report" => config.tools.report.enabled,
-        name if crate::tools::browser::BROWSER_TOOLS.contains(&name) => config.tools.browser.enabled,
+        name if crate::tools::browser::BROWSER_TOOLS.contains(&name) => {
+            config.tools.browser.enabled
+        }
         _ => true,
     }
 }

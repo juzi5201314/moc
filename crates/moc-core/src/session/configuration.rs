@@ -1,5 +1,5 @@
 use super::SessionTable;
-use super::entries::EntryPayload;
+use super::entries::{Entry, EntryPayload};
 use super::lock;
 use super::sanitize_title;
 use crate::error::CoreError;
@@ -23,15 +23,23 @@ impl SessionTable {
             ));
         }
         let record = self.get(session_id).await?;
-        let title = sanitize_title(&params.title);
+        self.append_title(session_id, &params.title).await?;
+        let mut session = record.state.lock().await.session_info();
+        session.lock = lock::read(record.paths.lock_file(session_id));
+        Ok(session)
+    }
+
+    pub(crate) async fn append_title(
+        &self,
+        session_id: &str,
+        title: &str,
+    ) -> Result<Entry, CoreError> {
+        let title = sanitize_title(title);
         if title.is_empty() {
             return Err(CoreError::Session(t!("core.err.title_empty").into_owned()));
         }
         self.append(session_id, EntryPayload::TitleChange { title })
-            .await?;
-        let mut session = record.state.lock().await.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
-        Ok(session)
+            .await
     }
 
     /// 记录会话引擎的变更。

@@ -44,7 +44,12 @@ import type { ConnectionStatus } from "@/protocol/rpc";
 import { type InitializeResult, PROTOCOL_VERSION, type SessionInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
-import { createQuickSession, openSession, renameSession } from "@/store/lifecycle";
+import {
+  createQuickSession,
+  openSession,
+  regenerateSessionTitle,
+  renameSession,
+} from "@/store/lifecycle";
 import { openWorkflowRunsTab } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { type DropEdge, moveSessionId, useSessionMeta } from "@/store/session-meta";
@@ -733,6 +738,7 @@ type SessionAction = {
   label: string;
   onSelect: () => void;
   destructive?: boolean;
+  disabled?: boolean;
   separated?: boolean;
 };
 
@@ -774,6 +780,7 @@ function SessionRow({
   );
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [regeneratingTitle, setRegeneratingTitle] = useState(false);
   const renamingFromMenu = useRef(false);
   const sessionButton = useRef<HTMLButtonElement>(null);
   const title = session.title || t("hd.untitled");
@@ -805,6 +812,24 @@ function SessionRow({
       label: t("hd.rename"),
       onSelect: () => {
         renamingFromMenu.current = true;
+      },
+    },
+    {
+      key: "regenerate-title",
+      icon: <RotateCcwIcon />,
+      label: t(regeneratingTitle ? "hd.regenerating_title" : "hd.regenerate_title"),
+      disabled: regeneratingTitle,
+      onSelect: () => {
+        setRegeneratingTitle(true);
+        regenerateSessionTitle(session.id)
+          .catch((error: unknown) =>
+            toast.error(
+              t("hd.regenerate_title_failed", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            ),
+          )
+          .finally(() => setRegeneratingTitle(false));
       },
     },
     {
@@ -960,6 +985,7 @@ function SessionRow({
                     {action.separated && <DropdownMenuSeparator />}
                     <DropdownMenuItem
                       variant={action.destructive ? "destructive" : "default"}
+                      disabled={action.disabled}
                       onSelect={action.onSelect}
                     >
                       {action.icon}
@@ -978,6 +1004,7 @@ function SessionRow({
             {action.separated && <ContextMenuSeparator />}
             <ContextMenuItem
               variant={action.destructive ? "destructive" : "default"}
+              disabled={action.disabled}
               onSelect={action.onSelect}
             >
               {action.icon}

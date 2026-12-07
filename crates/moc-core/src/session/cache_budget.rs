@@ -9,7 +9,9 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
     state.entries.iter().fold(0usize, |total, entry| {
         let bytes = match entry {
             StoredEntry::Message {
-                entry, parent_id, ..
+                entry,
+                parent_id,
+                user_input,
             } => message_storage_bytes(&entry.message).saturating_add(serialized_bytes(&(
                 &entry.id,
                 parent_id,
@@ -18,6 +20,7 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 &entry.agent,
                 &entry.goal_round,
                 &entry.reminder,
+                user_input,
             ))),
             StoredEntry::Other(entry) => {
                 let bytes = serialized_bytes(entry).saturating_mul(2);

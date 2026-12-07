@@ -1169,6 +1169,10 @@ export async function renameSession(sessionId: string, title: string): Promise<v
   });
 }
 
+export async function regenerateSessionTitle(sessionId: string): Promise<void> {
+  await rpc.call("session/regenerate_title", { session_id: sessionId });
+}
+
 /**
  * 从某条消息回退：core 在当前会话内原地截断，截掉的尾部留在 core 内存里，可用 `redo` 接回。
  * 目标是用户消息时，原文回到输入框供修改后重发。返回可前滚到的最后一条条目 id。

@@ -213,6 +213,10 @@ impl<S: AgentService> ServerDispatch<S> {
                 let params = params_from_value::<SessionRename>(params)?;
                 value_from(service.session_rename(ctx, params).await?)
             }
+            <SessionRegenerateTitle as Method>::NAME => {
+                let params = params_from_value::<SessionRegenerateTitle>(params)?;
+                value_from(service.session_regenerate_title(ctx, params).await?)
+            }
             <SessionDelete as Method>::NAME => {
                 let params = params_from_value::<SessionDelete>(params)?;
                 value_from(service.session_delete(ctx, params).await?)

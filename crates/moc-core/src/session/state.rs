@@ -109,6 +109,8 @@ impl SessionMetadata {
 #[derive(Debug, Clone)]
 pub struct SessionState {
     pub session: SessionInfo,
+    /// 最新标题变更的日志条目 ID，从历史回放重建。
+    pub(super) title_entry_id: Option<String>,
     pub entries: Arc<Vec<super::stored::StoredEntry>>,
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     transcript_log_indices: Arc<Vec<usize>>,
@@ -233,6 +235,7 @@ impl SessionState {
             .ok_or_else(|| CoreError::Session(t!("core.err.header_no_info").into_owned()))?;
         let mut state = Self {
             session,
+            title_entry_id: None,
             entries: Arc::new(Vec::with_capacity(entries.len())),
             transcript: Arc::new(Vec::new()),
             transcript_log_indices: Arc::new(Vec::new()),
@@ -481,8 +484,9 @@ impl SessionState {
                     self.usage_at = 0;
                 }
             }
-            Entry::TitleChange { title, .. } => {
+            Entry::TitleChange { id, title, .. } => {
                 self.session.title.clone_from(title);
+                self.title_entry_id = Some(id.clone());
             }
             Entry::Todos { phases, .. } => {
                 self.todos.clone_from(phases);

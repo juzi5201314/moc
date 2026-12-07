@@ -60,6 +60,19 @@ impl Entry {
     pub fn from_payload(payload: EntryPayload, parent_id: String, at_ms: u64) -> Self {
         let id = ids::entry_id();
         let parent_id = Some(parent_id);
+        let (payload, user_input) = match payload {
+            EntryPayload::UserInput { message, source } => (
+                EntryPayload::Message {
+                    message,
+                    tool: None,
+                    finish_reason: None,
+                    agent: None,
+                    goal: None,
+                },
+                Some(source),
+            ),
+            other => (other, None),
+        };
         match payload {
             EntryPayload::Message {
                 message,
@@ -81,7 +94,9 @@ impl Entry {
                 reminder: None,
                 job_notice: None,
                 response: None,
+                user_input,
             },
+            EntryPayload::UserInput { .. } => unreachable!("输入来源已提取"),
             EntryPayload::Response {
                 message,
                 finish_reason,
@@ -100,6 +115,7 @@ impl Entry {
                 reminder: None,
                 job_notice: None,
                 response: Some(meta),
+                user_input: None,
             },
             EntryPayload::AgentResult { meta, report } => Self::Message {
                 id,
@@ -115,6 +131,7 @@ impl Entry {
                 reminder: None,
                 job_notice: None,
                 response: None,
+                user_input: None,
             },
             EntryPayload::Reminder { message, items } => Self::Message {
                 id,
@@ -130,6 +147,7 @@ impl Entry {
                 reminder: Some(moc_protocol::ReminderStamp { items }),
                 job_notice: None,
                 response: None,
+                user_input: None,
             },
             EntryPayload::JobNotice { job, body } => Self::Message {
                 id,
@@ -145,6 +163,7 @@ impl Entry {
                 reminder: None,
                 job_notice: Some(job),
                 response: None,
+                user_input: None,
             },
             EntryPayload::Bash {
                 command,
@@ -164,6 +183,7 @@ impl Entry {
                 reminder: None,
                 job_notice: None,
                 response: None,
+                user_input: None,
             },
             EntryPayload::Compaction {
                 method,

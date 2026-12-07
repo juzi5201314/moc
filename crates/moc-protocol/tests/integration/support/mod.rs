@@ -414,7 +414,12 @@ impl ScriptedService {
                 delta: "先看 README".to_owned(),
             },
         ] {
-            emit(&updates, session_id, SessionUpdate::delta(prompt_id, update)).await?;
+            emit(
+                &updates,
+                session_id,
+                SessionUpdate::delta(prompt_id, update),
+            )
+            .await?;
         }
         emit(
             &updates,
@@ -831,6 +836,13 @@ impl AgentService for ScriptedService {
         Ok(Empty {})
     }
 
+    async fn session_regenerate_title(
+        &self,
+        _ctx: RequestContext,
+        _params: moc_protocol::methods::SessionRegenerateTitleParams,
+    ) -> Result<Empty, RpcError> {
+        Err(RpcError::of(RpcErrorCode::NotSupported))
+    }
     async fn session_rename(
         &self,
         ctx: RequestContext,

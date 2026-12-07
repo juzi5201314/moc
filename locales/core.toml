@@ -1317,6 +1317,7 @@ plugin_state_write_big = { zh = "plugin state 超过 %{mib} MiB 限制", en = "P
 same_page = { zh = "模型服务重复返回同一页，已停止获取", en = "The model service returned the same page twice; stopped fetching" }
 session_lock_write = { zh = "写入 session 锁失败：%{error}", en = "Failed to write session lock: %{error}" }
 lease_released = { zh = "SESSION_LOCKED: subagent 结果提交前父 session 写租约已释放", en = "SESSION_LOCKED: parent session write lease released before subagent result submission" }
+title_lease_released = { zh = "SESSION_LOCKED: 标题提交前会话的写租约已释放", en = "SESSION_LOCKED: session write lease released before title update" }
 plans_cursor = { zh = "计划数量超出分页游标范围", en = "Plan count exceeds pagination cursor range" }
 title_empty = { zh = "INVALID_PARAMS: 标题不能为空", en = "INVALID_PARAMS: title must not be empty" }
 rewind_tool_call = { zh = "INVALID_PARAMS: 工具调用不存在：%{id}", en = "INVALID_PARAMS: tool call not found: %{id}" }
@@ -1464,6 +1465,8 @@ message_empty = { zh = "补充消息不能为空", en = "Steering message must n
 bash_empty = { zh = "bash 命令不能为空", en = "Bash command must not be empty" }
 uri_is_namespace = { zh = "该 URI 是命名空间，请使用 resource/list 列举", en = "This URI is a namespace; use resource/list to enumerate it" }
 retry_no_context = { zh = "当前 session 没有可重试的 context", en = "Current session has no context to retry" }
+title_no_manual_input = { zh = "当前会话没有可用于生成标题的手动消息", en = "This session has no manual messages to use for its title" }
+title_history_too_long = { zh = "手动消息太多，超出标题模型的输入预算", en = "There are too many manual messages for the title model input budget" }
 retry_turn_completed = { zh = "上一轮已正常结束，没有可重试的内容；请直接发送新消息", en = "The previous turn completed normally with nothing to retry; send a new message instead" }
 workflow_actor_no_prompt = { zh = "workflow actor 不能通过 session/prompt 或 session/retry 单独执行；请继续所属 workflow run", en = "A workflow actor cannot run directly via session/prompt or session/retry; continue its workflow run instead" }
 workflow_disabled = { zh = "workflow 已禁用（[workflow] enabled = false）", en = "Workflow is disabled ([workflow] enabled = false)" }

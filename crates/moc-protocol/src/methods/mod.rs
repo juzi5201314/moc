@@ -9,6 +9,7 @@
 //! | [`config::ConfigGet`] | C→S | core | 已初始化 | `-32014` |
 //! | [`session::SessionNew`] / `SessionList` / `SessionLoad` / `SessionRewind` / `SessionUnload` | C→S | core | 已初始化 | `-32010` / `-32014` |
 //! | [`session::SessionRename`] / `SessionDelete` / `SessionUnlock` | C→S | core | 已初始化 | `-32010` / `-32015` |
+//! | [`session::SessionRegenerateTitle`] | C→S | core | 已初始化 | `-32010` / `-32015` / `-32602` |
 //! | [`session::SessionSetEngine`] / [`session::SessionSetAutonomy`] / [`session::SessionSetModel`] / [`session::SessionSetFastMode`] | C→S | core | 已初始化 | `-32010` / `-32015` |
 //! | [`plan::SessionPlanApprove`] | C→S | core | 已初始化 | `-32010` / `-32602` |
 //! | [`plan::SessionPlanRevise`] | C→S | core | 已初始化 + 该会话无进行中的提示 | `-32010` / `-32015` / `-32602` |
@@ -173,15 +174,15 @@ pub use session::{
     SessionInfo, SessionList, SessionListParams, SessionListResult, SessionLoad, SessionLoadPage,
     SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
     SessionLockInfo, SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPermission,
-    SessionReask, SessionReaskParams, SessionRedo, SessionRedoParams, SessionRename,
-    SessionRenameParams, SessionRewind, SessionRewindParams, SessionSearch, SessionSearchHit,
-    SessionSearchMatch, SessionSearchParams, SessionSearchResult, SessionSetAutonomy,
-    SessionSetAutonomyParams, SessionSetEngine, SessionSetEngineParams, SessionSetFastMode,
-    SessionSetFastModeParams, SessionSetModel, SessionSetModelParams, SessionSetModelResult,
-    SessionSetPermission, SessionSetPermissionParams, SessionTools, SessionToolsParams,
-    SessionUnload, SessionUnloadParams, SessionUnlock, SessionUnlockParams, SessionUsage,
-    SessionUsageParams, SessionUsageResult, TextSpan, ToolExecution, ToolStatus,
-    TranscriptChildCall, TranscriptEntry, UsageSource,
+    SessionReask, SessionReaskParams, SessionRedo, SessionRedoParams, SessionRegenerateTitle,
+    SessionRegenerateTitleParams, SessionRename, SessionRenameParams, SessionRewind,
+    SessionRewindParams, SessionSearch, SessionSearchHit, SessionSearchMatch, SessionSearchParams,
+    SessionSearchResult, SessionSetAutonomy, SessionSetAutonomyParams, SessionSetEngine,
+    SessionSetEngineParams, SessionSetFastMode, SessionSetFastModeParams, SessionSetModel,
+    SessionSetModelParams, SessionSetModelResult, SessionSetPermission, SessionSetPermissionParams,
+    SessionTools, SessionToolsParams, SessionUnload, SessionUnloadParams, SessionUnlock,
+    SessionUnlockParams, SessionUsage, SessionUsageParams, SessionUsageResult, TextSpan,
+    ToolExecution, ToolStatus, TranscriptChildCall, TranscriptEntry, UsageSource,
 };
 pub use skills::{
     SkillInfo, SkillsCancel, SkillsCompact, SkillsCompactAction, SkillsCompactParams,

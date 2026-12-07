@@ -54,8 +54,7 @@ pub(crate) enum SessionCommitEvent {
 }
 
 /// 同步提交钩子：绝不可阻塞或回锁 `SessionRecord.state`。
-pub(crate) type CommitHook =
-    Arc<dyn Fn(&str, &SessionState, SessionCommitEvent) + Send + Sync>;
+pub(crate) type CommitHook = Arc<dyn Fn(&str, &SessionState, SessionCommitEvent) + Send + Sync>;
 
 impl From<Vec<Entry>> for RewindTail {
     fn from(entries: Vec<Entry>) -> Self {
@@ -96,6 +95,7 @@ pub struct SessionRecord {
     pub prompt_lock: Arc<Mutex<()>>,
     pub(crate) skills_compacting: AtomicBool,
     append_lock: Mutex<()>,
+    title_generation: std::sync::atomic::AtomicU64,
     active: AtomicBool,
     /// 曾打开写模式的会话拥有运行态，不能作为只读缓存自动回收。
     pinned: AtomicBool,
@@ -163,7 +163,7 @@ mod configuration;
 mod history;
 mod lease;
 mod lifecycle;
-mod persistence;
+pub(crate) mod persistence;
 mod plugin_state;
 mod rewind;
 

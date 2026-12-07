@@ -25,18 +25,18 @@ use moc_protocol::methods::{
     PromptResult, ResourceCompleteParams, ResourceCompleteResult, ResourceInspectParams,
     ResourceInspectResult, ResourceListParams, ResourceListResult, ResourceReadParams,
     ResourceReadResult, ResourceWriteParams, ResourceWriteResult, ServerCapabilities, ServerInfo,
-    SessionAttachParams, SessionAttachResult,
-    SessionBash, SessionBtw, SessionCancelParams, SessionCancelResult, SessionCompact,
-    SessionCompactParams, SessionContextContentParams, SessionContextParams, SessionDeleteParams,
-    SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
-    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
-    SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
-    SessionLoadResult, SessionNewParams, SessionPlanApprove, SessionPlanApproveParams,
-    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult,
-    SessionPlanReviseParams, SessionPlanReviseResult, SessionPrompt, SessionReask,
-    SessionReaskParams, SessionRedoParams, SessionRenameParams, SessionRetry, SessionRetryParams,
-    SessionRewindParams, SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams,
-    SessionSetEngineParams, SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
+    SessionAttachParams, SessionAttachResult, SessionBash, SessionBtw, SessionCancelParams,
+    SessionCancelResult, SessionCompact, SessionCompactParams, SessionContextContentParams,
+    SessionContextParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
+    SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
+    SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
+    SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApprove,
+    SessionPlanApproveParams, SessionPlanApproveResult, SessionPlanDiffParams,
+    SessionPlanDiffResult, SessionPlanReviseParams, SessionPlanReviseResult, SessionPrompt,
+    SessionReask, SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams,
+    SessionRenameParams, SessionRetry, SessionRetryParams, SessionRewindParams,
+    SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
+    SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
     SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, UnsteerParams,
     UnsteerResult, WebStateDocument, WebStateGetParams, WebStateSaveParams,
@@ -855,6 +855,14 @@ impl AgentService for Core {
         params: SessionRenameParams,
     ) -> Result<SessionInfo, RpcError> {
         session_api::session_rename(self, ctx, params).await
+    }
+
+    async fn session_regenerate_title(
+        &self,
+        ctx: RequestContext,
+        params: SessionRegenerateTitleParams,
+    ) -> Result<Empty, RpcError> {
+        session_api::session_regenerate_title(self, ctx, params).await
     }
 
     async fn session_delete(

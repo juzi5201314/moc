@@ -420,7 +420,11 @@ pub(crate) async fn drain_inbox(
             None => {
                 let appended = inner
                     .sessions
-                    .append_message(session, message.clone(), None, None)
+                    .append_user_input(
+                        session,
+                        message.clone(),
+                        crate::session::entries::UserInput::Manual,
+                    )
                     .await?;
                 op.emit(SessionUpdate::SteeringApplied {
                     id: 0,

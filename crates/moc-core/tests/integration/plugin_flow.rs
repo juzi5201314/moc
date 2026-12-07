@@ -822,6 +822,15 @@ async fn session_start_injects_messages_into_the_transcript() {
         "#,
     );
     let session = harness.session(SessionEngine::Standard).await;
+    let error = harness
+        .client
+        .call::<moc_protocol::SessionRegenerateTitle>(moc_protocol::SessionRegenerateTitleParams {
+            session_id: session.clone(),
+        })
+        .await
+        .expect_err("插件注入的用户角色消息不能用于重生成标题");
+    assert!(matches!(error, moc_protocol::RpcCallError::Rpc(error)
+        if error.code == moc_protocol::RpcErrorCode::InvalidParams.code()));
 
     let loaded = harness
         .client

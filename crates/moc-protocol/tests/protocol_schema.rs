@@ -164,6 +164,7 @@ fn register_all(
     client::<SessionUnload>(generator, client_map);
     client::<SessionDelete>(generator, client_map);
     client::<SessionRename>(generator, client_map);
+    client::<SessionRegenerateTitle>(generator, client_map);
     client::<SessionRewind>(generator, client_map);
     client::<SessionCompact>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
