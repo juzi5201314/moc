@@ -70,6 +70,8 @@ export type ResolvedSessionStatus = {
   isUnread: boolean;
   /** 右键菜单「标为已完成」是否会产生实际变化。 */
   canMarkDone: boolean;
+  /** 空闲待审计划可通过「标为已完成」转为不执行。 */
+  canDismissPlans?: boolean;
 };
 
 /** 活跃会话的本地实时补充（与全局 `SessionStatusSummary` 互补，兼顾单测与低延迟切换）。 */
@@ -314,6 +316,7 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       },
     };
     const matched = map[waitingKind];
+    const canDismissPlans = waitingKind === "plan" && !isRunning;
     return {
       kind: matched.kind,
       category: "waiting",
@@ -327,7 +330,8 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       isRunning: false,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: todo || unread,
+      canMarkDone: canDismissPlans || todo || unread,
+      canDismissPlans,
     };
   }
 

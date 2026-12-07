@@ -1,7 +1,6 @@
 // 左侧会话栏：搜索、新会话、按目录分组的会话树，以及底部全局设置。
 
 import {
-  ArrowUpRightIcon,
   CheckCircle2Icon,
   ChevronRightIcon,
   ChevronsUpIcon,
@@ -49,6 +48,7 @@ import { cn } from "@/lib/utils";
 import { ErrorCode, type RpcError } from "@/protocol/errors";
 import type { ConnectionStatus } from "@/protocol/rpc";
 import { type InitializeResult, PROTOCOL_VERSION, type SessionInfo } from "@/protocol/types";
+import { dismissPendingPlans } from "@/store/actions";
 import { useBrowser } from "@/store/browser";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
@@ -1088,6 +1088,7 @@ function SessionRow({
 
   const [renaming, setRenaming] = useState<string | null>(null);
   const [regeneratingTitle, setRegeneratingTitle] = useState(false);
+  const [markingDone, setMarkingDone] = useState(false);
   const renamingFromMenu = useRef(false);
   const sessionButton = useRef<HTMLButtonElement>(null);
   const title = session.title || translate("hd.untitled");
@@ -1108,25 +1109,35 @@ function SessionRow({
 
   const actions: SessionAction[] = [
     {
-      key: "open",
-      icon: <ArrowUpRightIcon />,
-      label: translate("sb.open"),
-      onSelect: () => void openSession(session.id).catch(() => undefined),
-    },
-    {
       key: "mark-todo",
       icon: <CircleDotIcon className="text-brand" />,
       label: translate("sb.mark_todo"),
       disabled: resolved.isTodo,
-      separated: true,
       onSelect: () => useSessionMeta.getState().markTodo(session.id, resolved.outcomeKey),
     },
     {
       key: "mark-done",
       icon: <CheckCircle2Icon />,
       label: translate("sb.mark_done"),
-      disabled: !resolved.canMarkDone,
-      onSelect: () => useSessionMeta.getState().markDone(session.id, resolved.outcomeKey),
+      disabled: markingDone || !resolved.canMarkDone,
+      onSelect: () => {
+        const markDone = () => useSessionMeta.getState().markDone(session.id, resolved.outcomeKey);
+        if (!resolved.canDismissPlans) {
+          markDone();
+          return;
+        }
+        setMarkingDone(true);
+        dismissPendingPlans(session.id)
+          .then(markDone)
+          .catch((error: unknown) =>
+            toast.error(
+              translate("sb.mark_done_failed", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            ),
+          )
+          .finally(() => setMarkingDone(false));
+      },
     },
     {
       key: "rename",

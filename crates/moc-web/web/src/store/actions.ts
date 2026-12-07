@@ -401,3 +401,15 @@ export async function approvePlan(
     });
   }
 }
+
+/** 清除会话中全部待审计划，包括未打开或未分页加载的计划。 */
+export async function dismissPendingPlans(sessionId: string): Promise<void> {
+  const { plans } = await rpc.call<SessionLoadResult>("session/load", {
+    session_id: sessionId,
+    max_entries: 0,
+    read_only: true,
+  });
+  for (const plan of plans ?? []) {
+    if (plan.status === "submitted") await approvePlan(sessionId, plan.plan_id, "reject");
+  }
+}

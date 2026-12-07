@@ -54,7 +54,12 @@ describe("resolveSessionStatus", () => {
         pending_interactions: 1,
         browser_waiting: true,
       }),
-    ).toMatchObject({ kind: "waiting_permission", label: "Approval needed", category: "waiting" });
+    ).toMatchObject({
+      kind: "waiting_permission",
+      label: "Approval needed",
+      category: "waiting",
+      canMarkDone: false,
+    });
 
     expect(
       resolve({
@@ -90,7 +95,18 @@ describe("resolveSessionStatus", () => {
         waiting_kind: "plan",
         pending_plans: 1,
       }),
-    ).toMatchObject({ kind: "waiting_plan", label: "Plan ready", category: "waiting" });
+    ).toMatchObject({
+      kind: "waiting_plan",
+      label: "Plan ready",
+      category: "waiting",
+      canMarkDone: true,
+      canDismissPlans: true,
+    });
+    expect(resolve({ state: "running", waiting_kind: "plan", pending_plans: 1 })).toMatchObject({
+      kind: "waiting_plan",
+      canMarkDone: false,
+      canDismissPlans: false,
+    });
   });
 
   it("按失败/护栏停止 > 运行子阶段 > 手动 Todo > 取消/锁/未读/空闲分级", () => {
