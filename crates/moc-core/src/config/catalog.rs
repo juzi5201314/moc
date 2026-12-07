@@ -524,7 +524,7 @@ fn walk(
         }
         FieldKind::Choice(choices)
     } else if path.as_slice() == ["tools", "browser", "executable"] {
-        let probe = moc_browser::discovery::probe();
+        let probe = moc_browser::discovery::probe_cached();
         let auto_label = match &probe.recommended {
             Some(resolved) => {
                 let ver = resolved

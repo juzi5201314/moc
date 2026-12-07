@@ -1105,10 +1105,13 @@ impl BrowserManager {
         (running, active_sessions)
     }
 
-    /// 热更新全局默认配置：回收全部已死亡或无活跃会话的空闲浏览器实例，确保后续会话按最新配置启动。
-    pub async fn update_config(&self, next: BrowserConfig) {
+    /// 同步写入全局默认配置（不等待空闲浏览器回收，适合配置保存热路径）。
+    pub fn set_default_config(&self, next: BrowserConfig) {
         *self.default_config.write() = next;
+    }
 
+    /// 回收全部已死亡或无活跃会话的空闲浏览器实例，确保后续会话按最新配置启动。
+    pub async fn prune_idle_browsers(&self) {
         let _lifecycle = self.lifecycle_lock.lock().await;
         let to_stop = {
             let mut state = self.state.lock().await;
@@ -1134,6 +1137,12 @@ impl BrowserManager {
         for browser in to_stop {
             browser.stop().await;
         }
+    }
+
+    /// 热更新全局默认配置：回收全部已死亡或无活跃会话的空闲浏览器实例，确保后续会话按最新配置启动。
+    pub async fn update_config(&self, next: BrowserConfig) {
+        self.set_default_config(next);
+        self.prune_idle_browsers().await;
     }
 
     /// 热更新单个活跃会话的项目级动态策略（`deny_domains` / `idle_timeout_secs` 立即生效）。

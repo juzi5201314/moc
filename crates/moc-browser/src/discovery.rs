@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -184,8 +185,42 @@ fn wslconfig_has_mirrored(content: &str) -> bool {
     false
 }
 
-/// 扫描当前环境全部 Chromium 浏览器候选项并生成诊断与指引。
+/// 进程级浏览器探测缓存：供配置字段目录复用，避免每次读取/保存设置反复起子进程跑 `--version`。
+/// 显式调用 [`probe`]（如 `/doctor` 或设置页重新扫描）会刷新此缓存。
+static PROBE_CACHE: RwLock<Option<ProbeReport>> = RwLock::new(None);
+/// 串行化冷启动首次探测，避免并发读取 global/project 设置时重复触发整轮扫描。
+static PROBE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 返回缓存的浏览器探测结果；首次调用时执行一次探测并缓存。
+pub fn probe_cached() -> ProbeReport {
+    if let Some(report) = PROBE_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        return report.clone();
+    }
+    let _guard = PROBE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(report) = PROBE_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        return report.clone();
+    }
+    let report = probe_live();
+    *PROBE_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+    report
+}
+
+/// 扫描当前环境全部 Chromium 浏览器候选项并生成诊断与指引，同时刷新进程级缓存。
 pub fn probe() -> ProbeReport {
+    let report = probe_live();
+    *PROBE_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+    report
+}
+
+fn probe_live() -> ProbeReport {
     let wsl_mode = detect_wsl_mode();
     let mut candidates = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();

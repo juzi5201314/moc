@@ -243,7 +243,7 @@ fn broadcast_web_state(inner: &Arc<CoreInner>, origin: u64, document: &WebStateD
 }
 
 pub(super) async fn manage(
-    inner: &CoreInner,
+    inner: &Arc<CoreInner>,
     ctx: RequestContext,
     action: ConfigAction,
 ) -> Result<ConfigReply, CoreError> {
@@ -268,57 +268,91 @@ pub(super) async fn manage(
             document,
             revision,
         } => {
-            let cancel = ctx.cancel();
             let _write = inner.config_write.lock().await;
-            // 运行中的提示在用同一份配置：保存要等它们结束，不能中途断开 MCP 连接。
-            // 不能用排队的 write()：Tokio 写者优先会挡住子提示的读锁，
-            // 导致父提示等子提示、子提示等写锁、写锁等父提示的死锁。
-            let _epoch = loop {
-                if let Ok(epoch) = inner.config_epoch.try_write() {
-                    break epoch;
-                }
-                tokio::select! {
-                    _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
-                }
+            // 仅当本次保存触及 `[plugins]` 段时才预加载插件宿主并校验；无关设置零插件开销。
+            let maybe_plugins_changed = {
+                let boot = inner.boot.clone();
+                let path = cwd.clone();
+                let mut candidate = document.clone();
+                editor::remove_nulls(&mut candidate);
+                tokio::task::spawn_blocking(move || {
+                    editor::read_document(&boot, scope, Path::new(&path))
+                        .map(|prev| prev.get("plugins") != candidate.get("plugins"))
+                        .unwrap_or(true)
+                })
+                .await
+                .unwrap_or(true)
             };
-            // 仅校验修改过的插件条目，已有坏配置不能阻挡普通 moc 设置的保存。
-            let plugin_host = inner.project_plugins(Path::new(&cwd)).await.ok();
+            let plugin_host = if maybe_plugins_changed {
+                inner.project_plugins(Path::new(&cwd)).await.ok()
+            } else {
+                None
+            };
             let boot = inner.boot.clone();
             let path = cwd.clone();
-            let resolved = tokio::task::spawn_blocking(move || {
-                if let Some(host) = plugin_host {
-                    let previous = editor::inspect(&boot, scope, Path::new(&path))?;
-                    let target = match scope {
-                        ConfigScope::Global => boot.home.join("config.toml"),
-                        ConfigScope::Project => Path::new(&path).join(".moc/config.toml"),
-                    };
-                    super::plugin_persistence::validate_changes(
-                        &host,
-                        &target,
-                        &previous.document,
-                        &document,
-                    )?;
-                }
-                editor::save(&boot, scope, Path::new(&path), document, &revision)
+            let outcome = tokio::task::spawn_blocking(move || {
+                editor::save_with_view(
+                    &boot,
+                    scope,
+                    Path::new(&path),
+                    document,
+                    &revision,
+                    |target, previous, candidate| {
+                        if let Some(host) = &plugin_host {
+                            super::plugin_persistence::validate_changes(
+                                host, target, previous, candidate,
+                            )?;
+                        }
+                        Ok(())
+                    },
+                )
             })
             .await
             .map_err(|error| CoreError::Config(error.to_string()))??;
+
+            // 按变更域差分决定哪些子系统需要热更新，避免改一个开关触发全量冷重启。
+            let plugins_changed =
+                outcome.previous_document.get("plugins") != outcome.saved_document.get("plugins");
+            let mcp_changed =
+                outcome.previous_document.get("mcp") != outcome.saved_document.get("mcp");
+            let browser_changed = outcome
+                .previous_document
+                .get("tools")
+                .and_then(|value| value.get("browser"))
+                != outcome
+                    .saved_document
+                    .get("tools")
+                    .and_then(|value| value.get("browser"));
+            let skills_changed =
+                outcome.previous_document.get("skills") != outcome.saved_document.get("skills");
+            let context_files_changed = outcome.previous_document.get("context_files")
+                != outcome.saved_document.get("context_files");
+            let models_changed = outcome.previous_document.get("providers")
+                != outcome.saved_document.get("providers")
+                || outcome.previous_document.get("defaults")
+                    != outcome.saved_document.get("defaults");
+
             // 改语言即时生效：此后 core 产出的用户面文案随新配置走，无需重启前端。
-            if inner.config().language != resolved.language {
-                crate::i18n::init(&resolved.language);
+            let language_changed = inner.config().language != outcome.resolved.language;
+            if language_changed {
+                crate::i18n::init(&outcome.resolved.language);
             }
             // 先取旧生效配置，仅按差集清理本次保存明确删除的模型，避免误删其他项目专属模型记忆。
-            let previous_effective = inner.project_config(Path::new(&cwd)).ok();
-            *inner.config.write() = Arc::new(resolved);
+            let previous_effective = if models_changed {
+                inner.project_config(Path::new(&cwd)).ok()
+            } else {
+                None
+            };
+            *inner.config.write() = Arc::new(outcome.resolved);
             inner.project_configs.write().clear();
-            {
+
+            if browser_changed {
                 let latest = inner.config();
                 inner
                     .browser
-                    .update_config(latest.tools.browser.to_runtime_config(&latest.home))
-                    .await;
-                // 同步热更新所有活跃根会话的项目级浏览器策略（如项目级 deny_domains / idle_timeout_secs）。
+                    .set_default_config(latest.tools.browser.to_runtime_config(&latest.home));
+                // 同步热更新活跃根会话的动态策略（deny_domains / idle_timeout_secs），
+                // 空闲 Chromium 进程回收放到后台，避免被浏览器启动锁拖慢配置保存。
                 let active_ids = inner.browser.active_session_ids().await;
                 for sid in active_ids {
                     let effective = if let Ok(record) = inner.sessions.get(&sid).await {
@@ -337,74 +371,137 @@ pub(super) async fn manage(
                         )
                         .await;
                 }
+                let browser = Arc::clone(&inner.browser);
+                tokio::spawn(async move {
+                    browser.prune_idle_browsers().await;
+                });
             }
-            if let Some(previous) = previous_effective
+
+            if models_changed
+                && let Some(previous) = previous_effective
                 && let Ok(effective) = inner.project_config(Path::new(&cwd))
                 && let Err(error) = effective.prune_removed_models(&previous)
             {
                 tracing::warn!(%error, "清理已删除的模型记忆失败");
             }
-            inner.skill_indexes.write().clear();
-            // 插件目录没变时指纹察觉不到配置改动（`disable`、超时、内存上限），必须显式丢弃宿主。
-            inner.plugin_hosts.lock().await.clear();
-            // 指令文件按会话缓存：保存配置后必须让缓存失效，否则已有会话还用旧开关。
-            let runtimes: Vec<_> = inner.runtimes.lock().await.values().cloned().collect();
-            for runtime in runtimes {
-                *runtime.context_files.lock().await = None;
+
+            if skills_changed {
+                inner.skill_indexes.write().clear();
             }
-            // 清缓存后插件会重新激活并可能写入配置；激活完成后再取最终 revision。
-            let _ = inner.project_plugins(Path::new(&cwd)).await;
-            // 只重建生效 MCP 配置实际发生变化的目录，避免保存其它设置时断开全部已有 MCP 连接。
-            let current_key =
-                std::fs::canonicalize(Path::new(&cwd)).unwrap_or_else(|_| Path::new(&cwd).into());
-            let mut affected_cwds = BTreeSet::new();
-            affected_cwds.insert(current_key);
-            affected_cwds.extend(inner.mcp_managers.lock().await.keys().cloned());
-            affected_cwds.extend(inner.mcp_config_errors.read().keys().cloned());
-            let base = inner.config();
-            let resolved_mcp: Vec<_> = affected_cwds
-                .into_iter()
-                .map(|key| {
-                    let next = base
-                        .for_project(&key)
-                        .and_then(|config| config.mcp_servers());
-                    (key, next)
-                })
-                .collect();
-            let mut to_shutdown = Vec::new();
-            let mut to_refresh = Vec::new();
-            {
-                let mut managers = inner.mcp_managers.lock().await;
-                let mut errors = inner.mcp_config_errors.write();
-                for (key, next) in resolved_mcp {
-                    let had_error = errors.contains_key(&key);
-                    let unchanged = match (&next, managers.get(&key)) {
-                        (Ok(servers), Some(existing)) if !had_error => {
-                            existing.matches_configs(servers)
-                        }
-                        (Ok(servers), None) if !had_error => servers.is_empty(),
-                        _ => false,
-                    };
-                    if unchanged {
-                        continue;
-                    }
-                    if let Some(old) = managers.remove(&key) {
-                        to_shutdown.push(old);
-                    }
-                    errors.remove(&key);
-                    to_refresh.push(key);
+
+            if context_files_changed {
+                // 指令文件按会话缓存：保存配置后必须让缓存失效，否则已有会话还用旧开关。
+                let runtimes: Vec<_> = inner.runtimes.lock().await.values().cloned().collect();
+                for runtime in runtimes {
+                    *runtime.context_files.lock().await = None;
                 }
             }
-            if !to_shutdown.is_empty() {
-                futures_util::future::join_all(to_shutdown.into_iter().map(|manager| async move {
-                    manager.shutdown().await;
-                }))
-                .await;
+
+            let current_key =
+                std::fs::canonicalize(Path::new(&cwd)).unwrap_or_else(|_| Path::new(&cwd).into());
+
+            if plugins_changed {
+                // 插件目录没变时指纹察觉不到配置改动（`disable`、超时、内存上限），必须显式丢弃宿主。
+                {
+                    let mut hosts = inner.plugin_hosts.lock().await;
+                    match scope {
+                        ConfigScope::Global => hosts.clear(),
+                        ConfigScope::Project => {
+                            hosts.remove(&current_key);
+                        }
+                    }
+                }
+                // 清缓存后插件会重新激活并可能写入配置；激活完成后再取最终 revision。
+                let _ = inner.project_plugins(Path::new(&cwd)).await;
             }
-            for key in to_refresh {
-                inner.broadcast_mcp_snapshot(&key).await;
+
+            if mcp_changed {
+                // 只重建生效 MCP 配置实际发生变化的目录，避免保存其它设置时断开全部已有 MCP 连接。
+                let mut affected_cwds = BTreeSet::new();
+                affected_cwds.insert(current_key);
+                affected_cwds.extend(inner.mcp_managers.lock().await.keys().cloned());
+                affected_cwds.extend(inner.mcp_config_errors.read().keys().cloned());
+                let base = inner.config();
+                let resolved_mcp: Vec<_> = affected_cwds
+                    .into_iter()
+                    .map(|key| {
+                        let next = base
+                            .for_project(&key)
+                            .and_then(|config| config.mcp_servers());
+                        (key, next)
+                    })
+                    .collect();
+                let mut to_shutdown = Vec::new();
+                let mut to_refresh = Vec::new();
+                {
+                    let mut managers = inner.mcp_managers.lock().await;
+                    let mut errors = inner.mcp_config_errors.write();
+                    for (key, next) in resolved_mcp {
+                        let had_error = errors.contains_key(&key);
+                        let unchanged = match (&next, managers.get(&key)) {
+                            (Ok(servers), Some(existing)) if !had_error => {
+                                existing.matches_configs(servers)
+                            }
+                            (Ok(servers), None) if !had_error => servers.is_empty(),
+                            _ => false,
+                        };
+                        if unchanged {
+                            continue;
+                        }
+                        if let Some(old) = managers.remove(&key) {
+                            to_shutdown.push(old);
+                        }
+                        errors.remove(&key);
+                        to_refresh.push(key);
+                    }
+                }
+                if !to_shutdown.is_empty() {
+                    if let Ok(_epoch) = inner.config_epoch.try_write() {
+                        // 当前无运行中提示：直接安全关闭旧 MCP 管理器。
+                        futures_util::future::join_all(to_shutdown.into_iter().map(
+                            |manager| async move {
+                                manager.shutdown().await;
+                            },
+                        ))
+                        .await;
+                    } else {
+                        // 运行中的提示可能仍在使用旧 MCP 连接：新提示已切换到新表项，
+                        // 旧管理器延后到后台等当前提示释放读锁后再关闭，既不断线也不阻塞配置保存。
+                        // 仍用非排队 `try_write()` 轮询，避免写者优先挡住子提示读锁导致死锁。
+                        let deferred = Arc::clone(inner);
+                        tokio::spawn(async move {
+                            let _epoch = loop {
+                                if let Ok(epoch) = deferred.config_epoch.try_write() {
+                                    break Some(epoch);
+                                }
+                                tokio::select! {
+                                    _ = deferred.shutdown.cancelled() => break None,
+                                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+                                }
+                            };
+                            futures_util::future::join_all(to_shutdown.into_iter().map(
+                                |manager| async move {
+                                    manager.shutdown().await;
+                                },
+                            ))
+                            .await;
+                        });
+                    }
+                }
+                for key in to_refresh {
+                    inner.broadcast_mcp_snapshot(&key).await;
+                }
             }
-            let view = editor::inspect(&inner.boot, scope, Path::new(&cwd))?;
+
+            let view = if plugins_changed || language_changed {
+                let boot = inner.boot.clone();
+                let path = cwd.clone();
+                tokio::task::spawn_blocking(move || editor::inspect(&boot, scope, Path::new(&path)))
+                    .await
+                    .map_err(|error| CoreError::Config(error.to_string()))??
+            } else {
+                outcome.view
+            };
             super::plugin_persistence::settings(inner, Path::new(&cwd), view)
                 .await
                 .map(|data| ConfigReply::Settings(Box::new(data)))
@@ -461,7 +558,7 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn config_save_waits_without_blocking_new_readers() {
+    async fn config_save_does_not_block_on_active_prompt_and_defers_mcp_shutdown() {
         let root = tempfile::tempdir().unwrap();
         let boot = CoreConfig {
             home: root.path().join("home"),
@@ -472,16 +569,22 @@ mod tests {
         };
         std::fs::create_dir_all(&boot.home).unwrap();
         std::fs::create_dir_all(&boot.cwd).unwrap();
-        let view = editor::inspect(&boot, ConfigScope::Global, &boot.cwd).unwrap();
+        std::fs::write(
+            boot.home.join("config.toml"),
+            "[mcp.servers.demo]\ncommand = \"echo\"\nenabled = false\n",
+        )
+        .unwrap();
         let cwd = boot.cwd.to_string_lossy().into_owned();
-        let core =
-            Core::new_with_sandbox_support(boot, crate::sandbox::SandboxSupport::full_only())
-                .unwrap();
+        let core = Core::new_with_sandbox_support(
+            boot.clone(),
+            crate::sandbox::SandboxSupport::full_only(),
+        )
+        .unwrap();
         let server = Server::new((*core).clone());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);
         let (client, _) = ClientBuilder::new(ClientInfo {
-            name: "配置锁回归".into(),
+            name: "配置非阻塞保存回归".into(),
             version: "1".into(),
             frontend: "test".into(),
         })
@@ -489,41 +592,79 @@ mod tests {
         .await
         .unwrap();
 
-        // 模拟父提示持有读锁并等待子提示；保存必须等待，又不能挡住子提示。
+        let original_mcp = core.inner.project_mcp(&boot.cwd).await.unwrap();
+        let original_plugins = core.inner.project_plugins(&boot.cwd).await.unwrap();
+
+        // 模拟父提示正在运行并持有 config_epoch 读锁。
         let parent = core.inner.config_epoch.read().await;
-        let save_client = client.clone();
-        let save = tokio::spawn(async move {
-            save_client
-                .call::<ConfigManage>(ConfigAction::Save {
-                    scope: ConfigScope::Global,
-                    cwd,
-                    document: view.document,
-                    revision: view.revision,
-                })
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            // 单线程运行时中，Save 拿到 config_write 后会一直执行到等待 epoch。
-            while core.inner.config_write.try_lock().is_ok() {
-                tokio::task::yield_now().await;
-            }
-        })
+
+        // 1. 修改非 MCP / 非插件配置：立即返回，既不等父提示结束，也不重建插件或 MCP。
+        let mut view = editor::inspect(&boot, ConfigScope::Global, &boot.cwd).unwrap();
+        view.document
+            .as_object_mut()
+            .unwrap()
+            .insert("models".into(), serde_json::json!({ "recent": 9 }));
+        let reply = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call::<ConfigManage>(ConfigAction::Save {
+                scope: ConfigScope::Global,
+                cwd: cwd.clone(),
+                document: view.document,
+                revision: view.revision,
+            }),
+        )
         .await
-        .expect("保存应进入等待配置读锁的阶段");
-        assert!(!save.is_finished(), "父提示未结束时保存必须继续等待");
+        .expect("运行中提示不得阻塞普通配置保存")
+        .expect("保存普通配置成功");
+        let ConfigReply::Settings(next_view) = reply else {
+            panic!("预期返回最新设置视图");
+        };
+        let after_plugins = core.inner.project_plugins(&boot.cwd).await.unwrap();
+        assert!(
+            Arc::ptr_eq(&original_plugins, &after_plugins),
+            "修改非插件配置不应冷重启插件宿主"
+        );
+        assert!(
+            !original_mcp.shutdown_token().is_cancelled(),
+            "修改非 MCP 配置不应关闭旧 MCP 管理器"
+        );
+
+        // 2. 修改 MCP 配置：保存 RPC 依然立即返回，旧管理器等父提示结束后再在后台关闭，
+        // 且等待期间不得阻挡子提示获取读锁。
+        let mut mcp_doc = next_view.document;
+        mcp_doc["mcp"]["connect_timeout_secs"] = serde_json::json!(45);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call::<ConfigManage>(ConfigAction::Save {
+                scope: ConfigScope::Global,
+                cwd,
+                document: mcp_doc,
+                revision: next_view.revision,
+            }),
+        )
+        .await
+        .expect("修改 MCP 配置也不得阻塞保存 RPC")
+        .expect("保存 MCP 配置成功");
+
+        assert!(
+            !original_mcp.shutdown_token().is_cancelled(),
+            "父提示未结束前不得中途断开旧 MCP 连接"
+        );
         let child = core
             .inner
             .config_epoch
             .try_read()
-            .expect("保存等待期间，子提示仍应能获取读锁");
+            .expect("后台等待关闭旧 MCP 期间，子提示仍应能获取读锁");
         drop(child);
         drop(parent);
-        let reply = tokio::time::timeout(Duration::from_secs(5), save)
-            .await
-            .expect("父子提示释放读锁后保存应完成")
-            .unwrap()
-            .expect("保存配置成功");
-        assert!(matches!(reply, ConfigReply::Settings(_)));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !original_mcp.shutdown_token().is_cancelled() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("父提示释放读锁后旧 MCP 管理器应在后台完成关闭");
 
         client.close().await;
         connection.close();

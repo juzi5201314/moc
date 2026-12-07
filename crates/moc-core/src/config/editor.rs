@@ -1,13 +1,67 @@
 //! 只保存显式覆盖项；提交前比对版本，避免覆盖外部编辑器的并发修改。
 
-use super::{
-    ResolvedConfig, catalog, is_plugin_key, merge_optional_file, merge_required_file, merge_value,
-};
+use super::{ResolvedConfig, catalog, is_plugin_key, merge_value};
 use crate::{CoreConfig, CoreError};
 use moc_i18n::t;
 use moc_protocol::{ConfigScope, SettingsDocument};
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// 内置 `defaults.toml` 编译期恒定，进程内解析一次并复用，避免每次读写设置重复反序列化。
+fn defaults_table() -> &'static toml::Value {
+    static DEFAULTS: OnceLock<toml::Value> = OnceLock::new();
+    DEFAULTS.get_or_init(|| {
+        toml::from_str(include_str!("defaults.toml")).expect("内置 defaults.toml 必须合法")
+    })
+}
+
+fn read_optional_toml(path: &Path) -> Result<Option<toml::Value>, CoreError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        CoreError::Config(
+            t!(
+                "core.err.read_config",
+                path = path.display().to_string(),
+                error = error
+            )
+            .into_owned(),
+        )
+    })?;
+    parse(&text).map(Some)
+}
+
+fn read_overlays(overlays: &[PathBuf]) -> Result<Vec<toml::Value>, CoreError> {
+    overlays
+        .iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(path).map_err(|error| {
+                CoreError::Config(
+                    t!(
+                        "core.err.read_config",
+                        path = path.display().to_string(),
+                        error = error
+                    )
+                    .into_owned(),
+                )
+            })?;
+            parse(&text)
+        })
+        .collect()
+}
+
+/// 读取目标范围配置文件并做旧字段归一化，不展开字段目录或合并其它层。
+pub fn read_document(boot: &CoreConfig, scope: ConfigScope, cwd: &Path) -> Result<Json, CoreError> {
+    let home = super::expand_home_path(&boot.home);
+    let target = path(&home, cwd, scope);
+    let text = contents(&target)?;
+    let mut document = parse(&text)?;
+    super::selection::remove_legacy_roles(&mut document);
+    super::remove_deprecated_retention_keys(&mut document);
+    serde_json::to_value(document).map_err(|error| CoreError::Config(error.to_string()))
+}
 
 fn path(home: &Path, cwd: &Path, scope: ConfigScope) -> PathBuf {
     match scope {
@@ -60,46 +114,111 @@ pub(crate) fn write_atomic(target: &Path, text: &str) -> Result<(), CoreError> {
     result
 }
 
-fn merged(
-    boot: &CoreConfig,
-    scope: ConfigScope,
-    cwd: &Path,
-    document: toml::Value,
-) -> Result<(toml::Value, toml::Value), CoreError> {
-    let home = super::expand_home_path(&boot.home);
-    let mut base = parse(include_str!("defaults.toml"))?;
-    if scope == ConfigScope::Global {
-        merge_value(&mut base, document.clone());
-    } else {
-        merge_optional_file(&mut base, &home.join("config.toml"))?;
-    }
-    let mut effective = base.clone();
-    if scope == ConfigScope::Project {
-        merge_value(&mut effective, document);
-    } else {
-        merge_optional_file(&mut effective, &cwd.join(".moc/config.toml"))?;
-    }
-    for overlay in &boot.overlays {
-        merge_required_file(&mut effective, overlay)?;
-    }
-    Ok((base, effective))
+struct MergedLayers {
+    base: toml::Value,
+    core_raw: toml::Value,
+    effective: toml::Value,
+    inherited: toml::Value,
+    checked_project: Option<toml::Value>,
+    effective_matches_core: bool,
 }
 
-pub fn inspect(
+fn build_layers(
     boot: &CoreConfig,
     scope: ConfigScope,
     cwd: &Path,
-) -> Result<SettingsDocument, CoreError> {
+    document: &toml::Value,
+    need_inherited: bool,
+) -> Result<MergedLayers, CoreError> {
     let home = super::expand_home_path(&boot.home);
-    let path = path(&home, cwd, scope);
-    let text = contents(&path)?;
-    let mut document = parse(&text)?;
-    super::selection::remove_legacy_roles(&mut document);
-    super::remove_deprecated_retention_keys(&mut document);
-    let (_, mut inherited) = merged(boot, scope, cwd, toml::Value::Table(Default::default()))?;
+    let defaults = defaults_table();
+    let overlays = read_overlays(&boot.overlays)?;
+    let other_path = match scope {
+        ConfigScope::Global => cwd.join(".moc/config.toml"),
+        ConfigScope::Project => home.join("config.toml"),
+    };
+    let other_raw = read_optional_toml(&other_path)?;
+
+    let mut base = defaults.clone();
+    match scope {
+        ConfigScope::Global => merge_value(&mut base, document.clone()),
+        ConfigScope::Project => {
+            if let Some(global) = &other_raw {
+                merge_value(&mut base, global.clone());
+            }
+        }
+    }
+
+    let mut core_raw = base.clone();
+    for overlay in &overlays {
+        merge_value(&mut core_raw, overlay.clone());
+    }
+
+    let checked_project = if scope == ConfigScope::Project && !overlays.is_empty() {
+        let mut checked = base.clone();
+        merge_value(&mut checked, document.clone());
+        Some(checked)
+    } else {
+        None
+    };
+
+    let effective_matches_core = match scope {
+        ConfigScope::Global => other_raw.is_none(),
+        ConfigScope::Project => document.as_table().is_some_and(toml::map::Map::is_empty),
+    };
+
+    let effective = if effective_matches_core {
+        core_raw.clone()
+    } else {
+        let mut merged = base.clone();
+        match scope {
+            ConfigScope::Global => {
+                if let Some(project) = &other_raw {
+                    merge_value(&mut merged, project.clone());
+                }
+            }
+            ConfigScope::Project => merge_value(&mut merged, document.clone()),
+        }
+        for overlay in &overlays {
+            merge_value(&mut merged, overlay.clone());
+        }
+        merged
+    };
+
+    let inherited = if !need_inherited {
+        toml::Value::Table(Default::default())
+    } else if scope == ConfigScope::Project {
+        core_raw.clone()
+    } else {
+        let mut inherited = defaults.clone();
+        if let Some(project) = &other_raw {
+            merge_value(&mut inherited, project.clone());
+        }
+        for overlay in &overlays {
+            merge_value(&mut inherited, overlay.clone());
+        }
+        inherited
+    };
+
+    Ok(MergedLayers {
+        base,
+        core_raw,
+        effective,
+        inherited,
+        checked_project,
+        effective_matches_core,
+    })
+}
+
+fn build_view(
+    target: &Path,
+    text: &str,
+    document: toml::Value,
+    mut inherited: toml::Value,
+    mut effective: toml::Value,
+) -> Result<SettingsDocument, CoreError> {
     super::selection::remove_legacy_roles(&mut inherited);
     super::remove_deprecated_retention_keys(&mut inherited);
-    let (_, mut effective) = merged(boot, scope, cwd, document.clone())?;
     super::selection::remove_legacy_roles(&mut effective);
     super::remove_deprecated_retention_keys(&mut effective);
     let defaults_section = effective
@@ -115,39 +234,118 @@ pub fn inspect(
         serde_json::to_value(effective).map_err(|error| CoreError::Config(error.to_string()))?;
     catalog::complete_view(&mut effective);
     Ok(SettingsDocument {
-        path: path.to_string_lossy().into_owned(),
-        revision: revision(&text),
+        path: target.to_string_lossy().into_owned(),
+        revision: revision(text),
         document: serde_json::to_value(document)
             .map_err(|error| CoreError::Config(error.to_string()))?,
         fields: catalog::fields(&effective),
         effective,
         inherited: serde_json::to_value(inherited)
             .map_err(|error| CoreError::Config(error.to_string()))?,
-        defaults: serde_json::to_value(parse(include_str!("defaults.toml"))?)
+        defaults: serde_json::to_value(defaults_table())
             .map_err(|error| CoreError::Config(error.to_string()))?,
         provider_template: catalog::provider_template(),
         model_template: catalog::model_template(),
     })
 }
 
+pub fn inspect(
+    boot: &CoreConfig,
+    scope: ConfigScope,
+    cwd: &Path,
+) -> Result<SettingsDocument, CoreError> {
+    let home = super::expand_home_path(&boot.home);
+    let target = path(&home, cwd, scope);
+    let text = contents(&target)?;
+    let mut document = parse(&text)?;
+    super::selection::remove_legacy_roles(&mut document);
+    super::remove_deprecated_retention_keys(&mut document);
+    let layers = build_layers(boot, scope, cwd, &document, true)?;
+    build_view(&target, &text, document, layers.inherited, layers.effective)
+}
+
+/// 原子保存配置后连同变更前后文档与最新视图一并返回，省去二次读盘与重复解析。
+pub struct SaveOutcome {
+    pub resolved: ResolvedConfig,
+    pub previous_document: Json,
+    pub saved_document: Json,
+    pub view: SettingsDocument,
+}
+
 pub fn save(
+    boot: &CoreConfig,
+    scope: ConfigScope,
+    cwd: &Path,
+    document: Json,
+    expected: &str,
+) -> Result<ResolvedConfig, CoreError> {
+    save_inner(
+        boot,
+        scope,
+        cwd,
+        document,
+        expected,
+        false,
+        |_, _, _| Ok(()),
+    )
+    .map(|outcome| outcome.resolved)
+}
+
+/// 原子保存配置、在文件锁内执行调用方附加校验，并直接基于内存合并层生成最新 [`SettingsDocument`]。
+pub fn save_with_view(
+    boot: &CoreConfig,
+    scope: ConfigScope,
+    cwd: &Path,
+    document: Json,
+    expected: &str,
+    validate: impl FnOnce(&Path, &Json, &Json) -> Result<(), CoreError>,
+) -> Result<SaveOutcome, CoreError> {
+    let outcome = save_inner(boot, scope, cwd, document, expected, true, validate)?;
+    Ok(SaveOutcome {
+        resolved: outcome.resolved,
+        previous_document: outcome.previous_document,
+        saved_document: outcome.saved_document,
+        view: outcome.view.expect("build_view=true 必然生成视图"),
+    })
+}
+
+struct SaveInnerOutcome {
+    resolved: ResolvedConfig,
+    previous_document: Json,
+    saved_document: Json,
+    view: Option<SettingsDocument>,
+}
+
+fn save_inner(
     boot: &CoreConfig,
     scope: ConfigScope,
     cwd: &Path,
     mut document: Json,
     expected: &str,
-) -> Result<ResolvedConfig, CoreError> {
+    with_view: bool,
+    validate: impl FnOnce(&Path, &Json, &Json) -> Result<(), CoreError>,
+) -> Result<SaveInnerOutcome, CoreError> {
     let home = super::expand_home_path(&boot.home);
     let target = path(&home, cwd, scope);
     let parent = target.parent().expect("配置文件父目录");
     std::fs::create_dir_all(parent)?;
     let _guard =
         crate::session::lock::SessionLockGuard::acquire(parent.join("config.lock"), "config")?;
-    if revision(&contents(&target)?) != expected {
+    let previous_text = contents(&target)?;
+    if revision(&previous_text) != expected {
         return Err(CoreError::Config(
             t!("core.err.config_conflict").into_owned(),
         ));
     }
+    let mut previous_raw = parse(&previous_text)?;
+    super::selection::remove_legacy_roles(&mut previous_raw);
+    super::remove_deprecated_retention_keys(&mut previous_raw);
+    let previous_document =
+        serde_json::to_value(previous_raw).map_err(|error| CoreError::Config(error.to_string()))?;
+
+    // 先按原始输入执行插件变更校验（保留显式 null 删除语义），再清理 null 序列化为 TOML。
+    validate(&target, &previous_document, &document)?;
+
     remove_nulls(&mut document);
     let mut parsed =
         toml::Value::try_from(&document).map_err(|error| CoreError::Config(error.to_string()))?;
@@ -155,47 +353,78 @@ pub fn save(
     super::remove_deprecated_retention_keys(&mut parsed);
     let text =
         toml::to_string_pretty(&parsed).map_err(|error| CoreError::Config(error.to_string()))?;
-    let (base, effective) = merged(boot, scope, cwd, parsed)?;
+    let round_tripped = parse(&text)?;
+    let saved_document = serde_json::to_value(&round_tripped)
+        .map_err(|error| CoreError::Config(error.to_string()))?;
+
+    let layers = build_layers(boot, scope, cwd, &round_tripped, with_view)?;
     let user_home = boot.user_home.clone().or_else(crate::paths::home_dir);
-    // 校验编辑目标本身，避免保存无效 TOML。
-    if scope == ConfigScope::Project {
-        let mut checked = base.clone();
-        merge_value(&mut checked, parse(&text)?);
+    let boot_cwd = boot.cwd.canonicalize()?;
+
+    // 校验编辑目标本身（仅当存在覆盖层导致 checked 与 effective 不同时才额外校验一次）。
+    if let Some(checked) = layers.checked_project {
         ResolvedConfig::from_merged(
             checked,
-            base.clone(),
+            layers.base.clone(),
             home.clone(),
             cwd.to_owned(),
             user_home.clone(),
             boot.overlays.clone(),
         )?;
     }
-    ResolvedConfig::from_merged(
-        effective,
-        base.clone(),
-        home.clone(),
-        cwd.to_owned(),
-        user_home.clone(),
-        boot.overlays.clone(),
-    )?;
-    // Core 基础配置只包含全局层；项目层仍按会话 cwd 单独解析。
-    let mut core_raw = base.clone();
-    for overlay in &boot.overlays {
-        merge_required_file(&mut core_raw, overlay)?;
-    }
-    let mut resolved = ResolvedConfig::from_merged(
-        core_raw,
-        base,
-        home,
-        boot.cwd.canonicalize()?,
-        user_home,
-        boot.overlays.clone(),
-    )?;
+
+    // Core 基础配置只包含全局层；当生效层与基础层完全一致时复用同一次解析，
+    // 避免重复解析并重复执行 `!command` 外部密钥命令。
+    let mut resolved = if layers.effective_matches_core {
+        let resolved = ResolvedConfig::from_merged(
+            layers.core_raw,
+            layers.base,
+            home,
+            boot_cwd,
+            user_home,
+            boot.overlays.clone(),
+        )?;
+        super::validate_sandbox_boundaries(&resolved.sandbox, cwd)?;
+        resolved
+    } else {
+        ResolvedConfig::from_merged(
+            layers.effective.clone(),
+            layers.base.clone(),
+            home.clone(),
+            cwd.to_owned(),
+            user_home.clone(),
+            boot.overlays.clone(),
+        )?;
+        ResolvedConfig::from_merged(
+            layers.core_raw,
+            layers.base,
+            home,
+            boot_cwd,
+            user_home,
+            boot.overlays.clone(),
+        )?
+    };
     if let Some(directory) = &boot.session_dir {
         resolved.session.dir = directory.clone();
     }
     write_atomic(&target, &text)?;
-    Ok(resolved)
+    let view = if with_view {
+        Some(build_view(
+            &target,
+            &text,
+            round_tripped,
+            layers.inherited,
+            layers.effective,
+        )?)
+    } else {
+        None
+    };
+    Ok(SaveInnerOutcome {
+        resolved,
+        previous_document,
+        saved_document,
+        view,
+    })
 }
 
 /// 原子修改单个插件配置键，只触碰 `[plugins."插件名".config]` 命名空间。
