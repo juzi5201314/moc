@@ -133,6 +133,9 @@ const EMPTY_PASTES: TextPaste[] = [];
 const EMPTY_PENDING: PendingItem[] = [];
 const EMPTY_FILES: ComposerFile[] = [];
 const EMPTY_ASKS: AskParams[] = [];
+const EMPTY_IMAGES: ComposerAttachment[] = [];
+const EMPTY_RESOURCES: ResourceCandidate[] = [];
+const EMPTY_SUGGESTIONS: Suggestion[] = [];
 const MAX_HEIGHT = 320;
 const ASK_EDITOR_MAX_HEIGHT = 180;
 /** 与服务端 `/uploads` 的体积上限一致。 */
@@ -339,7 +342,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const features = useConnection(selectFeatures);
 
   const text = draft?.text ?? "";
-  const images = draft?.images ?? [];
+  const images = draft?.images ?? EMPTY_IMAGES;
   const files = draft?.files ?? EMPTY_FILES;
   const pastes = draft?.pastes ?? EMPTY_PASTES;
   const textPastes = useMemo(() => pasteSpans(text, pastes), [text, pastes]);
@@ -581,9 +584,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const resourceItems =
     token && resources.prefix === tokenPrefix && resources.kind === attachKind
       ? resources.items
-      : [];
+      : EMPTY_RESOURCES;
   const activeResourceSuggestions = useMemo(
-    () => (dismissedAt === text ? [] : resourceItems.map(resourceSuggestion)),
+    () =>
+      dismissedAt === text || resourceItems.length === 0
+        ? EMPTY_SUGGESTIONS
+        : resourceItems.map(resourceSuggestion),
     [dismissedAt, text, resourceItems],
   );
   // 资源补全（`@路径` / `skill://`）在命令参数内优先弹出，不与阶段二参数浮层冲突；

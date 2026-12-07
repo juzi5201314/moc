@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RefChip } from "@/components/common/ref-chip";
@@ -13,8 +13,13 @@ import {
 } from "@/lib/command-params";
 import { useI18n } from "@/lib/i18n";
 import type { SlashCommand } from "@/lib/slash";
+import { createView } from "@/lib/transcript-model";
+import { useComposer } from "@/store/composer";
+import { useConnection } from "@/store/connection";
+import { useTranscript } from "@/store/transcript";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
+import { ComposerBar } from "./composer-bar";
 
 beforeEach(() => {
   useI18n.setState({ locale: "en" });
@@ -302,4 +307,74 @@ it("命令胶囊同块渲染非自然语言参数，点开浮层可切换子命�
   fireEvent.change(countInput, { target: { value: "5" } });
   fireEvent.keyDown(countInput, { key: "Enter" });
   expect(onLoopApply).toHaveBeenCalledWith("/loop 5 echo pong", 17, true, true);
+});
+
+it("在 ComposerBar 中输入 / 打开命令补全不会触发无限重渲染", () => {
+  stubBrowserEnv(1280);
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+  const sessionId = "slash-repro-session";
+  useTranscript.setState((state) => ({
+    ...state,
+    bySession: {
+      ...state.bySession,
+      [sessionId]: createView({
+        id: sessionId,
+        title: "Slash test",
+        cwd: "/tmp/demo",
+        model: "gpt-test",
+        engine: "standard",
+        engine_locked: false,
+        permission: "workspace",
+        autonomy: "default",
+        plan_active: false,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      }),
+    },
+    asks: { ...state.asks, [sessionId]: [] },
+  }));
+  useConnection.setState((state) => ({
+    ...state,
+    commands: [
+      {
+        name: "help",
+        description: "Show help",
+        aliases: [],
+        params: [],
+        usage: "",
+        group: "session",
+        needsSession: false,
+        availableDuringTask: true,
+        availableInSide: true,
+      },
+    ],
+  }));
+
+  try {
+    useComposer.getState().setText(sessionId, "/");
+    const view = render(
+      <TooltipProvider>
+        <ComposerBar sessionId={sessionId} />
+      </TooltipProvider>,
+    );
+    const listbox = view.getByRole("listbox", { name: "Commands" });
+    expect(listbox.textContent).toContain("/help");
+
+    // 继续输入并清空，确认补全切换与退场期间都不会触发重渲染异常。
+    act(() => useComposer.getState().setText(sessionId, "/h"));
+    expect(view.getByRole("listbox", { name: "Commands" }).textContent).toContain("/help");
+    act(() => useComposer.getState().setText(sessionId, ""));
+  } finally {
+    useComposer.setState({ drafts: {}, pending: {} });
+    useTranscript.setState((state) => {
+      const bySession = { ...state.bySession };
+      const asks = { ...state.asks };
+      delete bySession[sessionId];
+      delete asks[sessionId];
+      return { ...state, bySession, asks };
+    });
+  }
 });

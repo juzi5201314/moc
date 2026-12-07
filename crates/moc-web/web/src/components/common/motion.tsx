@@ -254,13 +254,16 @@ export function DrillView({
 
 /**
  * 在弹窗或浮层关闭退场期间保留最后一帧有效数据，避免状态刚置空时退场动画里内容先变空壳塌陷。
+ * 使用 ref 并在 layout 阶段记录已提交值，避免 render 期间同步 setState 引发额外重渲染或无限循环。
  */
 export function useFrozenValue<T>(value: T | null | undefined): T | null | undefined {
-  const [frozen, setFrozen] = useState<T | null | undefined>(value);
-  if (value !== null && value !== undefined && !Object.is(value, frozen)) {
-    setFrozen(value);
-  }
-  return value ?? frozen;
+  const ref = useRef<T | null | undefined>(value);
+  useLayoutEffect(() => {
+    if (value !== null && value !== undefined) {
+      ref.current = value;
+    }
+  }, [value]);
+  return value ?? ref.current;
 }
 
 /**
