@@ -69,17 +69,7 @@ fn translate_single_write(seg: &Simple, scope: &Scope) -> Option<Vec<Suggestion>
             }
             emit_verified_editor(&seg.argv, scope)
         }
-        Some(name @ ("git" | "patch")) => {
-            if writes_file(seg) {
-                return None;
-            }
-            let via = patch_from_stdin(name, seg, scope.stdin)?;
-            Some(vec![Suggestion {
-                tool: "edit",
-                args: Map::new(),
-                via: Some(via),
-            }])
-        }
+        Some("patch") => patch_write(seg, scope.stdin),
         Some("tee") => tee_write(seg, true, false, scope),
         _ => literal_write(seg, true, scope),
     }
@@ -430,69 +420,31 @@ fn file_args<'a>(
     files
 }
 
-/// 只拦截从静态 stdin 直接修改工作树的补丁。
-/// 只读检查、涉及 Git 索引的选项、补丁文件操作数和 `<` 文件输入均放行。
-fn patch_from_stdin(name: &str, seg: &Simple, stdin_literal: bool) -> Option<&'static str> {
-    let (via, args, long_values, short_values, shell_flags): (
-        &'static str,
-        &[Arg],
-        &[&str],
-        &str,
-        &[&str],
-    ) = match name {
-        "git" if seg.argv.get(1).and_then(|a| a.value.as_deref()) == Some("apply") => (
-            "git apply",
-            &seg.argv[2..],
-            &["directory", "whitespace", "include", "exclude"],
-            "pC",
-            &[
-                "check",
-                "stat",
-                "numstat",
-                "summary",
-                "cached",
-                "index",
-                "intent-to-add",
-                "N",
-                "3way",
-                "build-fake-ancestor",
-            ],
-        ),
-        "patch" => (
-            "patch",
-            &seg.argv[1..],
-            &[
-                "strip",
-                "directory",
-                "fuzz",
-                "input",
-                "output",
-                "reject-file",
-            ],
-            "pdFiorB",
-            &["dry-run", "i"],
-        ),
-        _ => return None,
-    };
-    if seg
-        .redirects
-        .iter()
-        .any(|r| matches!(r, Redirect::Input { .. }))
+/// 识别从静态 stdin 读取补丁的 `patch` 命令并提示改用 edit。
+fn patch_write(seg: &Simple, stdin_literal: bool) -> Option<Vec<Suggestion>> {
+    if writes_file(seg)
+        || seg
+            .redirects
+            .iter()
+            .any(|r| matches!(r, Redirect::Input { .. }))
     {
         return None;
     }
-    let toks = tokens(args, long_values, short_values, false);
-    if flag_names(&toks).any(|flag| {
-        if name == "git" {
-            // Git 接受长选项缩写（如 `--cach`），`-3` 也是 `--3way` 的短选项。
-            shell_flags.iter().any(|full| full.starts_with(flag))
-        } else {
-            shell_flags.contains(&flag)
-        }
-    }) {
-        return None;
-    }
-    if !operands(&toks).is_empty() {
+    let toks = tokens(
+        &seg.argv[1..],
+        &[
+            "strip",
+            "directory",
+            "fuzz",
+            "input",
+            "output",
+            "reject-file",
+        ],
+        "pdFiorB",
+        false,
+    );
+    if flag_names(&toks).any(|flag| matches!(flag, "dry-run" | "i")) || !operands(&toks).is_empty()
+    {
         return None;
     }
     let static_here = seg.redirects.iter().any(|r| {
@@ -501,7 +453,13 @@ fn patch_from_stdin(name: &str, seg: &Simple, stdin_literal: bool) -> Option<&'s
             Redirect::HereDoc { is_static: true } | Redirect::HereString { is_static: true }
         )
     });
-    (static_here || stdin_literal).then_some(via)
+    (static_here || stdin_literal).then(|| {
+        vec![Suggestion {
+            tool: "edit",
+            args: Map::new(),
+            via: Some("patch"),
+        }]
+    })
 }
 
 /// 字面量内容写入：echo/printf 全静态且无 glob、空命令/`:`/`true`、或 cat 无文件

@@ -276,7 +276,6 @@ fn write_and_edit_detection() {
         ("tee src/a.rs <<< 'hi'", &["write {\"path\":\"src/a.rs\"}"]),
         (": > src/a.rs", &["write {\"path\":\"src/a.rs\"}"]),
         ("bash -c 'cat src/a.rs'", &["read {\"path\":\"src/a.rs\"}"]),
-        ("git apply <<'EOF'\n--- a/x\n+++ b/x\nEOF", &["edit {}"]),
         ("patch -p 1 <<'EOF'\n--- a/x\n+++ b/x\nEOF", &["edit {}"]),
         (
             "sudo sed -i 's/a/b/' src/a.rs",
@@ -369,6 +368,8 @@ fn legitimate_shell_usage_is_left_alone() {
         "time perl -e 'print 1' src/a.rs",
         "env echo sed foo src/a.rs",
         "perl my_tool.pl -i src/a.rs",
+        // Git 操作即使从 stdin 接收补丁也整条放行。
+        "git apply <<'EOF'\n--- a/x\n+++ b/x\nEOF",
         "git apply --check <<'EOF'\n--- a/x\n+++ b/x\nEOF",
         "git apply --cached <<'EOF'\n--- a/x\n+++ b/x\nEOF",
         "patch --dry-run <<'EOF'\n--- a/x\n+++ b/x\nEOF",
@@ -464,19 +465,9 @@ fn legitimate_shell_usage_is_left_alone() {
     ] {
         miss(&root, command);
     }
-    // 通过 bash 的 stdin 参数传入补丁时，涉及 Git 索引的操作也交给 Git。
-    for options in [
-        "--cached --unidiff-zero",
-        "--cach",
-        "--index",
-        "--intent-to-add",
-        "-Nv",
-        "--3way",
-        "-3",
-        "--build-fake-ancestor=base.index",
-    ] {
-        let command = format!("git apply {options}");
-        assert_eq!(blocked(&root, &root, true, &command), None, "{command}");
+    // bash 的 stdin 参数与 shell 重定向使用同一放行规则。
+    for command in ["git apply", "git apply --cached --unidiff-zero"] {
+        assert_eq!(blocked(&root, &root, true, command), None, "{command}");
     }
     // stdin 参数下无操作数的搜索读的是字面量 stdin。
     assert_eq!(blocked(&root, &root, true, "rg foo"), None);
