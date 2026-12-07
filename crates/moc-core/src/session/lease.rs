@@ -78,6 +78,28 @@ impl SessionTable {
         held.or_else(|| lock::read(record.paths.lock_file(session_id)))
     }
 
+    /// 当前 `SessionTable` 实例是否持有该会话的写租约。
+    pub fn holds_write_lease(&self, session_id: &str) -> bool {
+        self.records
+            .read()
+            .get(session_id)
+            .is_some_and(|record| record.lease.lock().is_some())
+    }
+
+    /// 供 `SessionInfo.lock` 使用的外部锁投影：本实例持有写租约时返回 `None`，
+    /// 避免把自身持锁误报为「被其他进程锁定 / 只读」。
+    pub(crate) fn external_lock(
+        &self,
+        session_id: &str,
+        record: &SessionRecord,
+    ) -> Option<SessionLockInfo> {
+        if record.lease.lock().is_some() {
+            None
+        } else {
+            lock::read(record.paths.lock_file(session_id))
+        }
+    }
+
     pub fn locking_enabled(&self) -> bool {
         self.locking
     }

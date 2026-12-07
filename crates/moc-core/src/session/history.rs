@@ -27,7 +27,8 @@ use std::sync::Arc;
 /// 锁内 O(1) 冻结的分页引用快照：只克隆 `Arc` 句柄与小元数据，展开、截断与序列化全在锁外执行。
 pub(crate) struct FrozenPageRefs {
     session: SessionInfo,
-    lock_file: PathBuf,
+    /// 仅当本实例未持有写租约时探测磁盘锁文件，避免将自身持锁投影为外部只读锁。
+    lock_file: Option<PathBuf>,
     transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     transcript_positions: Arc<HashMap<String, usize>>,
     transcript_ids_unique: bool,
@@ -92,7 +93,11 @@ pub(crate) fn freeze_page_refs(
     };
     FrozenPageRefs {
         session: state.session_info(),
-        lock_file: record.paths.lock_file(session_id),
+        lock_file: record
+            .lease
+            .lock()
+            .is_none()
+            .then(|| record.paths.lock_file(session_id)),
         transcript: Arc::clone(&state.transcript),
         transcript_positions: Arc::clone(&state.transcript_positions),
         transcript_ids_unique: state.transcript_ids_unique,
@@ -277,7 +282,7 @@ pub(crate) fn build_load_page_result(
         Some(page) => page_plans(&frozen.plans, page)?,
     };
     let mut session = frozen.session;
-    session.lock = lock::read(frozen.lock_file);
+    session.lock = frozen.lock_file.and_then(lock::read);
     Ok(SessionLoadPageResult {
         session,
         entries,
@@ -329,7 +334,7 @@ impl SessionTable {
             state.cool_content(index);
         }
         let mut session = state.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
+        session.lock = self.external_lock(session_id, &record);
         Ok(SessionLoadResult {
             session,
             entries,

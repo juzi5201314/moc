@@ -406,10 +406,14 @@ pub(super) async fn session_attach(
         }
     } else {
         session_info.lock =
-            tokio::task::spawn_blocking(move || crate::session::lock::read(lock_file_path))
-                .await
-                .ok()
-                .flatten();
+            if !read_only || core.inner.sessions.holds_write_lease(&params.session_id) {
+                None
+            } else {
+                tokio::task::spawn_blocking(move || crate::session::lock::read(lock_file_path))
+                    .await
+                    .ok()
+                    .flatten()
+            };
         None
     };
 

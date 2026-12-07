@@ -256,12 +256,29 @@ impl SessionTable {
                     &record.paths.transcript,
                     file.revision(),
                     has_message.then(|| state.session_info()),
-                    has_message.then(|| state.last_finish_reason.clone()).flatten(),
+                    has_message
+                        .then(|| state.last_finish_reason.clone())
+                        .flatten(),
                 );
             }
         }
         let mut sessions = self.store.list_with_finish_reasons().await?;
         sessions.retain(|(info, _)| !info.is_subagent());
+        // `SessionInfo.lock` 表示被其它进程占用；当前实例自己持有的写租约不得投影为只读锁。
+        let held_ids: std::collections::HashSet<String> = {
+            let records = self.records.read();
+            records
+                .iter()
+                .filter_map(|(id, record)| record.lease.lock().is_some().then(|| id.clone()))
+                .collect()
+        };
+        if !held_ids.is_empty() {
+            for (info, _) in &mut sessions {
+                if held_ids.contains(&info.id) {
+                    info.lock = None;
+                }
+            }
+        }
         Ok(sessions)
     }
 

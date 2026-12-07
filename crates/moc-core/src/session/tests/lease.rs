@@ -280,6 +280,31 @@ async fn a_second_table_cannot_take_the_write_lease_while_the_first_holds_it() {
         .await
         .expect("取得写租约");
 
+    // 持有写租约的自身实例不应把自己的锁投影为外部只读锁。
+    assert!(
+        first.list().await.expect("自身列表")[0].lock.is_none(),
+        "自身持锁时 session/list 不应报告只读锁"
+    );
+    assert!(
+        first
+            .load(&info.id, None)
+            .await
+            .expect("自身加载")
+            .session
+            .lock
+            .is_none(),
+        "自身持锁时 load 不应报告只读锁"
+    );
+    assert!(
+        first
+            .load_pages(&info.id, None, 32, None, None, None, false)
+            .await
+            .expect("自身分页加载")
+            .session
+            .lock
+            .is_none(),
+        "自身持锁时 load_pages 不应报告只读锁"
+    );
     // 只读加载不取租约，因此在别人持锁时仍然成功。
     let second = SessionTable::new(directory.path(), true);
     let loaded = second.load(&info.id, None).await.expect("只读加载");
@@ -292,6 +317,14 @@ async fn a_second_table_cannot_take_the_write_lease_while_the_first_holds_it() {
             .map(|lock| lock.frontend.as_str()),
         Some("tui"),
         "只读加载能看到持有者投影"
+    );
+    assert_eq!(
+        second.list().await.expect("外部列表")[0]
+            .lock
+            .as_ref()
+            .map(|lock| lock.frontend.as_str()),
+        Some("tui"),
+        "外部进程列表仍应看到持有者投影"
     );
 
     let second_record = second.get(&info.id).await.expect("取第二份会话");

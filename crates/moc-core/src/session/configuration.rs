@@ -1,6 +1,5 @@
 use super::SessionTable;
 use super::entries::{Entry, EntryPayload};
-use super::lock;
 use super::sanitize_title;
 use crate::error::CoreError;
 use moc_i18n::t;
@@ -25,7 +24,7 @@ impl SessionTable {
         let record = self.get(session_id).await?;
         self.append_title(session_id, &params.title).await?;
         let mut session = record.state.lock().await.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
+        session.lock = self.external_lock(session_id, &record);
         Ok(session)
     }
 
@@ -71,7 +70,7 @@ impl SessionTable {
         )
         .await?;
         let mut session = record.state.lock().await.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
+        session.lock = self.external_lock(session_id, &record);
         Ok(session)
     }
 
@@ -88,7 +87,7 @@ impl SessionTable {
         self.append(session_id, EntryPayload::AutonomyChange { autonomy })
             .await?;
         let mut session = record.state.lock().await.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
+        session.lock = self.external_lock(session_id, &record);
         Ok(session)
     }
 
@@ -102,7 +101,7 @@ impl SessionTable {
         self.append(session_id, EntryPayload::PlanMode { active })
             .await?;
         let mut session = record.state.lock().await.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
+        session.lock = self.external_lock(session_id, &record);
         Ok(session)
     }
 
@@ -116,7 +115,7 @@ impl SessionTable {
         self.append(session_id, EntryPayload::PermissionChange { permission })
             .await?;
         let mut session = record.state.lock().await.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
+        session.lock = self.external_lock(session_id, &record);
         Ok(session)
     }
 
@@ -130,7 +129,7 @@ impl SessionTable {
         self.append(session_id, EntryPayload::ModelChange { model })
             .await?;
         let mut session = record.state.lock().await.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
+        session.lock = self.external_lock(session_id, &record);
         Ok(session)
     }
 
@@ -144,7 +143,7 @@ impl SessionTable {
         self.append(session_id, EntryPayload::FastModeChange { enabled })
             .await?;
         let mut session = record.state.lock().await.session_info();
-        session.lock = lock::read(record.paths.lock_file(session_id));
+        session.lock = self.external_lock(session_id, &record);
         Ok(session)
     }
 }
