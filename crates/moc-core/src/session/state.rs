@@ -1,6 +1,6 @@
 //! 可以重建的会话内存状态；只有完整的 JSONL entry 才会改变它。
 
-use moc_llm::{Role, Usage};
+use moc_llm::{FinishReason, Role, Usage};
 use moc_protocol::methods::{
     PlanInfo, PlanStatus, SessionEngine, SessionInfo, SessionPermission, TodoPhase, TranscriptEntry,
 };
@@ -171,6 +171,8 @@ pub struct SessionState {
     pub goal: Option<super::entries::GoalSnapshot>,
     /// 当前目标已落库的续跑轮数；只统计 `goal_id` 匹配当前目标的 Message.goal 条目。
     pub goal_rounds_started: u32,
+    /// 最近一条已落库对话轮次的结束原因（用于冷重启后在侧栏还原异常终态）；新用户消息写入时清零。
+    pub last_finish_reason: Option<FinishReason>,
     pub last_entry_id: String,
 }
 
@@ -276,6 +278,7 @@ impl SessionState {
             agent: agent.clone(),
             goal: None,
             goal_rounds_started: 0,
+            last_finish_reason: None,
             notices: Vec::new(),
             reminder_digests: BTreeMap::new(),
             last_entry_id: first.id().to_owned(),
@@ -307,6 +310,7 @@ impl SessionState {
             Entry::Message {
                 message,
                 tool,
+                finish_reason,
                 bash,
                 agent,
                 goal,
@@ -323,6 +327,12 @@ impl SessionState {
                     self.prompt_sequence = self.prompt_sequence.saturating_add(1);
                     // 有了第一条用户提示，引擎随即锁定。
                     self.session.engine_locked = true;
+                    self.last_finish_reason = None;
+                }
+                if let Some(reason) = finish_reason
+                    && *reason != FinishReason::ToolCalls
+                {
+                    self.last_finish_reason = Some(reason.clone());
                 }
                 // 只统计已落库且属于当前目标的轮次；其它目标或编辑前的旧轮不计。
                 if let Some(meta) = goal
@@ -418,6 +428,7 @@ impl SessionState {
                 self.usage_at = 0;
                 // 历史被重置，旧提醒不再生效。
                 self.reminder_digests.clear();
+                self.last_finish_reason = None;
             }
             Entry::ReasoningBoundary { .. } => {
                 self.reasoning_start = self.transcript.len();

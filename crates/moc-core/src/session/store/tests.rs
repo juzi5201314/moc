@@ -270,7 +270,16 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
     poisoned.title = "旧缓存采纳了坏帧标题".into();
     let revision =
         crate::hashline::SnapshotId::from_metadata(&std::fs::metadata(&paths.transcript).unwrap());
-    let obsolete = Listings::from([(paths.transcript.clone(), (revision, Some(poisoned)))]);
+    let obsolete = Listings::from([(
+        paths.transcript.clone(),
+        (
+            revision,
+            Some(CachedListing {
+                info: poisoned,
+                last_finish_reason: None,
+            }),
+        ),
+    )]);
     write_listing_cache(&directory.path().join(".session-list-v2.json"), &obsolete).unwrap();
 
     let listed = store.list().await.unwrap();
@@ -581,4 +590,85 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
     );
     assert_eq!(append(plan("plan_2", PlanStatus::Submitted, 2), 105).await, 1);
     assert_eq!(append(plan("plan_2", PlanStatus::Approved, 2), 106).await, 0);
+}
+
+/// `last_finish_reason` 在列表缓存中的投影与回放 `SessionState` 一致，并在新用户消息后清零。
+#[tokio::test]
+async fn list_with_finish_reasons_tracks_abnormal_finish_and_resets_on_user_message() {
+    use super::super::entries::EntryPayload;
+    use moc_llm::FinishReason;
+
+    let directory = tempfile::tempdir().expect("临时目录");
+    let store = SessionStore::new(directory.path());
+    let paths = store.paths_for(Path::new("/tmp/project"), "ses_finish00001", 100);
+    let header = Entry::header(
+        "ses_finish00001".into(),
+        "/tmp/project".into(),
+        "p/m".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "异常结束测试".into(),
+        100,
+    );
+    let file = SessionFile::create_with_header(&paths.transcript, &header)
+        .await
+        .expect("创建会话文件");
+    let user1 = Entry::from_payload(
+        EntryPayload::Message {
+            message: moc_llm::Message::user_text("开始"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        header.id().into(),
+        101,
+    );
+    file.append(&user1, None).await.expect("追加用户消息");
+
+    let assistant_err = Entry::from_payload(
+        EntryPayload::Message {
+            message: moc_llm::Message::assistant_text("部分输出"),
+            tool: None,
+            finish_reason: Some(FinishReason::LoopDetected),
+            agent: None,
+            goal: None,
+        },
+        user1.id().into(),
+        102,
+    );
+    file.append(&assistant_err, None)
+        .await
+        .expect("追加异常结束消息");
+
+    let listed = SessionStore::new(directory.path())
+        .list_with_finish_reasons()
+        .await
+        .expect("列出带结束原因的会话");
+    let replayed = store.read_state(&paths).await.expect("回放会话");
+    assert_eq!(listed[0].1, Some(FinishReason::LoopDetected));
+    assert_eq!(listed[0].1, replayed.last_finish_reason);
+
+    // 下一条用户消息进入后，异常结束原因应清除
+    let user2 = Entry::from_payload(
+        EntryPayload::Message {
+            message: moc_llm::Message::user_text("继续"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        assistant_err.id().into(),
+        103,
+    );
+    file.append(&user2, None).await.expect("追加第二条用户消息");
+
+    let listed2 = SessionStore::new(directory.path())
+        .list_with_finish_reasons()
+        .await
+        .expect("再次列出");
+    let replayed2 = store.read_state(&paths).await.expect("再次回放");
+    assert_eq!(listed2[0].1, None);
+    assert_eq!(listed2[0].1, replayed2.last_finish_reason);
 }

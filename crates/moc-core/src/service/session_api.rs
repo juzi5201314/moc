@@ -363,6 +363,7 @@ pub(super) async fn session_attach(
             Some(info.title.clone()),
             Some(info.updated_at_ms),
             pending_plans,
+            state.last_finish_reason.clone(),
         );
         (
             info,

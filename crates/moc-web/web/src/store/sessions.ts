@@ -2,6 +2,7 @@
 // 手动目录属于 webui 前端状态，存在 core 侧 web.toml，由 store/prefs.ts 维护。
 
 import { create } from "zustand";
+import { notifyStatusTransition } from "@/lib/session-notify";
 import { rpc } from "@/protocol/client";
 import type {
   SessionAutonomy,
@@ -153,7 +154,11 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     });
     const listed = list.find((session) => session.id === summary.session_id);
     const known = listed ?? extra[summary.session_id];
+    if (summary.state === "running") {
+      useSessionMeta.getState().clearDismissedOutcome(summary.session_id);
+    }
     recordWorkFinished(known, existing, summary);
+    notifyStatusTransition(known, existing, summary);
     if (listed) {
       set({
         statuses: nextStatuses,

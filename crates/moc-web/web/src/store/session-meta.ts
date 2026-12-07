@@ -6,6 +6,8 @@ import type { SessionInfo } from "@/protocol/types";
 
 export const SESSION_ORDER_KEY = "moc-web-session-order";
 export const SESSION_UNREAD_KEY = "moc-web-session-unread";
+export const SESSION_TODO_KEY = "moc-web-session-todo";
+export const SESSION_DISMISSED_OUTCOME_KEY = "moc-web-session-dismissed-outcome";
 export const WORKSPACE_ORDER_KEY = "moc-web-workspace-order";
 export const RECENT_WORKSPACES_KEY = "moc-web-recent-workspaces";
 
@@ -13,6 +15,8 @@ export type DropEdge = "before" | "after";
 
 type OrderByCwd = Record<string, string[]>;
 type UnreadMap = Record<string, true>;
+type TodoMap = Record<string, true>;
+type DismissedOutcomeMap = Record<string, string>;
 
 function sanitizeIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -81,13 +85,37 @@ function persistRecentWorkspaces(cwds: string[]): void {
   }
 }
 
-function loadUnread(): UnreadMap {
+function loadIdMap(key: string): Record<string, true> {
   try {
-    const raw = localStorage.getItem(SESSION_UNREAD_KEY);
+    const raw = localStorage.getItem(key);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     const ids = sanitizeIds(parsed);
-    const out: UnreadMap = {};
+    const out: Record<string, true> = {};
     for (const id of ids) out[id] = true;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function loadUnread(): UnreadMap {
+  return loadIdMap(SESSION_UNREAD_KEY);
+}
+
+function loadTodos(): TodoMap {
+  return loadIdMap(SESSION_TODO_KEY);
+}
+
+function loadDismissedOutcomes(): DismissedOutcomeMap {
+  try {
+    const raw = localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: DismissedOutcomeMap = {};
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!id || id === "draft-session" || typeof value !== "string" || !value) continue;
+      out[id] = value;
+    }
     return out;
   } catch {
     return {};
@@ -106,13 +134,33 @@ function persistOrder(orderByCwd: OrderByCwd): void {
   }
 }
 
-function persistUnread(unread: UnreadMap): void {
+function persistIdMap(key: string, map: Record<string, true>): void {
   try {
-    const ids = Object.keys(unread);
+    const ids = Object.keys(map);
     if (ids.length === 0) {
-      localStorage.removeItem(SESSION_UNREAD_KEY);
+      localStorage.removeItem(key);
     } else {
-      localStorage.setItem(SESSION_UNREAD_KEY, JSON.stringify(ids));
+      localStorage.setItem(key, JSON.stringify(ids));
+    }
+  } catch {
+    // 隐私模式或配额受限时忽略持久化失败，仅影响刷新后的恢复
+  }
+}
+
+function persistUnread(unread: UnreadMap): void {
+  persistIdMap(SESSION_UNREAD_KEY, unread);
+}
+
+function persistTodos(todos: TodoMap): void {
+  persistIdMap(SESSION_TODO_KEY, todos);
+}
+
+function persistDismissedOutcomes(dismissed: DismissedOutcomeMap): void {
+  try {
+    if (Object.keys(dismissed).length === 0) {
+      localStorage.removeItem(SESSION_DISMISSED_OUTCOME_KEY);
+    } else {
+      localStorage.setItem(SESSION_DISMISSED_OUTCOME_KEY, JSON.stringify(dismissed));
     }
   } catch {
     // 隐私模式或配额受限时忽略持久化失败，仅影响刷新后的恢复
@@ -183,6 +231,10 @@ export type SessionMetaState = {
   orderByCwd: OrderByCwd;
   /** 工作停止后用户尚未查看过的会话 ID 集合（对象形态便于按单条做 O(1) 订阅）。 */
   unread: UnreadMap;
+  /** 用户手动标记为蓝色 Todo（后续待跟进）的会话 ID 集合。 */
+  todos: TodoMap;
+  /** 用户通过「标为已完成」或「标为 Todo」手动确认消隐的异常终态指纹（sessionId -> outcomeKey）。 */
+  dismissedOutcomes: DismissedOutcomeMap;
   /** 用户手动排过序的工作区 cwd 顺序；未记录的工作区置顶并按最近活动排列。 */
   workspaceOrder: string[];
   /** 工作区的自动顺序。手动拖过的工作区仍按 workspaceOrder 排列。 */
@@ -204,6 +256,12 @@ export type SessionMetaState = {
   resetWorkspaceOrder: () => void;
   markUnread: (sessionId: string) => void;
   markRead: (sessionId: string) => void;
+  /** 将会话手动设为蓝色 Todo 状态；若传入当前终态指纹则同时消隐旧异常提示。 */
+  markTodo: (sessionId: string, outcomeKey?: string | null) => void;
+  /** 将会话手动标为已完成：清除 Todo、未读，并消隐当前终态指纹（新一轮出错会重新显现）。 */
+  markDone: (sessionId: string, outcomeKey?: string | null) => void;
+  /** 会话发起新一轮操作时清理旧的已消隐终态指纹。 */
+  clearDismissedOutcome: (sessionId: string) => void;
   removeSession: (sessionId: string) => void;
   /** 按传入顺序纳入新发现的顶层会话及其目录，保持已记录条目的相对顺序。 */
   trackSessions: (sessions: readonly SessionInfo[]) => void;
@@ -218,6 +276,8 @@ export type SessionMetaState = {
 export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   orderByCwd: loadOrder(),
   unread: loadUnread(),
+  todos: loadTodos(),
+  dismissedOutcomes: loadDismissedOutcomes(),
   workspaceOrder: loadWorkspaceOrder(),
   recentWorkspaces: loadRecentWorkspaces(),
 
@@ -318,9 +378,68 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     set({ unread });
   },
 
+  markTodo: (sessionId, outcomeKey) => {
+    if (!sessionId || sessionId === "draft-session") return;
+    const { todos, unread, dismissedOutcomes } = get();
+    const patch: Partial<SessionMetaState> = {};
+    if (!todos[sessionId]) {
+      const nextTodos: TodoMap = { ...todos, [sessionId]: true };
+      persistTodos(nextTodos);
+      patch.todos = nextTodos;
+    }
+    if (unread[sessionId]) {
+      const { [sessionId]: _removed, ...nextUnread } = unread;
+      persistUnread(nextUnread);
+      patch.unread = nextUnread;
+    }
+    if (outcomeKey && dismissedOutcomes[sessionId] !== outcomeKey) {
+      const nextDismissed: DismissedOutcomeMap = {
+        ...dismissedOutcomes,
+        [sessionId]: outcomeKey,
+      };
+      persistDismissedOutcomes(nextDismissed);
+      patch.dismissedOutcomes = nextDismissed;
+    }
+    if (patch.todos || patch.unread || patch.dismissedOutcomes) set(patch);
+  },
+
+  markDone: (sessionId, outcomeKey) => {
+    if (!sessionId || sessionId === "draft-session") return;
+    const { todos, unread, dismissedOutcomes } = get();
+    const patch: Partial<SessionMetaState> = {};
+    if (todos[sessionId]) {
+      const { [sessionId]: _removed, ...nextTodos } = todos;
+      persistTodos(nextTodos);
+      patch.todos = nextTodos;
+    }
+    if (unread[sessionId]) {
+      const { [sessionId]: _removed, ...nextUnread } = unread;
+      persistUnread(nextUnread);
+      patch.unread = nextUnread;
+    }
+    if (outcomeKey && dismissedOutcomes[sessionId] !== outcomeKey) {
+      const nextDismissed: DismissedOutcomeMap = {
+        ...dismissedOutcomes,
+        [sessionId]: outcomeKey,
+      };
+      persistDismissedOutcomes(nextDismissed);
+      patch.dismissedOutcomes = nextDismissed;
+    }
+    if (patch.todos || patch.unread || patch.dismissedOutcomes) set(patch);
+  },
+
+  clearDismissedOutcome: (sessionId) => {
+    if (!sessionId) return;
+    const current = get().dismissedOutcomes;
+    if (!(sessionId in current)) return;
+    const { [sessionId]: _removed, ...next } = current;
+    persistDismissedOutcomes(next);
+    set({ dismissedOutcomes: next });
+  },
+
   removeSession: (sessionId) => {
     if (!sessionId) return;
-    const { orderByCwd, unread } = get();
+    const { orderByCwd, unread, todos, dismissedOutcomes } = get();
     let orderChanged = false;
     const nextOrder: OrderByCwd = {};
     for (const [cwd, ids] of Object.entries(orderByCwd)) {
@@ -340,17 +459,35 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
       nextUnread = rest;
     }
 
-    if (!orderChanged && !unreadChanged) return;
+    const todoChanged = Boolean(todos[sessionId]);
+    let nextTodos = todos;
+    if (todoChanged) {
+      const { [sessionId]: _removed, ...rest } = todos;
+      nextTodos = rest;
+    }
+
+    const dismissedChanged = sessionId in dismissedOutcomes;
+    let nextDismissed = dismissedOutcomes;
+    if (dismissedChanged) {
+      const { [sessionId]: _removed, ...rest } = dismissedOutcomes;
+      nextDismissed = rest;
+    }
+
+    if (!orderChanged && !unreadChanged && !todoChanged && !dismissedChanged) return;
     if (orderChanged) persistOrder(nextOrder);
     if (unreadChanged) persistUnread(nextUnread);
+    if (todoChanged) persistTodos(nextTodos);
+    if (dismissedChanged) persistDismissedOutcomes(nextDismissed);
     set({
       ...(orderChanged ? { orderByCwd: nextOrder } : {}),
       ...(unreadChanged ? { unread: nextUnread } : {}),
+      ...(todoChanged ? { todos: nextTodos } : {}),
+      ...(dismissedChanged ? { dismissedOutcomes: nextDismissed } : {}),
     });
   },
 
   prune: (liveCwdById) => {
-    const { orderByCwd, unread } = get();
+    const { orderByCwd, unread, todos, dismissedOutcomes } = get();
 
     let orderChanged = false;
     const nextOrder: OrderByCwd = {};
@@ -371,23 +508,45 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
       else unreadChanged = true;
     }
 
-    if (!orderChanged && !unreadChanged) return;
+    let todoChanged = false;
+    const nextTodos: TodoMap = {};
+    for (const id of Object.keys(todos)) {
+      if (liveCwdById.has(id)) nextTodos[id] = true;
+      else todoChanged = true;
+    }
+
+    let dismissedChanged = false;
+    const nextDismissed: DismissedOutcomeMap = {};
+    for (const [id, key] of Object.entries(dismissedOutcomes)) {
+      if (liveCwdById.has(id)) nextDismissed[id] = key;
+      else dismissedChanged = true;
+    }
+
+    if (!orderChanged && !unreadChanged && !todoChanged && !dismissedChanged) return;
     if (orderChanged) persistOrder(nextOrder);
     if (unreadChanged) persistUnread(nextUnread);
+    if (todoChanged) persistTodos(nextTodos);
+    if (dismissedChanged) persistDismissedOutcomes(nextDismissed);
     set({
       ...(orderChanged ? { orderByCwd: nextOrder } : {}),
       ...(unreadChanged ? { unread: nextUnread } : {}),
+      ...(todoChanged ? { todos: nextTodos } : {}),
+      ...(dismissedChanged ? { dismissedOutcomes: nextDismissed } : {}),
     });
   },
 }));
 
-// 同浏览器多标签页同步：其他标签改动排序或未读标记时立即跟进。
+// 同浏览器多标签页同步：其他标签改动排序、未读或手动 Todo/Done 标记时立即跟进。
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key === SESSION_ORDER_KEY) {
       useSessionMeta.setState({ orderByCwd: loadOrder() });
     } else if (event.key === SESSION_UNREAD_KEY) {
       useSessionMeta.setState({ unread: loadUnread() });
+    } else if (event.key === SESSION_TODO_KEY) {
+      useSessionMeta.setState({ todos: loadTodos() });
+    } else if (event.key === SESSION_DISMISSED_OUTCOME_KEY) {
+      useSessionMeta.setState({ dismissedOutcomes: loadDismissedOutcomes() });
     } else if (event.key === WORKSPACE_ORDER_KEY) {
       useSessionMeta.setState({ workspaceOrder: loadWorkspaceOrder() });
     } else if (event.key === RECENT_WORKSPACES_KEY) {

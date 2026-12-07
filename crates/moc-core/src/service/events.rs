@@ -11,12 +11,13 @@ use std::time::Duration;
 use moc_llm::FinishReason;
 use moc_protocol::UpdateSink;
 use moc_protocol::methods::{
-    AssistantDelta, BtwTurnSnapshot, BtwTurnStatus, BtwUpdate, LiveGuardNotice,
-    LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot, LiveToolStatus,
-    MAX_BTW_HISTORY_TURNS, OperationKind, OperationOutcomeSummary, OperationPhase,
-    PendingInteraction, PlanStatus, SessionAttachMode, SessionRunState, SessionStatusSummary,
-    SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
-    SessionUpdate, SessionUpdateParams, SkillsCompactSnapshot, SkillsProgress,
+    AssistantDelta, BrowserControlMode, BtwTurnSnapshot, BtwTurnStatus, BtwUpdate,
+    InteractionPayload, LiveGuardNotice, LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot,
+    LiveToolStatus, MAX_BTW_HISTORY_TURNS, OperationKind, OperationOutcomeSummary, OperationPhase,
+    PendingInteraction, PlanStatus, SessionActivityKind, SessionAttachMode, SessionOutcomeStatus,
+    SessionRunState, SessionStatusSummary, SessionStatusUpdated, SessionSubscriptionLagged,
+    SessionSubscriptionLaggedParams, SessionUpdate, SessionUpdateParams, SessionWaitingKind,
+    SkillsCompactSnapshot, SkillsProgress, WorkflowEvent, WorkflowRunStatus,
 };
 use parking_lot::Mutex;
 use tokio::sync::Notify;
@@ -139,6 +140,14 @@ struct StatusFingerprint {
     active_operation_kind: Option<OperationKind>,
     pending_interactions: u32,
     pending_plans: u32,
+    waiting_kind: Option<SessionWaitingKind>,
+    browser_waiting: bool,
+    activity_kind: Option<SessionActivityKind>,
+    retry_attempt: Option<u32>,
+    retry_max_attempts: Option<u32>,
+    workflow_running: u32,
+    workflow_errored: bool,
+    last_outcome: Option<SessionOutcomeStatus>,
     title: Option<String>,
 }
 
@@ -151,6 +160,14 @@ struct HubState {
     pending_interactions: Vec<PendingInteraction>,
     /// 当前会话待审（Submitted）计划数，随投影同步维护。
     pending_plans: u32,
+    /// 浏览器当前是否处于人工暂停等待态（`BrowserControlMode::WaitingForUser`）。
+    browser_waiting: bool,
+    /// 活跃中的后台 workflow run ID 集合（Pending / Running）。
+    active_workflow_runs: HashMap<String, WorkflowRunStatus>,
+    /// 最近一次后台 workflow 是否报错结束；启动新 workflow 或新主操作时清除。
+    workflow_errored: bool,
+    /// 磁盘回放得到的最近一次结束原因（内存尚未记录 `last_outcome` 时兜底）。
+    persisted_finish_reason: Option<FinishReason>,
     title: Option<String>,
     updated_at_ms: Option<u64>,
     status_version: u64,
@@ -182,6 +199,10 @@ impl SessionEventHub {
                 btw_turns: VecDeque::new(),
                 pending_interactions: Vec::new(),
                 pending_plans: 0,
+                browser_waiting: false,
+                active_workflow_runs: HashMap::new(),
+                workflow_errored: false,
+                persisted_finish_reason: None,
                 title: None,
                 updated_at_ms: None,
                 status_version: 0,
@@ -207,6 +228,7 @@ impl SessionEventHub {
         title: Option<String>,
         updated_at_ms: Option<u64>,
         pending_plans: u32,
+        last_finish_reason: Option<FinishReason>,
     ) -> FrozenHubSnapshot {
         let subscription_id = format!("sub_{}", crate::ids::entry_id());
         let queue = Arc::new(SubscriberQueue::new());
@@ -218,7 +240,9 @@ impl SessionEventHub {
             guard.updated_at_ms = updated_at_ms;
         }
         guard.pending_plans = pending_plans;
-
+        if guard.active_operation.is_none() && guard.last_outcome.is_none() {
+            guard.persisted_finish_reason = last_finish_reason;
+        }
         let epoch = guard.epoch;
         let seq = guard.seq;
         guard.subscribers.insert(
@@ -389,6 +413,7 @@ impl SessionEventHub {
         title: Option<String>,
         updated_at_ms: Option<u64>,
         pending_plans: u32,
+        last_finish_reason: Option<FinishReason>,
     ) {
         let status = {
             let mut guard = self.state.lock();
@@ -402,6 +427,9 @@ impl SessionEventHub {
                 guard.updated_at_ms = updated_at_ms;
             }
             guard.pending_plans = pending_plans;
+            if guard.active_operation.is_none() && guard.last_outcome.is_none() {
+                guard.persisted_finish_reason = last_finish_reason;
+            }
             maybe_bump_status(&self.session_id, &mut guard, false)
         };
         if let Some(summary) = status {
@@ -437,6 +465,9 @@ impl SessionEventHub {
             }
             guard.active_operation = None;
             guard.pending_interactions.clear();
+            guard.browser_waiting = false;
+            guard.active_workflow_runs.clear();
+            guard.workflow_errored = false;
             guard.unloaded = true;
             if deleted {
                 guard.status_version = guard.status_version.saturating_add(1);
@@ -448,6 +479,14 @@ impl SessionEventHub {
                     active_operation_kind: None,
                     pending_interactions: 0,
                     pending_plans: 0,
+                    waiting_kind: None,
+                    browser_waiting: false,
+                    activity_kind: None,
+                    retry_attempt: None,
+                    retry_max_attempts: None,
+                    workflow_running: 0,
+                    workflow_errored: false,
+                    last_outcome: None,
                     title: guard.title.clone(),
                     updated_at_ms: Some(now_ms()),
                 })
@@ -521,19 +560,156 @@ fn send_lagged_or_close(sink: UpdateSink, params: SessionSubscriptionLaggedParam
     });
 }
 
+fn waiting_kind_of(state: &HubState) -> Option<SessionWaitingKind> {
+    let mut best: Option<SessionWaitingKind> = None;
+    let rank = |kind: SessionWaitingKind| -> u8 {
+        match kind {
+            SessionWaitingKind::Permission => 5,
+            SessionWaitingKind::WorkflowApproval => 4,
+            SessionWaitingKind::Browser => 3,
+            SessionWaitingKind::Ask => 2,
+            SessionWaitingKind::Plan => 1,
+        }
+    };
+    let mut consider = |kind: SessionWaitingKind| {
+        if best.is_none_or(|current| rank(kind) > rank(current)) {
+            best = Some(kind);
+        }
+    };
+    for interaction in &state.pending_interactions {
+        match &interaction.payload {
+            InteractionPayload::Permission { .. } => consider(SessionWaitingKind::Permission),
+            InteractionPayload::WorkflowApproval { .. } => {
+                consider(SessionWaitingKind::WorkflowApproval);
+            }
+            InteractionPayload::Ask { .. } => consider(SessionWaitingKind::Ask),
+        }
+    }
+    if state.browser_waiting {
+        consider(SessionWaitingKind::Browser);
+    }
+    if state.pending_plans > 0 {
+        consider(SessionWaitingKind::Plan);
+    }
+    best
+}
+
+fn summarize_error_line(error: Option<&str>) -> Option<String> {
+    let text = error?.lines().find(|line| !line.trim().is_empty())?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    const MAX_CHARS: usize = 160;
+    let mut out = String::new();
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= MAX_CHARS {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    Some(out)
+}
+
+/// 将磁盘持久化的 `FinishReason` 转换为侧栏异常终态；正常结束返回 `None`。
+pub(crate) fn persisted_outcome_status(
+    reason: &FinishReason,
+    updated_at_ms: Option<u64>,
+) -> Option<SessionOutcomeStatus> {
+    let phase = match reason {
+        FinishReason::Other(kind) if kind == "error" => OperationPhase::Failed,
+        FinishReason::Cancelled | FinishReason::Interrupted => OperationPhase::Cancelled,
+        FinishReason::LoopDetected
+        | FinishReason::MaxTurns
+        | FinishReason::Length
+        | FinishReason::ContentFilter
+        | FinishReason::Refusal => OperationPhase::Completed,
+        _ => return None,
+    };
+    Some(SessionOutcomeStatus {
+        operation_id: None,
+        phase,
+        finish_reason: Some(reason.clone()),
+        error: None,
+        finished_at_ms: updated_at_ms,
+    })
+}
+
+fn outcome_status_of(state: &HubState) -> Option<SessionOutcomeStatus> {
+    if state.active_operation.is_some() {
+        return None;
+    }
+    if let Some(outcome) = state.last_outcome.as_ref() {
+        let is_abnormal = matches!(
+            outcome.phase,
+            OperationPhase::Failed | OperationPhase::Cancelled
+        ) || matches!(
+            outcome.finish_reason,
+            Some(
+                FinishReason::LoopDetected
+                    | FinishReason::MaxTurns
+                    | FinishReason::Length
+                    | FinishReason::ContentFilter
+                    | FinishReason::Refusal
+                    | FinishReason::Cancelled
+                    | FinishReason::Interrupted
+            )
+        );
+        if !is_abnormal {
+            return None;
+        }
+        return Some(SessionOutcomeStatus {
+            operation_id: Some(outcome.operation_id.clone()),
+            phase: outcome.phase,
+            finish_reason: outcome.finish_reason.clone(),
+            error: summarize_error_line(outcome.error.as_deref()),
+            finished_at_ms: Some(outcome.finished_at_ms),
+        });
+    }
+    state
+        .persisted_finish_reason
+        .as_ref()
+        .and_then(|reason| persisted_outcome_status(reason, state.updated_at_ms))
+}
+
 fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSummary {
-    let run_state = if !state.pending_interactions.is_empty() {
+    let workflow_running = u32::try_from(state.active_workflow_runs.len()).unwrap_or(u32::MAX);
+    let has_active_btw = state
+        .btw_turns
+        .iter()
+        .any(|turn| matches!(turn.status, BtwTurnStatus::Waiting | BtwTurnStatus::Generating));
+    let blocking_waiting = !state.pending_interactions.is_empty() || state.browser_waiting;
+    let is_running = state.active_operation.is_some() || has_active_btw || workflow_running > 0;
+    let run_state = if blocking_waiting {
         SessionRunState::WaitingInteraction
-    } else if state.active_operation.is_some()
-        || state
-            .btw_turns
-            .iter()
-            .any(|turn| matches!(turn.status, BtwTurnStatus::Waiting | BtwTurnStatus::Generating))
-    {
+    } else if is_running {
         SessionRunState::Running
     } else {
         SessionRunState::Idle
     };
+
+    let (activity_kind, retry_attempt, retry_max_attempts) = if let Some(op) =
+        state.active_operation.as_ref()
+    {
+        if let Some(retry) = op.retry_notice.as_ref() {
+            (
+                Some(SessionActivityKind::Retrying),
+                retry.attempt,
+                retry.max_attempts,
+            )
+        } else if op.compacting || op.kind == OperationKind::Compact {
+            (Some(SessionActivityKind::Compacting), None, None)
+        } else {
+            (Some(SessionActivityKind::Working), None, None)
+        }
+    } else if has_active_btw {
+        (Some(SessionActivityKind::Working), None, None)
+    } else if workflow_running > 0 {
+        (Some(SessionActivityKind::Workflow), None, None)
+    } else {
+        (None, None, None)
+    };
+
     SessionStatusSummary {
         session_id: session_id.to_owned(),
         version: state.status_version,
@@ -545,6 +721,14 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
         active_operation_kind: state.active_operation.as_ref().map(|op| op.kind),
         pending_interactions: u32::try_from(state.pending_interactions.len()).unwrap_or(u32::MAX),
         pending_plans: state.pending_plans,
+        waiting_kind: waiting_kind_of(state),
+        browser_waiting: state.browser_waiting,
+        activity_kind,
+        retry_attempt,
+        retry_max_attempts,
+        workflow_running,
+        workflow_errored: state.workflow_errored,
+        last_outcome: outcome_status_of(state),
         title: state.title.clone(),
         updated_at_ms: state.updated_at_ms,
     }
@@ -562,6 +746,14 @@ fn maybe_bump_status(
         active_operation_kind: summary_preview.active_operation_kind,
         pending_interactions: summary_preview.pending_interactions,
         pending_plans: summary_preview.pending_plans,
+        waiting_kind: summary_preview.waiting_kind,
+        browser_waiting: summary_preview.browser_waiting,
+        activity_kind: summary_preview.activity_kind,
+        retry_attempt: summary_preview.retry_attempt,
+        retry_max_attempts: summary_preview.retry_max_attempts,
+        workflow_running: summary_preview.workflow_running,
+        workflow_errored: summary_preview.workflow_errored,
+        last_outcome: summary_preview.last_outcome.clone(),
         title: summary_preview.title.clone(),
     };
     if !force && state.last_status.as_ref() == Some(&fingerprint) {
@@ -588,6 +780,9 @@ fn apply_update_to_projection(
             started_at_ms,
         } => {
             if *kind != OperationKind::Btw {
+                state.workflow_errored = false;
+                state.last_outcome = None;
+                state.persisted_finish_reason = None;
                 state.active_operation = Some(LiveOperationSnapshot {
                     operation_id: operation_id.clone(),
                     kind: *kind,
@@ -619,8 +814,10 @@ fn apply_update_to_projection(
             {
                 state.active_operation = None;
                 state.last_outcome = Some(outcome.clone());
+                state.persisted_finish_reason = None;
             } else if outcome.kind != OperationKind::Btw {
                 state.last_outcome = Some(outcome.clone());
+                state.persisted_finish_reason = None;
             }
         }
         SessionUpdate::PromptStarted {
@@ -941,7 +1138,28 @@ fn apply_update_to_projection(
         }
         SessionUpdate::PlanSubmitted { plan } => {
             if plan.status == PlanStatus::Submitted {
-                state.pending_plans = state.pending_plans.saturating_add(1);
+                state.pending_plans = state.pending_plans.max(1);
+            }
+        }
+        SessionUpdate::BrowserStateChanged { state: browser } => {
+            state.browser_waiting =
+                browser.active && browser.control_mode == BrowserControlMode::WaitingForUser;
+        }
+        SessionUpdate::Workflow { run_id, event } => {
+            if let WorkflowEvent::RunStatus { status } = event {
+                match status {
+                    WorkflowRunStatus::Pending | WorkflowRunStatus::Running => {
+                        state.active_workflow_runs.insert(run_id.clone(), *status);
+                        state.workflow_errored = false;
+                    }
+                    WorkflowRunStatus::Errored => {
+                        state.active_workflow_runs.remove(run_id);
+                        state.workflow_errored = true;
+                    }
+                    WorkflowRunStatus::Completed | WorkflowRunStatus::Stopped { .. } => {
+                        state.active_workflow_runs.remove(run_id);
+                    }
+                }
             }
         }
         SessionUpdate::HistoryReset { .. } => {
@@ -1146,5 +1364,228 @@ pub(crate) fn broadcast_skills_progress_to_sinks(
         for id in dead {
             guard.remove(&id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moc_protocol::{
+        BrowserControlMode, BrowserCursorState, BrowserStateSnapshot, InteractionPayload,
+        InteractionResolution, OperationOutcomeSummary, PendingInteraction,
+        PermissionRequestParams, PlanInfo, PlanStatus, WorkflowEvent, WorkflowRunStatus,
+    };
+
+    fn new_test_hub() -> (Arc<SessionEventHub>, Arc<Mutex<Vec<SessionStatusSummary>>>) {
+        let emitted = Arc::new(Mutex::new(Vec::new()));
+        let sink = emitted.clone();
+        let hub = SessionEventHub::new(
+            "ses_test".into(),
+            1,
+            Arc::new(move |summary| {
+                sink.lock().push(summary);
+            }),
+        );
+        (hub, emitted)
+    }
+
+    #[test]
+    fn status_summary_projects_waiting_kinds_browser_retry_workflow_and_outcome() {
+        let (hub, emitted) = new_test_hub();
+
+        // 1. 持久化异常结束态在冷同步时可映射为 last_outcome
+        hub.sync_metadata(Some("标题".into()), Some(100), 0, Some(FinishReason::MaxTurns));
+        let summary = hub.status_summary().expect("未卸载会话应返回摘要");
+        assert_eq!(summary.state, SessionRunState::Idle);
+        assert_eq!(
+            summary.last_outcome.as_ref().and_then(|o| o.finish_reason.clone()),
+            Some(FinishReason::MaxTurns)
+        );
+        assert_eq!(
+            summary.last_outcome.as_ref().map(|o| o.phase),
+            Some(OperationPhase::Completed)
+        );
+
+        // 2. 启动运行并进入重试子阶段
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::OperationStarted {
+                operation_id: "op-1".into(),
+                kind: OperationKind::Prompt,
+                prompt_id: Some("p-1".into()),
+                started_at_ms: 101,
+            },
+        );
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::GenerationRetry {
+                prompt_id: "p-1".into(),
+                message: "429".into(),
+                retry_in_ms: 1000,
+                attempt: Some(2),
+                max_attempts: Some(4),
+                reason: None,
+            },
+        );
+        let summary = hub.status_summary().unwrap();
+        assert_eq!(summary.state, SessionRunState::Running);
+        assert_eq!(summary.activity_kind, Some(SessionActivityKind::Retrying));
+        assert_eq!(summary.retry_attempt, Some(2));
+        assert_eq!(summary.retry_max_attempts, Some(4));
+
+        // 3. 浏览器暂停交回用户时进入 WaitingInteraction + waiting_kind = Browser
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::BrowserStateChanged {
+                state: BrowserStateSnapshot {
+                    session_id: "ses_test".into(),
+                    active: true,
+                    url: "https://example.com".into(),
+                    title: "Login".into(),
+                    viewport_width: 1280,
+                    viewport_height: 720,
+                    tab_count: 1,
+                    control_mode: BrowserControlMode::WaitingForUser,
+                    pause_reason: Some("请登录".into()),
+                    cursor_state: BrowserCursorState::Idle,
+                    last_action_label: None,
+                    headless: false,
+                },
+            },
+        );
+        let summary = hub.status_summary().unwrap();
+        assert_eq!(summary.state, SessionRunState::WaitingInteraction);
+        assert_eq!(summary.waiting_kind, Some(SessionWaitingKind::Browser));
+        assert!(summary.browser_waiting);
+
+        // 4. 权限审批优先级高于浏览器等待
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::InteractionRequested {
+                interaction: Box::new(PendingInteraction {
+                    interaction_id: "perm-1".into(),
+                    session_id: "ses_test".into(),
+                    source_session_id: "ses_test".into(),
+                    operation_id: "op-1".into(),
+                    created_at_ms: 102,
+                    payload: InteractionPayload::Permission {
+                        params: PermissionRequestParams {
+                            session_id: "ses_test".into(),
+                            prompt_id: "p-1".into(),
+                            request_id: "perm-1".into(),
+                            tool_call_id: "tc-1".into(),
+                            tool_name: "bash".into(),
+                            title: "bash".into(),
+                            body: None,
+                            details: None,
+                            diff: None,
+                            dangerous: false,
+                            options: Vec::new(),
+                        },
+                    },
+                }),
+            },
+        );
+        let summary = hub.status_summary().unwrap();
+        assert_eq!(summary.waiting_kind, Some(SessionWaitingKind::Permission));
+        assert_eq!(summary.pending_interactions, 1);
+
+        // 5. 计划提交不会在 sync_metadata 后重复累加
+        hub.sync_metadata(None, None, 1, None);
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::PlanSubmitted {
+                plan: PlanInfo {
+                    plan_id: "plan-1".into(),
+                    title: "Plan".into(),
+                    path: "local://plan-1.md".into(),
+                    markdown: "# Plan".into(),
+                    status: PlanStatus::Submitted,
+                    version: 1,
+                    previous_plan_id: None,
+                    annotations: Vec::new(),
+                },
+            },
+        );
+        assert_eq!(hub.status_summary().unwrap().pending_plans, 1);
+
+        // 6. 解决权限与浏览器等待后，工作流运行与报错正确反映
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::InteractionResolved {
+                interaction_id: "perm-1".into(),
+                operation_id: "op-1".into(),
+                source_session_id: "ses_test".into(),
+                resolution: InteractionResolution::Dismissed,
+            },
+        );
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::BrowserStateChanged {
+                state: BrowserStateSnapshot {
+                    session_id: "ses_test".into(),
+                    active: true,
+                    url: "https://example.com".into(),
+                    title: "Login".into(),
+                    viewport_width: 1280,
+                    viewport_height: 720,
+                    tab_count: 1,
+                    control_mode: BrowserControlMode::Agent,
+                    pause_reason: None,
+                    cursor_state: BrowserCursorState::Idle,
+                    last_action_label: None,
+                    headless: false,
+                },
+            },
+        );
+        hub.publish(
+            None,
+            SessionUpdate::Workflow {
+                run_id: "wf-1".into(),
+                event: WorkflowEvent::RunStatus {
+                    status: WorkflowRunStatus::Running,
+                },
+            },
+        );
+        assert_eq!(hub.status_summary().unwrap().workflow_running, 1);
+        assert!(!hub.status_summary().unwrap().workflow_errored);
+
+        hub.publish(
+            None,
+            SessionUpdate::Workflow {
+                run_id: "wf-1".into(),
+                event: WorkflowEvent::RunStatus {
+                    status: WorkflowRunStatus::Errored,
+                },
+            },
+        );
+        assert_eq!(hub.status_summary().unwrap().workflow_running, 0);
+        assert!(hub.status_summary().unwrap().workflow_errored);
+
+        // 7. 最终操作失败时写入 last_outcome 并广播给全局订阅者
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::OperationFinished {
+                outcome: OperationOutcomeSummary {
+                    operation_id: "op-1".into(),
+                    kind: OperationKind::Prompt,
+                    phase: OperationPhase::Failed,
+                    prompt_id: Some("p-1".into()),
+                    finished_at_ms: 200,
+                    finish_reason: None,
+                    error: Some("upstream 500".into()),
+                },
+            },
+        );
+        let summary = hub.status_summary().unwrap();
+        assert_eq!(
+            summary.last_outcome.as_ref().map(|o| o.phase),
+            Some(OperationPhase::Failed)
+        );
+        assert_eq!(
+            summary.last_outcome.as_ref().and_then(|o| o.error.as_deref()),
+            Some("upstream 500")
+        );
+        assert!(!emitted.lock().is_empty());
     }
 }

@@ -764,14 +764,51 @@ impl AgentService for Core {
         _ctx: RequestContext,
         _params: SessionListParams,
     ) -> Result<SessionListResult, RpcError> {
-        let mut sessions = self.inner.sessions.list().await.map_err(to_rpc)?;
-        for session in &mut sessions {
+        let listed = self
+            .inner
+            .sessions
+            .list_with_finish_reasons()
+            .await
+            .map_err(to_rpc)?;
+        let mut sessions = Vec::with_capacity(listed.len());
+        let mut statuses = self.inner.all_session_statuses();
+        let live_ids: std::collections::HashSet<String> = statuses
+            .iter()
+            .map(|summary| summary.session_id.clone())
+            .collect();
+        for (mut session, last_finish_reason) in listed {
             session.permission = self.inner.effective_permission(session.permission);
+            if !live_ids.contains(&session.id) {
+                let last_outcome = last_finish_reason.as_ref().and_then(|reason| {
+                    super::events::persisted_outcome_status(reason, Some(session.updated_at_ms))
+                });
+                let waiting_kind = (session.pending_plans > 0)
+                    .then_some(moc_protocol::methods::SessionWaitingKind::Plan);
+                if last_outcome.is_some() || waiting_kind.is_some() {
+                    statuses.push(moc_protocol::methods::SessionStatusSummary {
+                        session_id: session.id.clone(),
+                        version: 0,
+                        state: moc_protocol::methods::SessionRunState::Idle,
+                        active_operation_id: None,
+                        active_operation_kind: None,
+                        pending_interactions: 0,
+                        pending_plans: session.pending_plans,
+                        waiting_kind,
+                        browser_waiting: false,
+                        activity_kind: None,
+                        retry_attempt: None,
+                        retry_max_attempts: None,
+                        workflow_running: 0,
+                        workflow_errored: false,
+                        last_outcome,
+                        title: Some(session.title.clone()),
+                        updated_at_ms: Some(session.updated_at_ms),
+                    });
+                }
+            }
+            sessions.push(session);
         }
-        Ok(SessionListResult {
-            sessions,
-            statuses: self.inner.all_session_statuses(),
-        })
+        Ok(SessionListResult { sessions, statuses })
     }
 
     async fn session_search(

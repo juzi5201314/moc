@@ -7,6 +7,7 @@
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
 import { routeOf } from "@/lib/route";
+import { setAlertOpenSessionHandler } from "@/lib/session-notify";
 import {
   attachEntryIds,
   entriesToBlocks,
@@ -217,6 +218,10 @@ export function resyncSession(sessionId: string): Promise<void> {
 
 setResyncHandler((sessionId) => {
   void resyncSession(sessionId).catch(() => undefined);
+});
+
+setAlertOpenSessionHandler((sessionId) => {
+  void openSession(sessionId).catch(() => undefined);
 });
 
 async function callAttachWithBackoff(

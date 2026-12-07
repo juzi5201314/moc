@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { create } from "zustand";
 import { recordBlockChange } from "@/lib/block-changes";
 import { t } from "@/lib/i18n";
+import { notifySessionAlert } from "@/lib/session-notify";
 import {
   appendLocalStatus,
   appendLocalUser,
@@ -36,7 +37,6 @@ import type {
   SessionUpdate,
   SessionUpdateParams,
 } from "@/protocol/types";
-import { usePrefs } from "./prefs";
 import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
 import { subscribeSessionUpdate } from "./subscriptions";
@@ -327,15 +327,9 @@ function shouldMarkUnread(sessionId: string): boolean {
   return !known?.parent_session_id && !isViewingSession(sessionId);
 }
 
-/** 页面在后台且用户开了通知时，提醒有待处理的请求。 */
-function notifyBackground(title: string, body: string): void {
-  if (!usePrefs.getState().notify || typeof document === "undefined" || !document.hidden) return;
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  const notification = new Notification(title, { body, tag: "moc-request" });
-  notification.onclick = () => {
-    window.focus();
-    notification.close();
-  };
+/** 页面在后台或未停留在目标会话时，复用全局通知协调器去重提醒待处理请求。 */
+function notifyBackground(sessionId: string, title: string, body: string, dedupeKey: string): void {
+  notifySessionAlert(sessionId, title, body, dedupeKey);
 }
 
 /** 用 `session/attach` 快照中的待决交互列表原子替换该会话的权限/提问队列。 */
@@ -402,7 +396,7 @@ function enqueueInteraction(interaction: PendingInteraction): void {
         }
       }),
     );
-    notifyBackground(t("notify.permission"), params.title);
+    notifyBackground(targetSession, t("notify.permission"), params.title, "waiting:permission");
   } else if (interaction.payload.kind === "ask") {
     const params = interaction.payload.params;
     trackInteraction({
@@ -420,7 +414,12 @@ function enqueueInteraction(interaction: PendingInteraction): void {
         }
       }),
     );
-    notifyBackground(t("notify.ask"), params.questions[0]?.question ?? "");
+    notifyBackground(
+      targetSession,
+      t("notify.ask"),
+      params.questions[0]?.question ?? "",
+      "waiting:ask",
+    );
   }
 }
 

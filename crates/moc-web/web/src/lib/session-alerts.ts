@@ -1,0 +1,180 @@
+// 全局会话状态汇总 Hook、浏览器标签页标题前缀与动态 SVG Favicon 状态角标。
+
+import { useEffect, useMemo } from "react";
+import { useT } from "@/lib/i18n";
+import { useRoute } from "@/lib/route";
+import {
+  type ResolvedSessionStatus,
+  resolveSessionStatus,
+  type StatusBucketSummary,
+  summarizeStatuses,
+} from "@/lib/session-status";
+import type { SessionInfo } from "@/protocol/types";
+import { useBrowser } from "@/store/browser";
+import { useSessionMeta } from "@/store/session-meta";
+import { allSessions, useSessions } from "@/store/sessions";
+import { useTabs } from "@/store/tabs";
+import { useTranscript } from "@/store/transcript";
+import { useUi } from "@/store/ui";
+import { useWorkflow } from "@/store/workflow";
+
+const DEFAULT_FAVICON_HREF = "/favicon.svg";
+
+function buildFaviconSvg(dotColor: string): string {
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 6 52 52">` +
+    `<style>.m{stroke:#171717}.d{fill:#3b6ff5}.r{stroke:#ffffff}@media(prefers-color-scheme:dark){.m{stroke:#e6e6e6}.d{fill:#6d97ff}.r{stroke:#141414}}</style>` +
+    `<path class="m" d="M13 46V27.5a9.5 9.5 0 0 1 19 0V46M32 27.5a9.5 9.5 0 0 1 19 0V33.5" fill="none" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `<circle class="d" cx="51" cy="45.8" r="3.45"/>` +
+    `<circle class="r" cx="48.5" cy="15.5" r="7.5" fill="${dotColor}" stroke-width="2.5"/>` +
+    `</svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+const FAVICON_BY_LEAD: Record<"waiting" | "error" | "todo" | "unread", string> = {
+  waiting: buildFaviconSvg("#d97706"),
+  error: buildFaviconSvg("#dc2626"),
+  todo: buildFaviconSvg("#3b6ff5"),
+  unread: buildFaviconSvg("#3b6ff5"),
+};
+
+/** 汇总所有顶层会话的状态分布，供 AppRail 与浏览器标签页标题/Favicon 共用。 */
+export function useGlobalSessionSummary(): {
+  summary: StatusBucketSummary;
+  backgroundSummary: StatusBucketSummary;
+  activeSession: SessionInfo | undefined;
+} {
+  const translate = useT();
+  const list = useSessions((state) => state.list);
+  const extra = useSessions((state) => state.extra);
+  const statuses = useSessions((state) => state.statuses);
+  const active = useTabs((state) => state.active);
+  const unread = useSessionMeta((state) => state.unread);
+  const todos = useSessionMeta((state) => state.todos);
+  const dismissedOutcomes = useSessionMeta((state) => state.dismissedOutcomes);
+
+  const activeActivity = useTranscript((state) => (active ? state.activity[active] : undefined));
+  const activeView = useTranscript((state) => (active ? state.bySession[active] : undefined));
+  const activePerms = useTranscript((state) =>
+    active ? (state.permissions[active]?.length ?? 0) : 0,
+  );
+  const activeAsks = useTranscript((state) => (active ? (state.asks[active]?.length ?? 0) : 0));
+  const activeCompacting = useUi((state) =>
+    active ? Boolean(state.compactingSessions[active]) : false,
+  );
+  const activeBrowserWaiting = useBrowser((state) =>
+    active
+      ? Boolean(
+          state.bySession[active]?.state?.active &&
+            state.bySession[active]?.state?.control_mode === "waiting_for_user",
+        )
+      : false,
+  );
+  const activeWorkflowApprovals = useWorkflow((state) =>
+    active ? (state.bySession[active]?.approvals.length ?? 0) : 0,
+  );
+  const activeWorkflowRunning = useWorkflow((state) => {
+    if (!active) return 0;
+    const runs = state.bySession[active]?.runs;
+    if (!runs) return 0;
+    let count = 0;
+    for (const run of Object.values(runs)) {
+      if (run.status?.state === "running" || run.status?.state === "pending") count += 1;
+    }
+    return count;
+  });
+
+  const activePendingPlans = useMemo(
+    () => activeView?.plans.filter((plan) => plan.status === "submitted").length,
+    [activeView?.plans],
+  );
+
+  return useMemo(() => {
+    const sessions = allSessions({ list, extra });
+    const allResolved: ResolvedSessionStatus[] = [];
+    const bgResolved: ResolvedSessionStatus[] = [];
+    let activeSession: SessionInfo | undefined;
+
+    for (const session of sessions) {
+      const isActive = session.id === active;
+      if (isActive) activeSession = session;
+      const resolved = resolveSessionStatus({
+        session,
+        summary: statuses[session.id],
+        active: isActive,
+        local: isActive
+          ? {
+              running: Boolean(activeActivity?.running),
+              compacting: activeCompacting,
+              pendingPermissions: activePerms,
+              pendingAsks: activeAsks,
+              pendingWorkflowApprovals: activeWorkflowApprovals,
+              pendingPlans: activePendingPlans,
+              browserWaiting: activeBrowserWaiting,
+              workflowRunning: activeWorkflowRunning,
+            }
+          : undefined,
+        unread: Boolean(unread[session.id]),
+        todo: Boolean(todos[session.id]),
+        dismissedOutcome: dismissedOutcomes[session.id],
+        translate,
+      });
+      allResolved.push(resolved);
+      if (!isActive) bgResolved.push(resolved);
+    }
+
+    return {
+      summary: summarizeStatuses(allResolved, translate),
+      backgroundSummary: summarizeStatuses(bgResolved, translate),
+      activeSession,
+    };
+  }, [
+    list,
+    extra,
+    statuses,
+    active,
+    unread,
+    todos,
+    dismissedOutcomes,
+    activeActivity?.running,
+    activeCompacting,
+    activePerms,
+    activeAsks,
+    activeWorkflowApprovals,
+    activePendingPlans,
+    activeBrowserWaiting,
+    activeWorkflowRunning,
+    translate,
+  ]);
+}
+
+/** 同步浏览器标签页标题与动态 SVG Favicon 状态角标（挂载于根 App）。 */
+export function useDocumentStatusSync(): void {
+  const translate = useT();
+  const route = useRoute();
+  const { summary, activeSession } = useGlobalSessionSummary();
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const activeTitle =
+      route === "agent" && activeSession?.title?.trim() ? activeSession.title.trim() : null;
+    const base = activeTitle ? `${activeTitle} — moc` : "moc";
+
+    let nextTitle = base;
+    if (summary.waiting > 0) {
+      nextTitle = translate("title.waiting", { n: summary.waiting, rest: base });
+    } else if (summary.failed > 0) {
+      nextTitle = translate("title.failed", { n: summary.failed, rest: base });
+    }
+    if (document.title !== nextTitle) {
+      document.title = nextTitle;
+    }
+
+    const lead = summary.lead;
+    const nextHref = lead && lead !== "running" ? FAVICON_BY_LEAD[lead] : DEFAULT_FAVICON_HREF;
+    const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (iconLink && iconLink.getAttribute("href") !== nextHref) {
+      iconLink.setAttribute("href", nextHref);
+    }
+  }, [route, activeSession?.title, summary.waiting, summary.failed, summary.lead, translate]);
+}

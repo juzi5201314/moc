@@ -3,33 +3,51 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use moc_llm::FinishReason;
 use moc_protocol::{PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission};
 
 use super::super::entries::{Entry, PersistedEngine};
 use super::super::log::{self, LineVisitor, Policy};
 use crate::error::CoreError;
 
+/// 冷扫描单条会话的可缓存元信息。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CachedListing {
+    pub info: SessionInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_finish_reason: Option<FinishReason>,
+}
+
 pub(super) async fn read_session_info(
     path: &Path,
-) -> Result<Option<(SessionInfo, bool)>, CoreError> {
+) -> Result<Option<(CachedListing, bool)>, CoreError> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || read_session_info_sync(&path))
         .await
         .map_err(|error| CoreError::Session(error.to_string()))?
 }
 
-fn read_session_info_sync(path: &Path) -> Result<Option<(SessionInfo, bool)>, CoreError> {
+fn read_session_info_sync(path: &Path) -> Result<Option<(CachedListing, bool)>, CoreError> {
     let mut listing = Listing {
         path,
         info: None,
         header_seen: false,
         skip: false,
         has_message: false,
+        last_finish_reason: None,
         pending: Pending::default(),
         submitted_plans: HashSet::new(),
     };
     log::visit_lines(path, Policy::SkipFrame, &mut listing)?;
-    Ok(listing.info.map(|info| (info, listing.has_message)))
+    Ok(listing.info.map(|info| {
+        (
+            CachedListing {
+                info,
+                last_finish_reason: listing.last_finish_reason,
+            },
+            listing.has_message,
+        )
+    }))
 }
 
 /// 忽略大消息字段，不构造正文、工具参数或思维链的对象树。
@@ -59,6 +77,8 @@ struct Metadata {
     #[serde(default)]
     reminder: Option<serde::de::IgnoredAny>,
     #[serde(default)]
+    finish_reason: Option<FinishReason>,
+    #[serde(default)]
     plan_id: Option<String>,
     #[serde(default)]
     status: Option<PlanStatus>,
@@ -85,6 +105,8 @@ struct Pending {
     permission: Option<SessionPermission>,
     engine_locked: bool,
     plan_submitted: HashMap<String, bool>,
+    /// 本帧内 `last_finish_reason` 的最后一次变化：`Some(None)` 表示新用户消息清空了旧终态。
+    last_finish_reason: Option<Option<FinishReason>>,
 }
 
 struct Listing<'path> {
@@ -93,6 +115,7 @@ struct Listing<'path> {
     header_seen: bool,
     skip: bool,
     has_message: bool,
+    last_finish_reason: Option<FinishReason>,
     pending: Pending,
     submitted_plans: HashSet<String>,
 }
@@ -179,7 +202,16 @@ impl LineVisitor for Listing<'_> {
                     && metadata.reminder.is_none()
                 {
                     self.pending.engine_locked = true;
+                    self.pending.last_finish_reason = Some(None);
                 }
+                if let Some(reason) = metadata.finish_reason
+                    && reason != FinishReason::ToolCalls
+                {
+                    self.pending.last_finish_reason = Some(Some(reason));
+                }
+            }
+            "reset_boundary" => {
+                self.pending.last_finish_reason = Some(None);
             }
             _ => {}
         }
@@ -232,6 +264,9 @@ impl LineVisitor for Listing<'_> {
                 }
             }
             info.pending_plans = self.submitted_plans.len() as u32;
+        }
+        if let Some(reason) = pending.last_finish_reason {
+            self.last_finish_reason = reason;
         }
     }
 }

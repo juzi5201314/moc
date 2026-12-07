@@ -27,6 +27,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkflowApprovalDialog } from "@/components/workflow/workflow-approval-dialog";
 import { useRoute } from "@/lib/route";
+import { useDocumentStatusSync } from "@/lib/session-alerts";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import { useThemeSync } from "@/lib/theme";
 import { rpc } from "@/protocol/client";
@@ -49,6 +50,7 @@ const EMPTY_FOCUS_STACK: readonly string[] = [];
 export function App() {
   useThemeSync();
   useGlobalShortcuts();
+  useDocumentStatusSync();
   // files store 只读 cwd，避免 store 间循环依赖。
 
   const route = useRoute();

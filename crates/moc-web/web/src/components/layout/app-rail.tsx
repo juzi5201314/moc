@@ -13,6 +13,7 @@ import { MocLogo } from "@/components/common/moc-logo";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { type AppRoute, navigate, useRoute } from "@/lib/route";
+import { useGlobalSessionSummary } from "@/lib/session-alerts";
 import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { useLayout } from "@/store/layout";
@@ -20,17 +21,21 @@ import { openSettings } from "@/store/ui";
 
 function RailButton({
   label,
+  tooltip,
   shortcut,
   active,
   pressed,
+  badge,
   onClick,
   children,
 }: {
   label: string;
+  tooltip?: string;
   shortcut?: string;
   active?: boolean;
   /** 开关型按钮（折叠）：只表达按下态，不是当前页。 */
   pressed?: boolean;
+  badge?: "waiting" | "error" | "todo" | "unread" | null;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -44,17 +49,27 @@ function RailButton({
           aria-pressed={pressed}
           onClick={onClick}
           className={cn(
-            "flex size-9 items-center justify-center rounded-[10px] transition-colors outline-none [&_svg]:size-5",
+            "relative flex size-9 items-center justify-center rounded-[10px] transition-colors outline-none [&>svg]:size-5",
             active || pressed
               ? "bg-black/[0.07] text-foreground dark:bg-white/[0.09]"
               : "text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]",
           )}
         >
           {children}
+          {badge && (
+            <span
+              data-rail-badge={badge}
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-chrome",
+                badge === "waiting" ? "bg-warn" : badge === "error" ? "bg-destructive" : "bg-brand",
+              )}
+            />
+          )}
         </button>
       </TooltipTrigger>
       <TooltipContent side="right" className="flex items-center gap-2">
-        {label}
+        {tooltip ?? label}
         {shortcut && <Kbd className="border-background/20 text-background/70">{shortcut}</Kbd>}
       </TooltipContent>
     </Tooltip>
@@ -78,7 +93,21 @@ export function AppRail({ hasSidebar }: { hasSidebar: boolean }) {
   const collapsed = useLayout((state) => state.sidebarCollapsed);
   const overlay = useLayout((state) => state.sidebarOverlay);
   const sidebarShown = narrow ? overlay : !collapsed;
+  const { summary, backgroundSummary } = useGlobalSessionSummary();
 
+  // 侧栏折叠或切到其他顶层页面时展示全量状态点；侧栏展开时仅对后台待处理/失败透出轻量提示。
+  const sessionSummary = route !== "agent" || !sidebarShown ? summary : backgroundSummary;
+  const sessionBadge: "waiting" | "error" | "todo" | "unread" | null =
+    sessionSummary.lead === "waiting" || sessionSummary.lead === "error"
+      ? sessionSummary.lead
+      : route !== "agent" || !sidebarShown
+        ? sessionSummary.lead === "todo" || sessionSummary.lead === "unread"
+          ? sessionSummary.lead
+          : null
+        : null;
+  const sessionTooltip = sessionSummary.tooltip
+    ? `${t("sb.sessions")} · ${sessionSummary.tooltip}`
+    : t("sb.sessions");
   return (
     <nav
       aria-label={t("rail.label")}
@@ -102,6 +131,8 @@ export function AppRail({ hasSidebar }: { hasSidebar: boolean }) {
           <RailButton
             key={tab.route}
             label={t(tab.label)}
+            tooltip={tab.route === "agent" ? sessionTooltip : undefined}
+            badge={tab.route === "agent" ? sessionBadge : null}
             active={route === tab.route}
             onClick={() => {
               if (narrow) useLayout.getState().setSidebarOverlay(false);

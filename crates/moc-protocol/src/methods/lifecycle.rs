@@ -475,6 +475,46 @@ pub enum SessionRunState {
     Deleted,
 }
 
+/// 会话当前阻塞等待人工处理的具体类别（优先级：`Permission > WorkflowApproval > Browser > Ask > Plan`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionWaitingKind {
+    Permission,
+    WorkflowApproval,
+    Browser,
+    Ask,
+    Plan,
+}
+
+/// 会话运行态的细分子阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionActivityKind {
+    Working,
+    Retrying,
+    Compacting,
+    Workflow,
+}
+
+/// 最近一次主操作或冷扫描持久化的精简终态摘要（供侧栏感知失败、护栏停止与取消）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionOutcomeStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    pub phase: OperationPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<FinishReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 /// 单个会话带单调版本号的简要运行状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -491,12 +531,35 @@ pub struct SessionStatusSummary {
     pub pending_interactions: u32,
     #[serde(default)]
     pub pending_plans: u32,
+    /// 当前最高优先级的待人工处理类别（含待审计划与浏览器人工暂停）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_kind: Option<SessionWaitingKind>,
+    /// 浏览器当前是否处于等待人工介入态（登录、验证码、2FA 等）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_waiting: bool,
+    /// 运行态下的细分子阶段（重试中 / 压缩中 / 后台工作流 / 常规工作）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_kind: Option<SessionActivityKind>,
+    /// 自动重试时的当前尝试序号（1 起）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_attempt: Option<u32>,
+    /// 自动重试时的最大尝试次数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_max_attempts: Option<u32>,
+    /// 当前运行中的后台 workflow 数量。
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub workflow_running: u32,
+    /// 最近一次后台 workflow 是否以错误终态结束（启动新工作流或新操作时清除）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workflow_errored: bool,
+    /// 最近一次已完成主操作或持久化回放的精简终态（失败/护栏停止/取消）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<SessionOutcomeStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at_ms: Option<u64>,
 }
-
 /// `session/status_updated`：工作区会话简要状态推送。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionStatusUpdated;

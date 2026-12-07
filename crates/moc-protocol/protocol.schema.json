@@ -6421,6 +6421,16 @@
       ],
       "type": "object"
     },
+    "SessionActivityKind": {
+      "description": "会话运行态的细分子阶段。",
+      "enum": [
+        "working",
+        "retrying",
+        "compacting",
+        "workflow"
+      ],
+      "type": "string"
+    },
     "SessionAttachMode": {
       "description": "`session/attach` 的访问模式。",
       "oneOf": [
@@ -7743,6 +7753,49 @@
       },
       "type": "object"
     },
+    "SessionOutcomeStatus": {
+      "additionalProperties": false,
+      "description": "最近一次主操作或冷扫描持久化的精简终态摘要（供侧栏感知失败、护栏停止与取消）。",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finish_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FinishReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finished_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/OperationPhase"
+        }
+      },
+      "required": [
+        "phase"
+      ],
+      "type": "object"
+    },
     "SessionPermission": {
       "description": "会话命令执行权限。",
       "oneOf": [
@@ -8500,6 +8553,32 @@
             }
           ]
         },
+        "activity_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionActivityKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "运行态下的细分子阶段（重试中 / 压缩中 / 后台工作流 / 常规工作）。"
+        },
+        "browser_waiting": {
+          "description": "浏览器当前是否处于等待人工介入态（登录、验证码、2FA 等）。",
+          "type": "boolean"
+        },
+        "last_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionOutcomeStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "最近一次已完成主操作或持久化回放的精简终态（失败/护栏停止/取消）。"
+        },
         "pending_interactions": {
           "default": 0,
           "format": "uint32",
@@ -8511,6 +8590,24 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "retry_attempt": {
+          "description": "自动重试时的当前尝试序号（1 起）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retry_max_attempts": {
+          "description": "自动重试时的最大尝试次数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "session_id": {
           "type": "string"
@@ -8535,6 +8632,27 @@
         "version": {
           "description": "按 `session_id` 单调递增的状态版本，防止晚返回的 `session/list` 覆盖较新通知。",
           "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionWaitingKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当前最高优先级的待人工处理类别（含待审计划与浏览器人工暂停）。"
+        },
+        "workflow_errored": {
+          "description": "最近一次后台 workflow 是否以错误终态结束（启动新工作流或新操作时清除）。",
+          "type": "boolean"
+        },
+        "workflow_running": {
+          "description": "当前运行中的后台 workflow 数量。",
+          "format": "uint32",
           "minimum": 0,
           "type": "integer"
         }
@@ -10171,6 +10289,17 @@
         "total"
       ],
       "type": "object"
+    },
+    "SessionWaitingKind": {
+      "description": "会话当前阻塞等待人工处理的具体类别（优先级：`Permission > WorkflowApproval > Browser > Ask > Plan`）。",
+      "enum": [
+        "permission",
+        "workflow_approval",
+        "browser",
+        "ask",
+        "plan"
+      ],
+      "type": "string"
     },
     "SessionWorkflowActivateParams": {
       "additionalProperties": false,

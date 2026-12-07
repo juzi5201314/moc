@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: fae525b57579f39b
+// schema sha256: 928eae58173d09af
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -763,6 +763,13 @@ export type PromptMode = "ask";
  */
 export type Role = "System" | "Developer" | "User" | "Assistant" | "Tool" | "Custom";
 /**
+ * 会话运行态的细分子阶段。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionActivityKind".
+ */
+export type SessionActivityKind = "working" | "retrying" | "compacting" | "workflow";
+/**
  * `session/attach` 的访问模式。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -916,6 +923,13 @@ export type SessionLogState = "present" | "not_written" | "not_file" | "unreadab
  * via the `definition` "SessionRunState".
  */
 export type SessionRunState = "idle" | "running" | "waiting_interaction" | "deleted";
+/**
+ * 会话当前阻塞等待人工处理的具体类别（优先级：`Permission > WorkflowApproval > Browser > Ask > Plan`）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionWaitingKind".
+ */
+export type SessionWaitingKind = "permission" | "workflow_approval" | "browser" | "ask" | "plan";
 /**
  * 目标模型容不下当前上下文时 [`SessionSetModel`] 执行的动作。
  *
@@ -5533,8 +5547,28 @@ export interface SessionListResult {
 export interface SessionStatusSummary {
   active_operation_id?: string | null;
   active_operation_kind?: OperationKind | null;
+  /**
+   * 运行态下的细分子阶段（重试中 / 压缩中 / 后台工作流 / 常规工作）。
+   */
+  activity_kind?: SessionActivityKind | null;
+  /**
+   * 浏览器当前是否处于等待人工介入态（登录、验证码、2FA 等）。
+   */
+  browser_waiting?: boolean;
+  /**
+   * 最近一次已完成主操作或持久化回放的精简终态（失败/护栏停止/取消）。
+   */
+  last_outcome?: SessionOutcomeStatus | null;
   pending_interactions?: number;
   pending_plans?: number;
+  /**
+   * 自动重试时的当前尝试序号（1 起）。
+   */
+  retry_attempt?: number | null;
+  /**
+   * 自动重试时的最大尝试次数。
+   */
+  retry_max_attempts?: number | null;
   session_id: string;
   state: SessionRunState;
   title?: string | null;
@@ -5543,6 +5577,31 @@ export interface SessionStatusSummary {
    * 按 `session_id` 单调递增的状态版本，防止晚返回的 `session/list` 覆盖较新通知。
    */
   version: number;
+  /**
+   * 当前最高优先级的待人工处理类别（含待审计划与浏览器人工暂停）。
+   */
+  waiting_kind?: SessionWaitingKind | null;
+  /**
+   * 最近一次后台 workflow 是否以错误终态结束（启动新工作流或新操作时清除）。
+   */
+  workflow_errored?: boolean;
+  /**
+   * 当前运行中的后台 workflow 数量。
+   */
+  workflow_running?: number;
+}
+/**
+ * 最近一次主操作或冷扫描持久化的精简终态摘要（供侧栏感知失败、护栏停止与取消）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionOutcomeStatus".
+ */
+export interface SessionOutcomeStatus {
+  error?: string | null;
+  finish_reason?: FinishReason | null;
+  finished_at_ms?: number | null;
+  operation_id?: string | null;
+  phase: OperationPhase;
 }
 /**
  * `session/load` 的参数。

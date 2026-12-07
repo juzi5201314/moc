@@ -11,7 +11,9 @@ import { useLayout } from "@/store/layout";
 import { usePrefs } from "@/store/prefs";
 import {
   RECENT_WORKSPACES_KEY,
+  SESSION_DISMISSED_OUTCOME_KEY,
   SESSION_ORDER_KEY,
+  SESSION_TODO_KEY,
   SESSION_UNREAD_KEY,
   useSessionMeta,
   WORKSPACE_ORDER_KEY,
@@ -39,12 +41,21 @@ afterEach(() => {
   cleanup();
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(SESSION_UNREAD_KEY);
+  localStorage.removeItem(SESSION_TODO_KEY);
+  localStorage.removeItem(SESSION_DISMISSED_OUTCOME_KEY);
   localStorage.removeItem(WORKSPACE_ORDER_KEY);
   localStorage.removeItem(RECENT_WORKSPACES_KEY);
   localStorage.removeItem("moc-web-layout-v4");
   useLayout.setState(initialLayout, true);
   usePrefs.setState(initialPrefs, true);
-  useSessionMeta.setState({ orderByCwd: {}, unread: {}, workspaceOrder: [], recentWorkspaces: [] });
+  useSessionMeta.setState({
+    orderByCwd: {},
+    unread: {},
+    todos: {},
+    dismissedOutcomes: {},
+    workspaceOrder: [],
+    recentWorkspaces: [],
+  });
   useWorkflow.setState(initial, true);
   useSessions.setState(initialSessions, true);
   useTabs.setState(initialTabs, true);
@@ -545,8 +556,7 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   // 未打开会话（bySession 无视图）时，列表元信息 pending_plans > 0 也能直接展示橙点与待确认状态。
   act(() => useSessions.getState().patchPendingPlans("s-bg", 1));
   expect(indicator()?.getAttribute("data-indicator")).toBe("attention");
-  expect(sidebar.getByText("Waiting for your input")).toBeTruthy();
-
+  expect(sidebar.getByText("Plan ready")).toBeTruthy();
   // 会话加载后以实时 view.plans 为准（若计划已无待审，则清除橙点）。
   act(() => {
     useTranscript.getState().ensureView({ ...session, pending_plans: 1 });
@@ -638,4 +648,61 @@ it("运行中的会话可以在 Rename 下方重生成标题", async () => {
   } finally {
     call.mockRestore();
   }
+});
+
+it("支持失败状态展示、右键菜单标记 Todo 与 Done，以及折叠工作区状态徽标", () => {
+  const session: SessionInfo = {
+    id: "s-err",
+    title: "异常会话",
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 100,
+    updated_at_ms: 100,
+  };
+  useSessions.setState({ list: [session] });
+  useSessions.getState().applyStatus({
+    session_id: session.id,
+    version: 1,
+    state: "idle",
+    last_outcome: {
+      operation_id: "op-err",
+      phase: "failed",
+      error: "rate limited",
+      finished_at_ms: 200,
+    },
+  });
+
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+
+  // 工作区默认折叠，组头应显示失败红点徽标。
+  const headerBtn = sidebar.getByRole("button", { name: /moc/ });
+  expect(headerBtn.parentElement?.querySelector('[data-ws-status="error"]')).toBeTruthy();
+  // 展开后可见失败红点与 Failed 标签。
+  fireEvent.click(headerBtn);
+  const rowBtn = sidebar.getByRole("button", { name: "异常会话" });
+  expect(rowBtn.parentElement?.querySelector('[data-indicator="error"]')).toBeTruthy();
+  expect(sidebar.getByText("Failed")).toBeTruthy();
+
+  // 右键菜单标记为蓝色 Todo：立刻切换为 Todo 状态且保留在菜单外可被 Done 清除。
+  fireEvent.contextMenu(rowBtn);
+  fireEvent.click(sidebar.getByRole("menuitem", { name: "Mark as todo" }));
+  expect(rowBtn.parentElement?.querySelector('[data-indicator="todo"]')).toBeTruthy();
+  expect(sidebar.getByText("Todo")).toBeTruthy();
+
+  // 再次右键标记为 Done：恢复空闲态。
+  fireEvent.contextMenu(rowBtn);
+  fireEvent.click(sidebar.getByRole("menuitem", { name: "Mark as done" }));
+  expect(rowBtn.parentElement?.querySelector('[data-indicator="idle"]')).toBeTruthy();
+  expect(sidebar.queryByText("Todo")).toBeNull();
+  expect(sidebar.queryByText("Failed")).toBeNull();
 });

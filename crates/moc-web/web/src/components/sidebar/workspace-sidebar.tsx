@@ -2,10 +2,13 @@
 
 import {
   ArrowUpRightIcon,
+  CheckCircle2Icon,
   ChevronRightIcon,
   ChevronsUpIcon,
+  CircleDotIcon,
   CopyIcon,
   FolderPlusIcon,
+  LockIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
@@ -35,13 +38,18 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { relativeTime } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
+import {
+  type ResolvedSessionStatus,
+  resolveSessionStatus,
+  summarizeStatuses,
+} from "@/lib/session-status";
 import { useSessionSearch } from "@/lib/use-session-search";
 import { cn } from "@/lib/utils";
 import { ErrorCode, type RpcError } from "@/protocol/errors";
 import type { ConnectionStatus } from "@/protocol/rpc";
 import { type InitializeResult, PROTOCOL_VERSION, type SessionInfo } from "@/protocol/types";
+import { useBrowser } from "@/store/browser";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import {
@@ -55,7 +63,7 @@ import { usePrefs } from "@/store/prefs";
 import { type DropEdge, moveSessionId, useSessionMeta } from "@/store/session-meta";
 import { groupWorkspaces, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
-import { attentionCount, useTranscript } from "@/store/transcript";
+import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import {
   selectSessionWorkflow,
@@ -535,6 +543,9 @@ export function WorkspaceSidebar() {
                           {group.name}
                         </span>
                       </button>
+                      {isFolded && group.sessions.length > 0 && (
+                        <WorkspaceFoldedBadge sessions={group.sessions} active={active} />
+                      )}
                       <div data-ws-actions className="flex shrink-0 items-center">
                         <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100">
                           <IconButton
@@ -750,6 +761,221 @@ type SessionAction = {
   separated?: boolean;
 };
 
+/** 折叠工作区组头的精简聚合状态指示：避免收起后漏看阻塞审批、失败或 Todo。 */
+function WorkspaceFoldedBadge({
+  sessions,
+  active,
+}: {
+  sessions: readonly SessionInfo[];
+  active: string | null;
+}) {
+  const translate = useT();
+  const statuses = useSessions((state) => state.statuses);
+  const unread = useSessionMeta((state) => state.unread);
+  const todos = useSessionMeta((state) => state.todos);
+  const dismissedOutcomes = useSessionMeta((state) => state.dismissedOutcomes);
+  const activeActivity = useTranscript((state) => (active ? state.activity[active] : undefined));
+  const activeView = useTranscript((state) => (active ? state.bySession[active] : undefined));
+  const activePerms = useTranscript((state) =>
+    active ? (state.permissions[active]?.length ?? 0) : 0,
+  );
+  const activeAsks = useTranscript((state) => (active ? (state.asks[active]?.length ?? 0) : 0));
+  const activeCompacting = useUi((state) =>
+    active ? Boolean(state.compactingSessions[active]) : false,
+  );
+  const activeBrowserWaiting = useBrowser((state) =>
+    active
+      ? Boolean(
+          state.bySession[active]?.state?.active &&
+            state.bySession[active]?.state?.control_mode === "waiting_for_user",
+        )
+      : false,
+  );
+  const activeWorkflowApprovals = useWorkflow((state) =>
+    active ? (state.bySession[active]?.approvals.length ?? 0) : 0,
+  );
+  const activeWorkflowRunning = useWorkflow((state) => {
+    if (!active) return 0;
+    const runs = state.bySession[active]?.runs;
+    if (!runs) return 0;
+    let count = 0;
+    for (const run of Object.values(runs)) {
+      if (run.status?.state === "running" || run.status?.state === "pending") count += 1;
+    }
+    return count;
+  });
+
+  const bucket = useMemo(() => {
+    const activePendingPlans = activeView?.plans.filter(
+      (plan) => plan.status === "submitted",
+    ).length;
+    const resolved = sessions.map((session) => {
+      const isActive = session.id === active;
+      return resolveSessionStatus({
+        session,
+        summary: statuses[session.id],
+        active: isActive,
+        local: isActive
+          ? {
+              running: Boolean(activeActivity?.running),
+              compacting: activeCompacting,
+              pendingPermissions: activePerms,
+              pendingAsks: activeAsks,
+              pendingWorkflowApprovals: activeWorkflowApprovals,
+              pendingPlans: activePendingPlans,
+              browserWaiting: activeBrowserWaiting,
+              workflowRunning: activeWorkflowRunning,
+            }
+          : undefined,
+        unread: Boolean(unread[session.id]),
+        todo: Boolean(todos[session.id]),
+        dismissedOutcome: dismissedOutcomes[session.id],
+        translate,
+      });
+    });
+    return summarizeStatuses(resolved, translate);
+  }, [
+    sessions,
+    active,
+    statuses,
+    unread,
+    todos,
+    dismissedOutcomes,
+    activeActivity?.running,
+    activeView?.plans,
+    activePerms,
+    activeAsks,
+    activeCompacting,
+    activeBrowserWaiting,
+    activeWorkflowApprovals,
+    activeWorkflowRunning,
+    translate,
+  ]);
+
+  if (!bucket.lead) return null;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          data-ws-status={bucket.lead}
+          className="mr-0.5 flex shrink-0 items-center gap-1 group-hover/ws:hidden group-focus-within/ws:hidden"
+        >
+          {bucket.lead === "running" ? (
+            <span className="size-2.5 rounded-full border border-text-tertiary/40 border-t-foreground motion-safe:animate-spin" />
+          ) : (
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                bucket.lead === "waiting"
+                  ? "bg-warn"
+                  : bucket.lead === "error"
+                    ? "bg-destructive"
+                    : "bg-brand",
+              )}
+            />
+          )}
+          {(bucket.lead === "waiting" ||
+            bucket.lead === "error" ||
+            bucket.lead === "todo" ||
+            bucket.leadCount > 1) && (
+            <span
+              className={cn(
+                "text-2xs font-medium tabular-nums",
+                bucket.lead === "waiting"
+                  ? "text-warn"
+                  : bucket.lead === "error"
+                    ? "text-destructive"
+                    : bucket.lead === "todo"
+                      ? "text-brand"
+                      : "text-text-tertiary",
+              )}
+            >
+              {bucket.leadCount}
+            </span>
+          )}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="right" className="pointer-events-none">
+        {bucket.tooltip}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function SessionStatusIndicator({ status }: { status: ResolvedSessionStatus }) {
+  const indicator =
+    status.category === "waiting"
+      ? "attention"
+      : status.category === "error"
+        ? "error"
+        : status.category === "warning"
+          ? "warning"
+          : status.category === "running"
+            ? "running"
+            : status.category;
+
+  if (status.kind === "retrying") {
+    return (
+      <span
+        data-indicator={indicator}
+        data-status-kind={status.kind}
+        className="size-2.5 rounded-full border border-warn/30 border-t-warn motion-safe:animate-spin"
+      />
+    );
+  }
+  if (status.isRunning) {
+    return (
+      <span
+        data-indicator={indicator}
+        data-status-kind={status.kind}
+        className="size-2.5 rounded-full border border-text-tertiary/40 border-t-foreground motion-safe:animate-spin"
+      />
+    );
+  }
+  if (status.isBlocking && status.kind !== "waiting_plan") {
+    return (
+      <span
+        data-indicator={indicator}
+        data-status-kind={status.kind}
+        className="relative flex size-2 items-center justify-center"
+      >
+        <span className="absolute inset-0 rounded-full bg-warn/40 motion-safe:animate-ping" />
+        <span className="relative size-1.5 rounded-full bg-warn" />
+      </span>
+    );
+  }
+  if (status.kind === "locked") {
+    return (
+      <LockIcon
+        data-indicator={indicator}
+        data-status-kind={status.kind}
+        className="size-2.5 text-muted-foreground"
+      />
+    );
+  }
+  return (
+    <span
+      data-indicator={indicator}
+      data-status-kind={status.kind}
+      className={cn(
+        "rounded-full",
+        status.category === "waiting" || status.category === "warning"
+          ? "size-1.5 bg-warn"
+          : status.category === "error"
+            ? status.isUnread
+              ? "size-1.5 bg-destructive"
+              : "size-1.5 bg-destructive/80"
+            : status.category === "todo" || status.category === "unread"
+              ? "size-1.5 bg-brand"
+              : status.category === "cancelled"
+                ? "size-1.5 bg-muted-foreground/70"
+                : "size-1 bg-text-tertiary/50",
+      )}
+    />
+  );
+}
+
 function SessionRow({
   session,
   active,
@@ -771,27 +997,100 @@ function SessionRow({
   onDrop: (event: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
 }) {
-  const t = useT();
+  const translate = useT();
   const statusSummary = useSessions((state) => state.statuses[session.id]);
-  // 切走后详细事件可能已解除订阅，后台条目由全局摘要驱动。
+  const useLocal = active || !statusSummary;
   const runningInView = useTranscript(
     (state) => active && Boolean(state.activity[session.id]?.running),
   );
-  const running =
-    runningInView ||
-    statusSummary?.state === "running" ||
-    statusSummary?.state === "waiting_interaction";
-  const attention = useTranscript((state) =>
-    !active && statusSummary
-      ? (statusSummary.pending_interactions ?? 0) + (statusSummary.pending_plans ?? 0) > 0
-      : attentionCount(state, session.id, session.pending_plans ?? 0, statusSummary) > 0,
+  const localPermissions = useTranscript((state) =>
+    useLocal ? (state.permissions[session.id]?.length ?? 0) : 0,
   );
+  const localAsks = useTranscript((state) =>
+    useLocal ? (state.asks[session.id]?.length ?? 0) : 0,
+  );
+  const localPendingPlans = useTranscript((state) => {
+    if (!useLocal) return undefined;
+    const view = state.bySession[session.id];
+    if (!view) return undefined;
+    return view.plans.filter((plan) => plan.status === "submitted").length;
+  });
+  const localCompacting = useUi((state) =>
+    active ? Boolean(state.compactingSessions[session.id]) : false,
+  );
+  const localBrowserWaiting = useBrowser((state) =>
+    useLocal
+      ? Boolean(
+          state.bySession[session.id]?.state?.active &&
+            state.bySession[session.id]?.state?.control_mode === "waiting_for_user",
+        )
+      : false,
+  );
+  const localWorkflowApprovals = useWorkflow((state) =>
+    useLocal ? (state.bySession[session.id]?.approvals.length ?? 0) : 0,
+  );
+  const localWorkflowRunning = useWorkflow((state) => {
+    if (!active) return 0;
+    const runs = state.bySession[session.id]?.runs;
+    if (!runs) return 0;
+    let count = 0;
+    for (const run of Object.values(runs)) {
+      if (run.status?.state === "running" || run.status?.state === "pending") count += 1;
+    }
+    return count;
+  });
+
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
+  const todo = useSessionMeta((state) => Boolean(state.todos[session.id]));
+  const dismissedOutcome = useSessionMeta((state) => state.dismissedOutcomes[session.id]);
+
+  const resolved = useMemo(
+    () =>
+      resolveSessionStatus({
+        session,
+        summary: statusSummary,
+        active: useLocal,
+        local: useLocal
+          ? {
+              running: runningInView,
+              compacting: localCompacting,
+              pendingPermissions: localPermissions,
+              pendingAsks: localAsks,
+              pendingWorkflowApprovals: localWorkflowApprovals,
+              pendingPlans: localPendingPlans,
+              browserWaiting: localBrowserWaiting,
+              workflowRunning: localWorkflowRunning,
+            }
+          : undefined,
+        unread,
+        todo,
+        dismissedOutcome,
+        translate,
+      }),
+    [
+      session,
+      statusSummary,
+      useLocal,
+      runningInView,
+      localCompacting,
+      localPermissions,
+      localAsks,
+      localWorkflowApprovals,
+      localPendingPlans,
+      localBrowserWaiting,
+      localWorkflowRunning,
+      unread,
+      todo,
+      dismissedOutcome,
+      translate,
+    ],
+  );
+
   const [renaming, setRenaming] = useState<string | null>(null);
   const [regeneratingTitle, setRegeneratingTitle] = useState(false);
   const renamingFromMenu = useRef(false);
   const sessionButton = useRef<HTMLButtonElement>(null);
-  const title = session.title || t("hd.untitled");
+  const title = session.title || translate("hd.untitled");
 
   const commitRename = () => {
     const next = renaming?.trim();
@@ -799,7 +1098,7 @@ function SessionRow({
     if (next && next !== title) {
       renameSession(session.id, next).catch((error: unknown) =>
         toast.error(
-          t("hd.rename_failed", {
+          translate("hd.rename_failed", {
             error: error instanceof Error ? error.message : String(error),
           }),
         ),
@@ -811,13 +1110,29 @@ function SessionRow({
     {
       key: "open",
       icon: <ArrowUpRightIcon />,
-      label: t("sb.open"),
+      label: translate("sb.open"),
       onSelect: () => void openSession(session.id).catch(() => undefined),
+    },
+    {
+      key: "mark-todo",
+      icon: <CircleDotIcon className="text-brand" />,
+      label: translate("sb.mark_todo"),
+      disabled: resolved.isTodo,
+      separated: true,
+      onSelect: () => useSessionMeta.getState().markTodo(session.id, resolved.outcomeKey),
+    },
+    {
+      key: "mark-done",
+      icon: <CheckCircle2Icon />,
+      label: translate("sb.mark_done"),
+      disabled: !resolved.canMarkDone,
+      onSelect: () => useSessionMeta.getState().markDone(session.id, resolved.outcomeKey),
     },
     {
       key: "rename",
       icon: <PencilIcon />,
-      label: t("hd.rename"),
+      label: translate("hd.rename"),
+      separated: true,
       onSelect: () => {
         renamingFromMenu.current = true;
       },
@@ -825,14 +1140,14 @@ function SessionRow({
     {
       key: "regenerate-title",
       icon: <RotateCcwIcon />,
-      label: t(regeneratingTitle ? "hd.regenerating_title" : "hd.regenerate_title"),
+      label: translate(regeneratingTitle ? "hd.regenerating_title" : "hd.regenerate_title"),
       disabled: regeneratingTitle,
       onSelect: () => {
         setRegeneratingTitle(true);
         regenerateSessionTitle(session.id)
           .catch((error: unknown) =>
             toast.error(
-              t("hd.regenerate_title_failed", {
+              translate("hd.regenerate_title_failed", {
                 error: error instanceof Error ? error.message : String(error),
               }),
             ),
@@ -843,16 +1158,16 @@ function SessionRow({
     {
       key: "copy",
       icon: <CopyIcon />,
-      label: t("hd.copy_id"),
+      label: translate("hd.copy_id"),
       onSelect: () => {
         void navigator.clipboard.writeText(session.id);
-        toast.success(t("hd.id_copied"));
+        toast.success(translate("hd.id_copied"));
       },
     },
     {
       key: "delete",
       icon: <Trash2Icon />,
-      label: t("common.delete"),
+      label: translate("common.delete"),
       destructive: true,
       separated: true,
       onSelect: () => useUi.getState().set({ confirmDelete: { id: session.id, title } }),
@@ -872,7 +1187,7 @@ function SessionRow({
         <input
           // biome-ignore lint/a11y/noAutofocus: 进入重命名后立即编辑
           autoFocus
-          aria-label={t("hd.rename")}
+          aria-label={translate("hd.rename")}
           value={renaming}
           onChange={(event) => setRenaming(event.target.value)}
           onFocus={(event) => event.currentTarget.select()}
@@ -891,11 +1206,11 @@ function SessionRow({
     );
   }
 
-  const status = running
-    ? t("sb.running")
-    : attention
-      ? t("sb.attention")
-      : relativeTime(session.updated_at_ms);
+  const buttonTitle = resolved.detail
+    ? `${title}\n${resolved.label} — ${resolved.detail}`
+    : resolved.category !== "idle" && resolved.category !== "unread"
+      ? `${title}\n${resolved.label}`
+      : title;
 
   return (
     <ContextMenu>
@@ -930,42 +1245,32 @@ function SessionRow({
             onDoubleClick={() => setRenaming(title)}
             className="absolute inset-0 rounded-lg"
             aria-label={title}
-            title={title}
+            title={buttonTitle}
             aria-current={active || undefined}
           />
           <span
             aria-hidden="true"
             className="pointer-events-none flex size-2.5 shrink-0 items-center justify-center self-start mt-[9px]"
           >
-            {running ? (
-              <span className="size-2.5 rounded-full border border-text-tertiary/40 border-t-foreground motion-safe:animate-spin" />
-            ) : (
-              <span
-                data-indicator={attention ? "attention" : unread ? "unread" : "idle"}
-                className={cn(
-                  "rounded-full",
-                  attention
-                    ? "size-1.5 bg-warn"
-                    : unread
-                      ? "size-1.5 bg-brand"
-                      : "size-1 bg-text-tertiary/50",
-                )}
-              />
-            )}
+            <SessionStatusIndicator status={resolved} />
           </span>
           <span className="pointer-events-none flex min-w-0 flex-1 flex-col group-hover/session:pr-7 group-focus-within/session:pr-7 group-has-[[data-state=open]]/session:pr-7 pointer-coarse:pr-7">
             <span className="truncate text-ui text-sidebar-foreground">{title}</span>
             <span
               className={cn(
                 "truncate text-xs tabular-nums",
-                attention && !running
+                resolved.tone === "warn"
                   ? "text-warn"
-                  : active
-                    ? "text-muted-foreground"
-                    : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
+                  : resolved.tone === "destructive"
+                    ? "text-destructive"
+                    : resolved.kind === "todo"
+                      ? "font-medium text-brand"
+                      : active
+                        ? "text-muted-foreground"
+                        : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
               )}
             >
-              {status}
+              {resolved.label}
             </span>
           </span>
           <div
@@ -977,7 +1282,7 @@ function SessionRow({
                 <button
                   type="button"
                   draggable={false}
-                  aria-label={t("sb.session_actions")}
+                  aria-label={translate("sb.session_actions")}
                   className="flex size-6 items-center justify-center text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:text-foreground focus-visible:outline-none data-[state=open]:text-foreground"
                 >
                   <MoreHorizontalIcon className="size-4" />

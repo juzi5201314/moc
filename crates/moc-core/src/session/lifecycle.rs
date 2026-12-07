@@ -230,25 +230,38 @@ impl SessionTable {
     /// 磁盘上的日志是跨进程的唯一依据，不能用缓存状态覆盖外部更新；内部代理树构建
     /// 请用 [`Self::known`]。
     pub async fn list(&self) -> Result<Vec<SessionInfo>, CoreError> {
+        Ok(self
+            .list_with_finish_reasons()
+            .await?
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect())
+    }
+
+    /// 列出顶层会话，同时返回每条会话最近一次落盘的结束原因（供 `session/list` 冷恢复状态摘要）。
+    pub async fn list_with_finish_reasons(
+        &self,
+    ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
         let records: Vec<_> = self.records.read().values().cloned().collect();
         for record in records {
             // 与 append/rewrite 同一锁顺序，版本和状态必须来自同一次提交。
             let file = record.file.lock().await;
             if let Some(file) = file.as_ref() {
                 let state = record.state.lock().await;
+                let has_message = state
+                    .entries
+                    .iter()
+                    .any(|stored| stored.message_entry().is_some());
                 self.store.cache_listing(
                     &record.paths.transcript,
                     file.revision(),
-                    (state
-                        .entries
-                        .iter()
-                        .any(|stored| stored.message_entry().is_some()))
-                    .then(|| state.session_info()),
+                    has_message.then(|| state.session_info()),
+                    has_message.then(|| state.last_finish_reason.clone()).flatten(),
                 );
             }
         }
-        let mut sessions = self.store.list().await?;
-        sessions.retain(|info| !info.is_subagent());
+        let mut sessions = self.store.list_with_finish_reasons().await?;
+        sessions.retain(|(info, _)| !info.is_subagent());
         Ok(sessions)
     }
 

@@ -162,17 +162,17 @@ pub struct SessionFile {
 
 mod listing;
 mod transcript;
-use listing::read_session_info;
+use listing::{CachedListing, read_session_info};
 use transcript::read_entries_sync;
 
 type Listings = HashMap<
     PathBuf,
     (
         crate::hashline::SnapshotId,
-        Option<moc_protocol::SessionInfo>,
+        Option<CachedListing>,
     ),
 >;
-const LISTING_CACHE: &str = ".session-list-v4.json";
+const LISTING_CACHE: &str = ".session-list-v5.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// 会话文件的发现、创建、读取和删除。
@@ -484,17 +484,22 @@ impl SessionStore {
         path: &Path,
         revision: crate::hashline::SnapshotId,
         info: Option<moc_protocol::SessionInfo>,
+        last_finish_reason: Option<moc_llm::FinishReason>,
     ) {
+        let entry = info.map(|info| CachedListing {
+            info,
+            last_finish_reason,
+        });
         let mut listings = self.listings.write();
         if listings
             .get(path)
-            .is_some_and(|(stored_revision, stored_info)| {
-                *stored_revision == revision && stored_info == &info
+            .is_some_and(|(stored_revision, stored_entry)| {
+                *stored_revision == revision && stored_entry == &entry
             })
         {
             return;
         }
-        listings.insert(path.to_owned(), (revision, info));
+        listings.insert(path.to_owned(), (revision, entry));
         self.listing_dirty
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -503,16 +508,30 @@ impl SessionStore {
     /// 只有 header、或只有簿记条目（换模型/权限/引擎等，没有任何消息）的
     /// 会话不会出现在列表里。
     pub async fn list(&self) -> Result<Vec<moc_protocol::methods::SessionInfo>, CoreError> {
+        Ok(self
+            .list_with_finish_reasons()
+            .await?
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect())
+    }
+
+    /// 扫描会话列表，并附带每条会话最近一次落盘的结束原因（供侧栏冷恢复异常态）。
+    pub async fn list_with_finish_reasons(
+        &self,
+    ) -> Result<Vec<(moc_protocol::methods::SessionInfo, Option<moc_llm::FinishReason>)>, CoreError>
+    {
         let _listing = self.listing_gate.lock().await;
         if !self
             .listing_loaded
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数；旧投影作废。
+            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因；旧投影作废。
             for obsolete in [
                 ".session-list-v1.json",
                 ".session-list-v2.json",
                 ".session-list-v3.json",
+                ".session-list-v4.json",
             ] {
                 let _ = tokio::fs::remove_file(self.root.join(obsolete)).await;
             }
@@ -550,35 +569,39 @@ impl SessionStore {
                 .read()
                 .get(&path)
                 .filter(|(stored, _)| *stored == revision)
-                .map(|(_, info)| info.clone());
-            let info = match cached {
-                Some(info) => info,
+                .map(|(_, entry)| entry.clone());
+            let entry = match cached {
+                Some(entry) => entry,
                 None => {
-                    let info = listed_session(&path).await;
+                    let entry = listed_session(&path).await;
                     // 扫描期间写者可能追加；只缓存前后版本一致的结果，不能把旧投影
                     // 贴到新版本上，否则最新一条元信息会一直消失。
                     if fs::metadata(&path).await.is_ok_and(|metadata| {
                         crate::hashline::SnapshotId::from_metadata(&metadata) == revision
                     }) {
-                        self.cache_listing(&path, revision, info.clone());
+                        let (info, reason) = match entry.clone() {
+                            Some(item) => (Some(item.info), item.last_finish_reason),
+                            None => (None, None),
+                        };
+                        self.cache_listing(&path, revision, info, reason);
                     }
-                    info
+                    entry
                 }
             };
-            let Some(mut info) = info else { continue };
-            info.lock = super::lock::read(
+            let Some(mut item) = entry else { continue };
+            item.info.lock = super::lock::read(
                 path.parent()
                     .unwrap_or(&self.root)
-                    .join(format!("{}.lock", info.id)),
+                    .join(format!("{}.lock", item.info.id)),
             );
             self.index.write().insert(
-                info.id.clone(),
+                item.info.id.clone(),
                 SessionPaths::new(
                     path.clone(),
-                    path.parent().unwrap_or(&self.root).join(&info.id),
+                    path.parent().unwrap_or(&self.root).join(&item.info.id),
                 ),
             );
-            result.push(info);
+            result.push((item.info, item.last_finish_reason));
         }
         if self
             .listing_dirty
@@ -595,7 +618,7 @@ impl SessionStore {
                 tracing::debug!(%error, "会话列表缓存写回失败，下次仍可从日志重建");
             }
         }
-        result.sort_by(|left, right| {
+        result.sort_by(|(left, _), (right, _)| {
             right
                 .updated_at_ms
                 .cmp(&left.updated_at_ms)
@@ -672,9 +695,9 @@ fn is_session_directory(path: &Path) -> bool {
 }
 
 /// 列表用的会话元信息；单个文件损坏时只跳过它并告警，不让整个列表不可用。
-async fn listed_session(path: &Path) -> Option<moc_protocol::methods::SessionInfo> {
+async fn listed_session(path: &Path) -> Option<CachedListing> {
     match read_session_info(path).await {
-        Ok(Some((info, true))) => Some(info),
+        Ok(Some((entry, true))) => Some(entry),
         Ok(_) => None,
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "会话文件无法读取，已从 session/list 跳过");

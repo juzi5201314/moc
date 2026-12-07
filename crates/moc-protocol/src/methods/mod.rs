@@ -122,12 +122,13 @@ pub use lifecycle::{
     BtwTurnSnapshot, BtwTurnStatus, ClientUpdateCapabilities, ClientUpdateCapabilitiesParams,
     HistoryResetReason, InteractionAnswer, InteractionPayload, InteractionResolution,
     LiveGuardNotice, LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot, LiveToolStatus,
-    OperationKind, OperationOutcomeSummary, OperationPhase, PendingInteraction, SessionAttach,
-    SessionAttachMode, SessionAttachParams, SessionAttachResult, SessionAttachSnapshotPayload,
-    SessionDetach, SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
-    SessionInteractionReplyResult, SessionRunState, SessionSnapshot, SessionStatusSummary,
+    OperationKind, OperationOutcomeSummary, OperationPhase, PendingInteraction,
+    SessionActivityKind, SessionAttach, SessionAttachMode, SessionAttachParams,
+    SessionAttachResult, SessionAttachSnapshotPayload, SessionDetach, SessionDetachParams,
+    SessionInteractionReply, SessionInteractionReplyParams, SessionInteractionReplyResult,
+    SessionOutcomeStatus, SessionRunState, SessionSnapshot, SessionStatusSummary,
     SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
-    SkillsCompactSnapshot, SkillsCompactStatePhase,
+    SessionWaitingKind, SkillsCompactSnapshot, SkillsCompactStatePhase,
 };
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
