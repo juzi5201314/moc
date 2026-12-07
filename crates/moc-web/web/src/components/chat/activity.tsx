@@ -238,8 +238,10 @@ function RowHeader({
         {indicator && <span className="relative flex shrink-0 items-center">{indicator}</span>}
         {interactive && (
           <ChevronRightIcon
+            aria-hidden="true"
             className={cn(
-              "size-3.5 text-text-tertiary opacity-0 transition-all group-hover/row:opacity-100",
+              // 旋转会让图标盖在整行按钮上，点击应穿透到按钮。
+              "pointer-events-none size-3.5 text-text-tertiary opacity-0 transition-all group-hover/row:opacity-100",
               open && "rotate-90",
             )}
           />
