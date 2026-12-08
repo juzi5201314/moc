@@ -473,8 +473,8 @@ impl ResourceRouter {
             normalized_scheme_candidates(context, scheme)
         } else if prefix.starts_with("artifact://") {
             context_artifact_candidates(context, prefix)
-        } else if prefix.starts_with("skill://") {
-            skill_candidates(context, prefix)
+        } else if prefix.starts_with("skill://") || prefix.starts_with('$') {
+            return Ok(skill_candidates(context.skills, prefix));
         } else if prefix.starts_with("local://") {
             local_candidates(context, prefix)
         } else if prefix.starts_with("history://") {
@@ -514,23 +514,7 @@ impl ResourceRouter {
             })
         };
         match scheme {
-            ResourceScheme::Skill => {
-                let skill = context.skills.get(uri.authority())?;
-                if uri.segments().is_empty() {
-                    return Some(ResourceRef {
-                        kind: "skill",
-                        label: skill.name.clone(),
-                        detail: Some(skill.description.clone()),
-                    });
-                }
-                match resolve_skill(context, input).ok()?.backing {
-                    ResourceBacking::File(path) => file("skill", path).map(|info| ResourceRef {
-                        label: format!("{}/{}", skill.name, uri.segments().join("/")),
-                        ..info
-                    }),
-                    _ => None,
-                }
-            }
+            ResourceScheme::Skill => inspect_skill(context.skills, input),
             ResourceScheme::Local => match resolve_local(context, input).ok()?.backing {
                 ResourceBacking::File(path) => file("local", path),
                 _ => None,
@@ -586,7 +570,7 @@ impl ResourceRouter {
             ResourceScheme::Artifact => ArtifactStore::new(context.paths.clone())
                 .resolve_uri(input)
                 .map(Some),
-            ResourceScheme::Skill => resolve_skill(context, input).map(Some),
+            ResourceScheme::Skill => resolve_skill(context.skills, input).map(Some),
             ResourceScheme::Local => resolve_local(context, input).map(Some),
             ResourceScheme::History => resolve_history(
                 context,
@@ -609,6 +593,7 @@ impl ResourceRouter {
 /// `@` 附件引用：补全与注入块标记（`wrap_attachment`/`parse_attachment` 供前端转写复用）。
 pub mod attach;
 mod resolution;
+pub(crate) use resolution::inspect_skill;
 use resolution::resolve_history;
 use resolution::resolve_local;
 use resolution::resolve_skill;
@@ -618,7 +603,7 @@ use completion::history_candidates;
 use completion::local_candidates;
 use completion::normalized_scheme_candidates;
 use completion::scheme_candidates;
-use completion::skill_candidates;
+pub(crate) use completion::skill_candidates;
 use completion::tool_candidates;
 use completion::tool_documentation;
 mod listing;

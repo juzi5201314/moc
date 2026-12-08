@@ -44,6 +44,7 @@ export function AddContextMenu({
   canCommand,
   hideCommands = false,
   canReference,
+  canSkill,
   onUpload,
   onBrowseServer,
   onDrawSketch,
@@ -55,8 +56,10 @@ export function AddContextMenu({
   canCommand: boolean;
   /** Ask 补充输入模式下屏蔽斜杠命令，直接隐藏 Commands 项。 */
   hideCommands?: boolean;
-  /** 资源补全需要已建立的会话。 */
+  /** 其他资源补全需要已建立的会话。 */
   canReference: boolean;
+  /** 技能来自工作目录，草稿无需建立会话即可引用。 */
+  canSkill: boolean;
   /** 浏览器文件框：选前端本地文件，上传到会话目录。 */
   onUpload: () => void;
   /** 服务端文件选取器：直接引用 core 所在机器上的文件，不复制。 */
@@ -70,6 +73,11 @@ export function AddContextMenu({
   const t = useT();
   // 插入推迟到菜单完全关闭：菜单的外部点击层还在时弹出补全，补全会被当作外部交互立刻关掉
   const pending = useRef<(() => void) | null>(null);
+  const canInsert = (prefix: string) => {
+    if (prefix === "/") return canCommand;
+    if (prefix === "skill://") return canSkill;
+    return canReference;
+  };
   return (
     <DropdownMenu>
       <Tooltip>
@@ -126,7 +134,7 @@ export function AddContextMenu({
         {ITEMS.filter((item) => !(hideCommands && item.prefix === "/")).map((item) => (
           <DropdownMenuItem
             key={item.label}
-            disabled={item.prefix === "/" ? !canCommand : !canReference}
+            disabled={!canInsert(item.prefix)}
             onSelect={() => {
               pending.current = () => onInsert(item.prefix, item.kind);
             }}

@@ -21,6 +21,56 @@ fn context_of<'a>(
 }
 
 #[test]
+fn skill_completion_shares_fuzzy_ranking_and_keeps_resource_paths() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("SKILL.md"), "技能正文").unwrap();
+    fs::write(root.path().join("guide.md"), "技能附带资料").unwrap();
+    let paths = test_paths(root.path());
+    let mut skills = SkillIndex::empty();
+    for (name, description) in [
+        ("alpha", "moc 工作区维护"),
+        ("better-moc", "代码审查与性能分析"),
+        ("other", "不相关的技能"),
+    ] {
+        skills.insert_builtin(crate::skills::SkillMeta {
+            name: name.into(),
+            description: description.into(),
+            when_to_use: None,
+            globs: Vec::new(),
+            model_invocable: true,
+            base_dir: root.path().to_owned(),
+            source: "测试".into(),
+        });
+    }
+    let sessions = SessionTable::new(root.path().join("sessions"), false);
+    let context = context_of(&paths, root.path(), &skills, &sessions);
+    for query in ["", "be", "moc", "bm", "审查", "不存在"] {
+        let dollar = ResourceRouter::complete(&context, &format!("${query}"), None).unwrap();
+        let uri = ResourceRouter::complete(&context, &format!("skill://{query}"), None).unwrap();
+        assert_eq!(dollar, uri, "两种入口必须共用搜索结果：{query}");
+        if query.is_empty() {
+            assert_eq!(uri.len(), 3, "加号入口与裸 $ 必须列出技能");
+            assert_eq!(uri[0].label, "alpha");
+            assert!(uri.iter().all(|candidate| candidate.matches.is_empty()));
+        }
+        if matches!(query, "be" | "moc" | "bm" | "审查") {
+            assert_eq!(uri[0].uri, "skill://better-moc");
+            assert!(uri[0].append_space);
+        }
+        if query == "moc" {
+            assert_eq!(uri[0].matches, [7, 8, 9]);
+            assert_eq!(uri[1].label, "alpha", "描述命中必须排在名称命中之后");
+            assert!(uri[1].matches.is_empty());
+        }
+        if query == "不存在" {
+            assert!(uri.is_empty());
+        }
+    }
+    let bundled = ResourceRouter::complete(&context, "skill://better-moc/", None).unwrap();
+    assert_eq!(bundled[0].uri, "skill://better-moc/guide.md");
+}
+
+#[test]
 fn artifact_uri_round_trips_without_a_session_segment() {
     let root = tempfile::tempdir().unwrap();
     let paths = test_paths(root.path());

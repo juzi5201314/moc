@@ -6287,6 +6287,13 @@
     "ResourceCompleteParams": {
       "additionalProperties": false,
       "properties": {
+        "cwd": {
+          "description": "草稿工作目录；省略时使用 core 启动目录。无会话时仅支持技能补全。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
           "description": "`@` 补全只返回这一类候选：`file` 或 `dir`；缺省两类都返回。",
           "type": [
@@ -6298,11 +6305,14 @@
           "type": "string"
         },
         "session_id": {
-          "type": "string"
+          "description": "已建会话优先使用会话目录；省略时可按 `cwd` 搜索技能。",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "session_id",
         "prefix"
       ],
       "type": "object"
@@ -6325,6 +6335,13 @@
     "ResourceInspectParams": {
       "additionalProperties": false,
       "properties": {
+        "cwd": {
+          "description": "草稿工作目录；省略时使用 core 启动目录。无会话时仅校验技能引用。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "refs": {
           "description": "原样的引用 token，如 `@src/main.rs`、`skill://review`。",
           "items": {
@@ -6333,11 +6350,13 @@
           "type": "array"
         },
         "session_id": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "session_id",
         "refs"
       ],
       "type": "object"

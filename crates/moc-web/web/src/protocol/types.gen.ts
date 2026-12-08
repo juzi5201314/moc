@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 037d57752c58c0d7
+// schema sha256: c2ac56a0fc7be905
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -4613,11 +4613,18 @@ export interface ResourceCandidate {
  */
 export interface ResourceCompleteParams {
   /**
+   * 草稿工作目录；省略时使用 core 启动目录。无会话时仅支持技能补全。
+   */
+  cwd?: string | null;
+  /**
    * `@` 补全只返回这一类候选：`file` 或 `dir`；缺省两类都返回。
    */
   kind?: string | null;
   prefix: string;
-  session_id: string;
+  /**
+   * 已建会话优先使用会话目录；省略时可按 `cwd` 搜索技能。
+   */
+  session_id?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4632,10 +4639,14 @@ export interface ResourceCompleteResult {
  */
 export interface ResourceInspectParams {
   /**
+   * 草稿工作目录；省略时使用 core 启动目录。无会话时仅校验技能引用。
+   */
+  cwd?: string | null;
+  /**
    * 原样的引用 token，如 `@src/main.rs`、`skill://review`。
    */
   refs: string[];
-  session_id: string;
+  session_id?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

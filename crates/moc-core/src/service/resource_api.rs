@@ -29,37 +29,56 @@ pub(super) async fn resource_complete(
     ctx: RequestContext,
     params: ResourceCompleteParams,
 ) -> Result<ResourceCompleteResult, RpcError> {
-    let (record, cwd, skills) = core.resource_context(&params.session_id).await?;
-    let tools = core.resource_tools(&ctx, &record, &params.prefix).await?;
-    let sessions = core.inner.sessions.clone();
-    let prefix = params.prefix.clone();
-    let kind = params.kind.clone();
-    let session_id = params.session_id.clone();
-    // `@` 补全要遍历工作区，放到阻塞线程避免卡住执行器。
-    let candidates = tokio::task::spawn_blocking(move || {
-        let context = crate::resources::ResourceContext {
-            session_id: &session_id,
-            cwd: &cwd,
-            paths: &record.paths,
-            skills: &skills,
-            sessions: &sessions,
-            tools,
-        };
-        crate::resources::ResourceRouter::complete(&context, &prefix, kind.as_deref())
-    })
-    .await
-    .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
-    .map_err(|error| RpcError::new(RpcErrorCode::InvalidParams.code(), error.to_string()))?
-    .into_iter()
-    .map(|candidate| moc_protocol::ResourceCandidate {
-        uri: candidate.uri,
-        label: candidate.label,
-        description: candidate.description,
-        kind: candidate.kind,
-        append_space: candidate.append_space,
-        matches: candidate.matches,
-    })
-    .collect();
+    let candidates = if let Some(session_id) = params.session_id {
+        let (record, cwd, skills) = core.resource_context(&session_id).await?;
+        let tools = core.resource_tools(&ctx, &record, &params.prefix).await?;
+        let sessions = core.inner.sessions.clone();
+        // `@` 补全要遍历工作区，放到阻塞线程避免卡住执行器。
+        tokio::task::spawn_blocking(move || {
+            let context = crate::resources::ResourceContext {
+                session_id: &session_id,
+                cwd: &cwd,
+                paths: &record.paths,
+                skills: &skills,
+                sessions: &sessions,
+                tools,
+            };
+            crate::resources::ResourceRouter::complete(
+                &context,
+                &params.prefix,
+                params.kind.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
+        .map_err(|error| invalid_params(error.to_string()))?
+    } else {
+        let core = core.clone();
+        tokio::task::spawn_blocking(move || {
+            let cwd = params
+                .cwd
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| core.inner.boot.cwd.clone());
+            let skills = core
+                .inner
+                .session_skills(&cwd, false)
+                .map_err(super::to_rpc)?;
+            Ok::<_, RpcError>(crate::resources::skill_candidates(&skills, &params.prefix))
+        })
+        .await
+        .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))??
+    };
+    let candidates = candidates
+        .into_iter()
+        .map(|candidate| moc_protocol::ResourceCandidate {
+            uri: candidate.uri,
+            label: candidate.label,
+            description: candidate.description,
+            kind: candidate.kind,
+            append_space: candidate.append_space,
+            matches: candidate.matches,
+        })
+        .collect();
     Ok(ResourceCompleteResult { candidates })
 }
 
@@ -68,39 +87,64 @@ pub(super) async fn resource_inspect(
     ctx: RequestContext,
     params: ResourceInspectParams,
 ) -> Result<ResourceInspectResult, RpcError> {
-    let (record, cwd, skills) = core.resource_context(&params.session_id).await?;
-    let tool_ref = params
-        .refs
-        .iter()
-        .find(|input| input.starts_with("tool://"))
-        .map_or("", String::as_str);
-    let tools = core.resource_tools(&ctx, &record, tool_ref).await?;
-    let sessions = core.inner.sessions.clone();
-    let refs = tokio::task::spawn_blocking(move || {
-        let context = crate::resources::ResourceContext {
-            session_id: &params.session_id,
-            cwd: &cwd,
-            paths: &record.paths,
-            skills: &skills,
-            sessions: &sessions,
-            tools,
-        };
-        params
+    let refs = if let Some(session_id) = params.session_id {
+        let (record, cwd, skills) = core.resource_context(&session_id).await?;
+        let tool_ref = params
             .refs
             .iter()
-            .map(|input| {
-                crate::resources::ResourceRouter::inspect(&context, input).map(|info| {
-                    moc_protocol::ResourceRefInfo {
-                        kind: info.kind.to_owned(),
-                        label: info.label,
-                        detail: info.detail,
-                    }
-                })
+            .find(|input| input.starts_with("tool://"))
+            .map_or("", String::as_str);
+        let tools = core.resource_tools(&ctx, &record, tool_ref).await?;
+        let sessions = core.inner.sessions.clone();
+        tokio::task::spawn_blocking(move || {
+            let context = crate::resources::ResourceContext {
+                session_id: &session_id,
+                cwd: &cwd,
+                paths: &record.paths,
+                skills: &skills,
+                sessions: &sessions,
+                tools,
+            };
+            params
+                .refs
+                .iter()
+                .map(|input| crate::resources::ResourceRouter::inspect(&context, input))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
+    } else {
+        let core = core.clone();
+        tokio::task::spawn_blocking(move || {
+            let cwd = params
+                .cwd
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| core.inner.boot.cwd.clone());
+            let skills = core
+                .inner
+                .session_skills(&cwd, false)
+                .map_err(super::to_rpc)?;
+            Ok::<_, RpcError>(
+                params
+                    .refs
+                    .iter()
+                    .map(|input| crate::resources::inspect_skill(&skills, input))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await
+        .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))??
+    };
+    let refs = refs
+        .into_iter()
+        .map(|info| {
+            info.map(|info| moc_protocol::ResourceRefInfo {
+                kind: info.kind.to_owned(),
+                label: info.label,
+                detail: info.detail,
             })
-            .collect()
-    })
-    .await
-    .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?;
+        })
+        .collect();
     Ok(ResourceInspectResult { refs })
 }
 

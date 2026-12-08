@@ -1,9 +1,13 @@
-// `resource/inspect` 的会话级缓存：输入框、用户消息与 Markdown 共用，同一 token 30 秒内只查一次，
+// `resource/inspect` 的会话 / 草稿目录级缓存：输入框、用户消息与 Markdown 共用，同一 token 30 秒内只查一次，
 // 同一轮渲染里新出现的 token 合并成一次批量请求。
 
 import { useEffect, useSyncExternalStore } from "react";
 import { rpc } from "@/protocol/client";
-import type { ResourceInspectResult, ResourceRefInfo } from "@/protocol/types";
+import type {
+  ResourceInspectParams,
+  ResourceInspectResult,
+  ResourceRefInfo,
+} from "@/protocol/types";
 
 type Entry = {
   info: ResourceRefInfo | null;
@@ -30,49 +34,52 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
-function flush(sessionId: string) {
-  const tokens = [...(pending.get(sessionId) ?? [])];
-  pending.delete(sessionId);
+type RefScope = Pick<ResourceInspectParams, "session_id" | "cwd">;
+
+function flush(scopeKey: string, scope: RefScope) {
+  const tokens = [...(pending.get(scopeKey) ?? [])];
+  pending.delete(scopeKey);
   if (tokens.length === 0) return;
-  for (const token of tokens) inflight.add(`${sessionId}\n${token}`);
+  for (const token of tokens) inflight.add(`${scopeKey}\n${token}`);
   const done = (infos: (ResourceRefInfo | null)[], confirmed: boolean) => {
-    const entries = cache.get(sessionId) ?? new Map<string, Entry>();
-    cache.set(sessionId, entries);
+    const entries = cache.get(scopeKey) ?? new Map<string, Entry>();
+    cache.set(scopeKey, entries);
     const at = Date.now();
     tokens.forEach((token, index) => {
-      inflight.delete(`${sessionId}\n${token}`);
+      inflight.delete(`${scopeKey}\n${token}`);
       entries.set(token, { info: infos[index] ?? null, confirmed, at });
     });
     notify();
   };
   rpc
-    .call<ResourceInspectResult>("resource/inspect", { session_id: sessionId, refs: tokens })
+    .call<ResourceInspectResult>("resource/inspect", { ...scope, refs: tokens })
     .then((result) => done(result.refs, true))
     .catch(() => done([], false));
 }
 
-function request(sessionId: string, tokens: readonly string[]) {
-  const entries = cache.get(sessionId);
+function request(scopeKey: string, tokens: readonly string[], scope: RefScope) {
+  const entries = cache.get(scopeKey);
   const now = Date.now();
   const missing = tokens.filter((token) => {
     const entry = entries?.get(token);
     const ttl = entry?.confirmed ? TTL_MS : ERROR_TTL_MS;
-    return (!entry || now - entry.at > ttl) && !inflight.has(`${sessionId}\n${token}`);
+    return (!entry || now - entry.at > ttl) && !inflight.has(`${scopeKey}\n${token}`);
   });
   if (missing.length === 0) return;
-  const queued = pending.get(sessionId);
+  const queued = pending.get(scopeKey);
   if (queued) {
     for (const token of missing) queued.add(token);
     return;
   }
-  pending.set(sessionId, new Set(missing));
-  queueMicrotask(() => flush(sessionId));
+  pending.set(scopeKey, new Set(missing));
+  queueMicrotask(() => flush(scopeKey, scope));
 }
 
 /** 查询资源引用明细，区分「已确认有效 / 已确认不存在 / 待定或离线」。 */
 export function useRefLookup(
   sessionId: string | null,
   tokens: readonly string[],
+  cwd?: string,
 ): (token: string) => RefLookupState {
   useSyncExternalStore(
     (listener) => {
@@ -82,30 +89,34 @@ export function useRefLookup(
     () => version,
   );
   const key = tokens.join("\n");
+  let scopeKey: string | null = null;
+  if (sessionId) scopeKey = `session:${sessionId}`;
+  else if (cwd !== undefined) scopeKey = `cwd:${cwd}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: key 是 tokens 的内容指纹
   useEffect(() => {
-    if (sessionId && tokens.length > 0) request(sessionId, tokens);
-  }, [sessionId, key]);
+    if (scopeKey && tokens.length > 0) {
+      request(scopeKey, tokens, sessionId ? { session_id: sessionId } : { cwd });
+    }
+  }, [scopeKey, sessionId, cwd, key]);
   return (token) => {
-    if (!sessionId) return { status: "pending" };
-    const entry = cache.get(sessionId)?.get(token);
+    if (!scopeKey) return { status: "pending" };
+    const entry = cache.get(scopeKey)?.get(token);
     if (!entry) return { status: "pending" };
     if (entry.info) return { status: "valid", info: entry.info };
     return entry.confirmed ? { status: "invalid" } : { status: "pending" };
   };
 }
 
-/** 查询资源引用：`undefined` 表示还没有结果，`null` 表示无效。草稿会话（`null`）一律无效。 */
+/** 查询资源引用：`undefined` 表示还没有结果，`null` 表示无效；草稿通过 cwd 校验技能。 */
 export function useRefInfo(
   sessionId: string | null,
   tokens: readonly string[],
+  cwd?: string,
 ): (token: string) => ResourceRefInfo | null | undefined {
-  const lookup = useRefLookup(sessionId, tokens);
+  const lookup = useRefLookup(sessionId, tokens, cwd);
   return (token) => {
-    if (!sessionId) return null;
-    const entry = cache.get(sessionId)?.get(token);
-    if (!entry) return undefined;
     const state = lookup(token);
+    if (state.status === "pending") return undefined;
     return state.status === "valid" ? state.info : null;
   };
 }

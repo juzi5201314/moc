@@ -3,6 +3,9 @@ use super::ResourceCandidate;
 use super::ResourceContext;
 use super::ResourceError;
 use super::listing::list_skill_resources;
+use crate::skills::SkillIndex;
+use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::fs;
 
 pub(super) fn scheme_candidates(_context: &ResourceContext<'_>) -> Vec<ResourceCandidate> {
@@ -129,38 +132,82 @@ pub(super) fn context_artifact_candidates(
     values
 }
 
-pub(super) fn skill_candidates(
-    context: &ResourceContext<'_>,
-    prefix: &str,
-) -> Vec<ResourceCandidate> {
-    let mut values = Vec::new();
-    for skill in context.skills.list() {
-        let root = format!("skill://{}", skill.name);
-        if root.starts_with(prefix) || prefix == "skill://" {
-            values.push(ResourceCandidate {
-                uri: root.clone(),
+/// `$query` 与 `skill://query` 共用排序；技能目录不依赖会话，可用于欢迎页草稿。
+pub(crate) fn skill_candidates(skills: &SkillIndex, prefix: &str) -> Vec<ResourceCandidate> {
+    let Some(query) = prefix
+        .strip_prefix("skill://")
+        .or_else(|| prefix.strip_prefix('$'))
+    else {
+        return Vec::new();
+    };
+    if let Some((name, path_prefix)) = query.split_once('/') {
+        let Some(skill) = skills.get(name) else {
+            return Vec::new();
+        };
+        return list_skill_resources(&skill.base_dir)
+            .into_iter()
+            .filter(|path| path.starts_with(path_prefix))
+            .take(20)
+            .map(|path| ResourceCandidate {
+                uri: format!("skill://{name}/{path}"),
+                label: path,
+                description: "skill-bundled resource".into(),
+                kind: "file".into(),
+                append_space: true,
+                matches: Vec::new(),
+            })
+            .collect();
+    }
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let atom = Atom::new(
+        query,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+        false,
+    );
+    let mut buffer = Vec::new();
+    let mut scored = Vec::new();
+    for skill in skills.list() {
+        let name_score = atom.score(Utf32Str::new(&skill.name, &mut buffer), &mut matcher);
+        let score = name_score
+            .or_else(|| atom.score(Utf32Str::new(&skill.description, &mut buffer), &mut matcher));
+        if let Some(score) = score {
+            scored.push((name_score.is_some(), score, skill));
+        }
+    }
+    // 名称命中严格优先，其次按模糊分数排序；同分按名称保证结果稳定。
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| right.1.cmp(&left.1))
+            .then_with(|| left.2.name.cmp(&right.2.name))
+    });
+    scored.truncate(20);
+    scored
+        .into_iter()
+        .map(|(name_hit, _, skill)| {
+            let mut matches = Vec::new();
+            if name_hit {
+                atom.indices(
+                    Utf32Str::new(&skill.name, &mut buffer),
+                    &mut matcher,
+                    &mut matches,
+                );
+                matches.sort_unstable();
+                matches.dedup();
+            }
+            ResourceCandidate {
+                uri: format!("skill://{}", skill.name),
                 label: skill.name.clone(),
                 description: skill.description.clone(),
                 kind: "skill".into(),
                 append_space: true,
-                matches: Vec::new(),
-            });
-        }
-        let resource_prefix = format!("{root}/");
-        if prefix == resource_prefix {
-            for name in list_skill_resources(&skill.base_dir) {
-                values.push(ResourceCandidate {
-                    uri: format!("{resource_prefix}{name}"),
-                    label: name,
-                    description: "skill-bundled resource".into(),
-                    kind: "file".into(),
-                    append_space: true,
-                    matches: Vec::new(),
-                });
+                matches,
             }
-        }
-    }
-    values
+        })
+        .collect()
 }
 
 pub(super) fn local_candidates(

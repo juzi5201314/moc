@@ -30,7 +30,8 @@ async fn resource_complete_is_session_scoped_and_exposes_canonical_schemes() {
     let schemes = harness
         .client
         .call::<ResourceComplete>(ResourceCompleteParams {
-            session_id: session_id.clone(),
+            session_id: Some(session_id.clone()),
+            cwd: None,
             prefix: "//".into(),
             kind: None,
         })
@@ -51,7 +52,8 @@ async fn resource_complete_is_session_scoped_and_exposes_canonical_schemes() {
     let local = harness
         .client
         .call::<ResourceComplete>(ResourceCompleteParams {
-            session_id: session_id.clone(),
+            session_id: Some(session_id.clone()),
+            cwd: None,
             prefix: "local:/".into(),
             kind: None,
         })
@@ -67,7 +69,8 @@ async fn resource_complete_is_session_scoped_and_exposes_canonical_schemes() {
     let artifacts = harness
         .client
         .call::<ResourceComplete>(ResourceCompleteParams {
-            session_id: session_id.clone(),
+            session_id: Some(session_id.clone()),
+            cwd: None,
             prefix: "artifact://artifacts/".into(),
             kind: None,
         })
@@ -83,6 +86,88 @@ async fn resource_complete_is_session_scoped_and_exposes_canonical_schemes() {
         !candidate.description.contains("/home/") && !candidate.description.contains("api_key")
     }));
 
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn draft_skill_references_use_cwd_without_creating_a_session() {
+    use moc_protocol::{ResourceInspect, ResourceInspectParams};
+
+    let harness = support::Harness::new("http://127.0.0.1:1", "openai_chat", "").await;
+    let cwd = harness.root.path().join("work");
+    let skill_dir = cwd.join(".agents/skills/better-moc");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: better-moc\ndescription: 代码审查\n---\n技能正文\n",
+    )
+    .unwrap();
+    let cwd = cwd.to_string_lossy().into_owned();
+    for prefix in ["$be", "$moc", "skill://审查"] {
+        let result = harness
+            .client
+            .call::<ResourceComplete>(ResourceCompleteParams {
+                session_id: None,
+                cwd: Some(cwd.clone()),
+                prefix: prefix.into(),
+                kind: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.candidates[0].uri, "skill://better-moc");
+    }
+    let result = harness
+        .client
+        .call::<ResourceInspect>(ResourceInspectParams {
+            session_id: None,
+            cwd: Some(cwd.clone()),
+            refs: vec![
+                "skill://better-moc".into(),
+                "skill://better-moc/SKILL.md".into(),
+                "skill://missing".into(),
+                "history://raw".into(),
+            ],
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.refs[0].as_ref().unwrap().label, "better-moc");
+    assert_eq!(
+        result.refs[1].as_ref().unwrap().label,
+        "better-moc/SKILL.md"
+    );
+    assert!(result.refs[2..].iter().all(Option::is_none));
+
+    let other_cwd = harness.root.path().join("other");
+    std::fs::create_dir_all(&other_cwd).unwrap();
+    let other = harness
+        .client
+        .call::<ResourceComplete>(ResourceCompleteParams {
+            session_id: None,
+            cwd: Some(other_cwd.to_string_lossy().into_owned()),
+            prefix: "$moc".into(),
+            kind: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        other
+            .candidates
+            .iter()
+            .all(|candidate| candidate.uri != "skill://better-moc")
+    );
+
+    // 第一次发送建立会话后，引用仍由相同的工作目录解析。
+    let session_id = harness.session(moc_protocol::SessionEngine::Standard).await;
+    let established = harness
+        .client
+        .call::<ResourceInspect>(ResourceInspectParams {
+            session_id: Some(session_id),
+            cwd: None,
+            refs: vec!["skill://better-moc".into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(established.refs[0], result.refs[0]);
     harness.close().await;
 }
 

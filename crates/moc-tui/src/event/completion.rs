@@ -32,10 +32,10 @@ pub(super) fn resource_prefix(
     if is_uri {
         return Some((prefix, range));
     }
-    // `@` 工作区文件引用；`@@` 是字面转义，`!` bash 模式下 @ 无意义。
-    let is_attachment =
-        prefix.starts_with('@') && !prefix.starts_with("@@") && !prompt.text.starts_with('!');
-    is_attachment.then_some((prefix, range))
+    // `@` 引用工作区文件，`$` 搜索技能；双写是字面转义，bash 模式不补全。
+    let is_attachment = prefix.starts_with('@') && !prefix.starts_with("@@");
+    let is_skill = prefix.starts_with('$') && !prefix.starts_with("$$");
+    ((is_attachment || is_skill) && !prompt.text.starts_with('!')).then_some((prefix, range))
 }
 
 pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedConnection) {
@@ -54,7 +54,8 @@ pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedCo
     tokio::spawn(async move {
         let result = client
             .call::<ResourceComplete>(ResourceCompleteParams {
-                session_id: session_id.clone(),
+                session_id: Some(session_id.clone()),
+                cwd: None,
                 prefix: prefix.clone(),
                 kind: None,
             })

@@ -25,7 +25,12 @@ impl ClientRequest for ResourceComplete {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceCompleteParams {
-    pub session_id: String,
+    /// 已建会话优先使用会话目录；省略时可按 `cwd` 搜索技能。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// 草稿工作目录；省略时使用 core 启动目录。无会话时仅支持技能补全。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub prefix: String,
     /// `@` 补全只返回这一类候选：`file` 或 `dir`；缺省两类都返回。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,7 +73,11 @@ impl ClientRequest for ResourceInspect {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceInspectParams {
-    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// 草稿工作目录；省略时使用 core 启动目录。无会话时仅校验技能引用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// 原样的引用 token，如 `@src/main.rs`、`skill://review`。
     pub refs: Vec<String>,
 }
@@ -234,7 +243,8 @@ mod tests {
         assert_eq!(<ResourceComplete as Method>::NAME, "resource/complete");
         assert_eq!(<ResourceInspect as Method>::NAME, "resource/inspect");
         let params = serde_json::to_value(ResourceCompleteParams {
-            session_id: "ses_1".into(),
+            session_id: Some("ses_1".into()),
+            cwd: None,
             prefix: "local:/".into(),
             kind: None,
         })

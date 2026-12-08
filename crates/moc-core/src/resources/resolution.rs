@@ -13,13 +13,13 @@ use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 pub(super) fn resolve_skill(
-    context: &ResourceContext<'_>,
+    skills: &crate::skills::SkillIndex,
     input: &str,
 ) -> Result<ResolvedResource, ResourceError> {
     if input == "skill://" {
         let mut entries = Vec::new();
         let mut lines = Vec::new();
-        for skill in context.skills.list() {
+        for skill in skills.list() {
             entries.push((format!("skill://{}/", skill.name), skill.base_dir.clone()));
             lines.push(format!("skill://{}  {}", skill.name, skill.description));
         }
@@ -33,10 +33,9 @@ pub(super) fn resolve_skill(
     }
     let uri =
         InternalUri::parse(input).map_err(|error| ResourceError::new(error.code, error.message))?;
-    let skill = context.skills.get(uri.authority()).ok_or_else(|| {
+    let skill = skills.get(uri.authority()).ok_or_else(|| {
         // 名字猜错时直接给出可用的名字：让模型一次改对，而不是逐个试错。
-        let known = context
-            .skills
+        let known = skills
             .list()
             .take(12)
             .map(|meta| meta.name.as_str())
@@ -77,6 +76,33 @@ pub(super) fn resolve_skill(
     Ok(ResolvedResource {
         uri: input.into(),
         backing: ResourceBacking::File(path),
+    })
+}
+
+/// 技能引用只依赖工作目录发现出的索引，草稿与已建会话共用校验。
+pub(crate) fn inspect_skill(
+    skills: &crate::skills::SkillIndex,
+    input: &str,
+) -> Option<super::ResourceRef> {
+    let uri = InternalUri::parse(input).ok()?;
+    if uri.scheme() != "skill" {
+        return None;
+    }
+    let skill = skills.get(uri.authority())?;
+    if uri.segments().is_empty() {
+        return Some(super::ResourceRef {
+            kind: "skill",
+            label: skill.name.clone(),
+            detail: Some(skill.description.clone()),
+        });
+    }
+    let ResourceBacking::File(path) = resolve_skill(skills, input).ok()?.backing else {
+        return None;
+    };
+    path.is_file().then(|| super::ResourceRef {
+        kind: "skill",
+        label: format!("{}/{}", skill.name, uri.segments().join("/")),
+        detail: Some(path.display().to_string()),
     })
 }
 

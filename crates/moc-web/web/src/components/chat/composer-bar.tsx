@@ -195,7 +195,7 @@ function readImage(file: File): Promise<ComposerAttachment> {
 }
 
 /** 光标所在的空白分隔 token；以 `//`、`scheme:/` 或含 `://` 时视为资源 URI 前缀；
- * `@` 开头（非 `@@`）视为工作区文件引用（与 TUI 一致）。`!` bash 模式下 @ 不补全。 */
+ * `@` 开头（非 `@@`）视为工作区文件引用，`$` 开头（非 `$$`）搜索技能；bash 模式禁用这两种补全。 */
 function resourceToken(
   text: string,
   cursor: number,
@@ -208,7 +208,8 @@ function resourceToken(
   const isUri = prefix === "//" || prefix.endsWith(":/") || prefix.includes("://");
   if (isUri) return { prefix, start, end };
   const isAttachment = prefix.startsWith("@") && !prefix.startsWith("@@") && !text.startsWith("!");
-  return isAttachment ? { prefix, start, end } : null;
+  const isSkill = prefix.startsWith("$") && !prefix.startsWith("$$") && !text.startsWith("!");
+  return isAttachment || isSkill ? { prefix, start, end } : null;
 }
 
 /**
@@ -295,7 +296,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     prefix: string;
     kind?: AttachKind;
     items: ResourceCandidate[];
-  }>({ prefix: "", items: [] });
+    scope: string;
+  }>({ prefix: "", scope: "", items: [] });
   /** 「+」菜单插入的 `@` 带类型过滤；只对插入位置上的那个 token 生效。 */
   const [attach, setAttach] = useState<{ start: number; kind: AttachKind } | null>(null);
   const plugins = useTranscript((state) => state.bySession[sessionId]?.plugins);
@@ -390,6 +392,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const token = useMemo(() => resourceToken(text, cursor), [text, cursor]);
   const tokenPrefix = token?.prefix ?? "";
+  const skillQuery = tokenPrefix.startsWith("$") || tokenPrefix.startsWith("skill://");
+  const resourceScope = isDraft ? `cwd:${effectiveCwd ?? ""}` : `session:${sessionId}`;
   const attachKind =
     attach && token?.start === attach.start && tokenPrefix.startsWith("@")
       ? attach.kind
@@ -449,7 +453,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     () => [...new Set(spans.filter((span) => span.kind === "resource").map((span) => span.token))],
     [spans],
   );
-  const refInfo = useRefInfo(isDraft ? null : sessionId, resourceTokens);
+  const refInfo = useRefInfo(
+    isDraft ? null : sessionId,
+    resourceTokens,
+    isDraft ? effectiveCwd : undefined,
+  );
   const chips: EditorChip[] = spans
     .filter((span) => !textPastes.some((paste) => span.from < paste.to && paste.from < span.to))
     .flatMap((span): EditorChip[] => {
@@ -559,30 +567,47 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   }, [sessionId, draftKey]);
 
   useEffect(() => {
-    if (!tokenPrefix || isDraft) return;
+    if (!tokenPrefix || (isDraft && (!effectiveCwd || !skillQuery))) return;
     let alive = true;
     const timer = window.setTimeout(() => {
       rpc
         .call<{ candidates: ResourceCandidate[] }>("resource/complete", {
-          session_id: sessionId,
+          ...(isDraft ? { cwd: effectiveCwd } : { session_id: sessionId }),
           prefix: tokenPrefix,
           kind: attachKind,
         })
         .then(
           (result) =>
             alive &&
-            setResources({ prefix: tokenPrefix, kind: attachKind, items: result.candidates }),
+            setResources({
+              prefix: tokenPrefix,
+              kind: attachKind,
+              scope: resourceScope,
+              items: result.candidates,
+            }),
         )
-        .catch(() => alive && setResources({ prefix: tokenPrefix, kind: attachKind, items: [] }));
+        .catch(
+          () =>
+            alive &&
+            setResources({
+              prefix: tokenPrefix,
+              kind: attachKind,
+              scope: resourceScope,
+              items: [],
+            }),
+        );
     }, 120);
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [isDraft, sessionId, tokenPrefix, attachKind]);
+  }, [isDraft, sessionId, effectiveCwd, skillQuery, resourceScope, tokenPrefix, attachKind]);
 
   const resourceItems =
-    token && resources.prefix === tokenPrefix && resources.kind === attachKind
+    token &&
+    resources.scope === resourceScope &&
+    resources.prefix === tokenPrefix &&
+    resources.kind === attachKind
       ? resources.items
       : EMPTY_RESOURCES;
   const activeResourceSuggestions = useMemo(
@@ -2074,6 +2099,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 canCommand={!askExpanded && !text.trim() && !attached}
                 hideCommands={askExpanded}
                 canReference={!isDraft}
+                canSkill={!isDraft || Boolean(effectiveCwd)}
                 onUpload={() => fileInputRef.current?.click()}
                 onBrowseServer={browseServer}
                 onDrawSketch={openDrawSketch}
