@@ -1345,7 +1345,12 @@ function AssistantTurn({
       finalIndex = index;
       break;
     }
-    if (segments[index].kind === "activity" || segments[index].kind === "yield") break;
+    if (
+      segments[index].kind === "activity" ||
+      segments[index].kind === "compaction" ||
+      segments[index].kind === "yield"
+    )
+      break;
   }
   const processCount = segments.filter(
     (segment, index) => !userShell && index !== finalIndex && !pinnedSegment(segment),

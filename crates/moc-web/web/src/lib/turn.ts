@@ -421,13 +421,12 @@ export function workDurationMs(turn: Turn, final: TextBlock | undefined): number
   return turnDurationMs(turn);
 }
 
-/** 常显片段含子代理交付卡、计划卡、会话告警、上下文压缩分隔条与本地命令 Note；后台任务异常随工作流折叠。 */
+/** 常显片段含子代理交付卡、计划卡、会话告警与本地命令 Note；压缩与后台任务异常随工作流折叠。 */
 export function pinnedSegment(segment: Segment): boolean {
   return (
     segment.kind === "yield" ||
     segment.kind === "plan" ||
     segment.kind === "notice" ||
-    segment.kind === "compaction" ||
     segment.kind === "note"
   );
 }
@@ -483,6 +482,8 @@ export function workParts(turn: Turn): TurnPart[] {
     run.segments.push(segment);
     if (segment.kind === "activity" || segment.kind === "job-notice") {
       run.blocks.push(...segment.blocks);
+    } else if (segment.kind === "compaction") {
+      run.blocks.push(segment.block);
     }
   }
   close(turn.footer?.atMs ?? (run ? lastActivityEndMs(run.blocks) : undefined));
