@@ -372,6 +372,7 @@ fn parse_status_v2(stdout: &str) -> ParsedStatus {
 
 /// 探测仓库是否处于 merge / rebase / cherry-pick / revert / bisect 中间态。
 async fn detect_in_progress(root: &Path) -> Option<GitOperation> {
+    // REBASE_HEAD 可能在操作结束后残留；rebase 进行中须以状态目录为准。
     let output = run_git(
         root,
         &[
@@ -380,8 +381,6 @@ async fn detect_in_progress(root: &Path) -> Option<GitOperation> {
             "rebase-merge",
             "--git-path",
             "rebase-apply",
-            "--git-path",
-            "REBASE_HEAD",
             "--git-path",
             "MERGE_HEAD",
             "--git-path",
@@ -399,7 +398,6 @@ async fn detect_in_progress(root: &Path) -> Option<GitOperation> {
         return None;
     }
     let ops = [
-        GitOperation::Rebase,
         GitOperation::Rebase,
         GitOperation::Rebase,
         GitOperation::Merge,
@@ -1371,6 +1369,98 @@ mod tests {
         assert!(detached.branch.is_none());
         assert!(detached.detached);
         assert_eq!(detached.head_oid.as_deref(), Some(&oid[..7]));
+    }
+
+    #[tokio::test]
+    async fn rebase_guards_ignore_stale_head_and_detect_active_worktree_state() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        git(&repo, &["switch", "-c", "upstream"]);
+        std::fs::write(repo.join("a.txt"), "upstream\n").unwrap();
+        git(&repo, &["commit", "-am", "上游修改"]);
+        git(&repo, &["switch", "master"]);
+
+        let wt = tmp.path().join("repo-wt");
+        git(
+            &repo,
+            &["worktree", "add", "-b", "linked", wt.to_str().unwrap()],
+        );
+        let core_dir = tmp.path().join("core-home");
+        std::fs::create_dir_all(&core_dir).unwrap();
+        let core = test_core(&core_dir);
+
+        for (root, other_root, branch) in
+            [(&repo, &wt, "repo-rebase"), (&wt, &repo, "worktree-rebase")]
+        {
+            let cwd = root.to_string_lossy().into_owned();
+            // 只残留 REBASE_HEAD 时，分支列表和切换都应按空闲仓库处理。
+            git(root, &["update-ref", "REBASE_HEAD", "HEAD"]);
+            assert!(git(root, &["status", "--porcelain"]).is_empty());
+            assert_eq!(git_branches(&core.inner, &cwd).await.in_progress, None);
+            let switched = git_switch(
+                &core.inner,
+                WorkspaceGitSwitchParams {
+                    cwd: cwd.clone(),
+                    branch: branch.into(),
+                    create: true,
+                    remote: false,
+                    dirty: GitSwitchDirtyPolicy::Check,
+                },
+            )
+            .await;
+            assert!(
+                matches!(switched, WorkspaceGitSwitchResult::Switched { .. }),
+                "残留引用不应阻止切换：{switched:?}"
+            );
+
+            std::fs::write(root.join("a.txt"), "side\n").unwrap();
+            git(root, &["commit", "-am", "分支修改"]);
+            for backend in ["--merge", "--apply"] {
+                // 两种后端都制造真实冲突；移除引用后仍须凭操作状态目录阻断。
+                let rebase = Command::new("git")
+                    .args(["rebase", backend, "upstream"])
+                    .current_dir(root)
+                    .output()
+                    .unwrap();
+                assert!(!rebase.status.success(), "预期 rebase 因冲突暂停");
+                git(root, &["update-ref", "-d", "REBASE_HEAD"]);
+                assert_eq!(
+                    git_branches(&core.inner, &cwd).await.in_progress,
+                    Some(GitOperation::Rebase),
+                    "{branch} 的 {backend} 状态未被识别"
+                );
+                assert_eq!(
+                    detect_in_progress(other_root).await,
+                    None,
+                    "rebase 状态不应影响另一工作树"
+                );
+                let blocked = git_switch(
+                    &core.inner,
+                    WorkspaceGitSwitchParams {
+                        cwd: cwd.clone(),
+                        branch: "upstream".into(),
+                        create: false,
+                        remote: false,
+                        dirty: GitSwitchDirtyPolicy::Check,
+                    },
+                )
+                .await;
+                assert!(
+                    matches!(
+                        blocked,
+                        WorkspaceGitSwitchResult::Blocked {
+                            reason: GitSwitchBlockReason::OperationInProgress,
+                            ..
+                        }
+                    ),
+                    "进行中的 rebase 应阻止切换：{blocked:?}"
+                );
+                git(root, &["rebase", "--abort"]);
+                assert_eq!(detect_in_progress(root).await, None);
+            }
+        }
     }
 
     #[tokio::test]
