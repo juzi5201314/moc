@@ -37,6 +37,64 @@ fn invalid_pattern_reports_config_error() {
 }
 
 #[test]
+fn pattern_finding_highlights_rm_flags_and_explains_recursive_force() {
+    for flags in ["-rf", "-fr", "-r  -f", "--recursive\t--force"] {
+        // 复现 trap 内的删除命令与后续 /dev/null 被同一条正则跨行匹配的情况。
+        let command = format!(
+            "set -eu\nrepro_dir=$(mktemp -d /tmp/moc-check.XXXXXX)\ntrap 'rm {flags} -- \"$repro_dir\"' EXIT\ngit -C \"$repro_dir\" -c core.hooksPath=/dev/null status"
+        );
+        let GuardVerdict::Confirm(finding) = eval_in(
+            &command,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &defaults(),
+        ) else {
+            panic!("原有规则应继续触发确认");
+        };
+        assert_eq!(finding.snippet, format!("rm {flags}"));
+        assert_eq!(finding.reason, t!("core.err.guard_reason_recursive_force"));
+        assert!(command.contains(&finding.snippet));
+        assert!(finding.allow_session);
+    }
+}
+
+#[test]
+fn finding_keeps_original_whitespace_and_long_snippets_for_highlighting() {
+    let long_name = "目录".repeat(80);
+    for (command, shell, patterns, expected) in [
+        (
+            format!("echo ready\nrm  -r\t\"/outside/{long_name}\""),
+            ShellKind::Bash,
+            vec![],
+            format!("rm  -r\t\"/outside/{long_name}\""),
+        ),
+        (
+            format!("Remove-Item  -Recurse\t\"C:\\outside\\{long_name}\""),
+            ShellKind::PowerShell,
+            vec![],
+            format!("Remove-Item  -Recurse\t\"C:\\outside\\{long_name}\""),
+        ),
+        (
+            format!("deploy  --target={long_name}"),
+            ShellKind::Bash,
+            vec![r"deploy\s+--target=\S+".into()],
+            format!("deploy  --target={long_name}"),
+        ),
+    ] {
+        let GuardVerdict::Confirm(finding) =
+            eval_in(&command, Some(shell), "/work/proj", "/work/proj", &patterns)
+        else {
+            panic!("危险命令应触发确认：{command}");
+        };
+        assert_eq!(finding.snippet, expected);
+        assert!(command.contains(&finding.snippet));
+        assert!(finding.title_snippet().chars().count() <= 121);
+        assert!(!finding.title_snippet().contains('\n'));
+    }
+}
+
+#[test]
 fn powershell_backslash_quote_truncation_is_hard_rejected() {
     let patterns = defaults();
     // 复现事故原命令：PowerShell 双引号内 `\"` 提前闭合字符串，传给 cmd /c 变成 `rd /s /q \`

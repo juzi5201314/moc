@@ -2,7 +2,7 @@
 // 遵循 DESIGN.md：去卡片外框、2px 左线标示挂起态、严格左缘对齐、无描边 bg-code 代码卡。
 
 import { ShieldAlertIcon } from "lucide-react";
-import { Fragment, type ReactNode, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { CopyButton } from "@/components/chat/tool-views";
 import { DiffFile } from "@/components/panels/diff-file";
 import { useT } from "@/lib/i18n";
@@ -98,7 +98,7 @@ function renderHighlighted(text: string, snippet?: string | null): ReactNode {
     nodes.push(
       <mark
         key={match}
-        className="rounded bg-destructive/10 px-1 py-px font-medium text-destructive"
+        className="rounded bg-destructive/10 py-px font-medium text-destructive underline decoration-destructive/40 underline-offset-4"
       >
         {snippet}
       </mark>,
@@ -113,6 +113,7 @@ function renderHighlighted(text: string, snippet?: string | null): ReactNode {
 function PermissionCommand({ command, highlight }: { command: string; highlight?: string | null }) {
   const t = useT();
   const [raw, setRaw] = useState(false);
+  const preRef = useRef<HTMLPreElement>(null);
   const steps = useMemo(() => {
     const parts = splitShellChain(command);
     if (!parts) return null;
@@ -125,10 +126,21 @@ function PermissionCommand({ command, highlight }: { command: string; highlight?
 
   const showSteps = steps !== null && !raw;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 命令、高亮或展示模式改变后需重新测量 DOM 并定位
+  useEffect(() => {
+    const pre = preRef.current;
+    const mark = pre?.querySelector("mark");
+    if (pre && mark) {
+      // 只滚动命令预览，让长脚本的触发点可见，不移动会话页面。
+      pre.scrollTop = Math.max(0, mark.offsetTop - pre.offsetTop - pre.clientHeight / 2);
+    }
+  }, [command, highlight, showSteps]);
+
   return (
     <div className="group relative overflow-hidden rounded-xl bg-code">
       <pre
         key={showSteps ? "steps" : "raw"}
+        ref={preRef}
         className="moc-fade-in max-h-56 overflow-auto px-3 py-2.5 pr-12 font-mono text-mono leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-muted-foreground"
       >
         {showSteps
@@ -222,25 +234,24 @@ export function PermissionCard({
             {category}
           </span>
         )}
-        {meta && (
+        {toolLabel && (
           <span
             title={meta}
             className="ml-auto max-w-64 truncate font-mono text-2xs text-text-tertiary"
           >
-            {meta}
+            {toolLabel}
           </span>
         )}
       </div>
 
-      {(summary || note) && (
-        <p className="break-words text-ui leading-5 text-muted-foreground">
-          {summary && <span>{summary}</span>}
-          {summary && note && " "}
-          {note && (
-            <span className={cn(summary ? "text-text-tertiary" : "text-xs text-text-tertiary")}>
-              {note}
-            </span>
+      {summary && (
+        <p
+          className={cn(
+            "break-words text-ui leading-5",
+            dangerous ? "text-foreground" : "text-muted-foreground",
           )}
+        >
+          {summary}
         </p>
       )}
 
@@ -265,6 +276,8 @@ export function PermissionCard({
           ))}
         </div>
       )}
+
+      {note && <p className="break-words text-xs leading-5 text-text-tertiary">{note}</p>}
 
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
         {options.map((option) => (

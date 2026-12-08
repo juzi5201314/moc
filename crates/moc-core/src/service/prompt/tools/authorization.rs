@@ -61,7 +61,7 @@ pub(super) async fn confirm_dangerous(
     let title = t!(
         "core.err.perm_dangerous_title",
         summary = finding.summary.as_str(),
-        cmd = finding.snippet.as_str()
+        cmd = finding.title_snippet()
     )
     .into_owned();
     let details = moc_protocol::methods::PermissionDetails {

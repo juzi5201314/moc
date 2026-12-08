@@ -51,7 +51,7 @@ pub(crate) enum GuardVerdict {
 pub(crate) struct DangerFinding {
     /// 简短风险分类，拼在弹窗标题里。
     pub(crate) summary: String,
-    /// 命中的危险子句片段（多行命令不再盲目展示第一行赋值）。
+    /// 命中的危险子句原文；保留空白和完整长度供前端定位高亮。
     pub(crate) snippet: String,
     /// 面向用户说明“为什么危险”与“识别出的实际目标”。
     pub(crate) reason: String,
@@ -62,6 +62,10 @@ pub(crate) struct DangerFinding {
 }
 
 impl DangerFinding {
+    pub(crate) fn title_snippet(&self) -> String {
+        compact_snippet(&self.snippet)
+    }
+
     pub(super) fn destructive(snippet: String, detail: String, source: &'static str) -> Self {
         Self {
             summary: t!("core.err.guard_summary_destructive").into_owned(),
@@ -122,11 +126,22 @@ pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVer
         if let Some(semantic) = semantic_finding {
             return Ok(GuardVerdict::Confirm(semantic));
         }
-        let line_snippet = extract_matched_line(command, matched.start, matched.end);
+        let matched_text = &command[matched.start..matched.end];
+        let rm_prefix = patterns::recursive_force_prefix(matched_text);
         return Ok(GuardVerdict::Confirm(DangerFinding {
-            summary: t!("core.err.guard_summary_custom_rule").into_owned(),
-            snippet: compact_snippet(line_snippet),
-            reason: t!("core.err.guard_reason_custom_rule").into_owned(),
+            summary: if rm_prefix.is_some() {
+                t!("core.err.guard_summary_recursive_force")
+            } else {
+                t!("core.err.guard_summary_custom_rule")
+            }
+            .into_owned(),
+            snippet: rm_prefix.unwrap_or(matched_text).to_owned(),
+            reason: if rm_prefix.is_some() {
+                t!("core.err.guard_reason_recursive_force")
+            } else {
+                t!("core.err.guard_reason_custom_rule")
+            }
+            .into_owned(),
             source: pattern.clone(),
             allow_session: true,
         }));
@@ -294,7 +309,7 @@ fn extract_script_first_arg(after_paren: &str) -> Option<String> {
 }
 
 /// 压缩空白并截断单行展示片段（用于确认弹窗标题）。
-pub(super) fn compact_snippet(text: &str) -> String {
+fn compact_snippet(text: &str) -> String {
     const MAX_CHARS: usize = 120;
     let mut out = String::new();
     let mut prev_ws = true;
@@ -317,18 +332,6 @@ pub(super) fn compact_snippet(text: &str) -> String {
         }
     }
     out.trim_end().to_owned()
-}
-
-/// 取出命中字节区间所在的那一行（避免多行命令只展示第一行无害赋值）。
-fn extract_matched_line(command: &str, start: usize, end: usize) -> &str {
-    let start = start.min(command.len());
-    let end = end.min(command.len());
-    let line_start = command[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    let line_end = command[end..]
-        .find('\n')
-        .map(|i| end + i)
-        .unwrap_or(command.len());
-    command[line_start..line_end].trim()
 }
 
 /// 零依赖解码 PowerShell `-EncodedCommand` 的 UTF-16LE Base64 载荷。

@@ -1529,6 +1529,7 @@ guard_summary_destructive = { zh = "高危系统/磁盘操作", en = "destructiv
 guard_summary_encoded_ps = { zh = "混淆/编码 PowerShell 命令", en = "encoded PowerShell command" }
 guard_summary_script_delete = { zh = "内联脚本递归删除", en = "inline script recursive delete" }
 guard_summary_custom_rule = { zh = "命中危险命令规则", en = "matched dangerous-command rule" }
+guard_summary_recursive_force = { zh = "强制递归删除", en = "forced recursive deletion" }
 guard_reason_root = { zh = "检测到针对系统/盘符根或顶层系统目录的破坏性操作，目标：%{target}。此操作不可按会话永久放行。", en = "Detected destructive action targeting a root, drive, home, or top-level system path: %{target}. Session-wide exemption is disabled." }
 guard_reason_workspace_root = { zh = "检测到针对当前工作区根目录自身的删除操作，目标：%{target}。", en = "Detected deletion targeting the workspace root itself: %{target}." }
 guard_reason_outside = { zh = "检测到作用于当前工作区之外的删除操作，目标：%{target}。", en = "Detected deletion targeting a path outside the workspace: %{target}." }
@@ -1536,7 +1537,8 @@ guard_reason_dynamic = { zh = "检测到目标无法静态确定的破坏性删�
 guard_reason_destructive = { zh = "检测到高危系统/磁盘/镜像清空操作：%{detail}。", en = "Detected destructive system, disk, or mirror-wipe operation: %{detail}." }
 guard_reason_encoded_ps = { zh = "检测到使用 -EncodedCommand 的 PowerShell 命令，且无法解码审计其内容。", en = "Detected a PowerShell -EncodedCommand invocation whose payload could not be decoded for safety inspection." }
 guard_reason_script_delete = { zh = "检测到内联脚本执行递归删除操作：%{detail}。", en = "Detected an inline script performing recursive deletion: %{detail}." }
-guard_reason_custom_rule = { zh = "命令命中了配置的危险命令规则（deny_patterns）。", en = "Command matched a configured dangerous-command rule (deny_patterns)." }
+guard_reason_custom_rule = { zh = "命中片段触发了配置的危险命令规则，需要确认后执行。", en = "The matched text triggered a configured dangerous-command rule and requires confirmation." }
+guard_reason_recursive_force = { zh = "该操作可能强制删除目录及其中的文件。", en = "This operation may forcibly delete directories and their contents." }
 perm_write_title = { zh = "允许写入工作区外路径：%{paths}", en = "Allow write outside workspace: %{paths}" }
 perm_write_heading = { zh = "允许写入工作区外路径", en = "Allow write outside workspace" }
 perm_write_summary = { zh = "以下目标位于 sandbox 允许范围之外。", en = "These targets are outside the sandbox." }

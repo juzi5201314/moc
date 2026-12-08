@@ -14,8 +14,8 @@ use crate::tools::bash::syntax::{self, Offsets};
 
 use super::paths::{self, TargetRisk};
 use super::{
-    DangerFinding, GuardOutcome, MAX_NEST_DEPTH, compact_snippet, decode_utf16le_base64,
-    finding_for_target_risk, finding_from_inline_script, is_inline_script_runner, verb_name,
+    DangerFinding, GuardOutcome, MAX_NEST_DEPTH, decode_utf16le_base64, finding_for_target_risk,
+    finding_from_inline_script, is_inline_script_runner, verb_name,
 };
 
 /// 转发子命令的包装器（在解析 `sudo rm -rf /`、`env FOO=1 bash -c ...` 时剥离外层）。
@@ -941,15 +941,13 @@ impl<'a> Walker<'a> {
         if let (Some(s), Some(e)) = (first, last)
             && let Some(slice) = self.source.get(s..e)
         {
-            return compact_snippet(slice);
+            return slice.to_owned();
         }
-        compact_snippet(
-            &words
-                .iter()
-                .map(|w| w.value.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
+        words
+            .iter()
+            .map(|w| w.value.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 

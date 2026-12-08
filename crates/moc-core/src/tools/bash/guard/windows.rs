@@ -12,8 +12,8 @@ use crate::shell::ShellKind;
 
 use super::paths::{self, TargetRisk};
 use super::{
-    DangerFinding, GuardOutcome, MAX_NEST_DEPTH, compact_snippet, decode_utf16le_base64,
-    finding_for_target_risk, finding_from_inline_script, is_inline_script_runner, verb_name,
+    DangerFinding, GuardOutcome, MAX_NEST_DEPTH, decode_utf16le_base64, finding_for_target_risk,
+    finding_from_inline_script, is_inline_script_runner, verb_name,
 };
 
 /// PowerShell / Cmd 词法解析出的单个参数词。
@@ -141,7 +141,10 @@ pub(super) fn inspect_powershell(
 
         let head_word = &cmd.words[0];
         let head = verb_name(&head_word.text);
-        let cmd_snippet = compact_snippet(source.get(cmd.start..cmd.end).unwrap_or(&head_word.raw));
+        let cmd_snippet = source
+            .get(cmd.start..cmd.end)
+            .unwrap_or(&head_word.raw)
+            .to_owned();
 
         // 第一层硬拒：PowerShell 双引号内 `\"` 断串陷阱
         if cmd.backslash_quote_trap && is_ps_trap_sensitive(&head, &cmd.words) {
@@ -236,8 +239,10 @@ pub(super) fn inspect_cmd(
             continue;
         }
 
-        let cmd_snippet =
-            compact_snippet(source.get(cmd.start..cmd.end).unwrap_or(&cmd.words[0].raw));
+        let cmd_snippet = source
+            .get(cmd.start..cmd.end)
+            .unwrap_or(&cmd.words[0].raw)
+            .to_owned();
 
         if matches!(head.as_str(), "format" | "diskpart" | "shutdown") {
             merge_finding(
@@ -539,7 +544,7 @@ fn scan_dotnet_deletes(
             if let Some(finding) = evaluate_delete_targets(
                 &[(resolved, dyn_flag)],
                 is_dir,
-                &compact_snippet(call_slice),
+                call_slice,
                 "safety_guard:dotnet_delete",
                 workspace,
                 cwd,

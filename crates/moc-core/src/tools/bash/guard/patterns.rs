@@ -120,6 +120,36 @@ pub(crate) struct PatternMatch {
     pub(crate) end: usize,
 }
 
+/// 只解释实际命中片段开头的 `rm` 选项，不对完整脚本另做一次危险判定。
+/// 返回截至递归、强制选项的原文，避免跨行规则把后续无关命令一起高亮。
+pub(super) fn recursive_force_prefix(matched: &str) -> Option<&str> {
+    let mut rest = matched.strip_prefix("rm")?;
+    let mut recursive = false;
+    let mut force = false;
+    while rest.starts_with([' ', '\t']) {
+        rest = rest.trim_start_matches([' ', '\t']);
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let flag = &rest[..end];
+        match flag {
+            "--recursive" => recursive = true,
+            "--force" => force = true,
+            _ => {
+                let short = flag.strip_prefix('-')?;
+                if short.is_empty() || !short.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    return None;
+                }
+                recursive |= short.contains(['r', 'R']);
+                force |= short.contains('f');
+            }
+        }
+        rest = &rest[end..];
+        if recursive && force {
+            return Some(&matched[..matched.len() - rest.len()]);
+        }
+    }
+    None
+}
+
 fn compiled_matchers(patterns: &[String]) -> Result<Arc<Vec<grep_regex::RegexMatcher>>, ToolError> {
     type Cache = HashMap<Vec<String>, Arc<Vec<grep_regex::RegexMatcher>>>;
 
