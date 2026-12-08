@@ -17,7 +17,7 @@ pub fn provider_template() -> Value {
 }
 
 pub fn model_template() -> Value {
-    json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":false,
+    json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
         "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,
         "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
@@ -597,21 +597,7 @@ fn walk(
         path: path.clone(),
         tab: tab.into(),
         label: label.into(),
-        description: if path.first().is_some_and(|part| part == "providers") {
-            let start = if path.get(2).is_some_and(|part| part == "models") {
-                4
-            } else {
-                2
-            };
-            t!(
-                "core.config.desc_fmt",
-                name = path[start..].join("."),
-                desc = description.as_ref()
-            )
-            .into_owned()
-        } else {
-            description.into_owned()
-        },
+        description: description.into_owned(),
         kind,
         advanced,
     });

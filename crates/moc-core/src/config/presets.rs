@@ -328,8 +328,9 @@ pub fn model_entry_from_catalog_for_api(model: &CatalogModel, api: Option<&str>)
     {
         entry.insert("max_output_tokens".into(), json!(out));
     }
-    if model.reasoning == Some(true) {
-        entry.insert("reasoning".into(), json!(true));
+    // 默认模型模板已开启 reasoning = true，仅明确不支持思考的旧模型需显式关闭。
+    if model.reasoning == Some(false) {
+        entry.insert("reasoning".into(), json!(false));
     }
     if let Some(input) = &model.input
         && input.iter().any(|item| item == "image")
@@ -431,8 +432,14 @@ mod tests {
         let gpt5 = model_entry_for_id("openai/gpt-5.4");
         assert_eq!(gpt5["context_window"], 400_000);
         assert_eq!(gpt5["max_output_tokens"], 128_000);
-        assert_eq!(gpt5["reasoning"], true);
+        assert!(
+            gpt5.get("reasoning").is_none(),
+            "默认已开启思考，现代思考模型不冗余写入 reasoning"
+        );
         assert_eq!(gpt5["input"], json!(["text", "image"]));
+
+        let gpt4o = model_entry_for_id("gpt-4o");
+        assert_eq!(gpt4o["reasoning"], false);
 
         let img = model_entry_for_id("gpt-image-1");
         assert_eq!(img, json!({"image_gen": true}));

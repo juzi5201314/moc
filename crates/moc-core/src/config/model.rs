@@ -224,7 +224,7 @@ impl Default for ModelDocument {
             context_window: 200_000,
             max_output_tokens: 32_000,
             max_request_bytes: None,
-            reasoning: false,
+            reasoning: true,
             thinking_levels: None,
             input: vec![ModelInput::Text],
             compat: ModelCompat::default(),

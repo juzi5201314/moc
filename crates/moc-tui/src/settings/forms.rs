@@ -805,7 +805,7 @@ fn apply_edit(
             panel.commit(label, app, connection, |panel| {
                 panel.set_value(
                     &target,
-                    json!({"context_window":200000,"max_output_tokens":32000,"reasoning":false}),
+                    json!({"context_window":200000,"max_output_tokens":32000}),
                 );
                 Ok(Store::Core)
             })?;

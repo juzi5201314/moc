@@ -235,7 +235,7 @@ fn fusion_provider_config(roles: &str, fusion: &str) -> String {
         "[models.roles]\n{roles}\nexplore='inherit'\nplan='inherit'\n{fusion}\
              [providers.p]\napi='openai_chat'\nbase_url='https://example.invalid/v1'\napi_key='k'\n\
              [providers.p.models.model]\nreasoning=true\ninput=['text','image']\n\
-             [providers.p.models.model2]\n"
+             [providers.p.models.model2]\nreasoning=false\n"
     )
 }
 
@@ -448,7 +448,8 @@ fn legacy_roles_migrate_without_restoring_plan_model_behavior() {
     .unwrap();
     let boot = core_config(&home, dir.path(), Vec::new());
     let config = ResolvedConfig::load(&boot).unwrap();
-    assert_eq!(config.require_last_model().unwrap().selector, "p/m:off");
+    // 未显式写 reasoning 时默认开启思考，因此 `p/m` 规范化为默认思考等级 `low`。
+    assert_eq!(config.require_last_model().unwrap().selector, "p/m:low");
     assert!(config.resolve_model("default").is_err());
     assert!(config.resolve_model("plan").is_err());
     selection::save(&home, "p/other:off", 0, str::to_owned).unwrap();
@@ -505,7 +506,7 @@ fn recent_models_deduplicate_by_model_and_skip_unavailable() {
     let dir = tempfile::tempdir().expect("临时目录");
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
-    let provider = "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.a]\nreasoning=true\nthinking_levels=['low','high']\n[providers.p.models.b]\n[providers.p.models.c]\n";
+    let provider = "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.a]\nthinking_levels=['low','high']\n[providers.p.models.b]\nreasoning=false\n[providers.p.models.c]\nreasoning=false\n";
     fs::write(
         home.join("config.toml"),
         format!("[models]\nrecent=3\n{provider}"),
@@ -536,7 +537,7 @@ fn recent_models_deduplicate_by_model_and_skip_unavailable() {
         home.join("config.toml"),
         format!(
             "[models]\nrecent=3\n{}",
-            provider.replace("[providers.p.models.c]\n", "")
+            provider.replace("[providers.p.models.c]\nreasoning=false\n", "")
         ),
     )
     .unwrap();

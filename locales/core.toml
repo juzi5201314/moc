@@ -7,7 +7,6 @@ _version = 2
 invalid_language = { zh = "language 仅支持 auto、zh、en", en = "language only supports auto, zh, and en" }
 invalid_title_language = { zh = "session.title_language 不能包含控制字符或换行", en = "session.title_language must not contain control characters or newlines" }
 fallback_desc = { zh = "自定义配置项。", en = "Custom option." }
-desc_fmt = { zh = "`%{name}`：%{desc}", en = "`%{name}`: %{desc}" }
 
 [core.config.tabs]
 models = { zh = "Models", en = "Models" }
@@ -52,11 +51,11 @@ any_for_required = { zh = "any_for_required", en = "any_for_required" }
 unsupported = { zh = "Unsupported", en = "Unsupported" }
 
 [core.config.opt.tool_schema]
-standard = { zh = "Standard（保留原始 JSON Schema）", en = "Standard (preserve original JSON Schema)" }
-flatten_unions = { zh = "flatten_unions（拍平联合类型以兼容代理网关）", en = "flatten_unions (flatten unions for proxy gateways)" }
+standard = { zh = "Standard", en = "Standard" }
+flatten_unions = { zh = "Flatten unions", en = "Flatten unions" }
 
 [core.config.opt.echo_reasoning]
-protocol = { zh = "Protocol default", en = "Protocol default" }
+protocol = { zh = "Protocol", en = "Protocol" }
 always = { zh = "Always", en = "Always" }
 never = { zh = "Never", en = "Never" }
 
@@ -65,27 +64,27 @@ percent = { zh = "Percent (%)", en = "Percent (%)" }
 tokens = { zh = "Tokens", en = "Tokens" }
 
 [core.config.opt.compaction_method]
-moc = { zh = "Moc（本地修剪 + 摘要）", en = "Moc (local trim + summary)" }
+moc = { zh = "Moc", en = "Moc" }
 grok_build = { zh = "Grok Build", en = "Grok Build" }
-eocc = { zh = "EoCC（实验性交接状态）", en = "EoCC (experimental handoff state)" }
+eocc = { zh = "EoCC", en = "EoCC" }
 
 [core.config.opt.sandbox_mode]
-full = { zh = "full（无 sandbox 隔离）", en = "full (no sandbox)" }
-workspace = { zh = "workspace（workspace 可写，外部只读）", en = "workspace (workspace writable, outside read-only)" }
-workspace_only = { zh = "workspace-only（仅限 workspace）", en = "workspace-only (workspace only)" }
-full_unsupported = { zh = "full（当前平台无可用 sandbox）", en = "full (no sandbox available on this platform)" }
+full = { zh = "Full", en = "Full" }
+workspace = { zh = "Workspace", en = "Workspace" }
+workspace_only = { zh = "Workspace only", en = "Workspace only" }
+full_unsupported = { zh = "Full (No Sandbox)", en = "Full (No Sandbox)" }
 
 [core.config.opt.on_denied]
 ask = { zh = "Ask", en = "Ask" }
 deny = { zh = "Deny", en = "Deny" }
 
 [core.config.opt.browser_profile]
-persistent = { zh = "persistent（持久化保留登录态）", en = "persistent (retain login & cookies)" }
-ephemeral = { zh = "ephemeral（每次隔离无痕）", en = "ephemeral (isolated incognito per session)" }
+persistent = { zh = "Persistent", en = "Persistent" }
+ephemeral = { zh = "Ephemeral", en = "Ephemeral" }
 
 [core.config.opt.model_input]
-text = { zh = "text（仅文本）", en = "text (text only)" }
-text_image = { zh = "text, image（多模态）", en = "text, image (multimodal)" }
+text = { zh = "Text", en = "Text" }
+text_image = { zh = "Text + Image", en = "Text + Image" }
 
 [core.config.fields.features_clm]
 label = { zh = "CLM Engine", en = "CLM Engine" }
@@ -105,27 +104,27 @@ desc = { zh = "model 选择器顶部列出的最近使用条数；0 表示不记
 
 [core.config.fields.models_roles_default]
 label = { zh = "Default Model", en = "Default Model" }
-desc = { zh = "新 session 默认使用的 model（格式：provider/model[:level]）。", en = "Default model for new sessions (format: provider/model[:level])." }
+desc = { zh = "新 session 默认使用的 model。", en = "Default model for new sessions." }
 
 [core.config.fields.models_roles_explore]
 label = { zh = "Explore", en = "Explore" }
-desc = { zh = "Explore 角色使用的 model；inherit 沿用主 model，none 禁用。", en = "Model for the Explore role; inherit reuses the main model, none disables it." }
+desc = { zh = "Explore subagent 使用的 model。", en = "Model used by the Explore subagent." }
 
 [core.config.fields.models_roles_title]
 label = { zh = "Session Title", en = "Session Title" }
-desc = { zh = "自动生成 session 标题的 model；inherit 沿用主 model（默认关闭思考），local 使用本地规则。", en = "Model for automatic session titles; inherit reuses the main model (thinking off by default), local uses local rules." }
+desc = { zh = "自动生成 session 标题的 model。", en = "Model used for automatic session titles." }
 
 [core.config.fields.models_roles_browser]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "Browser subagent 使用的 model；inherit 沿用主 model，none 禁用。", en = "Model for the Browser subagent; inherit reuses the main model, none disables it." }
+desc = { zh = "Browser subagent 使用的 model。", en = "Model used by the Browser subagent." }
 
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
-desc = { zh = "负责规划、调查与评审的主导 model（格式：provider/model[:level]）。", en = "Lead model for planning, investigation, and review (format: provider/model[:level])." }
+desc = { zh = "负责规划、调查与评审的主导 model。", en = "Lead model for planning, investigation, and review." }
 
 [core.config.fields.models_fusion_sidekick]
 label = { zh = "Fusion Sidekick", en = "Fusion Sidekick" }
-desc = { zh = "负责具体实现与测试的执行 model（格式：provider/model[:level]）。", en = "Execution model for implementation and testing (format: provider/model[:level])." }
+desc = { zh = "负责具体实现与测试的执行 model。", en = "Execution model for implementation and testing." }
 
 [core.config.fields.context_files_enabled]
 label = { zh = "Enable AGENTS.md", en = "Enable AGENTS.md" }
@@ -181,11 +180,11 @@ desc = { zh = "加载 workspace 内 .agents/skills 中的共享 skill。", en = 
 
 [core.config.fields.skills_dirs]
 label = { zh = "Extra Skills Dirs", en = "Extra Skills Dirs" }
-desc = { zh = "逐行填写额外扫描的目录路径，支持 ~。", en = "One extra directory per line to scan; ~ is supported." }
+desc = { zh = "额外扫描的目录路径，支持 ~。", en = "Extra directories to scan; ~ is supported." }
 
 [core.config.fields.skills_disable]
 label = { zh = "Disabled Skills", en = "Disabled Skills" }
-desc = { zh = "逐行填写要禁用的 skill 名称。", en = "One skill name per line to disable." }
+desc = { zh = "要禁用的 skill 名称。", en = "Skill names to disable." }
 
 [core.config.fields.skills_catalog_budget_percent]
 label = { zh = "Catalog Budget (%)", en = "Catalog Budget (%)" }
@@ -261,11 +260,11 @@ desc = { zh = "扫描 .moc/plugins 中的项目 plugin（仅在可信仓库开�
 
 [core.config.fields.plugins_dirs]
 label = { zh = "Extra Plugin Dirs", en = "Extra Plugin Dirs" }
-desc = { zh = "逐行填写额外扫描的 plugin 目录，支持 ~。", en = "One extra plugin directory per line to scan; ~ is supported." }
+desc = { zh = "额外扫描的 plugin 目录，支持 ~。", en = "Extra plugin directories to scan; ~ is supported." }
 
 [core.config.fields.plugins_disable]
 label = { zh = "Disabled Plugins", en = "Disabled Plugins" }
-desc = { zh = "逐行填写要禁用的 plugin 名称。", en = "One plugin name per line to disable." }
+desc = { zh = "要禁用的 plugin 名称。", en = "Plugin names to disable." }
 
 [core.config.fields.plugins_max_plugins]
 label = { zh = "Max Plugins", en = "Max Plugins" }
@@ -293,39 +292,39 @@ desc = { zh = "关闭后手动与自动压缩一并禁用。", en = "When off, b
 
 [core.config.fields.sandbox_default_mode]
 label = { zh = "Default Mode", en = "Default Mode" }
-desc = { zh = "新 session 初始 sandbox 模式：full 无隔离；workspace 可写 workspace、外部只读；workspace-only 仅 workspace 可读写。", en = "Initial sandbox mode for new sessions: full = no isolation; workspace = workspace writable, outside read-only; workspace-only = workspace only." }
+desc = { zh = "新 session 的初始隔离级别。", en = "Initial isolation level for new sessions." }
 
 [core.config.fields.sandbox_network]
 label = { zh = "Allow Network", en = "Allow Network" }
-desc = { zh = "仅约束 sandbox 内的 bash；web_fetch 与 MCP 不受影响。", en = "Only constrains bash inside the sandbox; web_fetch and MCP are unaffected." }
+desc = { zh = "允许 sandbox 内 bash 访问网络。", en = "Allow bash network access inside the sandbox." }
 
 [core.config.fields.sandbox_on_denied]
 label = { zh = "On Denied", en = "On Denied" }
-desc = { zh = "sandbox 拦截越界操作时的策略：ask 弹窗申请授权；deny 直接拒绝。", en = "Policy when the sandbox blocks an action: ask prompts for approval; deny rejects immediately." }
+desc = { zh = "sandbox 拦截越界操作时的处理方式。", en = "Action taken when the sandbox blocks an operation." }
 
 [core.config.fields.sandbox_allow_unsandboxed]
 label = { zh = "Allow Unsandboxed Retry", en = "Allow Unsandboxed Retry" }
-desc = { zh = "允许 model 在失败后申请以 full 模式在 sandbox 外重试一次。", en = "Allow the model to request one retry in full mode outside the sandbox after a failure." }
+desc = { zh = "失败后允许 model 申请在 sandbox 外重试一次。", en = "Allow the model to request one unsandboxed retry after a failure." }
 
 [core.config.fields.sandbox_overlay_home]
 label = { zh = "HOME Copy-on-Write", en = "HOME Copy-on-Write" }
-desc = { zh = "Linux 专属：将 $HOME 挂载为 session 级写时复制层，cache 可写但不污染真实主目录。", en = "Linux only: mount $HOME as a session-scoped copy-on-write layer so caches stay writable without modifying the real home." }
+desc = { zh = "Linux 专属：将 $HOME 挂为写时复制层，缓存可写不污染主目录。", en = "Linux only: mount $HOME copy-on-write so caches stay writable without altering home." }
 
 [core.config.fields.sandbox_extra_read_paths]
 label = { zh = "Extra Read Paths", en = "Extra Read Paths" }
-desc = { zh = "逐行填写额外允许读取的目录或文件；支持 ~，路径必须存在。", en = "One extra readable directory or file per line; ~ is supported and paths must exist." }
+desc = { zh = "额外允许读取的路径（支持 ~，须已存在）。", en = "Extra readable paths (~ supported, must exist)." }
 
 [core.config.fields.sandbox_extra_write_paths]
 label = { zh = "Extra Write Paths", en = "Extra Write Paths" }
-desc = { zh = "逐行填写额外允许写入的目录或文件；支持 ~，路径必须存在，写入直接落盘。", en = "One extra writable directory or file per line; ~ is supported, paths must exist, and writes hit disk directly." }
+desc = { zh = "额外允许直接写入的路径（支持 ~，须已存在）。", en = "Extra writable paths (~ supported, must exist)." }
 
 [core.config.fields.sandbox_deny_read_paths]
 label = { zh = "Deny Read Paths", en = "Deny Read Paths" }
-desc = { zh = "逐行填写禁止读取的路径；优先级高于允许列表，workspace 内同样生效。", en = "One path per line to block reads; takes precedence over allow lists and applies inside the workspace too." }
+desc = { zh = "禁止读取的路径（优先级最高）。", en = "Blocked read paths (highest precedence)." }
 
 [core.config.fields.sandbox_deny_write_paths]
 label = { zh = "Deny Write Paths", en = "Deny Write Paths" }
-desc = { zh = "逐行填写禁止写入的路径；优先级高于允许列表，workspace 内同样生效。", en = "One path per line to block writes; takes precedence over allow lists and applies inside the workspace too." }
+desc = { zh = "禁止写入的路径（优先级最高）。", en = "Blocked write paths (highest precedence)." }
 
 [core.config.fields.tools_ptc_default_timeout_secs]
 label = { zh = "Default Timeout (s)", en = "Default Timeout (s)" }
@@ -369,7 +368,7 @@ desc = { zh = "PTC session 跨脚本持久化状态的最大字节数。", en = 
 
 [core.config.fields.tools_bash_shell]
 label = { zh = "Shell", en = "Shell" }
-desc = { zh = "执行 bash 工具与手动 !command 使用的 shell；auto 自动探测，也可选择环境中的可用 shell 或自定义可执行路径。", en = "Shell used by the bash tool and manual !commands; auto detects a platform shell, or pick an available shell or custom executable path." }
+desc = { zh = "bash 工具与 `!command` 使用的 shell。", en = "Shell used by the bash tool and `!command`." }
 
 [core.config.fields.tools_browser_enabled]
 label = { zh = "Enable Browser", en = "Enable Browser" }
@@ -457,7 +456,7 @@ desc = { zh = "同一轮任务内最多触发提醒的次数。", en = "Maximum 
 
 [core.config.fields.session_title_language]
 label = { zh = "Title Language", en = "Title Language" }
-desc = { zh = "自动生成 session 标题使用的语言；auto 跟随首条消息语言，可选预设或输入自定义语言。", en = "Language for generated session titles; auto matches the first user message, or pick a preset or custom language." }
+desc = { zh = "自动生成 session 标题的语言。", en = "Language for auto-generated session titles." }
 
 [core.config.fields.session_retention_enabled]
 label = { zh = "Auto-Clean Stale Data", en = "Auto-Clean Stale Data" }
@@ -521,91 +520,91 @@ desc = { zh = "JSON 格式的自定义 HTTP 请求头。", en = "Custom HTTP hea
 
 [core.config.keys.extra_body]
 label = { zh = "extra_body", en = "extra_body" }
-desc = { zh = "编辑完整请求参数或 provider 扩展；已列出的参数也可在下方单独编辑。model 逐层覆盖 provider 默认值，对象合并、数组替换。", en = "Edit full request parameters or provider extensions; listed parameters can also be edited individually below. Models override provider defaults layer by layer (objects merge, arrays replace)." }
+desc = { zh = "附加到请求体的原始 JSON 参数，model 配置会覆盖 provider 默认值。", en = "Raw JSON fields merged into request body; model values override provider defaults." }
 
 [core.config.keys.timeout_secs]
 label = { zh = "Request Timeout (s)", en = "Request Timeout (s)" }
-desc = { zh = "单次请求的最长等待时间（秒）；留空表示不限。", en = "Maximum wait in seconds for a single request; empty means unlimited." }
+desc = { zh = "单次请求超时秒数，留空不限。", en = "Per-request timeout in seconds; empty means unlimited." }
 
 [core.config.keys.connect_timeout_secs]
 label = { zh = "Connect Timeout (s)", en = "Connect Timeout (s)" }
-desc = { zh = "建立网络连接的最长等待时间（秒）；留空使用默认值。", en = "Maximum wait in seconds to establish a connection; empty uses the default." }
+desc = { zh = "建立网络连接超时秒数。", en = "Connection timeout in seconds." }
 
 [core.config.keys.max_concurrency]
 label = { zh = "Max Concurrency", en = "Max Concurrency" }
-desc = { zh = "同时向该 provider 发起的并发请求上限；0 表示不限。", en = "Maximum simultaneous requests to this provider; 0 means unlimited." }
+desc = { zh = "最大并发请求数，0 表示不限。", en = "Maximum concurrent requests; 0 means unlimited." }
 
 [core.config.keys.cache]
 label = { zh = "Prompt Cache", en = "Prompt Cache" }
-desc = { zh = "auto 自动缓存，short 短缓存，long 长缓存；off 不发送 cache 键、选项或显式断点（上游仍可能自动缓存）。", en = "auto caches automatically, short/long select TTL; off sends no cache key, options, or explicit breakpoints (upstream may still cache automatically)." }
+desc = { zh = "Prompt 缓存保留策略。", en = "Prompt cache retention strategy." }
 
 [core.config.keys.max_attempts]
 label = { zh = "Max Attempts", en = "Max Attempts" }
-desc = { zh = "单次请求的总尝试次数上限（含首次）。", en = "Total attempts allowed per request, including the first." }
+desc = { zh = "单次请求总尝试次数上限（含首次）。", en = "Total attempts per request, including the first." }
 
 [core.config.keys.initial_backoff_secs]
 label = { zh = "Initial Backoff (s)", en = "Initial Backoff (s)" }
-desc = { zh = "首次重试前的等待时间（秒）。", en = "Wait time in seconds before the first retry." }
+desc = { zh = "首次重试前等待秒数。", en = "Delay in seconds before the first retry." }
 
 [core.config.keys.max_backoff_secs]
 label = { zh = "Max Backoff (s)", en = "Max Backoff (s)" }
-desc = { zh = "指数退避等待时间的上限（秒）。", en = "Upper bound in seconds for exponential backoff waits." }
+desc = { zh = "指数退避等待上限（秒）。", en = "Maximum exponential backoff delay in seconds." }
 
 [core.config.keys.jitter]
 label = { zh = "Backoff Jitter", en = "Backoff Jitter" }
-desc = { zh = "为重试等待加入随机抖动，避免并发雪崩。", en = "Add random jitter to retry delays to prevent a thundering herd." }
+desc = { zh = "重试等待中加入随机抖动。", en = "Add random jitter to retry delays." }
 
 [core.config.keys.endpoint]
 label = { zh = "Endpoint", en = "Endpoint" }
-desc = { zh = "一般保持默认；Azure 需填写 api-version，Vertex AI 需填写 project 与 location。", en = "Usually keep the default; Azure requires an api-version, and Vertex AI requires project and location." }
+desc = { zh = "云平台路由（Azure / Vertex AI 时设置）。", en = "Cloud routing mode (for Azure or Vertex AI)." }
 
 [core.config.keys.context_window]
 label = { zh = "Context Window", en = "Context Window" }
-desc = { zh = "model 的最大 context token 数，用于估算压缩时机。", en = "Maximum context tokens for the model, used to estimate compaction timing." }
+desc = { zh = "最大上下文 token 上限。", en = "Maximum context token limit." }
 
 [core.config.keys.max_output_tokens]
 label = { zh = "Max Output Tokens", en = "Max Output Tokens" }
-desc = { zh = "单次回复的输出 token 上限；Chat 对应 `max_tokens` 或 `max_completion_tokens`，Responses 对应 `max_output_tokens`，Anthropic 对应 `max_tokens`（含 thinking 预算），Gemini 对应 `generationConfig.maxOutputTokens`。", en = "Output token cap per response: `max_tokens` or `max_completion_tokens` for Chat, `max_output_tokens` for Responses, `max_tokens` (including thinking budget) for Anthropic, and `generationConfig.maxOutputTokens` for Gemini." }
+desc = { zh = "单次回复最大输出 token 数。", en = "Maximum output tokens per response." }
 
 [core.config.keys.max_request_bytes]
 label = { zh = "Max Request Bytes", en = "Max Request Bytes" }
-desc = { zh = "HTTP 请求体字节硬上限（默认 50 MiB，图片 Base64 合计另限 8 MiB）。", en = "Hard HTTP request-body byte cap (default 50 MiB; base64 images are additionally capped at 8 MiB total)." }
+desc = { zh = "HTTP 请求体字节上限（默认 50 MiB）。", en = "HTTP request body byte limit (default 50 MiB)." }
 
 [core.config.keys.reasoning]
 label = { zh = "Reasoning", en = "Reasoning" }
-desc = { zh = "标识该 model 是否支持思维链推理。", en = "Whether the model supports chain-of-thought reasoning." }
+desc = { zh = "支持思维链推理（默认开启）。", en = "Chain-of-thought reasoning support (enabled by default)." }
 
 [core.config.keys.thinking_levels]
 label = { zh = "Thinking Levels", en = "Thinking Levels" }
-desc = { zh = "可选 thinking 等级列表（预设或自定义）；未配置 API 默认 effort 时取首项，off 始终可用，session 显式选择优先。", en = "Selectable thinking levels (preset or custom); defaults to the first entry when no API default effort is set, off is always available, and explicit session choices win." }
+desc = { zh = "可选思考强度；首项为默认等级，off 始终可用。", en = "Available thinking levels; first item is default, off is always available." }
 
 [core.config.keys.input]
 label = { zh = "Input", en = "Input" }
-desc = { zh = "model 支持接收 text 或 text + image 多模态输入。", en = "Whether the model accepts text only or multimodal text + image input." }
+desc = { zh = "支持的输入模态。", en = "Supported input modalities." }
 
 [core.config.keys.fast_mode]
 label = { zh = "Fast Mode", en = "Fast Mode" }
-desc = { zh = "开启后 model 选择器显示 Fast Mode 开关（OpenAI 发送 service_tier = \"fast\"，Gemini 发送 serviceTier = \"priority\"）。", en = "When on, the model picker shows a Fast Mode switch (OpenAI sends service_tier = \"fast\", Gemini sends serviceTier = \"priority\")." }
+desc = { zh = "在模型选择器中启用快速模式开关。", en = "Show Fast Mode toggle in the model picker." }
 
 [core.config.keys.image_gen]
 label = { zh = "Image Gen", en = "Image Gen" }
-desc = { zh = "开启后该 model 仅在 Image Playground 可见，并在 Agent 对话界面隐藏。", en = "When enabled, this model appears only in Image Playground and is hidden from the Agent interface." }
+desc = { zh = "作为生图模型，仅在 Image Playground 显示。", en = "Image generation model, shown only in Image Playground." }
 
 [core.config.keys.pricing]
 label = { zh = "Pricing", en = "Pricing" }
-desc = { zh = "每百万 token 单价（USD）JSON：input/output 必填，cache_read/cache_write 可选。", en = "Per-million-token pricing JSON in USD: input and output required, cache_read and cache_write optional." }
+desc = { zh = "每百万 token 单价（USD），用于费用估算。", en = "Price per million tokens (USD) for cost estimation." }
 
 [core.config.keys.prefer_builtin]
 label = { zh = "Prefer Builtin", en = "Prefer Builtin" }
-desc = { zh = "开启后，纯读/搜/列工作区文件的 bash 调用自动转发至等价的 read/grep/find 执行，写/改调用仍拒绝并建议改用 edit/write；关闭后完全不做此类检查。", en = "When on, pure read/search/list bash calls on workspace files automatically run via read/grep/find, and write/edit calls are rejected with edit/write suggestions; when off, this check is skipped completely." }
+desc = { zh = "将只读文件 bash 命令自动转发到内置工具，并引导写操作改用 edit/write。", en = "Route read-only file bash commands to built-in tools and guide edits to edit/write." }
 
 [core.config.keys.safety_guard]
 label = { zh = "Safety Guard", en = "Safety Guard" }
-desc = { zh = "启用方言感知的危险命令护栏：硬拒 PowerShell \\\" 断串与 POSIX 空变量删根等语法陷阱，并对跨平台破坏性删除按路径分级确认。", en = "Enable dialect-aware bash safety guard: hard-reject syntax traps (PowerShell \\\" quote truncation, unchecked POSIX root variable expansion) and classify destructive deletes by target scope." }
+desc = { zh = "拦截危险命令语法陷阱并对破坏性删除分级确认。", en = "Block dangerous command syntax traps and confirm destructive deletes." }
 
 [core.config.keys.deny_patterns]
 label = { zh = "Deny Patterns", en = "Deny Patterns" }
-desc = { zh = "逐行填写高危命令正则表达式；命中的命令须经用户确认后方可执行。", en = "One regex per line for dangerous commands; matched commands require user confirmation before running." }
+desc = { zh = "命中的高危命令正则表达式需用户确认后执行。", en = "Regex patterns for dangerous commands requiring user approval." }
 
 [core.config.keys.head_bytes]
 label = { zh = "Head Bytes", en = "Head Bytes" }
@@ -721,7 +720,7 @@ desc = { zh = "超出后台任务上限时的策略：error 直接报错，wait 
 
 [core.config.keys.method]
 label = { zh = "Compaction Method", en = "Compaction Method" }
-desc = { zh = "moc：本地修剪 + 摘要；grok_build：9 段摘要；eocc：交接状态压缩（后两者忽略保留 token 与本地修剪参数）。", en = "moc: local trim + summary; grok_build: 9-section summary; eocc: handoff-state compaction (the latter two ignore retained-token and local-trim settings)." }
+desc = { zh = "历史上下文压缩算法。", en = "Context compaction algorithm." }
 
 [core.config.keys.keep_recent_tokens]
 label = { zh = "Keep Recent Tokens", en = "Keep Recent Tokens" }
@@ -849,15 +848,15 @@ desc = { zh = "回传 thinking 内容时使用的 JSON 字段名。", en = "JSON
 
 [core.config.keys.reasoning_field_aliases]
 label = { zh = "reasoning_field_aliases", en = "reasoning_field_aliases" }
-desc = { zh = "逐行填写解析响应 thinking 内容时识别的字段别名。", en = "One field alias per line recognized when parsing thinking content from responses." }
+desc = { zh = "解析响应 thinking 内容时识别的字段别名。", en = "Field aliases recognized when parsing thinking content from responses." }
 
 [core.config.keys.tool_choice_dialect]
 label = { zh = "tool_choice_dialect", en = "tool_choice_dialect" }
-desc = { zh = "按网关兼容性选择标准发送、将 required 改写为 any 或不发送。", en = "Choose standard, rewrite required as any, or omit per gateway compatibility." }
+desc = { zh = "工具选择字段的网关兼容模式。", en = "Gateway compatibility mode for tool_choice." }
 
 [core.config.keys.tool_schema_dialect]
 label = { zh = "tool_schema_dialect", en = "tool_schema_dialect" }
-desc = { zh = "工具参数 JSON Schema 的兼容模式：遇到会静默剥离或拒收 anyOf/oneOf/$ref 的代理网关时改为 flatten_unions。", en = "Compatibility mode for tool parameter JSON Schema; switch to flatten_unions for gateways that strip or reject anyOf/oneOf/$ref." }
+desc = { zh = "工具参数 Schema 兼容模式；代理不支持联合类型时改用 Flatten unions。", en = "Tool Schema mode; switch to Flatten unions for proxies rejecting unions." }
 
 [core.config.keys.parallel_tool_calls]
 label = { zh = "parallel_tool_calls", en = "parallel_tool_calls" }
@@ -913,7 +912,7 @@ desc = { zh = "JSON 对象：合并到 thinking 开关对象中的附加字段�
 
 [core.config.keys.language]
 label = { zh = "Language", en = "Language" }
-desc = { zh = "界面显示语言。auto 时 Web 跟随浏览器语言、TUI 跟随系统环境；zh/en 固定为中文或英文，保存后立即生效。", en = "Interface language. auto follows the browser in Web and the system locale in the TUI; zh/en pin Chinese or English and apply immediately." }
+desc = { zh = "界面显示语言，Auto 跟随系统或浏览器。", en = "Interface display language; Auto follows system or browser." }
 
 # ---- 请求参数（parameters.rs）：label 直接使用精确 wire API 键名，此处仅维护双语 desc ----
 
