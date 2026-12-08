@@ -274,6 +274,26 @@ impl Harness {
             .unwrap()
     }
 
+    /// 从另一实例验证写租约仍被持有；调用方应在自身 load 可能重取租约之前检查。
+    pub async fn assert_write_lease_held(&self, id: &str) {
+        let observer =
+            moc_core::session::SessionTable::new(self.root.path().join("sessions"), true);
+        let loaded = observer.load(id, None).await.expect("另一实例可只读加载");
+        assert_eq!(
+            loaded.session.lock.map(|lock| lock.pid),
+            Some(std::process::id()),
+            "原实例应继续持有写租约"
+        );
+        let record = observer.get(id).await.expect("取得只读会话");
+        assert!(
+            matches!(
+                observer.ensure_write_lease(id, &record, "test").await,
+                Err(moc_core::CoreError::Session(_))
+            ),
+            "另一实例不得抢占写租约"
+        );
+    }
+
     pub async fn close(self) {
         self.server.shutdown();
         self.connection.wait().await;

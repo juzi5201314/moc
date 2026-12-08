@@ -343,7 +343,7 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
         entries.iter().any(|entry| matches!(
             entry,
             moc_core::session::entries::Entry::ModelChange { model, .. }
-                if model == "test/gpt-alt:off"
+                if model == "test/gpt-alt:low"
         )),
         "sidekick 会话应记录模型切换"
     );
@@ -371,7 +371,7 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
         .expect("应有一条 retried 结果");
     assert_eq!(retry["status"], "completed");
     assert_eq!(retry["report"], "RETRIED_REPORT");
-    assert_eq!(retry["model"], "test/gpt-alt:off");
+    assert_eq!(retry["model"], "test/gpt-alt:low");
     assert_eq!(retry["result"]["status"], "done");
     assert_eq!(results[0]["status"], "failed", "首轮 handoff 是 failed");
     harness.close().await;

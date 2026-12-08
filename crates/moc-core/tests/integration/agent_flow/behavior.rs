@@ -390,7 +390,7 @@ async fn fusion_lead_hands_off_to_a_persistent_sidekick() {
         })
         .await
         .expect("spawn 成功");
-    assert_eq!(spawned.agent.model, "test/gpt-test:off");
+    assert_eq!(spawned.agent.model, "test/gpt-test:low");
     wait_children(&harness, &lead_id, Some(vec![spawned.agent.id]), Some(10)).await;
 
     // session/usage 聚合整棵会话树：自身 + sidekick + 普通子代理各占一行。
@@ -408,9 +408,9 @@ async fn fusion_lead_hands_off_to_a_persistent_sidekick() {
             .find(|summary| summary.source == source && summary.model == model)
             .unwrap_or_else(|| panic!("缺少 {source:?} 的 {model} 用量行"))
     };
-    assert!(find(UsageSource::Session, "test/gpt-test:off").calls >= 4);
-    assert_eq!(find(UsageSource::Sidekick, "test/gpt-cheap:off").calls, 2);
-    assert!(find(UsageSource::Subagent, "test/gpt-test:off").calls >= 1);
+    assert!(find(UsageSource::Session, "test/gpt-test:low").calls >= 4);
+    assert_eq!(find(UsageSource::Sidekick, "test/gpt-cheap:low").calls, 2);
+    assert!(find(UsageSource::Subagent, "test/gpt-test:low").calls >= 1);
     assert_eq!(usage.models.len(), 3, "{:?}", usage.models);
     let calls: u64 = usage.models.iter().map(|summary| summary.calls).sum();
     let input: u64 = usage
@@ -779,7 +779,7 @@ async fn fusion_sidekick_spawns_browser_inheriting_sidekick_model() {
         .await
         .expect("sidekick 应可派发 browser 子代理");
     assert_eq!(
-        browser.agent.model, "test/gpt-cheap:off",
+        browser.agent.model, "test/gpt-cheap:low",
         "未手动指定 browser 模型时应继承调用者 sidekick 的模型而非 lead"
     );
     assert_eq!(
@@ -840,7 +840,7 @@ async fn fusion_sidekick_spawns_browser_inheriting_sidekick_model() {
         })
         .await
         .expect("手动指定模型时 sidekick 仍可派发 browser");
-    assert_eq!(browser.agent.model, "test/gpt-test:off");
+    assert_eq!(browser.agent.model, "test/gpt-test:low");
     wait_children(
         &override_harness,
         &sidekick_id,

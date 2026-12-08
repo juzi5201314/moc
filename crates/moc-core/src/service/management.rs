@@ -597,6 +597,9 @@ mod tests {
 
         // 模拟父提示正在运行并持有 config_epoch 读锁。
         let parent = core.inner.config_epoch.read().await;
+        // 验证保存与父提示的锁依赖，不把配置解析、落盘和并发调度当性能基准。
+        // 父读锁会一直持有到两个保存 RPC 返回；若误等写锁，放宽截止时间也仍会失败。
+        let deadline = Duration::from_secs(10);
 
         // 1. 修改非 MCP / 非插件配置：立即返回，既不等父提示结束，也不重建插件或 MCP。
         let mut view = editor::inspect(&boot, ConfigScope::Global, &boot.cwd).unwrap();
@@ -605,7 +608,7 @@ mod tests {
             .unwrap()
             .insert("models".into(), serde_json::json!({ "recent": 9 }));
         let reply = tokio::time::timeout(
-            Duration::from_secs(2),
+            deadline,
             client.call::<ConfigManage>(ConfigAction::Save {
                 scope: ConfigScope::Global,
                 cwd: cwd.clone(),
@@ -634,7 +637,7 @@ mod tests {
         let mut mcp_doc = next_view.document;
         mcp_doc["mcp"]["connect_timeout_secs"] = serde_json::json!(45);
         tokio::time::timeout(
-            Duration::from_secs(2),
+            deadline,
             client.call::<ConfigManage>(ConfigAction::Save {
                 scope: ConfigScope::Global,
                 cwd,
@@ -658,7 +661,7 @@ mod tests {
         drop(child);
         drop(parent);
 
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(deadline, async {
             while !original_mcp.shutdown_token().is_cancelled() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

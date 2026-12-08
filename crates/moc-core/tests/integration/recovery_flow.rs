@@ -278,13 +278,10 @@ async fn fatal_upstream_error_emits_error_and_releases_session_lock() {
     assert!(result.is_err());
     assert!(h.updates.lock().iter().any(|update| matches!(update, SessionUpdate::Error { message, retryable: false, .. } if message.contains("bad request"))));
     // 失败请求不释放写租约；租约随会话卸载或进程退出释放，后续操作仍可继续。
+    h.assert_write_lease_held(&id).await;
     assert!(
-        h.load(&id)
-            .await
-            .session
-            .lock
-            .as_ref()
-            .is_some_and(|lock| lock.pid == std::process::id())
+        h.load(&id).await.session.lock.is_none(),
+        "自身持锁不应投影为外部只读锁"
     );
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
@@ -1136,15 +1133,13 @@ async fn cancellation_during_compaction_finishes_without_waiting_for_the_upstrea
         .unwrap()
         .unwrap();
     assert_eq!(result.finish_reason, FinishReason::Cancelled);
+    // 取消不释放写租约。
+    h.assert_write_lease_held(&id).await;
     let loaded = h.load(&id).await;
     assert_eq!(loaded.entries[0].message.text(), "压缩时取消");
-    // 取消不释放写租约。
     assert!(
-        loaded
-            .session
-            .lock
-            .as_ref()
-            .is_some_and(|lock| lock.pid == std::process::id())
+        loaded.session.lock.is_none(),
+        "自身持锁不应投影为外部只读锁"
     );
     release.send(()).unwrap();
     upstream.await.unwrap();
@@ -1197,16 +1192,11 @@ async fn failed_manual_compaction_preserves_upstream_error_and_history() {
             .any(|update| matches!(update, SessionUpdate::ContextCompacted { .. })),
         "失败时不能报完成：{updates:?}"
     );
+    // 压缩失败同样不释放写租约。
+    h.assert_write_lease_held(&id).await;
     let after = h.load(&id).await;
     assert_eq!(after.entries, before.entries);
-    // 压缩失败同样不释放写租约。
-    assert!(
-        after
-            .session
-            .lock
-            .as_ref()
-            .is_some_and(|lock| lock.pid == std::process::id())
-    );
+    assert!(after.session.lock.is_none(), "自身持锁不应投影为外部只读锁");
     h.close().await;
 }
 
@@ -1329,7 +1319,13 @@ async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event()
     let stages: Vec<_> = compacted
         .stages
         .iter()
-        .map(|stage| (stage.method.as_str(), stage.tokens_before, stage.tokens_after))
+        .map(|stage| {
+            (
+                stage.method.as_str(),
+                stage.tokens_before,
+                stage.tokens_after,
+            )
+        })
         .collect();
     assert_eq!(stages.len(), 2, "先裁剪后摘要应有两段：{stages:?}");
     assert_eq!(stages[0].0, "shake");
@@ -1348,9 +1344,12 @@ async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event()
     let completed: Vec<_> = updates
         .iter()
         .filter_map(|update| match update {
-            SessionUpdate::ContextCompacted { method, full, stages, .. } => {
-                Some((method.as_str(), *full, stages.len()))
-            }
+            SessionUpdate::ContextCompacted {
+                method,
+                full,
+                stages,
+                ..
+            } => Some((method.as_str(), *full, stages.len())),
             _ => None,
         })
         .collect();
