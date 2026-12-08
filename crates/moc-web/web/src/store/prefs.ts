@@ -14,6 +14,7 @@ import { clientListeners, rpc } from "@/protocol/client";
 import type {
   SessionPermission,
   WebChatWidth,
+  WebContextIndicator,
   WebDetailLevel,
   WebSketchStyle,
   WebState,
@@ -23,6 +24,13 @@ import { useSessionMeta } from "./session-meta";
 
 export type Theme = "system" | "light" | "dark";
 export type ChatWidth = WebChatWidth;
+const CONTEXT_INDICATORS: readonly WebContextIndicator[] = [
+  "classic",
+  "percent",
+  "pie",
+  "zones",
+  "level",
+];
 /** 运行中按 Enter：插队补充到当前提示（steer），或中断后作为下一条提示（interrupt）。 */
 export type RunningEnter = "steer" | "interrupt";
 
@@ -72,6 +80,8 @@ export type Prefs = {
   sketches: boolean;
   /** 全局画板默认视觉风格预设（Agent 出图与手动打开画板共用）。 */
   sketchStyle: WebSketchStyle;
+  /** 输入框状态条上下文占用指示器的样式。 */
+  contextIndicator: WebContextIndicator;
 };
 
 type PrefsStore = Prefs & {
@@ -152,6 +162,7 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
     widgets: prefs.widgets,
     sketches: prefs.sketches,
     sketch_style: prefs.sketchStyle,
+    context_indicator: prefs.contextIndicator,
     workspaces,
   };
 }
@@ -180,6 +191,9 @@ function fromWire(state: WebState): Prefs {
     widgets: state.widgets ?? true,
     sketches: state.sketches ?? true,
     sketchStyle,
+    contextIndicator: CONTEXT_INDICATORS.includes(state.context_indicator as WebContextIndicator)
+      ? (state.context_indicator as WebContextIndicator)
+      : "zones",
   };
 }
 
@@ -239,6 +253,7 @@ async function sync(): Promise<void> {
     widgets,
     sketches,
     sketchStyle,
+    contextIndicator,
   } = usePrefs.getState();
   try {
     const doc = await rpc.call<WebStateDocument>("web/state_save", {
@@ -260,6 +275,7 @@ async function sync(): Promise<void> {
           widgets,
           sketches,
           sketchStyle,
+          contextIndicator,
         },
         workspaces,
       ),
@@ -362,6 +378,7 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   widgets: true,
   sketches: true,
   sketchStyle: "hand_drawn",
+  contextIndicator: "zones",
   workspaces: [],
 
   set: (patch) => {

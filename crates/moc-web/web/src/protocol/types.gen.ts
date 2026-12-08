@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c2ac56a0fc7be905
+// schema sha256: 1f12a3e0ce1a0f97
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1571,6 +1571,13 @@ export type UsageSource = "session" | "sidekick" | "subagent";
  * via the `definition` "WebChatWidth".
  */
 export type WebChatWidth = "standard" | "wide" | "full";
+/**
+ * 上下文占用指示器样式：均只占一个圆环位置（`percent` 额外跟随百分比）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebContextIndicator".
+ */
+export type WebContextIndicator = "classic" | "percent" | "pie" | "zones" | "level";
 /**
  * 思考块 / 工具块的显示档位，与 `tui.toml` 的 `thinking_detail`、`tool_detail` 同义。
  *
@@ -7689,6 +7696,10 @@ export interface WebState {
    * 代码块、文件编辑器与终端的等宽字号（px，11–20）。
    */
   code_font_size?: number;
+  /**
+   * 输入框状态条上下文占用指示器的样式。
+   */
+  context_indicator?: "classic" | "percent" | "pie" | "zones" | "level";
   /**
    * 界面与正文字体偏好：空串跟随系统无衬线；支持 `serif`、`mono`、`uploaded:<id>` 或自定义字体族。
    */

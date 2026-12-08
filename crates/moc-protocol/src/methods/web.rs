@@ -117,6 +117,8 @@ pub struct WebState {
     pub sketches: bool,
     /// 全局画板默认视觉风格预设（Agent 出图与手动开画板共用）。
     pub sketch_style: WebSketchStyle,
+    /// 输入框状态条上下文占用指示器的样式。
+    pub context_indicator: WebContextIndicator,
     /// 侧栏「工作区」里用户手动添加的目录，按添加先后排列。
     pub workspaces: Vec<String>,
 }
@@ -151,6 +153,7 @@ impl Default for WebState {
             widgets: true,
             sketches: true,
             sketch_style: WebSketchStyle::HandDrawn,
+            context_indicator: WebContextIndicator::Zones,
             workspaces: Vec::new(),
         }
     }
@@ -200,6 +203,23 @@ pub enum WebSketchStyle {
     HandDrawn,
     Clean,
     Blueprint,
+}
+
+/// 上下文占用指示器样式：均只占一个圆环位置（`percent` 额外跟随百分比）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebContextIndicator {
+    /// 细弧圆环 + 阈值径向短刻度（旧样式）。
+    Classic,
+    /// 圆环 + 百分比数字。
+    Percent,
+    /// 实心扇形，阈值之后的扇区铺淡橙底。
+    Pie,
+    /// 粗弧圆环，阈值之后的底环染成淡橙。
+    #[default]
+    Zones,
+    /// 圆内液位自下而上填充，阈值为水平虚线。
+    Level,
 }
 
 /// 一份带版本戳的状态文档。
@@ -261,6 +281,7 @@ mod tests {
                 widgets: false,
                 sketches: false,
                 sketch_style: WebSketchStyle::Clean,
+                context_indicator: WebContextIndicator::Pie,
                 workspaces: vec!["/repo".into()],
             },
         };
@@ -285,6 +306,7 @@ mod tests {
                     "widgets": false,
                     "sketches": false,
                     "sketch_style": "clean",
+                    "context_indicator": "pie",
                     "workspaces": ["/repo"],
                 },
             })

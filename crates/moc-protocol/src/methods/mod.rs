@@ -198,9 +198,9 @@ pub use update::{
 };
 pub use web::{
     DEFAULT_WEB_CODE_FONT_SIZE, DEFAULT_WEB_FONT_SIZE, MAX_WEB_CODE_FONT_SIZE, MAX_WEB_FONT_SIZE,
-    MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE, WebChatWidth, WebDetailLevel, WebSketchStyle,
-    WebState, WebStateDocument, WebStateGet, WebStateGetParams, WebStateSave, WebStateSaveParams,
-    WebStateUpdated, WebSubmitAction, WebTheme,
+    MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE, WebChatWidth, WebContextIndicator, WebDetailLevel,
+    WebSketchStyle, WebState, WebStateDocument, WebStateGet, WebStateGetParams, WebStateSave,
+    WebStateSaveParams, WebStateUpdated, WebSubmitAction, WebTheme,
 };
 pub use workflow::{
     SessionWorkflowActivate, SessionWorkflowActivateParams, SessionWorkflowApprove,

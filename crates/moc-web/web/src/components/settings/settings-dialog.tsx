@@ -284,6 +284,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
   },
   {
     section: "general",
+    labelKey: "ss.context_indicator",
+    descKey: "ss.context_indicator_desc",
+    keywords: "context ring indicator usage pie zones level percent 上下文 圆环 指示器",
+  },
+  {
+    section: "general",
     labelKey: "ss.running_enter",
     descKey: "ss.running_enter_desc",
     keywords: "steer interrupt enter running 发送 中断 补充",

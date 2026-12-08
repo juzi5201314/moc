@@ -1622,6 +1622,13 @@ export const en: Record<MsgKey, string> = {
   "ss.sketches_desc": "Render editable vector diagrams and annotations inline.",
   "ss.sketch_style": "Sketch Style",
   "ss.sketch_style_desc": "Default visual preset for vector sketches.",
+  "ss.context_indicator": "Context Indicator",
+  "ss.context_indicator_desc": "Style of the context usage indicator in the composer status bar.",
+  "ss.context_indicator_classic": "Classic",
+  "ss.context_indicator_level": "Level",
+  "ss.context_indicator_percent": "Percent",
+  "ss.context_indicator_pie": "Pie",
+  "ss.context_indicator_zones": "Zones",
 
   // ---------- available tools ----------
   "td.desc":

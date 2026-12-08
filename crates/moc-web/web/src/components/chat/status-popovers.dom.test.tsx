@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { createView } from "@/lib/transcript-model";
 import type { ContextUsageResult, SessionInfo } from "@/protocol/types";
+import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 
@@ -72,6 +73,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  usePrefs.setState({ contextIndicator: "zones" });
   useUi.setState(initialUi);
   useI18n.setState({ locale: initialLocale });
   useTranscript.setState({ bySession: {} });
@@ -85,6 +87,8 @@ it.each([
 ] as const)(
   "根据会话策略绘制刻度并显示实际值：%s / %s",
   (autoEnabled, threshold, position, label) => {
+    // 径向刻度属于 classic 样式；其余样式用区段或水平线表示阈值。
+    usePrefs.setState({ contextIndicator: "classic" });
     const ui = renderRing("s1", {
       ...CONTEXT,
       compaction: { auto_enabled: autoEnabled, threshold_tokens: threshold },

@@ -1581,6 +1581,13 @@ export const zh = {
   "ss.sketches_desc": "在回复中内联渲染可编辑矢量画板与批注。",
   "ss.sketch_style": "Sketch Style",
   "ss.sketch_style_desc": "画板的全局默认视觉风格。",
+  "ss.context_indicator": "Context Indicator",
+  "ss.context_indicator_desc": "输入框状态条上下文占用指示器的样式。",
+  "ss.context_indicator_classic": "Classic",
+  "ss.context_indicator_level": "Level",
+  "ss.context_indicator_percent": "Percent",
+  "ss.context_indicator_pie": "Pie",
+  "ss.context_indicator_zones": "Zones",
 
   // ---------- 可用工具 ----------
   "td.desc": "基于当前 session 状态，下一轮请求将向 model 提供以下工具定义。",

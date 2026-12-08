@@ -22,8 +22,10 @@ import type { ContextUsageResult, McpServerInfo, McpServerPhase } from "@/protoc
 import { selectFeatures, useConnection } from "@/store/connection";
 import { triggerSessionCompact } from "@/store/lifecycle";
 import { mcpReconnectPending, useMcp } from "@/store/mcp";
+import { usePrefs } from "@/store/prefs";
 import { refreshContext, useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
+import { ContextIndicatorGlyph, percentTone } from "./context-indicator";
 
 /**
  * 上下文圆环：点击弹出简略上下文窗口（占用条 + 分块图例），点别处收起；
@@ -73,10 +75,7 @@ export function ContextRing({
   const windowSize = context.context_window;
   const percent = Math.min(100, Math.round((used / windowSize) * 100));
   const share = (tokens: number) => `${((tokens / windowSize) * 100).toFixed(1)}%`;
-  const size = 18;
-  const stroke = 2;
-  const radius = (size - stroke) / 2;
-  const circumference = 2 * Math.PI * radius;
+  const indicator = usePrefs((state) => state.contextIndicator);
   const compaction = context.compaction;
   let thresholdPosition: number | null = null;
   let compactionLabel: string | undefined;
@@ -115,59 +114,29 @@ export function ContextRing({
           <PopoverTrigger asChild>
             <button
               type="button"
-              className="flex size-7 items-center justify-center rounded-lg transition-colors hover:bg-accent data-[state=open]:bg-accent"
+              className={cn(
+                "flex h-7 items-center justify-center rounded-lg transition-colors hover:bg-accent data-[state=open]:bg-accent",
+                indicator === "percent" ? "gap-1 px-1.5" : "w-7",
+              )}
               aria-label={t("pop.context", { n: percent })}
               disabled={sessionId === "draft-session"}
             >
-              <svg
-                width={size}
-                height={size}
-                viewBox={`0 0 ${size} ${size}`}
-                className={cn(
-                  "overflow-visible -rotate-90 transition-colors duration-300",
-                  percent >= 90
-                    ? "text-destructive"
-                    : percent >= 75
-                      ? "text-warn"
-                      : "text-muted-foreground",
-                )}
-                aria-hidden="true"
-              >
-                <circle
-                  cx={size / 2}
-                  cy={size / 2}
-                  r={radius}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeOpacity={0.2}
-                  strokeWidth={stroke}
-                />
-                <circle
-                  cx={size / 2}
-                  cy={size / 2}
-                  r={radius}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={stroke}
-                  strokeLinecap="round"
-                  strokeDasharray={circumference}
-                  strokeDashoffset={circumference * (1 - percent / 100)}
-                  className="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]"
-                />
-                {thresholdPosition !== null && (
-                  <line
-                    x1={size / 2 + radius - stroke}
-                    x2={size / 2 + radius + stroke}
-                    y1={size / 2}
-                    y2={size / 2}
-                    transform={`rotate(${thresholdPosition * 3.6} ${size / 2} ${size / 2})`}
-                    stroke="currentColor"
-                    strokeWidth={1.5}
-                    strokeLinecap="round"
-                    className="text-warn"
-                  />
-                )}
-              </svg>
+              <ContextIndicatorGlyph
+                variant={indicator}
+                percent={percent}
+                threshold={thresholdPosition}
+              />
+              {indicator === "percent" && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "text-xs font-medium tabular-nums transition-colors duration-300",
+                    percentTone(percent, thresholdPosition),
+                  )}
+                >
+                  {percent}%
+                </span>
+              )}
             </button>
           </PopoverTrigger>
         </TooltipTrigger>

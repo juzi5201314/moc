@@ -11902,6 +11902,36 @@
       ],
       "type": "string"
     },
+    "WebContextIndicator": {
+      "description": "上下文占用指示器样式：均只占一个圆环位置（`percent` 额外跟随百分比）。",
+      "oneOf": [
+        {
+          "const": "classic",
+          "description": "细弧圆环 + 阈值径向短刻度（旧样式）。",
+          "type": "string"
+        },
+        {
+          "const": "percent",
+          "description": "圆环 + 百分比数字。",
+          "type": "string"
+        },
+        {
+          "const": "pie",
+          "description": "实心扇形，阈值之后的扇区铺淡橙底。",
+          "type": "string"
+        },
+        {
+          "const": "zones",
+          "description": "粗弧圆环，阈值之后的底环染成淡橙。",
+          "type": "string"
+        },
+        {
+          "const": "level",
+          "description": "圆内液位自下而上填充，阈值为水平虚线。",
+          "type": "string"
+        }
+      ]
+    },
     "WebDetailLevel": {
       "description": "思考块 / 工具块的显示档位，与 `tui.toml` 的 `thinking_detail`、`tool_detail` 同义。",
       "enum": [
@@ -11946,6 +11976,11 @@
           "maximum": 255,
           "minimum": 0,
           "type": "integer"
+        },
+        "context_indicator": {
+          "$ref": "#/$defs/WebContextIndicator",
+          "default": "zones",
+          "description": "输入框状态条上下文占用指示器的样式。"
         },
         "font_family": {
           "default": "",

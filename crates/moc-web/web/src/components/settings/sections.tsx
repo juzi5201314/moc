@@ -12,6 +12,10 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
+import {
+  ContextIndicatorGlyph,
+  type ContextIndicatorStyle,
+} from "@/components/chat/context-indicator";
 import { RoleModelPicker, type SpecialModelOption } from "@/components/chat/model-select-popover";
 import { Kbd } from "@/components/common/icon-button";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +61,13 @@ const DETAIL_OPTIONS = (["hidden", "brief", "full"] as const).map((value) => ({
   label: LEVEL_LABEL[value],
 }));
 const TOOL_DETAIL_OPTIONS = DETAIL_OPTIONS.filter((option) => option.value !== "full");
+const CONTEXT_INDICATOR_OPTIONS = [
+  { value: "zones", label: "ss.context_indicator_zones" },
+  { value: "pie", label: "ss.context_indicator_pie" },
+  { value: "level", label: "ss.context_indicator_level" },
+  { value: "percent", label: "ss.context_indicator_percent" },
+  { value: "classic", label: "ss.context_indicator_classic" },
+] as const;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -326,6 +337,29 @@ export function GeneralSection() {
                 { value: "clean", label: t("sk.style_clean") },
                 { value: "blueprint", label: t("sk.style_blueprint") },
               ]}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("ss.context_indicator")}
+            description={t("ss.context_indicator_desc")}
+            compactControl
+          >
+            <SegmentedControl<ContextIndicatorStyle>
+              value={prefs.contextIndicator}
+              ariaLabel={t("ss.context_indicator")}
+              onChange={(contextIndicator) => prefs.set({ contextIndicator })}
+              options={CONTEXT_INDICATOR_OPTIONS.map(({ value, label }) => ({
+                value,
+                label: t(label),
+                icon: (
+                  <ContextIndicatorGlyph
+                    variant={value}
+                    percent={55}
+                    threshold={80}
+                    className="size-3.5"
+                  />
+                ),
+              }))}
             />
           </SettingRow>
         </Card>
