@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { breadcrumbs } from "./format";
-import { choiceDisplay, formatField, getPath, parseField, setPath } from "./settings-doc";
+import {
+  choiceDisplay,
+  formatBytesHuman,
+  formatField,
+  getPath,
+  parseByteSize,
+  parseField,
+  renameModelInDoc,
+  renameProviderInDoc,
+  setPath,
+  valuesEqual,
+} from "./settings-doc";
 
 describe("settings document paths", () => {
   it("reads nested values and returns undefined for missing ones", () => {
@@ -63,6 +74,74 @@ describe("field parsing", () => {
   it("shows choice labels once when equal to the value", () => {
     expect(choiceDisplay({ value: "on", label: "on" })).toBe("on");
     expect(choiceDisplay({ value: "on", label: "On" })).toBe("On (on)");
+  });
+
+  it("解析并格式化人类可读字节大小", () => {
+    expect(formatBytesHuman(52_428_800)).toBe("50 MiB");
+    expect(formatBytesHuman(8 * 1024 ** 3)).toBe("8 GiB");
+    expect(parseByteSize("50m")).toEqual({ ok: true, value: 52_428_800 });
+    expect(parseByteSize("8 GiB")).toEqual({ ok: true, value: 8 * 1024 ** 3 });
+    expect(parseByteSize("256kb")).toEqual({ ok: true, value: 262_144 });
+    expect(parseByteSize("-1").ok).toBe(false);
+    expect(valuesEqual({ a: 1, b: [2, 3] }, { b: [2, 3], a: 1 })).toBe(true);
+    expect(valuesEqual({ a: 1 }, { a: 2 })).toBe(false);
+  });
+});
+
+describe("provider and model rename", () => {
+  it("重命名模型与供应商时同步重写 roles、fusion 与含冒号模型 ID", () => {
+    const raw = {
+      providers: {
+        acme: {
+          models: {
+            "qwen3:8b": { context_window: 131_072 },
+            mini: { context_window: 65_536 },
+          },
+        },
+      },
+      models: {
+        roles: {
+          default: "acme/qwen3:8b:high",
+          explore: "acme/qwen3:8b",
+          browser: "acme/mini",
+        },
+        fusion: {
+          lead: "acme/qwen3:8b:medium",
+          sidekick: "fusion:acme/qwen3:8b:low+acme/mini:off",
+        },
+      },
+    };
+    const { doc: renamedModel, updatedRefs: modelRefs } = renameModelInDoc(
+      raw,
+      "acme",
+      "qwen3:8b",
+      "qwen3:14b",
+    );
+    expect(modelRefs).toBe(4);
+    expect(getPath(renamedModel, ["providers", "acme", "models", "qwen3:8b"])).toBeUndefined();
+    expect(getPath(renamedModel, ["providers", "acme", "models", "qwen3:14b"])).toEqual({
+      context_window: 131_072,
+    });
+    expect(getPath(renamedModel, ["models", "roles", "default"])).toBe("acme/qwen3:14b:high");
+    expect(getPath(renamedModel, ["models", "roles", "explore"])).toBe("acme/qwen3:14b");
+    expect(getPath(renamedModel, ["models", "roles", "browser"])).toBe("acme/mini");
+    expect(getPath(renamedModel, ["models", "fusion", "lead"])).toBe("acme/qwen3:14b:medium");
+    expect(getPath(renamedModel, ["models", "fusion", "sidekick"])).toBe(
+      "fusion:acme/qwen3:14b:low+acme/mini:off",
+    );
+
+    const { doc: renamedProvider, updatedRefs: providerRefs } = renameProviderInDoc(
+      renamedModel,
+      "acme",
+      "local",
+    );
+    expect(providerRefs).toBe(5);
+    expect(getPath(renamedProvider, ["providers", "acme"])).toBeUndefined();
+    expect(getPath(renamedProvider, ["models", "roles", "default"])).toBe("local/qwen3:14b:high");
+    expect(getPath(renamedProvider, ["models", "roles", "browser"])).toBe("local/mini");
+    expect(getPath(renamedProvider, ["models", "fusion", "sidekick"])).toBe(
+      "fusion:local/qwen3:14b:low+local/mini:off",
+    );
   });
 });
 

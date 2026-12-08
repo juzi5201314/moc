@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { FoldPanel } from "@/components/common/motion";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,9 +37,10 @@ import type {
   BrowserTestResult,
   SettingsDocument,
 } from "@/protocol/types";
-import { FieldRow, fieldValues, SettingRow } from "./field";
+import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { Card, ModelSelectorRow } from "./sections";
-import { writeField, writeSettings } from "./settings-store";
+import { SegmentedControl } from "./settings-controls";
+import { useSettings, writeField, writeSettings } from "./settings-store";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -53,6 +55,7 @@ function testSummary(res: BrowserTestResult, fallback: string): string {
 
 export function BrowserSection({ doc }: { doc: SettingsDocument }) {
   const t = useT();
+  const scope = useSettings((state) => state.scope);
   const [probe, setProbe] = useState<BrowserProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -324,18 +327,17 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
           <SettingRow
             label={t("brs.enabled_label")}
             description={t("brs.enabled_desc")}
-            overridden={enabledVal.explicit !== undefined}
+            overridden={isFieldOverridden(enabledVal.explicit, enabledVal.fallback, scope)}
             onReset={() => void writeField(["tools", "browser", "enabled"], undefined)}
+            compactControl
           >
-            <div className="flex justify-end">
-              <Switch
-                checked={enabled}
-                onCheckedChange={(checked) =>
-                  void writeField(["tools", "browser", "enabled"], checked)
-                }
-                aria-label={t("brs.enabled_label")}
-              />
-            </div>
+            <Switch
+              checked={enabled}
+              onCheckedChange={(checked) =>
+                void writeField(["tools", "browser", "enabled"], checked)
+              }
+              aria-label={t("brs.enabled_label")}
+            />
           </SettingRow>
 
           {modelField && (
@@ -457,11 +459,15 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                   {t("brs.apply")}
                 </Button>
               </div>
-              {execFeedback && (
-                <p className={cn("text-xs", execFeedback.ok ? "text-success" : "text-destructive")}>
-                  {execFeedback.text}
-                </p>
-              )}
+              <FoldPanel open={execFeedback !== null}>
+                {execFeedback && (
+                  <p
+                    className={cn("text-xs", execFeedback.ok ? "text-success" : "text-destructive")}
+                  >
+                    {execFeedback.text}
+                  </p>
+                )}
+              </FoldPanel>
             </div>
           </SettingRow>
 
@@ -502,11 +508,15 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                   {t("brs.test")}
                 </Button>
               </div>
-              {cdpFeedback && (
-                <p className={cn("text-xs", cdpFeedback.ok ? "text-success" : "text-destructive")}>
-                  {cdpFeedback.text}
-                </p>
-              )}
+              <FoldPanel open={cdpFeedback !== null}>
+                {cdpFeedback && (
+                  <p
+                    className={cn("text-xs", cdpFeedback.ok ? "text-success" : "text-destructive")}
+                  >
+                    {cdpFeedback.text}
+                  </p>
+                )}
+              </FoldPanel>
             </div>
           </SettingRow>
         </Card>
@@ -519,50 +529,40 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
           <SettingRow
             label={t("brs.headless_label")}
             description={t("brs.headless_desc")}
-            overridden={headlessVal.explicit !== undefined}
+            overridden={isFieldOverridden(headlessVal.explicit, headlessVal.fallback, scope)}
             onReset={() => void writeField(["tools", "browser", "headless"], undefined)}
+            compactControl
           >
-            <div className="flex justify-end">
-              <Switch
-                checked={headless}
-                onCheckedChange={(checked) =>
-                  void writeField(["tools", "browser", "headless"], checked)
-                }
-                aria-label={t("brs.headless_label")}
-              />
-            </div>
+            <Switch
+              checked={headless}
+              onCheckedChange={(checked) =>
+                void writeField(["tools", "browser", "headless"], checked)
+              }
+              aria-label={t("brs.headless_label")}
+            />
           </SettingRow>
 
           <SettingRow
             label={t("brs.profile_label")}
             description={t("brs.profile_desc")}
-            overridden={profileVal.explicit !== undefined}
+            overridden={isFieldOverridden(profileVal.explicit, profileVal.fallback, scope)}
             onReset={() => void writeField(["tools", "browser", "profile_mode"], undefined)}
+            compactControl
           >
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <div className="flex gap-0.5">
-                {(["persistent", "ephemeral"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => {
-                      if (mode !== profileMode) {
-                        void writeField(["tools", "browser", "profile_mode"], mode);
-                      }
-                    }}
-                    className={cn(
-                      "inline-flex h-7 items-center rounded-md px-2.5 text-xs transition-colors",
-                      profileMode === mode
-                        ? "bg-accent text-foreground"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {mode === "persistent"
-                      ? t("brs.profile_persistent")
-                      : t("brs.profile_ephemeral")}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl
+                value={profileMode}
+                ariaLabel={t("brs.profile_label")}
+                onChange={(mode) => {
+                  if (mode !== profileMode) {
+                    void writeField(["tools", "browser", "profile_mode"], mode);
+                  }
+                }}
+                options={[
+                  { value: "persistent", label: t("brs.profile_persistent") },
+                  { value: "ephemeral", label: t("brs.profile_ephemeral") },
+                ]}
+              />
               <Button
                 size="xs"
                 variant="secondary"
@@ -580,7 +580,10 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
           <SettingRow
             label={t("brs.viewport_label")}
             description={t("brs.viewport_desc")}
-            overridden={widthVal.explicit !== undefined || heightVal.explicit !== undefined}
+            overridden={
+              isFieldOverridden(widthVal.explicit, widthVal.fallback, scope) ||
+              isFieldOverridden(heightVal.explicit, heightVal.fallback, scope)
+            }
             onReset={() => {
               void writeSettings((current) =>
                 setPath(
@@ -590,6 +593,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                 ),
               );
             }}
+            compactControl
           >
             <div className="flex items-center justify-end gap-1.5">
               <Input
@@ -619,8 +623,9 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
           <SettingRow
             label={t("brs.idle_label")}
             description={t("brs.idle_desc")}
-            overridden={idleVal.explicit !== undefined}
+            overridden={isFieldOverridden(idleVal.explicit, idleVal.fallback, scope)}
             onReset={() => void writeField(["tools", "browser", "idle_timeout_secs"], undefined)}
+            compactControl
           >
             <div className="flex justify-end">
               <Input

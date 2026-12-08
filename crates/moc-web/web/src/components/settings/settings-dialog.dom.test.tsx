@@ -863,3 +863,138 @@ it("后台同步失败时自动回滚，且切换目录不会跨项目串写", a
     callSpy.mockRestore();
   }
 });
+
+it("模型详情支持原地重命名现有模型 ID 并同步重写 roles 与 fusion 引用", async () => {
+  const initialDoc = {
+    providers: {
+      acme: {
+        api: "openai_responses",
+        base_url: "https://acme.example/v1",
+        models: {
+          "gpt-5": { context_window: 400_000 },
+        },
+      },
+    },
+    models: {
+      roles: { default: "acme/gpt-5:high" },
+      fusion: { lead: "acme/gpt-5" },
+    },
+  };
+  const savedDocs: Record<string, unknown>[] = [];
+  const callSpy = vi.spyOn(rpc, "call").mockImplementation(async (_method, params) => {
+    const action = params as { action: string; document?: Record<string, unknown> };
+    if (action.action === "save" && action.document) {
+      savedDocs.push(action.document);
+      return {
+        kind: "settings",
+        data: { ...doc, document: action.document, effective: action.document, revision: "2" },
+      };
+    }
+    return { kind: "settings", data: doc };
+  });
+  try {
+    useSettings.setState({
+      docs: { global: { ...doc, document: initialDoc, effective: initialDoc } },
+    });
+    const view = openDialog();
+    fireEvent.click(
+      within(view.getByRole("navigation")).getByRole("button", { name: "Providers" }),
+    );
+    fireEvent.click(view.getByRole("button", { name: /gpt-5/ }));
+    expect(view.getByRole("heading", { name: "gpt-5" })).toBeTruthy();
+
+    fireEvent.click(view.getByRole("button", { name: "Rename model" }));
+    const input = view.getByRole("textbox", { name: "Rename model" }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "gpt-5.4" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "gpt-5.4" })).toBeTruthy());
+    expect(savedDocs[0]).toEqual({
+      providers: {
+        acme: {
+          api: "openai_responses",
+          base_url: "https://acme.example/v1",
+          models: {
+            "gpt-5.4": { context_window: 400_000 },
+          },
+        },
+      },
+      models: {
+        roles: { default: "acme/gpt-5.4:high" },
+        fusion: { lead: "acme/gpt-5.4" },
+      },
+    });
+  } finally {
+    callSpy.mockRestore();
+  }
+});
+
+it("高级选项在按钮正下方原地展开，Advanced 分区直接展示，搜索命中本地应用设置", () => {
+  const prevScrollIntoView = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollIntoView",
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  try {
+    const richDoc: SettingsDocument = {
+      ...doc,
+      defaults: { tools: { bash: { timeout_secs: 60 } }, debug: { trace: false } },
+      effective: { tools: { bash: { timeout_secs: 60 } }, debug: { trace: false } },
+      inherited: { tools: { bash: { timeout_secs: 60 } }, debug: { trace: false } },
+      fields: [
+        {
+          tab: "Tools",
+          path: ["tools", "bash", "timeout_secs"],
+          label: "Bash timeout",
+          description: "Basic timeout",
+          kind: { type: "integer" },
+          advanced: false,
+        },
+        {
+          tab: "Tools",
+          path: ["tools", "bash", "max_output_bytes"],
+          label: "Max output bytes",
+          description: "Advanced output cap",
+          kind: { type: "integer" },
+          advanced: true,
+        },
+        {
+          tab: "Advanced",
+          path: ["debug", "trace"],
+          label: "Trace mode",
+          description: "Enable trace logs",
+          kind: { type: "bool" },
+          advanced: true,
+        },
+      ],
+    };
+    useSettings.setState({ docs: { global: richDoc } });
+    const view = openDialog();
+    const nav = within(view.getByRole("navigation"));
+
+    // Tools 页：点击 Advanced 按钮后，高级项直接展开在按钮下方（DOM 顺序在按钮之后）
+    fireEvent.click(nav.getByRole("button", { name: "Tools" }));
+    expect(view.queryByText("Max output bytes")).toBeNull();
+    const advBtn = view.getByRole("button", { name: /Advanced \(1\)/ });
+    fireEvent.click(advBtn);
+    const advField = view.getByText("Max output bytes");
+    expect(
+      advBtn.compareDocumentPosition(advField) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Extensions > Advanced 分区直接渲染高级字段，无需二次展开
+    fireEvent.click(nav.getByRole("button", { name: "Advanced" }));
+    expect(view.getByText("Trace mode")).toBeTruthy();
+
+    // 全局搜索可命中本地 App 设置
+    fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "thinking" } });
+    expect(view.getByText("Thinking Detail")).toBeTruthy();
+  } finally {
+    if (prevScrollIntoView)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});

@@ -121,6 +121,237 @@ export function choiceDisplay(option: { value: string; label: string }): string 
   return option.label === option.value ? option.value : `${option.label} (${option.value})`;
 }
 
+/** 面向现代 UI 下拉与分段器的精炼展示标签：优先使用可读 label，避免冗余括号堆叠。 */
+export function choiceLabel(option: { value: string; label: string }): string {
+  return option.label || option.value;
+}
+
+/** 判断两个 JSON 值是否语义相等，用于精准判定某字段是否真正覆写了默认值。 */
+export function valuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== typeof b) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, idx) => valuesEqual(item, b[idx]));
+  }
+  if (isObject(a) && isObject(b)) {
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    if (aKeys.length !== bKeys.length) return false;
+    return aKeys.every((key) => key in b && valuesEqual(a[key], b[key]));
+  }
+  return false;
+}
+
+/** 判断配置路径是否为字节数上限/配额类字段，供 ByteSizeEditor 提供 KiB/MiB/GiB 回显与缩写解析。 */
+export function isByteField(path: string[]): boolean {
+  const leaf = path.at(-1);
+  if (!leaf) return false;
+  return leaf.endsWith("_bytes") || leaf === "bytes";
+}
+
+/** 将字节数格式化为人类易读的二进制单位（如 `50 MiB`、`8 GiB`、`256 KiB`）。 */
+export function formatBytesHuman(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"] as const;
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  const formatted = Number.isInteger(value)
+    ? String(value)
+    : value >= 100
+      ? value.toFixed(0)
+      : value >= 10
+        ? value.toFixed(1).replace(/\.0$/, "")
+        : value.toFixed(2).replace(/\.?0+$/, "");
+  return `${formatted} ${units[idx]}`;
+}
+
+/** 解析字节输入：支持纯整数或二进制/十进制缩写（如 `8g`、`512 MiB`、`256k`、`4096`）。 */
+export function parseByteSize(text: string): ParseResult {
+  const trimmed = text.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  const plain = trimmed.replaceAll(",", "").replaceAll("_", "");
+  const match = /^(\d+(?:\.\d+)?)\s*(b|k|kb|kib|m|mb|mib|g|gb|gib|t|tb|tib)?$/i.exec(plain);
+  if (!match) return { ok: false, error: t("set.err_int") };
+  const num = Number(match[1]);
+  const unit = (match[2] ?? "").toLowerCase();
+  const mult: Record<string, number> = {
+    "": 1,
+    b: 1,
+    k: 1024,
+    kb: 1024,
+    kib: 1024,
+    m: 1024 ** 2,
+    mb: 1024 ** 2,
+    mib: 1024 ** 2,
+    g: 1024 ** 3,
+    gb: 1024 ** 3,
+    gib: 1024 ** 3,
+    t: 1024 ** 4,
+    tb: 1024 ** 4,
+    tib: 1024 ** 4,
+  };
+  const value = Math.round(num * (mult[unit] ?? 1));
+  if (!Number.isSafeInteger(value) || value < 0) return { ok: false, error: t("set.err_range") };
+  return { ok: true, value };
+}
+
+// ---------- 模型 / 供应商 ID 重命名与角色/Fusion 引用同步（对齐 moc-tui） ----------
+
+const FUSION_PREFIX = "fusion:";
+
+const MODEL_REF_PATHS: readonly { label: string; path: string[] }[] = [
+  { label: "models.roles.default", path: ["models", "roles", "default"] },
+  { label: "models.roles.explore", path: ["models", "roles", "explore"] },
+  { label: "models.roles.title", path: ["models", "roles", "title"] },
+  { label: "models.roles.browser", path: ["models", "roles", "browser"] },
+  { label: "models.fusion.lead", path: ["models", "fusion", "lead"] },
+  { label: "models.fusion.sidekick", path: ["models", "fusion", "sidekick"] },
+];
+
+const BUILTIN_LEVEL_SET = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function isThinkingLevelToken(level: string): boolean {
+  if (BUILTIN_LEVEL_SET.has(level)) return true;
+  return level.length > 0 && level.length <= 32 && /^[a-z0-9._-]+$/.test(level);
+}
+
+function rewriteSingleModelSelector(
+  selector: string,
+  providerId: string,
+  oldModelId: string,
+  newModelId: string,
+): string | null {
+  const oldPrefix = `${providerId}/${oldModelId}`;
+  const newPrefix = `${providerId}/${newModelId}`;
+  if (selector === oldPrefix) return newPrefix;
+  if (selector.startsWith(`${oldPrefix}:`)) {
+    const level = selector.slice(oldPrefix.length + 1);
+    if (isThinkingLevelToken(level)) return `${newPrefix}:${level}`;
+  }
+  return null;
+}
+
+/** 改写单条模型或 `fusion:lead+sidekick` selector 中的模型 ID，不匹配时返回 `null`。 */
+export function rewriteModelSelector(
+  selector: string,
+  providerId: string,
+  oldModelId: string,
+  newModelId: string,
+): string | null {
+  if (selector.startsWith(FUSION_PREFIX)) {
+    const rest = selector.slice(FUSION_PREFIX.length);
+    const plus = rest.indexOf("+");
+    if (plus < 0) return null;
+    const lead = rest.slice(0, plus);
+    const sidekick = rest.slice(plus + 1);
+    const nextLead = rewriteSingleModelSelector(lead, providerId, oldModelId, newModelId);
+    const nextSidekick = rewriteSingleModelSelector(sidekick, providerId, oldModelId, newModelId);
+    if (!nextLead && !nextSidekick) return null;
+    return `${FUSION_PREFIX}${nextLead ?? lead}+${nextSidekick ?? sidekick}`;
+  }
+  return rewriteSingleModelSelector(selector, providerId, oldModelId, newModelId);
+}
+
+function rewriteSingleProviderSelector(
+  selector: string,
+  oldProviderId: string,
+  newProviderId: string,
+): string | null {
+  const prefix = `${oldProviderId}/`;
+  if (!selector.startsWith(prefix)) return null;
+  return `${newProviderId}/${selector.slice(prefix.length)}`;
+}
+
+/** 改写单条模型或 `fusion:lead+sidekick` selector 中的供应商前缀，不匹配时返回 `null`。 */
+export function rewriteProviderSelector(
+  selector: string,
+  oldProviderId: string,
+  newProviderId: string,
+): string | null {
+  if (selector.startsWith(FUSION_PREFIX)) {
+    const rest = selector.slice(FUSION_PREFIX.length);
+    const plus = rest.indexOf("+");
+    if (plus < 0) return null;
+    const lead = rest.slice(0, plus);
+    const sidekick = rest.slice(plus + 1);
+    const nextLead = rewriteSingleProviderSelector(lead, oldProviderId, newProviderId);
+    const nextSidekick = rewriteSingleProviderSelector(sidekick, oldProviderId, newProviderId);
+    if (!nextLead && !nextSidekick) return null;
+    return `${FUSION_PREFIX}${nextLead ?? lead}+${nextSidekick ?? sidekick}`;
+  }
+  return rewriteSingleProviderSelector(selector, oldProviderId, newProviderId);
+}
+
+/** 列出当前文档中引用了指定 `provider/model` 的角色或 Fusion 字段名。 */
+export function findModelRefLabels(doc: unknown, providerId: string, modelId: string): string[] {
+  const hits: string[] = [];
+  for (const item of MODEL_REF_PATHS) {
+    const raw = getPath(doc, item.path);
+    if (
+      typeof raw === "string" &&
+      rewriteModelSelector(raw, providerId, modelId, modelId) !== null
+    ) {
+      hits.push(item.label);
+    }
+  }
+  return hits;
+}
+
+/** 在文档中原地重命名供应商下某个模型 ID，并同步当前文档内所有角色与 Fusion 引用。 */
+export function renameModelInDoc(
+  doc: Json,
+  providerId: string,
+  oldModelId: string,
+  newModelId: string,
+): { doc: Json; updatedRefs: number } {
+  const srcPath = ["providers", providerId, "models", oldModelId];
+  const prev = getPath(doc, srcPath);
+  if (prev === undefined) return { doc, updatedRefs: 0 };
+  let next = setPath(doc, srcPath, undefined);
+  next = setPath(next, ["providers", providerId, "models", newModelId], structuredClone(prev));
+  let updatedRefs = 0;
+  for (const item of MODEL_REF_PATHS) {
+    const raw = getPath(next, item.path);
+    if (typeof raw !== "string") continue;
+    const rewritten = rewriteModelSelector(raw, providerId, oldModelId, newModelId);
+    if (rewritten && rewritten !== raw) {
+      next = setPath(next, item.path, rewritten);
+      updatedRefs += 1;
+    }
+  }
+  return { doc: next, updatedRefs };
+}
+
+/** 在文档中原地重命名供应商 ID，并同步当前文档内所有角色与 Fusion 引用。 */
+export function renameProviderInDoc(
+  doc: Json,
+  oldProviderId: string,
+  newProviderId: string,
+): { doc: Json; updatedRefs: number } {
+  const srcPath = ["providers", oldProviderId];
+  const prev = getPath(doc, srcPath);
+  if (prev === undefined) return { doc, updatedRefs: 0 };
+  let next = setPath(doc, srcPath, undefined);
+  next = setPath(next, ["providers", newProviderId], structuredClone(prev));
+  let updatedRefs = 0;
+  for (const item of MODEL_REF_PATHS) {
+    const raw = getPath(next, item.path);
+    if (typeof raw !== "string") continue;
+    const rewritten = rewriteProviderSelector(raw, oldProviderId, newProviderId);
+    if (rewritten && rewritten !== raw) {
+      next = setPath(next, item.path, rewritten);
+      updatedRefs += 1;
+    }
+  }
+  return { doc: next, updatedRefs };
+}
+
 /**
  * 模型 `input` 在 catalog 里是 choice（`text` / `text, image`），文档里却存成字符串数组；
  * 与 core `catalog.rs` 的特判保持一致。

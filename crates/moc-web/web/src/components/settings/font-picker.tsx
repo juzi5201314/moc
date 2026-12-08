@@ -204,7 +204,7 @@ export function FontPicker({
   const canQueryLocal = supportsLocalFontApi();
 
   return (
-    <div className="flex w-full items-center justify-end gap-1 md:ml-auto md:w-[228px]">
+    <div className="flex w-full min-w-0 items-center justify-end gap-1">
       {normalized !== "" && (
         <button
           type="button"

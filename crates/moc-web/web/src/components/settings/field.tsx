@@ -1,15 +1,14 @@
-// 设置字段：一行一个配置项，左侧标签与说明，右侧编辑器；改动即保存。
-// 显示规则：当前范围显式写过的值是输入框内容，继承值 / 默认值作为占位提示；
-// 清空或点「重置」删除该键，回落到上一层。
+// 设置字段：一行一个配置项，左侧标签与说明，右侧现代编辑器；改动即保存。
+// 显示规则：
+// - 默认/继承值以柔和排版与干净真实值呈现，不拼冗长的 "Default · 继承自 ..." 前缀；
+// - 2–4 项短枚举自动升级为带滑动胶囊的 SegmentedControl，一步点选；
+// - 字节字段自动使用 ByteSizeEditor 提供 KiB/MiB/GiB 人类可读回显；
+// - 字符串列表自动使用 StringListEditor 支持多条增删与多行粘贴；
+// - 高级选项严格位于按钮正下方，通过 FoldPanel 原地丝滑展开，绝不向已滚过区域插入。
 
-import {
-  ArrowRightIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  Loader2Icon,
-  RotateCcwIcon,
-} from "lucide-react";
+import { ArrowRightIcon, CheckIcon, ChevronDownIcon, Loader2Icon } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { FoldPanel } from "@/components/common/motion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,7 +24,15 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { navigate } from "@/lib/route";
-import { choiceDisplay, choiceValue, formatField, getPath, parseField } from "@/lib/settings-doc";
+import {
+  choiceLabel,
+  choiceValue,
+  formatField,
+  getPath,
+  isByteField,
+  parseField,
+  valuesEqual,
+} from "@/lib/settings-doc";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type {
@@ -45,20 +52,26 @@ import {
   ThinkingLevelsEditor,
   TokenCountEditor,
 } from "./provider-widgets";
+import {
+  AdvancedDisclosure,
+  ByteSizeEditor,
+  FieldResetButton,
+  SegmentedControl,
+  StringListEditor,
+} from "./settings-controls";
 import { useSettings, writeField } from "./settings-store";
 
-const INHERIT = "__inherit__";
 const CUSTOM_LANG = "__custom__";
 
 const TITLE_LANG_PRESETS: readonly { value: string; label?: string }[] = [
   { value: "auto" },
-  { value: "zh", label: "中文 (zh)" },
-  { value: "en", label: "English (en)" },
-  { value: "ja", label: "日本語 (ja)" },
-  { value: "ko", label: "한국어 (ko)" },
-  { value: "fr", label: "Français (fr)" },
-  { value: "de", label: "Deutsch (de)" },
-  { value: "es", label: "Español (es)" },
+  { value: "zh", label: "中文" },
+  { value: "en", label: "English" },
+  { value: "ja", label: "日本語" },
+  { value: "ko", label: "한국어" },
+  { value: "fr", label: "Français" },
+  { value: "de", label: "Deutsch" },
+  { value: "es", label: "Español" },
 ];
 
 const TITLE_LANG_PRESET_SET = new Set(TITLE_LANG_PRESETS.map((item) => item.value));
@@ -75,13 +88,16 @@ function splitShellOption(option: ChoiceOption): { name: string; path: string | 
   return { name: option.label, path: option.label === option.value ? null : option.value };
 }
 
+/** 精简 `"Auto（zsh (/usr/bin/zsh)）"` 为 `"Auto · zsh"` 防止触发器内严重截断。 */
+function compactAutoShellLabel(label: string): string {
+  const match = /^Auto[（(]([^()（）]+)(?:\s*\([^)]+\))?[)）]$/.exec(label.trim());
+  if (match) return `Auto · ${match[1].trim()}`;
+  return label;
+}
+
 /**
- * `[tools.bash].shell` 编辑器：Popover 下拉列表展示自动探测到的全部可用 shell，
- * 末项内嵌自定义路径输入框；选择任意显式 shell 或提交自定义路径后当场调用
- * `config/manage` `test_shell` 检测可用性，通过才写入配置。
- *
- * 使用 shadcn Popover 而非 Radix Select，是因为 Radix Select 不支持在菜单末项
- * 内嵌交互式 `<Input>`（其键盘事件会被 typeahead 拦截）。
+ * `[tools.bash].shell` 编辑器：Popover 下拉展示探测到的可用 shell 与末项自定义路径输入框，
+ * 提交后当场调用 `test_shell` 校验可用性，通过再保存。
  */
 function BashShellEditor({
   field,
@@ -95,6 +111,7 @@ function BashShellEditor({
   onError: (error: string | null) => void;
 }) {
   const t = useT();
+  const scope = useSettings((state) => state.scope);
   const options = useMemo(
     () => (field.kind.type === "choice" ? field.kind.options : []),
     [field.kind],
@@ -112,6 +129,7 @@ function BashShellEditor({
   const explicitText = typeof explicit === "string" ? explicit.trim() : "";
   const overridden = explicit !== undefined;
   const fallbackText = typeof fallback === "string" && fallback.trim() ? fallback.trim() : "auto";
+  const effectiveText = overridden ? explicitText || "auto" : fallbackText;
   const isCustomExplicit =
     explicitText !== "" && explicitText !== "auto" && !detectedValues.has(explicitText);
 
@@ -128,23 +146,26 @@ function BashShellEditor({
   }, [explicitText, isCustomExplicit, overridden]);
 
   const optionLabel = (value: string) => {
-    if (value === "auto") return autoOption?.label ?? t("common.auto");
-    return detectedOptions.find((option) => option.value === value)?.label ?? value;
+    if (value === "auto") {
+      return compactAutoShellLabel(autoOption?.label ?? t("common.auto"));
+    }
+    const found = detectedOptions.find((option) => option.value === value);
+    if (found) {
+      const { name } = splitShellOption(found);
+      return name;
+    }
+    return value;
   };
 
-  const triggerLabel = overridden
-    ? optionLabel(explicitText || "auto")
-    : fallbackText === "auto"
-      ? optionLabel("auto")
-      : t("sf.default_of", { value: optionLabel(fallbackText) });
+  const triggerLabel = optionLabel(effectiveText);
+  const isDefaultState = !overridden || effectiveText === fallbackText;
 
-  const selectInheritOrAuto = async (target: "inherit" | "auto") => {
+  const selectAuto = async () => {
     if (testing !== null) return;
     setLocalError(null);
     setVerified(null);
     onError(null);
-    const nextValue =
-      target === "inherit" ? undefined : fallbackText === "auto" ? undefined : "auto";
+    const nextValue = fallbackText === "auto" ? undefined : "auto";
     const saved = await writeField(field.path, nextValue);
     if (saved) setOpen(false);
   };
@@ -192,12 +213,6 @@ function BashShellEditor({
     }
   };
 
-  const showSeparateInherit = fallbackText !== "auto";
-  const isInheritActive = !overridden && showSeparateInherit;
-  const isAutoActive =
-    (overridden && (explicitText === "auto" || explicitText === "")) ||
-    (!overridden && !showSeparateInherit);
-
   return (
     <div className="flex flex-col gap-1">
       <Popover
@@ -214,9 +229,10 @@ function BashShellEditor({
             role="combobox"
             aria-expanded={open}
             aria-label={field.label}
-            title={triggerLabel}
+            title={autoOption && effectiveText === "auto" ? autoOption.label : effectiveText}
             className={cn(
               "flex h-8 w-full items-center justify-between gap-2 rounded-lg bg-accent/70 px-2.5 text-left text-ui transition-colors outline-none hover:bg-accent data-[state=open]:bg-accent",
+              isDefaultState ? "text-muted-foreground" : "text-foreground",
             )}
           >
             <span className="min-w-0 truncate">{triggerLabel}</span>
@@ -233,35 +249,26 @@ function BashShellEditor({
           className="w-[max(var(--radix-popover-trigger-width),288px)] max-w-[min(420px,calc(100vw-2rem))] rounded-[10px] bg-popover/95 p-1 backdrop-blur-md shadow-[var(--elevation-popover)]"
         >
           <div className="max-h-60 overflow-y-auto">
-            {showSeparateInherit && (
-              <button
-                type="button"
-                disabled={testing !== null}
-                onClick={() => void selectInheritOrAuto("inherit")}
-                className="relative flex w-full cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
-              >
-                <span className="min-w-0 truncate">
-                  {t("sf.default_of", { value: optionLabel(fallbackText) })}
-                </span>
-                {isInheritActive && (
-                  <CheckIcon className="absolute right-2 size-4 text-muted-foreground" />
-                )}
-              </button>
-            )}
             <button
               type="button"
               disabled={testing !== null}
-              onClick={() => void selectInheritOrAuto("auto")}
-              className="relative flex w-full cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
+              onClick={() => void selectAuto()}
+              className="relative flex w-full cursor-default items-center justify-between gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
             >
               <span className="min-w-0 truncate">{optionLabel("auto")}</span>
-              {isAutoActive && (
+              {fallbackText === "auto" && (
+                <span className="shrink-0 text-2xs text-text-tertiary">
+                  {scope === "project" ? t("sd.scope_global") : t("common.default")}
+                </span>
+              )}
+              {effectiveText === "auto" && (
                 <CheckIcon className="absolute right-2 size-4 text-muted-foreground" />
               )}
             </button>
             {detectedOptions.map((option) => {
               const { name, path } = splitShellOption(option);
-              const active = overridden && explicitText === option.value;
+              const active = effectiveText === option.value;
+              const isFallback = fallbackText === option.value;
               const busy = testing === option.value;
               return (
                 <button
@@ -273,8 +280,13 @@ function BashShellEditor({
                 >
                   <span className="shrink-0 font-medium text-foreground">{name}</span>
                   {path && (
-                    <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
                       {path}
+                    </span>
+                  )}
+                  {isFallback && (
+                    <span className="shrink-0 text-2xs text-text-tertiary">
+                      {scope === "project" ? t("sd.scope_global") : t("common.default")}
                     </span>
                   )}
                   {busy ? (
@@ -347,7 +359,7 @@ function BashShellEditor({
   );
 }
 
-/** 标题生成语言编辑器：内置常见语言下拉 + 选择 Custom 时展开自由输入框。 */
+/** 标题生成语言编辑器：触发器直接显示干净语言名，选择 Custom 时平滑展开自由输入框。 */
 function TitleLanguageEditor({
   field,
   explicit,
@@ -360,8 +372,10 @@ function TitleLanguageEditor({
   onError: (error: string | null) => void;
 }) {
   const t = useT();
+  const scope = useSettings((state) => state.scope);
   const explicitText = typeof explicit === "string" ? explicit.trim() : "";
   const fallbackText = typeof fallback === "string" && fallback.trim() ? fallback.trim() : "auto";
+  const effectiveText = explicitText || fallbackText;
   const isCustomExplicit = explicitText !== "" && !TITLE_LANG_PRESET_SET.has(explicitText);
   const [customMode, setCustomMode] = useState(isCustomExplicit);
   const [draft, setDraft] = useState(isCustomExplicit ? explicitText : "");
@@ -372,20 +386,18 @@ function TitleLanguageEditor({
   }, [explicitText, isCustomExplicit]);
 
   const presetLabel = (value: string) => {
-    if (value === "auto") return t("ss.title_lang_auto");
+    if (value === "auto") return t("common.auto");
     return TITLE_LANG_PRESETS.find((item) => item.value === value)?.label ?? value;
   };
 
-  const selectValue = customMode ? CUSTOM_LANG : explicitText ? explicitText : INHERIT;
+  const selectValue = customMode ? CUSTOM_LANG : effectiveText;
+  const isDefaultState = !explicitText || explicitText === fallbackText;
 
   const commitCustom = () => {
     const trimmed = draft.trim();
     if (!trimmed) {
-      if (isCustomExplicit) {
-        setDraft(explicitText);
-      } else {
-        setCustomMode(false);
-      }
+      if (isCustomExplicit) setDraft(explicitText);
+      else setCustomMode(false);
       onError(null);
       return;
     }
@@ -414,29 +426,39 @@ function TitleLanguageEditor({
             return;
           }
           setCustomMode(false);
-          void writeField(field.path, value === INHERIT ? undefined : value);
+          const next = value === fallbackText && scope === "global" ? undefined : value;
+          void writeField(field.path, next);
         }}
       >
         <SelectTrigger
           size="sm"
-          className="h-8 w-full rounded-lg text-ui shadow-none"
+          className={cn(
+            "h-8 w-full rounded-lg text-ui shadow-none",
+            isDefaultState && !customMode && "text-muted-foreground",
+          )}
           aria-label={field.label}
         >
-          <SelectValue />
+          <SelectValue>
+            {customMode ? draft || t("ss.title_lang_custom") : presetLabel(effectiveText)}
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={INHERIT}>
-            {t("sf.default_of", { value: presetLabel(fallbackText) })}
-          </SelectItem>
           {TITLE_LANG_PRESETS.map((item) => (
             <SelectItem key={item.value} value={item.value}>
-              {presetLabel(item.value)}
+              <span className="flex w-full items-center justify-between gap-3">
+                <span>{presetLabel(item.value)}</span>
+                {item.value === fallbackText && (
+                  <span className="text-2xs text-text-tertiary">
+                    {scope === "project" ? t("sd.scope_global") : t("common.default")}
+                  </span>
+                )}
+              </span>
             </SelectItem>
           ))}
           <SelectItem value={CUSTOM_LANG}>{t("ss.title_lang_custom")}</SelectItem>
         </SelectContent>
       </Select>
-      {customMode && (
+      <FoldPanel open={customMode}>
         <Input
           type="text"
           value={draft}
@@ -456,7 +478,7 @@ function TitleLanguageEditor({
           }}
           className="h-8 rounded-lg text-ui shadow-none"
         />
-      )}
+      </FoldPanel>
     </div>
   );
 }
@@ -478,6 +500,18 @@ export function fieldValues(doc: SettingsDocument, path: string[]) {
   return { explicit, fallback, effective: getPath(doc.effective, path) };
 }
 
+/** 判断字段是否真正处于「已修改 / 已覆写」态，避免默认态显示无意义的 Reset 按钮。 */
+export function isFieldOverridden(
+  explicit: unknown,
+  fallback: unknown,
+  scope: "global" | "project",
+): boolean {
+  if (explicit === undefined) return false;
+  if (scope === "project") return !valuesEqual(explicit, fallback);
+  if (fallback === undefined) return true;
+  return !valuesEqual(explicit, fallback);
+}
+
 export function SettingRow({
   label,
   description,
@@ -485,6 +519,7 @@ export function SettingRow({
   overridden,
   onReset,
   wide,
+  compactControl,
   error,
   children,
 }: {
@@ -493,46 +528,41 @@ export function SettingRow({
   title?: string;
   overridden?: boolean;
   onReset?: () => void;
-  /** 编辑器另起一行占满宽度（多行文本、JSON）。 */
+  /** 编辑器另起一行占满宽度（多行文本、JSON、列表、定价 4 格）。 */
   wide?: boolean;
+  /** 开关、分段器、步进器等固有宽度控件：按内容自适应靠右对齐，给左侧留出充裕空间且永不折行。 */
+  compactControl?: boolean;
   error?: string | null;
   children: ReactNode;
 }) {
   const t = useT();
   const scope = useSettings((state) => state.scope);
   return (
-    <div className="group/row py-3.5">
+    <div className="group/row py-3">
       <div
         className={cn(
           "flex",
           wide
-            ? "flex-col gap-2.5"
-            : "flex-col gap-2.5 md:flex-row md:items-center md:justify-between md:gap-6",
+            ? "flex-col gap-2"
+            : "flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-6",
         )}
       >
         <div className="min-w-0 flex-1" title={title}>
-          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <span className="truncate">{label}</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-foreground">
+            <span className="break-words">{label}</span>
             {overridden && scope === "project" && (
               <Badge variant="brand">{t("sf.scope_override")}</Badge>
             )}
-            {overridden && onReset && (
-              <button
-                type="button"
-                onClick={onReset}
-                className="shrink-0 rounded p-0.5 text-text-tertiary opacity-0 transition-opacity group-hover/row:opacity-100 hover:text-foreground focus-visible:opacity-100"
-                title={t("sf.reset_hint")}
-                aria-label={t("sf.reset")}
-              >
-                <RotateCcwIcon className="size-3" />
-              </button>
-            )}
+            {onReset && <FieldResetButton visible={Boolean(overridden)} onClick={onReset} />}
           </div>
           {description && (
             <p className="mt-0.5 break-words text-xs leading-5 text-muted-foreground">
               {Array.from(description.matchAll(/`([^`]+)`|([^`]+)/g), (match) =>
                 match[1] ? (
-                  <code key={match.index} className="font-mono text-2xs">
+                  <code
+                    key={match.index}
+                    className="rounded bg-accent/60 px-1 py-px font-mono text-2xs text-foreground/85"
+                  >
                     {match[1]}
                   </code>
                 ) : (
@@ -543,7 +573,14 @@ export function SettingRow({
           )}
         </div>
         <div
-          className={cn("min-w-0 shrink-0", wide ? "w-full" : "w-full md:w-[300px] md:max-w-[50%]")}
+          className={cn(
+            "min-w-0 shrink-0",
+            wide
+              ? "w-full"
+              : compactControl
+                ? "flex w-full justify-start md:w-auto md:max-w-[58%] md:justify-end"
+                : "w-full md:w-60 md:max-w-[52%]",
+          )}
         >
           {children}
         </div>
@@ -666,11 +703,33 @@ function TextEditor({
   );
 }
 
-export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocument }) {
+/** 判断一个 choice 枚举是否适合用现代 SegmentedControl（2–4 个短标签选项，一步点选）。 */
+function shouldUseSegmented(field: ConfigField, options: ChoiceOption[]): boolean {
+  const leaf = field.path.at(-1);
+  // 协议 API 列表保持下拉以便辨识完整协议名。
+  if (leaf === "api") return false;
+  if (options.length < 2 || options.length > 4) return false;
+  const totalLen = options.reduce((acc, opt) => acc + choiceLabel(opt).length, 0);
+  const maxLen = Math.max(...options.map((opt) => choiceLabel(opt).length));
+  return maxLen <= 16 && totalLen <= 44;
+}
+
+export function FieldRow({
+  field,
+  doc,
+  labelOverride,
+  descriptionOverride,
+}: {
+  field: ConfigField;
+  doc: SettingsDocument;
+  labelOverride?: ReactNode;
+  descriptionOverride?: string;
+}) {
   const t = useT();
+  const scope = useSettings((state) => state.scope);
   const [error, setError] = useState<string | null>(null);
   const { explicit, fallback } = fieldValues(doc, field.path);
-  const overridden = explicit !== undefined;
+  const overridden = isFieldOverridden(explicit, fallback, scope);
   const reset = () => {
     setError(null);
     void writeField(field.path, undefined);
@@ -694,15 +753,24 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
     field.path[0] === "tools" &&
     field.path[1] === "bash" &&
     leaf === "shell";
+  const isByteNumeric =
+    (kind.type === "integer" || kind.type === "number") && isByteField(field.path);
 
   let editor: ReactNode;
-  let wide = kind.type === "multiline" || kind.type === "object" || kind.type === "json";
+  let wide =
+    kind.type === "multiline" ||
+    kind.type === "object" ||
+    kind.type === "json" ||
+    kind.type === "strings";
+  let compactControl = false;
 
   if (isBashShell) {
+    wide = false;
     editor = (
       <BashShellEditor field={field} explicit={explicit} fallback={fallback} onError={setError} />
     );
   } else if (isTitleLanguage) {
+    wide = false;
     editor = (
       <TitleLanguageEditor
         field={field}
@@ -751,13 +819,26 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
         fallback={fallback}
         fixedKeys={effortMapKeys(doc, field.path)}
         allowCustom={false}
+        compactGrid
       />
     );
   } else if (isTokenCount) {
+    wide = false;
     editor = (
       <TokenCountEditor field={field} explicit={explicit} fallback={fallback} onError={setError} />
     );
+  } else if (isByteNumeric) {
+    wide = false;
+    editor = (
+      <ByteSizeEditor field={field} explicit={explicit} fallback={fallback} onError={setError} />
+    );
+  } else if (kind.type === "strings") {
+    wide = true;
+    editor = <StringListEditor field={field} explicit={explicit} fallback={fallback} />;
   } else if (kind.type === "bool") {
+    wide = false;
+    compactControl = true;
+    const checked = Boolean(explicit !== undefined ? explicit : fallback);
     editor = (
       <div className="flex items-center justify-end gap-3">
         {field.path.join(".") === "tools.report.enabled" && (
@@ -775,61 +856,102 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
           </Button>
         )}
         <Switch
-          checked={Boolean(overridden ? explicit : fallback)}
-          onCheckedChange={(checked) => void writeField(field.path, checked)}
+          checked={checked}
+          onCheckedChange={(next) => {
+            const shouldClear =
+              scope === "global" && fallback !== undefined && next === Boolean(fallback);
+            void writeField(field.path, shouldClear ? undefined : next);
+          }}
           aria-label={field.label}
         />
       </div>
     );
-  } else if (kind.type === "choice" || kind.type === "optional_bool") {
-    const options =
-      kind.type === "choice"
-        ? kind.options
-        : [
-            { value: "true", label: t("common.on") },
-            { value: "false", label: t("common.off") },
-          ];
-    const current = overridden ? formatField(explicit, kind) : INHERIT;
-    const fallbackText = formatField(fallback, kind);
-    const fallbackOption = options.find((option) => option.value === fallbackText);
+  } else if (kind.type === "optional_bool") {
+    wide = false;
+    compactControl = true;
+    const current = explicit === true ? "true" : explicit === false ? "false" : "auto";
+    const fallbackLabel =
+      fallback === true ? t("common.on") : fallback === false ? t("common.off") : null;
     editor = (
-      <Select
+      <SegmentedControl
         value={current}
-        onValueChange={(value) =>
-          void writeField(
-            field.path,
-            value === INHERIT
-              ? undefined
-              : kind.type === "optional_bool"
-                ? value === "true"
-                : choiceValue(field.path, value),
-          )
+        ariaLabel={field.label}
+        onChange={(next) =>
+          void writeField(field.path, next === "auto" ? undefined : next === "true")
         }
-      >
-        <SelectTrigger
-          size="sm"
-          className="h-8 w-full rounded-lg text-ui shadow-none"
-          aria-label={field.label}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={INHERIT}>
-            {t("common.default")}
-            {fallbackOption
-              ? ` · ${t("sf.inherit_of", { label: fallbackOption.label })}`
-              : fallbackText
-                ? ` · ${t("sf.inherit_of", { label: fallbackText })}`
-                : ""}
-          </SelectItem>
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {choiceDisplay(option)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        options={[
+          {
+            value: "auto",
+            label: fallbackLabel ? `${t("common.auto")} (${fallbackLabel})` : t("common.auto"),
+          },
+          { value: "true", label: t("common.on") },
+          { value: "false", label: t("common.off") },
+        ]}
+      />
     );
+  } else if (kind.type === "choice") {
+    wide = false;
+    const options = kind.options;
+    const fallbackText = formatField(fallback, kind);
+    const effectiveText = explicit !== undefined ? formatField(explicit, kind) : fallbackText;
+    const isDefaultState = !overridden;
+
+    if (shouldUseSegmented(field, options)) {
+      compactControl = true;
+      editor = (
+        <SegmentedControl
+          value={effectiveText}
+          ariaLabel={field.label}
+          onChange={(next) => {
+            const shouldClear = scope === "global" && next === fallbackText;
+            void writeField(field.path, shouldClear ? undefined : choiceValue(field.path, next));
+          }}
+          options={options.map((opt) => ({
+            value: opt.value,
+            label: choiceLabel(opt),
+            title: opt.value !== opt.label ? opt.value : undefined,
+          }))}
+        />
+      );
+    } else {
+      const currentOption = options.find((opt) => opt.value === effectiveText);
+      editor = (
+        <Select
+          value={effectiveText || undefined}
+          onValueChange={(value) => {
+            const shouldClear = scope === "global" && value === fallbackText;
+            void writeField(field.path, shouldClear ? undefined : choiceValue(field.path, value));
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            className={cn(
+              "h-8 w-full rounded-lg text-ui shadow-none",
+              isDefaultState && "text-muted-foreground",
+            )}
+            aria-label={field.label}
+          >
+            <SelectValue placeholder={t("sf.unset")}>
+              {currentOption ? choiceLabel(currentOption) : effectiveText || t("sf.unset")}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                <span className="flex w-full items-center justify-between gap-3">
+                  <span>{choiceLabel(option)}</span>
+                  {option.value === fallbackText && (
+                    <span className="text-2xs text-text-tertiary">
+                      {scope === "project" ? t("sd.scope_global") : t("common.default")}
+                    </span>
+                  )}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      );
+    }
   } else {
     const fallbackText = formatField(fallback, kind);
     const placeholder =
@@ -838,9 +960,7 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
           ? t("sf.inherited_ph")
           : t("sf.unset")
         : fallbackText
-          ? kind.type === "object" || kind.type === "multiline" || kind.type === "json"
-            ? fallbackText
-            : t("sf.default_of", { value: fallbackText })
+          ? fallbackText
           : t("sf.unset");
     editor = (
       <TextEditor
@@ -854,12 +974,13 @@ export function FieldRow({ field, doc }: { field: ConfigField; doc: SettingsDocu
 
   return (
     <SettingRow
-      label={field.label}
-      description={field.description}
+      label={labelOverride ?? field.label}
+      description={descriptionOverride ?? field.description}
       title={field.path.join(".")}
       overridden={overridden}
       onReset={reset}
       wide={wide}
+      compactControl={compactControl}
       error={error}
     >
       {editor}
@@ -952,6 +1073,55 @@ function formatGroupTitle(segments: string[], t: ReturnType<typeof useT>): strin
   return segments.at(-1) ?? "";
 }
 
+function groupFields(fields: ConfigField[], strip: number) {
+  const result: { key: string; segments: string[]; fields: ConfigField[] }[] = [];
+  for (const field of fields) {
+    const segments = groupSegments(field.path, strip);
+    const key = segments.join("\0");
+    const group = result.find((item) => item.key === key);
+    if (group) group.fields.push(field);
+    else result.push({ key, segments, fields: [field] });
+  }
+  return result;
+}
+
+function GroupedCards({
+  fields,
+  doc,
+  strip,
+  showGroups,
+  forceTitles = false,
+}: {
+  fields: ConfigField[];
+  doc: SettingsDocument;
+  strip: number;
+  showGroups: boolean;
+  /** 高级区独立展开时，哪怕只有 1 个分组也展示所属小节名便于辨识。 */
+  forceTitles?: boolean;
+}) {
+  const t = useT();
+  const groups = useMemo(() => groupFields(fields, strip), [fields, strip]);
+
+  return (
+    <div className="space-y-4">
+      {groups.map((group) => (
+        <section key={group.key || "_"} className="space-y-1.5">
+          {showGroups && (forceTitles || groups.length > 1) && group.segments.length > 0 && (
+            <h3 className="px-0.5 text-xs font-medium text-text-tertiary">
+              {formatGroupTitle(group.segments, t)}
+            </h3>
+          )}
+          <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+            {group.fields.map((field) => (
+              <FieldRow key={field.path.join("\0")} field={field} doc={doc} />
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 export function FieldList({
   fields,
   doc,
@@ -964,51 +1134,43 @@ export function FieldList({
   /** 归组时忽略的前缀段数（例如供应商内字段去掉 `providers.<id>`）。 */
   strip?: number;
   showGroups?: boolean;
-  /** 由外层容器自行折叠高级项时直接渲染全部字段。 */
+  /** 由外层容器直接渲染全部字段（如 Advanced 分区、搜索结果或 Compat 页）。 */
   includeAdvanced?: boolean;
 }) {
-  const t = useT();
-  const [advanced, setAdvanced] = useState(false);
-  const basic = includeAdvanced ? fields : fields.filter((field) => !field.advanced);
-  const advancedCount = fields.length - basic.length;
-  const visible = advanced ? fields : basic;
+  const scope = useSettings((state) => state.scope);
+  const basicFields = useMemo(
+    () => (includeAdvanced ? fields : fields.filter((field) => !field.advanced)),
+    [fields, includeAdvanced],
+  );
+  const advancedFields = useMemo(
+    () => (includeAdvanced ? [] : fields.filter((field) => field.advanced)),
+    [fields, includeAdvanced],
+  );
 
-  const groups = useMemo(() => {
-    const result: { key: string; segments: string[]; fields: ConfigField[] }[] = [];
-    for (const field of visible) {
-      const segments = groupSegments(field.path, strip);
-      const key = segments.join("\0");
-      const group = result.find((item) => item.key === key);
-      if (group) group.fields.push(field);
-      else result.push({ key, segments, fields: [field] });
-    }
-    return result;
-  }, [visible, strip]);
+  const modifiedAdvancedCount = useMemo(
+    () =>
+      advancedFields.filter((field) => {
+        const { explicit, fallback } = fieldValues(doc, field.path);
+        return isFieldOverridden(explicit, fallback, scope);
+      }).length,
+    [advancedFields, doc, scope],
+  );
 
   return (
     <div className="space-y-5">
-      {groups.map((group) => (
-        <section key={group.key || "_"}>
-          {showGroups && groups.length > 1 && group.segments.length > 0 && (
-            <h3 className="mb-1 text-xs font-medium text-text-tertiary">
-              {formatGroupTitle(group.segments, t)}
-            </h3>
-          )}
-          <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
-            {group.fields.map((field) => (
-              <FieldRow key={field.path.join("\0")} field={field} doc={doc} />
-            ))}
-          </div>
-        </section>
-      ))}
-      {advancedCount > 0 && (
-        <button
-          type="button"
-          onClick={() => setAdvanced((value) => !value)}
-          className="text-xs text-muted-foreground transition-colors hover:text-foreground"
-        >
-          {advanced ? t("sf.advanced_hide") : t("sf.advanced_show", { n: advancedCount })}
-        </button>
+      {basicFields.length > 0 && (
+        <GroupedCards fields={basicFields} doc={doc} strip={strip} showGroups={showGroups} />
+      )}
+      {advancedFields.length > 0 && (
+        <AdvancedDisclosure count={advancedFields.length} modifiedCount={modifiedAdvancedCount}>
+          <GroupedCards
+            fields={advancedFields}
+            doc={doc}
+            strip={strip}
+            showGroups={showGroups}
+            forceTitles
+          />
+        </AdvancedDisclosure>
       )}
     </div>
   );

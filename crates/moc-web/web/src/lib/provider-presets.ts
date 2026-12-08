@@ -188,8 +188,9 @@ export function modelEntryFromCatalog(model: CatalogModel, api?: string): Record
   if (model.max_output_tokens && model.max_output_tokens !== 32_000) {
     entry.max_output_tokens = model.max_output_tokens;
   }
-  if (model.reasoning) {
-    entry.reasoning = true;
+  // 默认模型模板已开启 reasoning = true，仅明确不支持思考的模型显式写 reasoning: false。
+  if (model.reasoning === false) {
+    entry.reasoning = false;
   }
   if (model.input?.includes("image")) {
     entry.input = ["text", "image"];
@@ -237,42 +238,51 @@ export function inferModelEntry(modelId: string, api?: string): Record<string, u
     return {
       context_window: 400_000,
       max_output_tokens: 128_000,
-      reasoning: true,
       input: ["text", "image"],
     };
   }
   if (name.startsWith("gpt-4.1")) {
-    return { context_window: 1_000_000, max_output_tokens: 32_768, input: ["text", "image"] };
+    return {
+      context_window: 1_000_000,
+      max_output_tokens: 32_768,
+      reasoning: false,
+      input: ["text", "image"],
+    };
   }
   if (name.startsWith("gpt-4o")) {
-    return { context_window: 128_000, max_output_tokens: 16_384, input: ["text", "image"] };
+    return {
+      context_window: 128_000,
+      max_output_tokens: 16_384,
+      reasoning: false,
+      input: ["text", "image"],
+    };
   }
   if (/^o[134]($|-)/.test(name)) {
-    return { max_output_tokens: 100_000, reasoning: true, input: ["text", "image"] };
+    return { max_output_tokens: 100_000, input: ["text", "image"] };
   }
   if (name.startsWith("claude-")) {
     const legacy = name.includes("claude-3-5") || name.includes("claude-3.5");
     const haiku = name.includes("haiku");
     const out: Record<string, unknown> = { input: ["text", "image"] };
-    if (legacy) out.max_output_tokens = 8_192;
-    else {
-      out.reasoning = true;
-      if (!haiku) out.max_output_tokens = 64_000;
+    if (legacy) {
+      out.max_output_tokens = 8_192;
+      out.reasoning = false;
+    } else if (!haiku) {
+      out.max_output_tokens = 64_000;
     }
     return out;
   }
   if (name.startsWith("deepseek-reasoner") || name.startsWith("deepseek-r1")) {
-    return { context_window: 128_000, max_output_tokens: 64_000, reasoning: true };
+    return { context_window: 128_000, max_output_tokens: 64_000 };
   }
   if (name.startsWith("deepseek-chat") || name.startsWith("deepseek-v3")) {
-    return { context_window: 128_000, max_output_tokens: 8_192 };
+    return { context_window: 128_000, max_output_tokens: 8_192, reasoning: false };
   }
   if (name.startsWith("gemini-2.5") || name.startsWith("gemini-3")) {
     return applyGemini25ThinkingBudget(
       {
         context_window: 1_048_576,
         max_output_tokens: 65_536,
-        reasoning: true,
         input: ["text", "image"],
       },
       modelId,
@@ -280,7 +290,12 @@ export function inferModelEntry(modelId: string, api?: string): Record<string, u
     );
   }
   if (name.startsWith("gemini-2.0") || name.startsWith("gemini-1.5")) {
-    return { context_window: 1_048_576, max_output_tokens: 8_192, input: ["text", "image"] };
+    return {
+      context_window: 1_048_576,
+      max_output_tokens: 8_192,
+      reasoning: false,
+      input: ["text", "image"],
+    };
   }
   if (name.startsWith("grok-4") || name.startsWith("grok-3")) {
     const entry: Record<string, unknown> = {
@@ -288,7 +303,7 @@ export function inferModelEntry(modelId: string, api?: string): Record<string, u
       max_output_tokens: 32_768,
       input: ["text", "image"],
     };
-    if (name.startsWith("grok-4") || name.includes("mini")) entry.reasoning = true;
+    if (!name.startsWith("grok-4") && !name.includes("mini")) entry.reasoning = false;
     return entry;
   }
   if (name.startsWith("qwen3") || name.startsWith("qwq")) {
@@ -298,7 +313,7 @@ export function inferModelEntry(modelId: string, api?: string): Record<string, u
       context_window: coder ? 262_144 : 131_072,
       max_output_tokens: 32_768,
     };
-    if (!coder || name.includes("thinking")) entry.reasoning = true;
+    if (coder && !name.includes("thinking")) entry.reasoning = false;
     if (vision) entry.input = ["text", "image"];
     return entry;
   }

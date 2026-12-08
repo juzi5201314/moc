@@ -1,16 +1,20 @@
-// 模型详情编辑子视图（General / Compat / Params）与通配模型默认规则视图（[defaults.models]）。
+// 模型详情编辑子视图（General / Compat / Params & Headers）与通配模型默认规则视图（[defaults.models]）。
+// - 支持原地点击直接重命名现有模型 ID / 通配规则，并实时提示受影响的角色/Fusion 引用；
+// - General 按「定位与能力 / 上下文与输出 / 计费」三张轻卡组织，关闭思考时自动折叠 Thinking Levels；
+// - Compat 按语义分为 Request & Output、Tools & Schema、Reasoning & Thinking 三组。
 
 import {
   ArrowLeftIcon,
   CopyIcon,
   ImageIcon,
+  MessageSquareIcon,
   PencilIcon,
   PlusIcon,
-  SparklesIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { IconButton } from "@/components/common/icon-button";
+import { DrillView, FadePresence, FoldPanel } from "@/components/common/motion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,10 +23,15 @@ import { useT } from "@/lib/i18n";
 import { compactTokens } from "@/lib/models";
 import { nextCopyId } from "@/lib/provider-presets";
 import { getPath, setPath } from "@/lib/settings-doc";
-import { cn } from "@/lib/utils";
 import type { ConfigField, SettingsDocument } from "@/protocol/types";
-import { FieldList, FieldRow } from "./field";
+import { FieldRow, fieldValues, SettingRow } from "./field";
 import { KeyValueEditor, RequestParamsEditor } from "./provider-widgets";
+import {
+  InlineEditableTitle,
+  SegmentedControl,
+  SlidingTabs,
+  type TabItem,
+} from "./settings-controls";
 import { useSettings, writeField, writeSettings, writeSettingsWithUndo } from "./settings-store";
 
 type Json = Record<string, unknown>;
@@ -30,6 +39,30 @@ type ModelTab = "general" | "compat" | "params";
 
 function isObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const COMPAT_REQUEST_KEYS = new Set([
+  "max_request_bytes",
+  "max_output_tokens_field",
+  "supports_stop",
+  "supports_prompt_cache_key",
+  "developer_role",
+  "response_format_dialect",
+]);
+
+const COMPAT_TOOL_KEYS = new Set([
+  "tool_choice_dialect",
+  "tool_schema_dialect",
+  "parallel_tool_calls",
+  "requires_assistant_content_for_tool_calls",
+]);
+
+function compatGroupKey(field: ConfigField, prefixLen: number): "request" | "tools" | "reasoning" {
+  const sub = field.path.slice(prefixLen);
+  const leaf = sub[0] === "compat" ? sub[1] : sub[0];
+  if (leaf && COMPAT_REQUEST_KEYS.has(leaf)) return "request";
+  if (leaf && COMPAT_TOOL_KEYS.has(leaf)) return "tools";
+  return "reasoning";
 }
 
 /** 独立全宽的模型编辑器：用于供应商下的具体模型，也复用于 `[defaults.models."pattern"]`。 */
@@ -40,6 +73,9 @@ export function ModelEditor({
   subtitle,
   inherited,
   siblingIds,
+  renameLabel,
+  renameDisabledReason,
+  affectedRefs,
   onBack,
   onCloned,
   onRename,
@@ -52,6 +88,9 @@ export function ModelEditor({
   subtitle?: string;
   inherited: boolean;
   siblingIds: string[];
+  renameLabel?: string;
+  renameDisabledReason?: string;
+  affectedRefs?: string[];
   onBack: () => void;
   onCloned?: (newId: string) => void;
   onRename?: (nextId: string) => Promise<boolean>;
@@ -62,9 +101,6 @@ export function ModelEditor({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [cloning, setCloning] = useState(false);
   const [cloneName, setCloneName] = useState("");
-  const [renaming, setRenaming] = useState(false);
-  const [renameDraft, setRenameDraft] = useState("");
-  const [renameBusy, setRenameBusy] = useState(false);
 
   const model = getPath(doc.effective, basePath);
   const info = isObject(model) ? model : {};
@@ -72,6 +108,8 @@ export function ModelEditor({
   const explicit = explicitObj !== undefined;
   const enabled = info.enabled !== false;
   const imageGen = info.image_gen === true;
+  // 现代模型默认开启思考；仅当显式或有效值为 false 时才收起 Thinking Levels。
+  const reasoningEnabled = info.reasoning !== false;
   const isProviderModel = basePath[0] === "providers";
   const prefixLen = basePath.length;
 
@@ -84,15 +122,36 @@ export function ModelEditor({
     [doc.fields, basePath, prefixLen],
   );
 
-  const { generalFields, compatFields, paramFields, rawParamFields, headersField } = useMemo(() => {
-    const general: ConfigField[] = [];
-    const compat: ConfigField[] = [];
+  const {
+    generalByKey,
+    extraGeneral,
+    compatGroups,
+    compatCount,
+    paramFields,
+    rawParamFields,
+    headersField,
+  } = useMemo(() => {
+    const byKey = new Map<string, ConfigField>();
+    const knownGeneral = new Set([
+      "image_gen",
+      "context_window",
+      "max_output_tokens",
+      "reasoning",
+      "thinking_levels",
+      "input",
+      "fast_mode",
+      "pricing",
+    ]);
+    const extra: ConfigField[] = [];
+    const requestCompat: ConfigField[] = [];
+    const toolCompat: ConfigField[] = [];
+    const reasoningCompat: ConfigField[] = [];
     const params: ConfigField[] = [];
     const rawParams: ConfigField[] = [];
     let headers: ConfigField | undefined;
+
     for (const field of allFields) {
       const sub = field.path.slice(prefixLen);
-      // `enabled` 已放在模型顶栏开关中，不再在表单里重复一行。
       if (sub.length === 1 && sub[0] === "enabled") continue;
       if (sub[0] === "compat") {
         if (sub.length === 2 && sub[1] === "headers") {
@@ -103,22 +162,39 @@ export function ModelEditor({
         } else if (sub.length > 2 && (sub[1] === "extra_body" || sub[1] === "headers")) {
           params.push(field);
         } else {
-          compat.push(field);
+          const bucket = compatGroupKey(field, prefixLen);
+          if (bucket === "request") requestCompat.push(field);
+          else if (bucket === "tools") toolCompat.push(field);
+          else reasoningCompat.push(field);
         }
       } else if (field.advanced) {
-        compat.push(field);
+        const bucket = compatGroupKey(field, prefixLen);
+        if (bucket === "request") requestCompat.push(field);
+        else if (bucket === "tools") toolCompat.push(field);
+        else reasoningCompat.push(field);
+      } else if (sub.length === 1 && knownGeneral.has(sub[0])) {
+        byKey.set(sub[0], field);
       } else {
-        general.push(field);
+        extra.push(field);
       }
     }
+
+    const groups = [
+      { id: "request", title: t("sp.compat_request"), fields: requestCompat },
+      { id: "tools", title: t("sp.compat_tools"), fields: toolCompat },
+      { id: "reasoning", title: t("sp.compat_reasoning"), fields: reasoningCompat },
+    ].filter((g) => g.fields.length > 0);
+
     return {
-      generalFields: general,
-      compatFields: compat,
+      generalByKey: byKey,
+      extraGeneral: extra,
+      compatGroups: groups,
+      compatCount: requestCompat.length + toolCompat.length + reasoningCompat.length,
       paramFields: params,
       rawParamFields: rawParams,
       headersField: headers,
     };
-  }, [allFields, prefixLen]);
+  }, [allFields, prefixLen, t]);
 
   const configuredParamCount = useMemo(
     () =>
@@ -141,24 +217,6 @@ export function ModelEditor({
     if (ok) onDeleted();
   };
 
-  const renameTrimmed = renameDraft.trim();
-  const renameDuplicate = renameTrimmed !== title && siblingIds.includes(renameTrimmed);
-
-  const handleRename = async () => {
-    if (!onRename || renameBusy || !renameTrimmed || renameDuplicate) return;
-    if (renameTrimmed === title) {
-      setRenaming(false);
-      return;
-    }
-    setRenameBusy(true);
-    const ok = await onRename(renameTrimmed);
-    setRenameBusy(false);
-    if (ok) {
-      setRenaming(false);
-      setRenameDraft("");
-    }
-  };
-
   const handleClone = async () => {
     const trimmed = cloneName.trim();
     if (!trimmed || siblingIds.includes(trimmed)) return;
@@ -179,19 +237,17 @@ export function ModelEditor({
     }
   };
 
-  const tabs: { id: ModelTab; label: string }[] = [
+  const tabs: TabItem<ModelTab>[] = [
     { id: "general", label: t("sp.tab_general") },
-    ...(!imageGen && compatFields.length > 0
-      ? [{ id: "compat" as const, label: `${t("sp.tab_compat")} (${compatFields.length})` }]
+    ...(!imageGen && compatCount > 0
+      ? [{ id: "compat" as const, label: t("sp.tab_compat"), count: compatCount }]
       : []),
     ...(paramFields.length > 0 || rawParamFields.length > 0
       ? [
           {
             id: "params" as const,
-            label:
-              configuredParamCount > 0
-                ? `${t("sp.tab_params")} (${configuredParamCount})`
-                : t("sp.tab_params"),
+            label: t("sp.tab_params"),
+            count: configuredParamCount > 0 ? configuredParamCount : undefined,
           },
         ]
       : []),
@@ -199,24 +255,56 @@ export function ModelEditor({
 
   const activeTab: ModelTab = tabs.some((item) => item.id === tab) ? tab : "general";
 
+  const imageGenField = generalByKey.get("image_gen");
+  const contextField = generalByKey.get("context_window");
+  const maxOutField = generalByKey.get("max_output_tokens");
+  const reasoningField = generalByKey.get("reasoning");
+  const thinkingLevelsField = generalByKey.get("thinking_levels");
+  const inputField = generalByKey.get("input");
+  const fastModeField = generalByKey.get("fast_mode");
+  const pricingField = generalByKey.get("pricing");
+
+  const imageGenFallback = imageGenField ? fieldValues(doc, imageGenField.path).fallback : false;
+
+  const validateId = (next: string): string | null => {
+    if (!next) return t("sp.id_empty");
+    if (next !== title && siblingIds.includes(next)) return t("sp.exists");
+    return null;
+  };
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Button type="button" size="xs" variant="ghost" onClick={onBack} className="-ml-1.5">
+    <DrillView viewKey={`model:${basePath.join("/")}`} direction={1} className="space-y-5">
+      {/* 顶栏：返回 + 原地点击编辑 ID + 启用/克隆/删除 */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={onBack}
+            className="-ml-1.5 mt-0.5"
+          >
             <ArrowLeftIcon className="size-3.5" />
             {t("common.back")}
           </Button>
-          <span className="text-border-strong">/</span>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="truncate font-mono text-sm font-semibold text-foreground">{title}</h3>
-              {inherited && <Badge variant="secondary">Global</Badge>}
-              {!enabled && <Badge variant="secondary">{t("sp.disabled")}</Badge>}
-              {imageGen && <Badge variant="brand">Image</Badge>}
-            </div>
-            {subtitle && <p className="truncate text-xs text-text-tertiary">{subtitle}</p>}
-          </div>
+          <span className="mt-1 text-border-strong">/</span>
+          <InlineEditableTitle
+            value={title}
+            subtitle={subtitle}
+            canEdit={Boolean(onRename)}
+            disabledReason={renameDisabledReason}
+            ariaLabel={renameLabel ?? t("sp.rename_model")}
+            validate={validateId}
+            affectedRefs={affectedRefs}
+            onCommit={async (next) => (onRename ? onRename(next) : false)}
+            badges={
+              <>
+                {inherited && <Badge variant="secondary">Global</Badge>}
+                {!enabled && <Badge variant="secondary">{t("sp.disabled")}</Badge>}
+                {imageGen && <Badge variant="brand">Image</Badge>}
+              </>
+            }
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -232,27 +320,11 @@ export function ModelEditor({
               />
             </div>
           )}
-          {onRename && (
-            <IconButton
-              label={t("sp.defaults_rename")}
-              size="sm"
-              active={renaming}
-              onClick={() => {
-                setCloning(false);
-                setConfirmDelete(false);
-                setRenameDraft(title);
-                setRenaming((prev) => !prev);
-              }}
-            >
-              <PencilIcon />
-            </IconButton>
-          )}
           <IconButton
             label={t("sp.clone_model")}
             size="sm"
             active={cloning}
             onClick={() => {
-              setRenaming(false);
               setConfirmDelete(false);
               setCloneName(nextCopyId(title, siblingIds));
               setCloning((prev) => !prev);
@@ -262,20 +334,19 @@ export function ModelEditor({
           </IconButton>
           {explicit &&
             (confirmDelete ? (
-              <div className="flex items-center gap-1">
+              <FadePresence show className="flex items-center gap-1">
                 <Button size="xs" variant="ghost" onClick={() => setConfirmDelete(false)}>
                   {t("common.cancel")}
                 </Button>
                 <Button size="xs" variant="destructive" onClick={() => void handleDelete()}>
                   {t("sp.confirm_delete")}
                 </Button>
-              </div>
+              </FadePresence>
             ) : (
               <IconButton
                 label={t("sp.remove_model")}
                 size="sm"
                 onClick={() => {
-                  setRenaming(false);
                   setCloning(false);
                   setConfirmDelete(true);
                 }}
@@ -286,36 +357,8 @@ export function ModelEditor({
         </div>
       </div>
 
-      {renaming && onRename && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-card p-3 ring-1 ring-inset ring-border-subtle">
-          <span className="text-xs text-muted-foreground">{t("sp.defaults_rename_as")}</span>
-          <Input
-            value={renameDraft}
-            onChange={(event) => setRenameDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Enter") void handleRename();
-              if (event.key === "Escape") setRenaming(false);
-            }}
-            aria-label={t("sp.defaults_rename")}
-            spellCheck={false}
-            className="h-7 min-w-44 flex-1 rounded-lg font-mono text-xs shadow-none"
-            autoFocus
-          />
-          <Button size="xs" variant="ghost" onClick={() => setRenaming(false)}>
-            {t("common.cancel")}
-          </Button>
-          <Button
-            size="xs"
-            disabled={renameBusy || !renameTrimmed || renameDuplicate}
-            onClick={() => void handleRename()}
-          >
-            {renameDuplicate ? t("sp.exists") : t("common.save")}
-          </Button>
-        </div>
-      )}
-
-      {cloning && (
+      {/* 克隆输入框（平滑折叠展开） */}
+      <FoldPanel open={cloning}>
         <div className="flex flex-wrap items-center gap-2 rounded-xl bg-card p-3 ring-1 ring-inset ring-border-subtle">
           <span className="text-xs text-muted-foreground">{t("sp.clone_as")}</span>
           <Input
@@ -340,57 +383,142 @@ export function ModelEditor({
             {t("sp.clone")}
           </Button>
         </div>
-      )}
+      </FoldPanel>
 
-      <div className="flex flex-wrap items-center gap-1 border-b border-border-subtle pb-2">
-        {tabs.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id)}
-            className={cn(
-              "h-7 rounded-md px-2.5 text-xs transition-colors",
-              activeTab === item.id
-                ? "bg-accent font-medium text-foreground"
-                : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+      <SlidingTabs value={activeTab} tabs={tabs} onChange={setTab} />
+
+      <div key={activeTab} className="moc-fade-in">
+        {activeTab === "general" && (
+          <div className="space-y-5">
+            {/* 1. 定位与能力 */}
+            {(imageGenField ||
+              inputField ||
+              reasoningField ||
+              thinkingLevelsField ||
+              fastModeField) && (
+              <section className="space-y-1.5">
+                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">
+                  {t("sp.group_capabilities")}
+                </h4>
+                <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+                  {imageGenField && (
+                    <SettingRow
+                      label={t("sp.model_mode")}
+                      description={t("sp.model_mode_desc")}
+                      title={imageGenField.path.join(".")}
+                      compactControl
+                    >
+                      <SegmentedControl
+                        value={imageGen ? "image" : "chat"}
+                        ariaLabel={t("sp.model_mode")}
+                        onChange={(next) => {
+                          const isImg = next === "image";
+                          const shouldClear = isImg === Boolean(imageGenFallback);
+                          void writeField(imageGenField.path, shouldClear ? undefined : isImg);
+                        }}
+                        options={[
+                          {
+                            value: "chat",
+                            label: t("sp.mode_chat"),
+                            icon: <MessageSquareIcon className="size-3.5" />,
+                          },
+                          {
+                            value: "image",
+                            label: t("sp.mode_image"),
+                            icon: <ImageIcon className="size-3.5" />,
+                          },
+                        ]}
+                      />
+                    </SettingRow>
+                  )}
+
+                  {!imageGen && inputField && <FieldRow field={inputField} doc={doc} />}
+                  {!imageGen && reasoningField && <FieldRow field={reasoningField} doc={doc} />}
+                  {!imageGen && thinkingLevelsField && (
+                    <FoldPanel open={reasoningEnabled}>
+                      <FieldRow field={thinkingLevelsField} doc={doc} />
+                    </FoldPanel>
+                  )}
+                  {!imageGen && fastModeField && <FieldRow field={fastModeField} doc={doc} />}
+                </div>
+              </section>
             )}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
 
-      {activeTab === "general" && (
-        <FieldList fields={generalFields} doc={doc} strip={prefixLen} showGroups={false} />
-      )}
+            {/* 2. 上下文与输出上限 */}
+            {!imageGen && (contextField || maxOutField) && (
+              <section className="space-y-1.5">
+                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">
+                  {t("sp.group_limits")}
+                </h4>
+                <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+                  {contextField && <FieldRow field={contextField} doc={doc} />}
+                  {maxOutField && <FieldRow field={maxOutField} doc={doc} />}
+                </div>
+              </section>
+            )}
 
-      {activeTab === "compat" && (
-        <FieldList fields={compatFields} doc={doc} strip={prefixLen} includeAdvanced />
-      )}
+            {/* 3. 计费单价 */}
+            {!imageGen && pricingField && (
+              <section className="space-y-1.5">
+                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">
+                  {t("sp.group_pricing")}
+                </h4>
+                <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+                  <FieldRow field={pricingField} doc={doc} />
+                </div>
+              </section>
+            )}
 
-      {activeTab === "params" && (
-        <div className="space-y-6">
-          {headersField && (
-            <section className="space-y-2">
-              <h4 className="text-xs font-medium text-text-tertiary">Headers</h4>
-              <div className="rounded-xl bg-card p-4 ring-1 ring-inset ring-border-subtle">
-                <KeyValueEditor
-                  path={headersField.path}
-                  explicit={getPath(doc.document, headersField.path)}
-                  fallback={getPath(doc.inherited, headersField.path)}
-                />
+            {/* 兜底：保留未来新增的其他 General 字段 */}
+            {!imageGen && extraGeneral.length > 0 && (
+              <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+                {extraGeneral.map((field) => (
+                  <FieldRow key={field.path.join("\0")} field={field} doc={doc} />
+                ))}
               </div>
-            </section>
-          )}
-          <RequestParamsEditor
-            fields={paramFields}
-            rawFields={rawParamFields}
-            doc={doc}
-            renderField={(field) => <FieldRow field={field} doc={doc} />}
-          />
-        </div>
-      )}
-    </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "compat" && (
+          <div className="space-y-5">
+            {compatGroups.map((group) => (
+              <section key={group.id} className="space-y-1.5">
+                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">{group.title}</h4>
+                <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+                  {group.fields.map((field) => (
+                    <FieldRow key={field.path.join("\0")} field={field} doc={doc} />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+
+        {activeTab === "params" && (
+          <div className="space-y-6">
+            {headersField && (
+              <section className="space-y-1.5">
+                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">Headers</h4>
+                <div className="rounded-xl bg-card p-4 ring-1 ring-inset ring-border-subtle">
+                  <KeyValueEditor
+                    path={headersField.path}
+                    explicit={getPath(doc.document, headersField.path)}
+                    fallback={getPath(doc.inherited, headersField.path)}
+                  />
+                </div>
+              </section>
+            )}
+            <RequestParamsEditor
+              fields={paramFields}
+              rawFields={rawParamFields}
+              doc={doc}
+              renderField={(field) => <FieldRow field={field} doc={doc} />}
+            />
+          </div>
+        )}
+      </div>
+    </DrillView>
   );
 }
 
@@ -458,6 +586,7 @@ export function ModelDefaultsView({ doc, onBack }: { doc: SettingsDocument; onBa
         subtitle={t("sp.defaults_rule_sub")}
         inherited={inherited}
         siblingIds={patterns}
+        renameLabel={t("sp.defaults_rename")}
         onBack={() => setEditing(null)}
         onCloned={(newId) => setEditing(newId)}
         onRename={canRename ? (next) => renameRule(resolvedEditing, next) : undefined}
@@ -469,12 +598,12 @@ export function ModelDefaultsView({ doc, onBack }: { doc: SettingsDocument; onBa
   const addRule = async () => {
     const trimmed = pattern.trim();
     if (!trimmed || patterns.includes(trimmed)) return;
+    // 默认模板已开启 reasoning = true，新建通配规则不再写入 reasoning: false。
     const ok = await writeSettings(
       (current) =>
         setPath(current, ["defaults", "models", trimmed], {
           context_window: 200_000,
           max_output_tokens: 32_000,
-          reasoning: false,
         }),
       t("sp.defaults_added", { pattern: trimmed }),
     );
@@ -512,7 +641,7 @@ export function ModelDefaultsView({ doc, onBack }: { doc: SettingsDocument; onBa
   };
 
   return (
-    <div className="space-y-5">
+    <DrillView viewKey="defaults:list" direction={1} className="space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
@@ -573,12 +702,12 @@ export function ModelDefaultsView({ doc, onBack }: { doc: SettingsDocument; onBa
           const ctx = typeof info.context_window === "number" ? info.context_window : undefined;
           const out =
             typeof info.max_output_tokens === "number" ? info.max_output_tokens : undefined;
-          const reasoning = info.reasoning === true;
+          const noThinking = info.reasoning === false;
           const vision = Array.isArray(info.input) && info.input.includes("image");
           return (
             <div
               key={pat}
-              className="flex items-center gap-2 px-3 py-2.5 transition-colors hover:bg-surface-hover"
+              className="group/rule flex items-center gap-2 px-3 py-2.5 transition-colors hover:bg-surface-hover"
             >
               <button
                 type="button"
@@ -590,7 +719,7 @@ export function ModelDefaultsView({ doc, onBack }: { doc: SettingsDocument; onBa
                 </span>
                 {!explicit && <Badge variant="secondary">Global</Badge>}
                 <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-text-tertiary">
-                  {reasoning && <SparklesIcon className="size-3.5" />}
+                  {noThinking && <Badge variant="secondary">{t("sp.no_thinking")}</Badge>}
                   {vision && <ImageIcon className="size-3.5" />}
                   {ctx && (
                     <span className="font-mono tabular-nums">
@@ -611,7 +740,7 @@ export function ModelDefaultsView({ doc, onBack }: { doc: SettingsDocument; onBa
                 </div>
               ) : (
                 (canRename || explicit) && (
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1 opacity-100 transition-opacity md:opacity-0 md:group-hover/rule:opacity-100 md:focus-within:opacity-100">
                     {canRename && (
                       <IconButton
                         label={t("sp.defaults_rename")}
@@ -667,6 +796,6 @@ export function ModelDefaultsView({ doc, onBack }: { doc: SettingsDocument; onBa
           )}
         </div>
       </div>
-    </div>
+    </DrillView>
   );
 }

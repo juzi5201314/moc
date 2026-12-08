@@ -889,6 +889,7 @@ export function RoleModelPicker({
   value,
   displayLabel,
   displayLevel,
+  muted,
   specials,
   preferOff,
   ariaLabel,
@@ -898,6 +899,8 @@ export function RoleModelPicker({
   value: string;
   displayLabel: string;
   displayLevel?: string;
+  /** 处于默认/未配置态时弱化主文字色，与显式配置清晰区隔。 */
+  muted?: boolean;
   specials?: SpecialModelOption[];
   preferOff?: boolean;
   ariaLabel?: string;
@@ -913,7 +916,10 @@ export function RoleModelPicker({
           size="sm"
           variant="secondary"
           aria-label={ariaLabel}
-          className="group/rmp h-8 w-full justify-between gap-2 rounded-lg bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent"
+          className={cn(
+            "group/rmp h-8 w-full justify-between gap-2 rounded-lg bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent",
+            (muted ?? !value) && "text-muted-foreground",
+          )}
         >
           <span className="min-w-0 truncate text-left">
             {displayLabel}

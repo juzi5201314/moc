@@ -1,9 +1,14 @@
-// 供应商与模型专用结构化控件：API Key 显隐与引用识别、Token 快捷输入、
-// 定价 4 格数字表单、思考等级芯片、端点选择器、键值表、按需添加 API 参数面板。
+// 供应商与模型专用结构化控件：
+// - ApiKeyInput：密钥显隐与 env:/! 引用识别；
+// - TokenCountEditor：Token 快捷预设与 k/m 紧凑回显；
+// - PricingEditor：定价 4 格紧凑数字表单；
+// - ThinkingLevelsEditor：一键开关思考等级胶囊 + 清晰默认等级切换 + 自定义等级；
+// - EndpointEditor：分段切换 Default / Azure / Vertex AI + FoldPanel 参数展开；
+// - KeyValueEditor：支持常规行式与 compactGrid 2 列网格（effort_map）；
+// - RequestParamsEditor：按需添加 API 参数面板。
 
 import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
+  CheckIcon,
   Code2Icon,
   EyeIcon,
   EyeOffIcon,
@@ -13,6 +18,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { FoldPanel } from "@/components/common/motion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,6 +41,7 @@ import {
 import { formatField, getPath, parseField } from "@/lib/settings-doc";
 import { cn } from "@/lib/utils";
 import type { ConfigField, SettingsDocument } from "@/protocol/types";
+import { SegmentedControl } from "./settings-controls";
 import { writeField } from "./settings-store";
 
 type Json = Record<string, unknown>;
@@ -184,7 +191,7 @@ export function TokenCountEditor({
   };
 
   const fallbackText = typeof fallback === "number" ? String(fallback) : "";
-  const placeholder = fallbackText ? t("sf.default_of", { value: fallbackText }) : t("sf.unset");
+  const placeholder = fallbackText || t("sf.unset");
 
   return (
     <div className="space-y-1.5">
@@ -223,10 +230,16 @@ export function TokenCountEditor({
               <button
                 key={preset.label}
                 type="button"
+                aria-pressed={active}
                 onClick={() => {
                   setDraft(String(preset.value));
                   onError(null);
-                  if (explicit !== preset.value) void writeField(field.path, preset.value);
+                  const shouldClear = preset.value === fallback;
+                  if (shouldClear && explicit !== undefined) {
+                    void writeField(field.path, undefined);
+                  } else if (!shouldClear && explicit !== preset.value) {
+                    void writeField(field.path, preset.value);
+                  }
                 }}
                 className={cn(
                   "rounded-md px-1.5 py-0.5 font-mono text-2xs transition-colors",
@@ -356,7 +369,7 @@ export function PricingEditor({
   );
 }
 
-// ---------- Thinking Levels 可勾选芯片 + 排序 + 自定义等级 ----------
+// ---------- Thinking Levels 现代可切换胶囊 + 极简默认等级切换 + 自定义等级 ----------
 
 export function ThinkingLevelsEditor({
   path,
@@ -371,12 +384,20 @@ export function ThinkingLevelsEditor({
 }) {
   const t = useT();
   const [custom, setCustom] = useState("");
+  const [addingCustom, setAddingCustom] = useState(false);
+
   const current: string[] = useMemo(() => {
     const raw = explicit ?? fallback;
     if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === "string");
     return [...BUILTIN_THINKING_LEVELS];
   }, [explicit, fallback]);
-  const isDefault = explicit === undefined;
+
+  const builtinSet = useMemo(() => new Set<string>(BUILTIN_THINKING_LEVELS), []);
+  const customLevels = useMemo(
+    () => current.filter((lvl) => !builtinSet.has(lvl)),
+    [current, builtinSet],
+  );
+  const defaultLevel = current[0] ?? "low";
 
   const save = (next: string[]) => {
     onError(null);
@@ -393,130 +414,163 @@ export function ThinkingLevelsEditor({
   const toggle = (level: string) => {
     if (current.includes(level)) {
       const next = current.filter((item) => item !== level);
-      if (next.length === 0) {
-        void writeField(path, undefined);
-      } else {
-        save(next);
-      }
+      if (next.length === 0) void writeField(path, undefined);
+      else save(next);
     } else {
       save([...current, level]);
     }
   };
 
-  const move = (index: number, delta: number) => {
-    const target = index + delta;
-    if (target < 0 || target >= current.length) return;
-    const next = [...current];
-    const [item] = next.splice(index, 1);
-    next.splice(target, 0, item);
-    save(next);
+  const setAsDefault = (level: string) => {
+    if (!current.includes(level) || current[0] === level) return;
+    save([level, ...current.filter((item) => item !== level)]);
   };
 
   const addCustom = () => {
     const trimmed = custom.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      setAddingCustom(false);
+      return;
+    }
     if (!isValidCustomThinkingLevel(trimmed)) {
       onError(t("sp.thinking_level_invalid"));
       return;
     }
     if (current.includes(trimmed)) {
       setCustom("");
+      setAddingCustom(false);
       return;
     }
     onError(null);
     setCustom("");
+    setAddingCustom(false);
     save([...current, trimmed]);
   };
-
-  const inactiveBuiltins = BUILTIN_THINKING_LEVELS.filter((lvl) => !current.includes(lvl));
 
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center gap-1.5">
-        {current.map((level, index) => (
-          <span
-            key={level}
-            className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2 font-mono text-xs text-foreground"
-          >
-            <span>{level}</span>
-            {index === 0 && (
-              <span className="text-2xs font-sans text-brand">{t("sp.level_default")}</span>
-            )}
-            {current.length > 1 && (
-              <span className="ml-0.5 inline-flex items-center">
-                <button
-                  type="button"
-                  disabled={index === 0}
-                  onClick={() => move(index, -1)}
-                  className="rounded p-0.5 text-text-tertiary hover:text-foreground disabled:opacity-25"
-                  aria-label={t("sp.move_left")}
-                >
-                  <ArrowLeftIcon className="size-3" />
-                </button>
-                <button
-                  type="button"
-                  disabled={index === current.length - 1}
-                  onClick={() => move(index, 1)}
-                  className="rounded p-0.5 text-text-tertiary hover:text-foreground disabled:opacity-25"
-                  aria-label={t("sp.move_right")}
-                >
-                  <ArrowRightIcon className="size-3" />
-                </button>
-              </span>
-            )}
+        {BUILTIN_THINKING_LEVELS.map((level) => {
+          const active = current.includes(level);
+          const isDef = active && level === defaultLevel;
+          return (
             <button
+              key={level}
               type="button"
+              aria-pressed={active}
               onClick={() => toggle(level)}
-              className="rounded p-0.5 text-text-tertiary hover:text-foreground"
-              aria-label={t("sp.remove_model")}
+              className={cn(
+                "inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 font-mono text-xs transition-colors",
+                active
+                  ? "bg-accent font-medium text-foreground"
+                  : "text-text-tertiary ring-1 ring-inset ring-border-subtle hover:bg-surface-hover hover:text-foreground",
+              )}
             >
-              <XIcon className="size-3" />
+              {active && <CheckIcon className="size-3 text-muted-foreground" />}
+              <span>{level}</span>
+              {isDef && (
+                <span
+                  className="size-1.5 rounded-full bg-brand"
+                  title={t("sp.level_default")}
+                  aria-hidden="true"
+                />
+              )}
             </button>
-          </span>
-        ))}
-        {isDefault && (
-          <span className="text-2xs text-text-tertiary">{t("sp.thinking_default_hint")}</span>
+          );
+        })}
+
+        {customLevels.map((level) => {
+          const isDef = level === defaultLevel;
+          return (
+            <span
+              key={level}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2 font-mono text-xs font-medium text-foreground"
+            >
+              <span>{level}</span>
+              {isDef && (
+                <span
+                  className="size-1.5 rounded-full bg-brand"
+                  title={t("sp.level_default")}
+                  aria-hidden="true"
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => toggle(level)}
+                className="rounded p-0.5 text-text-tertiary transition-colors hover:text-destructive"
+                aria-label={`${t("sp.remove_model")} ${level}`}
+              >
+                <XIcon className="size-3" />
+              </button>
+            </span>
+          );
+        })}
+
+        {addingCustom ? (
+          <div className="inline-flex items-center gap-1">
+            <Input
+              value={custom}
+              onChange={(event) => setCustom(event.target.value)}
+              onBlur={() => {
+                if (!custom.trim()) setAddingCustom(false);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  addCustom();
+                }
+                if (event.key === "Escape") {
+                  setCustom("");
+                  setAddingCustom(false);
+                  onError(null);
+                }
+              }}
+              placeholder={t("sp.custom_level_ph")}
+              spellCheck={false}
+              autoFocus
+              className="h-7 w-28 rounded-lg font-mono text-xs shadow-none"
+            />
+            <Button type="button" size="xs" variant="secondary" onClick={addCustom}>
+              {t("common.add")}
+            </Button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setAddingCustom(true)}
+            className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground"
+          >
+            <PlusIcon className="size-3" />
+            <span>{t("sp.custom_level_btn")}</span>
+          </button>
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {inactiveBuiltins.map((level) => (
-          <button
-            key={level}
-            type="button"
-            onClick={() => toggle(level)}
-            className="inline-flex h-7 items-center gap-1 rounded-lg px-2 font-mono text-xs text-muted-foreground ring-1 ring-inset ring-border-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
-          >
-            <PlusIcon className="size-3" />
-            {level}
-          </button>
-        ))}
-        <div className="inline-flex items-center gap-1">
-          <Input
-            value={custom}
-            onChange={(event) => setCustom(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                addCustom();
-              }
-            }}
-            placeholder={t("sp.custom_level_ph")}
-            spellCheck={false}
-            className="h-7 w-32 rounded-lg font-mono text-xs shadow-none"
-          />
-          {custom.trim() && (
-            <Button type="button" size="xs" variant="ghost" onClick={addCustom}>
-              {t("common.add")}
-            </Button>
-          )}
+      {current.length > 1 && (
+        <div className="flex items-center gap-2 text-2xs text-text-tertiary">
+          <span>{t("sp.default_level_label")}</span>
+          <Select value={defaultLevel} onValueChange={setAsDefault}>
+            <SelectTrigger
+              aria-label={t("sp.default_level_label")}
+              className="h-6.5 w-auto min-w-24 rounded-md border-0 bg-accent/60 px-2 font-mono text-2xs text-foreground shadow-none hover:bg-accent"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {current.map((level) => (
+                <SelectItem key={level} value={level} className="font-mono text-xs">
+                  {level}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-      </div>
+      )}
     </div>
   );
 }
 
-// ---------- Endpoint 选择器（Default / Azure OpenAI / Google Vertex AI） ----------
+// ---------- Endpoint 选择器（Default / Azure / Vertex AI 分段 + FoldPanel 展开） ----------
 
 function isValidVertexSegment(value: string): boolean {
   return Boolean(value) && !/[\s/]/.test(value);
@@ -567,10 +621,9 @@ export function EndpointEditor({
     if (currentLocation) setLocation(currentLocation);
   }, [currentLocation]);
 
-  const selectMode = (mode: string) => {
+  const selectMode = (mode: "default" | "azure" | "vertex") => {
     onError(null);
     if (mode === "default") {
-      // 上层继承值是 Azure 或 VertexAi 时需显式写入 "Default" 才能覆盖；否则删键回落默认即可。
       const fallbackIsCustom =
         isObject(fallback) && (isObject(fallback.Azure) || isObject(fallback.VertexAi));
       void writeField(path, fallbackIsCustom ? "Default" : undefined);
@@ -614,22 +667,23 @@ export function EndpointEditor({
     }
   };
 
-  const modeValue = isAzure ? "azure" : isVertex ? "vertex" : "default";
+  const modeValue: "default" | "azure" | "vertex" = isAzure
+    ? "azure"
+    : isVertex
+      ? "vertex"
+      : "default";
   const allowVertex = api === "gemini_generate_content" || isVertex;
 
+  const modeOptions: { value: "default" | "azure" | "vertex"; label: string }[] = [
+    { value: "default", label: t("common.default") },
+    { value: "azure", label: "Azure" },
+    ...(allowVertex ? [{ value: "vertex" as const, label: "Vertex AI" }] : []),
+  ];
+
   return (
-    <div className="space-y-2">
-      <Select value={modeValue} onValueChange={selectMode}>
-        <SelectTrigger size="sm" className="h-8 w-full rounded-lg text-ui shadow-none">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="default">{t("common.default")}</SelectItem>
-          <SelectItem value="azure">Azure OpenAI</SelectItem>
-          {allowVertex && <SelectItem value="vertex">Google Vertex AI</SelectItem>}
-        </SelectContent>
-      </Select>
-      {isAzure && (
+    <div className="flex flex-col items-end gap-2">
+      <SegmentedControl value={modeValue} options={modeOptions} onChange={selectMode} />
+      <FoldPanel open={isAzure} className="w-full">
         <div className="flex items-center gap-2">
           <span className="shrink-0 font-mono text-2xs text-text-tertiary">api_version</span>
           <Input
@@ -644,8 +698,8 @@ export function EndpointEditor({
             className="h-8 rounded-lg font-mono text-xs shadow-none"
           />
         </div>
-      )}
-      {isVertex && (
+      </FoldPanel>
+      <FoldPanel open={isVertex} className="w-full">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="flex items-center gap-2">
             <span className="shrink-0 font-mono text-2xs text-text-tertiary">project</span>
@@ -676,7 +730,7 @@ export function EndpointEditor({
             />
           </div>
         </div>
-      )}
+      </FoldPanel>
     </div>
   );
 }
@@ -723,6 +777,7 @@ export function KeyValueEditor({
   keyPlaceholder,
   valuePlaceholder,
   allowCustom = true,
+  compactGrid = false,
 }: {
   path: string[];
   explicit: unknown;
@@ -731,6 +786,8 @@ export function KeyValueEditor({
   keyPlaceholder?: string;
   valuePlaceholder?: string;
   allowCustom?: boolean;
+  /** 固定键表采用紧凑 2 列网格排布（如 effort_map），大幅压缩垂直占用。 */
+  compactGrid?: boolean;
 }) {
   const t = useT();
   const initial = useMemo(() => objectToRows(explicit, fixedKeys), [explicit, fixedKeys]);
@@ -771,69 +828,67 @@ export function KeyValueEditor({
       {rows.length === 0 && !allowCustom && (
         <p className="text-xs text-text-tertiary">{t("sf.unset")}</p>
       )}
-      {rows.map((row) => {
-        const rawInherited = fallbackObj[row.key];
-        const inheritedVal = typeof rawInherited === "string" ? rawInherited : undefined;
-        return (
-          <div key={row.id} className="flex items-center gap-2">
-            {row.fixed ? (
-              <span className="w-24 shrink-0 truncate font-mono text-xs text-muted-foreground">
-                {row.key}
-              </span>
-            ) : (
+      <div className={cn(compactGrid ? "grid grid-cols-1 gap-2 sm:grid-cols-2" : "space-y-2")}>
+        {rows.map((row) => {
+          const rawInherited = fallbackObj[row.key];
+          const inheritedVal = typeof rawInherited === "string" ? rawInherited : undefined;
+          return (
+            <div key={row.id} className="flex items-center gap-2">
+              {row.fixed ? (
+                <span className="w-18 shrink-0 truncate font-mono text-xs text-muted-foreground">
+                  {row.key}
+                </span>
+              ) : (
+                <Input
+                  value={row.key}
+                  onChange={(event) =>
+                    setRows((prev) =>
+                      prev.map((item) =>
+                        item.id === row.id ? { ...item, key: event.target.value } : item,
+                      ),
+                    )
+                  }
+                  onBlur={() => commit(rows)}
+                  placeholder={keyPlaceholder ?? "Header-Name"}
+                  spellCheck={false}
+                  className="h-8 w-44 shrink-0 rounded-lg font-mono text-xs shadow-none"
+                />
+              )}
               <Input
-                value={row.key}
+                value={row.value}
                 onChange={(event) =>
                   setRows((prev) =>
                     prev.map((item) =>
-                      item.id === row.id ? { ...item, key: event.target.value } : item,
+                      item.id === row.id ? { ...item, value: event.target.value } : item,
                     ),
                   )
                 }
                 onBlur={() => commit(rows)}
-                placeholder={keyPlaceholder ?? "Header-Name"}
-                spellCheck={false}
-                className="h-8 w-44 shrink-0 rounded-lg font-mono text-xs shadow-none"
-              />
-            )}
-            <Input
-              value={row.value}
-              onChange={(event) =>
-                setRows((prev) =>
-                  prev.map((item) =>
-                    item.id === row.id ? { ...item, value: event.target.value } : item,
-                  ),
-                )
-              }
-              onBlur={() => commit(rows)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") event.currentTarget.blur();
-              }}
-              placeholder={
-                inheritedVal
-                  ? t("sf.default_of", { value: inheritedVal })
-                  : (valuePlaceholder ?? t("sf.unset"))
-              }
-              spellCheck={false}
-              className="h-8 min-w-0 flex-1 rounded-lg font-mono text-xs shadow-none"
-            />
-            {!row.fixed && (
-              <button
-                type="button"
-                onClick={() => {
-                  const next = rows.filter((item) => item.id !== row.id);
-                  setRows(next);
-                  commit(next);
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
                 }}
-                className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-hover hover:text-destructive"
-                aria-label={t("sp.remove_model")}
-              >
-                <Trash2Icon className="size-3.5" />
-              </button>
-            )}
-          </div>
-        );
-      })}
+                placeholder={inheritedVal ?? valuePlaceholder ?? "—"}
+                spellCheck={false}
+                className="h-8 min-w-0 flex-1 rounded-lg font-mono text-xs shadow-none"
+              />
+              {!row.fixed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = rows.filter((item) => item.id !== row.id);
+                    setRows(next);
+                    commit(next);
+                  }}
+                  className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-hover hover:text-destructive"
+                  aria-label={t("sp.remove_model")}
+                >
+                  <Trash2Icon className="size-3.5" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
       {allowCustom && (
         <div className="flex items-center gap-2">
           <Input
@@ -872,7 +927,7 @@ export function KeyValueEditor({
   );
 }
 
-// ---------- 按需添加 API 请求参数编辑器（替代 40+ 空框瀑布流） ----------
+// ---------- 按需添加 API 请求参数编辑器 ----------
 
 function fieldPathKey(field: ConfigField): string {
   return field.path.join(".");
@@ -884,9 +939,7 @@ export function RequestParamsEditor({
   doc,
   renderField,
 }: {
-  /** 结构化 API 请求参数字段（`extra_body.*` / `headers.*`）。 */
   fields: ConfigField[];
-  /** 原始 JSON 容器字段（`extra_body` / `headers`），供 Raw JSON 视图切换。 */
   rawFields: ConfigField[];
   doc: SettingsDocument;
   renderField: (field: ConfigField) => React.ReactNode;

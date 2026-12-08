@@ -17,7 +17,7 @@ import { Kbd } from "@/components/common/icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 import { modelName, parseSelector } from "@/lib/models";
 import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 import { type DetailLevel, LEVEL_LABEL } from "@/lib/tool-view";
@@ -47,8 +47,9 @@ import {
 } from "@/store/prefs";
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
-import { FieldRow, fieldValues, SettingRow } from "./field";
+import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { FontPicker } from "./font-picker";
+import { SegmentedControl } from "./settings-controls";
 import { useSettings, writeField } from "./settings-store";
 
 const DETAIL_OPTIONS = (["hidden", "brief", "full"] as const).map((value) => ({
@@ -81,39 +82,6 @@ export function Card({ children, className }: { children: ReactNode; className?:
   );
 }
 
-function Segmented<T extends string>({
-  value,
-  options,
-  onChange,
-}: {
-  value: T;
-  options: { value: T; label: string; icon?: ReactNode }[];
-  onChange: (value: T) => void;
-}) {
-  return (
-    <div className="flex w-fit max-w-full flex-wrap gap-0.5 md:ml-auto">
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          onClick={() => {
-            if (option.value !== value) onChange(option.value);
-          }}
-          className={cn(
-            "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors",
-            value === option.value
-              ? "bg-accent text-foreground"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {option.icon}
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function PixelStepper({
   value,
   min,
@@ -131,7 +99,7 @@ function PixelStepper({
 }) {
   const t = useT();
   return (
-    <div className="flex w-fit items-center gap-1 md:ml-auto">
+    <div className="flex w-fit items-center gap-1">
       {value !== defaultValue && (
         <button
           type="button"
@@ -173,14 +141,19 @@ function PixelStepper({
 export function GeneralSection() {
   const t = useT();
   const prefs = usePrefs();
+  const locale = useI18n((state) => state.locale);
   const server = useConnection((state) => state.server);
+  const online = useConnection((state) => state.status === "online");
   const cwd = useConnection((state) => state.config?.cwd);
   const globalDoc = useSettings((state) => state.docs.global);
   const langField = globalDoc?.fields.find(
     (field) => field.path.length === 1 && field.path[0] === "language",
   );
   const langValues = globalDoc ? fieldValues(globalDoc, ["language"]) : null;
-  const langCurrent = String(langValues?.explicit ?? langValues?.fallback ?? "auto") || "auto";
+  const langCurrent = langField
+    ? String(langValues?.explicit ?? langValues?.fallback ?? "auto") || "auto"
+    : locale;
+  const showLanguageRow = Boolean(langField || (online && !globalDoc));
 
   const toggleNotify = async (on: boolean) => {
     if (!on) {
@@ -204,12 +177,13 @@ export function GeneralSection() {
 
   return (
     <div className="space-y-6">
-      <section className="space-y-2">
-        <h3 className="text-xs font-medium text-text-tertiary">{t("ss.appearance")}</h3>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t("ss.appearance")}</h3>
         <Card>
-          <SettingRow label={t("ss.theme")} description={t("ss.theme_desc")}>
-            <Segmented<Theme>
+          <SettingRow label={t("ss.theme")} description={t("ss.theme_desc")} compactControl>
+            <SegmentedControl<Theme>
               value={prefs.theme}
+              ariaLabel={t("ss.theme")}
               onChange={(theme) => prefs.set({ theme })}
               options={[
                 {
@@ -230,13 +204,15 @@ export function GeneralSection() {
               ]}
             />
           </SettingRow>
-          {globalDoc && langField && (
+          {showLanguageRow && (
             <SettingRow
-              label={langField.label || t("ss.language")}
-              description={langField.description || t("ss.language_desc")}
+              label={langField?.label || t("ss.language")}
+              description={langField?.description || t("ss.language_desc")}
+              compactControl
             >
-              <Segmented
+              <SegmentedControl
                 value={langCurrent}
+                ariaLabel={langField?.label || t("ss.language")}
                 onChange={(value) => void writeField(["language"], value, "global")}
                 options={[
                   { value: "auto", label: t("common.auto") },
@@ -262,7 +238,7 @@ export function GeneralSection() {
               onChange={(codeFontFamily) => prefs.set({ codeFontFamily })}
             />
           </SettingRow>
-          <SettingRow label={t("ss.font_size")} description={t("ss.font_size_desc")}>
+          <SettingRow label={t("ss.font_size")} description={t("ss.font_size_desc")} compactControl>
             <PixelStepper
               value={prefs.fontSize}
               min={MIN_FONT_SIZE}
@@ -272,7 +248,11 @@ export function GeneralSection() {
               onChange={(fontSize) => prefs.set({ fontSize })}
             />
           </SettingRow>
-          <SettingRow label={t("ss.code_font_size")} description={t("ss.code_font_size_desc")}>
+          <SettingRow
+            label={t("ss.code_font_size")}
+            description={t("ss.code_font_size_desc")}
+            compactControl
+          >
             <PixelStepper
               value={prefs.codeFontSize}
               min={MIN_CODE_FONT_SIZE}
@@ -282,9 +262,14 @@ export function GeneralSection() {
               onChange={(codeFontSize) => prefs.set({ codeFontSize })}
             />
           </SettingRow>
-          <SettingRow label={t("ss.chat_width")} description={t("ss.chat_width_desc")}>
-            <Segmented<ChatWidth>
+          <SettingRow
+            label={t("ss.chat_width")}
+            description={t("ss.chat_width_desc")}
+            compactControl
+          >
+            <SegmentedControl<ChatWidth>
               value={prefs.chatWidth}
+              ariaLabel={t("ss.chat_width")}
               onChange={(chatWidth) => prefs.set({ chatWidth })}
               options={[
                 { value: "standard", label: t("ss.chat_width_standard") },
@@ -293,41 +278,48 @@ export function GeneralSection() {
               ]}
             />
           </SettingRow>
-          <SettingRow label={t("ss.thinking")} description={t("ss.thinking_desc")}>
-            <Segmented<DetailLevel>
+          <SettingRow label={t("ss.thinking")} description={t("ss.thinking_desc")} compactControl>
+            <SegmentedControl<DetailLevel>
               value={prefs.thinkingDetail}
+              ariaLabel={t("ss.thinking")}
               onChange={(thinkingDetail) => prefs.set({ thinkingDetail })}
               options={DETAIL_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))}
             />
           </SettingRow>
-          <SettingRow label={t("ss.tool_display")} description={t("ss.tool_display_desc")}>
-            <Segmented<DetailLevel>
+          <SettingRow
+            label={t("ss.tool_display")}
+            description={t("ss.tool_display_desc")}
+            compactControl
+          >
+            <SegmentedControl<DetailLevel>
               value={prefs.toolDetail}
+              ariaLabel={t("ss.tool_display")}
               onChange={(toolDetail) => prefs.set({ toolDetail })}
               options={TOOL_DETAIL_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))}
             />
           </SettingRow>
-          <SettingRow label={t("ss.widgets")} description={t("ss.widgets_desc")}>
-            <div className="flex justify-end">
-              <Switch
-                aria-label={t("ss.widgets")}
-                checked={prefs.widgets}
-                onCheckedChange={(widgets) => prefs.set({ widgets })}
-              />
-            </div>
+          <SettingRow label={t("ss.widgets")} description={t("ss.widgets_desc")} compactControl>
+            <Switch
+              aria-label={t("ss.widgets")}
+              checked={prefs.widgets}
+              onCheckedChange={(widgets) => prefs.set({ widgets })}
+            />
           </SettingRow>
-          <SettingRow label={t("ss.sketches")} description={t("ss.sketches_desc")}>
-            <div className="flex justify-end">
-              <Switch
-                aria-label={t("ss.sketches")}
-                checked={prefs.sketches}
-                onCheckedChange={(sketches) => prefs.set({ sketches })}
-              />
-            </div>
+          <SettingRow label={t("ss.sketches")} description={t("ss.sketches_desc")} compactControl>
+            <Switch
+              aria-label={t("ss.sketches")}
+              checked={prefs.sketches}
+              onCheckedChange={(sketches) => prefs.set({ sketches })}
+            />
           </SettingRow>
-          <SettingRow label={t("ss.sketch_style")} description={t("ss.sketch_style_desc")}>
-            <Segmented
+          <SettingRow
+            label={t("ss.sketch_style")}
+            description={t("ss.sketch_style_desc")}
+            compactControl
+          >
+            <SegmentedControl
               value={prefs.sketchStyle}
+              ariaLabel={t("ss.sketch_style")}
               onChange={(sketchStyle) => prefs.set({ sketchStyle })}
               options={[
                 { value: "hand_drawn", label: t("sk.style_hand") },
@@ -339,12 +331,17 @@ export function GeneralSection() {
         </Card>
       </section>
 
-      <section className="space-y-2">
-        <h3 className="text-xs font-medium text-text-tertiary">{t("ss.interaction")}</h3>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t("ss.interaction")}</h3>
         <Card>
-          <SettingRow label={t("ss.running_enter")} description={t("ss.running_enter_desc")}>
-            <Segmented
+          <SettingRow
+            label={t("ss.running_enter")}
+            description={t("ss.running_enter_desc")}
+            compactControl
+          >
+            <SegmentedControl
               value={prefs.runningEnter}
+              ariaLabel={t("ss.running_enter")}
               onChange={(runningEnter) => prefs.set({ runningEnter })}
               options={[
                 { value: "steer", label: t("q.steer") },
@@ -352,27 +349,29 @@ export function GeneralSection() {
               ]}
             />
           </SettingRow>
-          <SettingRow label={t("ss.queue_on_enter")} description={t("ss.queue_on_enter_desc")}>
-            <div className="flex justify-end">
-              <Switch
-                checked={prefs.queueOnEnter}
-                onCheckedChange={(queueOnEnter) => prefs.set({ queueOnEnter })}
-              />
-            </div>
+          <SettingRow
+            label={t("ss.queue_on_enter")}
+            description={t("ss.queue_on_enter_desc")}
+            compactControl
+          >
+            <Switch
+              aria-label={t("ss.queue_on_enter")}
+              checked={prefs.queueOnEnter}
+              onCheckedChange={(queueOnEnter) => prefs.set({ queueOnEnter })}
+            />
           </SettingRow>
-          <SettingRow label={t("ss.notify")} description={t("ss.notify_desc")}>
-            <div className="flex justify-end">
-              <Switch
-                checked={prefs.notify}
-                onCheckedChange={(value) => void toggleNotify(value)}
-              />
-            </div>
+          <SettingRow label={t("ss.notify")} description={t("ss.notify_desc")} compactControl>
+            <Switch
+              aria-label={t("ss.notify")}
+              checked={prefs.notify}
+              onCheckedChange={(value) => void toggleNotify(value)}
+            />
           </SettingRow>
         </Card>
       </section>
 
-      <section className="space-y-2">
-        <h3 className="text-xs font-medium text-text-tertiary">{t("ss.about")}</h3>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t("ss.about")}</h3>
         <Card className="py-1">
           <InfoRow
             label={t("ss.server")}
@@ -427,7 +426,7 @@ export function ShortcutsSection() {
 
 // ---------- 模型角色 ----------
 
-/** 模型 selector 编辑器：复用聊天栏可搜索模型弹窗，支持角色特殊选项与思考强度选择。 */
+/** 模型 selector 编辑器：清晰区分未设置、继承与显式指定模型，消除冗余 Reset 与文本截断。 */
 export function ModelSelectorRow({
   field,
   doc,
@@ -439,6 +438,7 @@ export function ModelSelectorRow({
   label?: string;
 }) {
   const t = useT();
+  const scope = useSettings((state) => state.scope);
   const models = useConnection(selectModels);
   const { explicit, fallback } = fieldValues(doc, field.path);
   const selector = typeof explicit === "string" ? explicit : "";
@@ -447,34 +447,64 @@ export function ModelSelectorRow({
   const explorer = field.path[1] === "roles" && field.path[2] === "explore";
   const browserRole = field.path[1] === "roles" && field.path[2] === "browser";
   const titleRole = field.path[1] === "roles" && field.path[2] === "title";
+  const isFusion = field.path[1] === "fusion";
 
-  let fallbackLabel = t("common.default");
-  if ((explorer || browserRole) && fallbackText === "inherit")
-    fallbackLabel = t("ss.inherit_parent");
-  else if (explorer && fallbackText === "none") fallbackLabel = t("ss.inherit_none_explorer");
-  else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.inherit_none_browser");
-  else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.inherit_title_main");
-  else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.inherit_title_local");
-  else if (fallbackText) fallbackLabel = t("ss.default_model", { model: modelName(fallbackText) });
+  let fallbackLabel = isFusion ? t("sf.unset") : t("common.default");
+  if ((explorer || browserRole) && fallbackText === "inherit") fallbackLabel = t("ss.use_parent");
+  else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
+  else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.disable_browser");
+  else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.title_inherit");
+  else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.title_local");
+  else if (fallbackText) fallbackLabel = modelName(fallbackText);
 
   const specials: SpecialModelOption[] = [
-    { value: "", label: fallbackLabel, keywords: ["default"] },
+    { value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] },
   ];
   if (explorer) {
-    specials.push(
-      { value: "inherit", label: t("ss.use_parent"), keywords: ["inherit", "parent"] },
-      { value: "none", label: t("ss.disable_explorer"), keywords: ["none", "disable"] },
-    );
+    if (fallbackText !== "inherit") {
+      specials.push({
+        value: "inherit",
+        label: t("ss.use_parent"),
+        keywords: ["inherit", "parent"],
+      });
+    }
+    if (fallbackText !== "none") {
+      specials.push({
+        value: "none",
+        label: t("ss.disable_explorer"),
+        keywords: ["none", "disable"],
+      });
+    }
   } else if (browserRole) {
-    specials.push(
-      { value: "inherit", label: t("ss.use_parent"), keywords: ["inherit", "parent"] },
-      { value: "none", label: t("ss.disable_browser"), keywords: ["none", "disable"] },
-    );
+    if (fallbackText !== "inherit") {
+      specials.push({
+        value: "inherit",
+        label: t("ss.use_parent"),
+        keywords: ["inherit", "parent"],
+      });
+    }
+    if (fallbackText !== "none") {
+      specials.push({
+        value: "none",
+        label: t("ss.disable_browser"),
+        keywords: ["none", "disable"],
+      });
+    }
   } else if (titleRole) {
-    specials.push(
-      { value: "inherit", label: t("ss.title_inherit"), keywords: ["inherit", "main"] },
-      { value: "local", label: t("ss.title_local"), keywords: ["local", "heuristic"] },
-    );
+    if (fallbackText !== "inherit") {
+      specials.push({
+        value: "inherit",
+        label: t("ss.title_inherit"),
+        keywords: ["inherit", "main"],
+      });
+    }
+    if (fallbackText !== "local") {
+      specials.push({
+        value: "local",
+        label: t("ss.title_local"),
+        keywords: ["local", "heuristic"],
+      });
+    }
   }
 
   let displayLabel: string;
@@ -498,22 +528,27 @@ export function ModelSelectorRow({
     displayLabel = t("ss.not_found", { id: parsed.id });
   }
 
-  const write = (next: string) => void writeField(field.path, next ? next : undefined);
+  const write = (next: string) => {
+    const shouldClear = !next || (scope === "global" && next === fallbackText);
+    void writeField(field.path, shouldClear ? undefined : next);
+  };
 
   const rowLabel = label ?? field.label;
+  const overridden = isFieldOverridden(explicit, fallback, scope);
 
   return (
     <SettingRow
       label={rowLabel}
       description={field.description}
       title={field.path.join(".")}
-      overridden={explicit !== undefined}
+      overridden={overridden}
       onReset={() => write("")}
     >
       <RoleModelPicker
         value={selector}
         displayLabel={displayLabel}
         displayLevel={displayLevel}
+        muted={!overridden}
         specials={specials}
         preferOff={titleRole}
         ariaLabel={rowLabel}
@@ -524,17 +559,47 @@ export function ModelSelectorRow({
 }
 
 export function RolesSection({ doc }: { doc: SettingsDocument }) {
-  const roles = doc.fields.filter(isRoleField);
+  const t = useT();
+  const fields = doc.fields.filter(isRoleField);
+  const subagents = fields.filter((f) => f.path[1] === "roles");
+  const fusion = fields.filter((f) => f.path[1] === "fusion");
+  const picker = fields.filter((f) => f.path[1] === "recent");
+
   return (
-    <Card>
-      {roles.map((field) =>
-        field.path[1] === "recent" ? (
-          <FieldRow key={field.path.join(".")} field={field} doc={doc} />
-        ) : (
-          <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
-        ),
+    <div className="space-y-5">
+      {subagents.length > 0 && (
+        <section className="space-y-1.5">
+          <h3 className="px-0.5 text-xs font-medium text-text-tertiary">
+            {t("ss.roles_subagents")}
+          </h3>
+          <Card>
+            {subagents.map((field) => (
+              <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
+            ))}
+          </Card>
+        </section>
       )}
-    </Card>
+      {fusion.length > 0 && (
+        <section className="space-y-1.5">
+          <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t("ss.roles_fusion")}</h3>
+          <Card>
+            {fusion.map((field) => (
+              <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
+            ))}
+          </Card>
+        </section>
+      )}
+      {picker.length > 0 && (
+        <section className="space-y-1.5">
+          <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t("ss.roles_picker")}</h3>
+          <Card>
+            {picker.map((field) => (
+              <FieldRow key={field.path.join(".")} field={field} doc={doc} />
+            ))}
+          </Card>
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -571,7 +636,6 @@ export function PluginsOverview() {
     try {
       if (reload) {
         await rpc.call("plugin/reload", { session_id: sessionId });
-        // 视图里缓存的 plugin/list（斜杠命令、故障提示）也要刷新。
         if (sessionId) void refreshSideData(sessionId);
       }
       const result = await rpc.call<PluginListResult>("plugin/list", { session_id: sessionId });
@@ -590,9 +654,9 @@ export function PluginsOverview() {
   }, [sessionId, online]);
 
   return (
-    <section className="space-y-2">
+    <section className="space-y-1.5">
       <div className="flex items-center justify-between">
-        <h3 className="text-xs font-medium text-text-tertiary">
+        <h3 className="px-0.5 text-xs font-medium text-text-tertiary">
           {t("ss.plugins_loaded", { n: plugins?.length ?? 0 })}
         </h3>
         <Button
@@ -709,6 +773,7 @@ export function MaintenanceCard() {
               })
             : t("ss.maint_desc")
         }
+        compactControl
       >
         <div className="flex justify-end gap-1.5">
           <Button size="xs" variant="secondary" disabled={busy} onClick={() => void run(false)}>

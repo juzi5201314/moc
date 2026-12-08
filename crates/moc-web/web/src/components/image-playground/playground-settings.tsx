@@ -5,8 +5,10 @@
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { FoldPanel } from "@/components/common/motion";
 import { SettingRow } from "@/components/settings/field";
 import { Card } from "@/components/settings/sections";
+import { SliderControl } from "@/components/settings/settings-controls";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -154,53 +156,57 @@ export function ImagePlaygroundSettingsSection() {
   return (
     <div className="space-y-6">
       {/* 本地存储 */}
-      <section className="space-y-2">
-        <h3 className="text-xs font-medium text-text-tertiary">{t("ip.set_storage")}</h3>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t("ip.set_storage")}</h3>
         <Card>
-          <SettingRow
-            label={t("ip.set_storage_dir")}
-            description={
-              resolvedDir
-                ? t("ip.set_storage_dir_resolved", { path: resolvedDir })
-                : t("ip.set_storage_dir_desc")
-            }
-          >
-            <div className="flex items-center gap-1.5">
-              <Input
-                value={dirDraft}
-                onChange={(e) => setDirDraft(e.target.value)}
-                onBlur={() => {
-                  const trimmed = dirDraft.trim();
-                  if (trimmed && trimmed !== config.storage_dir) {
-                    void commit({ ...config, storage_dir: trimmed });
+          <SettingRow label={t("ip.set_storage_dir")} description={t("ip.set_storage_dir_desc")}>
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5">
+                <Input
+                  value={dirDraft}
+                  aria-label={t("ip.set_storage_dir")}
+                  onChange={(e) => setDirDraft(e.target.value)}
+                  onBlur={() => {
+                    const trimmed = dirDraft.trim();
+                    if (trimmed && trimmed !== config.storage_dir) {
+                      void commit({ ...config, storage_dir: trimmed });
+                    }
+                  }}
+                  onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                  disabled={saving}
+                  className="h-8 flex-1 rounded-lg font-mono text-xs shadow-none"
+                  spellCheck={false}
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 shrink-0 px-2.5"
+                  onClick={() =>
+                    void openStorageDir().catch((err) =>
+                      toast.error(t("ip.reveal_failed", { error: String(err) })),
+                    )
                   }
-                }}
-                onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-                disabled={saving}
-                className="h-8 flex-1 rounded-lg font-mono text-xs shadow-none"
-                spellCheck={false}
-              />
-              <Button
-                size="sm"
-                variant="secondary"
-                className="h-8 shrink-0 px-2.5"
-                onClick={() =>
-                  void openStorageDir().catch((err) =>
-                    toast.error(t("ip.reveal_failed", { error: String(err) })),
-                  )
-                }
-                title={t("ip.set_open_dir")}
-              >
-                <FolderOpenIcon className="size-3.5" />
-              </Button>
+                  title={t("ip.set_open_dir")}
+                  aria-label={t("ip.set_open_dir")}
+                >
+                  <FolderOpenIcon className="size-3.5" />
+                </Button>
+              </div>
+              {resolvedDir && (
+                <p className="truncate font-mono text-2xs text-text-tertiary" title={resolvedDir}>
+                  {resolvedDir}
+                </p>
+              )}
             </div>
           </SettingRow>
         </Card>
       </section>
 
       {/* 接收生成图自动压缩 */}
-      <section className="space-y-2">
-        <h3 className="text-xs font-medium text-text-tertiary">{t("ip.set_output_compress")}</h3>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-xs font-medium text-text-tertiary">
+          {t("ip.set_output_compress")}
+        </h3>
         <Card>
           <SettingRow
             label={t("ip.set_static_format")}
@@ -222,7 +228,11 @@ export function ImagePlaygroundSettingsSection() {
                 })
               }
             >
-              <SelectTrigger size="sm" className="h-8 w-full rounded-lg text-ui shadow-none">
+              <SelectTrigger
+                size="sm"
+                aria-label={t("ip.set_static_format")}
+                className="h-8 w-full rounded-lg text-ui shadow-none"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -235,26 +245,18 @@ export function ImagePlaygroundSettingsSection() {
             </Select>
           </SettingRow>
 
-          {hasStaticQuality && (
+          <FoldPanel open={hasStaticQuality}>
             <SettingRow label={t("ip.set_quality")} description={t("ip.set_quality_desc")}>
-              <div className="flex items-center gap-3">
-                <input
-                  type="range"
-                  min={1}
-                  max={100}
-                  value={qualityDraft}
-                  onChange={(e) => setQualityDraft(Number(e.target.value))}
-                  onPointerUp={() => commitQuality(qualityDraft)}
-                  onKeyUp={() => commitQuality(qualityDraft)}
-                  onBlur={() => commitQuality(qualityDraft)}
-                  className="flex-1 accent-brand"
-                />
-                <span className="w-9 text-right font-mono text-xs tabular-nums text-foreground">
-                  {qualityDraft}
-                </span>
-              </div>
+              <SliderControl
+                value={qualityDraft}
+                min={1}
+                max={100}
+                ariaLabel={t("ip.set_quality")}
+                onChange={setQualityDraft}
+                onCommit={commitQuality}
+              />
             </SettingRow>
-          )}
+          </FoldPanel>
 
           <SettingRow label={t("ip.set_anim_format")} description={t("ip.set_anim_format_desc")}>
             <Select
@@ -269,7 +271,11 @@ export function ImagePlaygroundSettingsSection() {
                 })
               }
             >
-              <SelectTrigger size="sm" className="h-8 w-full rounded-lg text-ui shadow-none">
+              <SelectTrigger
+                size="sm"
+                aria-label={t("ip.set_anim_format")}
+                className="h-8 w-full rounded-lg text-ui shadow-none"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -282,97 +288,89 @@ export function ImagePlaygroundSettingsSection() {
             </Select>
           </SettingRow>
 
-          {config.compression.animated_format === "webp_animated" && (
+          <FoldPanel open={config.compression.animated_format === "webp_animated"}>
             <SettingRow
               label={t("ip.set_anim_quality")}
               description={t("ip.set_anim_quality_desc")}
             >
-              <div className="flex items-center gap-3">
-                <input
-                  type="range"
-                  min={1}
-                  max={100}
-                  value={animQualityDraft}
-                  onChange={(e) => setAnimQualityDraft(Number(e.target.value))}
-                  onPointerUp={() => commitAnimQuality(animQualityDraft)}
-                  onKeyUp={() => commitAnimQuality(animQualityDraft)}
-                  onBlur={() => commitAnimQuality(animQualityDraft)}
-                  className="flex-1 accent-brand"
-                />
-                <span className="w-9 text-right font-mono text-xs tabular-nums text-foreground">
-                  {animQualityDraft}
-                </span>
-              </div>
+              <SliderControl
+                value={animQualityDraft}
+                min={1}
+                max={100}
+                ariaLabel={t("ip.set_anim_quality")}
+                onChange={setAnimQualityDraft}
+                onCommit={commitAnimQuality}
+              />
             </SettingRow>
-          )}
+          </FoldPanel>
         </Card>
       </section>
 
       {/* Edit 上传参考图保护压缩与编码 */}
-      <section className="space-y-2">
-        <h3 className="text-xs font-medium text-text-tertiary">{t("ip.set_edit_group")}</h3>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t("ip.set_edit_group")}</h3>
         <Card>
           <SettingRow
             label={t("ip.set_input_compress")}
             description={t("ip.set_input_compress_desc")}
+            compactControl
           >
-            <div className="flex justify-end">
-              <Switch
-                checked={config.input_compress.enabled}
-                onCheckedChange={(enabled) =>
-                  void commit({
-                    ...config,
-                    input_compress: { ...config.input_compress, enabled },
-                  })
-                }
-              />
-            </div>
+            <Switch
+              aria-label={t("ip.set_input_compress")}
+              checked={config.input_compress.enabled}
+              onCheckedChange={(enabled) =>
+                void commit({
+                  ...config,
+                  input_compress: { ...config.input_compress, enabled },
+                })
+              }
+            />
           </SettingRow>
 
-          {config.input_compress.enabled && (
-            <>
-              <SettingRow
-                label={t("ip.set_input_max_dim")}
-                description={t("ip.set_input_max_dim_desc")}
-              >
-                <Input
-                  value={maxDimDraft}
-                  onChange={(e) => setMaxDimDraft(e.target.value)}
-                  onBlur={() => {
-                    const n = Number.parseInt(maxDimDraft, 10);
-                    if (Number.isFinite(n) && n >= 0 && n !== config.input_compress.max_dimension) {
-                      void commit({
-                        ...config,
-                        input_compress: { ...config.input_compress, max_dimension: n },
-                      });
-                    }
-                  }}
-                  onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-                  className="h-8 rounded-lg font-mono text-xs tabular-nums shadow-none"
-                />
-              </SettingRow>
-              <SettingRow
-                label={t("ip.set_input_max_mb")}
-                description={t("ip.set_input_max_mb_desc")}
-              >
-                <Input
-                  value={maxMbDraft}
-                  onChange={(e) => setMaxMbDraft(e.target.value)}
-                  onBlur={() => {
-                    const n = Number.parseFloat(maxMbDraft);
-                    if (Number.isFinite(n) && n > 0 && n !== config.input_compress.max_bytes_mb) {
-                      void commit({
-                        ...config,
-                        input_compress: { ...config.input_compress, max_bytes_mb: n },
-                      });
-                    }
-                  }}
-                  onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-                  className="h-8 rounded-lg font-mono text-xs tabular-nums shadow-none"
-                />
-              </SettingRow>
-            </>
-          )}
+          <FoldPanel open={config.input_compress.enabled} className="divide-y divide-border-subtle">
+            <SettingRow
+              label={t("ip.set_input_max_dim")}
+              description={t("ip.set_input_max_dim_desc")}
+            >
+              <Input
+                value={maxDimDraft}
+                aria-label={t("ip.set_input_max_dim")}
+                onChange={(e) => setMaxDimDraft(e.target.value)}
+                onBlur={() => {
+                  const n = Number.parseInt(maxDimDraft, 10);
+                  if (Number.isFinite(n) && n >= 0 && n !== config.input_compress.max_dimension) {
+                    void commit({
+                      ...config,
+                      input_compress: { ...config.input_compress, max_dimension: n },
+                    });
+                  }
+                }}
+                onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                className="h-8 rounded-lg font-mono text-xs tabular-nums shadow-none"
+              />
+            </SettingRow>
+            <SettingRow
+              label={t("ip.set_input_max_mb")}
+              description={t("ip.set_input_max_mb_desc")}
+            >
+              <Input
+                value={maxMbDraft}
+                aria-label={t("ip.set_input_max_mb")}
+                onChange={(e) => setMaxMbDraft(e.target.value)}
+                onBlur={() => {
+                  const n = Number.parseFloat(maxMbDraft);
+                  if (Number.isFinite(n) && n > 0 && n !== config.input_compress.max_bytes_mb) {
+                    void commit({
+                      ...config,
+                      input_compress: { ...config.input_compress, max_bytes_mb: n },
+                    });
+                  }
+                }}
+                onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                className="h-8 rounded-lg font-mono text-xs tabular-nums shadow-none"
+              />
+            </SettingRow>
+          </FoldPanel>
 
           <SettingRow
             label={t("ip.set_edit_encoding")}
@@ -387,7 +385,11 @@ export function ImagePlaygroundSettingsSection() {
                 })
               }
             >
-              <SelectTrigger size="sm" className="h-8 w-full rounded-lg text-ui shadow-none">
+              <SelectTrigger
+                size="sm"
+                aria-label={t("ip.set_edit_encoding")}
+                className="h-8 w-full rounded-lg text-ui shadow-none"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
