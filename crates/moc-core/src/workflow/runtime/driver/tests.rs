@@ -327,6 +327,7 @@ fn user_entry(id: &str) -> Entry {
         job_notice: None,
         response: None,
         user_input: None,
+        context_anchor: None,
     }
 }
 
@@ -346,6 +347,7 @@ fn assistant_entry(id: &str) -> Entry {
         job_notice: None,
         response: None,
         user_input: None,
+        context_anchor: None,
     }
 }
 

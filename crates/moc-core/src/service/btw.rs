@@ -304,9 +304,11 @@ fn fit_history(
     model: &crate::ResolvedModel,
 ) -> Result<(Vec<Message>, usize), RpcError> {
     debug_assert!(history.len() <= MAX_BTW_HISTORY_TURNS);
+    let counter = compact::TokenCounter::for_model(model);
     let question = Message::user_text(question);
-    let fixed = compact::messages_tokens(&base)
-        .saturating_add(compact::message_tokens(&question))
+    let fixed = counter
+        .messages_tokens(&base)
+        .saturating_add(counter.message_tokens(&question))
         .saturating_add(u64::from(model.max_output_tokens));
     if fixed > model.context_window {
         return Err(to_rpc(crate::CoreError::ContextOverflow(
@@ -328,7 +330,7 @@ fn fit_history(
                     Some(model),
                 ),
             ];
-            let tokens = compact::messages_tokens(&pair);
+            let tokens = counter.messages_tokens(&pair);
             (pair, tokens)
         })
         .collect();

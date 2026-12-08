@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-tui", "crates/moc-web"]
+members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-tok", "crates/moc-tui", "crates/moc-web"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -59,6 +59,8 @@ rustix = { version = "1", features = ["event"] }
 rquickjs = { version = "=0.14.0", features = ["loader"] }
 # 用户面文案本地化：workspace 单份静态排序目录（build.rs 线性解析 locales/*.toml）
 moc-i18n = { path = "crates/moc-i18n" }
+# 多家族离线分词计数：内嵌 zstd 压缩词表（OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
+moc-tok = { path = "crates/moc-tok" }
 # 图像编解码（moc-llm / moc-tui / moc-web 统一 feature 集合，避免切换 -p 重编）
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "color_quant", "avif"] }
 png = "0.18.1"
@@ -101,6 +103,10 @@ opt-level = 2
 [profile.dev.package.regex-automata]
 opt-level = 2
 [profile.dev.package.regex-syntax]
+opt-level = 2
+
+# 离线分词词表解析与 BPE/Aho-Corasick 计数在 debug 下显著变慢，开启 opt-level = 2。
+[profile.dev.package.moc-tok]
 opt-level = 2
 
 [profile.test]

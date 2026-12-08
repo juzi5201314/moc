@@ -1,0 +1,170 @@
+//! Claude ctok 标记字节与实测字符表（移植自 `ctok` / `oh-my-pi`）。
+
+pub(crate) const BOW: u8 = 0x01;
+pub(crate) const EOW: u8 = 0x02;
+pub(crate) const SHIFT: u8 = 0x04;
+pub(crate) const CAPS: u8 = 0x05;
+
+pub(crate) const fn is_marker_byte(b: u8) -> bool {
+    matches!(b, BOW..=CAPS)
+}
+
+pub(crate) const fn is_punct_sym(c: char) -> bool {
+    matches!(
+        c,
+        '—' | '»'
+            | '«'
+            | '•'
+            | '°'
+            | '„'
+            | '–'
+            | '−'
+            | '£'
+            | '§'
+            | '€'
+            | '…'
+            | '√'
+            | '→'
+            | '（'
+            | '№'
+            | '†'
+            | '└'
+            | '│'
+            | '།'
+            | '·'
+            | '─'
+            | '═'
+            | '█'
+    )
+}
+
+pub(crate) const fn is_symbol_letter(o: u32) -> bool {
+    matches!(
+        o,
+        0x16ee..=0x16f0 | 0x2160..=0x2188 | 0x24b6..=0x24e9 | 0xa6e6..=0xa6ef
+    )
+}
+
+pub(crate) const fn is_variation_selector(c: char) -> bool {
+    matches!(c, '\u{fe00}'..='\u{fe0f}')
+}
+
+pub(crate) const NON_SEPARATOR: char = '\u{0e3a}';
+
+pub(crate) const fn is_contraction_suffix(body: &[u8]) -> bool {
+    matches!(body, b"s" | b"t" | b"d" | b"m" | b"ll" | b"re" | b"ve")
+}
+
+pub(crate) const fn is_stripped_control(c: char) -> bool {
+    matches!(c, '\u{01}'..='\u{08}' | '\u{0b}'..='\u{1f}' | '\u{7f}'..='\u{9f}')
+}
+
+pub(crate) const fn is_stripped_private(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}')
+}
+
+pub(crate) const fn is_funny_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+    )
+}
+
+pub(crate) const fn fold_quote(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' => '\'',
+        '\u{201c}' | '\u{201d}' => '"',
+        _ => c,
+    }
+}
+
+static SEPARATOR_RANGES: &[(u32, u32)] = &[
+    (0x0300, 0x0344),
+    (0x0346, 0x0362),
+    (0x0483, 0x0489),
+    (0x0591, 0x05af),
+    (0x0658, 0x0658),
+    (0x06df, 0x06e0),
+    (0x06ea, 0x06ec),
+    (0x0740, 0x074a),
+    (0x07eb, 0x07f3),
+    (0x07fd, 0x07fd),
+    (0x0818, 0x0819),
+    (0x082d, 0x082d),
+    (0x0859, 0x085b),
+    (0x0898, 0x089f),
+    (0x08ca, 0x08d3),
+    (0x08e0, 0x08e1),
+    (0x08ea, 0x08ef),
+    (0x093c, 0x093c),
+    (0x0951, 0x0954),
+    (0x09bc, 0x09bc),
+    (0x09fe, 0x09fe),
+    (0x0a3c, 0x0a3c),
+    (0x0abc, 0x0abc),
+    (0x0afd, 0x0aff),
+    (0x0b3c, 0x0b3c),
+    (0x0b55, 0x0b55),
+    (0x0c3c, 0x0c3c),
+    (0x0cbc, 0x0cbc),
+    (0x0e47, 0x0e4c),
+    (0x0e4e, 0x0e4e),
+    (0x0ec8, 0x0ecc),
+    (0x0ece, 0x0ece),
+    (0x0f18, 0x0f19),
+    (0x0f35, 0x0f35),
+    (0x0f37, 0x0f37),
+    (0x0f39, 0x0f39),
+    (0x0f3e, 0x0f3f),
+    (0x0f86, 0x0f87),
+    (0x0fc6, 0x0fc6),
+    (0x1037, 0x1037),
+    (0x135d, 0x135f),
+    (0x17b4, 0x17b5),
+    (0x17c9, 0x17d1),
+    (0x17d3, 0x17d3),
+    (0x17dd, 0x17dd),
+    (0x180b, 0x180d),
+    (0x180f, 0x180f),
+    (0x1939, 0x193b),
+    (0x1a75, 0x1a7c),
+    (0x1a7f, 0x1a7f),
+    (0x1ab0, 0x1abe),
+    (0x1ac1, 0x1acb),
+    (0x1b34, 0x1b34),
+    (0x1b6b, 0x1b73),
+    (0x1be6, 0x1be6),
+    (0x1c37, 0x1c37),
+    (0x1cd0, 0x1ce8),
+    (0x1ced, 0x1ced),
+    (0x1cf4, 0x1cf4),
+    (0x1cf7, 0x1cf7),
+    (0x1cf8, 0x1cf9),
+    (0x1dc0, 0x1dd2),
+    (0x1df5, 0x1dff),
+    (0x20d0, 0x20f0),
+    (0x2cef, 0x2cf1),
+    (0x302a, 0x302f),
+    (0x3099, 0x309a),
+    (0xa66f, 0xa672),
+    (0xa67c, 0xa67d),
+    (0xa6f0, 0xa6f1),
+    (0xa8e0, 0xa8f1),
+    (0xa92b, 0xa92d),
+    (0xa9b3, 0xa9b3),
+    (0xaabf, 0xaabf),
+    (0xaac1, 0xaac1),
+    (0xabec, 0xabec),
+    (0xfe20, 0xfe2f),
+];
+
+pub(crate) fn in_separator_ranges(o: u32) -> bool {
+    let idx = SEPARATOR_RANGES.partition_point(|&(lo, _)| lo <= o);
+    idx > 0 && o <= SEPARATOR_RANGES[idx - 1].1
+}

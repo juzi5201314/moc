@@ -48,6 +48,7 @@ fn checkpoint(state: &mut SessionState, kept: Option<String>) {
             instructions: None,
             model: Some("p/m".into()),
             reminder: Some("运行任务 job-1".into()),
+            pruned_tokens: None,
         },
     );
 }
@@ -160,7 +161,8 @@ fn recap_budget_rejects_overflow_and_empty_state_without_padding_short_tasks() {
         .iter()
         .map(|(heading, _)| format!("## {heading}\nNone\n"))
         .collect();
-    let tokens = super::super::estimate_tokens(&short);
+    // `accept` 内部经 `unwrap_checkpoint` 去除首尾空白；测试以规范化后正文核算边界。
+    let tokens = super::super::estimate_tokens(short.trim());
     assert!(accept(&short, tokens).is_ok());
     assert!(matches!(
         accept(&short, tokens - 1),

@@ -1,0 +1,16 @@
+[package]
+name = "moc-tok"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "多家族离线词表精确 token 计数引擎（移植自 omp utok / ctok，零网络零外部运行时依赖）"
+
+# 无文档测试；避免 cargo test --workspace 对零用例库重复跑 rustdoc。
+[lib]
+doctest = false
+
+[dependencies]
+zstd = { workspace = true }
+# 复用 Cargo.lock 已有版本与 compiled_data feature，避免引入新外部依赖。
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }

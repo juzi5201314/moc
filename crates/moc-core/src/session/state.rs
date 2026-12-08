@@ -105,6 +105,25 @@ impl SessionMetadata {
     }
 }
 
+/// 上游实测上下文锚点：来自最近一次有效主对话响应，可从日志无损恢复并支持 `shake` 影子扣减。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextAnchor {
+    /// 发往上游的规范模型选择器（`request_selector` 口径）。
+    pub model: String,
+    /// 上游实测输入 token 总数（含该轮系统提示、工具定义与历史）。
+    pub input_tokens: u64,
+    /// 该轮输出中下一轮会继续重放进输入的 token 数（不回传的思考 token 已扣除）。
+    pub replayed_output_tokens: u64,
+    /// 锚点覆盖到的 `transcript.len()`（含该条 assistant 响应本身）。
+    pub transcript_len: usize,
+    /// 锚点建立时的本地固定开销估算（`Some` 启用 `fixed_delta`；旧日志兼容恢复时为 `None`）。
+    pub fixed_tokens: Option<u64>,
+    /// 锚点建立时的本地总输入估算（用于在线经验比例校准与极低假值守卫；旧日志恢复时为 `None`）。
+    pub estimated_input_tokens: Option<u64>,
+    /// `shake` 局部裁剪在 `transcript[..transcript_len]` 上释放的本地 token 累计值。
+    pub rewritten_tokens_removed: u64,
+}
+
 /// 一个会话的 transcript 和当前状态。
 #[derive(Debug, Clone)]
 pub struct SessionState {
@@ -118,8 +137,10 @@ pub struct SessionState {
     pub(super) transcript_positions: Arc<std::collections::HashMap<String, usize>>,
     /// 旧日志若重复使用 ID，保留原来的末次匹配语义，不依赖唯一键索引。
     pub(super) transcript_ids_unique: bool,
-    /// 与 transcript 一一对应的 token 估算，免得上下文面板反复扫描正文。
+    /// 与 transcript 一一对应的本地分词计数，免得上下文面板反复扫描正文。
     pub transcript_token_counts: Arc<Vec<u64>>,
+    /// `transcript_token_counts` 当前所采用的离线词表家族；跨家族换模型时重算可见区间。
+    pub transcript_token_encoding: moc_tok::Encoding,
     pub(super) unfrozen_bytes: usize,
     pub engine: SessionEngine,
     /// plan 模式：与引擎正交的持久执行模式，回放自 `PlanMode` / `EngineChange` entry。
@@ -158,11 +179,11 @@ pub struct SessionState {
     /// 由 transcript 重放得到，所以会话恢复后不会重复注入。压缩会重写可见历史，
     /// 那时整表清空，让下一次请求补一份全量的。
     pub reminder_digests: BTreeMap<String, String>,
-    pub usage: Usage,
+    /// 最近一次有效主对话响应建立的上游上下文锚点；失效边界触发时清空。
+    pub anchor: Option<ContextAnchor>,
     pub model_usage: BTreeMap<String, ModelUsage>,
     /// 工具执行耗时之和（毫秒）；手动 bash 与嵌套子调用不计入。
     pub tool_ms: u64,
-    pub usage_at: usize,
     /// CLM 实验模式当前的工作上下文；原始 transcript 始终保留。
     pub clm_context: Option<String>,
     /// spawn 时快照的 agent preset 契约；普通会话与普通子代理为 `None`。
@@ -189,6 +210,22 @@ impl SessionState {
     pub(crate) fn visible_log_start(&self) -> Option<usize> {
         let start = crate::compact::replay::visible_history_start(self);
         self.transcript_log_indices.get(start..)?.iter().copied().min()
+    }
+
+    /// 当前锚点覆盖到的最后一条 transcript 消息在 `log_entries()` 中的开区间上界；无锚点返回 `0`。
+    pub(crate) fn anchor_log_end(&self) -> usize {
+        let Some(anchor) = self.anchor.as_ref() else {
+            return 0;
+        };
+        if anchor.transcript_len == 0 {
+            return 0;
+        }
+        let end = anchor.transcript_len.min(self.transcript_log_indices.len());
+        self.transcript_log_indices[..end]
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, |idx| idx + 1)
     }
 
     pub(crate) fn metadata(&self) -> SessionMetadata {
@@ -250,6 +287,7 @@ impl SessionState {
             transcript_positions: Arc::new(std::collections::HashMap::new()),
             transcript_ids_unique: true,
             transcript_token_counts: Arc::new(Vec::new()),
+            transcript_token_encoding: moc_tok::Encoding::for_model(model),
             unfrozen_bytes: 0,
             engine: engine.engine(),
             plan_active: engine.legacy_enters_plan(),
@@ -267,10 +305,9 @@ impl SessionState {
             ptc_state_bytes: 0,
             prompt_sequence: 0,
             job_sequence: 0,
-            usage: Usage::default(),
+            anchor: None,
             model_usage: BTreeMap::new(),
             tool_ms: 0,
-            usage_at: 0,
             summary: None,
             summary_model: None,
             summary_reminder: None,
@@ -368,6 +405,7 @@ impl SessionState {
                 first_kept_id,
                 model,
                 reminder,
+                pruned_tokens,
                 ..
             } => {
                 self.compact_end = self.transcript.len();
@@ -379,8 +417,15 @@ impl SessionState {
                         .and_then(|id| self.transcript.iter().position(|entry| &entry.id == id))
                         .unwrap_or(self.transcript.len())
                 };
-                self.usage = Usage::default();
-                self.usage_at = 0;
+                if let Some(pruned) = *pruned_tokens {
+                    // `shake` 只在原地裁剪旧工具结果，保留上游锚点并累加锚点前被裁掉的影子差值。
+                    if let Some(anchor) = &mut self.anchor {
+                        anchor.rewritten_tokens_removed =
+                            anchor.rewritten_tokens_removed.saturating_add(pruned);
+                    }
+                } else {
+                    self.anchor = None;
+                }
                 // 压缩重写了可见历史，旧提醒可能已经被摘要取代；清表让下一次请求补全量。
                 self.reminder_digests.clear();
                 if method == "remote" {
@@ -409,17 +454,20 @@ impl SessionState {
                 self.summary_reminder = None;
                 self.first_kept_id = None;
                 self.clm_context = None;
-                self.usage = Usage::default();
-                self.usage_at = 0;
+                self.anchor = None;
                 // 历史被重置，旧提醒不再生效。
                 self.reminder_digests.clear();
                 self.last_finish_reason = None;
             }
             Entry::ReasoningBoundary { .. } => {
                 self.reasoning_start = self.transcript.len();
+                // 剥离旧思考块会改变下一轮实际重放的历史负载，作废旧上游锚点。
+                self.anchor = None;
             }
             Entry::ClmContext { content, .. } => {
                 self.clm_context = Some(content.clone());
+                // CLM 整段重写当前上下文，不再满足基于旧锚点单调追加假设。
+                self.anchor = None;
             }
             Entry::EngineChange {
                 engine,
@@ -437,6 +485,9 @@ impl SessionState {
                 self.session.plan_active = plan;
                 if engine_changed || next != SessionEngine::ClmExperimental {
                     self.clm_context = None;
+                }
+                if engine_changed {
+                    self.anchor = None;
                 }
             }
             Entry::AutonomyChange { autonomy, .. } => {
@@ -476,8 +527,23 @@ impl SessionState {
                 self.model.clone_from(model);
                 self.session.model.clone_from(model);
                 if lead_changed {
-                    self.usage = Usage::default();
-                    self.usage_at = 0;
+                    self.anchor = None;
+                }
+                let next_encoding = moc_tok::Encoding::for_model(model);
+                if next_encoding != self.transcript_token_encoding {
+                    self.transcript_token_encoding = next_encoding;
+                    let counter = crate::compact::TokenCounter {
+                        encoding: next_encoding,
+                        protocol: None,
+                    };
+                    // 仅重算可见历史区间，不触碰已冻结归档的冷历史正文。
+                    let start = self.context_start.min(self.transcript.len());
+                    let counts = Arc::make_mut(&mut self.transcript_token_counts);
+                    for (idx, entry) in self.transcript.iter().enumerate().skip(start) {
+                        counts[idx] = entry.context_message().map_or(0, |message| {
+                            counter.entry_message_tokens(&message, entry.response.as_ref())
+                        });
+                    }
                 }
             }
             Entry::TitleChange { id, title, .. } => {
@@ -589,14 +655,70 @@ impl SessionState {
                         .gen_ms
                         .saturating_add(active_ms.saturating_sub(ttft_ms));
                 }
+                // 兼容旧日志（无 `context_anchor` 字段）：仅当紧邻前一条是未带锚点的
+                // 主对话成功响应且模型一致时，才用紧随其后的 `Entry::Usage` 恢复锚点，
+                // 绝不被压缩摘要、prefire、失败重试等旁路请求的 `Entry::Usage` 污染。
+                if usage.input_tokens > 0
+                    && let Some(super::stored::StoredEntry::Message {
+                        entry: prev,
+                        context_anchor: None,
+                        ..
+                    }) = self.entries.last()
+                    && prev.message.role == Role::Assistant
+                    && let Some(meta) = prev.response.as_ref()
+                    && matches!(
+                        prev.finish_reason,
+                        Some(
+                            FinishReason::Stop
+                                | FinishReason::ToolCalls
+                                | FinishReason::Length
+                                | FinishReason::ContentFilter
+                        )
+                    )
+                    && crate::config::model::request_selector(model)
+                        == crate::config::model::request_selector(&meta.model)
+                {
+                    let has_reasoning_block = prev.message.content.with_parts(|parts| {
+                        parts
+                            .iter()
+                            .any(|part| matches!(part, moc_llm::ContentPart::Reasoning(_)))
+                    });
+                    let replayed_output_tokens = if has_reasoning_block {
+                        usage.output_tokens
+                    } else {
+                        usage
+                            .output_tokens
+                            .saturating_sub(usage.reasoning_tokens.unwrap_or(0))
+                    };
+                    self.anchor = Some(ContextAnchor {
+                        model: crate::config::model::request_selector(model).to_owned(),
+                        input_tokens: usage.input_tokens,
+                        replayed_output_tokens,
+                        transcript_len: self.transcript.len(),
+                        fixed_tokens: None,
+                        estimated_input_tokens: None,
+                        rewritten_tokens_removed: 0,
+                    });
+                }
             }
         }
+        let persisted_anchor = match &entry {
+            Entry::Message {
+                context_anchor: Some(anchor),
+                ..
+            } if anchor.input_tokens > 0 => Some((**anchor).clone()),
+            _ => None,
+        };
         if let Some(projected) = projected.as_ref() {
             self.unfrozen_bytes = self
                 .unfrozen_bytes
                 .saturating_add(crate::session::message_storage_bytes(&projected.message));
+            let counter = crate::compact::TokenCounter {
+                encoding: self.transcript_token_encoding,
+                protocol: None,
+            };
             let tokens = projected.context_message().map_or(0, |message| {
-                crate::compact::entry_message_tokens(&message, projected.response.as_ref())
+                counter.entry_message_tokens(&message, projected.response.as_ref())
             });
             Arc::make_mut(&mut self.transcript_token_counts).push(tokens);
             let is_tool = projected.message.role == Role::Tool;
@@ -611,6 +733,17 @@ impl SessionState {
             if is_tool {
                 self.order_tool_group();
             }
+        }
+        if let Some(persisted) = persisted_anchor {
+            self.anchor = Some(ContextAnchor {
+                model: persisted.model,
+                input_tokens: persisted.input_tokens,
+                replayed_output_tokens: persisted.replayed_output_tokens,
+                transcript_len: self.transcript.len(),
+                fixed_tokens: Some(persisted.fixed_tokens),
+                estimated_input_tokens: Some(persisted.estimated_input_tokens),
+                rewritten_tokens_removed: 0,
+            });
         }
         self.last_entry_id = entry.id().to_owned();
         Arc::make_mut(&mut self.entries).push(super::stored::StoredEntry::new(entry, projected));

@@ -84,6 +84,8 @@ pub(crate) async fn run_retry(
 struct TurnInputs {
     messages: Vec<Message>,
     context_tokens: u64,
+    fixed_tokens: u64,
+    estimated_input_tokens: u64,
 }
 
 /// 在调用方持有的会话状态锁内生成 [`TurnInputs`]；持锁期间没有 await。
@@ -94,10 +96,21 @@ fn turn_inputs(
     tools: &[moc_llm::ToolDef],
 ) -> TurnInputs {
     let messages = model_messages(state, Some(system), Some(model));
-    let context_tokens = compact::context_tokens(state, &messages, tools);
+    let counter = compact::TokenCounter::for_model(model);
+    let fixed_tokens = counter
+        .messages_tokens(system)
+        .saturating_add(counter.tools_tokens(tools));
+    let measurement = compact::context_measurement(
+        state,
+        &messages[system.len()..],
+        fixed_tokens,
+        Some(model),
+    );
     TurnInputs {
         messages,
-        context_tokens,
+        context_tokens: measurement.total_tokens,
+        fixed_tokens,
+        estimated_input_tokens: measurement.local_total_tokens,
     }
 }
 

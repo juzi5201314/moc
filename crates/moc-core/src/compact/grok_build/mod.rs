@@ -21,7 +21,7 @@ use crate::session::entries::Entry;
 use crate::session::state::SessionState;
 
 use super::sample::{PromptSkeleton, Sampler};
-use super::{CompactionBudget, HistoryArchive, messages_tokens, record_compaction};
+use super::{CompactionBudget, HistoryArchive, record_compaction};
 
 /// 摘要请求最多尝试几次（含输出退化后的重试）。
 const MAX_ATTEMPTS: u32 = 3;
@@ -83,7 +83,8 @@ pub(crate) async fn compact(
         ));
     }
     let prompt = prompt::build_summary_prompt(instructions);
-    let tool_tokens = super::tools_tokens(tools);
+    let counter = super::TokenCounter::for_model(model);
+    let tool_tokens = counter.tools_tokens(tools);
     let sampler = Sampler {
         inner,
         config,
@@ -96,7 +97,7 @@ pub(crate) async fn compact(
         },
     };
     // 系统提示和工具定义每次都要发送；它们自己就超窗时，换哪一档输入都没用。
-    if messages_tokens(system).saturating_add(tool_tokens)
+    if counter.messages_tokens(system).saturating_add(tool_tokens)
         > fit::fitted_budget(model.context_window, tool_tokens)
     {
         return Err(CoreError::ContextOverflow(
@@ -268,15 +269,16 @@ async fn finish(
     budget: CompactionBudget,
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
     let reminder = reminder::render(sampler.inner, state).await;
+    let counter = super::TokenCounter::for_model(sampler.model);
     let mut tokens_after = budget.fixed_tokens;
     if let Some(query) = pending_last_query(state) {
-        tokens_after = tokens_after.saturating_add(messages_tokens(std::slice::from_ref(&query)));
+        tokens_after = tokens_after.saturating_add(counter.message_tokens(&query));
     }
     tokens_after =
-        tokens_after.saturating_add(messages_tokens(&[Message::user_text(carrier(&summary))]));
+        tokens_after.saturating_add(counter.message_tokens(&Message::user_text(carrier(&summary))));
     if let Some(reminder) = &reminder {
         tokens_after =
-            tokens_after.saturating_add(messages_tokens(&[Message::user_text(reminder.clone())]));
+            tokens_after.saturating_add(counter.message_tokens(&Message::user_text(reminder.clone())));
     }
     record_compaction(
         sampler.inner,
@@ -293,6 +295,7 @@ async fn finish(
             full: true,
             instructions: instructions.map(str::to_owned),
             archive: HistoryArchive::WriteWithoutRuntime,
+            pruned_tokens: None,
         },
     )
     .await
@@ -393,6 +396,7 @@ mod tests {
                 instructions: None,
                 model: Some("p/m".into()),
                 reminder: None,
+                pruned_tokens: None,
             },
             state.last_entry_id.clone(),
             3,

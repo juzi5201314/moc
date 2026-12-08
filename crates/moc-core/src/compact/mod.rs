@@ -34,59 +34,221 @@ pub enum CompactReason {
     Switch,
 }
 
-/// 估算 token：每 4 个 ASCII 字节算 1 个，每个非 ASCII 字符算 1 个。
+/// 模型感知的本地 token 计数器：按目标模型家族选择离线词表，并按协议计算图片视觉 token。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenCounter {
+    pub encoding: moc_tok::Encoding,
+    pub protocol: Option<moc_llm::Protocol>,
+}
+
+impl TokenCounter {
+    /// 按已解析模型选择词表家族与协议视觉计费公式。
+    ///
+    /// 优先用上游真实 `model_id` 识别家族（兼容用户自定义别名）；若 `model_id` 为未知网关名，
+    /// 再尝试从 `selector` 识别。
+    pub fn for_model(model: &crate::ResolvedModel) -> Self {
+        let mut encoding = moc_tok::Encoding::for_model(&model.model_id);
+        if encoding == moc_tok::Encoding::O200kBase && !model.selector.is_empty() {
+            let from_selector = moc_tok::Encoding::for_model(&model.selector);
+            if from_selector != moc_tok::Encoding::O200kBase {
+                encoding = from_selector;
+            }
+        }
+        Self {
+            encoding,
+            protocol: Some(model.llm.protocol),
+        }
+    }
+
+    /// 仅按模型选择器（尚无 `ResolvedModel` 的状态投影阶段）选择离线词表家族。
+    pub fn for_selector(selector: &str) -> Self {
+        Self {
+            encoding: moc_tok::Encoding::for_model(selector),
+            protocol: None,
+        }
+    }
+
+    pub fn count(self, text: &str) -> u64 {
+        self.encoding.count(text)
+    }
+
+    pub fn prefix_within_tokens<'a>(self, text: &'a str, budget: u64) -> &'a str {
+        self.encoding.prefix_within_tokens(text, budget)
+    }
+
+    pub fn message_tokens(self, message: &Message) -> u64 {
+        message.content.with_parts(|parts| {
+            MESSAGE_TOKEN_OVERHEAD
+                .saturating_add(parts.iter().map(|part| self.content_part_tokens(part)).sum())
+        })
+    }
+
+    pub fn messages_tokens(self, messages: &[Message]) -> u64 {
+        messages
+            .iter()
+            .map(|message| self.message_tokens(message))
+            .sum()
+    }
+
+    /// 结合上游回报的 `reasoning_tokens` 计算单条 transcript 消息的 token。
+    ///
+    /// 加密思维链（如 Responses 的 `encrypted_content`、Anthropic 的 `redacted_thinking`）
+    /// 无法从密文长度估算真实 token；消息仍保留思维链块且有上游实测值时直接采用实测值，
+    /// 否则退回到仅按可见文本分词的 [`Self::message_tokens`]。
+    pub fn entry_message_tokens(
+        self,
+        message: &Message,
+        response: Option<&moc_protocol::ResponseMeta>,
+    ) -> u64 {
+        let Some(actual_reasoning) = response.and_then(|meta| meta.reasoning_tokens) else {
+            return self.message_tokens(message);
+        };
+        message.content.with_parts(|parts| {
+            let mut has_reasoning = false;
+            let mut other = 0u64;
+            for part in parts {
+                if matches!(part, ContentPart::Reasoning(_)) {
+                    has_reasoning = true;
+                } else {
+                    other = other.saturating_add(self.content_part_tokens(part));
+                }
+            }
+            if has_reasoning {
+                MESSAGE_TOKEN_OVERHEAD
+                    .saturating_add(other)
+                    .saturating_add(actual_reasoning)
+            } else {
+                MESSAGE_TOKEN_OVERHEAD.saturating_add(other)
+            }
+        })
+    }
+
+    pub fn tools_tokens(self, tools: &[ToolDef]) -> u64 {
+        let Ok(text) = serde_json::to_string(tools) else {
+            return 0;
+        };
+        self.count(&text)
+    }
+
+    fn content_part_tokens(self, part: &ContentPart) -> u64 {
+        match part {
+            ContentPart::Text(text) => self.count(text),
+            ContentPart::ResponsePhase(phase) => self.count(phase),
+            ContentPart::Image { source, detail } => {
+                images::image_tokens(source, *detail, self.protocol)
+            }
+            ContentPart::Reasoning(reasoning) => self.reasoning_part_tokens(reasoning),
+            ContentPart::ToolCall(call) => {
+                serde_json::to_string(call).map_or(0, |text| self.count(&text))
+            }
+            ContentPart::ToolResult(result) => self.count(&result.content).saturating_add(
+                result
+                    .images
+                    .iter()
+                    .map(|source| images::image_tokens(source, None, self.protocol))
+                    .sum::<u64>(),
+            ),
+        }
+    }
+
+    fn reasoning_part_tokens(self, reasoning: &moc_llm::ReasoningBlock) -> u64 {
+        match reasoning {
+            // 明文思维链只估算正文，不把 Anthropic 的不透明 signature 计入 token。
+            moc_llm::ReasoningBlock::Text { text, .. } => self.count(text),
+            // 不透明密文和签名不能按 Base64 字节数当明文估算。
+            moc_llm::ReasoningBlock::Redacted { .. }
+            | moc_llm::ReasoningBlock::ThoughtSignature { .. } => 0,
+            // Responses Item 含 Base64 encrypted_content 与元数据；仅估算可见正文或摘要。
+            moc_llm::ReasoningBlock::Item(item) => {
+                let texts = |key| -> u64 {
+                    item.raw
+                        .get(key)
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+                        .map(|text| self.count(text))
+                        .sum()
+                };
+                let content = texts("content");
+                if content > 0 {
+                    content
+                } else {
+                    texts("summary")
+                }
+            }
+        }
+    }
+}
+
+/// 按默认离线词表（`o200k_base`）计算文本 token 数（用于与具体模型无关的公共预算）。
 pub fn estimate_tokens(text: &str) -> u64 {
-    let bytes = text.as_bytes();
-    if bytes.is_ascii() {
-        return u64::try_from(bytes.len()).expect("UTF-8 文本长度可表示为 u64") / 4;
-    }
-
-    let mut ascii = 0u64;
-    let mut non_ascii = 0u64;
-    for &byte in bytes {
-        if byte.is_ascii() {
-            ascii += 1;
-        } else if byte & 0b1100_0000 != 0b1000_0000 {
-            non_ascii += 1;
-        }
-    }
-    ascii / 4 + non_ascii
+    TokenCounter::default().count(text)
 }
 
-/// 按同一套估算规则取不超过预算的 UTF-8 前缀，避免中文按字节截断时超出预算。
+/// 按默认离线词表取不超过预算的最长 UTF-8 前缀。
 pub fn prefix_within_tokens(text: &str, budget: u64) -> &str {
-    let mut ascii = 0u64;
-    let mut non_ascii = 0u64;
-    for (index, character) in text.char_indices() {
-        if character.is_ascii() {
-            ascii += 1;
-        } else {
-            non_ascii += 1;
-        }
-        if ascii / 4 + non_ascii > budget {
-            return &text[..index];
-        }
-    }
-    text
+    TokenCounter::default().prefix_within_tokens(text, budget)
 }
 
-/// 按内容块估算消息的 token；图片按固定的视觉 token 计算，不把 Base64 字节当文本。
+/// 按内容块计算消息的 token；内联图片按真实尺寸与视觉切片公式计费，不把 Base64 字节当文本。
 pub fn messages_tokens(messages: &[Message]) -> u64 {
-    messages.iter().map(message_tokens).sum()
+    TokenCounter::default().messages_tokens(messages)
 }
 
+fn message_has_image(message: &Message) -> bool {
+    message.content.with_parts(|parts| {
+        parts.iter().any(|part| match part {
+            ContentPart::Image { .. } => true,
+            ContentPart::ToolResult(result) => !result.images.is_empty(),
+            _ => false,
+        })
+    })
+}
+
+/// 读取 `state.transcript[index]` 在指定 `counter` 下的精确本地 token：
+/// 词表家族一致且不含协议敏感图片时 O(1) 命中缓存，否则按目标词表/协议即时重算并保留上游 `reasoning_tokens`。
+pub(crate) fn entry_tokens_for(
+    state: &crate::session::state::SessionState,
+    index: usize,
+    counter: TokenCounter,
+) -> u64 {
+    let Some(entry) = state.transcript.get(index) else {
+        return 0;
+    };
+    if !entry.in_context() {
+        return 0;
+    }
+    if state.transcript_token_encoding == counter.encoding
+        && (counter.protocol.is_none() || !message_has_image(&entry.message))
+    {
+        return state.transcript_token_counts[index];
+    }
+    entry.context_message().map_or(0, |message| {
+        counter.entry_message_tokens(&message, entry.response.as_ref())
+    })
+}
+
+/// 逐条返回 `messages` 在 `counter` 下的缓存命中计数（顺序与 `messages` 一一对应）。
+///
 /// 指针只在这次借用期间作为共享正文的身份，缓存不跨快照或进程保存。
 /// bash/代理消息有包装文本，不能用原消息内容的身份匹配其计数。
-pub(crate) fn cached_messages_tokens(
+pub(crate) fn cached_message_tokens_vec(
     state: &crate::session::state::SessionState,
     messages: &[Message],
-) -> u64 {
+    counter: TokenCounter,
+) -> Vec<u64> {
     let start = replay::visible_history_start(state);
     let counts: std::collections::HashMap<_, _> = state.transcript[start..]
         .iter()
-        .zip(&state.transcript_token_counts[start..])
-        .filter(|(entry, _)| entry.bash.is_none() && entry.agent.is_none())
-        .map(|(entry, tokens)| (entry.message.content.storage_id(), *tokens))
+        .enumerate()
+        .filter(|(_, entry)| entry.bash.is_none() && entry.agent.is_none())
+        .map(|(offset, entry)| {
+            (
+                entry.message.content.storage_id(),
+                entry_tokens_for(state, start + offset, counter),
+            )
+        })
         .collect();
     messages
         .iter()
@@ -94,102 +256,48 @@ pub(crate) fn cached_messages_tokens(
             counts
                 .get(&message.content.storage_id())
                 .copied()
-                .unwrap_or_else(|| message_tokens(message))
+                .unwrap_or_else(|| counter.message_tokens(message))
         })
+        .collect()
+}
+
+pub(crate) fn cached_messages_tokens_with(
+    state: &crate::session::state::SessionState,
+    messages: &[Message],
+    counter: TokenCounter,
+) -> u64 {
+    cached_message_tokens_vec(state, messages, counter)
+        .into_iter()
         .sum()
+}
+
+#[cfg(test)]
+pub(crate) fn cached_messages_tokens(
+    state: &crate::session::state::SessionState,
+    messages: &[Message],
+) -> u64 {
+    cached_messages_tokens_with(state, messages, TokenCounter::for_selector(&state.model))
 }
 
 /// 每条消息固定额外计入的 token 数，与内容无关。
 pub(crate) const MESSAGE_TOKEN_OVERHEAD: u64 = 8;
 
 pub(crate) fn message_tokens(message: &Message) -> u64 {
-    message.content.with_parts(|parts| {
-        MESSAGE_TOKEN_OVERHEAD.saturating_add(parts.iter().map(content_part_tokens).sum())
-    })
+    TokenCounter::default().message_tokens(message)
 }
 
-/// 结合上游回报的 `reasoning_tokens` 估算单条 transcript 消息的 token。
-///
-/// 加密思维链（如 Responses 的 `encrypted_content`、Anthropic 的 `redacted_thinking`）
-/// 无法从密文长度估算真实 token；消息仍保留思维链块且有上游实测值时直接采用实测值，
-/// 否则退回到仅按可见文本估算的 [`message_tokens`]。
+/// 结合上游回报的 `reasoning_tokens` 估算单条 transcript 消息的 token（默认词表便捷入口）。
+#[cfg(test)]
 pub(crate) fn entry_message_tokens(
     message: &Message,
     response: Option<&moc_protocol::ResponseMeta>,
 ) -> u64 {
-    let Some(actual_reasoning) = response.and_then(|meta| meta.reasoning_tokens) else {
-        return message_tokens(message);
-    };
-    message.content.with_parts(|parts| {
-        let mut has_reasoning = false;
-        let mut other = 0u64;
-        for part in parts {
-            if matches!(part, ContentPart::Reasoning(_)) {
-                has_reasoning = true;
-            } else {
-                other = other.saturating_add(content_part_tokens(part));
-            }
-        }
-        if has_reasoning {
-            MESSAGE_TOKEN_OVERHEAD
-                .saturating_add(other)
-                .saturating_add(actual_reasoning)
-        } else {
-            MESSAGE_TOKEN_OVERHEAD.saturating_add(other)
-        }
-    })
-}
-
-fn content_part_tokens(part: &ContentPart) -> u64 {
-    match part {
-        ContentPart::Text(text) => estimate_tokens(text),
-        ContentPart::ResponsePhase(phase) => estimate_tokens(phase),
-        ContentPart::Image { .. } => images::IMAGE_TOKEN_ESTIMATE,
-        ContentPart::Reasoning(reasoning) => reasoning_part_tokens(reasoning),
-        ContentPart::ToolCall(call) => {
-            serde_json::to_string(call).map_or(0, |text| estimate_tokens(&text))
-        }
-        ContentPart::ToolResult(result) => estimate_tokens(&result.content).saturating_add(
-            (result.images.len() as u64).saturating_mul(images::IMAGE_TOKEN_ESTIMATE),
-        ),
-    }
-}
-
-fn reasoning_part_tokens(reasoning: &moc_llm::ReasoningBlock) -> u64 {
-    match reasoning {
-        // 明文思维链只估算正文，不把 Anthropic 的不透明 signature 计入 token。
-        moc_llm::ReasoningBlock::Text { text, .. } => estimate_tokens(text),
-        // 不透明密文和签名不能按 Base64 字节数当明文估算。
-        moc_llm::ReasoningBlock::Redacted { .. }
-        | moc_llm::ReasoningBlock::ThoughtSignature { .. } => 0,
-        // Responses Item 含 Base64 encrypted_content 与元数据；仅估算可见正文或摘要。
-        moc_llm::ReasoningBlock::Item(item) => {
-            let texts = |key| -> u64 {
-                item.raw
-                    .get(key)
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
-                    .map(estimate_tokens)
-                    .sum()
-            };
-            let content = texts("content");
-            if content > 0 {
-                content
-            } else {
-                texts("summary")
-            }
-        }
-    }
+    TokenCounter::default().entry_message_tokens(message, response)
 }
 
 /// 把全部工具定义序列化后整体估算一次；schema 每次请求都会发送，必须计入。
 pub fn tools_tokens(tools: &[ToolDef]) -> u64 {
-    let Ok(text) = serde_json::to_string(tools) else {
-        return 0;
-    };
-    estimate_tokens(&text)
+    TokenCounter::default().tools_tokens(tools)
 }
 
 /// 某个模型下的上下文基准：指令消息、工具定义，以及与提示执行时算法一致的完整估算。
@@ -270,11 +378,11 @@ pub(crate) async fn model_context(
         .tools
         .definitions(state.engine, ask_supported, config, tool_scope, &plugins);
     let messages = replay::model_messages(state, None, Some(model));
-    let mut measured = Vec::with_capacity(system.len() + messages.len());
-    measured.extend(system.iter().cloned());
-    measured.extend(messages.iter().cloned());
-    let tokens = context_tokens(state, &measured, &tools);
-    let fixed_tokens = messages_tokens(&system).saturating_add(tools_tokens(&tools));
+    let counter = TokenCounter::for_model(model);
+    let fixed_tokens = counter
+        .messages_tokens(&system)
+        .saturating_add(counter.tools_tokens(&tools));
+    let tokens = context_tokens(state, &messages, fixed_tokens, Some(model));
     Ok(ModelContext {
         system,
         static_prefix: prompt.static_prefix,
@@ -284,30 +392,126 @@ pub(crate) async fn model_context(
     })
 }
 
-/// 有上游返回的用量时以它为基准，只估算那次响应之后追加的消息；同时用完整的本地估算
-/// 作下限，避免请求前对历史的变换导致低估。
+/// 上下文占用的统一测算结果：供压缩触发、预火和 `session/context` 面板共用同一口径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ContextMeasurement {
+    /// 最终上下文占用（优先锚定上游实测值 + 增量，无有效锚点时退回本地精确分词估算）。
+    pub total_tokens: u64,
+    /// 当前纯本地估算总量（固定开销 + 可见历史）。
+    pub local_total_tokens: u64,
+    /// 是否命中了有效的上游实测锚点。
+    pub anchored: bool,
+}
+
+/// 根据锚点记录的上游实测输入与同期本地估算计算在线校准比例（钳制在 `[0.5, 2.0]`）。
+///
+/// 对无内嵌词表的模型家族（如 Gemini）或带特殊帧开销的兼容网关，第 1 轮响应后即可自动收敛增量误差。
+pub(crate) fn anchor_scale(anchor: &crate::session::state::ContextAnchor) -> f64 {
+    const MIN_CALIBRATION_ESTIMATE: u64 = 1024;
+    let Some(est) = anchor.estimated_input_tokens.filter(|&est| est >= MIN_CALIBRATION_ESTIMATE)
+    else {
+        return 1.0;
+    };
+    (anchor.input_tokens as f64 / est as f64).clamp(0.5, 2.0)
+}
+
+fn calibrate_u64(delta: u64, scale: f64) -> u64 {
+    if delta == 0 || (scale - 1.0).abs() < f64::EPSILON {
+        return delta;
+    }
+    (delta as f64 * scale).round().max(0.0) as u64
+}
+
+fn calibrate_i64(delta: i64, scale: f64) -> i64 {
+    if delta == 0 || (scale - 1.0).abs() < f64::EPSILON {
+        return delta;
+    }
+    (delta as f64 * scale).round() as i64
+}
+
+/// 统一上下文测算：
+/// - `history_messages` 为除系统提示外的可见历史消息；`fixed_tokens` 为系统提示与工具定义之和。
+/// - 存在匹配当前目标模型的有效上游锚点时，以 `input_tokens + replayed_output_tokens` 为真值基准，
+///   仅对锚点之后的尾部消息、`fixed_delta`（系统提示/工具 schema 变化）与 `shake` 锚点前裁剪量做在线校准增量；
+/// - 仅当无锚点、模型不匹配、或上游返回明显异常的极小假值（本地估算 ≥2048 且上游不足估算 1/4）时退回本地估算。
+pub(crate) fn context_measurement(
+    state: &crate::session::state::SessionState,
+    history_messages: &[Message],
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
+) -> ContextMeasurement {
+    let counter = model
+        .map(TokenCounter::for_model)
+        .unwrap_or_else(|| TokenCounter::for_selector(&state.model));
+    let history_tokens = cached_messages_tokens_with(state, history_messages, counter);
+    context_measurement_from_local(state, history_tokens, fixed_tokens, model, counter)
+}
+
+/// 调用方已算好 `history_tokens`（如 `service::context` 快照）时直接复用，避免重复扫描历史。
+pub(crate) fn context_measurement_from_local(
+    state: &crate::session::state::SessionState,
+    history_tokens: u64,
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
+    counter: TokenCounter,
+) -> ContextMeasurement {
+    let local_total_tokens = fixed_tokens.saturating_add(history_tokens);
+    let fallback = ContextMeasurement {
+        total_tokens: local_total_tokens,
+        local_total_tokens,
+        anchored: false,
+    };
+    let Some(anchor) = state.anchor.as_ref() else {
+        return fallback;
+    };
+    if anchor.input_tokens == 0
+        || anchor.transcript_len == 0
+        || anchor.transcript_len > state.transcript.len()
+    {
+        return fallback;
+    }
+    let target_selector = model
+        .map(|m| crate::config::model::request_selector(&m.selector))
+        .unwrap_or_else(|| crate::config::model::request_selector(&state.model));
+    if anchor.model != target_selector {
+        return fallback;
+    }
+    // 坏中转站若返回假极小 usage（如 1 token），避免误锚导致永远不触发压缩。
+    if let Some(est) = anchor.estimated_input_tokens
+        && est >= 2048
+        && anchor.input_tokens.saturating_mul(4) < est
+    {
+        return fallback;
+    }
+
+    let scale = anchor_scale(anchor);
+    let tail_raw: u64 = (anchor.transcript_len..state.transcript.len())
+        .map(|idx| entry_tokens_for(state, idx, counter))
+        .sum();
+    let fixed_delta_raw = anchor
+        .fixed_tokens
+        .map_or(0i64, |anchor_fixed| fixed_tokens as i64 - anchor_fixed as i64);
+    let base = anchor
+        .input_tokens
+        .saturating_add(anchor.replayed_output_tokens);
+    let adjusted = i128::from(base)
+        + i128::from(calibrate_u64(tail_raw, scale))
+        + i128::from(calibrate_i64(fixed_delta_raw, scale))
+        - i128::from(calibrate_u64(anchor.rewritten_tokens_removed, scale));
+    ContextMeasurement {
+        total_tokens: adjusted.max(0) as u64,
+        local_total_tokens,
+        anchored: true,
+    }
+}
+
 pub(crate) fn context_tokens(
     state: &crate::session::state::SessionState,
-    messages: &[Message],
-    tools: &[ToolDef],
+    history_messages: &[Message],
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
 ) -> u64 {
-    let stored_estimate =
-        cached_messages_tokens(state, messages).saturating_add(tools_tokens(tools));
-    if state.usage.input_tokens == 0 || state.usage_at == 0 {
-        return stored_estimate;
-    }
-    let added = state
-        .transcript_token_counts
-        .iter()
-        .skip(state.usage_at)
-        .copied()
-        .sum::<u64>();
-    let provider_anchor = state
-        .usage
-        .input_tokens
-        .saturating_add(state.usage.output_tokens)
-        .saturating_add(added);
-    provider_anchor.max(stored_estimate)
+    context_measurement(state, history_messages, fixed_tokens, model).total_tokens
 }
 
 /// 压缩触发线：只按模型上下文窗口计算，不扣除输出上限；上游报溢出时仍由自动压缩恢复。
@@ -691,6 +895,8 @@ pub(crate) struct Checkpoint {
     pub full: bool,
     pub instructions: Option<String>,
     pub archive: HistoryArchive,
+    /// `shake` 局部裁剪在当前锚点之前释放的本地 token 数；完整摘要压缩为 `None`。
+    pub pruned_tokens: Option<u64>,
 }
 
 pub(crate) async fn record_compaction(
@@ -710,6 +916,7 @@ pub(crate) async fn record_compaction(
         full,
         instructions,
         archive,
+        pruned_tokens,
     } = checkpoint;
     append_runtime_checkpoint(inner, session_id, &mut summary, archive).await?;
     inner.reset_loaded_skills(session_id).await;
@@ -729,6 +936,7 @@ pub(crate) async fn record_compaction(
                 instructions,
                 model,
                 reminder,
+                pruned_tokens,
             },
         )
         .await?;
@@ -816,11 +1024,10 @@ mod tests {
 
     #[test]
     fn token_estimator_and_threshold_modes() {
-        // 4 个 ASCII 字符算 1 个 token：abcd 记 1，中日韩字符各记 1。
-        assert_eq!(estimate_tokens("abcd你好"), 3);
-        assert_eq!(estimate_tokens("abcdefgh"), 2);
-        assert_eq!(estimate_tokens("aé中🙂bc"), 3);
+        // 默认词表为 o200k_base：真实 BPE 计数。
         assert_eq!(estimate_tokens(""), 0);
+        assert_eq!(estimate_tokens("hello world"), 2);
+        assert!(estimate_tokens("abcd你好") > 0);
         let tokens =
             config_with("\n[compaction]\nthreshold = { mode = 'tokens', value = 50000 }\n");
         assert_eq!(threshold(&tokens, 200_000), 50_000);
@@ -885,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn context_tokens_counts_tools_only_without_usage() {
+    fn context_tokens_anchors_calibrates_and_guards_mismatches() {
         let tools = vec![ToolDef {
             name: "demo".into(),
             description: Some("工具描述".into()),
@@ -893,25 +1100,69 @@ mod tests {
             strict: None,
         }];
         let messages = vec![Message::user_text("abcd")];
-        assert!(tools_tokens(&tools) > 0);
+        let fixed = tools_tokens(&tools);
+        assert!(fixed > 0);
+
+        // 1. 无锚点时退回本地精确分词估算（含工具定义）。
         let state = SessionState::from_entries(vec![header_entry()]).unwrap();
-        assert_eq!(
-            context_tokens(&state, &messages, &tools),
-            messages_tokens(&messages) + tools_tokens(&tools)
-        );
-        // 有 usage 时上游的数字已经包含工具 schema，只追加新消息，不重复计入。
+        let unanchored = context_measurement(&state, &messages, fixed, None);
+        assert!(!unanchored.anchored);
+        assert_eq!(unanchored.total_tokens, messages_tokens(&messages) + fixed);
+
+        // 2. 有效锚点直接信任上游实测值（不再被 `.max(stored_estimate)` 反向拉高）。
         let header = header_entry();
         let mut state =
             SessionState::from_entries(vec![header.clone(), message_entry(&header)]).unwrap();
-        state.usage.input_tokens = 100;
-        state.usage_at = state.transcript.len();
-        assert_eq!(context_tokens(&state, &messages, &tools), 100);
+        state.anchor = Some(crate::session::state::ContextAnchor {
+            model: "gpt-x".into(),
+            input_tokens: 1_800,
+            replayed_output_tokens: 200,
+            transcript_len: state.transcript.len(),
+            fixed_tokens: Some(fixed),
+            estimated_input_tokens: Some(2_000),
+            rewritten_tokens_removed: 0,
+        });
+        let anchored = context_measurement(&state, &messages, fixed, None);
+        assert!(anchored.anchored);
+        assert_eq!(anchored.total_tokens, 2_000);
 
-        let long_messages = vec![Message::user_text("x".repeat(800))];
-        assert_eq!(
-            context_tokens(&state, &long_messages, &[]),
-            messages_tokens(&long_messages)
-        );
+        // 3. 固定提示增量（如切换 plan 模式或挂载 MCP 工具）经在线比例 `1800/2000 = 0.9` 校准后计入。
+        let with_fixed_delta = context_measurement(&state, &messages, fixed + 200, None);
+        assert_eq!(with_fixed_delta.total_tokens, 2_000 + 180);
+
+        // 4. shake 锚点前裁剪量经同一比例扣减，不丢锚点。
+        state.anchor.as_mut().unwrap().rewritten_tokens_removed = 1_000;
+        let after_shake = context_measurement(&state, &messages, fixed, None);
+        assert!(after_shake.anchored);
+        assert_eq!(after_shake.total_tokens, 2_000 - 900);
+
+        // 5. 坏中转站返回极小假 usage（est >= 2048 且 input * 4 < est）触发守卫回退本地估算。
+        state.anchor = Some(crate::session::state::ContextAnchor {
+            model: "gpt-x".into(),
+            input_tokens: 1,
+            replayed_output_tokens: 0,
+            transcript_len: state.transcript.len(),
+            fixed_tokens: Some(fixed),
+            estimated_input_tokens: Some(4_096),
+            rewritten_tokens_removed: 0,
+        });
+        let guarded = context_measurement(&state, &messages, fixed, None);
+        assert!(!guarded.anchored);
+        assert_eq!(guarded.total_tokens, messages_tokens(&messages) + fixed);
+
+        // 6. 切换模型预览（target model 与 anchor.model 不同）绝不混用旧模型锚点。
+        state.anchor = Some(crate::session::state::ContextAnchor {
+            model: "other/old-model".into(),
+            input_tokens: 50_000,
+            replayed_output_tokens: 1_000,
+            transcript_len: state.transcript.len(),
+            fixed_tokens: Some(fixed),
+            estimated_input_tokens: Some(50_000),
+            rewritten_tokens_removed: 0,
+        });
+        let mismatch = context_measurement(&state, &messages, fixed, None);
+        assert!(!mismatch.anchored);
+        assert_eq!(mismatch.total_tokens, messages_tokens(&messages) + fixed);
     }
 
     #[test]

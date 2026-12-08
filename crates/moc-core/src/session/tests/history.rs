@@ -22,6 +22,7 @@ async fn compaction_display_survives_reload_and_pagination_without_entering_cont
                 instructions: None,
                 model: None,
                 reminder: None,
+                pruned_tokens: None,
             },
         )
         .await
@@ -233,6 +234,7 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
                 instructions: None,
                 model: None,
                 reminder: None,
+                pruned_tokens: None,
             },
         )
         .await

@@ -124,7 +124,7 @@ pub use guard::{LoopChannel, LoopViolation, StreamGuardConfig};
 pub use image_gen::{
     EditEncoding, GeneratedImage, ImageGenError, ImageGenParams, ImageGenResponse, ImageInputFile,
 };
-pub use images::{RequestDiagnostics, validate_image, validate_image_bytes};
+pub use images::{RequestDiagnostics, image_dimensions, validate_image, validate_image_bytes};
 pub use retry::RetryPolicy;
 pub use stream::ChatStream;
 pub use traffic::{HTTP_RX_BYTES, HTTP_TX_BYTES, record_rx, record_tx};

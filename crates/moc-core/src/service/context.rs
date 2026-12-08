@@ -53,6 +53,7 @@ pub(crate) async fn tools(
 
 struct Snapshot {
     model: crate::ResolvedModel,
+    counter: compact::TokenCounter,
     engine: SessionEngine,
     config: Arc<crate::ResolvedConfig>,
     pieces: Vec<PromptPiece>,
@@ -61,50 +62,104 @@ struct Snapshot {
     tools: Vec<moc_llm::ToolDef>,
     messages: Vec<Message>,
     sources: Vec<compact::replay::MessageSource>,
+    /// 与 `messages[system.messages.len()..]` 一一对应的本地分词计数（保留上游 `reasoning_tokens`）。
+    history_message_tokens: Vec<u64>,
     history_tokens: u64,
+    measurement: compact::ContextMeasurement,
 }
 impl Snapshot {
     fn usage(&self) -> ContextUsageResult {
-        let system_tokens = compact::messages_tokens(&self.system.messages);
+        let counter = self.counter;
+        let system_tokens = counter.messages_tokens(&self.system.messages);
         let piece_tokens = |title| {
             self.pieces
                 .iter()
                 .filter(|p| p.title == title)
-                .map(|p| compact::estimate_tokens(&p.text))
+                .map(|p| counter.count(&p.text))
                 .sum::<u64>()
         };
         let agents = piece_tokens("AGENTS.md (p+g)");
         let skills = piece_tokens("skills");
         let directory = piece_tokens("tools");
         let plugins = piece_tokens("plugins");
-        let tools = compact::tools_tokens(&self.tools);
+        let tools = counter.tools_tokens(&self.tools);
         let history = self.history_tokens;
+        let mut sections: Vec<ContextUsageSection> = [
+            (
+                "system",
+                system_tokens.saturating_sub(agents + skills + directory + plugins),
+            ),
+            ("AGENTS.md (p+g)", agents),
+            ("skills", skills),
+            ("tools", tools + directory),
+        ]
+        .into_iter()
+        .chain((plugins > 0).then_some(("plugins", plugins)))
+        .chain([("messages", history)])
+        .map(|(name, tokens)| ContextUsageSection {
+            name: name.into(),
+            tokens,
+        })
+        .collect();
+        let total_tokens = if self.measurement.anchored {
+            reconcile_sections(&mut sections, self.measurement.total_tokens);
+            self.measurement.total_tokens
+        } else {
+            system_tokens.saturating_add(tools).saturating_add(history)
+        };
         ContextUsageResult {
             context_window: self.model.context_window,
-            total_tokens: system_tokens.saturating_add(tools).saturating_add(history),
+            total_tokens,
             compaction: Some(ContextCompaction {
                 threshold_tokens: compact::threshold(&self.config, self.model.context_window),
                 auto_enabled: compact::auto_threshold_enabled(&self.config, self.engine),
             }),
-            sections: [
-                (
-                    "system",
-                    system_tokens.saturating_sub(agents + skills + directory + plugins),
-                ),
-                ("AGENTS.md (p+g)", agents),
-                ("skills", skills),
-                ("tools", tools + directory),
-            ]
-            .into_iter()
-            .chain((plugins > 0).then_some(("plugins", plugins)))
-            .chain([("messages", history)])
-            .map(|(name, tokens)| ContextUsageSection {
-                name: name.into(),
-                tokens,
-            })
-            .collect(),
+            sections,
         }
     }
+}
+
+/// 当总量锚定到上游实测值时，按最大余数法把各分类同比对齐到 `target`，
+/// 保证 `sum(sections) == target` 且零值分类保持为 0，与前端占比条口径严格一致。
+fn reconcile_sections(sections: &mut [ContextUsageSection], target: u64) {
+    let local_sum: u64 = sections.iter().map(|section| section.tokens).sum();
+    if local_sum == target {
+        return;
+    }
+    if target == 0 {
+        for section in sections.iter_mut() {
+            section.tokens = 0;
+        }
+        return;
+    }
+    if local_sum == 0 {
+        if let Some(last) = sections.last_mut() {
+            last.tokens = target;
+        }
+        return;
+    }
+    let scale = target as f64 / local_sum as f64;
+    let mut assigned = 0u64;
+    let mut remainders: Vec<(usize, f64)> = Vec::with_capacity(sections.len());
+    for (idx, section) in sections.iter_mut().enumerate() {
+        if section.tokens == 0 {
+            continue;
+        }
+        let exact = section.tokens as f64 * scale;
+        let floored = exact.floor() as u64;
+        section.tokens = floored;
+        assigned = assigned.saturating_add(floored);
+        remainders.push((idx, exact - floored as f64));
+    }
+    let leftover = target.saturating_sub(assigned) as usize;
+    remainders.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (idx, _) in remainders.into_iter().take(leftover) {
+        sections[idx].tokens = sections[idx].tokens.saturating_add(1);
+    }
+    debug_assert_eq!(
+        sections.iter().map(|section| section.tokens).sum::<u64>(),
+        target
+    );
 }
 
 pub(crate) async fn usage(
@@ -273,10 +328,25 @@ async fn snapshot(
         Some(&model),
         Some(&mut sources),
     );
-    let history_tokens =
-        compact::cached_messages_tokens(&state, &messages[system.messages.len()..]);
-    Ok(Snapshot {
+    let counter = compact::TokenCounter::for_model(&model);
+    let history_message_tokens =
+        compact::cached_message_tokens_vec(&state, &messages[system.messages.len()..], counter);
+    let history_tokens: u64 = history_message_tokens.iter().copied().sum();
+    let fixed_tokens = counter
+        .messages_tokens(&system.messages)
+        .saturating_add(counter.tools_tokens(&tools));
+    let measurement = compact::context_measurement_from_local(
+        &state,
         history_tokens,
+        fixed_tokens,
+        Some(&model),
+        counter,
+    );
+    Ok(Snapshot {
+        history_message_tokens,
+        history_tokens,
+        measurement,
+        counter,
         model,
         engine,
         config,
@@ -287,4 +357,37 @@ async fn snapshot(
         messages,
         sources,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_sections_matches_target_and_preserves_zeros() {
+        let mut sections = vec![
+            ContextUsageSection {
+                name: "system".into(),
+                tokens: 1_000,
+            },
+            ContextUsageSection {
+                name: "AGENTS.md (p+g)".into(),
+                tokens: 0,
+            },
+            ContextUsageSection {
+                name: "tools".into(),
+                tokens: 2_000,
+            },
+            ContextUsageSection {
+                name: "messages".into(),
+                tokens: 7_000,
+            },
+        ];
+        reconcile_sections(&mut sections, 12_345);
+        assert_eq!(
+            sections.iter().map(|s| s.tokens).sum::<u64>(),
+            12_345
+        );
+        assert_eq!(sections[1].tokens, 0, "空分类对齐后仍应为 0");
+    }
 }

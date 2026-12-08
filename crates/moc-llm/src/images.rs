@@ -493,6 +493,77 @@ pub fn validate_image_bytes(bytes: &[u8]) -> Result<(), LlmError> {
     Ok(())
 }
 
+/// 仅解码内联图片头部（通常 ≤64 KiB）读取尺寸，并套用发送前缩放上限；
+/// 远端 URL 或无法识别的图片头返回 `None`。不做完整像素解码。
+pub fn image_dimensions(source: &ImageSource) -> Option<(u32, u32)> {
+    // 87_384 个 Base64 字符（4 的倍数）对应 65_538 字节，足以覆盖 PNG/GIF/WebP/BMP 与绝大多数 JPEG SOF。
+    const HEADER_PROBE_B64_CHARS: usize = 87_384;
+
+    let (_, data) = inline(source).ok()??;
+    let (prefix_bytes, truncated) = decode_base64_prefix(data, HEADER_PROBE_B64_CHARS)?;
+    let parsed = read_header_dimensions(&prefix_bytes).or_else(|| {
+        if !truncated {
+            return None;
+        }
+        let (_, full) = decode_base64(data).ok()?;
+        read_header_dimensions(&full)
+    })?;
+    let (w, h) = parsed;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some(dimensions(w, h))
+}
+
+fn decode_base64_prefix(data: &str, max_chars: usize) -> Option<(Vec<u8>, bool)> {
+    debug_assert_eq!(max_chars % 4, 0);
+    let raw = data.as_bytes();
+    let probe_end = raw.len().min(max_chars);
+    if !raw[..probe_end].iter().any(|b| b.is_ascii_whitespace()) {
+        let truncated = raw.len() > max_chars;
+        let slice = if truncated {
+            &raw[..max_chars]
+        } else {
+            // 完整长度仍可能尾部带空白（例如末尾换行），回退到紧凑过滤分支。
+            if raw[probe_end..].iter().any(|b| b.is_ascii_whitespace()) {
+                return decode_base64_prefix_compact(data, max_chars);
+            }
+            raw
+        };
+        let bytes = STANDARD.decode(slice).ok()?;
+        return Some((bytes, truncated));
+    }
+    decode_base64_prefix_compact(data, max_chars)
+}
+
+fn decode_base64_prefix_compact(data: &str, max_chars: usize) -> Option<(Vec<u8>, bool)> {
+    let mut compact = Vec::with_capacity(data.len().min(max_chars));
+    let mut truncated = false;
+    for &b in data.as_bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if compact.len() == max_chars {
+            truncated = true;
+            break;
+        }
+        compact.push(b);
+    }
+    if truncated {
+        compact.truncate(compact.len() / 4 * 4);
+    }
+    let bytes = STANDARD.decode(&compact).ok()?;
+    Some((bytes, truncated))
+}
+
+fn read_header_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
 fn decode_base64(data: &str) -> Result<(Cow<'_, str>, Vec<u8>), LlmError> {
     // 常见输入不含空白时零分配直解；兼容 MCP/ACP 等按 MIME 折行的 Base64。
     let compact: Cow<'_, str> = if data.bytes().any(|b| b.is_ascii_whitespace()) {

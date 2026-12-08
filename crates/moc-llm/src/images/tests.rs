@@ -110,6 +110,13 @@ fn transparent_image_keeps_alpha_and_tall_image_keeps_aspect_ratio() {
     assert!(width * height <= MAX_PIXELS);
     assert!((height as f64 / width as f64 - 8.0).abs() < 0.02);
     assert!(width > 500, "长截图不能按 1568px 长边缩到不可辨认");
+    // 仅解码头部读取真实尺寸并套用发送缩放上限。
+    assert_eq!(image_dimensions(&png(40, 400, true)), Some((40, 400)));
+    assert_eq!(image_dimensions(&png(2000, 2000, false)), Some(dimensions(2000, 2000)));
+    assert_eq!(
+        image_dimensions(&ImageSource::Url("https://example.invalid/a.png".into())),
+        None
+    );
 }
 
 #[test]

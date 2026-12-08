@@ -412,6 +412,7 @@ pub(super) async fn run_prompt_locked(
                                 let state = record.state.lock().await;
                                 turn_inputs(&state, &system.messages, &model, &tools_available)
                             };
+                            context_tokens = inputs.context_tokens;
                         }
                         Err(error) => {
                             tracing::warn!(session_id = %params.session_id, %error, "自动上下文压缩失败，继续请求")
@@ -911,7 +912,9 @@ pub(super) async fn run_prompt_locked(
                     break 'turns;
                 }
                 // 完整响应先落库，再发通知和记用量：辅助步骤失败不能吞掉已经完整收到的模型响应。
-                let has_reasoning = response.message.content.iter().any(|part| {
+                // 可见思考决定展示耗时；只要消息包含任意思考块（含 Anthropic Redacted 或无摘要
+                // Responses Item），就必须保留上游 `reasoning_tokens` 供上下文精确计费。
+                let has_visible_reasoning = response.message.content.iter().any(|part| {
                     matches!(
                         part,
                         moc_llm::ContentPart::Reasoning(block)
@@ -920,12 +923,31 @@ pub(super) async fn run_prompt_locked(
                                 .is_some_and(|text| !text.trim().is_empty())
                     )
                 });
-                let reasoning_duration_ms = has_reasoning
+                let has_any_reasoning = response
+                    .message
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, moc_llm::ContentPart::Reasoning(_)));
+                let reasoning_duration_ms = has_visible_reasoning
                     .then(|| reasoning_timing.into_duration_ms(crate::session::store::now_ms()))
                     .flatten();
-                let reasoning_tokens = has_reasoning
+                let reasoning_tokens = has_any_reasoning
                     .then(|| response.usage.reasoning_tokens.filter(|&tokens| tokens > 0))
                     .flatten();
+                let context_anchor = (response.usage.input_tokens > 0 && !interrupted).then(|| {
+                    crate::session::entries::PersistedContextAnchor {
+                        model: crate::config::model::request_selector(&model.selector).to_owned(),
+                        input_tokens: response.usage.input_tokens,
+                        replayed_output_tokens: replayed_output_tokens_for(
+                            &model,
+                            &request,
+                            &response.message,
+                            response.usage,
+                        ),
+                        fixed_tokens: inputs.fixed_tokens,
+                        estimated_input_tokens: inputs.estimated_input_tokens,
+                    }
+                });
                 inner
                     .sessions
                     .append_response(
@@ -954,6 +976,7 @@ pub(super) async fn run_prompt_locked(
                             reasoning_duration_ms,
                             reasoning_tokens,
                         },
+                        context_anchor,
                     )
                     .await
                     .map_err(to_rpc)?;
@@ -1004,11 +1027,6 @@ pub(super) async fn run_prompt_locked(
                     )
                     .await
                     .map_err(to_rpc)?;
-                }
-                {
-                    let mut state = record.state.lock().await;
-                    state.usage = response.usage;
-                    state.usage_at = state.transcript.len();
                 }
 
                 previews.resolve(op, &prompt_id, &preview_identities);
@@ -1340,4 +1358,63 @@ async fn try_strip_old_reasoning(
         transient: false,
     });
     Ok(true)
+}
+
+/// 计算本轮输出中下一轮仍会被回传进输入的 token 数。
+///
+/// 当上游单独上报了 `reasoning_tokens`，但本协议/配置不会回传思考块（例如 `ReasoningEcho::Never`、
+/// 不带工具的 Chat Completions、或模型仅在服务端消耗推理 token 却未返回任何可重放思考块）时，
+/// 从锚点投影中扣除这部分不回传的思考 token，避免高估下一轮上下文占用。
+fn replayed_output_tokens_for(
+    model: &crate::ResolvedModel,
+    request: &moc_llm::ChatRequest,
+    message: &moc_llm::Message,
+    usage: moc_llm::Usage,
+) -> u64 {
+    let Some(reasoning) = usage.reasoning_tokens.filter(|&n| n > 0) else {
+        return usage.output_tokens;
+    };
+    let echoes_reasoning = match request.options.echo_reasoning {
+        moc_llm::ReasoningEcho::Always => true,
+        moc_llm::ReasoningEcho::Never => false,
+        moc_llm::ReasoningEcho::Protocol => match model.llm.protocol {
+            moc_llm::Protocol::OpenAiChat => !request.tools.is_empty(),
+            moc_llm::Protocol::OpenAiResponses
+            | moc_llm::Protocol::AnthropicMessages
+            | moc_llm::Protocol::GeminiGenerateContent => true,
+        },
+    };
+    let keeps_block = echoes_reasoning
+        && message.content.with_parts(|parts| {
+            parts.iter().any(|part| match (model.llm.protocol, part) {
+                (
+                    moc_llm::Protocol::OpenAiChat,
+                    moc_llm::ContentPart::Reasoning(moc_llm::ReasoningBlock::Text { .. }),
+                ) => true,
+                (
+                    moc_llm::Protocol::AnthropicMessages,
+                    moc_llm::ContentPart::Reasoning(
+                        moc_llm::ReasoningBlock::Text { .. }
+                        | moc_llm::ReasoningBlock::Redacted { .. },
+                    ),
+                ) => true,
+                (
+                    moc_llm::Protocol::OpenAiResponses,
+                    moc_llm::ContentPart::Reasoning(moc_llm::ReasoningBlock::Item(_)),
+                ) => true,
+                (
+                    moc_llm::Protocol::GeminiGenerateContent,
+                    moc_llm::ContentPart::Reasoning(
+                        moc_llm::ReasoningBlock::Text { .. }
+                        | moc_llm::ReasoningBlock::ThoughtSignature { .. },
+                    ),
+                ) => true,
+                _ => false,
+            })
+        });
+    if keeps_block {
+        usage.output_tokens
+    } else {
+        usage.output_tokens.saturating_sub(reasoning)
+    }
 }

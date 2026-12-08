@@ -74,6 +74,25 @@ pub enum UserInput {
     /// `/skill:` 展开前的用户正文，已经过插件改写。
     BeforeSkill(String),
 }
+
+/// 主对话响应时刻的上游上下文实测锚点，随 `Entry::Message` 持久化。
+///
+/// 冷重启或会话重放时直接恢复上游实测基准，并记录该轮本地估算与固定开销，
+/// 供后续轮次做 `fixed_delta` 差分、在线比例校准及异常低值守卫。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedContextAnchor {
+    /// 发往上游的规范模型选择器（`request_selector` 口径）。
+    pub model: String,
+    /// 上游实测输入 token 总数（含系统提示、工具定义、历史及缓存命中/写入）。
+    pub input_tokens: u64,
+    /// 该轮输出中下一轮会继续重放进输入的 token 数（不回传的思考 token 已扣除）。
+    pub replayed_output_tokens: u64,
+    /// 该轮发出时的本地固定开销估算（系统提示 + 工具定义）。
+    pub fixed_tokens: u64,
+    /// 该轮发出时的本地总输入估算（固定开销 + 历史消息）。
+    pub estimated_input_tokens: u64,
+}
 /// 一个会话 JSONL 文件的一行记录。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -140,6 +159,9 @@ pub enum Entry {
         response: Option<moc_protocol::ResponseMeta>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user_input: Option<UserInput>,
+        /// 主对话成功响应时的上游上下文实测锚点；非主对话消息与旧日志为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_anchor: Option<Box<PersistedContextAnchor>>,
     },
     /// 会话目标的完整快照（`session/goal` 与 `update_goal` 工具的每次变更写一条）；
     /// `goal` 为 `None` 是清除墓碑。
@@ -172,6 +194,10 @@ pub enum Entry {
         /// 全替换算法附带的运行时状态提醒；其它压缩方法为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reminder: Option<String>,
+        /// `shake` 局部裁剪在当前锚点之前释放的本地 token 数；`Some` 表示保留锚点并做影子扣减，
+        /// `None` 表示完整压缩/摘要已重写历史，作废旧锚点。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pruned_tokens: Option<u64>,
     },
     /// 会话引擎变化（`session/set_engine`；只会出现在空白会话期）。
     ///
@@ -334,11 +360,12 @@ pub enum EntryPayload {
         message: Message,
         source: UserInput,
     },
-    /// 一次完整的模型响应；比普通消息多带模型与正文段时间窗等展示元信息。
+    /// 一次完整的模型响应；比普通消息多带模型、正文段时间窗以及可选的上游上下文锚点。
     Response {
         message: Message,
         finish_reason: FinishReason,
         meta: moc_protocol::ResponseMeta,
+        context_anchor: Option<PersistedContextAnchor>,
     },
     /// 完整结果与模型提醒分离，避免长报告重复进入上下文。
     AgentResult {
@@ -381,6 +408,8 @@ pub enum EntryPayload {
         model: Option<String>,
         /// 全替换算法压缩时快照的运行时状态提醒；其它方法为 `None`。
         reminder: Option<String>,
+        /// `shake` 局部裁剪在锚点之前释放的本地 token 差值；完整摘要压缩为 `None`。
+        pruned_tokens: Option<u64>,
     },
     /// 引擎变化；`plan_active` 是写入时的 plan 状态投影，供回放直接采用。
     EngineChange {

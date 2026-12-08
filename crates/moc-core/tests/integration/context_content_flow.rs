@@ -348,7 +348,10 @@ async fn long_user_inputs_stay_counted_but_cannot_be_read() {
         .unwrap();
     assert!(node.hidden.is_some());
     assert_eq!(node.children, 0);
-    assert!(node.tokens >= 40_000);
+    assert_eq!(
+        node.tokens,
+        moc_core::compact::messages_tokens(&[moc_llm::Message::user_text(&long)])
+    );
     assert!(
         harness
             .client
@@ -380,6 +383,69 @@ async fn long_user_inputs_stay_counted_but_cannot_be_read() {
             })
             .await
             .is_err()
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn anchored_context_usage_survives_reload_and_matches_sections_sum() {
+    let upstream = MockServer::builder().start().await;
+    let stream_body = format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({
+            "id": "resp-anchor",
+            "model": "gpt-test",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "已收到"}, "finish_reason": "stop"}]
+        }),
+        serde_json::json!({
+            "id": "resp-anchor",
+            "model": "gpt-test",
+            "choices": [],
+            "usage": {"prompt_tokens": 12_345, "completion_tokens": 456, "total_tokens": 12_801}
+        })
+    );
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(stream_body, "text/event-stream"))
+        .mount(&upstream)
+        .await;
+
+    let harness = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let id = harness.session(SessionEngine::Standard).await;
+    harness.prompt(&id, "请确认锚点").await;
+
+    let live = harness
+        .client
+        .call::<SessionContext>(SessionContextParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(live.total_tokens, 12_801, "session/context 应直接采用上游实测锚点");
+    assert_eq!(
+        live.sections.iter().map(|s| s.tokens).sum::<u64>(),
+        live.total_tokens,
+        "各分类之和必须严格等于锚定总量"
+    );
+
+    // 卸载会话后再重读，验证持久化锚点跨重启/重载保持一致。
+    harness
+        .client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let reloaded = harness
+        .client
+        .call::<SessionContext>(SessionContextParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reloaded.total_tokens, 12_801, "冷重载后必须恢复上游实测锚点");
+    assert_eq!(
+        reloaded.sections.iter().map(|s| s.tokens).sum::<u64>(),
+        reloaded.total_tokens
     );
     harness.close().await;
 }

@@ -7,7 +7,7 @@ use moc_protocol::CompactResult;
 use super::grok_build::{fit, reminder};
 use super::sample::{PromptSkeleton, Sampler};
 use super::{
-    Checkpoint, HistoryArchive, SoftInput, guard, message_tokens, messages_tokens, replay,
+    Checkpoint, HistoryArchive, SoftInput, guard, message_tokens, replay,
 };
 use crate::error::CoreError;
 use crate::session::state::SessionState;
@@ -201,13 +201,14 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     let kept_index = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
     let task = task_message(state, kept_index);
     let reminder = reminder::render(inner, state).await;
+    let counter = super::TokenCounter::for_model(model);
     let base = budget.fixed_tokens
-        + messages_tokens(&history[kept..])
-        + task.as_ref().map_or(0, message_tokens)
+        + counter.messages_tokens(&history[kept..])
+        + task.as_ref().map_or(0, |msg| counter.message_tokens(msg))
         + reminder
             .as_ref()
-            .map_or(0, |text| message_tokens(&Message::custom(text)))
-        + message_tokens(&carrier(""));
+            .map_or(0, |text| counter.message_tokens(&Message::custom(text)))
+        + counter.message_tokens(&carrier(""));
     // 简报上限与模型窗口/恢复线同时约束；额外 256 tokens 留给归档指引。
     let target = super::recovery_band(config, model.context_window).min(model.context_window);
     let recap_budget = target.saturating_sub(base + 256).min(MAX_RECAP_TOKENS);
@@ -229,7 +230,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
         },
     );
     let prefix = replay::synthetic_messages(state, None);
-    let tool_tokens = super::tools_tokens(tools);
+    let tool_tokens = counter.tools_tokens(tools);
     let mut repair = None;
     for _ in 0..MAX_ATTEMPTS {
         let mut prompt = prompt(instructions, recap_budget, repair.as_ref());
@@ -242,17 +243,17 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
             .context_window
             .saturating_sub(u64::from(output_tokens))
             .saturating_sub(tool_tokens)
-            .saturating_sub(messages_tokens(system))
-            .saturating_sub(message_tokens(&Message::user_text(&prompt)));
+            .saturating_sub(counter.messages_tokens(system))
+            .saturating_sub(counter.message_tokens(&Message::user_text(&prompt)));
         let mut messages = prefix.clone();
         let complete = fit::truncate_incomplete_tail(history[..kept].to_vec());
-        if messages_tokens(&messages) + messages_tokens(&complete) <= available {
+        if counter.messages_tokens(&messages) + counter.messages_tokens(&complete) <= available {
             messages.extend(complete);
         } else {
             // 超窗时保住先前状态和原始任务，再拟合新增历史；不悄悄丢掉旧 checkpoint。
             messages.extend(task.iter().cloned());
             messages.push(Message::custom("Compaction input was reduced to fit the model window. Earlier observations may be omitted; do not infer that omitted work did not happen. Exact details remain in history://transcript."));
-            let fixed = messages_tokens(&messages);
+            let fixed = counter.messages_tokens(&messages);
             if fixed >= available {
                 return Err(CoreError::ContextOverflow(
                     moc_i18n::t!("core.err.eocc_input_overflow").into_owned(),
@@ -260,7 +261,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
             }
             messages.extend(fit::fit_conversation_to_budget(complete, available - fixed));
         }
-        if messages_tokens(&messages) > available {
+        if counter.messages_tokens(&messages) > available {
             return Err(CoreError::ContextOverflow(
                 moc_i18n::t!("core.err.eocc_tool_group_overflow").into_owned(),
             ));
@@ -277,8 +278,8 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
                     HistoryArchive::WriteWithoutRuntime,
                 )
                 .await?;
-                let tokens_after =
-                    base - message_tokens(&carrier("")) + message_tokens(&carrier(&summary));
+                let tokens_after = base - counter.message_tokens(&carrier(""))
+                    + counter.message_tokens(&carrier(&summary));
                 if tokens_after > target {
                     return Err(CoreError::ContextOverflow(
                         moc_i18n::t!("core.err.eocc_handoff_overflow").into_owned(),
@@ -299,6 +300,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
                         full: true,
                         instructions: instructions.map(str::to_owned),
                         archive: HistoryArchive::Prepared,
+                        pruned_tokens: None,
                     },
                 )
                 .await;

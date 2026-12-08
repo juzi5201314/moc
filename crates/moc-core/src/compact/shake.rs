@@ -1,6 +1,6 @@
 //! shake 压缩：保护窗口之外的工具结果只保留开头结尾，调用配对和原始日志地址不变。
 
-use super::{CompactionBudget, messages_tokens, record_compaction};
+use super::{CompactionBudget, TokenCounter, record_compaction};
 use crate::session::entries::Entry;
 use crate::tools::read::ReadArgs;
 use crate::{config::ResolvedConfig, error::CoreError, service::CoreInner};
@@ -22,9 +22,10 @@ pub(crate) async fn compact(
     let record = inner.sessions.get(session_id).await?;
     let paths = record.paths.clone();
     let compaction = config.compaction.clone();
+    let counter = TokenCounter::for_model(model);
     // 在追加锁内重新取状态，裁剪、归档和重写共用同一快照；后台子代理结果只能在
     // 事务前或事务后追加，不能被压缩入口的旧快照覆盖。
-    let (state, archive_uri) = inner
+    let (state, archive_uri, freed_before_anchor) = inner
         .sessions
         .rewrite_current(session_id, move |state| async move {
             let Some(visible_start) = state.visible_log_start() else {
@@ -32,22 +33,30 @@ pub(crate) async fn compact(
                     "local pruning found no reclaimable tool output".into(),
                 ));
             };
+            let anchor_rel_end = state.anchor_log_end().saturating_sub(visible_start);
             let mut entries = state.log_entries();
-            if !prune(&mut entries[visible_start..], &compaction) {
+            let outcome = prune(&mut entries[visible_start..], &compaction, counter, anchor_rel_end);
+            if !outcome.changed {
                 return Err(CoreError::ContextOverflow(
                     "local pruning found no reclaimable tool output".into(),
                 ));
             }
             // 归档必须先于重写，保留本次真正裁剪的完整原文。
             let archive_uri = super::archive::write(&paths, &state).await?;
-            Ok((entries, (state, archive_uri)))
+            Ok((entries, (state, archive_uri, outcome.freed_before_anchor)))
         })
         .await?;
-    let snapshot = record.state.lock().await.clone();
-    let tokens_after = fixed_tokens.saturating_add(super::cached_messages_tokens(
-        &snapshot,
-        &super::replay::model_messages(&snapshot, None, Some(model)),
-    ));
+    let mut snapshot = record.state.lock().await.clone();
+    // 用与 `Entry::Compaction { pruned_tokens: Some(freed_before_anchor) }` 落库后完全一致的
+    // 锚点影子扣减口径计算 `tokens_after`，避免 `tokens_before`（锚定上游）与 `tokens_after`
+    // （纯本地估算）坐标系错位导致误判 `created_headroom`。
+    if let Some(anchor) = &mut snapshot.anchor {
+        anchor.rewritten_tokens_removed = anchor
+            .rewritten_tokens_removed
+            .saturating_add(freed_before_anchor);
+    }
+    let replayed = super::replay::model_messages(&snapshot, None, Some(model));
+    let tokens_after = super::context_tokens(&snapshot, &replayed, fixed_tokens, Some(model));
     let first_kept = state.first_kept_id.clone().or_else(|| {
         state
             .transcript
@@ -80,12 +89,25 @@ pub(crate) async fn compact(
             full: false,
             instructions: None,
             archive: super::HistoryArchive::Precomputed(archive_uri),
+            pruned_tokens: Some(freed_before_anchor),
         },
     )
     .await
 }
 
-fn prune(entries: &mut [Entry], config: &crate::config::CompactionConfig) -> bool {
+struct PruneOutcome {
+    changed: bool,
+    /// 在当前上游锚点之前（`entry_index < anchor_rel_end`）被裁掉的本地 token 总数；
+    /// 锚点之后的裁剪会直接体现在尾部 `transcript_token_counts` 重算中，不重复扣减。
+    freed_before_anchor: u64,
+}
+
+fn prune(
+    entries: &mut [Entry],
+    config: &crate::config::CompactionConfig,
+    counter: TokenCounter,
+    anchor_rel_end: usize,
+) -> PruneOutcome {
     // read 按完整分页参数判重；ask 的答复是用户亲手做的决定，短小但丢了无法回查，永不裁剪。
     let mut reads: HashMap<String, ReadArgs> = HashMap::new();
     let mut asks: HashSet<String> = HashSet::new();
@@ -114,7 +136,8 @@ fn prune(entries: &mut [Entry], config: &crate::config::CompactionConfig) -> boo
     // 避免单条 prompt 驱动的长工具链永远无法触发本地裁剪。
     let mut recent_tool_tokens = 0u64;
     let mut changed = false;
-    for entry in entries.iter_mut().rev() {
+    let mut freed_before_anchor = 0u64;
+    for (rel_idx, entry) in entries.iter_mut().enumerate().rev() {
         let Entry::Message {
             message,
             bash: None,
@@ -126,10 +149,11 @@ fn prune(entries: &mut [Entry], config: &crate::config::CompactionConfig) -> boo
         if message.role != Role::Tool {
             continue;
         }
-        let cost = messages_tokens(std::slice::from_ref(message));
+        let cost = counter.message_tokens(message);
         let protected = recent_tool_tokens < u64::from(config.protect_recent_tool_tokens);
         let hard_clear = recent_tool_tokens >= u64::from(config.shake.hard_clear_tool_tokens);
         recent_tool_tokens = recent_tool_tokens.saturating_add(cost);
+        let mut entry_changed = false;
         for part in &mut message.content {
             let ContentPart::ToolResult(result) = part else {
                 continue;
@@ -165,11 +189,22 @@ fn prune(entries: &mut [Entry], config: &crate::config::CompactionConfig) -> boo
                 && replacement != result.content
             {
                 result.content = replacement;
-                changed = true;
+                entry_changed = true;
+            }
+        }
+        if entry_changed {
+            changed = true;
+            if rel_idx < anchor_rel_end {
+                let after = counter.message_tokens(message);
+                freed_before_anchor =
+                    freed_before_anchor.saturating_add(cost.saturating_sub(after));
             }
         }
     }
-    changed
+    PruneOutcome {
+        changed,
+        freed_before_anchor,
+    }
 }
 
 fn artifact_path(text: &str) -> Option<&str> {
@@ -251,7 +286,7 @@ mod tests {
                 "e3",
             ),
         ];
-        prune(&mut entries, &config);
+        prune(&mut entries, &config, TokenCounter::default(), 0);
         let Entry::Message { message, .. } = &entries[1] else {
             unreachable!();
         };
@@ -315,7 +350,7 @@ mod tests {
             entry(Message::tool_result("ask1", "PostgreSQL", false), "e1"),
             entry(Message::tool_result("b1", "a.rs\nb.rs", false), "e2"),
         ];
-        assert!(prune(&mut entries, &config));
+        assert!(prune(&mut entries, &config, TokenCounter::default(), 0).changed);
         let outputs: Vec<&str> = entries
             .iter()
             .flat_map(|entry| match entry {
@@ -353,7 +388,7 @@ mod tests {
                 "e4",
             ),
         ];
-        assert!(prune(&mut entries, &config));
+        assert!(prune(&mut entries, &config, TokenCounter::default(), 0).changed);
         let output = |idx: usize| -> &str {
             let Entry::Message { message, .. } = &entries[idx] else {
                 unreachable!();

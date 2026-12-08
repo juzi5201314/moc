@@ -24,7 +24,7 @@ use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::session::state::SessionState;
 
-use super::{CompactionBudget, estimate_tokens, messages_tokens, record_compaction};
+use super::{CompactionBudget, messages_tokens, record_compaction};
 // 摘要请求也是模型可见文本，按 `system_prompt` 模块的提示词编写规范编写。
 const SUMMARY_SYSTEM: &str = "You are compressing an agent conversation into a handoff checkpoint. Output only the checkpoint in concise engineering English; no tool calls or meta-commentary.";
 const SUMMARY_CONTRACT: &str = "\
@@ -208,12 +208,13 @@ pub(crate) async fn compact(
     let mut history: Vec<Message> = Vec::new();
     let mut history_tokens: Vec<u64> = Vec::new();
     let mut bash_flags: Vec<bool> = Vec::new();
+    let counter = super::TokenCounter::for_model(model);
     for (index, entry) in state.transcript.iter().enumerate().skip(visible_start) {
         let Some(message) = entry.context_message() else {
             continue;
         };
         history.push(super::replay::repair_tool_history(message, Some(model)));
-        history_tokens.push(state.transcript_token_counts[index]);
+        history_tokens.push(super::entry_tokens_for(state, index, counter));
         bash_flags.push(entry.bash.is_some());
     }
     if history.is_empty() && state.summary.is_none() {
@@ -252,11 +253,11 @@ pub(crate) async fn compact(
     let prefix = super::replay::synthetic_messages(state, Some(system));
     let input_budget = summary_input_budget(
         model.context_window,
-        super::tools_tokens(tools),
-        estimate_tokens(&base_prompt),
+        counter.tools_tokens(tools),
+        counter.count(&base_prompt),
         summary_output_tokens(model.max_output_tokens),
     );
-    if messages_tokens(&prefix) > input_budget {
+    if counter.messages_tokens(&prefix) > input_budget {
         return Err(CoreError::ContextOverflow(
             "summary prefix and latest user request exceed the input budget".into(),
         ));
@@ -304,11 +305,11 @@ pub(crate) async fn compact(
         );
         let attempt_budget = summary_input_budget(
             model.context_window,
-            super::tools_tokens(tools),
-            estimate_tokens(&prompt),
+            counter.tools_tokens(tools),
+            counter.count(&prompt),
             summary_output_tokens(model.max_output_tokens),
         );
-        if messages_tokens(&prefix) > attempt_budget {
+        if counter.messages_tokens(&prefix) > attempt_budget {
             return Err(CoreError::ContextOverflow(
                 "summary repair prompt exceeds the input budget".into(),
             ));
@@ -402,9 +403,9 @@ pub(crate) async fn compact(
     let pinned_tokens =
         super::replay::pinned_user_request(state, kept_index, state.transcript.len())
             .as_ref()
-            .map_or(0, super::message_tokens);
+            .map_or(0, |msg| counter.message_tokens(msg));
     let tokens_after = fixed_tokens
-        .saturating_add(estimate_tokens(&summary))
+        .saturating_add(counter.count(&summary))
         .saturating_add(retained)
         .saturating_add(pinned_tokens);
     tracing::info!(session = %state.session.id, attempts, selected_attempt,
@@ -427,6 +428,7 @@ pub(crate) async fn compact(
             full: true,
             instructions: instructions.map(str::to_owned),
             archive: super::HistoryArchive::Write,
+            pruned_tokens: None,
         },
     )
     .await

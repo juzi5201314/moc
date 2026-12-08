@@ -99,6 +99,7 @@ fn out_of_order_tool_results_project_in_call_order() {
             instructions: None,
             model: None,
             reminder: None,
+            pruned_tokens: None,
         },
         partial.last_entry_id.clone(),
         14,
@@ -381,11 +382,15 @@ fn fusion_sidekick_switch_preserves_lead_state() {
         .expect("记录链完整");
         state.summary = Some(("soft".into(), "摘要".into()));
         state.summary_model = Some("p/a".into());
-        state.usage = Usage {
+        state.anchor = Some(super::ContextAnchor {
+            model: "p/a".into(),
             input_tokens: 7,
-            ..Usage::default()
-        };
-        state.usage_at = 1;
+            replayed_output_tokens: 0,
+            transcript_len: 1,
+            fixed_tokens: None,
+            estimated_input_tokens: None,
+            rewritten_tokens_removed: 0,
+        });
         state
     }
     let switch = |state: &mut SessionState, next: &str| {
@@ -402,15 +407,200 @@ fn fusion_sidekick_switch_preserves_lead_state() {
     for next in ["fusion:p/a+p/c", "p/a"] {
         switch(&mut state, next);
         assert!(state.summary.is_some(), "{next} 不应作废 summary");
-        assert_eq!(state.usage.input_tokens, 7, "{next} 不应重置 usage");
-        assert_eq!(state.usage_at, 1, "{next} 不应重置 usage_at");
+        assert_eq!(
+            state.anchor.as_ref().map(|a| (a.input_tokens, a.transcript_len)),
+            Some((7, 1)),
+            "{next} 不应重置 anchor"
+        );
     }
 
-    // lead 真变了：只重置用量基线，文本摘要跨模型仍然有效。
+    // lead 真变了：只重置上游锚点，文本摘要跨模型仍然有效。
     switch(&mut state, "fusion:p/d+p/c");
     assert!(state.summary.is_some(), "文本 checkpoint 跨模型保留");
-    assert_eq!(state.usage.input_tokens, 0);
-    assert_eq!(state.usage_at, 0);
+    assert!(state.anchor.is_none());
+}
+
+#[test]
+fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
+    use crate::session::entries::{Entry, EntryPayload, PersistedContextAnchor, SessionOrigin};
+    use moc_llm::{FinishReason, Message, Usage};
+    use moc_protocol::ResponseMeta;
+
+    let header = Entry::header(
+        "ses_anchor_001".into(),
+        "/tmp".into(),
+        "deepseek/deepseek-chat".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "t".into(),
+        1,
+    );
+    let mut state = SessionState::from_entries(vec![header]).unwrap();
+    assert_eq!(state.transcript_token_encoding, moc_tok::Encoding::DeepSeekV3);
+
+    // 1. 新版响应自带 PersistedContextAnchor，落盘重放后无损恢复。
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::Response {
+            message: Message::assistant_text("中文测试回复"),
+            finish_reason: FinishReason::Stop,
+            meta: ResponseMeta {
+                model: "deepseek/deepseek-chat".into(),
+                block_ids: Vec::new(),
+                text_spans: Vec::new(),
+                reasoning_duration_ms: None,
+                reasoning_tokens: None,
+            },
+            context_anchor: Some(PersistedContextAnchor {
+                model: "deepseek/deepseek-chat".into(),
+                input_tokens: 4_000,
+                replayed_output_tokens: 200,
+                fixed_tokens: 1_500,
+                estimated_input_tokens: 3_950,
+            }),
+        },
+        state.last_entry_id.clone(),
+        2,
+    ));
+    let reloaded = SessionState::from_entries(state.log_entries()).unwrap();
+    let anchor = reloaded.anchor.as_ref().expect("重启重放必须恢复上游锚点");
+    assert_eq!(anchor.input_tokens, 4_000);
+    assert_eq!(anchor.replayed_output_tokens, 200);
+    assert_eq!(anchor.fixed_tokens, Some(1_500));
+    assert_eq!(anchor.transcript_len, 1);
+
+    // 2. shake 局部裁剪（pruned_tokens = Some）保留锚点并累加影子扣减；重启重放口径一致。
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::Compaction {
+            method: "shake".into(),
+            summary: String::new(),
+            first_kept_id: Some(state.transcript[0].id.clone()),
+            tokens_before: 4_200,
+            tokens_after: 3_700,
+            duration_ms: Some(1),
+            instructions: None,
+            model: None,
+            reminder: None,
+            pruned_tokens: Some(500),
+        },
+        state.last_entry_id.clone(),
+        3,
+    ));
+    let after_shake = SessionState::from_entries(state.log_entries()).unwrap();
+    assert_eq!(
+        after_shake.anchor.as_ref().map(|a| a.rewritten_tokens_removed),
+        Some(500)
+    );
+
+    // 3. ReasoningBoundary / ClmContext / EngineChange / 完整 Compaction 必须作废锚点。
+    for boundary in [
+        EntryPayload::ReasoningBoundary,
+        EntryPayload::ClmContext {
+            content: "clm".into(),
+        },
+        EntryPayload::EngineChange {
+            engine: SessionEngine::Ptc,
+            plan_active: false,
+        },
+        EntryPayload::Compaction {
+            method: "soft".into(),
+            summary: "摘要".into(),
+            first_kept_id: None,
+            tokens_before: 4_000,
+            tokens_after: 500,
+            duration_ms: Some(10),
+            instructions: None,
+            model: None,
+            reminder: None,
+            pruned_tokens: None,
+        },
+    ] {
+        let mut cloned = state.clone();
+        cloned.apply_entry(Entry::from_payload(
+            boundary,
+            cloned.last_entry_id.clone(),
+            4,
+        ));
+        assert!(cloned.anchor.is_none());
+    }
+
+    // 4. 跨词表家族换模型时重算可见 transcript_token_counts。
+    let before_count = state.transcript_token_counts[0];
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::ModelChange {
+            model: "openai/gpt-4-turbo".into(),
+        },
+        state.last_entry_id.clone(),
+        5,
+    ));
+    assert_eq!(state.transcript_token_encoding, moc_tok::Encoding::Cl100kBase);
+    assert_ne!(
+        state.transcript_token_counts[0], before_count,
+        "中文回复从 DeepSeekV3 切到 Cl100kBase 应重算 token 缓存"
+    );
+
+    // 5. 旧日志（无 context_anchor）仅从紧邻主响应后的 Usage 恢复，且不被后续旁路 prefire Usage 污染。
+    let mut legacy = SessionState::from_entries(vec![Entry::header(
+        "ses_legacy_001".into(),
+        "/tmp".into(),
+        "openai/gpt-5".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "t".into(),
+        1,
+    )])
+    .unwrap();
+    legacy.apply_entry(Entry::from_payload(
+        EntryPayload::Response {
+            message: Message::assistant_text("ok"),
+            finish_reason: FinishReason::Stop,
+            meta: ResponseMeta {
+                model: "openai/gpt-5".into(),
+                block_ids: Vec::new(),
+                text_spans: Vec::new(),
+                reasoning_duration_ms: None,
+                reasoning_tokens: None,
+            },
+            context_anchor: None,
+        },
+        legacy.last_entry_id.clone(),
+        2,
+    ));
+    legacy.apply_entry(Entry::from_payload(
+        EntryPayload::Usage {
+            model: "openai/gpt-5".into(),
+            usage: Usage {
+                input_tokens: 9_000,
+                output_tokens: 800,
+                reasoning_tokens: Some(600),
+                ..Usage::default()
+            },
+            active_ms: 100,
+            ttft_ms: Some(10),
+        },
+        legacy.last_entry_id.clone(),
+        3,
+    ));
+    // 紧接一条旁路 prefire/摘要 Usage（不同或相同模型）：紧邻前一条已是 Usage，绝不能覆盖锚点。
+    legacy.apply_entry(Entry::from_payload(
+        EntryPayload::Usage {
+            model: "openai/gpt-5".into(),
+            usage: Usage {
+                input_tokens: 1_234,
+                output_tokens: 50,
+                ..Usage::default()
+            },
+            active_ms: 50,
+            ttft_ms: None,
+        },
+        legacy.last_entry_id.clone(),
+        4,
+    ));
+    let legacy_anchor = legacy.anchor.as_ref().expect("旧日志应从紧邻主响应的 Usage 恢复");
+    assert_eq!(legacy_anchor.input_tokens, 9_000);
+    // 无 Reasoning 块时自动扣除不回传的 reasoning_tokens（800 - 600 = 200）。
+    assert_eq!(legacy_anchor.replayed_output_tokens, 200);
 }
 
 /// 目标快照由 GoalChange 回放；续跑计数只认当前目标 id 的轮次，

@@ -16,6 +16,7 @@ moc-mcp = { path = "../moc-mcp" }
 moc-plugin = { path = "../moc-plugin" }
 moc-protocol = { path = "../moc-protocol" }
 moc-ptc-protocol = { path = "../moc-ptc-protocol" }
+moc-tok.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 futures-core.workspace = true

@@ -95,12 +95,14 @@ impl Entry {
                 job_notice: None,
                 response: None,
                 user_input,
+                context_anchor: None,
             },
             EntryPayload::UserInput { .. } => unreachable!("输入来源已提取"),
             EntryPayload::Response {
                 message,
                 finish_reason,
                 meta,
+                context_anchor,
             } => Self::Message {
                 id,
                 parent_id,
@@ -116,6 +118,7 @@ impl Entry {
                 job_notice: None,
                 response: Some(meta),
                 user_input: None,
+                context_anchor: context_anchor.map(Box::new),
             },
             EntryPayload::AgentResult { meta, report } => Self::Message {
                 id,
@@ -132,6 +135,7 @@ impl Entry {
                 job_notice: None,
                 response: None,
                 user_input: None,
+                context_anchor: None,
             },
             EntryPayload::Reminder { message, items } => Self::Message {
                 id,
@@ -148,6 +152,7 @@ impl Entry {
                 job_notice: None,
                 response: None,
                 user_input: None,
+                context_anchor: None,
             },
             EntryPayload::JobNotice { job, body } => Self::Message {
                 id,
@@ -164,6 +169,7 @@ impl Entry {
                 job_notice: Some(job),
                 response: None,
                 user_input: None,
+                context_anchor: None,
             },
             EntryPayload::Bash {
                 command,
@@ -184,6 +190,7 @@ impl Entry {
                 job_notice: None,
                 response: None,
                 user_input: None,
+                context_anchor: None,
             },
             EntryPayload::Compaction {
                 method,
@@ -195,6 +202,7 @@ impl Entry {
                 instructions,
                 model,
                 reminder,
+                pruned_tokens,
             } => Self::Compaction {
                 id,
                 parent_id,
@@ -210,6 +218,7 @@ impl Entry {
                 native: None,
                 model,
                 reminder,
+                pruned_tokens,
             },
             EntryPayload::EngineChange {
                 engine,

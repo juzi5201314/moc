@@ -2878,6 +2878,7 @@ dependencies = [
  "moc-plugin",
  "moc-protocol",
  "moc-ptc-protocol",
+ "moc-tok",
  "nucleo-matcher",
  "oxc_allocator",
  "oxc_ast",
@@ -3004,6 +3005,15 @@ dependencies = [
  "rquickjs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "moc-tok"
+version = "0.1.0"
+dependencies = [
+ "icu_normalizer",
+ "icu_properties",
+ "zstd",
 ]
 
 [[package]]

@@ -13,6 +13,7 @@ pub(super) fn build(
     inspection: Result<RequestInspection, moc_llm::LlmError>,
     usage: ContextUsageResult,
 ) -> View {
+    let counter = snapshot.counter;
     let mut view = View::new(usage, snapshot.model.selector.clone());
     let inspection = match inspection {
         Ok(inspection) => inspection,
@@ -29,6 +30,7 @@ pub(super) fn build(
                 .expect("规则片段包含已加载文件");
             add_text(
                 &mut view,
+                counter,
                 piece.title,
                 t!("core.outline.rules_note").into_owned(),
                 None,
@@ -52,6 +54,7 @@ pub(super) fn build(
                 };
                 add_text(
                     &mut view,
+                    counter,
                     piece.title,
                     format!("{scope} · {file_name}"),
                     Some(file.path.display().to_string()),
@@ -66,6 +69,7 @@ pub(super) fn build(
         } else {
             add_text(
                 &mut view,
+                counter,
                 piece.title,
                 piece.name.into(),
                 None,
@@ -85,6 +89,7 @@ pub(super) fn build(
                         .unwrap_or_else(|| t!("core.outline.tool_def").into_owned());
                     add_text(
                         &mut view,
+                        counter,
                         "tools",
                         name,
                         Some(t!("core.outline.tool_def_schema").into_owned()),
@@ -102,6 +107,7 @@ pub(super) fn build(
                 .unwrap_or_else(|| t!("core.outline.tool_def").into_owned());
             add_text(
                 &mut view,
+                counter,
                 "tools",
                 name,
                 Some(t!("core.outline.tool_def_schema").into_owned()),
@@ -134,11 +140,17 @@ pub(super) fn build(
             None => name.to_owned(),
         };
         let hidden = hidden_reason(message, source.origin);
+        let history_index = index - snapshot.system.messages.len();
+        let message_tokens = snapshot
+            .history_message_tokens
+            .get(history_index)
+            .copied()
+            .unwrap_or_else(|| counter.message_tokens(message));
         let mut meta = ContextContentSection {
-            name: format!("{} · {name}", index + 1 - snapshot.system.messages.len()),
+            name: format!("{} · {name}", history_index + 1),
             kind: "markdown".into(),
             source: Some(display_source),
-            tokens: compact::messages_tokens(std::slice::from_ref(message)),
+            tokens: message_tokens,
             hidden: hidden.as_ref().map(|h| h.to_string()),
             role: Some(wire_role(&inspection.body, message_sources, message)),
             origin: Some(origin.into()),
@@ -243,13 +255,14 @@ fn wire_role(body: &Value, sources: &[moc_llm::RequestSource], message: &Message
 
 fn add_text(
     view: &mut View,
+    counter: compact::TokenCounter,
     category: &str,
     name: String,
     source: Option<String>,
     kind: &str,
     text: String,
 ) {
-    let tokens = compact::estimate_tokens(&text);
+    let tokens = counter.count(&text);
     view.add(
         category,
         ContextContentSection {

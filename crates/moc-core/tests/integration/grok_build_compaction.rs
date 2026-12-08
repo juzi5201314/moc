@@ -308,8 +308,9 @@ async fn grok_build_ladder_shrinks_after_context_length() {
         .await
         .unwrap()
         .id;
-    // 100k token 的单轮对话：Fitted 档先裁剪，上游报超窗后 Lossy 档进一步收紧。
-    harness.prompt(&id, &"a".repeat(400_000)).await;
+    // 约 100k token 的单轮对话（真实 BPE 下重复单字符会被大块合并，用词边界生成真实 100k token）：
+    // Fitted 档先裁剪，上游报超窗后 Lossy 档进一步收紧。
+    harness.prompt(&id, &"a b ".repeat(50_000)).await;
 
     let compacted = harness
         .client

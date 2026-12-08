@@ -23,6 +23,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 - `crates/moc-core` — Agent 内核：会话、提示调度、工具执行、循环保护
 - `crates/moc-browser` — 浏览器引擎：跨平台 Chromium 探测、CDP 1.3 双模传输（Pipe/WS）、Isolated World ARIA 感知、QuickJS Playwright Facade 与 Screencast 实时推流
 - `crates/moc-i18n` — 全工作区共享本地化目录（构建期线性解析 `locales/*.toml`，零运行时依赖）
+- `crates/moc-tok` — 多家族离线精确分词计数引擎（内嵌 zstd 压缩词表：OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
 - `crates/moc-llm` — LLM 传输与编解码（OpenAI / Anthropic / 兼容网关）
 - `crates/moc-protocol` — JSON-RPC 协议层与 schema
 - `crates/moc-mcp` — MCP 客户端（rmcp）

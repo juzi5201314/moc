@@ -333,6 +333,8 @@ async fn append_until(
                 agent_result: None,
                 job_notice: None,
                 response: None,
+                user_input: None,
+                context_anchor: None,
             };
             file.append(&entry, None).await?;
             parent = id;

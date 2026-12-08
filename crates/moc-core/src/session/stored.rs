@@ -1,6 +1,6 @@
 //! 内存中的日志顺序只保存共享展示记录与少量日志专属字段。
 //! 对外持久化仍使用 Entry；消息元数据不在两份大数组中重复存储。
-use super::entries::{Entry, UserInput};
+use super::entries::{Entry, PersistedContextAnchor, UserInput};
 use moc_protocol::TranscriptEntry;
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ pub enum StoredEntry {
         parent_id: Option<String>,
         entry: Arc<TranscriptEntry>,
         user_input: Option<UserInput>,
+        context_anchor: Option<Box<PersistedContextAnchor>>,
     },
     Other(Box<Entry>),
 }
@@ -20,10 +21,12 @@ impl StoredEntry {
             Entry::Message {
                 parent_id,
                 user_input,
+                context_anchor,
                 ..
             } => Self::Message {
                 parent_id,
                 user_input,
+                context_anchor,
                 entry: projected.expect("消息已有共享投影"),
             },
             other => Self::Other(Box::new(other)),
@@ -50,6 +53,7 @@ impl StoredEntry {
                 parent_id,
                 entry,
                 user_input,
+                context_anchor,
             } => Entry::Message {
                 id: entry.id.clone(),
                 parent_id: parent_id.clone(),
@@ -65,6 +69,7 @@ impl StoredEntry {
                 job_notice: entry.job_notice.clone(),
                 response: entry.response.clone(),
                 user_input: user_input.clone(),
+                context_anchor: context_anchor.clone(),
             },
             Self::Other(entry) => (**entry).clone(),
         }

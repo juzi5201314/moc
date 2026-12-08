@@ -291,13 +291,14 @@ impl SessionTable {
             .await
     }
 
-    /// 追加一次完整的模型响应 entry（带模型与正文段时间窗等展示元信息）。
+    /// 追加一次完整的模型响应 entry（带模型、正文段时间窗与可选的上游上下文锚点）。
     pub async fn append_response(
         &self,
         session_id: &str,
         message: Message,
         finish_reason: FinishReason,
         meta: moc_protocol::ResponseMeta,
+        context_anchor: Option<entries::PersistedContextAnchor>,
     ) -> Result<Entry, CoreError> {
         self.append(
             session_id,
@@ -305,6 +306,7 @@ impl SessionTable {
                 message,
                 finish_reason,
                 meta,
+                context_anchor,
             },
         )
         .await
