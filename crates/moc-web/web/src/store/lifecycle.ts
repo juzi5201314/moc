@@ -48,6 +48,7 @@ import { useComposer } from "./composer";
 import { useConnection } from "./connection";
 import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
+import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
 import { useSessionMeta } from "./session-meta";
 import { type DraftSession, useSessions } from "./sessions";
@@ -618,6 +619,7 @@ async function finishClose(sessionId: string): Promise<void> {
     detachSession(sessionId);
   }
   dropSessionWorkflow(sessionId);
+  dropSessionPlanDrafts(sessionId);
   useTranscript.getState().drop(sessionId);
 }
 
@@ -1140,6 +1142,7 @@ function finalizeDeleted(sessionIds: string[]): void {
     clearSubagentFocus(id);
     dropSubscription(id);
     dropSessionWorkflow(id);
+    dropSessionPlanDrafts(id);
     useTabs.getState().close(id);
     usePanel.getState().dropSession(id);
     useTranscript.getState().drop(id);

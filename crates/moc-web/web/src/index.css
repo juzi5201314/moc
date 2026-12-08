@@ -868,3 +868,78 @@
 .moc-tool-preview .moc-prose .moc-br-strut {
   display: none;
 }
+
+/* ---------------- 计划审阅块级批注轨道 ----------------
+   热区通过 right: 100% 无缝贴紧正文左缘（零死角），:not(:has(...)) 确保嵌套块
+   仅最内层显影；批注左竖线用 ::before 绘制，避免改动块内缩进与列表 marker。 */
+.moc-plan-block {
+  position: relative;
+}
+
+.moc-plan-block > .moc-plan-gutter {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 34px;
+  height: 1.5em;
+  padding-right: 14px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+
+/* 列表项的圆点/序号落在 padding-left 左侧，把批注按钮再左移避开 marker；任务列表无圆点故保持常规偏移。 */
+.moc-plan-block[data-streamdown="list-item"]:not(:has(> input[type="checkbox"]))
+  > .moc-plan-gutter {
+  width: 48px;
+  padding-right: 28px;
+}
+
+.moc-plan-block:hover:not(:has(.moc-plan-block:hover)) > .moc-plan-gutter,
+.moc-plan-block > .moc-plan-gutter:focus-within,
+.moc-plan-block > .moc-plan-gutter[data-has-notes="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .moc-plan-block > .moc-plan-gutter {
+    opacity: 0.45;
+    pointer-events: auto;
+  }
+  .moc-plan-block > .moc-plan-gutter[data-has-notes="true"] {
+    opacity: 1;
+  }
+}
+
+.moc-plan-block[data-annotated="draft"]::before,
+.moc-plan-block[data-annotated="submitted"]::before {
+  content: "";
+  position: absolute;
+  top: 0.15em;
+  bottom: 0.15em;
+  left: -8px;
+  width: 2px;
+  border-radius: 9999px;
+  pointer-events: none;
+}
+
+.moc-plan-block[data-streamdown="list-item"]:not(
+  :has(> input[type="checkbox"])
+)[data-annotated="draft"]::before,
+.moc-plan-block[data-streamdown="list-item"]:not(
+  :has(> input[type="checkbox"])
+)[data-annotated="submitted"]::before {
+  left: -22px;
+}
+
+.moc-plan-block[data-annotated="draft"]::before {
+  background: color-mix(in oklch, var(--brand) 65%, transparent);
+}
+
+.moc-plan-block[data-annotated="submitted"]::before {
+  background: var(--border-strong);
+}

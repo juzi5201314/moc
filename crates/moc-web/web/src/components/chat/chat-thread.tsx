@@ -70,9 +70,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
-import { type MsgKey, t, useT } from "@/lib/i18n";
+import { t, useT } from "@/lib/i18n";
 import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
+import { PLAN_STATUS_META } from "@/lib/plan-annotation";
 import { openSessionSketch } from "@/lib/sketch-actions";
 import { isSubagentActive, subagentDurationMs } from "@/lib/subagents";
 import { type Block, finishLabel, incompleteNoticeInfo } from "@/lib/transcript-model";
@@ -91,6 +92,7 @@ import { approvePlan, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { openFile, revealDir } from "@/store/files";
 import { loadOlder, redo, rewind } from "@/store/lifecycle";
+import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { usePrefs } from "@/store/prefs";
 import {
   FALLBACK_VIEWPORT_HEIGHT,
@@ -1742,15 +1744,6 @@ function NoticeRow({
   );
 }
 
-const PLAN_STATUS: Record<string, { label: MsgKey; tone: string }> = {
-  draft: { label: "planst.draft", tone: "text-text-tertiary" },
-  submitted: { label: "planst.submitted", tone: "text-brand" },
-  revised: { label: "planst.revised", tone: "text-warn" },
-  superseded: { label: "planst.superseded", tone: "text-text-tertiary" },
-  approved: { label: "planst.approved", tone: "text-success" },
-  rejected: { label: "planst.rejected", tone: "text-text-tertiary" },
-};
-
 function PlanCard({
   sessionId,
   block,
@@ -1766,8 +1759,9 @@ function PlanCard({
     const view = state.bySession[sessionId];
     return Boolean(view?.readOnly || view?.running);
   });
+  const draftCount = usePlanReview((state) => selectPlanDraftCount(state, sessionId, block.planId));
   const [busy, setBusy] = useState(false);
-  const status = PLAN_STATUS[plan?.status ?? "draft"];
+  const status = PLAN_STATUS_META[plan?.status ?? "draft"];
   const pending = plan?.status === "submitted";
   const toggleReview = async () => {
     if (!plan || busy || unavailable) return;
@@ -1788,9 +1782,17 @@ function PlanCard({
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{plan?.title ?? block.title}</div>
         <div className="flex items-center gap-1.5 text-xs text-text-tertiary">
-          <span>v{plan?.version ?? block.version}</span>
+          <span className="tabular-nums">v{plan?.version ?? block.version}</span>
           <span>·</span>
           <span className={status.tone}>{t(status.label)}</span>
+          {pending && draftCount > 0 && (
+            <>
+              <span>·</span>
+              <span className="text-brand">
+                {draftCount === 1 ? t("pr.note_one") : t("pr.notes_n", { n: draftCount })}
+              </span>
+            </>
+          )}
         </div>
       </div>
       {(pending || plan?.status === "rejected") && (
@@ -1809,7 +1811,7 @@ function PlanCard({
         size="sm"
         variant={pending ? "default" : "secondary"}
         onClick={() => {
-          if (plan) openFile(sessionId, { kind: "resource", uri: plan.path });
+          openFile(sessionId, { kind: "resource", uri: plan?.path ?? block.path }, { pin: true });
         }}
       >
         {pending ? t("planst.review") : t("planst.view")}

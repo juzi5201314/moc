@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { AUTONOMY } from "@/lib/autonomy";
 import { isCommandFlagDisabled, slashMatches } from "@/lib/command-params";
 import { type MsgKey, t } from "@/lib/i18n";
+import { pickConfirmPlan } from "@/lib/plan-annotation";
 import { applySessionEngine, cycleSessionEngine } from "@/lib/shortcuts";
 import { rpc } from "@/protocol/client";
 import type {
@@ -338,14 +339,12 @@ export function runSlash(
       break;
     }
     case "confirm-plan": {
-      const plan = view?.plans.toSorted(
-        (left, right) => (right.version ?? 0) - (left.version ?? 0),
-      )[0];
+      const plan = pickConfirmPlan(view?.plans);
       if (!plan) {
         toast(t("slash.no_plan"));
         break;
       }
-      openFile(sessionId, { kind: "resource", uri: plan.path });
+      openFile(sessionId, { kind: "resource", uri: plan.path }, { pin: true });
       break;
     }
     case "autonomy": {

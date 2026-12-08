@@ -84,6 +84,102 @@ it("计划审阅的不执行按钮变为恢复待审，恢复不会触发执行"
   view.unmount();
 });
 
+it("计划审阅支持内联批注跨卸载保留、整体意见一并提交、无非法 tr 按钮与 Compact & run", async () => {
+  const plan = {
+    plan_id: "plan-inline-v2",
+    previous_plan_id: "plan-inline-v1",
+    title: "审阅改造",
+    path: "local://plan-inline-v2.md",
+    markdown: [
+      "# 审阅改造",
+      "",
+      "第一段核心目标。",
+      "",
+      "| 列一 | 列二 |",
+      "| --- | --- |",
+      "| A | B |",
+    ].join("\n"),
+    version: 2,
+    status: "submitted" as const,
+  };
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "session/plan_diff") {
+      return {
+        plan_id: plan.plan_id,
+        previous_plan_id: plan.previous_plan_id,
+        // 两版无文本差异时后端仍返回单文件空 hunks，前端必须识别为空 diff。
+        diff: { files: [{ path: plan.path, hunks: [] }], truncated: false },
+      };
+    }
+    if (method === "session/plan_revise") {
+      return {
+        session_id: "plan-inline-session",
+        engine: "standard",
+        plan_active: true,
+        prompt: "Revise plan prompt",
+      };
+    }
+    return {};
+  });
+  const onAction = vi.fn();
+  const props = {
+    sessionId: "plan-inline-session",
+    plan,
+    onAction,
+    busy: false,
+    actionError: null,
+  };
+
+  const view = render(<PlanReview {...props} />, { wrapper: TooltipProvider });
+  try {
+    // v2 待审默认进 Diff，空 hunks 应正确显示无改动提示。
+    expect(await view.findByText("No text changes in this revision.")).toBeTruthy();
+
+    // 切到 Plan 视图，校验 <tr> 内绝无非法 <button>。
+    fireEvent.click(view.getByRole("button", { name: "Plan" }));
+    expect(view.container.querySelectorAll("tr > button")).toHaveLength(0);
+
+    // 点击第 3 行段落的块级批注按钮并保存草稿。
+    fireEvent.click(view.getByRole("button", { name: "Annotate lines 3-3" }));
+    const editorInput = view.getByPlaceholderText(/Write your feedback/i);
+    fireEvent.change(editorInput, { target: { value: "补充边界条件" } });
+    fireEvent.click(view.getByRole("button", { name: "Save" }));
+    expect(view.getByText("补充边界条件")).toBeTruthy();
+
+    // 模拟切换检查面板标签（组件卸载再重新挂载）：草稿必须完好保留。
+    view.unmount();
+    const reopened = render(<PlanReview {...props} />, { wrapper: TooltipProvider });
+    try {
+      fireEvent.click(reopened.getByRole("button", { name: "Plan" }));
+      expect(reopened.getByText("补充边界条件")).toBeTruthy();
+
+      // 展开执行分裂菜单触发 Compact & run。
+      fireEvent.click(reopened.getByRole("button", { name: "More execution options" }));
+      fireEvent.click(await reopened.findByText("Compact & run"));
+      expect(onAction).toHaveBeenLastCalledWith(plan, "execute_compacted");
+
+      // 提交修订：携带行内批注提交至 session/plan_revise。
+      fireEvent.click(reopened.getByRole("button", { name: "Submit (1)" }));
+      await waitFor(() =>
+        expect(call).toHaveBeenCalledWith(
+          "session/plan_revise",
+          expect.objectContaining({
+            session_id: "plan-inline-session",
+            plan_id: plan.plan_id,
+            annotations: [
+              expect.objectContaining({ start_line: 3, end_line: 3, body: "补充边界条件" }),
+            ],
+          }),
+        ),
+      );
+    } finally {
+      reopened.unmount();
+    }
+  } finally {
+    call.mockRestore();
+  }
+});
+
 it("侧栏本地图片与会话图片共用灯箱，切换文件关闭旧预览", async () => {
   clearRefInspectCache();
   const targets: FileTarget[] = [

@@ -47,6 +47,7 @@ import {
 } from "@/lib/artifacts";
 import { formatDuration } from "@/lib/format";
 import { useT } from "@/lib/i18n";
+import { PLAN_STATUS_META } from "@/lib/plan-annotation";
 import {
   AGENT_STATUS_STYLE,
   isSubagentActive,
@@ -224,22 +225,13 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
   const artifacts = useMemo<ArtifactEntry[]>(() => {
     const out: ArtifactEntry[] = [];
     const plans = [...(view?.plans ?? [])];
-    const planRank = (status: string) =>
-      status === "submitted" ? 0 : status === "draft" ? 1 : status === "approved" ? 2 : 3;
     plans.sort((a, b) => {
-      const rankDiff = planRank(a.status) - planRank(b.status);
+      const rankDiff = PLAN_STATUS_META[a.status].rank - PLAN_STATUS_META[b.status].rank;
       if (rankDiff !== 0) return rankDiff;
       return (b.version ?? 0) - (a.version ?? 0);
     });
     for (const plan of plans) {
-      const statusLabel =
-        plan.status === "submitted"
-          ? t("ov.plan_pending")
-          : plan.status === "draft"
-            ? t("ov.plan_draft")
-            : plan.status === "approved"
-              ? t("ov.plan_approved")
-              : t("ov.plan_rejected");
+      const statusLabel = t(PLAN_STATUS_META[plan.status].shortLabel);
       out.push({
         key: `plan:${plan.plan_id}`,
         uri: plan.path,
@@ -762,7 +754,11 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
                     type="button"
                     onClick={() => {
                       setOpen(false);
-                      openFile(sessionId, { kind: "resource", uri: item.uri });
+                      openFile(
+                        sessionId,
+                        { kind: "resource", uri: item.uri },
+                        item.kind === "plan" ? { pin: true } : undefined,
+                      );
                     }}
                     className={shortcutRow}
                     title={item.uri}

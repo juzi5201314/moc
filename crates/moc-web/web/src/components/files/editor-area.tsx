@@ -52,10 +52,10 @@ import {
   ensureFileLoaded,
   type FileRoot,
   type OpenFile,
-  openFile,
   reloadFromDisk,
   saveFile,
   setDraft,
+  switchFileTab,
   targetKey,
   useFiles,
 } from "@/store/files";
@@ -171,7 +171,14 @@ function FileView({
   const planFile =
     isResource && tab.target.kind === "resource" && tab.target.uri.match(/^local:\/\/(.+)\.md$/);
   const plan = planFile ? plans?.find((item) => item.plan_id === planFile[1]) : undefined;
-  const newer = plan ? plans?.find((item) => item.previous_plan_id === plan.plan_id) : undefined;
+
+  if (plan) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <PlanPane sessionId={sessionId} plan={plan} currentTarget={tab.target} />
+      </div>
+    );
+  }
 
   const copyPath = () => void navigator.clipboard.writeText(breadcrumb);
   const download = () => {
@@ -219,21 +226,6 @@ function FileView({
       {/* 头部：面包屑 + 操作 */}
       <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle px-4">
         <Breadcrumb path={breadcrumb} />
-        {newer && (
-          <button
-            type="button"
-            onClick={() =>
-              openFile(
-                sessionId,
-                { kind: "resource", uri: `local://${newer.plan_id}.md` },
-                { pin: true },
-              )
-            }
-            className="shrink-0 text-xs text-brand hover:underline"
-          >
-            {t("fe.newer", { v: newer.version ?? "?" })}
-          </button>
-        )}
         {dirty && !isResource && (
           <Button size="xs" className="h-6" onClick={() => void saveFile(sessionId, key)}>
             <SaveIcon className="size-3.5" />
@@ -295,8 +287,7 @@ function FileView({
         {!(isMarkdown && markdownPreview) &&
           !(isWidgetHtml && widgetPreview) &&
           !(isSketchJson && sketchPreview) &&
-          tab.encoding !== "binary" &&
-          !plan && (
+          tab.encoding !== "binary" && (
             <IconButton
               label={t("fe.wrap")}
               size="xs"
@@ -329,9 +320,7 @@ function FileView({
       )}
 
       <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-        {plan ? (
-          <PlanPane sessionId={sessionId} plan={plan} />
-        ) : isWidgetHtml && widgetPreview && !tab.loading && !tab.error && !tab.truncated ? (
+        {isWidgetHtml && widgetPreview && !tab.loading && !tab.error && !tab.truncated ? (
           <div className="flex h-full min-h-0 flex-col">
             <div className="flex min-h-0 flex-1 flex-col p-3">
               <WidgetFrame
@@ -522,8 +511,16 @@ function BinaryCard({ size, onOpen, pdf }: { size: number; onOpen?: () => void; 
   );
 }
 
-/** 计划文件：复用 PlanReview 的审阅能力（approve / revise 原逻辑）。 */
-function PlanPane({ sessionId, plan }: { sessionId: string; plan: PlanInfo }) {
+/** 计划文件：复用 PlanReview 的审阅能力（approve / revise / 版本原地切换）。 */
+function PlanPane({
+  sessionId,
+  plan,
+  currentTarget,
+}: {
+  sessionId: string;
+  plan: PlanInfo;
+  currentTarget: FileTarget;
+}) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const act = async (
@@ -549,6 +546,9 @@ function PlanPane({ sessionId, plan }: { sessionId: string; plan: PlanInfo }) {
       actionError={actionError}
       onAction={(_plan, action, executionEngine, executionModel) =>
         void act(action, executionEngine, executionModel)
+      }
+      onSelectVersion={(target) =>
+        switchFileTab(sessionId, currentTarget, { kind: "resource", uri: target.path })
       }
     />
   );

@@ -47,14 +47,16 @@ const SIGN: Record<DiffLine["kind"], string> = { insert: "+", delete: "-", equal
 // core 保证：delete/equal 必有 old_no，insert/equal 必有 new_no，同一 hunk 内二者组合唯一。
 const lineKey = (line?: DiffLine) => `${line?.old_no ?? ""}:${line?.new_no ?? ""}`;
 
-function UnifiedHunk({ lines }: { lines: DiffLine[] }) {
+function UnifiedHunk({ lines, wrap = false }: { lines: DiffLine[]; wrap?: boolean }) {
   return (
     <>
       {lines.map((line) => (
         <div
           key={lineKey(line)}
           className={cn(
-            "grid min-w-max grid-cols-[2.75rem_2.75rem_1.25rem_1fr]",
+            wrap
+              ? "grid grid-cols-[2.5rem_2.5rem_1.25rem_minmax(0,1fr)]"
+              : "grid min-w-max grid-cols-[2.75rem_2.75rem_1.25rem_1fr]",
             LINE_TONE[line.kind],
           )}
         >
@@ -76,14 +78,25 @@ function UnifiedHunk({ lines }: { lines: DiffLine[] }) {
           >
             {SIGN[line.kind]}
           </span>
-          <span className="whitespace-pre pr-4">{line.text || " "}</span>
+          <span className={cn("pr-4", wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre")}>
+            {line.text || " "}
+          </span>
         </div>
       ))}
     </>
   );
 }
 
-export function DiffBody({ file, maxHeight }: { file: ToolFileDiff; maxHeight?: number }) {
+export function DiffBody({
+  file,
+  maxHeight,
+  wrap = false,
+}: {
+  file: ToolFileDiff;
+  maxHeight?: number;
+  /** 开启软折行：适合计划文档等自然语言长段落 diff，无需横向滚动。 */
+  wrap?: boolean;
+}) {
   return (
     <div
       className="overflow-auto bg-code py-1 font-mono text-mono"
@@ -96,7 +109,7 @@ export function DiffBody({ file, maxHeight }: { file: ToolFileDiff; maxHeight?: 
               @@ -{hunk.old_start} +{hunk.new_start} @@
             </div>
           )}
-          <UnifiedHunk lines={hunk.lines} />
+          <UnifiedHunk lines={hunk.lines} wrap={wrap} />
         </div>
       ))}
     </div>

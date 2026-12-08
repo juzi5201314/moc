@@ -2109,7 +2109,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               {!askExpanded && (
                 <>
                   <SessionOptions sessionId={sessionId} />
-                  <PlanToggle sessionId={sessionId} />
+                  <PlanToggle sessionId={sessionId} disabled={running} />
                 </>
               )}
 

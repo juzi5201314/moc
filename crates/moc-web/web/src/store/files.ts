@@ -22,7 +22,7 @@ import type {
   SessionUpdateParams,
 } from "@/protocol/types";
 import { useLayout } from "./layout";
-import { getActiveTab, selectSessionPanel, usePanel } from "./panel";
+import { getActiveTab, selectSessionPanel, tabKey, usePanel } from "./panel";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 
@@ -406,6 +406,34 @@ export function openFile(
     expandTo(sessionId, { kind: "workspace", cwd }, target.path);
   } else {
     expandTo(sessionId, { kind: "session", sessionId }, target.uri);
+  }
+}
+
+/**
+ * 原地切换当前文件标签（主要用于计划 v1 ↔ v2 版本切换）：
+ * 保留标签位置与固定状态，避免标签栏堆叠多个同名旧版计划。
+ */
+export function switchFileTab(
+  sessionId: string,
+  oldTarget: FileTarget,
+  newTarget: FileTarget,
+): void {
+  const oldFileKey = targetKey(oldTarget);
+  const newFileKey = targetKey(newTarget);
+  if (oldFileKey === newFileKey) return;
+  ensureFileLoaded(sessionId, newTarget);
+  const oldPanelKey = tabKey({ kind: "file", target: oldTarget });
+  const newRef = { kind: "file", target: newTarget } as const;
+  const panel = selectSessionPanel(usePanel.getState(), sessionId);
+  const hasOld =
+    panel.groups.primary.tabs.some((item) => item.key === oldPanelKey) ||
+    panel.groups.secondary.tabs.some((item) => item.key === oldPanelKey);
+  if (hasOld) {
+    usePanel.getState().replaceTabRef(sessionId, oldPanelKey, newRef);
+    disposeFileBuffer(sessionId, oldFileKey);
+    patch(sessionId, (current) => ({ ...current, active: newFileKey, stackedView: "editor" }));
+  } else {
+    openFile(sessionId, newTarget, { pin: true });
   }
 }
 

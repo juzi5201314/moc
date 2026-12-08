@@ -835,17 +835,21 @@ export function ModelPicker({ sessionId, disabled }: { sessionId: string; disabl
 
 /**
  * 计划审阅「新会话模型」的受控选择器：只把 selector 交给 onChange，
- * 不写回会话。触发器用与同行「新会话执行」一致的 outline 小按钮。
+ * 不写回会话。触发器采用无描边柔灰风格，符合 DESIGN.md 表单规范。
  */
 export function ExecutionModelPicker({
   value,
   onChange,
   disabled,
+  className,
+  side = "top",
 }: {
   /** 生效的 selector；未单独选择时调用方传入会话当前模型。 */
   value: string;
   onChange: (next: string) => void;
   disabled?: boolean;
+  className?: string;
+  side?: "top" | "bottom" | "left" | "right";
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -863,15 +867,18 @@ export function ExecutionModelPicker({
           variant="secondary"
           disabled={disabled}
           title={t("pr.new_model_title")}
-          className="group/mp gap-1.5 bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent"
+          className={cn(
+            "group/mp justify-between gap-1.5 bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent",
+            className,
+          )}
         >
-          <span className="max-w-[140px] truncate">{label}</span>
-          <ChevronDownIcon className="size-3.5 opacity-60 transition-transform duration-150 group-data-[state=open]/mp:rotate-180" />
+          <span className="truncate">{label}</span>
+          <ChevronDownIcon className="size-3.5 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/mp:rotate-180" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        side="top"
+        side={side}
         sideOffset={8}
         className="flex max-h-(--radix-popover-content-available-height) w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0"
       >

@@ -2,10 +2,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   annotationAt,
   appendSuggestion,
+  formatLineRange,
+  hasLeadingMatchingTitle,
+  pickConfirmPlan,
+  planVersionChain,
   rangeFromSelection,
   sourceLines,
   splitSuggestion,
 } from "@/lib/plan-annotation";
+import type { PlanInfo } from "@/protocol/types";
 
 describe("sourceLines", () => {
   it("末尾换行不额外多出一行", () => {
@@ -51,6 +56,41 @@ describe("annotationAt", () => {
     expect(annotationAt(annotations, 3)?.id).toBe("a1");
     expect(annotationAt(annotations, 5)).toBeUndefined();
     expect(annotationAt(annotations, 7)?.id).toBe("a2");
+  });
+});
+
+describe("plan version chain & helpers", () => {
+  const makePlan = (overrides: Partial<PlanInfo>): PlanInfo => ({
+    plan_id: "p1",
+    title: "重构计划",
+    path: "local://p1.md",
+    markdown: "# 重构计划\n\n步骤一",
+    status: "submitted",
+    version: 1,
+    ...overrides,
+  });
+
+  it("正确推导版本链、优先挑选待审计划并去重首行匹配标题", () => {
+    const v1 = makePlan({ plan_id: "p1", status: "superseded", version: 1 });
+    const v2 = makePlan({
+      plan_id: "p2",
+      previous_plan_id: "p1",
+      status: "submitted",
+      version: 2,
+    });
+    const other = makePlan({ plan_id: "p9", status: "approved", version: 5 });
+
+    const chain = planVersionChain([v1, v2, other], v1);
+    expect(chain.versions.map((p) => p.plan_id)).toEqual(["p1", "p2"]);
+    expect(chain.newer?.plan_id).toBe("p2");
+    expect(chain.latest.plan_id).toBe("p2");
+
+    // 即使另一个已批准计划版本号更高，/confirm-plan 仍优先打开待审计划。
+    expect(pickConfirmPlan([v1, v2, other])?.plan_id).toBe("p2");
+    expect(formatLineRange(5, 5)).toBe("L5");
+    expect(formatLineRange(5, 9)).toBe("L5–9");
+    expect(hasLeadingMatchingTitle("\n# 重构计划\n\n内容", "重构计划")).toBe(true);
+    expect(hasLeadingMatchingTitle("直接正文", "重构计划")).toBe(false);
   });
 });
 

@@ -34,6 +34,7 @@ import { useBrowser } from "@/store/browser";
 import { useBtw } from "@/store/btw";
 import { targetKey, useFiles } from "@/store/files";
 import type { PanelTab, TabRef } from "@/store/panel";
+import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { useSessions } from "@/store/sessions";
 import { useTerminals } from "@/store/terminal";
 import { useTranscript } from "@/store/transcript";
@@ -97,11 +98,27 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
     return state.bySession[sessionId]?.tabs.find((tab) => targetKey(tab.target) === fileKey)
       ?.content;
   });
-  const artifactPlanTitle = useTranscript((state) =>
+  const artifactPlan = useTranscript((state) =>
     artifactPlanId
-      ? state.bySession[sessionId]?.plans.find((plan) => plan.plan_id === artifactPlanId)?.title
+      ? state.bySession[sessionId]?.plans.find((plan) => plan.plan_id === artifactPlanId)
       : undefined,
   );
+  const artifactPlanMultiVersion = useTranscript((state) => {
+    if (!artifactPlanId || !artifactPlan) return false;
+    const plans = state.bySession[sessionId]?.plans;
+    if (!plans || plans.length < 2) return false;
+    return plans.some(
+      (item) =>
+        item.plan_id !== artifactPlan.plan_id &&
+        (item.previous_plan_id === artifactPlan.plan_id ||
+          artifactPlan.previous_plan_id === item.plan_id ||
+          item.title === artifactPlan.title),
+    );
+  });
+  const artifactPlanDraftCount = usePlanReview((state) =>
+    artifactPlanId ? selectPlanDraftCount(state, sessionId, artifactPlanId) : 0,
+  );
+  const artifactPlanTitle = artifactPlan?.title;
   // 仅返回单条字符串，让 Zustand 用 Object.is 过滤流式正文更新，避免无关重渲染。
   const widgetFenceTitle = useTranscript((state) => {
     if (!userArtifactUri || userArtifactKind !== "widget") return undefined;
@@ -185,7 +202,7 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
       const raw = ref.target.kind === "fs" ? ref.target.path : ref.target.uri;
       const name = basenameOf(raw);
       const display = ref.target.kind === "fs" ? relativeToCwd(raw, effectiveCwd) : raw;
-      const title = userArtifactUri
+      const resolvedTitle = userArtifactUri
         ? resolveArtifactTitle({
             uri: userArtifactUri,
             name,
@@ -197,6 +214,10 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
             linkLabel: artifactLinkLabel,
           })
         : name;
+      const title =
+        userArtifactKind === "plan" && artifactPlanMultiVersion && artifactPlan?.version
+          ? `${resolvedTitle} · v${artifactPlan.version}`
+          : resolvedTitle;
       const icon =
         userArtifactKind === "plan" ? (
           <ListChecksIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -205,11 +226,18 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
         ) : (
           <FileTypeIcon name={name} className="size-3.5 shrink-0" />
         );
+      const planHasDrafts =
+        userArtifactKind === "plan" &&
+        artifactPlan?.status === "submitted" &&
+        artifactPlanDraftCount > 0;
       return {
         icon,
         title,
         tooltip: display,
         dirty: fileDirty,
+        badge: planHasDrafts ? (
+          <span className="size-1.5 shrink-0 rounded-full bg-brand" />
+        ) : undefined,
         copyText: display,
         revealTarget: ref.target,
       };
