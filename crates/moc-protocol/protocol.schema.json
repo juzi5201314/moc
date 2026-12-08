@@ -7054,6 +7054,13 @@
       "additionalProperties": false,
       "description": "`/debuginfo` 响应：包含面向终端的本地化纯文本与面向富前端的结构化统计。",
       "properties": {
+        "compaction_history": {
+          "description": "按发生顺序排列的压缩记录；旧响应没有此字段。",
+          "items": {
+            "$ref": "#/$defs/CompactionInfo"
+          },
+          "type": "array"
+        },
         "compactions": {
           "description": "上下文压缩次数。",
           "format": "uint64",

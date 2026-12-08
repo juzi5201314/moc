@@ -19,6 +19,7 @@ import {
 import { attentionCount, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { ChatThread } from "./chat-thread";
+import { NoteBlockCard } from "./note-block";
 
 const info: SessionInfo = {
   id: "copy-reply",
@@ -1620,7 +1621,16 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
         kind: "debug-info",
         data: {
           text: "Tool Usage\nedit: 10 calls",
-          compactions: 1,
+          compactions: 2,
+          compaction_history: [
+            { method: "soft", tokens_before: 120_000, tokens_after: 24_000, duration_ms: null },
+            {
+              method: "shake",
+              tokens_before: 269_340,
+              tokens_after: 163_047,
+              duration_ms: 391,
+            },
+          ],
           tools: [
             {
               name: "edit",
@@ -1664,6 +1674,19 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
   expect(thread.getByText("edit")).toBeTruthy();
   expect(thread.getAllByText("70.0%").length).toBeGreaterThanOrEqual(1);
   expect(thread.queryByText("Denied")).toBeNull();
+  // 明细来自命令快照，即使对应的压缩条未加载，也保持顺序、精确数值与旧记录缺省耗时。
+  fireEvent.blur(trigger as HTMLElement);
+  const historyTrigger = thread.getByText("Compactions").closest("[data-slot=tooltip-trigger]");
+  expect(historyTrigger?.getAttribute("tabindex")).toBe("0");
+  fireEvent.focus(historyTrigger as HTMLElement);
+  await waitFor(() => {
+    const rows = thread.getByRole("tooltip").querySelectorAll("li");
+    expect(Array.from(rows, (row) => row.textContent)).toEqual([
+      "soft · 120,000 → 24,000 tokens",
+      "shake · 269,340 → 163,047 tokens · 391ms",
+    ]);
+  });
+  fireEvent.blur(historyTrigger as HTMLElement);
   // 折叠后隐藏表格并显示单行摘要，折叠状态写回块数据（虚拟行卸载后仍保持）。
   fireEvent.click(thread.getByRole("button", { name: /\/debuginfo/ }));
   await waitFor(() => expect(thread.queryByText("edit")).toBeNull());
@@ -1672,6 +1695,53 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
     useTranscript.getState().bySession[info.id].blocks.find((b) => b.id === "note-debug"),
   ).toMatchObject({ open: false });
   thread.unmount();
+});
+
+it.each([
+  undefined,
+  [],
+  [{ method: "shake", tokens_before: 269_340, tokens_after: 163_047, duration_ms: 391 }],
+])("无工具调用时压缩记录入口兼容旧快照与空历史：%j", async (history) => {
+  useI18n.setState({ locale: "zh" });
+  const note = render(
+    <NoteBlockCard
+      sessionId={info.id}
+      block={{
+        kind: "note",
+        id: "note-empty-debug",
+        command: "/debuginfo",
+        tone: "info",
+        text: "",
+        atMs: 0,
+        body: {
+          kind: "debug-info",
+          data: {
+            text: "",
+            tools: [],
+            total: { calls: 0, completed: 0, error: 0, denied: 0, cancelled: 0, pending: 0 },
+            compactions: history?.length ?? 1,
+            compaction_history: history,
+          },
+        },
+      }}
+    />,
+    { wrapper: TooltipProvider },
+  );
+  const count = note.getByText(/上下文压缩：/);
+  const trigger = count.closest("[data-slot=tooltip-trigger]");
+  if (history?.length) {
+    expect(trigger?.getAttribute("tabindex")).toBe("0");
+    fireEvent.focus(trigger as HTMLElement);
+    await waitFor(() =>
+      expect(note.getByRole("tooltip").textContent).toBe(
+        "shake · 269,340 → 163,047 tokens · 391ms",
+      ),
+    );
+  } else {
+    expect(trigger).toBeNull();
+    expect(note.queryByRole("tooltip")).toBeNull();
+  }
+  note.unmount();
 });
 
 it("切换长会话时首帧直达底部、切回保留上次阅读位置，并在 drop 时清理快照", async () => {

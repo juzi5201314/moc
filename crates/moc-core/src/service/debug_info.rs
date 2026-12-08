@@ -1,7 +1,6 @@
-//! `/debuginfo` 仅统计保留历史中的工具终态和压缩次数。
+//! `/debuginfo` 仅统计保留历史中的工具终态和压缩记录。
 
 use super::{CoreInner, to_rpc};
-use crate::session::{entries::Entry, stored::StoredEntry};
 use moc_i18n::t;
 use moc_protocol::{
     RpcError, SessionDebugInfoResult, ToolStatus, ToolUsageCounts, ToolUsageRow,
@@ -16,21 +15,17 @@ pub(super) async fn report(
     session_id: &str,
 ) -> Result<SessionDebugInfoResult, RpcError> {
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
-    let (transcript, children, compactions) = {
+    let (transcript, children) = {
         let state = record.state.lock().await;
-        let compactions = state.entries.iter().filter(|entry| {
-            matches!(entry, StoredEntry::Other(entry) if matches!(entry.as_ref(), Entry::Compaction { .. }))
-        }).count();
         (
             Arc::clone(&state.transcript),
             Arc::clone(&state.child_calls),
-            compactions,
         )
     };
     // 冻结的消息可能需要解码；不占用异步执行线程或持有会话状态锁。
     tokio::task::spawn_blocking(move || {
         let stats = collect(&transcript, &children);
-        build_result(stats, compactions)
+        build_result(stats, &transcript)
     })
     .await
     .map_err(|error| to_rpc(crate::CoreError::Session(error.to_string())))
@@ -136,7 +131,15 @@ fn collect<'a>(
     groups
 }
 
-fn build_result(groups: HashMap<&str, Counts>, compactions: usize) -> SessionDebugInfoResult {
+fn build_result(
+    groups: HashMap<&str, Counts>,
+    transcript: &[Arc<TranscriptEntry>],
+) -> SessionDebugInfoResult {
+    let compaction_history: Vec<_> = transcript
+        .iter()
+        .filter_map(|entry| entry.compaction.clone())
+        .collect();
+    let compactions = compaction_history.len();
     let mut rows: Vec<_> = groups.into_iter().collect();
     rows.sort_unstable_by(|(left_name, left), (right_name, right)| {
         right
@@ -162,6 +165,7 @@ fn build_result(groups: HashMap<&str, Counts>, compactions: usize) -> SessionDeb
         tools,
         total: total.to_dto(),
         compactions: compactions as u64,
+        compaction_history,
     }
 }
 
@@ -194,7 +198,7 @@ fn append_counts(text: &mut String, name: &str, counts: &Counts) {
 mod tests {
     use super::*;
     use moc_llm::{ContentPart, Message, Role, ToolCall};
-    use moc_protocol::ToolExecution;
+    use moc_protocol::{ToolExecution, session::CompactionInfo};
 
     fn entry(message: Message, tool: Option<ToolExecution>) -> Arc<TranscriptEntry> {
         Arc::new(TranscriptEntry {
@@ -261,6 +265,29 @@ mod tests {
             duration_ms: None,
             diff: None,
         }];
+        let history = [
+            CompactionInfo {
+                method: "soft".into(),
+                tokens_before: 120_000,
+                tokens_after: 24_000,
+                duration_ms: None,
+                full: None,
+                stages: Vec::new(),
+            },
+            CompactionInfo {
+                method: "shake".into(),
+                tokens_before: 269_340,
+                tokens_after: 163_047,
+                duration_ms: Some(391),
+                full: Some(false),
+                stages: Vec::new(),
+            },
+        ];
+        for info in &history {
+            let mut checkpoint = entry(Message::custom(""), None);
+            Arc::get_mut(&mut checkpoint).unwrap().compaction = Some(info.clone());
+            transcript.push(checkpoint);
+        }
         let stats = collect(&transcript, &children);
         assert_eq!(
             stats["read"],
@@ -283,8 +310,9 @@ mod tests {
             .rate(),
             "—"
         );
-        let result = build_result(stats, 2);
+        let result = build_result(stats, &transcript);
         assert_eq!(result.compactions, 2);
+        assert_eq!(result.compaction_history, history);
         assert_eq!(result.tools.len(), 1);
         assert_eq!(result.tools[0].name, "read");
         assert_eq!(result.tools[0].counts.calls, 7);

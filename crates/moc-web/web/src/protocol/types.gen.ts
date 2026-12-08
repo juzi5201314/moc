@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 382133b8568a107a
+// schema sha256: c4a1f0945b58bba1
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -5432,6 +5432,10 @@ export interface SessionDebugInfoParams {
  * via the `definition` "SessionDebugInfoResult".
  */
 export interface SessionDebugInfoResult {
+  /**
+   * 按发生顺序排列的压缩记录；旧响应没有此字段。
+   */
+  compaction_history?: CompactionInfo[];
   /**
    * 上下文压缩次数。
    */

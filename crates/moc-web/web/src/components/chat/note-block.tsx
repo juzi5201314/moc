@@ -361,6 +361,57 @@ function CountCell({
   );
 }
 
+function DebugCompactions({
+  data,
+  inline = false,
+}: {
+  data: SessionDebugInfoResult;
+  inline?: boolean;
+}) {
+  const t = useT();
+  const hasProvider = useHasTooltipProvider();
+  const history = data.compaction_history;
+  const hasHistory = hasProvider && !!history?.length;
+  const content = (
+    <div tabIndex={hasHistory ? 0 : undefined} className={cn(hasHistory && "cursor-default")}>
+      {inline ? (
+        <span className="tabular-nums">{t("note.debug_compactions", { n: data.compactions })}</span>
+      ) : (
+        <>
+          <div className="text-2xs text-text-tertiary">{t("note.debug_kpi_compactions")}</div>
+          <div className="mt-0.5 font-mono text-ui font-medium tabular-nums text-foreground">
+            {data.compactions.toLocaleString()}
+          </div>
+        </>
+      )}
+    </div>
+  );
+  if (!hasProvider || !history?.length) return content;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{content}</TooltipTrigger>
+      <TooltipContent
+        side="top"
+        align="end"
+        collisionPadding={12}
+        className="max-h-[min(20rem,var(--radix-tooltip-content-available-height))] max-w-[calc(100vw-1.5rem)] overflow-auto"
+      >
+        <ol className="flex flex-col gap-1 tabular-nums">
+          {history.map((record, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: 压缩记录属于只读快照，按发生顺序固定排列
+            <li key={index}>
+              {record.method} · {record.tokens_before.toLocaleString()} →{" "}
+              {record.tokens_after.toLocaleString()} tokens
+              {record.duration_ms != null && ` · ${formatDuration(record.duration_ms)}`}
+            </li>
+          ))}
+        </ol>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function DebugInfoView({ data }: { data: SessionDebugInfoResult }) {
   const t = useT();
   const showDenied = data.total.denied > 0;
@@ -372,7 +423,7 @@ function DebugInfoView({ data }: { data: SessionDebugInfoResult }) {
     return (
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-tertiary">
         <span>{t("note.debug_empty")}</span>
-        <span className="tabular-nums">{t("note.debug_compactions", { n: data.compactions })}</span>
+        <DebugCompactions data={data} inline />
       </div>
     );
   }
@@ -401,12 +452,7 @@ function DebugInfoView({ data }: { data: SessionDebugInfoResult }) {
             {totalRate.label}
           </div>
         </div>
-        <div>
-          <div className="text-2xs text-text-tertiary">{t("note.debug_kpi_compactions")}</div>
-          <div className="mt-0.5 font-mono text-ui font-medium tabular-nums text-foreground">
-            {data.compactions.toLocaleString()}
-          </div>
-        </div>
+        <DebugCompactions data={data} />
       </div>
 
       <div className="overflow-x-auto">

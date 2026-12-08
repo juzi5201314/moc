@@ -4,7 +4,7 @@ use crate::method::{ClientRequest, Method};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// `/debuginfo`：工具使用统计和上下文压缩次数。
+/// `/debuginfo`：工具使用统计和上下文压缩记录。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionDebugInfo;
 
@@ -46,6 +46,9 @@ pub struct SessionDebugInfoResult {
     pub total: ToolUsageCounts,
     /// 上下文压缩次数。
     pub compactions: u64,
+    /// 按发生顺序排列的压缩记录；旧响应没有此字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compaction_history: Vec<super::CompactionInfo>,
 }
 
 impl Method for SessionDebugInfo {
