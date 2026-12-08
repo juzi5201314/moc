@@ -389,8 +389,8 @@ pub(crate) async fn run_prompt_with_lock(
             )
     });
     if !finished_normally {
+        // pause 后立即 resume 会推进代际并保留 armed；旧轮仍须把主操作交给恢复后的目标。
         runtime.goal_armed.disarm_if_unchanged(goal_armed_snapshot);
-        return result;
     }
 
     // 固定优先级原子续跑（不释放 prompt_lock 与主操作槽，避免空闲窗口被外部插队）：
@@ -403,7 +403,10 @@ pub(crate) async fn run_prompt_with_lock(
         .await;
 
     // 优先级 1：Unattended 自动批准最新待审计划并原子衔接执行。
-    if !is_subagent && plugin_state.session.autonomy == SessionAutonomy::Unattended {
+    if finished_normally
+        && !is_subagent
+        && plugin_state.session.autonomy == SessionAutonomy::Unattended
+    {
         let submitted_plan_id = {
             let state = record.state.lock().await;
             state
@@ -469,7 +472,7 @@ pub(crate) async fn run_prompt_with_lock(
     }
 
     // 优先级 2：后台任务完成唤醒。
-    if !is_subagent && runtime.jobs.wants_wake() {
+    if finished_normally && !is_subagent && runtime.jobs.wants_wake() {
         if let Ok(next_guard) = inner.operations.handoff_main_op(
             session_id.clone(),
             &mut op_guard,
