@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 66594a042ad9bc10
+// schema sha256: 382133b8568a107a
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1350,6 +1350,10 @@ export type SessionUpdate =
        */
       full: boolean;
       method: string;
+      /**
+       * 逐阶段 token 变化；旧服务端与无操作的压缩省略。
+       */
+      stages?: CompactStage[];
       tokens_after: number;
       tokens_before: number;
       type: "context_compacted";
@@ -2625,7 +2629,28 @@ export interface CompactResult {
    */
   full: boolean;
   method: string;
+  /**
+   * 逐阶段 token 变化；无操作与旧服务端没有此字段。
+   */
+  stages?: CompactStage[];
   summary_chars: number;
+  tokens_after: number;
+  tokens_before: number;
+}
+/**
+ * 一次压缩尝试里的一个阶段：本地裁剪或模型摘要。
+ *
+ * 阶段按执行顺序首尾相接：首段 `tokens_before` 等于整次压缩的起点，末段 `tokens_after`
+ * 等于整次压缩的终点。旧日志没有阶段链。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CompactStage".
+ */
+export interface CompactStage {
+  /**
+   * 本阶段实际执行的方法：`shake` / `soft` / `grok_build` / `eocc`。
+   */
+  method: string;
   tokens_after: number;
   tokens_before: number;
 }
@@ -2640,7 +2665,15 @@ export interface CompactionInfo {
    * 压缩开始至 checkpoint 提交前的耗时；旧日志没有此字段。
    */
   duration_ms?: number | null;
+  /**
+   * 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史。旧日志没有此字段。
+   */
+  full?: boolean | null;
   method: string;
+  /**
+   * 逐阶段 token 变化；旧日志没有此字段。
+   */
+  stages?: CompactStage[];
   tokens_after: number;
   tokens_before: number;
 }
@@ -7146,6 +7179,10 @@ export interface SessionUpdateParams {
          */
         full: boolean;
         method: string;
+        /**
+         * 逐阶段 token 变化；旧服务端与无操作的压缩省略。
+         */
+        stages?: CompactStage[];
         tokens_after: number;
         tokens_before: number;
         type: "context_compacted";

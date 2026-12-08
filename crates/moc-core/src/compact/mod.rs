@@ -17,7 +17,7 @@ mod tail;
 
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use moc_llm::{ContentPart, Message, ToolDef};
-use moc_protocol::methods::{CompactResult, SessionEngine, SessionUpdate};
+use moc_protocol::methods::{CompactResult, CompactStage, SessionEngine, SessionUpdate};
 
 use crate::config::{CompactionMethod, ResolvedConfig};
 use crate::error::CoreError;
@@ -529,12 +529,14 @@ pub(crate) fn auto_threshold_enabled(config: &ResolvedConfig, engine: SessionEng
     config.compaction.enabled && config.compaction.auto && engine != SessionEngine::ClmExperimental
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct CompactionBudget {
     pub tokens_before: u64,
     pub fixed_tokens: u64,
     /// 一次压缩尝试共享起点，包含本地裁剪后转摘要的时间。
     pub started_at: std::time::Instant,
+    /// 本次尝试里已完成的阶段；续跑的步骤把它带进自己的 checkpoint。
+    pub stages: Vec<CompactStage>,
 }
 
 #[derive(Debug)]
@@ -609,6 +611,7 @@ pub(crate) async fn compact(
         tokens_before: measured.tokens,
         fixed_tokens: measured.fixed_tokens,
         started_at: compact_started,
+        stages: Vec::new(),
     };
     let required_tokens = required_tokens(&config, model.context_window, reason);
     let reason_name = match reason {
@@ -669,7 +672,11 @@ pub(crate) async fn compact(
         // moc 固定先本地修剪，空间不足时再生成摘要。
         let steps = [PipelineStep::Shake, PipelineStep::Summarize];
         let mut failures = Vec::with_capacity(steps.len());
-        let mut last_result = None;
+        // shake 的剪枝已提交、checkpoint 还没写：够空间就立刻提交；不够则记为已完成阶段
+        // 交给摘要步带上，摘要失败时再补提交，保证「剪枝已提交 ⇒ 有 checkpoint」。
+        let mut pending_shake = None;
+        // 摘要步的预算：shake 完成后把它的阶段接在后面。
+        let mut summarize_budget = budget.clone();
         for step in steps {
             // 只有真正要等上游模型的步骤才值得让前端开始计时：shake 是本地
             // 裁剪，不该先闪一条“压缩中”。
@@ -678,12 +685,36 @@ pub(crate) async fn compact(
                 op.emit(SessionUpdate::ContextCompactionStarted);
                 started = true;
             }
-            let result = match step {
+            match step {
                 PipelineStep::Shake => {
-                    shake::compact(inner, session_id, &config, &model, budget).await
+                    match shake::prune_session(inner, session_id, &config, &model, &budget).await {
+                        Ok(pruned) if pruned.tokens_after <= required_tokens => {
+                            let result = pruned.commit(inner, &budget).await?;
+                            return Ok(CompactReport {
+                                created_headroom: true,
+                                result,
+                            });
+                        }
+                        Ok(pruned) => {
+                            summarize_budget.stages.push(CompactStage {
+                                method: "shake".to_owned(),
+                                tokens_before: budget.tokens_before,
+                                tokens_after: pruned.tokens_after,
+                            });
+                            pending_shake = Some(pruned);
+                            state = record.state.lock().await.clone();
+                        }
+                        Err(error) => {
+                            tracing::warn!(session_id, step = ?step, %error, "压缩步骤失败，改用下一步");
+                            failures.push(format!("{step:?}: {error}"));
+                            // 失败的步骤可能已经改写了 transcript（shake 会整体重写）或写入了 usage：
+                            // 后面的步骤必须基于当前状态，否则会用旧快照覆盖这期间追加的 entry。
+                            state = record.state.lock().await.clone();
+                        }
+                    }
                 }
                 PipelineStep::Summarize => {
-                    summarize(SoftInput {
+                    let result = summarize(SoftInput {
                         inner,
                         op,
                         state: &state,
@@ -694,38 +725,43 @@ pub(crate) async fn compact(
                         tools: &measured.tools,
                         instructions,
                         plan,
-                        budget,
+                        budget: summarize_budget.clone(),
                     })
-                    .await
-                }
-            };
-            match result {
-                Ok(result) => {
-                    let report = CompactReport {
-                        created_headroom: result.tokens_after <= required_tokens,
-                        result,
-                    };
-                    if report.created_headroom || matches!(step, PipelineStep::Summarize) {
-                        return Ok(report);
+                    .await;
+                    match result {
+                        Ok(result) => {
+                            return Ok(CompactReport {
+                                created_headroom: result.tokens_after <= required_tokens,
+                                result,
+                            });
+                        }
+                        Err(error) => {
+                            // 摘要失败时 shake 的剪枝已经提交：先补上它的 checkpoint。
+                            let shake_result = match pending_shake.take() {
+                                Some(pruned) => Some(pruned.commit(inner, &budget).await?),
+                                None => None,
+                            };
+                            if matches!(
+                                error,
+                                CoreError::Protocol(_)
+                                    | CoreError::Cancelled
+                                    | CoreError::Llm(moc_llm::LlmError::Guard(_))
+                            ) {
+                                return Err(error);
+                            }
+                            tracing::warn!(session_id, step = ?step, %error, "压缩步骤失败，改用下一步");
+                            failures.push(format!("{step:?}: {error}"));
+                            // 本地裁剪已经生效且没有摘要可回退：它就是本次压缩的终态。
+                            if let Some(result) = shake_result {
+                                return Ok(CompactReport {
+                                    created_headroom: result.tokens_after <= required_tokens,
+                                    result,
+                                });
+                            }
+                        }
                     }
-                    last_result = Some(report);
-                    state = record.state.lock().await.clone();
-                }
-                Err(error @ (CoreError::Protocol(_) | CoreError::Cancelled)) => {
-                    return Err(error);
-                }
-                Err(error @ CoreError::Llm(moc_llm::LlmError::Guard(_))) => return Err(error),
-                Err(error) => {
-                    tracing::warn!(session_id, step = ?step, %error, "压缩步骤失败，改用下一步");
-                    failures.push(format!("{step:?}: {error}"));
-                    // 失败的步骤可能已经改写了 transcript（shake 会整体重写）或写入了 usage：
-                    // 后面的步骤必须基于当前状态，否则会用旧快照覆盖这期间追加的 entry。
-                    state = record.state.lock().await.clone();
                 }
             }
-        }
-        if let Some(report) = last_result {
-            return Ok(report);
         }
         Err(CoreError::ContextOverflow(format!(
             "所有压缩方法都失败了（{reason:?}）：{}",
@@ -745,6 +781,7 @@ pub(crate) async fn compact(
                 tokens_before: report.result.tokens_before,
                 tokens_after: report.result.tokens_after,
                 full: report.result.full,
+                stages: report.result.stages.clone(),
             });
         }
         Err(error) if started => {
@@ -817,22 +854,23 @@ enum PipelineStep {
 
 /// 按 `compaction.method` 分发摘要实现。
 async fn summarize(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
-    let SoftInput {
-        inner,
-        op,
-        state,
-        config,
-        model,
-        system,
-        static_prefix,
-        tools,
-        instructions,
-        plan,
-        budget,
-    } = input;
-    match config.compaction.method {
+    let method = input.config.compaction.method;
+    match method {
         CompactionMethod::Eocc => eocc::compact(input).await,
         CompactionMethod::Moc => {
+            let SoftInput {
+                inner,
+                op,
+                state,
+                config,
+                model,
+                system,
+                static_prefix,
+                tools,
+                instructions,
+                plan,
+                budget,
+            } = input;
             soft::compact(soft::SoftContext {
                 inner,
                 op,
@@ -849,6 +887,19 @@ async fn summarize(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
             .await
         }
         CompactionMethod::GrokBuild => {
+            let SoftInput {
+                inner,
+                op,
+                state,
+                config,
+                model,
+                system,
+                static_prefix,
+                tools,
+                instructions,
+                budget,
+                ..
+            } = input;
             grok_build::compact(grok_build::GrokBuildContext {
                 inner,
                 op,
@@ -893,6 +944,8 @@ pub(crate) struct Checkpoint {
     pub tokens_after: u64,
     /// 本次压缩是否重新生成了摘要；`false` 表示只裁剪历史（`shake`）。
     pub full: bool,
+    /// 之前步骤已完成的阶段；`record_compaction` 在此基础上追加本步骤。
+    pub stages: Vec<CompactStage>,
     pub instructions: Option<String>,
     pub archive: HistoryArchive,
     /// `shake` 局部裁剪在当前锚点之前释放的本地 token 数；完整摘要压缩为 `None`。
@@ -914,10 +967,22 @@ pub(crate) async fn record_compaction(
         tokens_before,
         tokens_after,
         full,
+        mut stages,
         instructions,
         archive,
         pruned_tokens,
     } = checkpoint;
+    // 本步骤接在已完成阶段之后：阶段链首尾相接，末段终点就是整次压缩的终点。
+    let stage_before = stages.last().map_or(tokens_before, |stage| stage.tokens_after);
+    stages.push(CompactStage {
+        // 阶段名取本次实际执行的步骤：摘要步与 checkpoint 方法同名；纯裁剪步固定为
+        // `shake`——它的 `method` 可能沿用上一份摘要，不能当步骤名。
+        method: if full { method.clone() } else { "shake".to_owned() },
+        tokens_before: stage_before,
+        tokens_after,
+    });
+    debug_assert!(stages.first().is_some_and(|stage| stage.tokens_before == tokens_before));
+    debug_assert!(stages.windows(2).all(|pair| pair[0].tokens_after == pair[1].tokens_before));
     append_runtime_checkpoint(inner, session_id, &mut summary, archive).await?;
     inner.reset_loaded_skills(session_id).await;
     let summary_chars = summary.chars().count().min(u32::MAX as usize) as u32;
@@ -937,6 +1002,8 @@ pub(crate) async fn record_compaction(
                 model,
                 reminder,
                 pruned_tokens,
+                full,
+                stages: stages.clone(),
             },
         )
         .await?;
@@ -950,6 +1017,7 @@ pub(crate) async fn record_compaction(
         tokens_after,
         full,
         summary_chars,
+        stages,
     })
 }
 

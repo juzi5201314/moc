@@ -166,7 +166,7 @@ pub use resources::{
 };
 pub use session::ContextCompaction;
 pub use session::{
-    CompactResult, ContextContentResult, ContextContentSection, ContextReadResult,
+    CompactResult, CompactStage, ContextContentResult, ContextContentSection, ContextReadResult,
     ContextUsageResult, ContextUsageSection, GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta,
     GoalView, ModelSwitchOverflow, ModelUsageSummary, ReminderItem, ReminderStamp, ResponseMeta,
     SessionAutonomy, SessionCompact, SessionCompactParams, SessionContext, SessionContextClose,

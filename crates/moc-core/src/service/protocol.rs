@@ -1161,6 +1161,7 @@ impl AgentService for Core {
                         tokens_after: 0,
                         full: false,
                         summary_chars: 0,
+                        stages: Vec::new(),
                     });
                 }
             }

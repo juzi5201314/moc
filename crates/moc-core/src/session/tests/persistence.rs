@@ -87,31 +87,32 @@ async fn shake_preserves_concurrent_appends_and_replayed_state() {
     .await
     .expect("后台追加已取得事务锁");
 
-    let compact = shake::compact(
-        &core.inner,
-        &info.id,
-        &config,
-        &model,
-        CompactionBudget {
-            started_at: std::time::Instant::now(),
-            tokens_before: 100,
-            fixed_tokens: 0,
-        },
-    );
-    tokio::pin!(compact);
-    assert!(futures_util::poll!(&mut compact).is_pending());
+    let budget = CompactionBudget {
+        started_at: std::time::Instant::now(),
+        tokens_before: 100,
+        fixed_tokens: 0,
+        stages: Vec::new(),
+    };
+    let prune = shake::prune_session(&core.inner, &info.id, &config, &model, &budget);
+    tokio::pin!(prune);
+    assert!(futures_util::poll!(&mut prune).is_pending());
     {
         let mut state = record.state.lock().await;
         state.notices.push(SessionNotice::new("待送达通知".into()));
         state.job_sequence = 7;
     }
     drop(file);
-    let (compacted, appended) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(compact, append)
+    let (pruned, appended) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(prune, append)
     })
     .await
     .expect("追加与压缩均应完成");
-    assert_eq!(compacted.unwrap().method, "shake");
+    let compacted = pruned
+        .unwrap()
+        .commit(&core.inner, &budget)
+        .await
+        .expect("提交裁剪 checkpoint");
+    assert_eq!(compacted.method, "shake");
     let appended = appended.unwrap();
     let state = record.state.lock().await.clone();
     assert!(

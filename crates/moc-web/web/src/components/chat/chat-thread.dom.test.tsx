@@ -1474,6 +1474,26 @@ it("本地命令 Note 渲染结构化视图，支持折叠，且不隐藏上一�
         tokensBefore: 120_000,
         tokensAfter: 24_000,
         durationMs: 6_250,
+        full: true,
+        stages: [
+          { method: "shake", tokens_before: 120_000, tokens_after: 100_000 },
+          { method: "soft", tokens_before: 100_000, tokens_after: 24_000 },
+        ],
+      },
+    },
+    {
+      kind: "status",
+      id: "cmp-2",
+      tone: "info",
+      text: "Context 已裁剪",
+      compaction: {
+        phase: "done",
+        method: "shake",
+        tokensBefore: 54_000,
+        tokensAfter: 44_000,
+        durationMs: 43,
+        full: false,
+        stages: [{ method: "shake", tokens_before: 54_000, tokens_after: 44_000 }],
       },
     },
     { kind: "footer", id: "f1", atMs: 2000, finishReason: "Cancelled" },
@@ -1512,7 +1532,16 @@ it("本地命令 Note 渲染结构化视图，支持折叠，且不隐藏上一�
   expect(thread.getByText("上下文已压缩")).toBeTruthy();
   expect(thread.getByText(/120k → 24k/)).toBeTruthy();
   expect(thread.getByText(/6.2s/)).toBeTruthy();
-  expect(thread.getByTitle("soft · 120,000 → 24,000 tokens · 6.2s")).toBeTruthy();
+  // 只裁剪历史时改用「已裁剪」措辞。
+  expect(thread.getByText("上下文已裁剪")).toBeTruthy();
+  // 多阶段时悬停或键盘聚焦浮层逐段列出各阶段的前后 token 与净变化。
+  const trigger = thread.getByText("上下文已压缩").closest("[data-slot=tooltip-trigger]");
+  expect(trigger?.getAttribute("tabindex")).toBe("0");
+  fireEvent.focus(trigger as HTMLElement);
+  await act(async () => {});
+  const tip = thread.getByRole("tooltip").textContent ?? "";
+  expect(tip).toContain("shake120k→100k−20k");
+  expect(tip).toContain("soft100k→24k−76k");
   expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
   // `/debuginfo` 结构化表展示工具、成功率与压缩数，且无非零 Denied 时不显示 Denied 列。
   expect(thread.getByText("/debuginfo")).toBeTruthy();

@@ -1090,8 +1090,8 @@ exit_fmt = { zh = "exit %{code}", en = "exit %{code}" }
 
 [tui.event]
 unattended_approved = { zh = "无人值守模式：已自动批准计划并开始压缩执行。", en = "Unattended: plan auto-approved (compact & run)." }
-compacted_fmt = { zh = "已压缩：%{before} → %{after}", en = "Compacted: %{before} → %{after}" }
-trimmed_fmt = { zh = "已裁剪：%{before} → %{after}（未生成摘要）", en = "Trimmed: %{before} → %{after} (no summary)" }
+compacted_fmt = { zh = "已压缩：%{chain}", en = "Compacted: %{chain}" }
+trimmed_fmt = { zh = "已裁剪：%{chain}（未生成摘要）", en = "Trimmed: %{chain} (no summary)" }
 plugin_disabled_fmt = { zh = "plugin `%{plugin}` 已停用（%{code}）。", en = "Plugin `%{plugin}` disabled (%{code})." }
 thinking_truncated = { zh = "\n\n[界面中的 thinking 已截断]\n", en = "\n\n[thinking truncated in UI]\n" }
 clm_enabled = { zh = "CLM 实验引擎已启用：model 将自主维护实时 context，首次请求后引擎锁定。", en = "CLM experimental engine enabled: the model manages live context; locked after the first request." }

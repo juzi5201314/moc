@@ -200,6 +200,7 @@ pub(crate) async fn compact(
     let CompactionBudget {
         tokens_before,
         fixed_tokens,
+        stages,
         ..
     } = budget;
     let visible_start = visible_history_start(state);
@@ -426,6 +427,7 @@ pub(crate) async fn compact(
             tokens_before,
             tokens_after,
             full: true,
+            stages,
             instructions: instructions.map(str::to_owned),
             archive: super::HistoryArchive::Write,
             pruned_tokens: None,

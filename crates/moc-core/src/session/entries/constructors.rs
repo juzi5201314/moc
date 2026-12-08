@@ -203,6 +203,8 @@ impl Entry {
                 model,
                 reminder,
                 pruned_tokens,
+                full,
+                stages,
             } => Self::Compaction {
                 id,
                 parent_id,
@@ -219,6 +221,8 @@ impl Entry {
                 model,
                 reminder,
                 pruned_tokens,
+                full: Some(full),
+                stages,
             },
             EntryPayload::EngineChange {
                 engine,
@@ -505,6 +509,8 @@ impl Entry {
                 tokens_before,
                 tokens_after,
                 duration_ms,
+                full,
+                stages,
                 ..
             } => Some(TranscriptEntry {
                 id: id.clone(),
@@ -518,6 +524,8 @@ impl Entry {
                     tokens_before: *tokens_before,
                     tokens_after: *tokens_after,
                     duration_ms: *duration_ms,
+                    full: *full,
+                    stages: stages.clone(),
                 }),
                 tool: None,
                 bash: None,

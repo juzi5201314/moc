@@ -32,7 +32,7 @@ guard_title = { zh = "Loop guard", en = "Loop guard" }
 plugin_disabled = { zh = "Plugin %{plugin} 已停用", en = "Plugin %{plugin} disabled" }
 mismatch_title = { zh = "上游生效配置与请求不一致", en = "Upstream differs from request" }
 compacting = { zh = "Compacting context...", en = "Compacting context..." }
-compacted = { zh = "Context 压缩完成：%{before} → %{after} tokens", en = "Context compaction done: %{before} → %{after} tokens" }
+compacted = { zh = "Context 压缩完成：%{chain} tokens", en = "Context compaction done: %{chain} tokens" }
 compact_failed = { zh = "Context 压缩失败", en = "Context compaction failed" }
 error_title = { zh = "Prompt error", en = "Prompt error" }
 code_message = { zh = "%{code}: %{message}", en = "%{code}: %{message}" }

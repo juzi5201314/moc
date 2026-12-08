@@ -275,6 +275,7 @@ pub use usage::SessionUsageParams;
 pub use usage::SessionUsageResult;
 pub use usage::UsageSource;
 mod transcript;
+pub use transcript::CompactStage;
 pub use transcript::CompactionInfo;
 pub use transcript::ReminderItem;
 pub use transcript::ReminderStamp;
@@ -788,6 +789,9 @@ pub struct CompactResult {
     /// 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。
     pub full: bool,
     pub summary_chars: u32,
+    /// 逐阶段 token 变化；无操作与旧服务端没有此字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<CompactStage>,
 }
 
 impl Method for SessionNew {

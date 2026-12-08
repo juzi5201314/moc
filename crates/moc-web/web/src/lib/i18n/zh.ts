@@ -1995,4 +1995,5 @@ export const zh = {
   "note.show_less": "收起",
   "note.compacting": "正在压缩上下文…",
   "note.compacted": "上下文已压缩",
+  "note.trimmed": "上下文已裁剪",
 } as const;

@@ -1247,6 +1247,11 @@ async fn shake_archives_the_full_pre_compaction_history() {
         .await
         .expect("本地剪枝压缩");
     assert_eq!(compacted.method, "shake");
+    assert!(!compacted.full);
+    assert_eq!(compacted.stages.len(), 1, "纯裁剪只有 shake 一段");
+    assert_eq!(compacted.stages[0].method, "shake");
+    assert_eq!(compacted.stages[0].tokens_before, compacted.tokens_before);
+    assert_eq!(compacted.stages[0].tokens_after, compacted.tokens_after);
 
     // 整表 rewrite 之后会话里只剩剪枝结果。
     let texts = support::tool_result_texts(&h.load(&id).await);
@@ -1320,18 +1325,38 @@ async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event()
         .expect("先裁剪后摘要");
     assert_eq!(compacted.method, "soft", "裁剪没腾出空间时应继续摘要");
     assert!(compacted.full);
+    // 一次压缩只落一条 checkpoint：阶段链首尾相接，记下 shake 与摘要各自的贡献。
+    let stages: Vec<_> = compacted
+        .stages
+        .iter()
+        .map(|stage| (stage.method.as_str(), stage.tokens_before, stage.tokens_after))
+        .collect();
+    assert_eq!(stages.len(), 2, "先裁剪后摘要应有两段：{stages:?}");
+    assert_eq!(stages[0].0, "shake");
+    assert_eq!(stages[0].1, compacted.tokens_before);
+    assert_eq!(stages[1].0, "soft");
+    assert_eq!(stages[1].1, stages[0].2);
+    assert_eq!(stages[1].2, compacted.tokens_after);
+    let checkpoints = support::transcript_entries(&h, &id)
+        .await
+        .iter()
+        .filter(|entry| matches!(entry, moc_core::session::entries::Entry::Compaction { .. }))
+        .count();
+    assert_eq!(checkpoints, 1, "混合压缩只提交一条 checkpoint");
 
     let updates = h.updates.lock().clone();
     let completed: Vec<_> = updates
         .iter()
         .filter_map(|update| match update {
-            SessionUpdate::ContextCompacted { method, full, .. } => Some((method.as_str(), *full)),
+            SessionUpdate::ContextCompacted { method, full, stages, .. } => {
+                Some((method.as_str(), *full, stages.len()))
+            }
             _ => None,
         })
         .collect();
     assert_eq!(
         completed,
-        vec![("soft", true)],
+        vec![("soft", true, 2)],
         "一次压缩只报一个终态：{updates:?}"
     );
     assert_eq!(

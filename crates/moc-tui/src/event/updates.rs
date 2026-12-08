@@ -364,13 +364,23 @@ pub(super) fn apply_update_and_refresh(
 }
 
 /// 压缩完成提示：全量摘要与仅裁剪用不同措辞，避免把裁剪说成完整压缩。
-pub(super) fn compaction_done_note(full: bool, tokens_before: u64, tokens_after: u64) -> String {
-    let before = crate::render::format_tokens(tokens_before);
-    let after = crate::render::format_tokens(tokens_after);
+///
+/// 多阶段压缩按执行顺序串起各段终点，先裁剪后摘要时是三段。
+pub(super) fn compaction_done_note(
+    full: bool,
+    tokens_before: u64,
+    tokens_after: u64,
+    stages: &[moc_protocol::CompactStage],
+) -> String {
+    let chain = moc_protocol::CompactStage::trail(tokens_before, tokens_after, stages)
+        .into_iter()
+        .map(crate::render::format_tokens)
+        .collect::<Vec<_>>()
+        .join(" → ");
     if full {
-        t!("tui.event.compacted_fmt", before = before, after = after).into_owned()
+        t!("tui.event.compacted_fmt", chain = chain).into_owned()
     } else {
-        t!("tui.event.trimmed_fmt", before = before, after = after).into_owned()
+        t!("tui.event.trimmed_fmt", chain = chain).into_owned()
     }
 }
 
@@ -652,9 +662,10 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             tokens_before,
             tokens_after,
             full,
+            stages,
             ..
         } => app.finish_compaction(
-            compaction_done_note(full, tokens_before, tokens_after),
+            compaction_done_note(full, tokens_before, tokens_after, &stages),
             NoteTone::Info,
         ),
         SessionUpdate::ContextCompactionFailed { message } => {

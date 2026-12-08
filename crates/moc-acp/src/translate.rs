@@ -577,12 +577,16 @@ pub(crate) fn session_update(
         MocUpdate::ContextCompacted {
             tokens_before,
             tokens_after,
+            stages,
             ..
         } => vec![thought_chunk(
             t!(
                 "acp.notice.compacted",
-                before = tokens_before,
-                after = tokens_after
+                chain = moc_protocol::CompactStage::trail(*tokens_before, *tokens_after, stages)
+                    .into_iter()
+                    .map(|tokens| tokens.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" → ")
             )
             .into_owned(),
         )],

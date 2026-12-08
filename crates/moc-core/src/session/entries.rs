@@ -198,6 +198,12 @@ pub enum Entry {
         /// `None` 表示完整压缩/摘要已重写历史，作废旧锚点。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pruned_tokens: Option<u64>,
+        /// 本次是否由模型重新生成了摘要；`false` 表示只裁剪历史。旧记录没有这个字段。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        full: Option<bool>,
+        /// 逐阶段 token 变化，按执行顺序首尾相接；旧记录没有这个字段。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stages: Vec<moc_protocol::CompactStage>,
     },
     /// 会话引擎变化（`session/set_engine`；只会出现在空白会话期）。
     ///
@@ -410,6 +416,10 @@ pub enum EntryPayload {
         reminder: Option<String>,
         /// `shake` 局部裁剪在锚点之前释放的本地 token 差值；完整摘要压缩为 `None`。
         pruned_tokens: Option<u64>,
+        /// 本次是否由模型重新生成了摘要；`false` 表示只裁剪历史。
+        full: bool,
+        /// 逐阶段 token 变化，按执行顺序首尾相接。
+        stages: Vec<moc_protocol::CompactStage>,
     },
     /// 引擎变化；`plan_active` 是写入时的 plan 状态投影，供回放直接采用。
     EngineChange {

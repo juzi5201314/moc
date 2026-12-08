@@ -381,6 +381,9 @@ pub enum SessionUpdate {
         tokens_after: u64,
         /// 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。
         full: bool,
+        /// 逐阶段 token 变化；旧服务端与无操作的压缩省略。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stages: Vec<super::session::CompactStage>,
     },
     /// 上下文压缩失败，用来终止一次 [`SessionUpdate::ContextCompactionStarted`]。
     ContextCompactionFailed {
@@ -849,6 +852,7 @@ mod tests {
                     tokens_before: 10,
                     tokens_after: 4,
                     full: true,
+                    stages: Vec::new(),
                 },
                 json!({ "type": "context_compacted", "method": "soft", "tokens_before": 10, "tokens_after": 4, "full": true }),
             ),
@@ -860,8 +864,36 @@ mod tests {
                     tokens_before: 10,
                     tokens_after: 7,
                     full: false,
+                    stages: Vec::new(),
                 },
                 json!({ "type": "context_compacted", "method": "shake", "tokens_before": 10, "tokens_after": 7, "full": false }),
+            ),
+            (
+                SessionUpdate::ContextCompacted {
+                    entry_id: None,
+                    duration_ms: None,
+                    method: "soft".into(),
+                    tokens_before: 10,
+                    tokens_after: 4,
+                    full: true,
+                    stages: vec![
+                        crate::CompactStage {
+                            method: "shake".into(),
+                            tokens_before: 10,
+                            tokens_after: 7,
+                        },
+                        crate::CompactStage {
+                            method: "soft".into(),
+                            tokens_before: 7,
+                            tokens_after: 4,
+                        },
+                    ],
+                },
+                json!({ "type": "context_compacted", "method": "soft", "tokens_before": 10, "tokens_after": 4, "full": true,
+                    "stages": [
+                        { "method": "shake", "tokens_before": 10, "tokens_after": 7 },
+                        { "method": "soft", "tokens_before": 7, "tokens_after": 4 }
+                    ] }),
             ),
             (
                 SessionUpdate::ContextCompactionFailed {

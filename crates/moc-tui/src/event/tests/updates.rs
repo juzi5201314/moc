@@ -548,6 +548,7 @@ fn compaction_note_ticks_then_replaces_in_place() {
             tokens_before: 426_070,
             tokens_after: 247_960,
             full: true,
+            stages: Vec::new(),
         },
     );
     assert_eq!(
@@ -559,6 +560,39 @@ fn compaction_note_ticks_then_replaces_in_place() {
     );
     assert_eq!(app.blocks.len(), 1, "完成时应原位替换");
     assert!(app.compaction_progress.is_none());
+
+    // 先裁剪后摘要：提示按执行顺序串起各阶段终点。
+    app.blocks.clear();
+    apply_update(
+        &mut app,
+        SessionUpdate::ContextCompacted {
+            entry_id: None,
+            duration_ms: None,
+            method: "soft".into(),
+            tokens_before: 426_070,
+            tokens_after: 247_960,
+            full: true,
+            stages: vec![
+                moc_protocol::CompactStage {
+                    method: "shake".into(),
+                    tokens_before: 426_070,
+                    tokens_after: 300_000,
+                },
+                moc_protocol::CompactStage {
+                    method: "soft".into(),
+                    tokens_before: 300_000,
+                    tokens_after: 247_960,
+                },
+            ],
+        },
+    );
+    assert_eq!(
+        note(&app),
+        (
+            "已压缩：426.07k → 300k → 247.96k".into(),
+            crate::transcript::NoteTone::Info
+        )
+    );
 }
 
 /// 仅裁剪历史时不能说成「已压缩」：措辞与全量摘要区分开。
@@ -599,6 +633,7 @@ fn pruning_compaction_is_labelled_as_trim() {
             tokens_before: 426_070,
             tokens_after: 247_960,
             full: false,
+            stages: Vec::new(),
         },
     );
     let Some(Block::Note { text, tone }) = app.blocks.last().map(|entry| &entry.block) else {
@@ -620,6 +655,7 @@ fn pruning_compaction_is_labelled_as_trim() {
             tokens_before: 426_070,
             tokens_after: 247_960,
             full: false,
+            stages: Vec::new(),
         },
     );
     let Some(Block::Note { text, .. }) = app.blocks.last().map(|entry| &entry.block) else {

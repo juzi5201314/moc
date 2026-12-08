@@ -1748,6 +1748,11 @@ it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且�
       tokens_before: 120_000,
       tokens_after: 24_000,
       duration_ms: 6_000,
+      full: true,
+      stages: [
+        { method: "shake", tokens_before: 120_000, tokens_after: 100_000 },
+        { method: "soft", tokens_before: 100_000, tokens_after: 24_000 },
+      ],
     },
   } satisfies TranscriptEntry;
   const done: SessionUpdate = {
@@ -1758,6 +1763,7 @@ it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且�
     tokens_after: 24_000,
     duration_ms: 6_000,
     full: true,
+    stages: entry.compaction.stages,
   };
   const view = createView(INFO);
   applyUpdate(view, { type: "context_compaction_started" }, 2_000);
@@ -1772,7 +1778,14 @@ it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且�
     {
       kind: "status",
       entryId: entry.id,
-      compaction: { phase: "done", tokensBefore: 120_000, tokensAfter: 24_000, durationMs: 6_000 },
+      compaction: {
+        phase: "done",
+        tokensBefore: 120_000,
+        tokensAfter: 24_000,
+        durationMs: 6_000,
+        full: true,
+        stages: entry.compaction.stages,
+      },
     },
   ]);
   expect(groupTurns(view.blocks)[0].segments[0].kind).toBe("compaction");

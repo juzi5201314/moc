@@ -2056,4 +2056,5 @@ export const en: Record<MsgKey, string> = {
   "note.show_less": "Show less",
   "note.compacting": "Compacting context…",
   "note.compacted": "Context compacted",
+  "note.trimmed": "Context trimmed",
 };

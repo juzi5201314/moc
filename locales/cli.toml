@@ -244,8 +244,8 @@ todo_reminder = { zh = "\n[TodoReminder：仍有 %{open} 项未完成]", en = "\
 plan_submitted = { zh = "\n[Plan submitted (v%{version}): %{title} (%{id}), %{path}]", en = "\n[Plan submitted (v%{version}): %{title} (%{id}), %{path}]" }
 plan_status = { zh = "\n[Plan status: %{title} (%{id}) → %{status}]", en = "\n[Plan status: %{title} (%{id}) → %{status}]" }
 compacting = { zh = "\n[Compacting context...]", en = "\n[Compacting context...]" }
-compacted = { zh = "\n[Context 已压缩：%{method}，%{before} → %{after} tokens]", en = "\n[Context compacted: %{method}, %{before} → %{after} tokens]" }
-trimmed = { zh = "\n[Context 已裁剪：%{before} → %{after} tokens（未生成摘要）]", en = "\n[Context trimmed: %{before} → %{after} tokens (no summary generated)]" }
+compacted = { zh = "\n[Context 已压缩：%{method}，%{chain} tokens]", en = "\n[Context compacted: %{method}, %{chain} tokens]" }
+trimmed = { zh = "\n[Context 已裁剪：%{chain} tokens（未生成摘要）]", en = "\n[Context trimmed: %{chain} tokens (no summary generated)]" }
 compact_failed = { zh = "\n[Context 压缩失败：%{message}]", en = "\n[Context compaction failed: %{message}]" }
 job_finished = { zh = "\n[任务 %{id} 已结束：%{command} %{status}%{code}，日志 %{log}]", en = "\n[Job %{id} finished: %{command} %{status}%{code}, log %{log}]" }
 job_unexpected_exit = { zh = "意外退出", en = "exited unexpectedly" }

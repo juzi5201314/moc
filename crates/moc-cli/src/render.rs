@@ -403,29 +403,22 @@ impl Renderer {
                 tokens_before,
                 tokens_after,
                 full,
+                stages,
                 ..
             } => {
+                let chain = moc_protocol::CompactStage::trail(tokens_before, tokens_after, &stages)
+                    .into_iter()
+                    .map(|tokens| tokens.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" → ");
                 if full {
                     let _ = writeln!(
                         out,
                         "{}",
-                        t!(
-                            "cli.render.compacted",
-                            method = method,
-                            before = tokens_before,
-                            after = tokens_after
-                        )
+                        t!("cli.render.compacted", method = method, chain = chain)
                     );
                 } else {
-                    let _ = writeln!(
-                        out,
-                        "{}",
-                        t!(
-                            "cli.render.trimmed",
-                            before = tokens_before,
-                            after = tokens_after
-                        )
-                    );
+                    let _ = writeln!(out, "{}", t!("cli.render.trimmed", chain = chain));
                 }
             }
             SessionUpdate::ContextCompactionFailed { message } => {

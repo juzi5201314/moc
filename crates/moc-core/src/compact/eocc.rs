@@ -298,6 +298,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
                         tokens_before: budget.tokens_before,
                         tokens_after,
                         full: true,
+                        stages: budget.stages.clone(),
                         instructions: instructions.map(str::to_owned),
                         archive: HistoryArchive::Prepared,
                         pruned_tokens: None,

@@ -72,6 +72,35 @@ pub struct ResponseMeta {
     pub reasoning_tokens: Option<u64>,
 }
 
+/// 一次压缩尝试里的一个阶段：本地裁剪或模型摘要。
+///
+/// 阶段按执行顺序首尾相接：首段 `tokens_before` 等于整次压缩的起点，末段 `tokens_after`
+/// 等于整次压缩的终点。旧日志没有阶段链。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompactStage {
+    /// 本阶段实际执行的方法：`shake` / `soft` / `grok_build` / `eocc`。
+    pub method: String,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+}
+
+impl CompactStage {
+    /// 整次压缩的 token 轨迹：起点、逐阶段终点；阶段链为空时只有起点和终点。
+    ///
+    /// 各段首尾相接，所以单阶段压缩的轨迹就是 `[tokens_before, tokens_after]`。
+    pub fn trail(tokens_before: u64, tokens_after: u64, stages: &[CompactStage]) -> Vec<u64> {
+        debug_assert!(stages.last().is_none_or(|stage| stage.tokens_after == tokens_after));
+        let mut trail = Vec::with_capacity(stages.len() + 2);
+        trail.push(tokens_before);
+        trail.extend(stages.iter().map(|stage| stage.tokens_after));
+        if stages.is_empty() {
+            trail.push(tokens_after);
+        }
+        trail
+    }
+}
+
 /// 上下文压缩的展示信息；不包含摘要正文，也不进入模型上下文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -82,6 +111,12 @@ pub struct CompactionInfo {
     /// 压缩开始至 checkpoint 提交前的耗时；旧日志没有此字段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史。旧日志没有此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
+    /// 逐阶段 token 变化；旧日志没有此字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<CompactStage>,
 }
 
 /// 一条 transcript 条目。

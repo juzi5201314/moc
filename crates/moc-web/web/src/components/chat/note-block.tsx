@@ -11,12 +11,18 @@ import {
   CopyIcon,
   Loader2Icon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { CopyButton } from "@/components/chat/tool-views";
 import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { PlainLines } from "@/components/common/plain-lines";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  useHasTooltipProvider,
+} from "@/components/ui/tooltip";
 import { clockTime, formatBytes, formatDuration, formatTokens, localDateTime } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
 import type { Block, NoteBlock, SkillsCompactNoteData } from "@/lib/transcript-model";
@@ -949,8 +955,16 @@ function SkillsCompactView({ data }: { data: SkillsCompactNoteData }) {
 
 // ---------- 上下文压缩居中发丝分隔条 ----------
 
+/** 阶段净变化：减少用 U+2212 减号，与 DiffStat 同符号。 */
+function formatTokenDelta(before: number, after: number): string {
+  if (after === before) return "0";
+  const magnitude = formatTokens(Math.abs(after - before));
+  return after < before ? `−${magnitude}` : `+${magnitude}`;
+}
+
 export function CompactionDivider({ block }: { block: Extract<Block, { kind: "status" }> }) {
   const t = useT();
+  const hasProvider = useHasTooltipProvider();
   const info = block.compaction;
   if (!info) return null;
   const running = info.phase === "running";
@@ -959,7 +973,13 @@ export function CompactionDivider({ block }: { block: Extract<Block, { kind: "st
   const hasTokens = !running && before !== undefined && after !== undefined;
   const duration =
     !running && info.durationMs !== undefined ? formatDuration(info.durationMs) : undefined;
-  const tooltip = [
+  const stages = info.stages ?? [];
+  // 只裁剪历史时不能说成「已压缩」；旧日志没有 full 时沿用原来的措辞。
+  let label = t("note.compacted");
+  if (running) label = t("note.compacting");
+  else if (info.full === false) label = t("note.trimmed");
+  // 单阶段或旧日志没有阶段链时，浮层给方法、精确 token 与耗时，不重复分隔条上的约数。
+  const summary = [
     info.method,
     hasTokens ? `${before.toLocaleString()} → ${after.toLocaleString()} tokens` : block.text,
     duration,
@@ -967,23 +987,64 @@ export function CompactionDivider({ block }: { block: Extract<Block, { kind: "st
     .filter(Boolean)
     .join(" · ");
 
+  const tooltip = !running && hasProvider;
+  const content = (
+    <span
+      // 全局 :focus-visible 不画外圈：悬停与键盘聚焦都用文字提亮表达可查看明细。
+      tabIndex={tooltip ? 0 : undefined}
+      className={cn(
+        "inline-flex min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-1",
+        tooltip &&
+          "cursor-default transition-colors hover:text-muted-foreground focus-visible:text-muted-foreground",
+      )}
+    >
+      {running && <Loader2Icon className="size-3 animate-spin" />}
+      <span>{label}</span>
+      {hasTokens && (
+        <span className="whitespace-nowrap tabular-nums">
+          · {formatTokens(before)} → {formatTokens(after)} tokens
+        </span>
+      )}
+      {duration && <span className="whitespace-nowrap tabular-nums">· {duration}</span>}
+    </span>
+  );
+  const body = tooltip ? (
+    <Tooltip>
+      <TooltipTrigger asChild>{content}</TooltipTrigger>
+      <TooltipContent side="top">
+        {stages.length > 1 ? (
+          // 同一网格内分列，各行的前后 token 与净变化纵向对齐。
+          <div className="grid grid-cols-[repeat(5,auto)] items-baseline gap-x-2 gap-y-0.5 tabular-nums">
+            {stages.map((stage, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: 阶段链只追加、不重排，方法名不保证唯一
+              <Fragment key={index}>
+                <span className="pr-1 text-background/70">{stage.method}</span>
+                <span className="text-right">{formatTokens(stage.tokens_before)}</span>
+                <span className="text-background/50">→</span>
+                <span className="text-right">{formatTokens(stage.tokens_after)}</span>
+                <span className="pl-1 text-right">
+                  {formatTokenDelta(stage.tokens_before, stage.tokens_after)}
+                </span>
+              </Fragment>
+            ))}
+          </div>
+        ) : (
+          summary
+        )}
+      </TooltipContent>
+    </Tooltip>
+  ) : (
+    content
+  );
+
   return (
     <div
       role="status"
-      title={tooltip}
+      title={tooltip ? undefined : summary}
       className="flex items-center gap-3 py-1 text-xs text-text-tertiary"
     >
       <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-border-subtle" />
-      <span className="inline-flex min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
-        {running && <Loader2Icon className="size-3 animate-spin" />}
-        <span>{running ? t("note.compacting") : t("note.compacted")}</span>
-        {hasTokens && (
-          <span className="whitespace-nowrap tabular-nums">
-            · {formatTokens(before)} → {formatTokens(after)} tokens
-          </span>
-        )}
-        {duration && <span className="whitespace-nowrap tabular-nums">· {duration}</span>}
-      </span>
+      {body}
       <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-border-subtle" />
     </div>
   );

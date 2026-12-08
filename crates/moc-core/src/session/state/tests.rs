@@ -100,6 +100,8 @@ fn out_of_order_tool_results_project_in_call_order() {
             model: None,
             reminder: None,
             pruned_tokens: None,
+            full: true,
+            stages: Vec::new(),
         },
         partial.last_entry_id.clone(),
         14,
@@ -482,6 +484,8 @@ fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
             model: None,
             reminder: None,
             pruned_tokens: Some(500),
+            full: false,
+            stages: Vec::new(),
         },
         state.last_entry_id.clone(),
         3,
@@ -513,6 +517,8 @@ fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
             model: None,
             reminder: None,
             pruned_tokens: None,
+            full: true,
+            stages: Vec::new(),
         },
     ] {
         let mut cloned = state.clone();

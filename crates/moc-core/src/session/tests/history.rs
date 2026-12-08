@@ -23,6 +23,8 @@ async fn compaction_display_survives_reload_and_pagination_without_entering_cont
                 model: None,
                 reminder: None,
                 pruned_tokens: None,
+                full: true,
+                stages: Vec::new(),
             },
         )
         .await
@@ -235,6 +237,8 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
                 model: None,
                 reminder: None,
                 pruned_tokens: None,
+                full: true,
+                stages: Vec::new(),
             },
         )
         .await

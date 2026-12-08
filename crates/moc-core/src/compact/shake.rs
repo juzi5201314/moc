@@ -5,20 +5,73 @@ use crate::session::entries::Entry;
 use crate::tools::read::ReadArgs;
 use crate::{config::ResolvedConfig, error::CoreError, service::CoreInner};
 use moc_llm::{ContentPart, Role};
+use moc_protocol::CompactResult;
 use std::collections::{HashMap, HashSet};
 
-pub(crate) async fn compact(
+/// 已提交剪枝、尚未写 checkpoint 的 shake 结果。
+///
+/// 腾出空间时由管线立刻提交；不够则挂起，交给摘要步带上，摘要失败时再补提交。
+pub(crate) struct Pruned {
+    session_id: String,
+    summary: String,
+    reminder: Option<String>,
+    method: String,
+    model: Option<String>,
+    first_kept_id: Option<String>,
+    pub(crate) tokens_after: u64,
+    archive_uri: Option<String>,
+    pruned_tokens: u64,
+}
+
+impl Pruned {
+    /// 提交本次裁剪的 checkpoint；`budget.stages` 是本步之前的阶段。
+    pub(crate) async fn commit(
+        self,
+        inner: &CoreInner,
+        budget: &CompactionBudget,
+    ) -> Result<CompactResult, CoreError> {
+        let Pruned {
+            session_id,
+            summary,
+            reminder,
+            method,
+            model,
+            first_kept_id,
+            tokens_after,
+            archive_uri,
+            pruned_tokens,
+        } = self;
+        record_compaction(
+            inner,
+            &session_id,
+            super::Checkpoint {
+                started_at: budget.started_at,
+                method,
+                model,
+                summary,
+                // 沿用上一份 checkpoint 时连提醒一起保留，回放时才不会丢掉运行时状态快照。
+                reminder,
+                first_kept_id,
+                tokens_before: budget.tokens_before,
+                tokens_after,
+                full: false,
+                stages: budget.stages.clone(),
+                instructions: None,
+                archive: super::HistoryArchive::Precomputed(archive_uri),
+                pruned_tokens: Some(pruned_tokens),
+            },
+        )
+        .await
+    }
+}
+
+pub(crate) async fn prune_session(
     inner: &CoreInner,
     session_id: &str,
     config: &ResolvedConfig,
     model: &crate::ResolvedModel,
-    budget: CompactionBudget,
-) -> Result<moc_protocol::CompactResult, CoreError> {
-    let CompactionBudget {
-        tokens_before,
-        fixed_tokens,
-        ..
-    } = budget;
+    budget: &CompactionBudget,
+) -> Result<Pruned, CoreError> {
     let record = inner.sessions.get(session_id).await?;
     let paths = record.paths.clone();
     let compaction = config.compaction.clone();
@@ -56,7 +109,8 @@ pub(crate) async fn compact(
             .saturating_add(freed_before_anchor);
     }
     let replayed = super::replay::model_messages(&snapshot, None, Some(model));
-    let tokens_after = super::context_tokens(&snapshot, &replayed, fixed_tokens, Some(model));
+    let tokens_after =
+        super::context_tokens(&snapshot, &replayed, budget.fixed_tokens, Some(model));
     let first_kept = state.first_kept_id.clone().or_else(|| {
         state
             .transcript
@@ -69,30 +123,21 @@ pub(crate) async fn compact(
         Some((method, _)) => (method.clone(), state.summary_model.clone()),
         None => ("shake".to_owned(), None),
     };
-    record_compaction(
-        inner,
-        &state.session.id,
-        super::Checkpoint {
-            started_at: budget.started_at,
-            method,
-            model,
-            summary: state
-                .summary
-                .as_ref()
-                .map(|(_, summary)| summary.clone())
-                .unwrap_or_default(),
-            // 沿用上一份 checkpoint 时连提醒一起保留，回放时才不会丢掉运行时状态快照。
-            reminder: state.summary_reminder.clone(),
-            first_kept_id: first_kept,
-            tokens_before,
-            tokens_after,
-            full: false,
-            instructions: None,
-            archive: super::HistoryArchive::Precomputed(archive_uri),
-            pruned_tokens: Some(freed_before_anchor),
-        },
-    )
-    .await
+    Ok(Pruned {
+        session_id: state.session.id.clone(),
+        summary: state
+            .summary
+            .as_ref()
+            .map(|(_, summary)| summary.clone())
+            .unwrap_or_default(),
+        reminder: state.summary_reminder.clone(),
+        method,
+        model,
+        first_kept_id: first_kept,
+        tokens_after,
+        archive_uri,
+        pruned_tokens: freed_before_anchor,
+    })
 }
 
 struct PruneOutcome {

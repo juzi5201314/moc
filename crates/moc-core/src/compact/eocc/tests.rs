@@ -49,6 +49,8 @@ fn checkpoint(state: &mut SessionState, kept: Option<String>) {
             model: Some("p/m".into()),
             reminder: Some("运行任务 job-1".into()),
             pruned_tokens: None,
+            full: true,
+            stages: Vec::new(),
         },
     );
 }

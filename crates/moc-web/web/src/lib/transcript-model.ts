@@ -8,6 +8,7 @@ import type {
   AgentMessageOutcome,
   AgentResultMeta,
   CompactionInfo,
+  CompactStage,
   ContentPart,
   ContextUsageResult,
   FinishReason,
@@ -105,6 +106,10 @@ export type CompactionStatus = {
   tokensBefore?: number;
   tokensAfter?: number;
   durationMs?: number;
+  /** 本次是否由模型重新生成了摘要；`false` 表示只裁剪历史。旧日志没有。 */
+  full?: boolean;
+  /** 逐阶段 token 变化，按执行顺序首尾相接；旧日志没有。 */
+  stages?: CompactStage[];
 };
 
 export type Block =
@@ -630,6 +635,8 @@ function completedCompaction(
       tokensBefore: info.tokens_before,
       tokensAfter: info.tokens_after,
       durationMs: info.duration_ms ?? undefined,
+      full: info.full ?? undefined,
+      stages: info.stages,
     },
   };
 }

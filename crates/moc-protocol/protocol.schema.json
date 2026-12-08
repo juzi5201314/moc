@@ -1775,6 +1775,13 @@
         "method": {
           "type": "string"
         },
+        "stages": {
+          "description": "逐阶段 token 变化；无操作与旧服务端没有此字段。",
+          "items": {
+            "$ref": "#/$defs/CompactStage"
+          },
+          "type": "array"
+        },
         "summary_chars": {
           "format": "uint32",
           "minimum": 0,
@@ -1800,6 +1807,32 @@
       ],
       "type": "object"
     },
+    "CompactStage": {
+      "additionalProperties": false,
+      "description": "一次压缩尝试里的一个阶段：本地裁剪或模型摘要。\n\n阶段按执行顺序首尾相接：首段 `tokens_before` 等于整次压缩的起点，末段 `tokens_after`\n等于整次压缩的终点。旧日志没有阶段链。",
+      "properties": {
+        "method": {
+          "description": "本阶段实际执行的方法：`shake` / `soft` / `grok_build` / `eocc`。",
+          "type": "string"
+        },
+        "tokens_after": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens_before": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "method",
+        "tokens_before",
+        "tokens_after"
+      ],
+      "type": "object"
+    },
     "CompactionInfo": {
       "additionalProperties": false,
       "description": "上下文压缩的展示信息；不包含摘要正文，也不进入模型上下文。",
@@ -1813,8 +1846,22 @@
             "null"
           ]
         },
+        "full": {
+          "description": "本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史。旧日志没有此字段。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "method": {
           "type": "string"
+        },
+        "stages": {
+          "description": "逐阶段 token 变化；旧日志没有此字段。",
+          "items": {
+            "$ref": "#/$defs/CompactStage"
+          },
+          "type": "array"
         },
         "tokens_after": {
           "format": "uint64",
@@ -9945,6 +9992,13 @@
             },
             "method": {
               "type": "string"
+            },
+            "stages": {
+              "description": "逐阶段 token 变化；旧服务端与无操作的压缩省略。",
+              "items": {
+                "$ref": "#/$defs/CompactStage"
+              },
+              "type": "array"
             },
             "tokens_after": {
               "format": "uint64",
