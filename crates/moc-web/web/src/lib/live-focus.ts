@@ -302,13 +302,26 @@ function isActiveBash(block: Extract<Block, { kind: "bash" }>): boolean {
   return block.output === undefined && !block.job?.status?.includes("exited");
 }
 
-/** 深度优先从后往前找最内层正在运行的工具（优先展示沙盒 execute 内的当前子调用）。 */
+/** 深度优先从后往前找最内层正在运行的工具（优先真实 running / generating，跳过仅排队的计划子调用）。 */
 function findActiveToolInList(tools: readonly ToolBlock[]): ToolBlock | undefined {
-  for (let index = tools.length - 1; index >= 0; index--) {
-    const tool = tools[index];
-    const activeChild = findActiveToolInList(tool.children);
-    if (activeChild) return activeChild;
-    if (isActiveTool(tool)) return tool;
+  for (const mode of ["live", "queued"] as const) {
+    for (let index = tools.length - 1; index >= 0; index--) {
+      const tool = tools[index];
+      const activeChild = findActiveToolInList(tool.children);
+      if (
+        activeChild &&
+        (mode === "live"
+          ? activeChild.status === "running" || activeChild.status === "generating"
+          : !activeChild.planned)
+      ) {
+        return activeChild;
+      }
+      if (mode === "live") {
+        if (tool.status === "running" || tool.status === "generating") return tool;
+      } else if (isActiveTool(tool) && !tool.planned) {
+        return tool;
+      }
+    }
   }
   return undefined;
 }

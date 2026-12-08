@@ -9,7 +9,7 @@ import { Ansi } from "@/components/common/ansi";
 import { TodoPhases } from "@/components/common/todo-phases";
 import { DiffBody, DiffStat, diffStats } from "@/components/panels/diff-file";
 import { formatDuration } from "@/lib/format";
-import { highlight } from "@/lib/highlight";
+import { highlight, highlightSync } from "@/lib/highlight";
 import { t, useT } from "@/lib/i18n";
 import {
   type AskAnswerPair,
@@ -17,10 +17,12 @@ import {
   BRIEF_BODY_ROWS,
   BRIEF_OUTPUT_ROWS,
   bodyPolicy,
+  codeArgToolSpec,
   type DetailLevel,
+  diffFromEditArgs,
+  diffFromWriteText,
   fetchedPages,
   formatPreferBuiltinBlockedSummary,
-  hasStreamingPreviewBody,
   headLines,
   languageOf,
   type PreferBuiltinHint,
@@ -36,6 +38,7 @@ import {
   type SidekickParsedResult,
   type SidekickStructuredResult,
   tailLines,
+  todoPhasesFromArgs,
   toolFailed,
   toolHeadline,
   toolNotices,
@@ -81,7 +84,7 @@ function MoreLines({ hidden, onExpand }: { hidden: number; onExpand: () => void 
 
 const CARD = "overflow-hidden rounded-xl bg-code font-mono text-mono";
 
-/** 带行号槽的代码：shiki 高亮（按需加载语言），高亮好之前先按纯文本显示。 */
+/** 带行号槽的代码：已加载语言走同步 Shiki 高亮零闪烁，首次按需加载期间回退纯文本。 */
 function CodeView({
   lines,
   language,
@@ -93,18 +96,23 @@ function CodeView({
 }) {
   const dark = useIsDark();
   const code = useMemo(() => lines.map((line) => line.text).join("\n"), [lines]);
-  const [html, setHtml] = useState<string | null>(null);
+  const syncHtml = useMemo(
+    () => (language ? highlightSync(code, language, dark) : null),
+    [code, language, dark],
+  );
+  const [asyncHtml, setAsyncHtml] = useState<{ key: string; html: string } | null>(null);
+  const key = `${language ?? ""}:${dark ? "d" : "l"}:${code}`;
   useEffect(() => {
-    setHtml(null);
-    if (!language) return;
+    if (!language || syncHtml !== null) return;
     let live = true;
     void highlight(code, language, dark).then((value) => {
-      if (live) setHtml(value);
+      if (live && value !== null) setAsyncHtml({ key, html: value });
     });
     return () => {
       live = false;
     };
-  }, [code, language, dark]);
+  }, [code, language, dark, syncHtml, key]);
+  const html = syncHtml ?? (asyncHtml?.key === key ? asyncHtml.html : null);
   const numbered = lines.some((line) => line.line !== undefined);
   return (
     <div className={cn(CARD, "flex overflow-auto py-1.5")} style={{ maxHeight }}>
@@ -648,6 +656,46 @@ function PreviewLines({ text, onExpand }: { text: string; onExpand: () => void }
   );
 }
 
+function AgentPreviewCards({
+  previews,
+  onOpenAgent,
+}: {
+  previews: { label: string; text: string; agentId?: string }[];
+  onOpenAgent?: (agentId: string) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      {previews.map((preview, index) => {
+        const head = headLines(preview.text, BRIEF_BODY_ROWS);
+        return (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 任务列表是只读调用快照
+          <div key={index} className="border-l-2 border-border pl-3">
+            {preview.agentId && onOpenAgent ? (
+              <button
+                type="button"
+                onClick={() => onOpenAgent(preview.agentId as string)}
+                className="mb-0.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                {preview.label}
+              </button>
+            ) : (
+              <div className="mb-0.5 text-xs font-medium text-muted-foreground">
+                {preview.label}
+              </div>
+            )}
+            <div className="moc-tool-preview max-h-[3.75rem] overflow-hidden text-xs [--moc-prose-size:var(--font-size-xs)] [--moc-prose-leading:1.55] [--moc-prose-color:var(--muted-foreground)]">
+              <MessageResponse>{head.lines.join("\n")}</MessageResponse>
+            </div>
+            {preview.text && (
+              <div className="mt-0.5 text-2xs text-text-tertiary">{t("tv.head_only")}</div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** 固定摘要不展示原始正文；隐藏档仅保留网页逐页警告（工具通知已收至行尾徽章）。 */
 function fixedSummary(
   tool: ToolBlock,
@@ -681,39 +729,13 @@ function fixedSummary(
           )}
         </div>
       ))}
-      {previews.map((preview, index) => {
-        const head = headLines(preview.text, BRIEF_BODY_ROWS);
-        return (
-          // biome-ignore lint/suspicious/noArrayIndexKey: 任务列表是只读调用快照
-          <div key={index} className="border-l-2 border-border pl-3">
-            {preview.agentId && onOpenAgent ? (
-              <button
-                type="button"
-                onClick={() => onOpenAgent(preview.agentId as string)}
-                className="mb-0.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-              >
-                {preview.label}
-              </button>
-            ) : (
-              <div className="mb-0.5 text-xs font-medium text-muted-foreground">
-                {preview.label}
-              </div>
-            )}
-            <div className="moc-tool-preview max-h-[3.75rem] overflow-hidden text-xs [--moc-prose-size:var(--font-size-xs)] [--moc-prose-leading:1.55] [--moc-prose-color:var(--muted-foreground)]">
-              <MessageResponse>{head.lines.join("\n")}</MessageResponse>
-            </div>
-            {preview.text && (
-              <div className="mt-0.5 text-2xs text-text-tertiary">{t("tv.head_only")}</div>
-            )}
-          </div>
-        );
-      })}
+      {previews.length > 0 && <AgentPreviewCards previews={previews} onOpenAgent={onOpenAgent} />}
     </div>
   );
 }
 
 function PartialArgsTable({ raw }: { raw: string }) {
-  const entries = parsePartialArgs(raw);
+  const entries = parsePartialArgs(raw, true);
   if (entries.length === 0) return null;
   return (
     <div className={cn(CARD, "max-h-72 overflow-auto px-3 py-2")}>
@@ -730,89 +752,9 @@ function PartialArgsTable({ raw }: { raw: string }) {
 }
 
 /**
- * 流式生成期预览卡：同步渲染等宽纯文本（不每帧重置 Shiki 高亮），
- * 简略档保留末尾 4–6 行并在溢出时顶部渐隐；完整档可滚看全部已接收内容。
- */
-function StreamingPreview({
-  body,
-  level,
-  limit,
-  truncated,
-  commandPrompt,
-}: {
-  body: string;
-  level: DetailLevel;
-  limit: number;
-  truncated?: boolean;
-  commandPrompt?: boolean;
-}) {
-  const all = body.split("\n");
-  const clipped = level !== "full" && (Boolean(truncated) || all.length > limit);
-  const lines = level === "full" ? all : all.slice(-limit);
-  const text = lines.join("\n");
-  if (level === "full") {
-    return (
-      <div className={CARD}>
-        {truncated && (
-          <div className="border-b border-border-subtle px-3 py-1 font-sans text-2xs text-text-tertiary">
-            {t("tv.tail_only")}
-          </div>
-        )}
-        <pre className="max-h-[360px] overflow-auto px-3 py-2 text-muted-foreground">
-          {commandPrompt && <span className="mr-2 select-none text-text-tertiary">$</span>}
-          {text}
-        </pre>
-      </div>
-    );
-  }
-  return (
-    <div className={cn(CARD, "py-1.5")}>
-      <pre
-        className={cn(
-          "overflow-hidden px-3 whitespace-pre-wrap [overflow-wrap:anywhere]",
-          commandPrompt ? "text-foreground" : "text-muted-foreground",
-          clipped && "[mask-image:linear-gradient(to_bottom,transparent,black_1.25rem)]",
-        )}
-      >
-        {commandPrompt && !clipped && (
-          <span className="mr-2 select-none text-text-tertiary">$</span>
-        )}
-        {text}
-      </pre>
-    </div>
-  );
-}
-
-/** edit 执行期尚未拿到 diff 时，按与流式预览同格式的尾部行保持卡片连续，避免消失再弹出。 */
-function formatEditArgsPreview(args: Record<string, unknown>): string {
-  const out: string[] = [];
-  const edits = args.edits;
-  if (edits && typeof edits === "object" && !Array.isArray(edits)) {
-    for (const op of ["replace", "insert", "delete"] as const) {
-      const bucket = (edits as Record<string, unknown>)[op];
-      if (!Array.isArray(bucket)) continue;
-      for (const item of bucket) {
-        if (!item || typeof item !== "object") continue;
-        const record = item as Record<string, unknown>;
-        out.push("---", `op: ${op}`);
-        for (const field of ["from", "to", "after", "text"] as const) {
-          const val = record[field];
-          if (val !== undefined && val !== null) out.push(`${field}: ${String(val)}`);
-        }
-      }
-    }
-  }
-  const move = args.move;
-  if (move && typeof move === "object" && !Array.isArray(move)) {
-    const target = (move as Record<string, unknown>).target_path;
-    if (typeof target === "string" && target) out.push("---", `target_path: ${target}`);
-  }
-  return out.join("\n").trim();
-}
-
-/**
  * 工具正文：按工具策略与档位选视图。返回 null 表示这一档没有正文（只剩标题行）。
- * 子调用、进度行与图片由调用方另行追加。
+ * 流式预览直接复用最终形态组件（DiffCard / CommandBrief / TodoPhases / AgentPreviewCards /
+ * MessageAgentView / CodeView），避免先吐 raw 文本再闪烁切换；子调用、进度行与图片由调用方追加。
  */
 export function toolBody(
   tool: ToolBlock,
@@ -823,23 +765,68 @@ export function toolBody(
   if (tool.preview) {
     if (level === "hidden") return null;
     const preview = tool.preview;
-    if (!preview.body.trim()) return null;
-    if (hasStreamingPreviewBody(tool.name)) {
-      if (
-        tool.name === "bash" &&
-        level === "brief" &&
-        !preview.summary.trim() &&
-        !preview.body.includes("\n")
-      ) {
-        return null;
+    if (tool.name === "write" || tool.name === "edit") {
+      const diff =
+        preview.diff ??
+        (tool.name === "write" ? diffFromWriteText(preview.target, preview.body) : null);
+      return diff?.files.length ? <DiffCard diff={diff} level={level} onExpand={onExpand} /> : null;
+    }
+    if (tool.name === "bash") {
+      if (!preview.body.trim()) return null;
+      if (level === "full") {
+        return <TerminalCard command={preview.body} running />;
       }
+      const headline = toolHeadline(tool).target;
+      const showCommand =
+        Boolean(preview.summary.trim()) ||
+        headline !== preview.body.trim() ||
+        preview.body.includes("\n");
+      return <CommandBrief command={preview.body} showCommand={showCommand} onExpand={onExpand} />;
+    }
+    if (tool.name === "todo") {
+      const phases = preview.todos ?? [];
+      return phases.length ? (
+        <TodoPhases
+          phases={phases}
+          brief={level === "brief"}
+          className="rounded-xl bg-code px-1 py-2"
+        />
+      ) : null;
+    }
+    if (tool.name === "spawn_agent" || tool.name === "yield") {
+      const entries = preview.entries ?? [];
+      if (!entries.length) return null;
+      const fallbackLabel = tool.name === "yield" ? t("tool.report") : t("tool.subagent_task");
       return (
-        <StreamingPreview
-          body={preview.body}
+        <AgentPreviewCards
+          previews={entries.map((entry) => ({
+            label: entry.label || fallbackLabel,
+            text: entry.text,
+          }))}
+          onOpenAgent={onOpenAgent}
+        />
+      );
+    }
+    if (tool.name === "message_agent") {
+      const message = preview.entries?.[0]?.text ?? "";
+      return message ? (
+        <MessageAgentView
+          message={message}
+          receipts={null}
           level={level}
-          limit={tool.name === "bash" ? BRIEF_OUTPUT_ROWS : BRIEF_BODY_ROWS}
-          truncated={preview.truncated}
-          commandPrompt={tool.name === "bash"}
+          onExpand={onExpand}
+          onOpenAgent={onOpenAgent}
+        />
+      ) : null;
+    }
+    const codeSpec = codeArgToolSpec(tool.name);
+    if (codeSpec) {
+      // 简略档不吐原始脚本代码；`execute` 的子调用流由外层 TreeBranchList 实时渲染。
+      if (level !== "full" || !preview.body) return null;
+      return (
+        <CodeView
+          lines={preview.body.split("\n").map((text, index) => ({ line: index + 1, text }))}
+          language={preview.language ?? codeSpec.language}
         />
       );
     }
@@ -892,15 +879,17 @@ export function toolBody(
 
   if (failed && result) return <PlainOutput text={result} error />;
 
-  if (tool.name === "execute") {
+  const codeSpec = codeArgToolSpec(tool.name);
+  if (codeSpec) {
     if (level === "brief") return null;
-    const code = arg("code");
+    const code = arg(codeSpec.argKey);
+    if (!code && !result) return <ArgsTable raw={tool.arguments} />;
     return (
       <div className="space-y-2">
         {code && (
           <CodeView
             lines={code.split("\n").map((text, index) => ({ line: index + 1, text }))}
-            language="javascript"
+            language={codeSpec.language}
           />
         )}
         {result && <GenericResult text={result} error={false} />}
@@ -909,7 +898,7 @@ export function toolBody(
   }
 
   if (tool.name === "todo") {
-    const phases = result ? parseTodo(result) : [];
+    const phases = result ? parseTodo(result) : todoPhasesFromArgs(args);
     return phases.length ? (
       <TodoPhases
         phases={phases}
@@ -932,14 +921,18 @@ export function toolBody(
     if (tool.diff?.files.length)
       return <DiffCard diff={tool.diff} level={level} onExpand={onExpand} />;
     const content = arg("content");
-    // 执行期尚未拿到 diff 时延续简略尾部预览，避免「流式预览 → 瞬间消失 → 弹出 DiffCard」二次跳变。
-    if (level === "brief") {
-      if (!running) return null;
-      const body = tool.name === "write" ? content : formatEditArgsPreview(args);
-      return body.trim() ? (
-        <StreamingPreview body={body} level="brief" limit={BRIEF_BODY_ROWS} />
-      ) : null;
+    // 执行期尚未拿到权威 diff 时延续结构化 DiffCard，避免「流式 Diff → 闪空/raw → 权威 Diff」跳变。
+    if (running) {
+      const runningDiff =
+        tool.name === "write"
+          ? diffFromWriteText(arg("path"), content)
+          : diffFromEditArgs(args, arg("path"));
+      if (runningDiff?.files.length) {
+        return <DiffCard diff={runningDiff} level={level} onExpand={onExpand} />;
+      }
+      return null;
     }
+    if (level === "brief") return null;
     if (tool.name === "write" && content) {
       return (
         <CodeView

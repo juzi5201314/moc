@@ -72,11 +72,33 @@ export function bodyPolicy(name: string): BodyPolicy {
   return POLICY[name] ?? "title";
 }
 
-/** 流式参数生成阶段具备可读代码/命令正文的内置工具；其余工具在简略档仅展示单行标题，不吐原始 JSON 卡片。 */
-const STREAMING_PREVIEW_BODY_TOOLS = new Set(["bash", "execute", "write", "edit"]);
+/** 流式参数生成阶段具备可读正文（diff / 命令 / 任务 / 文本块）的内置工具；其余工具在简略档仅展示单行标题。 */
+const STREAMING_PREVIEW_BODY_TOOLS = new Set([
+  "bash",
+  "write",
+  "edit",
+  "todo",
+  "spawn_agent",
+  "yield",
+  "message_agent",
+]);
+
+/** 接收代码/脚本文本参数的工具：完整档按代码视图渲染，简略档不吐原始代码。 */
+const CODE_ARG_TOOLS: Record<string, { argKey: string; language: string }> = {
+  execute: { argKey: "code", language: "javascript" },
+  browser_run: { argKey: "code", language: "javascript" },
+  eval_workflow_snippet: { argKey: "code", language: "typescript" },
+  create_workflow: { argKey: "script", language: "typescript" },
+  amend_workflow: { argKey: "script", language: "typescript" },
+  fill_workflow_hole: { argKey: "body", language: "typescript" },
+};
 
 export function hasStreamingPreviewBody(name: string): boolean {
   return STREAMING_PREVIEW_BODY_TOOLS.has(name);
+}
+
+export function codeArgToolSpec(name: string): { argKey: string; language: string } | undefined {
+  return CODE_ARG_TOOLS[name];
 }
 
 /** 同批次连续同名调用可以合并成一行：只看标题的工具才合并，带正文预览的逐个展示。 */
@@ -345,11 +367,14 @@ export function toolFailureText(tool: ToolBlock): string | undefined {
 
 export function toolExpandable(tool: ToolBlock): boolean {
   if (tool.preview) {
-    if (hasStreamingPreviewBody(tool.name)) return tool.preview.body.trim().length > 0;
     const policy = bodyPolicy(tool.name);
-    return (
-      policy !== "summary" && policy !== "agent-preview" && tool.preview.body.trim().length > 0
-    );
+    if (policy === "summary" || policy === "agent-preview") return false;
+    if (tool.preview.diff?.files.length) return true;
+    if (tool.preview.todos?.length) return true;
+    if (tool.preview.entries?.length) return true;
+    if (codeArgToolSpec(tool.name)) return tool.preview.body.trim().length > 0;
+    if (tool.name === "bash" || tool.name === "write") return tool.preview.body.trim().length > 0;
+    return parsePartialArgs(tool.preview.body).length > 0;
   }
   const policy = bodyPolicy(tool.name);
   return (
@@ -690,7 +715,7 @@ export function parseArgs(raw: string): Record<string, unknown> {
  * 从未闭合或被历史投影截断的工具入参 JSON 中增量提取顶层键值，
  * 避免直接暴露损坏的原始 JSON 字符流。
  */
-export function parsePartialArgs(raw: string): [string, string][] {
+export function parsePartialArgs(raw: string, completeContainersOnly = false): [string, string][] {
   const full = parseArgs(raw);
   const fullEntries = Object.entries(full);
   if (fullEntries.length > 0) {
@@ -766,7 +791,16 @@ export function parsePartialArgs(raw: string): [string, string][] {
           if (depth === 0) break;
         }
       }
-      entries.push([key, trimmed.slice(start, i)]);
+      const slice = trimmed.slice(start, i);
+      if (depth === 0) {
+        try {
+          entries.push([key, JSON.stringify(JSON.parse(slice), null, 2)]);
+        } catch {
+          entries.push([key, slice]);
+        }
+      } else if (!completeContainersOnly) {
+        entries.push([key, slice]);
+      }
     } else {
       const start = i;
       while (i < len && !/[\s,}]/.test(trimmed[i])) i++;
@@ -819,6 +853,139 @@ export function parseYieldPayload(raw: string): YieldPayload {
     ...(result !== undefined ? { result } : {}),
     ...(resultRaw !== undefined ? { resultRaw } : {}),
   };
+}
+
+/** 从 `write` 已完整接收的正文构建结构化插入 diff（按完整行，用于流式/执行期零闪烁衔接）。 */
+export function diffFromWriteText(path: string, content: string): ToolDiff | null {
+  if (!content) return null;
+  const rawLines = content.replace(/\r\n/g, "\n").split("\n");
+  // 末尾以换行收尾时不额外画一个空行，与真实 ToolDiff 一致。
+  if (rawLines.length > 1 && rawLines[rawLines.length - 1] === "") rawLines.pop();
+  if (rawLines.length === 0) return null;
+  const cap = 256;
+  const shown = rawLines.slice(0, cap);
+  return {
+    files: [
+      {
+        path,
+        hunks: [
+          {
+            old_start: 0,
+            new_start: 1,
+            lines: shown.map((text, index) => ({
+              kind: "insert" as const,
+              old_no: null,
+              new_no: index + 1,
+              text,
+            })),
+          },
+        ],
+      },
+    ],
+    truncated: rawLines.length > cap,
+  };
+}
+
+/** 从 `edit` 的正式参数构建结构化 diff 预览（执行期尚未拿到权威 ToolDiff 时衔接）。 */
+export function diffFromEditArgs(
+  args: Record<string, unknown>,
+  pathFallback = "",
+): ToolDiff | null {
+  const edits = args.edits;
+  if (!edits || typeof edits !== "object" || Array.isArray(edits)) return null;
+  const hunks: ToolDiff["files"][number]["hunks"] = [];
+  let remaining = 256;
+  let truncated = false;
+  for (const op of ["replace", "insert", "delete"] as const) {
+    const bucket = (edits as Record<string, unknown>)[op];
+    if (!Array.isArray(bucket)) continue;
+    for (const item of bucket) {
+      if (remaining <= 0) {
+        truncated = true;
+        break;
+      }
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const from = typeof rec.from === "number" && rec.from > 0 ? Math.floor(rec.from) : undefined;
+      const to = typeof rec.to === "number" && rec.to > 0 ? Math.floor(rec.to) : undefined;
+      const after =
+        typeof rec.after === "number" && rec.after >= 0 ? Math.floor(rec.after) : undefined;
+      if (op === "delete") {
+        if (from === undefined) continue;
+        const end = Math.max(from, to ?? from);
+        const count = end - from + 1;
+        const take = Math.min(count, 16, remaining);
+        if (count > take) truncated = true;
+        const lines = Array.from({ length: take }, (_, idx) => ({
+          kind: "delete" as const,
+          old_no: from + idx,
+          new_no: null,
+          text: "",
+        }));
+        remaining -= lines.length;
+        hunks.push({ old_start: from, new_start: from, lines });
+      } else {
+        const text = typeof rec.text === "string" ? rec.text : "";
+        if (!text) continue;
+        const rawLines = text.replace(/\r\n/g, "\n").split("\n");
+        if (rawLines.length > 1 && rawLines[rawLines.length - 1] === "") rawLines.pop();
+        if (rawLines.length === 0) continue;
+        const base = op === "insert" ? (after !== undefined ? after + 1 : undefined) : from;
+        const take = Math.min(rawLines.length, remaining);
+        if (rawLines.length > take) truncated = true;
+        const lines = rawLines.slice(0, take).map((line, idx) => ({
+          kind: "insert" as const,
+          old_no: null,
+          new_no: base !== undefined ? base + idx : null,
+          text: line,
+        }));
+        remaining -= lines.length;
+        hunks.push({
+          old_start: from ?? after ?? 0,
+          new_start: base ?? 1,
+          lines,
+        });
+      }
+    }
+  }
+  if (hunks.length === 0) return null;
+  const path = str(args, "path") || pathFallback;
+  return { files: [{ path, hunks }], truncated };
+}
+
+/** 从 `todo` 入参推导任务快照，供执行期尚无 result 时保持 TodoPhases 连续不闪烁。 */
+export function todoPhasesFromArgs(args: Record<string, unknown>): TodoPhase[] {
+  if (Array.isArray(args.list)) {
+    const phases: TodoPhase[] = [];
+    for (const rawPhase of args.list) {
+      if (!rawPhase || typeof rawPhase !== "object" || Array.isArray(rawPhase)) continue;
+      const obj = rawPhase as Record<string, unknown>;
+      const rawItems = Array.isArray(obj.items) ? obj.items : [];
+      const items = rawItems
+        .map((item) =>
+          typeof item === "string"
+            ? item.trim()
+            : item &&
+                typeof item === "object" &&
+                typeof (item as { task?: unknown }).task === "string"
+              ? (item as { task: string }).task.trim()
+              : "",
+        )
+        .filter(Boolean)
+        .map((task) => ({ task, status: "pending" as TodoStatus }));
+      if (items.length > 0) {
+        phases.push({ phase: str(obj, "phase"), items });
+      }
+    }
+    return phases;
+  }
+  if (Array.isArray(args.items)) {
+    const items = args.items
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .map((task) => ({ task: task.trim(), status: "pending" as TodoStatus }));
+    if (items.length > 0) return [{ phase: str(args, "phase"), items }];
+  }
+  return [];
 }
 
 function str(args: Record<string, unknown>, key: string): string {
@@ -894,6 +1061,8 @@ function todoSummary(args: Record<string, unknown>): string {
 export function toolHeadline(tool: ToolBlock): Headline {
   if (tool.preview) {
     const { target, summary, body } = tool.preview;
+    const parsedArgs = tool.arguments ? parseArgs(tool.arguments) : {};
+    const hasParsedArgs = Object.keys(parsedArgs).length > 0;
     if (tool.name === "bash") {
       const firstLine =
         body
@@ -902,8 +1071,29 @@ export function toolHeadline(tool: ToolBlock): Headline {
           ?.trim() ?? "";
       return { target: summary || firstLine || target };
     }
-    if (tool.name === "execute") {
+    if (tool.name === "execute" || tool.name === "browser_run") {
       return { target: summary || target };
+    }
+    if (tool.name === "yield") {
+      return { target: t("tool.report") };
+    }
+    if (tool.name === "read" && hasParsedArgs) {
+      const path = str(parsedArgs, "path") || target;
+      const range = readRange(parsedArgs, undefined);
+      const globs = strings(parsedArgs, "glob").join(" ");
+      return { target: path ? `${path}${range}` : "", scope: globs || undefined };
+    }
+    if (tool.name === "grep" && hasParsedArgs) {
+      return {
+        target: str(parsedArgs, "pattern") || target,
+        scope: str(parsedArgs, "path") || undefined,
+      };
+    }
+    if (tool.name === "find" && hasParsedArgs) {
+      return {
+        target: strings(parsedArgs, "glob").join(" ") || target,
+        scope: str(parsedArgs, "path") || undefined,
+      };
     }
     if (tool.name === "web_fetch") {
       const urls = target.trim().split(/\s+/).filter(Boolean);

@@ -111,6 +111,13 @@ export function supportedLanguages(): string[] {
   return Object.keys(LANG_LOADERS);
 }
 
+/** 同步高亮成 HTML：core 与语言均已就绪时直接返回，避免流式或状态切换时先闪回纯文本。 */
+export function highlightSync(code: string, lang: string, dark: boolean): string | null {
+  const name = resolveLang(lang);
+  if (!name || !core || !readyLangs.has(name)) return null;
+  return core.codeToHtml(code, { lang: name, theme: dark ? DARK_THEME : LIGHT_THEME });
+}
+
 /** 高亮成 HTML（shiki 输出已转义）；语言不支持或加载失败返回 null。 */
 export async function highlight(code: string, lang: string, dark: boolean): Promise<string | null> {
   const name = resolveLang(lang);

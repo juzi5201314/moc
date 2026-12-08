@@ -194,7 +194,8 @@ pub use skills::{
 pub use todo::{TodoItem, TodoPhase, TodoStatus, parse_todos, render_todos};
 pub use update::{
     AssistantDelta, SessionUpdate, SessionUpdateMethod, SessionUpdateParams, ToolBatchCall,
-    ToolPreviewContent, ToolPreviewResolution, UpstreamField, UpstreamFieldMismatch,
+    ToolPreviewCall, ToolPreviewContent, ToolPreviewEntry, ToolPreviewResolution, UpstreamField,
+    UpstreamFieldMismatch,
 };
 pub use web::{
     DEFAULT_WEB_CODE_FONT_SIZE, DEFAULT_WEB_FONT_SIZE, MAX_WEB_CODE_FONT_SIZE, MAX_WEB_FONT_SIZE,

@@ -29,6 +29,7 @@ import type {
   SkillsCompactResult,
   TodoPhase,
   ToolDiff,
+  ToolPreviewCall,
   ToolPreviewContent,
   ToolPreviewResolution,
   ToolProgressRow,
@@ -63,6 +64,8 @@ export type ToolBlock = {
   job?: JobInfo;
   liveOutput?: string;
   preview?: ToolPreviewContent;
+  /** 由 `execute` 脚本流式解析出的计划子调用，真实执行到达后原地升级，父调用结束时清理未命中项。 */
+  planned?: boolean;
 };
 export type StatusTone = "info" | "warn" | "error";
 
@@ -1227,6 +1230,188 @@ function reconcileGenerationReasoning(view: SessionView, segments: readonly stri
   return reconcileGenerationText(view, "reasoning", combined);
 }
 
+function previewCallToContent(call: ToolPreviewCall): ToolPreviewContent {
+  return {
+    target: call.target ?? "",
+    summary: call.summary ?? "",
+    body: call.body ?? "",
+    language: null,
+    truncated: false,
+    ...(call.diff ? { diff: call.diff } : {}),
+    ...(call.todos?.length ? { todos: call.todos } : {}),
+    ...(call.entries?.length ? { entries: call.entries } : {}),
+  };
+}
+
+/** 提取工具匹配键（路径 / 搜索词 / 命令 / 目标等），用于将真实子调用精准匹配到对应计划行。 */
+function toolMatchKey(name: string, argsRaw: string, preview?: ToolPreviewContent): string {
+  let args: Record<string, unknown> = {};
+  if (argsRaw) {
+    try {
+      const parsed: unknown = JSON.parse(argsRaw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        args = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // 忽略无法解析的参数
+    }
+  }
+  const str = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
+  switch (name) {
+    case "read":
+    case "write":
+    case "edit":
+      return str("path") || preview?.target?.trim() || "";
+    case "grep":
+      return str("pattern") || preview?.target?.trim() || "";
+    case "find":
+      return Array.isArray(args.glob)
+        ? args.glob.filter((v): v is string => typeof v === "string").join(" ")
+        : preview?.target?.trim() || "";
+    case "bash":
+      return (
+        str("description") ||
+        str("command") ||
+        preview?.summary?.trim() ||
+        preview?.body?.trim() ||
+        ""
+      );
+    case "web_fetch":
+      return Array.isArray(args.urls)
+        ? args.urls.filter((v): v is string => typeof v === "string").join(" ")
+        : preview?.target?.trim() || "";
+    case "skill":
+      return str("name") || preview?.target?.trim() || "";
+    case "message_agent":
+      return str("target") || preview?.target?.trim() || "";
+    case "stop_agent":
+      return str("agent_id") || preview?.target?.trim() || "";
+    default:
+      return preview?.target?.trim() || str("path") || str("name") || str("query") || "";
+  }
+}
+
+/** 将 `execute` 预览中解析出的子调用列表同步为稳定的计划子块（同位复用 id，避免重挂闪烁）。 */
+function syncPreviewChildren(
+  parent: ToolBlock,
+  calls: readonly ToolPreviewCall[] | undefined,
+  now: number,
+): void {
+  if (!calls || calls.length === 0) {
+    if (parent.children.some((child) => child.planned)) {
+      parent.children = parent.children.filter((child) => !child.planned);
+    }
+    return;
+  }
+  const real = parent.children.filter((child) => !child.planned);
+  const prevPlanned = parent.children.filter((child) => child.planned);
+  const nextPlanned: ToolBlock[] = calls.map((call, index) => {
+    const existing = prevPlanned[index];
+    const preview = previewCallToContent(call);
+    const status: ToolRunState = call.complete ? "queued" : "generating";
+    if (existing) {
+      existing.name = call.name;
+      existing.arguments = call.arguments ?? "";
+      existing.status = status;
+      existing.preview = preview;
+      existing.planned = true;
+      return existing;
+    }
+    const id = `${parent.id}:planned:${index}`;
+    return {
+      kind: "tool",
+      id,
+      toolCallId: id,
+      name: call.name,
+      arguments: call.arguments ?? "",
+      status,
+      isError: false,
+      images: [],
+      children: [],
+      awaitingPermission: false,
+      atMs: now,
+      preview,
+      planned: true,
+    };
+  });
+  parent.children = [...real, ...nextPlanned];
+}
+
+/**
+ * 真实子调用到达时，优先原地升级匹配的计划子块（保持 React key / DOM 不重建）；
+ * 无法匹配时（如循环多轮或动态工具名）插在剩余计划子块之前以维持时间顺序。
+ */
+function adoptOrInsertChild(
+  parent: ToolBlock,
+  incoming: {
+    toolCallId: string;
+    name: string;
+    arguments: string;
+    now: number;
+    batchId?: string;
+    createId: () => string;
+  },
+): { block: ToolBlock; reused: boolean } {
+  const key = toolMatchKey(incoming.name, incoming.arguments);
+  let matchedIndex = -1;
+  if (key) {
+    matchedIndex = parent.children.findIndex(
+      (child) =>
+        child.planned &&
+        child.name === incoming.name &&
+        toolMatchKey(child.name, child.arguments, child.preview) === key,
+    );
+  }
+  if (matchedIndex === -1) {
+    matchedIndex = parent.children.findIndex(
+      (child) =>
+        child.planned &&
+        child.name === incoming.name &&
+        !toolMatchKey(child.name, child.arguments, child.preview),
+    );
+  }
+  if (matchedIndex === -1) {
+    matchedIndex = parent.children.findIndex(
+      (child) => child.planned && child.name === incoming.name,
+    );
+  }
+  if (matchedIndex >= 0) {
+    const slot = parent.children[matchedIndex];
+    slot.toolCallId = incoming.toolCallId;
+    slot.name = incoming.name;
+    slot.arguments = incoming.arguments;
+    slot.status = "running";
+    slot.preview = undefined;
+    slot.planned = undefined;
+    slot.batchId = incoming.batchId ?? slot.batchId;
+    return { block: slot, reused: true };
+  }
+  const block = newTool(
+    incoming.createId(),
+    incoming.toolCallId,
+    incoming.name,
+    incoming.arguments,
+    incoming.now,
+    incoming.batchId,
+  );
+  const firstPlanned = parent.children.findIndex((child) => child.planned);
+  if (firstPlanned >= 0) parent.children.splice(firstPlanned, 0, block);
+  else parent.children.push(block);
+  return { block, reused: false };
+}
+
+function pruneToolPlannedChildren(tool: ToolBlock): void {
+  if (tool.children.length === 0) return;
+  tool.children = tool.children.filter((child) => !child.planned);
+  for (const child of tool.children) pruneToolPlannedChildren(child);
+}
+
+function prunePlannedChildren(blocks: Block[]): void {
+  for (const block of blocks) {
+    if (block.kind === "tool") pruneToolPlannedChildren(block);
+  }
+}
+
 /** 只处理模型直发的临时预览；已开始执行的工具及其子调用保持原位。 */
 function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] = []): void {
   const mapping = new Map(calls.map((call) => [call.preview_id, call.tool_call_id]));
@@ -1236,8 +1421,12 @@ function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] =
     if (!id) return false;
     block.toolCallId = id;
     block.status = "queued";
+    for (const child of block.children) {
+      if (child.planned) child.status = "queued";
+    }
     return true;
   });
+  if (calls.length === 0) prunePlannedChildren(view.blocks);
 }
 
 /** 把一条 `session/update` 折进视图；未知类型保持不变。`now` 便于测试注入。 */
@@ -1512,6 +1701,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       if (update.name) block.name = update.name;
       block.status = "generating";
       block.preview = update.preview;
+      if (block.name === "execute") {
+        syncPreviewChildren(block, update.preview.calls, now);
+      }
       break;
     }
     case "tool_previews_resolved":
@@ -1540,7 +1732,23 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         existing.arguments = update.arguments;
         existing.status = "running";
         existing.preview = undefined;
+        existing.planned = undefined;
         existing.batchId = view.live?.batchOf[update.tool_call_id] ?? existing.batchId;
+        break;
+      }
+      const parent = update.parent_tool_call_id
+        ? findTool(view.blocks, update.parent_tool_call_id)
+        : undefined;
+      if (parent) {
+        const { block, reused } = adoptOrInsertChild(parent, {
+          toolCallId: update.tool_call_id,
+          name: update.name,
+          arguments: update.arguments,
+          now,
+          batchId: view.live?.batchOf[update.tool_call_id],
+          createId: () => nextId(view),
+        });
+        if (!reused) trackLiveBlock(view, block.id);
         break;
       }
       const block = newTool(
@@ -1551,11 +1759,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         now,
         view.live?.batchOf[update.tool_call_id],
       );
-      const parent = update.parent_tool_call_id
-        ? findTool(view.blocks, update.parent_tool_call_id)
-        : undefined;
-      if (parent) parent.children.push(block);
-      else view.blocks.push(block);
+      view.blocks.push(block);
       trackLiveBlock(view, block.id);
       break;
     }
@@ -1581,17 +1785,30 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           }
           break;
         }
-        block = newTool(nextId(view), update.tool_call_id, update.name, update.arguments, now);
         const parent = update.parent_tool_call_id
           ? findTool(view.blocks, update.parent_tool_call_id)
           : undefined;
-        if (parent) parent.children.push(block);
-        else view.blocks.push(block);
-        trackLiveBlock(view, block.id);
+        if (parent) {
+          const adopted = adoptOrInsertChild(parent, {
+            toolCallId: update.tool_call_id,
+            name: update.name,
+            arguments: update.arguments,
+            now,
+            createId: () => nextId(view),
+          });
+          block = adopted.block;
+          if (!adopted.reused) trackLiveBlock(view, block.id);
+        } else {
+          block = newTool(nextId(view), update.tool_call_id, update.name, update.arguments, now);
+          view.blocks.push(block);
+          trackLiveBlock(view, block.id);
+        }
       }
       block.name = update.name;
       block.arguments = update.arguments;
       block.preview = undefined;
+      block.planned = undefined;
+      pruneToolPlannedChildren(block);
       block.result = update.result.content;
       block.images = update.result.images ?? [];
       block.awaitingPermission = false;
@@ -2077,7 +2294,12 @@ export function hydrateLiveOperation(
       );
     block.sourceId ??= tool.preview_id ?? undefined;
     block.status = tool.status === "previewing" ? "generating" : "running";
-    if (tool.preview) block.preview = tool.preview;
+    if (tool.preview) {
+      block.preview = tool.preview;
+      if (block.name === "execute") {
+        syncPreviewChildren(block, tool.preview.calls, tool.started_at_ms ?? now);
+      }
+    }
     if (tool.progress && tool.progress.length > 0) block.progress = tool.progress;
     const parent = tool.parent_tool_call_id
       ? findTool(view.blocks, tool.parent_tool_call_id)

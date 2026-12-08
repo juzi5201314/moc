@@ -155,6 +155,118 @@ fn tool_preview_promotes_in_place_and_cleans_only_unstarted_calls() {
             .count(),
         1
     );
+
+    // execute 计划子调用：流式同步 → resolve 跟随父 ID → 真实子调用原地升级 → 结束清理未触发分支。
+    apply_update(
+        &mut app,
+        SessionUpdate::ToolPreview {
+            prompt_id: "p".into(),
+            preview_id: "preview_exec".into(),
+            tool_call_id: None,
+            name: Some("execute".into()),
+            preview: ToolPreviewContent {
+                summary: "检查两处文件".into(),
+                calls: vec![
+                    moc_protocol::ToolPreviewCall {
+                        name: "read".into(),
+                        target: "src/a.rs".into(),
+                        arguments: r#"{"path":"src/a.rs"}"#.into(),
+                        complete: true,
+                        ..Default::default()
+                    },
+                    moc_protocol::ToolPreviewCall {
+                        name: "edit".into(),
+                        target: "src/b.rs".into(),
+                        arguments: r#"{"path":"src/b.rs"}"#.into(),
+                        complete: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        },
+    );
+    let exec_start = app.blocks.len() - 3;
+    apply_update(
+        &mut app,
+        SessionUpdate::ToolPreviewsResolved {
+            prompt_id: "p".into(),
+            calls: vec![ToolPreviewResolution {
+                preview_id: "preview_exec".into(),
+                tool_call_id: "exec_1".into(),
+            }],
+        },
+    );
+    apply_update(
+        &mut app,
+        SessionUpdate::ToolStarted {
+            prompt_id: "p".into(),
+            tool_call_id: "exec_1".into(),
+            name: "execute".into(),
+            parent_tool_call_id: None,
+            arguments: r#"{"description":"检查两处文件","code":"..."}"#.into(),
+        },
+    );
+    // 真实 read 到达：原地升级第一个计划槽，总块数不变
+    apply_update(
+        &mut app,
+        SessionUpdate::ToolStarted {
+            prompt_id: "p".into(),
+            tool_call_id: "child_read".into(),
+            name: "read".into(),
+            parent_tool_call_id: Some("exec_1".into()),
+            arguments: r#"{"path":"src/a.rs"}"#.into(),
+        },
+    );
+    assert_eq!(app.blocks.len(), exec_start + 3);
+    assert!(matches!(
+        &app.blocks[exec_start + 1].block,
+        Block::Tool(tool) if tool.id == "child_read" && tool.running && tool.preview.is_none()
+    ));
+    // 未计划的额外 grep 调用：插在剩余计划子调用（edit）之前
+    apply_update(
+        &mut app,
+        SessionUpdate::ToolStarted {
+            prompt_id: "p".into(),
+            tool_call_id: "child_grep".into(),
+            name: "grep".into(),
+            parent_tool_call_id: Some("exec_1".into()),
+            arguments: r#"{"pattern":"foo"}"#.into(),
+        },
+    );
+    assert!(matches!(
+        &app.blocks[exec_start + 2].block,
+        Block::Tool(tool) if tool.id == "child_grep"
+    ));
+    assert!(matches!(
+        &app.blocks[exec_start + 3].block,
+        Block::Tool(tool) if tool.name == "edit" && tool.preview.as_ref().is_some_and(|p| p.planned)
+    ));
+    // execute 结束：未执行的计划子调用（edit）自动移除
+    apply_update(
+        &mut app,
+        SessionUpdate::ToolFinished {
+            prompt_id: "p".into(),
+            tool_call_id: "exec_1".into(),
+            name: "execute".into(),
+            parent_tool_call_id: None,
+            arguments: r#"{"description":"检查两处文件","code":"..."}"#.into(),
+            status: moc_protocol::methods::ToolStatus::Completed,
+            result: moc_protocol::ToolResult {
+                tool_call_id: "exec_1".into(),
+                content: "ok".into(),
+                is_error: false,
+                images: Vec::new(),
+            },
+            duration_ms: Some(20),
+            diff: None,
+        },
+    );
+    assert_eq!(app.blocks.len(), exec_start + 3);
+    assert!(!app.blocks.iter().any(|entry| matches!(
+        &entry.block,
+        Block::Tool(tool) if tool.preview.as_ref().is_some_and(|p| p.planned)
+    )));
 }
 
 /// 前台 bash 也登记为 job：其开始/结束更新不得挂「后台」徽标或推「后台任务结束」

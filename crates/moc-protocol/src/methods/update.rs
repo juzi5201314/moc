@@ -81,6 +81,49 @@ pub struct ToolBatchCall {
     pub name: String,
 }
 
+/// 流式预览里的命名文本块（用于 `spawn_agent` 任务、`yield` 报告、`message_agent` 消息等）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolPreviewEntry {
+    /// 块标题（可为空，由前端按工具名回退默认标签）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// 已达到最小渲染单位（完整行或闭合字符串）的正文。
+    pub text: String,
+}
+
+/// `execute` 脚本流式解析出的单个子工具调用预览（非递归，PTC 不允许嵌套 `execute`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolPreviewCall {
+    /// 子工具名（如 `read`、`grep`、`edit`、`write`、`bash`、`mcp__...`）。
+    pub name: String,
+    /// 从静态字面量参数归一化的有效 JSON 对象字符串（仅含已闭合字段）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub arguments: String,
+    /// 该子调用的调用括号 `)` 是否已闭合；未闭合说明其长正文仍在流式生成。
+    #[serde(default)]
+    pub complete: bool,
+    /// 子调用自身的可视目标（与 [`ToolPreviewContent::target`] 同口径）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    /// 子调用自身的摘要（如 `bash` 的 `description`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    /// 子调用自身已就绪的正文（如 `bash` 的 `command`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    /// 子调用的增量结构化 diff（`write` / `edit`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<ToolDiff>,
+    /// 子调用的增量任务条目（`todo`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<TodoPhase>,
+    /// 子调用的增量文本块（`spawn_agent` / `yield` / `message_agent`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<ToolPreviewEntry>,
+}
+
 /// 已解码的临时工具预览；正文与元数据有界，不代表工具已经执行。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +133,18 @@ pub struct ToolPreviewContent {
     pub body: String,
     pub language: Option<String>,
     pub truncated: bool,
+    /// `execute` 脚本里增量解析出的计划子工具调用（按最小渲染单位逐条产出）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<ToolPreviewCall>,
+    /// `write` / `edit` 按完整行增量投影出的结构化 diff 预览。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<ToolDiff>,
+    /// `todo` 增量解析出的已完成任务条目快照。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<TodoPhase>,
+    /// `spawn_agent` / `yield` / `message_agent` 等按完整行增量产出的文本块。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<ToolPreviewEntry>,
 }
 
 /// 本轮临时身份到权威调用身份的映射。

@@ -158,6 +158,99 @@ describe("工具流式预览", () => {
     interruptLive(view);
     expect(view.blocks.some((block) => block.kind === "tool")).toBe(false);
   });
+  it("execute 计划子调用流式同步、原地升级保持 id、未计划调用插位且结束时清理未执行分支", () => {
+    const view = createView(INFO);
+    applyUpdate(view, {
+      type: "tool_preview",
+      prompt_id: "p",
+      preview_id: "prev_exec",
+      tool_call_id: null,
+      name: "execute",
+      preview: {
+        target: "",
+        summary: "检查两处文件",
+        body: "",
+        language: "javascript",
+        truncated: false,
+        calls: [
+          {
+            name: "read",
+            target: "src/a.rs",
+            summary: "",
+            body: "",
+            arguments: '{"path":"src/a.rs"}',
+            complete: true,
+          },
+          {
+            name: "edit",
+            target: "src/b.rs",
+            summary: "",
+            body: "",
+            arguments: '{"path":"src/b.rs"}',
+            complete: true,
+          },
+        ],
+      },
+    });
+    const exec = view.blocks[0];
+    expect(exec.kind).toBe("tool");
+    if (exec.kind !== "tool") return;
+    expect(exec.children).toHaveLength(2);
+    const readSlotId = exec.children[0].id;
+    expect(exec.children[0].planned).toBe(true);
+    applyUpdate(view, {
+      type: "tool_previews_resolved",
+      prompt_id: "p",
+      calls: [{ preview_id: "prev_exec", tool_call_id: "exec_1" }],
+    });
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p",
+      tool_call_id: "exec_1",
+      name: "execute",
+      arguments: '{"description":"检查两处文件","code":"..."}',
+    });
+    // 真实 read 到达：原地升级首个计划槽并保持 React key（id）不变
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p",
+      tool_call_id: "child_read",
+      parent_tool_call_id: "exec_1",
+      name: "read",
+      arguments: '{"path":"src/a.rs"}',
+    });
+    expect(exec.children).toHaveLength(2);
+    expect(exec.children[0]).toMatchObject({
+      id: readSlotId,
+      toolCallId: "child_read",
+      status: "running",
+      planned: undefined,
+      preview: undefined,
+    });
+    // 未计划的额外 grep：插在剩余计划子调用（edit）之前
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p",
+      tool_call_id: "child_grep",
+      parent_tool_call_id: "exec_1",
+      name: "grep",
+      arguments: '{"pattern":"foo"}',
+    });
+    expect(exec.children.map((c) => c.name)).toEqual(["read", "grep", "edit"]);
+    expect(exec.children[2].planned).toBe(true);
+    // execute 结束：清理未执行的计划子调用 edit
+    applyUpdate(view, {
+      type: "tool_finished",
+      prompt_id: "p",
+      tool_call_id: "exec_1",
+      name: "execute",
+      arguments: '{"description":"检查两处文件","code":"..."}',
+      status: "completed",
+      result: { tool_call_id: "exec_1", content: "ok", is_error: false },
+    });
+    expect(exec.children.map((c) => c.name)).toEqual(["read", "grep"]);
+    expect(exec.children.every((c) => !c.planned)).toBe(true);
+  });
 });
 
 describe("entriesToBlocks", () => {

@@ -21,6 +21,8 @@ use super::agent_tools::sidekick_rows_count;
 use super::agent_tools::sidekick_tool_rows;
 use super::agent_tools::wait_agent_rows_count;
 use super::agent_tools::wait_agent_tool_rows;
+use super::structured_tools::code_arg_spec;
+use super::structured_tools::code_tool_rows;
 use super::structured_tools::execute_rows;
 use super::structured_tools::single_line_command;
 use super::structured_tools::todo_tree_rows;
@@ -54,54 +56,13 @@ pub(super) fn tool_body(
     command_in_title: bool,
 ) -> (Vec<Line<'static>>, Vec<ImagePlacement>) {
     if let Some(preview) = &tool.preview {
-        if level == DetailLevel::Hidden {
+        if !shows_tool_content(tool, level) {
             return (Vec::new(), Vec::new());
         }
-        let limit = if level == DetailLevel::Full {
-            FULL_BODY_ROWS
-        } else if tool.name == "bash" {
-            4
-        } else {
-            6
-        };
-        let rows = clamp_rows(&preview.content.body, width, limit, BodyEdge::Tail);
-        let text = rows.rows.join("\n");
-        let language = preview.content.language.as_deref().or_else(|| {
-            std::path::Path::new(&preview.content.target)
-                .extension()?
-                .to_str()
-        });
-        let highlighted = super::super::highlight::highlight(language.unwrap_or("text"), &text);
-        let mut lines: Vec<Line<'static>> = highlighted
-            .lines
-            .iter()
-            .map(|parts| {
-                Line::from(
-                    parts
-                        .iter()
-                        .map(|part| {
-                            Span::styled(
-                                part.text.clone(),
-                                Style::new().fg(part
-                                    .fg
-                                    .map(super::super::highlight::rgb_to_color)
-                                    .unwrap_or(app.theme.text_secondary)),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        if preview.content.truncated || rows.dropped > 0 {
-            lines.insert(
-                0,
-                Line::from(Span::styled(
-                    t!("tui.tool.preview_tail").into_owned(),
-                    Style::new().fg(app.theme.gray_dim),
-                )),
-            );
-        }
-        return (lines, Vec::new());
+        return (
+            preview_tool_body(tool, preview, app.theme, width, level, command_in_title),
+            Vec::new(),
+        );
     }
     if !shows_tool_content(tool, level) {
         return (
@@ -127,9 +88,21 @@ pub(super) fn tool_body(
     let limit = content_limit(level);
     let mut lines = Vec::new();
     let mut dropped = 0usize;
+    let mut rendered_diff = false;
     let text_row = |text: String, color| Line::from(Span::styled(text, Style::new().fg(color)));
 
-    if let Some(diff) = &tool.diff {
+    let derived_diff = if tool.diff.is_none() && tool.running {
+        match tool.name.as_str() {
+            "write" => diff_from_write_args(args),
+            "edit" => diff_from_edit_args(args),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some(diff) = tool.diff.as_ref().or(derived_diff.as_ref()) {
+        rendered_diff = true;
         let rendered = diff::rendered_row_count(diff, limit);
         lines = diff::render_diff(diff, width, theme, limit);
         dropped += diff::row_count(diff).saturating_sub(rendered);
@@ -257,7 +230,7 @@ pub(super) fn tool_body(
             ));
             lines.push(Line::from(spans));
         }
-    } else if tool.name == "execute" && !is_error {
+    } else if code_arg_spec(&tool.name).is_some() && !is_error {
         let (rows, omitted) = execute_rows(tool, args, width, limit, theme);
         dropped += omitted;
         lines.extend(rows);
@@ -266,7 +239,7 @@ pub(super) fn tool_body(
             .result
             .as_deref()
             .map(moc_protocol::methods::parse_todos)
-            .unwrap_or_default();
+            .unwrap_or_else(|| todo_phases_from_args(args));
         lines.extend(todo_tree_rows(&phases, width, level, theme));
     } else if let Some(result) = &tool.result {
         // grep 与通用文本结果：取开头；失败输出给错误色
@@ -282,7 +255,7 @@ pub(super) fn tool_body(
 
     // 省略提示统一由此处追加；diff 分支由 `render_diff` 自己产出（只有它知道
     // diff 的总行数），因此不叠加第二行。
-    if dropped > 0 && tool.diff.is_none() {
+    if dropped > 0 && !rendered_diff {
         lines.push(text_row(labels::more_lines(dropped), theme.gray_dim));
     }
     if tool.has_notices() {
@@ -302,6 +275,174 @@ pub(super) fn tool_body(
     (lines, placements)
 }
 
+/// 流式预览期的正文渲染：直接复用与终态同形的组件（diff / bash / todo / agent / 代码高亮），
+/// 按最小渲染单位逐行增长，避免尾行滚动抖动与切换闪烁。
+fn preview_tool_body(
+    tool: &ToolCallBlock,
+    preview: &crate::transcript::ToolPreview,
+    theme: &crate::theme::Theme,
+    width: usize,
+    level: DetailLevel,
+    command_in_title: bool,
+) -> Vec<Line<'static>> {
+    let content = &preview.content;
+    let limit = content_limit(level);
+    match tool.name.as_str() {
+        "write" | "edit" => {
+            let owned;
+            let diff = match &content.diff {
+                Some(diff) => Some(diff),
+                None if tool.name == "write" && !content.body.is_empty() => {
+                    owned = diff_from_write_text(&content.target, &content.body);
+                    owned.as_ref()
+                }
+                _ => None,
+            };
+            diff.map_or_else(Vec::new, |diff| {
+                diff::render_diff(diff, width, theme, limit)
+            })
+        }
+        "bash" => {
+            if command_in_title || content.body.trim().is_empty() {
+                return Vec::new();
+            }
+            let command = content.body.as_str();
+            let mut lines = Vec::new();
+            if level == DetailLevel::Full {
+                let (shown_command, command_dropped) = head_lines(command, limit);
+                for (index, row) in wrap_text(&shown_command, width.saturating_sub(2))
+                    .into_iter()
+                    .enumerate()
+                {
+                    let lead = if index == 0 { "$ " } else { "  " };
+                    lines.push(Line::from(vec![
+                        Span::styled(lead, Style::new().fg(theme.gray_dim)),
+                        Span::styled(row, Style::new().fg(theme.command)),
+                    ]));
+                }
+                if command_dropped > 0 {
+                    lines.push(Line::from(Span::styled(
+                        labels::more_lines(command_dropped),
+                        Style::new().fg(theme.gray_dim),
+                    )));
+                }
+            } else {
+                let command = single_line_command(command, width.saturating_sub(2));
+                lines.push(Line::from(vec![
+                    Span::styled("$ ", Style::new().fg(theme.gray_dim)),
+                    Span::styled(command, Style::new().fg(theme.command)),
+                ]));
+            }
+            lines
+        }
+        "todo" => {
+            if content.todos.is_empty() {
+                Vec::new()
+            } else {
+                todo_tree_rows(&content.todos, width, level, theme)
+            }
+        }
+        "spawn_agent" | "yield" => {
+            if content.entries.is_empty() {
+                return Vec::new();
+            }
+            let fallback_label = if tool.name == "yield" {
+                t!("tui.tool.yield_report")
+            } else {
+                t!("tui.tool.subagent_task")
+            };
+            let mut rows = Vec::new();
+            for entry in &content.entries {
+                let label = if entry.label.is_empty() {
+                    fallback_label.as_ref()
+                } else {
+                    entry.label.as_str()
+                };
+                push_agent_markdown_preview(&mut rows, label, &entry.text, width, theme);
+            }
+            rows
+        }
+        "message_agent" => {
+            let text = content
+                .entries
+                .first()
+                .map(|entry| entry.text.as_str())
+                .unwrap_or(content.body.as_str());
+            if text.is_empty() {
+                return Vec::new();
+            }
+            let clamped = clamp_rows(text, width, limit, BodyEdge::Head);
+            let mut lines: Vec<Line<'static>> = clamped
+                .rows
+                .into_iter()
+                .map(|row| Line::from(Span::styled(row, Style::new().fg(theme.text_primary))))
+                .collect();
+            if clamped.dropped > 0 {
+                lines.push(Line::from(Span::styled(
+                    labels::more_lines(clamped.dropped),
+                    Style::new().fg(theme.gray_dim),
+                )));
+            }
+            lines
+        }
+        _ if code_arg_spec(&tool.name).is_some() => {
+            if content.body.is_empty() {
+                return Vec::new();
+            }
+            let (_, default_lang) = code_arg_spec(&tool.name).unwrap_or(("code", "javascript"));
+            let lang = content.language.as_deref().unwrap_or(default_lang);
+            let (mut lines, dropped) =
+                code_tool_rows(&content.body, lang, None, width, limit, theme);
+            if dropped > 0 {
+                lines.push(Line::from(Span::styled(
+                    labels::more_lines(dropped),
+                    Style::new().fg(theme.gray_dim),
+                )));
+            }
+            lines
+        }
+        _ => {
+            if content.body.trim().is_empty() {
+                return Vec::new();
+            }
+            let clamped = clamp_rows(&content.body, width, limit, BodyEdge::Head);
+            let text = clamped.rows.join("\n");
+            let language = content
+                .language
+                .as_deref()
+                .or_else(|| std::path::Path::new(&content.target).extension()?.to_str());
+            let highlighted = super::super::highlight::highlight(language.unwrap_or("text"), &text);
+            let mut lines: Vec<Line<'static>> = highlighted
+                .lines
+                .iter()
+                .map(|parts| {
+                    Line::from(
+                        parts
+                            .iter()
+                            .map(|part| {
+                                Span::styled(
+                                    part.text.clone(),
+                                    Style::new().fg(part
+                                        .fg
+                                        .map(super::super::highlight::rgb_to_color)
+                                        .unwrap_or(theme.text_secondary)),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect();
+            if content.truncated || clamped.dropped > 0 {
+                lines.push(Line::from(Span::styled(
+                    labels::more_lines(clamped.dropped.max(1)),
+                    Style::new().fg(theme.gray_dim),
+                )));
+            }
+            lines
+        }
+    }
+}
+
 /// 工具正文的展示行数：与 [`tool_body`] 同规则（含省略提示行），懒渲染估高用。
 pub(super) fn tool_body_rows(
     tool: &ToolCallBlock,
@@ -311,7 +452,12 @@ pub(super) fn tool_body_rows(
     level: DetailLevel,
     command_in_title: bool,
 ) -> usize {
-    if !shows_tool_content(tool, level) || tool.has_notices() {
+    if tool.preview.is_some()
+        || !shows_tool_content(tool, level)
+        || tool.has_notices()
+        || (tool.running && tool.diff.is_none() && matches!(tool.name.as_str(), "write" | "edit"))
+        || (tool.name == "bash" && tool.running && tool.live_output.is_some())
+    {
         return tool_body(tool, args, app, width, level, false, command_in_title)
             .0
             .len();
@@ -396,8 +542,8 @@ pub(super) fn tool_body_rows(
         let count = ask_answer_pairs(tool, args).len();
         rows += count.min(limit);
         dropped += count.saturating_sub(limit);
-    } else if tool.name == "execute" && !is_error {
-        // 完整档 execute 直接复用行构造函数取行数，估高与渲染同源。
+    } else if code_arg_spec(&tool.name).is_some() && !is_error {
+        // 完整档代码工具直接复用行构造函数取行数，估高与渲染同源。
         let (constructed, omitted) = execute_rows(tool, args, width, limit, app.theme);
         rows += constructed.len();
         dropped += omitted;
@@ -406,7 +552,7 @@ pub(super) fn tool_body_rows(
             .result
             .as_deref()
             .map(moc_protocol::methods::parse_todos)
-            .unwrap_or_default();
+            .unwrap_or_else(|| todo_phases_from_args(args));
         rows += todo_tree_rows(&phases, width, level, app.theme).len();
     } else if let Some(result) = &tool.result {
         let clamped = clamp_rows(result, width, limit, BodyEdge::Head);
@@ -512,24 +658,7 @@ pub(super) fn fixed_tool_rows(
     let theme = app.theme;
     let mut rows = Vec::new();
     let mut preview = |label: &str, text: &str| {
-        rows.push(Line::from(Span::styled(
-            label.to_owned(),
-            Style::new()
-                .fg(theme.text_secondary)
-                .add_modifier(Modifier::BOLD),
-        )));
-        let (head, omitted) = head_lines(text, BRIEF_BODY_ROWS);
-        let rendered = render_markdown(&head, width.max(8), theme);
-        let mut content = rendered
-            .into_iter()
-            .filter(|line| !plain_text(line).trim().is_empty());
-        rows.extend(content.by_ref().take(AGENT_MESSAGE_PREVIEW_ROWS));
-        if omitted > 0 || content.next().is_some() {
-            rows.push(Line::from(Span::styled(
-                t!("tui.tool.preview_head").into_owned(),
-                Style::new().fg(theme.gray_dim),
-            )));
-        }
+        push_agent_markdown_preview(&mut rows, label, text, width, theme);
     };
     if tool.name == "spawn_agent" && !warnings_only {
         if let Some(tasks) = args.get("tasks").and_then(Value::as_array) {
@@ -607,6 +736,211 @@ pub(super) fn fixed_tool_rows(
     rows
 }
 
+fn push_agent_markdown_preview(
+    rows: &mut Vec<Line<'static>>,
+    label: &str,
+    text: &str,
+    width: usize,
+    theme: &crate::theme::Theme,
+) {
+    rows.push(Line::from(Span::styled(
+        label.to_owned(),
+        Style::new()
+            .fg(theme.text_secondary)
+            .add_modifier(Modifier::BOLD),
+    )));
+    let (head, omitted) = head_lines(text, BRIEF_BODY_ROWS);
+    let rendered = render_markdown(&head, width.max(8), theme);
+    let mut content = rendered
+        .into_iter()
+        .filter(|line| !plain_text(line).trim().is_empty());
+    rows.extend(content.by_ref().take(AGENT_MESSAGE_PREVIEW_ROWS));
+    if omitted > 0 || content.next().is_some() {
+        rows.push(Line::from(Span::styled(
+            t!("tui.tool.preview_head").into_owned(),
+            Style::new().fg(theme.gray_dim),
+        )));
+    }
+}
+
+/// 从 `write` 文本构造预览用 `ToolDiff`（纯新增行，供流式预览兜底与运行态零闪烁过渡使用）。
+fn diff_from_write_text(path: &str, text: &str) -> Option<moc_protocol::methods::ToolDiff> {
+    use moc_protocol::methods::{DiffHunk, DiffLine, DiffLineKind, ToolDiff, ToolFileDiff};
+    let mut raw: Vec<&str> = text.split('\n').collect();
+    if raw.last() == Some(&"") && raw.len() > 1 {
+        raw.pop();
+    }
+    if raw.is_empty() || (raw.len() == 1 && raw[0].is_empty()) {
+        return None;
+    }
+    let truncated = raw.len() > FULL_BODY_ROWS;
+    let take = raw.len().min(FULL_BODY_ROWS);
+    let lines: Vec<DiffLine> = raw
+        .into_iter()
+        .take(take)
+        .enumerate()
+        .map(|(index, line)| DiffLine {
+            kind: DiffLineKind::Insert,
+            old_no: None,
+            new_no: Some(u32::try_from(index + 1).unwrap_or(u32::MAX)),
+            text: line.strip_suffix('\r').unwrap_or(line).to_owned(),
+        })
+        .collect();
+    Some(ToolDiff {
+        files: vec![ToolFileDiff {
+            path: path.to_owned(),
+            hunks: vec![DiffHunk {
+                old_start: 1,
+                new_start: 1,
+                lines,
+            }],
+        }],
+        truncated,
+    })
+}
+
+fn diff_from_write_args(args: &Value) -> Option<moc_protocol::methods::ToolDiff> {
+    let content = args.get("content").and_then(Value::as_str)?;
+    let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+    diff_from_write_text(path, content)
+}
+
+/// 从运行态 `edit` 参数构造预览用 `ToolDiff`，使预览态 → 运行态 → 终态保持同款 diff 盒。
+fn diff_from_edit_args(args: &Value) -> Option<moc_protocol::methods::ToolDiff> {
+    use moc_protocol::methods::{DiffHunk, DiffLine, DiffLineKind, ToolDiff, ToolFileDiff};
+    let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+    let edits = args.get("edits").and_then(Value::as_array)?;
+    let mut hunks = Vec::new();
+    let mut budget = FULL_BODY_ROWS;
+    let mut truncated = false;
+    for edit in edits {
+        if budget == 0 {
+            truncated = true;
+            break;
+        }
+        let op = edit.get("op").and_then(Value::as_str).unwrap_or("replace");
+        let start = edit
+            .get("from")
+            .or_else(|| edit.get("after"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        let end = edit
+            .get("to")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        let mut lines = Vec::new();
+        if op == "delete" {
+            let text = match (start, end) {
+                (Some(from), Some(to)) if to > from => format!("lines {from}-{to}"),
+                (Some(from), _) => format!("line {from}"),
+                _ => "delete".to_owned(),
+            };
+            lines.push(DiffLine {
+                kind: DiffLineKind::Delete,
+                old_no: start,
+                new_no: None,
+                text,
+            });
+            budget = budget.saturating_sub(1);
+        } else if let Some(content) = edit.get("content").and_then(Value::as_str) {
+            let mut raw: Vec<&str> = content.split('\n').collect();
+            if raw.last() == Some(&"") && raw.len() > 1 {
+                raw.pop();
+            }
+            for (index, line) in raw.into_iter().enumerate() {
+                if budget == 0 {
+                    truncated = true;
+                    break;
+                }
+                let base = match op {
+                    "insert_after" => start.map(|n| n.saturating_add(1)),
+                    _ => start,
+                };
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Insert,
+                    old_no: None,
+                    new_no: base.map(|b| b.saturating_add(u32::try_from(index).unwrap_or(0))),
+                    text: line.strip_suffix('\r').unwrap_or(line).to_owned(),
+                });
+                budget = budget.saturating_sub(1);
+            }
+        }
+        if !lines.is_empty() {
+            hunks.push(DiffHunk {
+                old_start: start.unwrap_or(1),
+                new_start: start.unwrap_or(1),
+                lines,
+            });
+        }
+    }
+    if hunks.is_empty() {
+        return None;
+    }
+    Some(ToolDiff {
+        files: vec![ToolFileDiff {
+            path: path.to_owned(),
+            hunks,
+        }],
+        truncated,
+    })
+}
+
+/// 从运行态 `todo` 参数推导阶段树（仅在 `tool.result` 尚未回填时兜底，避免过渡闪烁）。
+fn todo_phases_from_args(args: &Value) -> Vec<moc_protocol::methods::TodoPhase> {
+    use moc_protocol::methods::{TodoItem, TodoPhase, TodoStatus};
+    let mut phases = Vec::new();
+    if let Some(list) = args.get("list").and_then(Value::as_array) {
+        for phase in list {
+            let name = phase
+                .get("phase")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let items: Vec<TodoItem> = phase
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|task| !task.is_empty())
+                        .map(|task| TodoItem {
+                            task: task.to_owned(),
+                            status: TodoStatus::Pending,
+                            reason: None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !name.is_empty() || !items.is_empty() {
+                phases.push(TodoPhase { phase: name, items });
+            }
+        }
+        return phases;
+    }
+    if let Some(items) = args.get("items").and_then(Value::as_array) {
+        let name = args
+            .get("phase")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let items: Vec<TodoItem> = items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|task| !task.is_empty())
+            .map(|task| TodoItem {
+                task: task.to_owned(),
+                status: TodoStatus::Pending,
+                reason: None,
+            })
+            .collect();
+        if !items.is_empty() {
+            phases.push(TodoPhase { phase: name, items });
+        }
+    }
+    phases
+}
+
 /// 警告不受详细程度限制，其余正文遵循全局预设或单条展开。
 pub(super) fn shows_tool_body(tool: &ToolCallBlock, level: DetailLevel) -> bool {
     shows_tool_content(tool, level) || tool.has_notices() || tool.name == "web_fetch"
@@ -616,8 +950,14 @@ pub(super) fn shows_tool_content(tool: &ToolCallBlock, level: DetailLevel) -> bo
     if level == DetailLevel::Hidden || !tool.has_body() {
         return false;
     }
-    if level == DetailLevel::Full || tool.preview.is_some() {
+    if level == DetailLevel::Full {
         return true;
+    }
+    if tool.preview.is_some() {
+        return matches!(
+            tool.name.as_str(),
+            "write" | "edit" | "bash" | "todo" | "spawn_agent" | "yield" | "message_agent"
+        );
     }
     if let Some(info) = prefer_builtin_info(tool) {
         return match info {

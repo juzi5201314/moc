@@ -307,6 +307,8 @@ pub struct ToolCallFinish {
 pub struct ToolPreview {
     pub content: moc_protocol::ToolPreviewContent,
     pub queued: bool,
+    /// 是否由 `execute` 脚本流式解析出的计划子调用。
+    pub planned: bool,
 }
 
 /// 一次工具调用在转写里的状态。
@@ -514,8 +516,14 @@ impl Block {
 impl ToolCallBlock {
     /// 工具是否有正文、媒体、通知或失败详情可供展示。
     pub fn has_body(&self) -> bool {
-        self.preview.is_some()
-            || tool_body_policy(&self.name) != ToolBody::None
+        if let Some(preview) = &self.preview {
+            let content = &preview.content;
+            return content.diff.is_some()
+                || !content.todos.is_empty()
+                || !content.entries.is_empty()
+                || !content.body.trim().is_empty();
+        }
+        tool_body_policy(&self.name) != ToolBody::None
             || !self.images.is_empty()
             || self.has_notices()
             || self
@@ -530,12 +538,24 @@ impl ToolCallBlock {
     }
 
     pub fn expandable(&self) -> bool {
-        self.preview.is_some()
-            || !matches!(
-                tool_body_policy(&self.name),
+        if let Some(preview) = &self.preview {
+            let policy = tool_body_policy(&self.name);
+            if matches!(
+                policy,
                 ToolBody::None | ToolBody::Summary | ToolBody::AgentPreview
-            )
-            || !self.images.is_empty()
+            ) {
+                return false;
+            }
+            let content = &preview.content;
+            return content.diff.is_some()
+                || !content.todos.is_empty()
+                || !content.entries.is_empty()
+                || !content.body.trim().is_empty();
+        }
+        !matches!(
+            tool_body_policy(&self.name),
+            ToolBody::None | ToolBody::Summary | ToolBody::AgentPreview
+        ) || !self.images.is_empty()
             || self.has_notices()
             || (self.name == "web_fetch" && self.result.is_some())
             || self
@@ -549,7 +569,7 @@ impl ToolCallBlock {
 pub(crate) enum ToolBody {
     /// 成功且无图片时不显示正文（回显参数／致谢／模型向载荷类工具）。
     None,
-    /// 隐藏、简略档无正文，完整档才显示（execute）。
+    /// 隐藏、简略档无正文，完整档才显示（execute / 代码类脚本工具）。
     FullOnly,
     /// 不展示原始正文；通知常显，网页可简略预览，媒体按需展开。
     Summary,
@@ -564,7 +584,12 @@ pub(crate) enum ToolBody {
 /// 工具名 → 正文策略。未知工具默认走预览，只有明确无正文或只报数量的才单列。
 pub(crate) fn tool_body_policy(name: &str) -> ToolBody {
     match name {
-        "execute" => ToolBody::FullOnly,
+        "execute"
+        | "browser_run"
+        | "eval_workflow_snippet"
+        | "create_workflow"
+        | "amend_workflow"
+        | "fill_workflow_hole" => ToolBody::FullOnly,
         "read" | "grep" | "find" | "web_fetch" => ToolBody::Summary,
         "spawn_agent" | "yield" => ToolBody::AgentPreview,
         "todo" => ToolBody::Todo,

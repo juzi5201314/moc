@@ -335,14 +335,13 @@ pub(super) fn todo_tree_rows(
     rows
 }
 
-/// execute 完整档正文：高亮脚本（行号槽 `{n:>w} │ `）+ `result` 段。
+/// 代码类工具（`execute` / `browser_run` / workflow 脚本）完整档正文：带行号的高亮代码 + 可选 `result` 段。
 ///
-/// `result` 能解析成 JSON object/array 就画 JSON 树，标量并进标签行
-/// （`result: 42`），不是 JSON 按普通文本（Head 截断）；任何档位都不把
-/// 原始返回值 JSON 直接倒出来。返回（展示行、被略去的行数）。
-pub(super) fn execute_rows(
-    tool: &ToolCallBlock,
-    args: &Value,
+/// 预览态与落定态共用这组行构造函数，避免从流式预览切到执行态时版式跳变。
+pub(super) fn code_tool_rows(
+    code: &str,
+    language: &str,
+    result: Option<&str>,
     width: usize,
     limit: usize,
     theme: &Theme,
@@ -356,44 +355,45 @@ pub(super) fn execute_rows(
             lines.push(line);
         }
     };
-    let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
-    let highlighted = super::super::highlight::highlight("javascript", code);
-    let digits = highlighted.lines.len().max(1).to_string().len();
-    let gutter = digits + 3;
-    let text_width = width.saturating_sub(gutter).max(8);
-    let rail = tree_rail_style(theme);
-    for (index, spans) in highlighted.lines.iter().enumerate() {
-        let styled: Vec<Span<'static>> = spans
-            .iter()
-            .map(|part| {
-                Span::styled(
-                    part.text.clone(),
-                    Style::new().fg(part
-                        .fg
-                        .map(super::super::highlight::rgb_to_color)
-                        .unwrap_or(theme.text_secondary)),
-                )
-            })
-            .collect();
-        for (row_index, row) in super::super::wrap::wrap_spans(&styled, text_width)
-            .into_iter()
-            .enumerate()
-        {
-            let mut line = Vec::with_capacity(row.spans.len() + 2);
-            line.push(Span::styled(
-                if row_index == 0 {
-                    format!("{:>w$} ", index + 1, w = digits)
-                } else {
-                    " ".repeat(digits + 1)
-                },
-                Style::new().fg(theme.gray_dim),
-            ));
-            line.push(Span::styled("│ ", rail));
-            line.extend(row.spans);
-            push(&mut lines, Line::from(line), &mut dropped);
+    if !code.is_empty() {
+        let highlighted = super::super::highlight::highlight(language, code);
+        let digits = highlighted.lines.len().max(1).to_string().len();
+        let gutter = digits + 3;
+        let text_width = width.saturating_sub(gutter).max(8);
+        let rail = tree_rail_style(theme);
+        for (index, spans) in highlighted.lines.iter().enumerate() {
+            let styled: Vec<Span<'static>> = spans
+                .iter()
+                .map(|part| {
+                    Span::styled(
+                        part.text.clone(),
+                        Style::new().fg(part
+                            .fg
+                            .map(super::super::highlight::rgb_to_color)
+                            .unwrap_or(theme.text_secondary)),
+                    )
+                })
+                .collect();
+            for (row_index, row) in super::super::wrap::wrap_spans(&styled, text_width)
+                .into_iter()
+                .enumerate()
+            {
+                let mut line = Vec::with_capacity(row.spans.len() + 2);
+                line.push(Span::styled(
+                    if row_index == 0 {
+                        format!("{:>w$} ", index + 1, w = digits)
+                    } else {
+                        " ".repeat(digits + 1)
+                    },
+                    Style::new().fg(theme.gray_dim),
+                ));
+                line.push(Span::styled("│ ", rail));
+                line.extend(row.spans);
+                push(&mut lines, Line::from(line), &mut dropped);
+            }
         }
     }
-    if let Some(result) = tool.result.as_deref() {
+    if let Some(result) = result {
         match serde_json::from_str::<Value>(result) {
             Ok(value) if value.is_object() || value.is_array() => {
                 push(
@@ -434,6 +434,33 @@ pub(super) fn execute_rows(
         }
     }
     (lines, dropped)
+}
+
+/// 代码参数类工具的参数键与默认语法高亮语言。
+pub(super) fn code_arg_spec(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "execute" | "browser_run" => Some(("code", "javascript")),
+        "eval_workflow_snippet" => Some(("code", "typescript")),
+        "create_workflow" | "amend_workflow" => Some(("script", "typescript")),
+        "fill_workflow_hole" => Some(("body", "typescript")),
+        _ => None,
+    }
+}
+
+/// execute / 代码参数工具的完整档正文：复用 [`code_tool_rows`]。
+pub(super) fn execute_rows(
+    tool: &ToolCallBlock,
+    args: &Value,
+    width: usize,
+    limit: usize,
+    theme: &Theme,
+) -> (Vec<Line<'static>>, usize) {
+    let (arg_key, language) = code_arg_spec(&tool.name).unwrap_or(("code", "javascript"));
+    let code = args
+        .get(arg_key)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    code_tool_rows(code, language, tool.result.as_deref(), width, limit, theme)
 }
 
 /// JSON 成员行：`├─ key: 值`；容器成员独占一行、子成员挂在竖线下。

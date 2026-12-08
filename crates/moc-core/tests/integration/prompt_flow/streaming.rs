@@ -304,7 +304,7 @@ async fn tool_preview_arrives_before_response_finishes() {
         )
     };
     let prefix = frame(
-        json!({"tool_calls":[{"index":3,"id":"call_preview","type":"function","function":{"name":"write","arguments":"{\"path\":\"preview.txt\",\"content\":\"生成中"}}]}),
+        json!({"tool_calls":[{"index":3,"id":"call_preview","type":"function","function":{"name":"write","arguments":"{\"path\":\"preview.txt\",\"content\":\"生成中\\n半行"}}]}),
         json!(null),
     );
     let suffix = frame(
@@ -352,14 +352,22 @@ async fn tool_preview_arrives_before_response_finishes() {
                 preview,
                 ..
             } = event
-                && preview.body == "生成中"
+                && preview.target == "preview.txt"
+                && let Some(diff) = preview.diff.as_ref()
+                && let Some(lines) = diff
+                    .files
+                    .first()
+                    .and_then(|file| file.hunks.first())
+                    .map(|hunk| &hunk.lines)
+                && lines.len() == 1
+                && lines[0].text == "生成中"
             {
                 break preview_id;
             }
         }
     })
     .await
-    .expect("响应未结束时应收到解码后的预览");
+    .expect("响应未结束时应收到按完整行渲染的 diff 预览");
     let file = h.root.path().join("work/preview.txt");
     assert!(!file.exists(), "生成预览不能提前执行写入");
     release.send(()).unwrap();
@@ -367,7 +375,7 @@ async fn tool_preview_arrives_before_response_finishes() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "生成中，完成");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "生成中\n半行，完成");
     let updates = h.updates.lock().clone();
     let resolved = updates.iter().position(|event| matches!(event,
         SessionUpdate::ToolPreviewsResolved { calls, .. } if calls.iter().any(|call| call.preview_id == preview_id && call.tool_call_id == "call_preview")

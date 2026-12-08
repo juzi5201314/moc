@@ -1,5 +1,6 @@
 //! 模型流到临时工具预览的投影；执行参数始终由 LLM 累加器提供。
 mod json;
+mod script;
 
 use crate::service::operation::OperationContext;
 use json::JsonPreview;

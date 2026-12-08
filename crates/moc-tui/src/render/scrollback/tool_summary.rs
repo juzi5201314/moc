@@ -181,10 +181,78 @@ pub(super) fn title_summary(
 ) -> (Vec<Span<'static>>, bool) {
     if let Some(preview) = &tool.preview {
         let content = &preview.content;
+        if tool.name == "bash" {
+            let desc = content.summary.trim();
+            if desc.is_empty() {
+                let command = content.body.trim();
+                if command.is_empty() {
+                    return (Vec::new(), false);
+                }
+                let fits = !command.contains('\n') && str_width(command) <= budget;
+                if fits || level != DetailLevel::Full {
+                    let flat = command.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let line = clip_line(
+                        Line::from(Span::styled(flat, Style::new().fg(theme.gray_bright))),
+                        budget,
+                    );
+                    return (line.spans, true);
+                }
+                return (Vec::new(), false);
+            }
+            let flat = desc.split_whitespace().collect::<Vec<_>>().join(" ");
+            return (
+                clip_line(
+                    Line::from(Span::styled(flat, Style::new().fg(theme.gray_bright))),
+                    budget,
+                )
+                .spans,
+                false,
+            );
+        }
+        // `execute` 计划子调用若已带可解析的完整 JSON 参数，直接复用落定态摘要，切换零闪烁。
+        if preview.planned && args.is_object() {
+            let spans = summary_spans(tool, args, theme, cwd);
+            if spans.iter().any(|span| !span.content.is_empty()) {
+                return (clip_line(Line::from(spans), budget).spans, false);
+            }
+        }
+        if tool.name == "yield" && content.target.is_empty() && content.summary.is_empty() {
+            return (
+                clip_line(
+                    Line::from(Span::styled(
+                        t!("tui.tool.yield_report").into_owned(),
+                        Style::new().fg(theme.gray_bright),
+                    )),
+                    budget,
+                )
+                .spans,
+                false,
+            );
+        }
+        if tool.name == "message_agent" && !content.target.is_empty() {
+            let flat = format!(
+                "▶ {}",
+                content
+                    .target
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            return (
+                clip_line(
+                    Line::from(Span::styled(flat, Style::new().fg(theme.gray_bright))),
+                    budget,
+                )
+                .spans,
+                false,
+            );
+        }
         let text = if content.target.is_empty() {
-            &content.summary
+            Cow::Borrowed(content.summary.as_str())
+        } else if matches!(tool.name.as_str(), "read" | "write" | "edit" | "find") {
+            super::super::display_path(&content.target, cwd)
         } else {
-            &content.target
+            Cow::Borrowed(content.target.as_str())
         };
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         return (
@@ -310,10 +378,19 @@ pub(super) fn summary_spans(
             }
             spans
         }
-        "bash" | "execute" => vec![styled(
+        "bash" | "execute" | "browser_run" | "eval_workflow_snippet" => vec![styled(
             ui_description(args).unwrap_or_default().to_owned(),
             theme.gray_bright,
         )],
+        "create_workflow" | "amend_workflow" | "fill_workflow_hole" => {
+            let name = arg_str("name");
+            let text = if name.is_empty() {
+                ui_description(args).unwrap_or_default().to_owned()
+            } else {
+                name
+            };
+            vec![styled(text, theme.gray_bright)]
+        }
         "read" => {
             // 分页 footer 是真实交付的范围，优先于请求的 offset/limit；与 web readRange 同规则。
             let range = tool

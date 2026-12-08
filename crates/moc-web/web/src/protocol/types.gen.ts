@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 1f12a3e0ce1a0f97
+// schema sha256: ef53137323099694
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -679,6 +679,13 @@ export type JobOrigin = "foreground" | "explicit" | "auto_background" | "user_ba
  */
 export type JobStatus = ("running" | "exited" | "killed" | "timed_out") | "killing";
 /**
+ * Todo 任务状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoStatus".
+ */
+export type TodoStatus = "pending" | "in_progress" | "completed" | "blocked" | "abandoned";
+/**
  * 尚未落库的运行中工具调用状态。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -828,13 +835,6 @@ export type WorkflowRunStatus =
       reason: "user" | "interrupted" | "provider";
       state: "stopped";
     };
-/**
- * Todo 任务状态。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoStatus".
- */
-export type TodoStatus = "pending" | "in_progress" | "completed" | "blocked" | "abandoned";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillsCompactAction".
@@ -4005,10 +4005,107 @@ export interface LiveToolSnapshot {
  */
 export interface ToolPreviewContent {
   body: string;
+  /**
+   * `execute` 脚本里增量解析出的计划子工具调用（按最小渲染单位逐条产出）。
+   */
+  calls?: ToolPreviewCall[];
+  /**
+   * `write` / `edit` 按完整行增量投影出的结构化 diff 预览。
+   */
+  diff?: ToolDiff | null;
+  /**
+   * `spawn_agent` / `yield` / `message_agent` 等按完整行增量产出的文本块。
+   */
+  entries?: ToolPreviewEntry[];
   language?: string | null;
   summary: string;
   target: string;
+  /**
+   * `todo` 增量解析出的已完成任务条目快照。
+   */
+  todos?: TodoPhase[];
   truncated: boolean;
+}
+/**
+ * `execute` 脚本流式解析出的单个子工具调用预览（非递归，PTC 不允许嵌套 `execute`）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolPreviewCall".
+ */
+export interface ToolPreviewCall {
+  /**
+   * 从静态字面量参数归一化的有效 JSON 对象字符串（仅含已闭合字段）。
+   */
+  arguments?: string;
+  /**
+   * 子调用自身已就绪的正文（如 `bash` 的 `command`）。
+   */
+  body?: string;
+  /**
+   * 该子调用的调用括号 `)` 是否已闭合；未闭合说明其长正文仍在流式生成。
+   */
+  complete?: boolean;
+  /**
+   * 子调用的增量结构化 diff（`write` / `edit`）。
+   */
+  diff?: ToolDiff | null;
+  /**
+   * 子调用的增量文本块（`spawn_agent` / `yield` / `message_agent`）。
+   */
+  entries?: ToolPreviewEntry[];
+  /**
+   * 子工具名（如 `read`、`grep`、`edit`、`write`、`bash`、`mcp__...`）。
+   */
+  name: string;
+  /**
+   * 子调用自身的摘要（如 `bash` 的 `description`）。
+   */
+  summary?: string;
+  /**
+   * 子调用自身的可视目标（与 [`ToolPreviewContent::target`] 同口径）。
+   */
+  target?: string;
+  /**
+   * 子调用的增量任务条目（`todo`）。
+   */
+  todos?: TodoPhase[];
+}
+/**
+ * 流式预览里的命名文本块（用于 `spawn_agent` 任务、`yield` 报告、`message_agent` 消息等）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolPreviewEntry".
+ */
+export interface ToolPreviewEntry {
+  /**
+   * 块标题（可为空，由前端按工具名回退默认标签）。
+   */
+  label?: string;
+  /**
+   * 已达到最小渲染单位（完整行或闭合字符串）的正文。
+   */
+  text: string;
+}
+/**
+ * 一个 todo 阶段。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoPhase".
+ */
+export interface TodoPhase {
+  items: TodoItem[];
+  phase: string;
+}
+/**
+ * 一个 todo 任务。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoItem".
+ */
+export interface TodoItem {
+  reason?: string | null;
+  status: TodoStatus;
+  task: string;
 }
 /**
  * 运行中 `wait_agent` 的进度行（`session/update` 的 `tool_progress` 使用）。
@@ -5306,27 +5403,6 @@ export interface SessionLockInfo {
    * 进程名；`None` 表示 core 未取到。
    */
   process_name?: string | null;
-}
-/**
- * 一个 todo 阶段。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoPhase".
- */
-export interface TodoPhase {
-  items: TodoItem[];
-  phase: string;
-}
-/**
- * 一个 todo 任务。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoItem".
- */
-export interface TodoItem {
-  reason?: string | null;
-  status: TodoStatus;
-  task: string;
 }
 /**
  * 全局 `skills/compact` 投影快照与进度载荷。

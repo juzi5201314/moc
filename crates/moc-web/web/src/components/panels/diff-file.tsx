@@ -44,15 +44,18 @@ const LINE_TONE: Record<DiffLine["kind"], string> = {
 
 const SIGN: Record<DiffLine["kind"], string> = { insert: "+", delete: "-", equal: " " };
 
-// core 保证：delete/equal 必有 old_no，insert/equal 必有 new_no，同一 hunk 内二者组合唯一。
-const lineKey = (line?: DiffLine) => `${line?.old_no ?? ""}:${line?.new_no ?? ""}`;
+// core 保证正式 diff 中 old_no/new_no 组合唯一；流式预览可能暂缺行号，缺省时按序号兜底避免重复 key。
+const lineKey = (line: DiffLine, index: number) =>
+  line.old_no != null || line.new_no != null
+    ? `${line.old_no ?? ""}:${line.new_no ?? ""}`
+    : `i:${index}`;
 
 function UnifiedHunk({ lines, wrap = false }: { lines: DiffLine[]; wrap?: boolean }) {
   return (
     <>
-      {lines.map((line) => (
+      {lines.map((line, index) => (
         <div
-          key={lineKey(line)}
+          key={lineKey(line, index)}
           className={cn(
             wrap
               ? "grid grid-cols-[2.5rem_2.5rem_1.25rem_minmax(0,1fr)]"
@@ -97,13 +100,20 @@ export function DiffBody({
   /** 开启软折行：适合计划文档等自然语言长段落 diff，无需横向滚动。 */
   wrap?: boolean;
 }) {
+  const seen = new Map<string, number>();
+  const keyedHunks = file.hunks.map((hunk) => {
+    const base = `${hunk.old_start}:${hunk.new_start}`;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return { hunk, key: count === 0 ? base : `${base}#${count}` };
+  });
   return (
     <div
       className="overflow-auto bg-code py-1 font-mono text-mono"
       style={maxHeight ? { maxHeight } : undefined}
     >
-      {file.hunks.map((hunk, index) => (
-        <div key={`${hunk.old_start}:${hunk.new_start}`}>
+      {keyedHunks.map(({ hunk, key }, index) => (
+        <div key={key}>
           {index > 0 && (
             <div className="my-1 border-y border-border-subtle bg-muted/50 px-3 py-0.5 text-2xs text-text-tertiary">
               @@ -{hunk.old_start} +{hunk.new_start} @@

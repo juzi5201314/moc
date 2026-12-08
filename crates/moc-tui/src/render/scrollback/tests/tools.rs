@@ -1,11 +1,11 @@
 use super::*;
 
 #[test]
-fn tool_preview_execute_is_visible_in_brief_and_hidden_has_only_title() {
+fn tool_preview_execute_renders_planned_children_and_structured_previews() {
     let (events, _) = tokio::sync::mpsc::unbounded_channel();
     let mut app = App::new(crate::theme::Theme::global(), events);
     app.preview_tool(
-        "preview".into(),
+        "preview_exec".into(),
         Some("execute".into()),
         moc_protocol::ToolPreviewContent {
             summary: "检查代码".into(),
@@ -14,24 +14,98 @@ fn tool_preview_execute_is_visible_in_brief_and_hidden_has_only_title() {
                 .collect::<Vec<_>>()
                 .join("\n"),
             language: Some("javascript".into()),
+            calls: vec![moc_protocol::ToolPreviewCall {
+                name: "read".into(),
+                target: "src/main.rs".into(),
+                arguments: r#"{"path":"src/main.rs","offset":1,"limit":50}"#.into(),
+                complete: true,
+                ..Default::default()
+            }],
             ..Default::default()
         },
     );
-    let text = |app: &App| {
-        render_entry(0, &app.blocks[0], app, 80)
+    // 同步插入一个 read 预览（带原始 JSON body），确认简略档绝不泄出 raw JSON。
+    app.preview_tool(
+        "preview_read".into(),
+        Some("read".into()),
+        moc_protocol::ToolPreviewContent {
+            target: "src/lib.rs".into(),
+            body: r#"{"path":"src/lib.rs"}"#.into(),
+            language: Some("json".into()),
+            ..Default::default()
+        },
+    );
+    // 同步插入一个 write diff 预览，确认直接渲染 diff 盒且估高与渲染一致。
+    app.preview_tool(
+        "preview_write".into(),
+        Some("write".into()),
+        moc_protocol::ToolPreviewContent {
+            target: "src/out.rs".into(),
+            diff: Some(moc_protocol::methods::ToolDiff {
+                files: vec![moc_protocol::methods::ToolFileDiff {
+                    path: "src/out.rs".into(),
+                    hunks: vec![moc_protocol::methods::DiffHunk {
+                        old_start: 1,
+                        new_start: 1,
+                        lines: vec![moc_protocol::methods::DiffLine {
+                            kind: moc_protocol::methods::DiffLineKind::Insert,
+                            old_no: None,
+                            new_no: Some(1),
+                            text: "fn hello() {}".into(),
+                        }],
+                    }],
+                }],
+                truncated: false,
+            }),
+            ..Default::default()
+        },
+    );
+
+    let text_of = |app: &App, index: usize| {
+        render_entry(index, &app.blocks[index], app, 80)
             .lines
             .iter()
             .flat_map(|line| line.spans.iter())
             .map(|span| span.content.as_ref())
             .collect::<String>()
     };
+
     app.tool_detail = DetailLevel::Brief;
-    let brief = text(&app);
-    assert!(brief.contains("generating") && brief.contains("const n9"));
-    assert!(!brief.contains("const n0"));
+    // execute 本体在简略档不吐原始脚本，计划子调用作为缩进子块直接出现
+    let exec_brief = text_of(&app, 0);
+    assert!(exec_brief.contains("generating") && exec_brief.contains("检查代码"));
+    assert!(!exec_brief.contains("const n9") && !exec_brief.contains("const n0"));
+    let child_brief = text_of(&app, 1);
+    assert!(child_brief.contains("read") && child_brief.contains("src/main.rs:1-50"));
+    // read 预览简略档绝不显示 raw JSON
+    let read_brief = text_of(&app, 2);
+    assert!(read_brief.contains("src/lib.rs") && !read_brief.contains(r#"{"path""#));
+    // write 预览简略档直接渲染 diff 行
+    let write_brief = text_of(&app, 3);
+    assert!(write_brief.contains("src/out.rs") && write_brief.contains("fn hello() {}"));
+    // 懒渲染估高与实际渲染行数完全一致
+    for i in 0..app.blocks.len() {
+        let actual = render_entry(i, &app.blocks[i], &app, 80).height;
+        let estimated = estimate_entry_height_at(&app, i, 80);
+        assert_eq!(estimated, actual, "block {i} height mismatch in Brief");
+    }
+
+    // 完整档展开 execute 可看带行号脚本
+    app.blocks[0].level_override = Some(DetailLevel::Full);
+    let exec_full = text_of(&app, 0);
+    assert!(exec_full.contains("const n0") && exec_full.contains("const n9"));
+    assert_eq!(
+        estimate_entry_height_at(&app, 0, 80),
+        render_entry(0, &app.blocks[0], &app, 80).height
+    );
+
+    // 隐藏档只留标题
+    app.blocks[0].level_override = None;
     app.tool_detail = DetailLevel::Hidden;
-    let hidden = text(&app);
-    assert!(hidden.contains("generating") && !hidden.contains("const n9"));
+    let exec_hidden = text_of(&app, 0);
+    assert!(exec_hidden.contains("generating") && !exec_hidden.contains("const n9"));
+    let write_hidden = text_of(&app, 3);
+    assert!(write_hidden.contains("generating") && !write_hidden.contains("fn hello() {}"));
 }
 
 /// 工具正文的简略预算：6 行内容 + 一行省略提示；完整档不截断。

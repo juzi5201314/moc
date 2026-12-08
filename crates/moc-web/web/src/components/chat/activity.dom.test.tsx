@@ -11,22 +11,42 @@ beforeEach(() => {
   useI18n.setState({ locale: "en" });
 });
 
-it("execute 生成时简略可见，原位执行后保留单条展开", () => {
+it("execute 生成时简略档直接渲染计划子工具树而非原始代码，展开完整档看脚本并在原位执行后保留展开", () => {
   usePrefs.setState({ toolDetail: "brief" });
   const code = Array.from({ length: 10 }, (_, i) => `const n${i} = ${i};`).join("\n");
   const draft = tool("execute", {
     status: "generating",
     arguments: "",
-    preview: { target: "", summary: "检查代码", body: code, language: null, truncated: false },
+    preview: {
+      target: "",
+      summary: "检查代码",
+      body: code,
+      language: "javascript",
+      truncated: false,
+    },
+    children: [
+      tool("read", {
+        id: "execute:planned:0",
+        toolCallId: "execute:planned:0",
+        status: "queued",
+        planned: true,
+        arguments: '{"path":"src/main.rs"}',
+        preview: { target: "src/main.rs", summary: "", body: "", language: null, truncated: false },
+      }),
+    ],
   });
   const view = render(<ActivityGroup blocks={[draft]} live sessionId="preview" />);
   expect(view.getByText("Generating")).toBeTruthy();
-  expect(view.container.textContent).toContain("const n9");
+  // 简略档直接呈现计划子调用，不吐滚动原始源码
+  expect(view.container.textContent).toContain("main.rs");
+  expect(view.container.textContent).not.toContain("const n9");
   expect(view.container.textContent).not.toContain("const n0");
   const toggle = view.getByRole("button", { name: /检查代码/ });
   expect(toggle.getAttribute("title")).toBe("检查代码");
+  // 点开完整档后以带行号代码视图呈现脚本，并在原位切换至 running 后保留展开态
   fireEvent.click(toggle);
   expect(view.container.textContent).toContain("const n0");
+  expect(view.container.textContent).toContain("const n9");
   view.rerender(
     <ActivityGroup
       blocks={[
@@ -45,8 +65,26 @@ it("execute 生成时简略可见，原位执行后保留单条展开", () => {
   expect(view.container.textContent).toContain("const n0");
 });
 
-it("非代码工具流式预览不吐 raw JSON，同类预览提前归组，write 执行期无缝衔接 diff 前正文", () => {
+it("非代码工具流式预览不吐 raw JSON，write/edit/todo/yield/bash 直接按终态形态渲染且无缝衔接 running", () => {
   usePrefs.setState({ toolDetail: "brief" });
+  const writeDiff = {
+    files: [
+      {
+        path: "src/out.ts",
+        hunks: [
+          {
+            old_start: 1,
+            new_start: 1,
+            lines: [
+              { kind: "insert" as const, old_no: null, new_no: 1, text: "const a = 1;" },
+              { kind: "insert" as const, old_no: null, new_no: 2, text: "const b = 2;" },
+            ],
+          },
+        ],
+      },
+    ],
+    truncated: false,
+  };
   const view = render(
     <ActivityGroup
       blocks={[
@@ -99,9 +137,38 @@ it("非代码工具流式预览不吐 raw JSON，同类预览提前归组，writ
           preview: {
             target: "src/out.ts",
             summary: "",
-            body: "const a = 1;\nconst b = 2;",
+            body: "",
             language: null,
             truncated: false,
+            diff: writeDiff,
+          },
+        }),
+        tool("todo", {
+          id: "p5",
+          toolCallId: "p5",
+          status: "generating",
+          arguments: "",
+          preview: {
+            target: "",
+            summary: "init",
+            body: "",
+            language: null,
+            truncated: false,
+            todos: [{ phase: "Build", items: [{ task: "Stream diff card", status: "pending" }] }],
+          },
+        }),
+        tool("yield", {
+          id: "p6",
+          toolCallId: "p6",
+          status: "generating",
+          arguments: "",
+          preview: {
+            target: "",
+            summary: "",
+            body: "",
+            language: null,
+            truncated: false,
+            entries: [{ label: "", text: "Done auditing tools." }],
           },
         }),
       ]}
@@ -113,15 +180,19 @@ it("非代码工具流式预览不吐 raw JSON，同类预览提前归组，writ
   expect(view.getByRole("button", { name: "Read 2 files" })).toBeTruthy();
   expect(view.container.textContent).not.toContain('{"path"');
   expect(view.container.textContent).not.toContain('{"query"');
-  // write 预览展示正文且标题已取短文件名
+  // write 预览直接渲染 DiffCard（带行号与短文件名）
   expect(view.getByText("out.ts")).toBeTruthy();
+  expect(view.container.textContent).toContain("const a = 1;");
   expect(view.container.textContent).toContain("const b = 2;");
-  // 手动点开 MCP 工具后以结构化键值表呈现未闭合参数而非损坏 JSON
+  // todo / yield 直接渲染终态任务树与报告摘要
+  expect(view.container.textContent).toContain("Stream diff card");
+  expect(view.container.textContent).toContain("Done auditing tools.");
+  // 手动点开 MCP 工具后以结构化键值表呈现参数而非损坏 JSON
   fireEvent.click(view.getByRole("button", { name: /mcp__custom search/ }));
   expect(view.getByText("query")).toBeTruthy();
   expect(view.getByText("hello")).toBeTruthy();
   expect(view.getByText("all")).toBeTruthy();
-  // write 进入 running（尚无 diff）时保留简略预览，不闪空
+  // write 进入 running（尚无权威 diff）时继续以同款 DiffCard 渲染，不闪空
   view.rerender(
     <ActivityGroup
       blocks={[

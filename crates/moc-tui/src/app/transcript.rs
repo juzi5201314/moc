@@ -55,6 +55,10 @@ impl App {
             }
             return;
         }
+        if let Some(parent) = parent_id.as_deref() {
+            self.adopt_or_insert_child(parent, id, name, arguments, batch_id);
+            return;
+        }
         let index = self.blocks.len();
         self.blocks
             .push(Entry::new(Block::Tool(Box::new(ToolCallBlock {
@@ -121,28 +125,38 @@ impl App {
         } else {
             // 前端中途接入时没有配对的开始更新：补建终态块前同样先定稿思考流。
             self.finish_thinking();
-            let index = self.blocks.len();
-            self.blocks
-                .push(Entry::new(Block::Tool(Box::new(ToolCallBlock {
-                    batch_id: self.tool_batches.remove(&id),
-                    id: id.clone(),
-                    parent_id,
-                    name,
-                    arguments,
-                    status: Some(status),
-                    result: Some(result.content),
-                    diff,
-                    duration_ms,
-                    running: false,
-                    progress: None,
-                    job_id: None,
-                    live_output: None,
-                    preview: None,
-                    // 正常路径在 `Entry::finish_tool` 里填；这条兜底分支不能把图丢掉
-                    images: crate::transcript::ToolImage::from_sources(result.images),
-                }))));
-            self.tool_indices.insert(id, index);
+            let batch_id = self.tool_batches.remove(&id);
+            if let Some(parent) = parent_id.as_deref() {
+                self.adopt_or_insert_child(parent, id.clone(), name, arguments, batch_id);
+                if let Some(entry) = self.tool_entry_mut(&id) {
+                    entry.finish_tool(status, result, duration_ms, diff);
+                }
+            } else {
+                let index = self.blocks.len();
+                self.blocks
+                    .push(Entry::new(Block::Tool(Box::new(ToolCallBlock {
+                        batch_id,
+                        id: id.clone(),
+                        parent_id,
+                        name,
+                        arguments,
+                        status: Some(status),
+                        result: Some(result.content),
+                        diff,
+                        duration_ms,
+                        running: false,
+                        progress: None,
+                        job_id: None,
+                        live_output: None,
+                        preview: None,
+                        // 正常路径在 `Entry::finish_tool` 里填；这条兜底分支不能把图丢掉
+                        images: crate::transcript::ToolImage::from_sources(result.images),
+                    }))));
+                self.tool_indices.insert(id.clone(), index);
+            }
         }
+        // 父调用结束时清理所有未触发执行的计划子调用（如条件分支未走到的调用）。
+        self.prune_planned_children_of(&id);
     }
 
     /// 预览按临时身份更新；正式身份只在确认后替换。
@@ -162,23 +176,32 @@ impl App {
                 arguments: String::new(),
             });
         }
+        let mut sync_calls: Option<Vec<moc_protocol::ToolPreviewCall>> = None;
         if let Some(entry) = self.tool_entry_mut(&id) {
             if let Block::Tool(tool) = &mut entry.block {
                 if let Some(name) = name {
                     tool.name = name;
                 }
+                if tool.name == "execute" {
+                    sync_calls = Some(content.calls.clone());
+                }
                 tool.running = false;
                 tool.preview = Some(crate::transcript::ToolPreview {
                     content,
                     queued: false,
+                    planned: false,
                 });
             }
             entry.touch();
+        }
+        if let Some(calls) = sync_calls {
+            self.sync_planned_children(&id, &calls);
         }
     }
 
     /// 空映射撤销全部未执行预览；执行中的卡片不受影响。
     pub fn resolve_tool_previews(&mut self, calls: Vec<moc_protocol::ToolPreviewResolution>) {
+        let clear_all = calls.is_empty();
         let mapping: std::collections::HashMap<_, _> = calls
             .into_iter()
             .map(|call| (call.preview_id, call.tool_call_id))
@@ -189,7 +212,20 @@ impl App {
         self.blocks.retain_mut(|entry| {
             let keep = if let Block::Tool(tool) = &mut entry.block {
                 if let Some(preview) = &mut tool.preview {
-                    if let Some(id) = mapping.get(&tool.id) {
+                    if preview.planned {
+                        if clear_all {
+                            false
+                        } else if let Some(resolved_parent) =
+                            tool.parent_id.as_deref().and_then(|pid| mapping.get(pid))
+                        {
+                            tool.parent_id = Some(resolved_parent.clone());
+                            preview.queued = true;
+                            entry.touch();
+                            true
+                        } else {
+                            false
+                        }
+                    } else if let Some(id) = mapping.get(&tool.id) {
                         tool.id.clone_from(id);
                         preview.queued = true;
                         entry.touch();
@@ -212,13 +248,272 @@ impl App {
         if let Some(start) = &mut self.generation_start {
             *start -= removed_before_generation;
         }
+        self.rebuild_tool_indices();
+        if self.blocks.len() != before {
+            self.view_gen = self.view_gen.wrapping_add(1);
+        }
+    }
+
+    /// 重建工具调用 ID → 块下标的 O(1) 索引。
+    fn rebuild_tool_indices(&mut self) {
         self.tool_indices.clear();
         for (index, entry) in self.blocks.iter().enumerate() {
             if let Block::Tool(tool) = &entry.block {
                 self.tool_indices.insert(tool.id.clone(), index);
             }
         }
+    }
+
+    /// 将 `execute` 预览解析出的子调用列表同步为稳定的计划子块（原地更新，不重排已有条目）。
+    fn sync_planned_children(&mut self, parent_id: &str, calls: &[moc_protocol::ToolPreviewCall]) {
+        let prev_planned: Vec<usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let Block::Tool(tool) = &entry.block else {
+                    return None;
+                };
+                (tool.parent_id.as_deref() == Some(parent_id)
+                    && tool.preview.as_ref().is_some_and(|preview| preview.planned))
+                .then_some(index)
+            })
+            .collect();
+
+        let shared = prev_planned.len().min(calls.len());
+        for i in 0..shared {
+            let entry = &mut self.blocks[prev_planned[i]];
+            let call = &calls[i];
+            let next_content = preview_call_to_content(call);
+            let next_queued = call.complete;
+            if let Block::Tool(tool) = &mut entry.block {
+                let changed = tool.name != call.name
+                    || tool.arguments != call.arguments
+                    || tool.preview.as_ref().is_none_or(|preview| {
+                        preview.content != next_content || preview.queued != next_queued
+                    });
+                if changed {
+                    tool.name.clone_from(&call.name);
+                    tool.arguments.clone_from(&call.arguments);
+                    tool.preview = Some(crate::transcript::ToolPreview {
+                        content: next_content,
+                        queued: next_queued,
+                        planned: true,
+                    });
+                    entry.touch();
+                }
+            }
+        }
+
+        if calls.len() > prev_planned.len() {
+            let insert_at = prev_planned
+                .last()
+                .map(|index| index + 1)
+                .or_else(|| {
+                    self.blocks
+                        .iter()
+                        .rposition(|entry| {
+                            matches!(
+                                &entry.block,
+                                Block::Tool(tool) if tool.parent_id.as_deref() == Some(parent_id)
+                            )
+                        })
+                        .map(|index| index + 1)
+                })
+                .or_else(|| self.tool_indices.get(parent_id).map(|index| index + 1))
+                .unwrap_or(self.blocks.len());
+            let added = calls.len() - prev_planned.len();
+            let new_entries =
+                calls[prev_planned.len()..]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, call)| {
+                        let slot_index = prev_planned.len() + offset;
+                        Entry::new(Block::Tool(Box::new(ToolCallBlock {
+                            batch_id: None,
+                            id: format!("{parent_id}:planned:{slot_index}"),
+                            parent_id: Some(parent_id.to_owned()),
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                            status: None,
+                            result: None,
+                            diff: None,
+                            duration_ms: None,
+                            running: false,
+                            progress: None,
+                            job_id: None,
+                            live_output: None,
+                            preview: Some(crate::transcript::ToolPreview {
+                                content: preview_call_to_content(call),
+                                queued: call.complete,
+                                planned: true,
+                            }),
+                            images: Vec::new(),
+                        })))
+                    });
+            self.blocks.splice(insert_at..insert_at, new_entries);
+            if let Some(start) = &mut self.generation_start
+                && *start > insert_at
+            {
+                *start += added;
+            }
+            self.rebuild_tool_indices();
+            self.view_gen = self.view_gen.wrapping_add(1);
+        } else if calls.len() < prev_planned.len() {
+            let mut removed_before_generation = 0;
+            for &index in prev_planned[calls.len()..].iter().rev() {
+                if self.generation_start.is_some_and(|start| index < start) {
+                    removed_before_generation += 1;
+                }
+                self.blocks.remove(index);
+            }
+            if let Some(start) = &mut self.generation_start {
+                *start -= removed_before_generation;
+            }
+            self.rebuild_tool_indices();
+            self.view_gen = self.view_gen.wrapping_add(1);
+        }
+    }
+
+    /// 真实子调用到达时优先原地升级匹配的计划子块；无法匹配时插在剩余计划子块之前。
+    fn adopt_or_insert_child(
+        &mut self,
+        parent_id: &str,
+        id: String,
+        name: String,
+        arguments: String,
+        batch_id: Option<String>,
+    ) {
+        let key = tool_match_key(&name, &arguments, None);
+        let planned_indices: Vec<usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let Block::Tool(tool) = &entry.block else {
+                    return None;
+                };
+                (tool.parent_id.as_deref() == Some(parent_id)
+                    && tool.preview.as_ref().is_some_and(|preview| preview.planned))
+                .then_some(index)
+            })
+            .collect();
+
+        let matched = (!key.is_empty())
+            .then(|| {
+                planned_indices.iter().copied().find(|&index| {
+                    let Block::Tool(tool) = &self.blocks[index].block else {
+                        return false;
+                    };
+                    tool.name == name
+                        && tool_match_key(
+                            &tool.name,
+                            &tool.arguments,
+                            tool.preview.as_ref().map(|preview| &preview.content),
+                        ) == key
+                })
+            })
+            .flatten()
+            .or_else(|| {
+                planned_indices.iter().copied().find(|&index| {
+                    let Block::Tool(tool) = &self.blocks[index].block else {
+                        return false;
+                    };
+                    tool.name == name
+                        && tool_match_key(
+                            &tool.name,
+                            &tool.arguments,
+                            tool.preview.as_ref().map(|preview| &preview.content),
+                        )
+                        .is_empty()
+                })
+            })
+            .or_else(|| {
+                planned_indices.iter().copied().find(|&index| {
+                    matches!(&self.blocks[index].block, Block::Tool(tool) if tool.name == name)
+                })
+            });
+
+        if let Some(matched_index) = matched {
+            let entry = &mut self.blocks[matched_index];
+            let old_id = if let Block::Tool(tool) = &mut entry.block {
+                let old_id = std::mem::replace(&mut tool.id, id.clone());
+                tool.name = name;
+                tool.parent_id = Some(parent_id.to_owned());
+                tool.arguments = arguments;
+                tool.preview = None;
+                tool.running = true;
+                if batch_id.is_some() {
+                    tool.batch_id = batch_id;
+                }
+                entry.touch();
+                Some(old_id)
+            } else {
+                None
+            };
+            if let Some(old_id) = old_id {
+                self.tool_indices.remove(&old_id);
+            }
+            self.tool_indices.insert(id, matched_index);
+            return;
+        }
+
+        let new_entry = Entry::new(Block::Tool(Box::new(ToolCallBlock {
+            batch_id,
+            id: id.clone(),
+            parent_id: Some(parent_id.to_owned()),
+            name,
+            arguments,
+            status: None,
+            result: None,
+            diff: None,
+            duration_ms: None,
+            running: true,
+            progress: None,
+            job_id: None,
+            live_output: None,
+            preview: None,
+            images: Vec::new(),
+        })));
+        if let Some(&insert_at) = planned_indices.first() {
+            self.blocks.insert(insert_at, new_entry);
+            if let Some(start) = &mut self.generation_start
+                && *start > insert_at
+            {
+                *start += 1;
+            }
+            self.rebuild_tool_indices();
+            self.view_gen = self.view_gen.wrapping_add(1);
+        } else {
+            let index = self.blocks.len();
+            self.blocks.push(new_entry);
+            self.tool_indices.insert(id, index);
+        }
+    }
+
+    /// 清理指定父调用下所有仍处于计划态的子调用。
+    fn prune_planned_children_of(&mut self, parent_id: &str) {
+        let before = self.blocks.len();
+        let mut old_index = 0;
+        let mut removed_before_generation = 0;
+        self.blocks.retain(|entry| {
+            let keep = !matches!(
+                &entry.block,
+                Block::Tool(tool)
+                    if tool.parent_id.as_deref() == Some(parent_id)
+                        && tool.preview.as_ref().is_some_and(|preview| preview.planned)
+            );
+            if !keep && self.generation_start.is_some_and(|start| old_index < start) {
+                removed_before_generation += 1;
+            }
+            old_index += 1;
+            keep
+        });
         if self.blocks.len() != before {
+            if let Some(start) = &mut self.generation_start {
+                *start -= removed_before_generation;
+            }
+            self.rebuild_tool_indices();
             self.view_gen = self.view_gen.wrapping_add(1);
         }
     }
@@ -468,5 +763,105 @@ impl App {
             text.push_str(&marker[..marker_bytes]);
         }
         entry.touch();
+    }
+}
+
+fn preview_call_to_content(
+    call: &moc_protocol::ToolPreviewCall,
+) -> moc_protocol::ToolPreviewContent {
+    moc_protocol::ToolPreviewContent {
+        target: call.target.clone(),
+        summary: call.summary.clone(),
+        body: call.body.clone(),
+        language: None,
+        truncated: false,
+        calls: Vec::new(),
+        diff: call.diff.clone(),
+        todos: call.todos.clone(),
+        entries: call.entries.clone(),
+    }
+}
+
+/// 提取工具匹配键（路径 / 搜索词 / 命令 / 目标等），用于将真实子调用精准匹配到对应计划行。
+fn tool_match_key(
+    name: &str,
+    arguments: &str,
+    preview: Option<&moc_protocol::ToolPreviewContent>,
+) -> String {
+    let args: serde_json::Value = if arguments.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(arguments).unwrap_or(serde_json::Value::Null)
+    };
+    let arg_str = |key: &str| {
+        args.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let arg_arr = |key: &str| {
+        args.get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
+    };
+    let preview_target = preview.map(|p| p.target.trim()).unwrap_or_default();
+    let preview_summary = preview.map(|p| p.summary.trim()).unwrap_or_default();
+    let preview_body = preview.map(|p| p.body.trim()).unwrap_or_default();
+    let first_non_empty = |candidates: &[&str]| {
+        candidates
+            .iter()
+            .copied()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    match name {
+        "read" | "write" | "edit" => {
+            let p = arg_str("path");
+            first_non_empty(&[&p, preview_target])
+        }
+        "grep" => {
+            let p = arg_str("pattern");
+            first_non_empty(&[&p, preview_target])
+        }
+        "find" => {
+            let g = arg_arr("glob");
+            first_non_empty(&[&g, preview_target])
+        }
+        "bash" => {
+            let d = arg_str("description");
+            let c = arg_str("command");
+            first_non_empty(&[&d, &c, preview_summary, preview_body])
+        }
+        "web_fetch" => {
+            let u = arg_arr("urls");
+            first_non_empty(&[&u, preview_target])
+        }
+        "skill" => {
+            let n = arg_str("name");
+            first_non_empty(&[&n, preview_target])
+        }
+        "message_agent" => {
+            let t = arg_str("target");
+            first_non_empty(&[&t, preview_target])
+        }
+        "stop_agent" => {
+            let a = arg_str("agent_id");
+            first_non_empty(&[&a, preview_target])
+        }
+        _ => {
+            let p = arg_str("path");
+            let n = arg_str("name");
+            let q = arg_str("query");
+            first_non_empty(&[preview_target, &p, &n, &q])
+        }
     }
 }

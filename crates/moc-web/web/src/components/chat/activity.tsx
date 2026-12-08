@@ -848,7 +848,10 @@ function ToolRow({
             {tool.children.map((child, index) => (
               <StreamRow
                 key={child.id}
-                animate={tool.status === "running" && childrenReadyRef.current}
+                animate={
+                  (tool.status === "running" || tool.status === "generating") &&
+                  childrenReadyRef.current
+                }
                 longList={tool.children.length > FOLD_HEIGHT_LIMIT}
               >
                 <TreeBranchItem isLast={index === tool.children.length - 1}>

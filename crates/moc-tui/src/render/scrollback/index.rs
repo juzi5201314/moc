@@ -178,8 +178,12 @@ impl TreeIndex {
                             let rails = shape.rails | u32::from(shape.more) << (depth - 2);
                             (depth, rails)
                         });
-                let parent_running = parent
-                    .is_some_and(|p| matches!(&blocks[p].block, Block::Tool(tool) if tool.running));
+                let parent_running = parent.is_some_and(|p| {
+                    matches!(
+                        &blocks[p].block,
+                        Block::Tool(tool) if tool.running || tool.preview.is_some()
+                    )
+                });
                 TreeShape {
                     depth,
                     rails,

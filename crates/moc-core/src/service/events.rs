@@ -1313,7 +1313,39 @@ fn estimate_update_bytes(update: &SessionUpdate) -> usize {
             arguments, result, ..
         } => BASE + arguments.len() + result.content.len() + result.images.len() * 4096,
         SessionUpdate::ToolPreview { preview, .. } => {
-            BASE + preview.target.len() + preview.summary.len() + preview.body.len()
+            let extra = preview
+                .calls
+                .iter()
+                .map(|call| {
+                    64 + call.name.len()
+                        + call.arguments.len()
+                        + call.target.len()
+                        + call.summary.len()
+                        + call.body.len()
+                })
+                .sum::<usize>()
+                + preview.diff.as_ref().map_or(0, |diff| {
+                    diff.files
+                        .iter()
+                        .flat_map(|f| &f.hunks)
+                        .flat_map(|h| &h.lines)
+                        .map(|l| 24 + l.text.len())
+                        .sum()
+                })
+                + preview
+                    .todos
+                    .iter()
+                    .map(|p| {
+                        32 + p.phase.len()
+                            + p.items.iter().map(|i| 24 + i.task.len()).sum::<usize>()
+                    })
+                    .sum::<usize>()
+                + preview
+                    .entries
+                    .iter()
+                    .map(|e| 24 + e.label.len() + e.text.len())
+                    .sum::<usize>();
+            BASE + preview.target.len() + preview.summary.len() + preview.body.len() + extra
         }
         SessionUpdate::PromptFinished { message, .. } => {
             BASE + message.text().len().saturating_mul(2)
