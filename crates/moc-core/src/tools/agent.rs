@@ -427,6 +427,7 @@ impl Tool for WaitAgentTool {
             let json = serde_json::to_value(&result).expect("AgentWaitResult 可序列化");
             let mut outcome = ToolOutcome::success(json.to_string());
             outcome.structured_content = Some(json);
+            outcome.images = super::browser::inline_report_screenshots(ctx, &result).await;
             Ok(outcome)
         })
     }

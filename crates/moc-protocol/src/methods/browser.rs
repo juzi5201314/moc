@@ -166,6 +166,16 @@ impl Method for BrowserResetProfile {
 
 impl ClientRequest for BrowserResetProfile {}
 
+/// 单个浏览器页签摘要（用于 WebUI 多标签条展示与切换）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserTabInfo {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub active: bool,
+}
+
 /// 单个会话的浏览器状态快照（供 `browser/control` 与 `SessionUpdate::BrowserStateChanged` 共用）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -177,6 +187,8 @@ pub struct BrowserStateSnapshot {
     pub viewport_width: u32,
     pub viewport_height: u32,
     pub tab_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<BrowserTabInfo>,
     pub control_mode: BrowserControlMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<String>,
@@ -184,6 +196,14 @@ pub struct BrowserStateSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action_label: Option<String>,
     pub headless: bool,
+    #[serde(default)]
+    pub agent_busy: bool,
+    #[serde(default)]
+    pub agent_waiting_control: bool,
+    #[serde(default)]
+    pub console_error_count: usize,
+    #[serde(default)]
+    pub network_error_count: usize,
 }
 
 /// 浏览器动作视觉提示（用于 WebUI Canvas 光标与意图胶囊动画）。
@@ -209,6 +229,7 @@ pub struct BrowserActionHint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserControlAction {
+    Launch,
     Takeover,
     Release,
     ResumeUserPause,
@@ -222,6 +243,9 @@ pub enum BrowserControlAction {
 pub struct BrowserControlParams {
     pub session_id: String,
     pub action: BrowserControlAction,
+    /// 仅 `launch` 时可选指定初始导航地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// `browser/control` 响应。

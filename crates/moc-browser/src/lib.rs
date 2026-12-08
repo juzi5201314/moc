@@ -142,6 +142,15 @@ pub enum CursorState {
     Done,
 }
 
+/// 单个浏览器页签的摘要信息。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserTabInfo {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub active: bool,
+}
+
 /// 会话浏览器的实时状态快照。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserStateSnapshot {
@@ -153,6 +162,16 @@ pub struct BrowserStateSnapshot {
     pub viewport_width: u32,
     pub viewport_height: u32,
     pub tab_count: usize,
+    #[serde(default)]
+    pub tabs: Vec<BrowserTabInfo>,
+    #[serde(default)]
+    pub agent_busy: bool,
+    #[serde(default)]
+    pub agent_waiting_control: bool,
+    #[serde(default)]
+    pub console_error_count: usize,
+    #[serde(default)]
+    pub network_error_count: usize,
 }
 
 /// AI 操作提示（驱动 WebUI 动画光标、意图胶囊与步骤轨迹）。
@@ -211,7 +230,10 @@ pub use discovery::{
 };
 pub use guard::{UploadGuard, UrlGuard};
 pub use manager::BrowserManager;
-pub use page_session::{BrowserSession, HumanKeyEvent, HumanMouseEvent, ScreencastEvent};
+pub use page_session::{
+    BrowserSession, HumanKeyEvent, HumanMouseEvent, ScreencastEvent, SnapshotOutput,
+    SnapshotRenderMode, SnapshotRequestMode,
+};
 
 /// 返回当前 UNIX 毫秒时间戳。
 pub(crate) fn now_ms() -> u64 {

@@ -899,6 +899,7 @@
     "BrowserControlAction": {
       "description": "`browser/control` 支持的操作类型。",
       "enum": [
+        "launch",
         "takeover",
         "release",
         "resume_user_pause",
@@ -925,6 +926,13 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "url": {
+          "description": "仅 `launch` 时可选指定初始导航地址。",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1056,6 +1064,20 @@
         "active": {
           "type": "boolean"
         },
+        "agent_busy": {
+          "default": false,
+          "type": "boolean"
+        },
+        "agent_waiting_control": {
+          "default": false,
+          "type": "boolean"
+        },
+        "console_error_count": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "control_mode": {
           "$ref": "#/$defs/BrowserControlMode"
         },
@@ -1071,6 +1093,12 @@
             "null"
           ]
         },
+        "network_error_count": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "pause_reason": {
           "type": [
             "string",
@@ -1084,6 +1112,12 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "tabs": {
+          "items": {
+            "$ref": "#/$defs/BrowserTabInfo"
+          },
+          "type": "array"
         },
         "title": {
           "type": "string"
@@ -1113,6 +1147,31 @@
         "control_mode",
         "cursor_state",
         "headless"
+      ],
+      "type": "object"
+    },
+    "BrowserTabInfo": {
+      "additionalProperties": false,
+      "description": "单个浏览器页签摘要（用于 WebUI 多标签条展示与切换）。",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "title",
+        "active"
       ],
       "type": "object"
     },

@@ -35,6 +35,61 @@
     return hostCall({ op, params: clean(params) });
   }
 
+  function makeFrameLocator(targetId, chain) {
+    const withStep = (step) => makeLocator(targetId, chain.concat([step]));
+    return Object.freeze({
+      locator(selector) {
+        return withStep({ kind: "css", selector: String(selector) });
+      },
+      frameLocator(selector) {
+        return makeFrameLocator(targetId, chain.concat([{ kind: "frame", selector: String(selector) }]));
+      },
+      ref(id) {
+        return withStep({ kind: "ref", value: String(id) });
+      },
+      byRef(id) {
+        return withStep({ kind: "ref", value: String(id) });
+      },
+      getByRole(role, opts = {}) {
+        return withStep({
+          kind: "role",
+          role: String(role),
+          name: opts.name,
+          exact: opts.exact,
+          checked: opts.checked,
+          disabled: opts.disabled,
+        });
+      },
+      getByText(text, opts = {}) {
+        return withStep({ kind: "text", text, exact: opts.exact });
+      },
+      getByLabel(text, opts = {}) {
+        return withStep({ kind: "label", text, exact: opts.exact });
+      },
+      getByPlaceholder(text, opts = {}) {
+        return withStep({ kind: "placeholder", text, exact: opts.exact });
+      },
+      getByAltText(text, opts = {}) {
+        return withStep({ kind: "altText", text, exact: opts.exact });
+      },
+      getByTitle(text, opts = {}) {
+        return withStep({ kind: "title", text, exact: opts.exact });
+      },
+      getByTestId(id) {
+        return withStep({ kind: "testId", id: String(id) });
+      },
+      first() {
+        return makeFrameLocator(targetId, chain.concat([{ kind: "nth", index: 0 }]));
+      },
+      last() {
+        return makeFrameLocator(targetId, chain.concat([{ kind: "nth", index: -1 }]));
+      },
+      nth(index) {
+        return makeFrameLocator(targetId, chain.concat([{ kind: "nth", index: Number(index) }]));
+      },
+    });
+  }
+
   function makeLocator(targetId, chain) {
     const withStep = (step) => makeLocator(targetId, chain.concat([step]));
     const callLoc = (op, extra = {}) =>
@@ -43,6 +98,9 @@
     return Object.freeze({
       locator(selector) {
         return withStep({ kind: "css", selector: String(selector) });
+      },
+      frameLocator(selector) {
+        return makeFrameLocator(targetId, chain.concat([{ kind: "frame", selector: String(selector) }]));
       },
       filter(opts = {}) {
         return withStep({
@@ -157,8 +215,11 @@
       up(opts = {}) {
         return callPage("mouse", { action: "up", options: opts });
       },
-      wheel(deltaX, deltaY) {
-        return callPage("mouse", { action: "wheel", deltaX: Number(deltaX), deltaY: Number(deltaY) });
+      wheel(deltaX, deltaY, opts = {}) {
+        const payload = { action: "wheel", deltaX: Number(deltaX), deltaY: Number(deltaY) };
+        if (opts && typeof opts.x === "number") payload.x = Number(opts.x);
+        if (opts && typeof opts.y === "number") payload.y = Number(opts.y);
+        return callPage("mouse", payload);
       },
     });
 
@@ -222,6 +283,9 @@
       },
       locator(selector) {
         return makeLocator(targetId, [{ kind: "css", selector: String(selector) }]);
+      },
+      frameLocator(selector) {
+        return makeFrameLocator(targetId, [{ kind: "frame", selector: String(selector) }]);
       },
       getByRole(role, opts = {}) {
         return makeLocator(targetId, [

@@ -1,6 +1,6 @@
 // Isolated World 感知与定位代理：注入目标页独立 V8 World，零污染页面全局对象。
 (() => {
-  if (globalThis.__mocPageAgent && globalThis.__mocPageAgent.__version === 1) {
+  if (globalThis.__mocPageAgent && globalThis.__mocPageAgent.__version === 2) {
     return;
   }
 
@@ -53,27 +53,39 @@
     return (value) => String(value ?? "").toLowerCase().includes(lower);
   }
 
-  // —— 稳定 WeakRef 引用表（同一 DOM 节点跨快照保持相同 ref=eN） ——
+  // —— 稳定 WeakRef 引用表（同一 DOM 节点跨快照保持相同 ref=eN；跨域 iframe 使用 fN） ——
 
   let nextRefNum = 1;
   const elToRef = new WeakMap();
   const refTable = new Map(); // ref -> { weak: WeakRef<Element>, sig, role, name }
 
-  function assignRef(el, role, name) {
-    const existing = elToRef.get(el);
-    const sig = fnv1a(`${role}\0${name}`);
+  let nextFrameNum = 1;
+  const iframeToId = new WeakMap();
+  const iframeTable = new Map(); // fN -> WeakRef<HTMLIFrameElement>
+
+  function assignIframeId(iframe) {
+    const existing = iframeToId.get(iframe);
     if (existing) {
-      const entry = refTable.get(existing);
-      if (entry) {
-        entry.sig = sig;
-        entry.role = role;
-        entry.name = name;
-      }
+      iframeTable.set(existing, new WeakRef(iframe));
       return existing;
     }
-    const ref = `e${nextRefNum++}`;
+    const id = `f${nextFrameNum++}`;
+    iframeToId.set(iframe, id);
+    iframeTable.set(id, new WeakRef(iframe));
+    return id;
+  }
+
+  function resolveIframe(frameId) {
+    const weak = iframeTable.get(frameId);
+    if (!weak) return null;
+    const el = weak.deref();
+    return el && el.isConnected ? el : null;
+  }
+
+  function assignRef(el, role, name) {
+    const ref = elToRef.get(el) || `e${nextRefNum++}`;
     elToRef.set(el, ref);
-    refTable.set(ref, { weak: new WeakRef(el), sig, role, name });
+    refTable.set(ref, { weak: new WeakRef(el), sig: fnv1a(`${role}\0${name}`), role, name });
     return ref;
   }
 
@@ -221,6 +233,52 @@
     return null;
   }
 
+  function hasInteractiveAncestor(el) {
+    let cur = el.parentElement;
+    let steps = 0;
+    while (cur && steps < 12) {
+      steps++;
+      const tag = cur.tagName;
+      if (
+        tag === "BUTTON" ||
+        tag === "SUMMARY" ||
+        tag === "SELECT" ||
+        tag === "TEXTAREA" ||
+        tag === "INPUT" ||
+        (tag === "A" && cur.hasAttribute("href"))
+      ) {
+        return true;
+      }
+      const explicit = cur.getAttribute("role");
+      if (explicit) {
+        const first = explicit.trim().split(/\s+/)[0].toLowerCase();
+        if (INTERACTIVE_ROLES.has(first)) return true;
+      }
+      if (
+        cur.hasAttribute("onclick") ||
+        cur.hasAttribute("data-action") ||
+        cur.hasAttribute("jsaction") ||
+        (cur.hasAttribute("tabindex") && Number(cur.getAttribute("tabindex")) >= 0)
+      ) {
+        return true;
+      }
+      try {
+        // cursor: pointer 会向子孙继承；若父元素同样为 pointer 且尺寸合理，不再给子元素重复标 button
+        const pStyle = getComputedStyle(cur);
+        if (pStyle && pStyle.cursor === "pointer") {
+          const pRect = cur.getBoundingClientRect();
+          if (pRect.width > 0 && pRect.height > 0 && pRect.width <= 640 && pRect.height <= 180) {
+            return true;
+          }
+        }
+      } catch {
+        // ignore
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function isClickableFallback(el) {
     if (
       el.hasAttribute("onclick") ||
@@ -233,7 +291,10 @@
     try {
       const style = getComputedStyle(el);
       if (style.cursor === "pointer") {
-        // 避免把大容器 div 误标为按钮：要求自身有文本或面积适中且无交互子孙
+        // 避免把大容器 div 或可点击容器内部继承了 pointer 的 span/svg 误标为重复按钮
+        if (hasInteractiveAncestor(el)) {
+          return false;
+        }
         const rect = el.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0 && rect.width <= 640 && rect.height <= 180) {
           return true;
@@ -348,21 +409,55 @@
     return true;
   }
 
+  function frameChainOffset(el) {
+    let ox = 0;
+    let oy = 0;
+    try {
+      let win = el.ownerDocument && el.ownerDocument.defaultView;
+      let hops = 0;
+      while (win && win !== window && hops < 8) {
+        hops++;
+        const fe = win.frameElement;
+        if (!fe) break;
+        const fr = fe.getBoundingClientRect();
+        ox += fr.left;
+        oy += fr.top;
+        win = fe.ownerDocument && fe.ownerDocument.defaultView;
+      }
+    } catch {
+      // 跨域 frame 由宿主侧叠加偏移
+    }
+    return { x: ox, y: oy };
+  }
+
   function elementGeom(el) {
-    const rect = el.getBoundingClientRect();
+    const rawRect = el.getBoundingClientRect();
+    const off = frameChainOffset(el);
+    const rect = {
+      left: rawRect.left + off.x,
+      top: rawRect.top + off.y,
+      right: rawRect.right + off.x,
+      bottom: rawRect.bottom + off.y,
+      width: rawRect.width,
+      height: rawRect.height,
+    };
     const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
     const vh = window.innerHeight || document.documentElement.clientHeight || 800;
     const offscreen = rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw;
-    const cx = Math.min(Math.max(rect.left + rect.width / 2, 0), Math.max(0, vw - 1));
-    const cy = Math.min(Math.max(rect.top + rect.height / 2, 0), Math.max(0, vh - 1));
+    const docWin = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const localVw = docWin.innerWidth || vw;
+    const localVh = docWin.innerHeight || vh;
+    const localCx = Math.min(Math.max(rawRect.left + rawRect.width / 2, 0), Math.max(0, localVw - 1));
+    const localCy = Math.min(Math.max(rawRect.top + rawRect.height / 2, 0), Math.max(0, localVh - 1));
     let occluded = false;
-    if (!offscreen && rect.width > 0 && rect.height > 0) {
+    if (!offscreen && rawRect.width > 0 && rawRect.height > 0) {
       try {
         const root = el.getRootNode();
+        const doc = el.ownerDocument || document;
         const stack =
           root && typeof root.elementsFromPoint === "function"
-            ? root.elementsFromPoint(cx, cy)
-            : document.elementsFromPoint(cx, cy);
+            ? root.elementsFromPoint(localCx, localCy)
+            : doc.elementsFromPoint(localCx, localCy);
         if (stack && stack.length > 0) {
           const top = stack.find((node) => !node.hasAttribute || !node.hasAttribute("data-moc-ignore"));
           if (top && top !== el && !el.contains(top) && !top.contains(el)) {
@@ -435,8 +530,12 @@
   // —— 紧凑 ARIA YAML 快照 ——
 
   function snapshot(opts = {}) {
+    // 稳定引用只保留当前仍挂载的节点，避免长会话积累已离开页面的弱引用条目。
+    for (const [ref, entry] of refTable) if (!entry.weak.deref()?.isConnected) refTable.delete(ref);
+    for (const [ref, entry] of iframeTable) if (!entry.deref()?.isConnected) iframeTable.delete(ref);
     const maxDepth = typeof opts.maxDepth === "number" ? opts.maxDepth : 14;
     const maxChars = typeof opts.maxChars === "number" ? opts.maxChars : 24000;
+    const refPrefix = typeof opts.refPrefix === "string" ? opts.refPrefix : "";
     const maxSiblings = 60;
     let root = document.body || document.documentElement;
     const refToken =
@@ -459,6 +558,7 @@
     }
 
     const lines = [];
+    const oopifs = [];
     let totalChars = 0;
     let truncated = false;
     const activeEl = deepActiveElement();
@@ -502,6 +602,16 @@
       if (!(el instanceof Element) || SKIP_TAGS.has(el.tagName)) return;
       if (!isElementVisible(el)) return;
 
+      // 所有 iframe 都由宿主按 CDP frameId 递归读取，避免跨 realm 类型判断与跨域盲区。
+      if (el.tagName === "IFRAME") {
+        const fid = assignIframeId(el);
+        const title = sanitizeText(el.getAttribute("title") || el.getAttribute("name") || "", 120);
+        const line = "  ".repeat(depth) + "- iframe " + yamlQuote(title) + " [frame=" + refPrefix + fid + "]";
+        if (!pushLine(line)) return;
+        oopifs.push({ frameId: fid, depth: depth + 1, lineIndex: lines.length - 1 });
+        return;
+      }
+
       const role = implicitRole(el);
       const isInteractive = role && INTERACTIVE_ROLES.has(role);
       const isStructural = role && STRUCTURAL_ROLES.has(role);
@@ -515,14 +625,13 @@
         const flags = [];
         if (isInteractive) {
           const ref = assignRef(el, role, name);
-          flags.push(`[ref=${ref}]`);
+          flags.push(`[ref=${refPrefix}${ref}]`);
           const geom = elementGeom(el);
           if (geom.offscreen) flags.push("[offscreen]");
           else if (geom.occluded) flags.push("[occluded]");
         } else if (role === "heading" && /^H([1-6])$/.test(el.tagName)) {
           flags.push(`[level=${el.tagName[1]}]`);
         }
-
         if (el === activeEl) flags.push("[active]");
         if (el.disabled || el.getAttribute("aria-disabled") === "true") flags.push("[disabled]");
         if (el.required || el.getAttribute("aria-required") === "true") flags.push("[required]");
@@ -655,6 +764,7 @@
         y: Math.round(window.scrollY || 0),
       },
       yaml: lines.join("\n"),
+      oopifs,
       truncated,
     };
   }
@@ -879,6 +989,27 @@
         if (idx >= 0 && idx < arr.length) add(arr[idx]);
         break;
       }
+      case "frame": {
+        for (const r of roots) {
+          try {
+            const list = r.querySelectorAll(step.selector);
+            for (const el of list) {
+              if (el.tagName === "IFRAME") {
+                try {
+                  if (el.contentDocument && (el.contentDocument.documentElement || el.contentDocument.body)) {
+                    add(el.contentDocument.documentElement || el.contentDocument.body);
+                  }
+                } catch {
+                  // 跨域 iframe 交由 Rust 侧 OOPIF 路由
+                }
+              }
+            }
+          } catch (err) {
+            throw new Error(`Invalid frame selector "${step.selector}": ${err.message}`);
+          }
+        }
+        break;
+      }
       default:
         throw new Error(`Unknown locator step kind: ${step.kind}`);
     }
@@ -924,11 +1055,15 @@
   }
 
   function topHitElementAt(el, px, py) {
-    let root = document;
+    const doc = el.ownerDocument || document;
+    const off = frameChainOffset(el);
+    let root = doc;
     let top = null;
+    const localX = px - off.x;
+    const localY = py - off.y;
     for (let depth = 0; depth < 12; depth++) {
       if (!root || typeof root.elementsFromPoint !== "function") break;
-      const stack = root.elementsFromPoint(px, py);
+      const stack = root.elementsFromPoint(localX, localY);
       const hit = stack && stack.find((node) => !node.hasAttribute || !node.hasAttribute("data-moc-ignore"));
       if (!hit) break;
       top = hit;
@@ -992,7 +1127,14 @@
           message: `Element ${target.role} ${yamlQuote(target.name)} is not visible`,
         };
       }
-      const rect = el.getBoundingClientRect();
+      const rawRect = el.getBoundingClientRect();
+      const off = frameChainOffset(el);
+      const rect = {
+        left: rawRect.left + off.x,
+        top: rawRect.top + off.y,
+        right: rawRect.right + off.x,
+        bottom: rawRect.bottom + off.y,
+      };
       const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
       const vh = window.innerHeight || document.documentElement.clientHeight || 800;
       const ix1 = Math.max(0, rect.left);
@@ -1223,18 +1365,6 @@
     return { ok: true, selected };
   }
 
-  function markElementForUpload(ref, token) {
-    const el = resolveRef(ref);
-    if (!el) return false;
-    el.setAttribute("data-moc-upload-target", token);
-    return true;
-  }
-
-  function clearUploadMarker(token) {
-    const el = document.querySelector(`[data-moc-upload-target="${CSS.escape(token)}"]`);
-    if (el) el.removeAttribute("data-moc-upload-target");
-  }
-
   // —— DOM 静默等待（MutationObserver） ——
 
   function waitForDomSettle(opts = {}) {
@@ -1289,12 +1419,15 @@
       if (waitId) {
         activeWaits.set(waitId, () => finish(false));
       }
-      observer.observe(root, {
+      const observeOpts = {
         subtree: true,
         childList: true,
-        attributes: true,
-        characterData: true,
-      });
+      };
+      if (opts.observeAttributes === true) {
+        observeOpts.attributes = true;
+        observeOpts.characterData = true;
+      }
+      observer.observe(root, observeOpts);
       resetQuiet();
       maxTimer = setTimeout(() => finish(false), timeoutMs);
     });
@@ -1349,20 +1482,61 @@
     });
   }
 
+  function iframeElement(selector, scroll = false) {
+    const elements = typeof selector === "string" ? [resolveIframe(selector)].filter(Boolean) : evalChain(selector);
+    if (elements.length !== 1) throw new Error(elements.length ? "E_STRICT_MODE: frame locator matched multiple elements" : "E_FRAME_NOT_FOUND: iframe is not attached");
+    const el = elements[0];
+    if (el.tagName !== "IFRAME") throw new Error("E_FRAME_NOT_FOUND: locator is not an iframe");
+    if (scroll) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    assignIframeId(el);
+    return el;
+  }
+
+  function iframeGeometry(el) {
+    const rect = el.getBoundingClientRect();
+    return { ref: assignIframeId(el), x: rect.x + el.clientLeft, y: rect.y + el.clientTop };
+  }
+
+  function testUrlPattern(url, pattern) {
+    if (typeof pattern === "string") {
+      if (!pattern.includes("*")) return url === pattern || url.includes(pattern);
+      const escaped = pattern.split(/(\*\*|\*)/).map(part =>
+        part === "**" ? ".*" : part === "*" ? "[^/]*" : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      ).join("");
+      return new RegExp("^" + escaped + "$" ).test(url);
+    }
+    if (pattern && typeof pattern.__regex === "string") return new RegExp(pattern.__regex, pattern.flags || "").test(url);
+    throw new Error("URL pattern must be a string or RegExp");
+  }
+
   globalThis.__mocPageAgent = Object.freeze({
-    __version: 1,
+    __version: 2,
     snapshot,
     queryLocator,
     resolveTarget,
     resolveActionable,
+    iframeElement,
+    iframeGeometry,
+    selectedText() {
+      if (!document.hasFocus()) return null;
+      let doc = document;
+      let el = deepActiveElement();
+      while (el && el.tagName === "IFRAME") {
+        try { doc = el.contentDocument; if (!doc) return null; el = doc.activeElement; }
+        catch { return null; }
+      }
+      if (el && el.tagName === "INPUT" && el.type === "password") return null;
+      if (el && typeof el.selectionStart === "number") return el.value.slice(el.selectionStart, el.selectionEnd);
+      return doc.getSelection()?.toString() || null;
+    },
+    elementForRef: resolveRef,
+    testUrlPattern,
     cancelWait,
     readValue,
     readAttr,
     readText,
     setValueFallback,
     selectOption,
-    markElementForUpload,
-    clearUploadMarker,
     waitForDomSettle,
     waitForSelector,
   });

@@ -25,6 +25,25 @@ use crate::{AppState, origin_allowed};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientMessage {
+    Launch {
+        url: Option<String>,
+    },
+    Tab {
+        action: String,
+        target_id: Option<String>,
+        url: Option<String>,
+    },
+    SetViewport {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        mobile: bool,
+    },
+    ClearLogs,
+    Copy {
+        #[serde(default)]
+        cut: bool,
+    },
     Ack {
         frame_id: u64,
     },
@@ -60,6 +79,8 @@ enum ClientMessage {
         code: Option<String>,
         #[serde(default)]
         text: Option<String>,
+        #[serde(default)]
+        key_code: Option<i64>,
         #[serde(default)]
         modifiers: i64,
     },
@@ -136,6 +157,18 @@ async fn send_error(
 async fn next_sub_event(sub: &mut Option<ScreencastSubscription>) -> Option<ScreencastEvent> {
     match sub {
         Some(active) => loop {
+            if let Some(logs) = active.initial_logs.take() {
+                return Some(logs);
+            }
+            if let Some((target_id, jpeg, width, height)) = active.initial_frame.take() {
+                return Some(ScreencastEvent::Frame {
+                    target_id,
+                    frame_id: 0,
+                    jpeg,
+                    width,
+                    height,
+                });
+            }
             match active.rx.recv().await {
                 Ok(ev) => return Some(ev),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -183,10 +216,14 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
 
     loop {
         tokio::select! {
-            biased;
             sub_ev = next_sub_event(&mut sub) => {
                 match sub_ev {
-                    Some(ScreencastEvent::Frame { frame_id, jpeg, .. }) => {
+                    Some(ScreencastEvent::Frame { target_id, frame_id, jpeg, .. }) => {
+                        if let Some(session) = manager.get_session(&root_id).await
+                            && !session.state_snapshot().tabs.iter().any(|tab| tab.id == target_id && tab.active) {
+                            session.ack_screencast_frame(frame_id).await;
+                            continue;
+                        }
                         if !send_frame(&mut ws_tx, frame_id, jpeg).await {
                             break;
                         }
@@ -200,6 +237,15 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                         if !active {
                             sub = None;
                         }
+                    }
+                    Some(ScreencastEvent::Logs { console, network }) => {
+                        if ws_tx.send(Message::Text(json!({"type": "logs", "console": console, "network": network}).to_string().into())).await.is_err() { break; }
+                    }
+                    Some(ScreencastEvent::Console(entry)) => {
+                        if ws_tx.send(Message::Text(json!({"type": "console", "entry": entry}).to_string().into())).await.is_err() { break; }
+                    }
+                    Some(ScreencastEvent::NetworkError(entry)) => {
+                        if ws_tx.send(Message::Text(json!({"type": "network_error", "entry": entry}).to_string().into())).await.is_err() { break; }
                     }
                     Some(ScreencastEvent::ActionHint(hint)) => {
                         if !send_hint(&mut ws_tx, &root_id, hint).await {
@@ -266,6 +312,46 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                                     ).await;
                                 }
                             }
+                            ClientMessage::Launch { url } => {
+                                let config = core.session_browser_config(&root_id).await;
+                                let result = async {
+                                    let session = manager.ensure_session(&root_id, config).await?;
+                                    if let Some(url) = url.as_deref().filter(|url| !url.trim().is_empty()) {
+                                        session.human_navigate_ws(url).await?;
+                                    }
+                                    Ok::<_, moc_browser::BrowserError>(())
+                                }.await;
+                                if let Err(error) = result { send_error(&mut ws_tx, error.to_string()).await; }
+                            }
+                            ClientMessage::Tab { action, target_id, url } => {
+                                if let Some(session) = manager.get_session(&root_id).await {
+                                    let result = match action.as_str() {
+                                        "new" => session.human_new_tab(url.as_deref()).await,
+                                        "switch" => session.human_switch_tab(target_id.as_deref().unwrap_or_default()).await,
+                                        "close" => session.human_close_tab(target_id.as_deref().unwrap_or_default()).await,
+                                        _ => Err(moc_browser::BrowserError::InvalidArgument("unknown tab action".into())),
+                                    };
+                                    if let Err(error) = result { send_error(&mut ws_tx, error.to_string()).await; }
+                                }
+                            }
+                            ClientMessage::SetViewport { width, height, mobile } => {
+                                if let Some(session) = manager.get_session(&root_id).await
+                                    && let Err(error) = session.human_set_viewport(width, height, mobile).await {
+                                    send_error(&mut ws_tx, error.to_string()).await;
+                                }
+                            }
+                            ClientMessage::Copy { cut } => {
+                                if let Some(session) = manager.get_session(&root_id).await {
+                                    match session.human_copy_selection(cut).await {
+                                        Ok(text) => { let _ = ws_tx.send(Message::Text(json!({"type":"clipboard", "text":text}).to_string().into())).await; }
+                                        Err(error) => { send_error(&mut ws_tx, error.to_string()).await; }
+                                    }
+                                }
+                            }
+                            ClientMessage::ClearLogs => {
+                                if let Some(session) = manager.get_session(&root_id).await { session.clear_logs(); }
+                                let _ = ws_tx.send(Message::Text(json!({"type": "logs", "console": [], "network": []}).to_string().into())).await;
+                            }
                             ClientMessage::Control { action } => {
                                 let project_cfg = core.session_browser_config(&root_id).await;
                                 let next_state = match action.as_str() {
@@ -331,7 +417,7 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                                         other => other,
                                     };
                                     let _ = session
-                                        .human_mouse(HumanMouseEvent {
+                                        .human_mouse_ws(HumanMouseEvent {
                                             event: event.to_owned(),
                                             x,
                                             y,
@@ -350,6 +436,7 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                                 key,
                                 code,
                                 text,
+                                key_code,
                                 modifiers,
                             } => {
                                 if let Some(session) = manager.get_session(&root_id).await {
@@ -360,12 +447,12 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                                         other => other,
                                     };
                                     let _ = session
-                                        .human_key(HumanKeyEvent {
+                                        .human_key_ws(HumanKeyEvent {
                                             event: event.to_owned(),
                                             key: key.unwrap_or_default(),
                                             code,
                                             text,
-                                            key_code: None,
+                                            key_code,
                                             modifiers: Some(modifiers),
                                         })
                                         .await;
@@ -373,12 +460,12 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                             }
                             ClientMessage::InsertText { text } => {
                                 if let Some(session) = manager.get_session(&root_id).await {
-                                    let _ = session.human_insert_text(&text).await;
+                                    let _ = session.human_insert_text_ws(&text).await;
                                 }
                             }
                             ClientMessage::Navigate { url } => {
                                 if let Some(session) = manager.get_session(&root_id).await {
-                                    if let Err(err) = session.human_navigate(&url).await
+                                    if let Err(err) = session.human_navigate_ws(&url).await
                                         && !send_error(&mut ws_tx, err.to_string()).await
                                     {
                                         break;
@@ -387,7 +474,7 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                             }
                             ClientMessage::History { action } => {
                                 if let Some(session) = manager.get_session(&root_id).await {
-                                    if let Err(err) = session.human_history(&action).await
+                                    if let Err(err) = session.human_history_ws(&action).await
                                         && !send_error(&mut ws_tx, err.to_string()).await
                                     {
                                         break;

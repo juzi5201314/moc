@@ -40,6 +40,80 @@ const MAX_PAUSE_TIMEOUT_SECS: u64 = 1800;
 
 static SHOT_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// 只读取代理报告明确引用的共享浏览器 PNG，避免把任意路径或其他会话的文件带入父上下文。
+pub(super) async fn inline_report_screenshots(
+    ctx: &ToolCtx,
+    result: &moc_protocol::methods::AgentWaitResult,
+) -> Vec<moc_llm::ImageSource> {
+    use tokio::io::AsyncReadExt;
+    if !ctx.accepts_image {
+        return Vec::new();
+    }
+    let store = crate::resources::ArtifactStore::new(ctx.paths.clone());
+    let mut seen = std::collections::HashSet::new();
+    let mut images = Vec::new();
+    let mut budget = 8 * 1024 * 1024;
+    for agent in &result.agents {
+        let Some(message) = &agent.message else {
+            continue;
+        };
+        for uri in report_screenshot_uris(&message.text()) {
+            if images.len() >= MAX_INLINE_IMAGES {
+                return images;
+            }
+            if !seen.insert(uri.clone()) {
+                continue;
+            }
+            let Ok(resource) = store.resolve_uri(&uri) else {
+                continue;
+            };
+            let crate::resources::ResourceBacking::File(path) = resource.backing else {
+                continue;
+            };
+            let Ok(metadata) = tokio::fs::metadata(&path).await else {
+                continue;
+            };
+            if metadata.len() > budget {
+                continue;
+            }
+            let Ok(file) = tokio::fs::File::open(&path).await else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if file.take(budget + 1).read_to_end(&mut bytes).await.is_err() {
+                continue;
+            }
+            if bytes.len() as u64 > budget || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                continue;
+            }
+            budget -= bytes.len() as u64;
+            images.push(moc_llm::ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+        }
+    }
+    images
+}
+
+fn report_screenshot_uris(text: &str) -> Vec<String> {
+    text.match_indices("artifact://browser/")
+        .filter_map(|(start, _)| {
+            let tail = &text[start + "artifact://browser/".len()..];
+            let end = tail.find(".png")? + 4;
+            let filename = &tail[..end];
+            if !filename.starts_with("shot_")
+                || !filename
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'.' | b'-'))
+            {
+                return None;
+            }
+            Some(format!("artifact://browser/{filename}"))
+        })
+        .collect()
+}
+
 fn map_browser_err(err: BrowserError) -> ToolError {
     ToolError::new(err.code(), err.to_string())
 }
@@ -200,19 +274,18 @@ async fn format_snapshot_section(
     session: &BrowserSession,
     selector: Option<&str>,
     include_logs: bool,
+    mode: moc_browser::SnapshotRequestMode,
 ) -> String {
     let mut out = String::new();
     let opts = snapshot_options_for_selector(selector);
-    match session.snapshot(opts).await {
+    match session.snapshot_output(opts, mode).await {
         Ok(val) => {
-            let url = val.get("url").and_then(Value::as_str).unwrap_or("");
-            let title = val.get("title").and_then(Value::as_str).unwrap_or("");
+            let url = &val.url;
+            let title = &val.title;
             let state = session.state_snapshot();
-            let yaml = val.get("yaml").and_then(Value::as_str).unwrap_or("");
-            let truncated = val
-                .get("truncated")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let yaml = &val.yaml;
+            let truncated = val.truncated;
+            out.push_str(&format!("[Snapshot: {:?}]\n", val.mode));
             out.push_str(&format!(
                 "[Page] {title} — {url} (tabs: {}, viewport: {}x{})\n",
                 state.tab_count, state.viewport_width, state.viewport_height
@@ -236,7 +309,7 @@ async fn format_snapshot_section(
         let console: Vec<_> = session
             .recent_console_logs(15)
             .into_iter()
-            .filter(|e| matches!(e.level.as_str(), "error" | "warning" | "assert"))
+            .filter(|e| matches!(e.level.as_str(), "error" | "warn" | "warning" | "assert"))
             .collect();
         let net = session.recent_network_errors(10);
         if !console.is_empty() {
@@ -272,6 +345,7 @@ struct BrowserRunArgs {
     timeout_secs: Option<u64>,
     snapshot: Option<bool>,
     include_logs: Option<bool>,
+    snapshot_mode: Option<moc_browser::SnapshotRequestMode>,
 }
 
 pub struct BrowserRunTool;
@@ -300,7 +374,7 @@ impl Tool for BrowserRunTool {
                 json!({
                     "code": {
                         "type": "string",
-                        "description": "Async JavaScript body using `page` and `context` (Playwright-style API: page.goto, page.getByRole, page.getByLabel, page.getByPlaceholder, page.getByText, page.getByTestId, page.locator, page.byRef, locator.click/fill/press/selectOption/check/setInputFiles/textContent/innerText/inputValue/waitFor/screenshot, page.keyboard, page.mouse, page.evaluate, page.screenshot, page.snapshot, context.pages/newPage). Return a JSON-serializable value."
+                        "description": "Async JavaScript body using `page` and `context` (Playwright-style API: page.goto, page.getByRole, page.getByLabel, page.getByPlaceholder, page.getByText, page.getByTestId, page.locator, page.frameLocator (including nested cross-origin iframes), page.byRef (including framed refs such as f1.e2), locator.click/fill/press/selectOption/check/setInputFiles/textContent/innerText/inputValue/waitFor/screenshot, page.keyboard, page.mouse, page.evaluate, page.screenshot, page.snapshot, context.pages/newPage). Return a JSON-serializable value."
                     },
                     "description": {
                         "type": "string",
@@ -315,6 +389,10 @@ impl Tool for BrowserRunTool {
                     "snapshot": {
                         "type": "boolean",
                         "description": "Append a compact ARIA YAML page snapshot after execution (default true)."
+                    },
+                    "snapshot_mode": {
+                        "type": "string", "enum": ["auto", "full", "diff"],
+                        "description": "Snapshot mode: auto (default) uses a compact diff when useful; full resets the baseline; diff requests line changes. Scoped snapshots remain full."
                     },
                     "include_logs": {
                         "type": "boolean",
@@ -344,6 +422,11 @@ impl Tool for BrowserRunTool {
                 ));
             }
             let session = ensure_browser_session(ctx).await?;
+            session
+                .wait_for_agent_control(&ctx.cancel)
+                .await
+                .map_err(|err| ToolError::new(err.code(), err.to_string()))?;
+            let _busy = session.begin_agent_operation();
             let timeout_secs = args
                 .timeout_secs
                 .unwrap_or(DEFAULT_RUN_TIMEOUT_SECS)
@@ -503,7 +586,16 @@ impl Tool for BrowserRunTool {
                     attach_screenshots(ctx, &screenshots, &mut text, &mut images).await?;
                     if want_snapshot {
                         text.push_str("\n\n");
-                        text.push_str(&format_snapshot_section(&session, None, want_logs).await);
+                        text.push_str(
+                            &format_snapshot_section(
+                                &session,
+                                None,
+                                want_logs,
+                                args.snapshot_mode
+                                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
+                            )
+                            .await,
+                        );
                     }
                     let mut outcome = ToolOutcome::success(text);
                     outcome.images = images;
@@ -514,7 +606,16 @@ impl Tool for BrowserRunTool {
                     let _ = attach_screenshots(ctx, &screenshots, &mut text, &mut images).await;
                     if want_snapshot && error.code != "E_CANCELLED" {
                         text.push_str("\n\n");
-                        text.push_str(&format_snapshot_section(&session, None, want_logs).await);
+                        text.push_str(
+                            &format_snapshot_section(
+                                &session,
+                                None,
+                                want_logs,
+                                args.snapshot_mode
+                                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
+                            )
+                            .await,
+                        );
                     }
                     let mut outcome = ToolOutcome::failure(&error.code, text);
                     outcome.images = images;
@@ -535,6 +636,7 @@ impl Tool for BrowserRunTool {
 struct BrowserSnapshotArgs {
     selector: Option<String>,
     include_logs: Option<bool>,
+    snapshot_mode: Option<moc_browser::SnapshotRequestMode>,
 }
 
 pub struct BrowserSnapshotTool;
@@ -565,6 +667,10 @@ impl Tool for BrowserSnapshotTool {
                         "type": "string",
                         "description": "Optional CSS selector or ref (e.g. 'e12' or 'main') to scope the snapshot to a subtree."
                     },
+                    "snapshot_mode": {
+                        "type": "string", "enum": ["auto", "full", "diff"],
+                        "description": "Snapshot mode: auto (default) uses a compact diff when useful; full resets the baseline; diff requests line changes. Scoped snapshots remain full."
+                    },
                     "include_logs": {
                         "type": "boolean",
                         "description": "Include recent console warnings/errors and failed network requests (default true)."
@@ -588,6 +694,8 @@ impl Tool for BrowserSnapshotTool {
                 &session,
                 args.selector.as_deref(),
                 args.include_logs.unwrap_or(true),
+                args.snapshot_mode
+                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
             )
             .await;
             Ok(ToolOutcome::success(text))
@@ -683,7 +791,11 @@ impl Tool for BrowserScreenshotTool {
 }
 
 fn is_ref_token(sel: &str) -> bool {
-    sel.starts_with('e') && sel.len() >= 2 && sel[1..].bytes().all(|b| b.is_ascii_digit())
+    let mut parts = sel.rsplit('.');
+    let valid = |part: &str, prefix| {
+        part.starts_with(prefix) && part.len() > 1 && part[1..].bytes().all(|b| b.is_ascii_digit())
+    };
+    parts.next().is_some_and(|part| valid(part, 'e')) && parts.all(|part| valid(part, 'f'))
 }
 
 // ---------- 4. browser_pause_for_user ----------
@@ -861,7 +973,13 @@ impl Tool for BrowserPauseForUserTool {
             };
             match resumed {
                 Ok(Ok(state)) => {
-                    let snapshot = format_snapshot_section(&session, None, false).await;
+                    let snapshot = format_snapshot_section(
+                        &session,
+                        None,
+                        false,
+                        moc_browser::SnapshotRequestMode::Full,
+                    )
+                    .await;
                     Ok(ToolOutcome::success(format!(
                         "User returned browser control (current page: {} — {}).\n\n{snapshot}",
                         state.title, state.url
@@ -1185,6 +1303,11 @@ mod tests {
             json!({"selector": "main > form"})
         );
         assert_eq!(snapshot_options_for_selector(None), json!({}));
+        assert_eq!(
+            snapshot_options_for_selector(Some("f1.f2.e3")),
+            json!({"ref":"f1.f2.e3"})
+        );
+        assert!(!is_ref_token("f1.bad.e3"));
 
         assert_eq!(
             locator_chain_for_selector("e12"),
@@ -1193,6 +1316,20 @@ mod tests {
         assert_eq!(
             locator_chain_for_selector("#submit"),
             json!([{"kind": "css", "selector": "#submit"}])
+        );
+    }
+
+    #[test]
+    fn report_screenshots_only_resolve_shared_browser_pngs() {
+        let refs = report_screenshot_uris(
+            "查看 ![页面](artifact://browser/shot_123_0.png)，以及 artifact://browser/shot_123_1.png。忽略 artifact://browser/../secret.png 和 artifact://browser/shot_../../secret.png",
+        );
+        assert_eq!(
+            refs,
+            vec![
+                "artifact://browser/shot_123_0.png",
+                "artifact://browser/shot_123_1.png"
+            ]
         );
     }
 }

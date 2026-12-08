@@ -98,6 +98,20 @@ pub fn map_state_snapshot(
         cursor_state,
         last_action_label: None,
         headless,
+        tabs: state
+            .tabs
+            .into_iter()
+            .map(|tab| moc_protocol::methods::BrowserTabInfo {
+                id: tab.id,
+                title: tab.title,
+                url: tab.url,
+                active: tab.active,
+            })
+            .collect(),
+        agent_busy: state.agent_busy,
+        agent_waiting_control: state.agent_waiting_control,
+        console_error_count: state.console_error_count,
+        network_error_count: state.network_error_count,
     }
 }
 
@@ -183,6 +197,22 @@ pub(super) async fn control(
     let root_id = inner.root_session_id(&params.session_id).await;
     let project_cfg = inner.session_browser_config(&root_id).await;
     let state = match params.action {
+        BrowserControlAction::Launch => {
+            let session = inner
+                .browser
+                .ensure_session(&root_id, project_cfg.clone())
+                .await
+                .map_err(|err| {
+                    RpcError::new(RpcErrorCode::InternalError.code(), err.to_string())
+                })?;
+            if let Some(url) = params.url.as_deref().filter(|url| !url.trim().is_empty()) {
+                session.human_navigate_ws(url).await.map_err(|err| {
+                    RpcError::new(RpcErrorCode::InternalError.code(), err.to_string())
+                })?
+            } else {
+                session.state_snapshot()
+            }
+        }
         BrowserControlAction::GetState => {
             inner
                 .browser

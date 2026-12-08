@@ -16,31 +16,87 @@ import { useTabs } from "@/store/tabs";
 
 const MAX_STEPS = 30;
 
+export type BrowserConsoleEntry = { level: string; text: string; at_ms: number };
+export type BrowserNetworkEntry = {
+  url: string;
+  method: string;
+  status: number | null;
+  error: string;
+  at_ms: number;
+};
+
 export type BrowserStep = BrowserActionHint & { id: number };
 
 export type BrowserSessionView = {
   state: BrowserStateSnapshot | null;
   lastHint: BrowserActionHint | null;
   steps: BrowserStep[];
+  console: (BrowserConsoleEntry & { id: number })[];
+  network: (BrowserNetworkEntry & { id: number })[];
   /** 当前活跃周期内是否已经自动展开过 Inspector 标签（避免用户手动关闭后被反复弹出）。 */
   autoOpened: boolean;
 };
 
 let nextStepId = 1;
+let nextLogId = 1;
 
 type BrowserStore = {
   bySession: Record<string, BrowserSessionView>;
   applyState: (sessionId: string, state: BrowserStateSnapshot, fromRpc?: boolean) => void;
   applyHint: (sessionId: string, hint: BrowserActionHint) => void;
   clearSteps: (sessionId: string) => void;
+  appendConsole: (sessionId: string, entry: BrowserConsoleEntry) => void;
+  appendNetwork: (sessionId: string, entry: BrowserNetworkEntry) => void;
+  replaceLogs: (
+    sessionId: string,
+    console: BrowserConsoleEntry[],
+    network: BrowserNetworkEntry[],
+  ) => void;
 };
 
 function emptyView(): BrowserSessionView {
-  return { state: null, lastHint: null, steps: [], autoOpened: false };
+  return { state: null, lastHint: null, steps: [], console: [], network: [], autoOpened: false };
 }
 
 export const useBrowser = create<BrowserStore>()((set) => ({
   bySession: {},
+  appendConsole: (sessionId, entry) =>
+    set((store) => {
+      const view = store.bySession[sessionId] ?? emptyView();
+      return {
+        bySession: {
+          ...store.bySession,
+          [sessionId]: {
+            ...view,
+            console: [...view.console.slice(-99), { ...entry, id: nextLogId++ }],
+          },
+        },
+      };
+    }),
+  appendNetwork: (sessionId, entry) =>
+    set((store) => {
+      const view = store.bySession[sessionId] ?? emptyView();
+      return {
+        bySession: {
+          ...store.bySession,
+          [sessionId]: {
+            ...view,
+            network: [...view.network.slice(-99), { ...entry, id: nextLogId++ }],
+          },
+        },
+      };
+    }),
+  replaceLogs: (sessionId, console, network) =>
+    set((store) => ({
+      bySession: {
+        ...store.bySession,
+        [sessionId]: {
+          ...(store.bySession[sessionId] ?? emptyView()),
+          console: console.slice(-100).map((entry) => ({ ...entry, id: nextLogId++ })),
+          network: network.slice(-100).map((entry) => ({ ...entry, id: nextLogId++ })),
+        },
+      },
+    })),
   applyState: (sessionId, nextState, fromRpc = false) => {
     let shouldOpen = false;
     set((store) => {
@@ -111,10 +167,12 @@ export const useBrowser = create<BrowserStore>()((set) => ({
 export async function controlBrowser(
   sessionId: string,
   action: BrowserControlAction,
+  url?: string,
 ): Promise<BrowserStateSnapshot> {
   const result = await rpc.call<BrowserControlResult>("browser/control", {
     session_id: sessionId,
     action,
+    url,
   });
   useBrowser.getState().applyState(sessionId, result.state, false);
   return result.state;

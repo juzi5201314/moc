@@ -1053,11 +1053,16 @@ mod tests {
                         viewport_width: 1280,
                         viewport_height: 800,
                         tab_count: 1,
+                        tabs: Vec::new(),
                         control_mode: crate::methods::browser::BrowserControlMode::Agent,
                         pause_reason: None,
                         cursor_state: crate::methods::browser::BrowserCursorState::Browsing,
                         last_action_label: Some("Navigate".into()),
                         headless: true,
+                        agent_busy: false,
+                        agent_waiting_control: false,
+                        console_error_count: 0,
+                        network_error_count: 0,
                     },
                 },
                 json!({
@@ -1073,7 +1078,11 @@ mod tests {
                         "control_mode": "agent",
                         "cursor_state": "browsing",
                         "last_action_label": "Navigate",
-                        "headless": true
+                        "headless": true,
+                        "agent_busy": false,
+                        "agent_waiting_control": false,
+                        "console_error_count": 0,
+                        "network_error_count": 0
                     }
                 }),
             ),

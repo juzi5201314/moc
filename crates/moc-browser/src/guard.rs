@@ -32,21 +32,28 @@ const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 type DnsCacheMap = HashMap<String, (Instant, Vec<IpAddr>)>;
 
 /// URL 导航守卫：放行 `http(s)://` 与 `about:blank`，硬拒危险 scheme、云元数据 IP/DNS 别名与黑名单域名。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct UrlGuard {
     /// 规范化后的域名规则（小写；`*.example.com` 表示匹配该域及所有子域）。
-    deny_domains: Vec<String>,
+    /// 使用 `Arc<[String]>` 共享切片，使 `Fetch.requestPaused` 热路径克隆零堆分配。
+    deny_domains: Arc<[String]>,
     /// 运行时通过 DNS 校验或实际连接 `remoteIPAddress` 发现指向云元数据 IP 的主机名。
     runtime_metadata_hosts: Arc<RwLock<HashSet<String>>>,
     /// 短 TTL DNS 解析结果缓存（host -> (expires_at, ips)）。
     dns_cache: Arc<Mutex<DnsCacheMap>>,
 }
 
+impl Default for UrlGuard {
+    fn default() -> Self {
+        Self::new(&[])
+    }
+}
+
 impl UrlGuard {
     pub fn new(deny_domains: &[String]) -> Self {
         let normalized = Self::normalize_domains(deny_domains);
         Self {
-            deny_domains: normalized,
+            deny_domains: Arc::from(normalized),
             runtime_metadata_hosts: Arc::new(RwLock::new(HashSet::new())),
             dns_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -63,8 +70,8 @@ impl UrlGuard {
     /// 就地更新 `deny_domains`，保留运行时已学习的元数据域名动态封禁表与 DNS 缓存。
     pub fn update_deny_domains(&mut self, deny_domains: &[String]) {
         let normalized = Self::normalize_domains(deny_domains);
-        if self.deny_domains != normalized {
-            self.deny_domains = normalized;
+        if self.deny_domains.as_ref() != normalized.as_slice() {
+            self.deny_domains = Arc::from(normalized);
         }
     }
 
@@ -241,7 +248,7 @@ impl UrlGuard {
     }
 
     fn matched_deny_domain(&self, host: &str) -> Option<&str> {
-        for pattern in &self.deny_domains {
+        for pattern in self.deny_domains.iter() {
             if let Some(suffix) = pattern.strip_prefix("*.") {
                 if host == suffix
                     || (host.len() > suffix.len()

@@ -34,6 +34,7 @@ export default defineConfig({
     proxy: {
       "/ws": { target: "ws://127.0.0.1:7432", ws: true },
       "/pty": { target: "ws://127.0.0.1:7432", ws: true },
+      "/browser/": { target: "ws://127.0.0.1:7432", ws: true },
       "/commands.json": "http://127.0.0.1:7432",
       "/features.json": "http://127.0.0.1:7432",
       "/doctor.json": "http://127.0.0.1:7432",

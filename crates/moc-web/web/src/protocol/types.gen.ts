@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c4a1f0945b58bba1
+// schema sha256: 037d57752c58c0d7
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -273,6 +273,7 @@ export type BrowserOrigin = "local" | "windows_host";
  * via the `definition` "BrowserControlAction".
  */
 export type BrowserControlAction =
+  | "launch"
   | "takeover"
   | "release"
   | "resume_user_pause"
@@ -2182,6 +2183,10 @@ export interface BrowserCandidateInfo {
 export interface BrowserControlParams {
   action: BrowserControlAction;
   session_id: string;
+  /**
+   * 仅 `launch` 时可选指定初始导航地址。
+   */
+  url?: string | null;
 }
 /**
  * `browser/control` 响应。
@@ -2200,17 +2205,34 @@ export interface BrowserControlResult {
  */
 export interface BrowserStateSnapshot {
   active: boolean;
+  agent_busy?: boolean;
+  agent_waiting_control?: boolean;
+  console_error_count?: number;
   control_mode: BrowserControlMode;
   cursor_state: BrowserCursorState;
   headless: boolean;
   last_action_label?: string | null;
+  network_error_count?: number;
   pause_reason?: string | null;
   session_id: string;
   tab_count: number;
+  tabs?: BrowserTabInfo[];
   title: string;
   url: string;
   viewport_height: number;
   viewport_width: number;
+}
+/**
+ * 单个浏览器页签摘要（用于 WebUI 多标签条展示与切换）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserTabInfo".
+ */
+export interface BrowserTabInfo {
+  active: boolean;
+  id: string;
+  title: string;
+  url: string;
 }
 /**
  * `browser/probe` 参数（空对象）。

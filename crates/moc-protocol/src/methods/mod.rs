@@ -86,8 +86,8 @@ pub use browser::{
     BrowserActionHint, BrowserCandidateInfo, BrowserControl, BrowserControlAction,
     BrowserControlMode, BrowserControlParams, BrowserControlResult, BrowserCursorState,
     BrowserOrigin, BrowserProbe, BrowserProbeParams, BrowserProbeResult, BrowserResetProfile,
-    BrowserResetProfileParams, BrowserResetProfileResult, BrowserStateSnapshot, BrowserTest,
-    BrowserTestParams, BrowserTestResult, BrowserWslMode,
+    BrowserResetProfileParams, BrowserResetProfileResult, BrowserStateSnapshot, BrowserTabInfo,
+    BrowserTest, BrowserTestParams, BrowserTestResult, BrowserWslMode,
 };
 pub use btw::{
     BtwCancelParams, BtwCancelResult, BtwExchange, BtwParams, BtwResult, BtwUpdate,

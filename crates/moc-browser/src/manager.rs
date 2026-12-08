@@ -858,7 +858,14 @@ async fn route_attached_target(
                 .await;
         } else {
             session
-                .adopt_sub_target(cdp_session_id, &target_type, waiting_for_debugger)
+                .adopt_sub_target(
+                    cdp_session_id,
+                    target_id,
+                    &target_type,
+                    url,
+                    None,
+                    waiting_for_debugger,
+                )
                 .await;
         }
         return;
@@ -895,7 +902,14 @@ async fn route_attached_target(
             }
         } else if persistent_sessions.len() == 1 {
             persistent_sessions[0]
-                .adopt_sub_target(cdp_session_id, &target_type, waiting_for_debugger)
+                .adopt_sub_target(
+                    cdp_session_id,
+                    target_id,
+                    &target_type,
+                    url,
+                    None,
+                    waiting_for_debugger,
+                )
                 .await;
             return;
         } else if persistent_sessions.len() > 1 {
