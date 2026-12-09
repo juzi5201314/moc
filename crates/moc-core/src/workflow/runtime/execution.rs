@@ -107,7 +107,6 @@ impl WorkflowManager {
             })
             .map_err(|_| CoreError::Session("worker channel closed".into()))?;
         drop(compiled);
-        let meta_plan = meta.plan.clone();
         drop(meta);
 
         // —— 读步循环 ——
@@ -137,6 +136,7 @@ impl WorkflowManager {
                 }
             };
             let WorkflowGuestMessage::Step { step } = message;
+            let meta_plan = handle.meta.lock().plan.clone();
             let guest = self.map_step(
                 &handle.id,
                 step,
@@ -166,7 +166,7 @@ impl WorkflowManager {
         let _ = handle.to_worker.send(WorkflowHostMessage::Shutdown);
         let _ = child.kill().await;
         let _ = writer.await;
-        // 终态落盘 + 主会话投递。
+        // 终态落盘 + 主会话投递（terminal_persisted 保证幂等）。
         self.persist_terminal(handle);
         Ok(())
     }
@@ -201,7 +201,9 @@ impl WorkflowManager {
                     name,
                     persona,
                 } => {
-                    let ordinal = *actor_ordinals.get(&site_id).unwrap_or(&0);
+                    let entry = actor_ordinals.entry(site_id.clone()).or_insert(0);
+                    let ordinal = *entry;
+                    *entry += 1;
                     local_actors.insert(local_id, (site_id.clone(), ordinal));
                     events.push(EngineEvent::CreateActor {
                         site_id,

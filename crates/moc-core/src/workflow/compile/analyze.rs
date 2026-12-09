@@ -130,6 +130,29 @@ const ES2022_GLOBALS: &[&str] = &[
 ];
 /// 这些全局的特定成员禁止访问（编译期诊断 + worker 运行时双重禁止）。
 const BANNED_MEMBERS: &[(&str, &str)] = &[("Date", "now"), ("Math", "random")];
+/// `allow_free_vars`（hole-fill）模式下仍明确封禁的宿主/非确定全局。
+const FORBIDDEN_HOST_GLOBALS: &[&str] = &[
+    "__wf",
+    "process",
+    "fetch",
+    "require",
+    "performance",
+    "Bun",
+    "Deno",
+    "window",
+    "document",
+    "setTimeout",
+    "setInterval",
+    "setImmediate",
+    "clearTimeout",
+    "clearInterval",
+    "XMLHttpRequest",
+    "WebSocket",
+    "module",
+    "exports",
+    "__dirname",
+    "__filename",
+];
 
 struct SiteRec<'a> {
     id: String,
@@ -201,6 +224,7 @@ pub(super) fn compile_inner(
         phase_order: Vec::new(),
         phase_sites: BTreeMap::new(),
         literal_agents: HashMap::new(),
+        phase_names: HashMap::new(),
         hole_names: HashMap::new(),
         roles: Vec::new(),
         role_model_spans: Vec::new(),
@@ -213,7 +237,7 @@ pub(super) fn compile_inner(
         fn_calls: HashMap::new(),
         channel_sends: HashMap::new(),
         fn_stack: Vec::new(),
-        phase: None,
+        phase: options.default_phase.clone(),
         in_loop: false,
         artifact_members: HashMap::new(),
         ask_sites_by_agent: HashMap::new(),
@@ -251,11 +275,13 @@ struct Walker<'a> {
     phase_sites: BTreeMap<String, Vec<String>>,
     /// 字面量 agent 名 → 首个 site_id。
     literal_agents: HashMap<String, String>,
-    /// hole/phase 名占用表（HOLE_NAME_DUP）。
+    /// phase 名占用表（同名 phase 合并合法，仅与 hole 冲突时报错）。
+    phase_names: HashMap<String, Span>,
+    /// hole 名占用表（hole 间冲突或与 phase 冲突均报 HOLE_NAME_DUP）。
     hole_names: HashMap<String, Span>,
     roles: Vec<Role>,
-    /// (role 下标, model() 调用 span)：persona.model 路由，finish_plan 解析 site_id。
-    role_model_spans: Vec<(usize, Span)>,
+    /// (role 下标, model() 调用 span 列表)：persona.model 路由，finish_plan 解析 site_id。
+    role_model_spans: Vec<(usize, Vec<Span>)>,
     model_refs: Vec<ModelRef>,
     commands: BTreeMap<String, Vec<String>>,
     /// 绑定 symbol → 初始值表达式（含解构退化到整体 init）。

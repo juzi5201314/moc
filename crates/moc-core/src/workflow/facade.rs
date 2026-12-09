@@ -13,7 +13,7 @@ declare interface Node<T> extends PromiseLike<T> {}
 declare class ModelRef { private constructor(); private readonly modelRef: never }
 
 /**
- * Declare a model subagents may run on: "modelId" or "providerId/modelId", optional "$level".
+ * Declare a model subagents may run on: "modelId" or "providerId/modelId", optional ":level".
  * String literal only (checked at launch); choose among ModelRefs at run time.
  */
 declare function model(id: string): ModelRef;

@@ -158,7 +158,7 @@
       if (persona.model !== undefined) out.model = persona.model;
       if (persona.tools !== undefined) {
         if (!Array.isArray(persona.tools) || persona.tools.some((tool) => typeof tool !== 'string' || !tool.trim())) {
-          throw new TypeError('agent tools 必须是非空工具名称数组');
+          throw new TypeError('agent persona.tools must be an array of non-empty tool names');
         }
         out.tools = Object.freeze([...persona.tools]);
       }

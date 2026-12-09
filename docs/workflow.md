@@ -33,11 +33,11 @@
 - **确定性重放（Resume）**：每一步角色提问和外部命令的结果都记录在运行日志中。中断后续跑时，已完成的步骤直接从日志重放，**不消耗任何模型请求**；若输入与历史记录不一致则报错停止。
 - **分叉修订（Amend）**：修改脚本重新提交时，未受影响的前序步骤会零成本从旧记录继承到新运行实例（不改写旧运行的审计日志），仅从首个发生变化的位置继续执行。
 - **动态缺口（Hole）**：脚本可通过 `hole("名称")` 在某个节点暂停，交由主模型根据前面产出的真实信息补写后续代码；若补写内容含新外部命令，会再次弹出审批窗，通过后继续运行。
-- **脚本保存与参数**：常用工作流脚本可保存在当前会话中复用，并支持运行前传入自定义 `args`。
+- **脚本保存与参数**：常用工作流脚本可保存在项目（`.moc/workflows/`）或全局（`~/.moc/workflows/`）目录中复用，并支持按 `<name>.json` 校验必填 `args` 与填充默认值。
 
 ## 命令执行安全（`world.run`）
 
-工作流里的 `world.run(argv)` **不经过 Shell 解释器**，直接按固定参数数组执行：包含 `$(...)`、`;`、引号或空格的参数都按原样传递，不存在命令拼接注入风险。它同样遵守当前会话的沙盒模式与 CPU/内存资源上限，并在审批窗口中逐条公示。
+工作流里的 `world.run(command, args, opts?)` **不经过 Shell 解释器**，直接按固定参数数组执行：包含 `$(...)`、`;`、引号或空格的参数都按原样传递，不存在命令拼接注入风险。它同样遵守当前会话的沙盒模式、单条超时与输出流上限，并在审批窗口中逐条公示命令名。
 
 ## 配置与存储
 
@@ -52,12 +52,12 @@
 | `log_bytes` | `8192` | 单条日志大小上限 |
 | `ask_max_repairs` | `3` | 角色结构化输出校验失败后的自动修复次数上限 |
 
-所有运行数据保存在会话目录下：
+运行数据与已保存脚本存储位置如下：
 
 ```text
-<session>/workflows/
-├── saved/               # 已保存的脚本
-└── runs/<run_id>/       # run.json 快照、journal.jsonl 日志、script.ts 与 artifacts/
+<session_sidecar>/workflows/<run_id>/   # meta.json 快照、journal.jsonl 日志、script.ts 与 artifacts/
+.moc/workflows/<name>.{ts,json}         # 项目级已保存脚本与参数清单
+~/.moc/workflows/<name>.{ts,json}       # 全局已保存脚本与参数清单
 ```
 
-> 开发者测试命令：`cargo test -p moc-core --test integration workflow_flow`（需要真实 `moc` 二进制，测试辅助会自动定位或构建）。
+> 开发者测试命令：先构建 `moc` 二进制（`cargo build -p moc-cli`），再执行 `cargo test -p moc-core --test integration workflow_flow`。

@@ -38,6 +38,7 @@ pub enum AppEvent {
         session_id: String,
         subscription_id: String,
         pending_interactions: Vec<moc_protocol::PendingInteraction>,
+        active_workflows: Vec<moc_protocol::methods::WorkflowRunSnapshot>,
     },
     BtwReturned {
         session_id: String,

@@ -111,7 +111,7 @@ async fn shutdown_retry_and_panic_notify_all_waiters() {
     assert!(manager.running(&run_id).is_none());
     let meta = read_run_meta(&handle.dir).unwrap();
     assert_eq!(meta.status, "stopped");
-    assert_eq!(meta.stop_reason.as_deref(), Some("user"));
+    assert_eq!(meta.stop_reason.as_deref(), Some("interrupted"));
     assert!(meta.finished_at_ms.is_some());
     assert!(futures_util::poll!(Box::pin(manager.shutdown())).is_ready());
 
@@ -142,8 +142,10 @@ async fn shutdown_retry_and_panic_notify_all_waiters() {
             roles: Vec::new(),
             usage: json!({}),
             terminal: None,
+            terminal_persisted: false,
             actor_sessions: HashMap::new(),
-            actor_first_sent: HashSet::new(),
+            prior_reports_count: 0,
+            report_cursor: 0,
         }),
         engine: Mutex::new(Engine::new(
             Box::new(crate::workflow::engine::MemoryJournal::default()),

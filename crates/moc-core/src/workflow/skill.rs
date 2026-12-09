@@ -31,7 +31,7 @@ structured asks, sandboxed world commands, artifacts, and resumable journals.
 - `create_workflow`/`amend_workflow` request human approval, then run in background—check `workflow_status` or wait for the completion notice.
 - Deterministic scripts only: no `Date.now`, `Math.random`, `performance`, `new Date`, imports/exports, or Node/Bun globals; get values from `args`, `ask`, or `world`.
 - `world.run` commands must be string literals (reviewed during approval).
-- `hole()` pauses for a human-supplied function body when only a human can decide the logic.
+- `hole()` pauses the run and wakes the authoring session so you can supply the missing TypeScript body via `fill_workflow_hole` (new `world.run` commands introduced by the fill trigger incremental human approval).
 
 ## Facade reference (verbatim)
 
@@ -60,11 +60,12 @@ structured asks, sandboxed world commands, artifacts, and resumable journals.
 
 ## Diagnostics
 
-Every diagnostic is `LINE:COL CODE message`. Codes: forbidden syntax/globals
-(`E_FORBIDDEN_SYNTAX`, `E_FORBIDDEN_GLOBAL`), structure (`E_NO_PHASE`, `E_PHASE_EMPTY`,
-`E_DUPLICATE_NAME`, `E_DUPLICATE_ROLE`), artifact/contract (`E_ARTIFACT`,
-`E_NONLITERAL_MODEL`, `E_NONLITERAL_COMMAND`, `E_SCHEMA`), unsupported TS with runtime
-semantics (`E_TS_RUNTIME`), facade misuse (`E_FACADE`).
+Every diagnostic is `L<line>:C<col> CODE message`. Codes: syntax & determinism
+(`SYNTAX_ERROR`, `FORBIDDEN_SYNTAX`, `FORBIDDEN_GLOBAL`, `TS_UNSUPPORTED`),
+structure & naming (`PHASE_REQUIRED`, `PHASE_EMPTY`, `NON_LITERAL_NAME`,
+`HOLE_NAME_DUP`, `DUP_AGENT_NAME`, `FANOUT_LITERAL_NAME`), contracts & safety
+(`NON_LITERAL_COMMAND`, `NON_LITERAL_MODEL`, `UNKNOWN_MODEL`,
+`SCHEMA_UNREPRESENTABLE`, `INDIRECT_FACADE`, `ARTIFACT_ID`).
 
 See `patterns.md` next to this skill for ready-made compilable patterns.
 "#,
@@ -166,10 +167,10 @@ return out.exitCode;
 
 ```ts
 phase("inspect");
-const files = await files.glob("src/**/*.rs");
+const matched = await files.glob("src/**/*.rs");
 const diff = await git.diff();
 const a = agent("auditor", { system: "Audit." });
-return a.ask(`Audit ${files.length} files; diff: ${diff.stdout}`);
+return a.ask(`Audit ${matched.length} files; diff: ${diff}`);
 ```
 
 ## 7. Model routing per role
@@ -206,7 +207,7 @@ phase("publish");
 const w = agent("writer", { system: "Write docs." });
 const doc = await w.ask("Write the guide.");
 report({ title: "Guide ready" });
-artifact.markdown("guide", doc);
+await artifact.markdown("guide", doc);
 return doc;
 ```
 
@@ -214,22 +215,28 @@ return doc;
 
 ```ts
 phase("fan");
-const results = channel<string>("results");
-const w = agent("worker", { system: "Work." });
-future(async () => {
-  const r = await w.ask("Do piece one");
-  results.send(r);
-});
-future(async () => {
-  const r = await w.ask("Do piece two");
-  results.send(r);
-});
-const a = await results.recv();
-const b = await results.recv();
-return [a, b];
+const results = channel<string>();
+const w1 = agent("worker1", { system: "Work." });
+const w2 = agent("worker2", { system: "Work." });
+const producers = Promise.all([
+  future(async () => {
+    const r = await w1.ask("Do piece one");
+    await results.send(r);
+  }),
+  future(async () => {
+    const r = await w2.ask("Do piece two");
+    await results.send(r);
+  }),
+]).then(() => results.close());
+const collected: string[] = [];
+for await (const item of results) {
+  collected.push(item);
+}
+await producers;
+return collected;
 ```
 
-## 11. Hole for human-in-the-loop algorithms
+## 11. Hole for dynamic mid-run logic
 
 ```ts
 phase("decide");
@@ -288,10 +295,10 @@ mod tests {
             assert!(body.contains(tool), "skill body must document `{tool}`");
         }
         for code in [
-            "E_FORBIDDEN_SYNTAX",
-            "E_PHASE_EMPTY",
-            "E_SCHEMA",
-            "E_FACADE",
+            crate::workflow::compile::FORBIDDEN_SYNTAX,
+            crate::workflow::compile::PHASE_EMPTY,
+            crate::workflow::compile::SCHEMA_UNREPRESENTABLE,
+            crate::workflow::compile::INDIRECT_FACADE,
         ] {
             assert!(
                 body.contains(code),

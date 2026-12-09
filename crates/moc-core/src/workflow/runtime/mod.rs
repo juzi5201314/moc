@@ -96,6 +96,9 @@ pub(crate) struct RunMeta {
     /// `model()` ref → 模型（审批窗重映射表）。
     #[serde(default)]
     pub model_ref_map: HashMap<String, String>,
+    /// 本 run 生效的在飞 ask 并发上限（0 = 使用全局 ceiling）。
+    #[serde(default)]
+    pub max_concurrency: usize,
     /// run 级默认子代理模型（`create_workflow.subagent_model`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_model: Option<String>,
@@ -135,10 +138,13 @@ pub(crate) struct RunView {
     pub roles: Vec<WorkflowRoleState>,
     pub usage: Value,
     pub terminal: Option<Terminal>,
+    /// 终态是否已完成落盘与通知（防 fail_run + run_loop 收尾双写双通知）。
+    pub terminal_persisted: bool,
     /// actor (site,ordinal) → 子会话 id（driver 建立）。
     pub actor_sessions: HashMap<(String, u32), String>,
-    /// 首 ask 已随 spawn 发出的 actor（防重复投递）。
-    pub actor_first_sent: std::collections::HashSet<(String, u32)>,
+    /// resume 前已记录的 report 数量；确定性重放前 N 条跳过重复入列与重复推送。
+    pub prior_reports_count: usize,
+    pub report_cursor: usize,
 }
 
 pub(crate) struct RunHandle {

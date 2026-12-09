@@ -305,8 +305,27 @@ pub(super) async fn session_workflow_artifact(
             t!("core.err.workflow_artifact_unreadable", error = e).into_owned(),
         ))
     })?;
-    let content = serde_json::from_slice::<serde_json::Value>(&data)
-        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&data).to_string()));
+    let is_json = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let content = if is_json {
+        serde_json::from_slice::<serde_json::Value>(&data).unwrap_or_else(|_| {
+            serde_json::Value::String(String::from_utf8_lossy(&data).into_owned())
+        })
+    } else {
+        match std::str::from_utf8(&data) {
+            Ok(text) => serde_json::Value::String(text.to_owned()),
+            Err(_) => serde_json::json!({
+                "binary": true,
+                "bytes": data.len(),
+                "file": path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            }),
+        }
+    };
     Ok(moc_protocol::WorkflowArtifactResult {
         artifact_id: params.artifact_id,
         version,

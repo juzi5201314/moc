@@ -18,6 +18,64 @@ use serde_json::json;
 use std::io::Write;
 use std::sync::Arc;
 
+fn role_id_for(actor_site_id: &str, actor_ordinal: u32) -> String {
+    if actor_ordinal == 0 {
+        actor_site_id.to_string()
+    } else {
+        format!("{actor_site_id}#{actor_ordinal}")
+    }
+}
+
+/// 从 plan.sites 查找调用点所属 phase 名。
+fn site_phase_name(plan: &Value, site_id: &str) -> Option<String> {
+    plan.get("sites")?
+        .as_array()?
+        .iter()
+        .find(|s| s.get("site_id").and_then(|v| v.as_str()) == Some(site_id))
+        .and_then(|s| s.get("phase").and_then(|v| v.as_str()))
+        .map(str::to_string)
+}
+
+/// 从 plan.roles 查询某 actor 站点是否属于 fan-out 角色。
+fn plan_role_fan_out(plan: &Value, site_id: &str) -> bool {
+    plan.get("roles")
+        .and_then(|r| r.as_array())
+        .and_then(|roles| {
+            roles
+                .iter()
+                .find(|r| r.get("role_id").and_then(|v| v.as_str()) == Some(site_id))
+        })
+        .and_then(|r| r.get("fan_out").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+}
+
+/// 把单次 ask 的用量差分累加进 run 级汇总 usage（含 input/output/cached/reasoning/cost_usd）。
+fn accumulate_usage(total: &mut Value, delta: &Value) {
+    if !total.is_object() {
+        *total = json!({});
+    }
+    for key in [
+        "spent_tokens",
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "reasoning_tokens",
+    ] {
+        let add = delta.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+        if add > 0 || total.get(key).is_some() {
+            let prev = total.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+            total[key] = json!(prev + add);
+        }
+    }
+    if let Some(cost) = delta.get("cost_usd").and_then(|v| v.as_f64()) {
+        let prev = total
+            .get("cost_usd")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        total["cost_usd"] = json!(prev + cost);
+    }
+}
+
 impl WorkflowManager {
     /// 将 workflow 事件放入此 run 的 FIFO 派发队列。
     pub(super) fn emit(&self, handle: &Arc<RunHandle>, event: WorkflowEvent) {
@@ -31,7 +89,7 @@ impl WorkflowManager {
         handle.workflow_events.lock().take();
     }
 
-    /// ask 派发：对应 role 的在飞计数 + 解析模型写入 view（供面板与快照）。
+    /// ask 派发：对应 role 的在飞计数 + 最新解析模型写入 view 并广播 NodeUpdated。
     pub(super) fn record_dispatch(&self, handle: &Arc<RunHandle>, request: &DriverRequest) {
         let DriverRequest::Ask {
             actor_site_id,
@@ -46,18 +104,22 @@ impl WorkflowManager {
             let meta = handle.meta.lock();
             driver::resolve_actor_model(&meta, actor_site_id, *actor_ordinal, persona)
         };
-        let mut view = handle.view.lock();
-        if let Some(role) = view.roles.iter_mut().find(|r| {
-            r.role_id == *actor_site_id || r.role_id == format!("{actor_site_id}#{actor_ordinal}")
-        }) {
-            role.asks_in_flight += 1;
-            if role.model.is_none() {
+        let target_id = role_id_for(actor_site_id, *actor_ordinal);
+        let update = {
+            let mut view = handle.view.lock();
+            if let Some(role) = view.roles.iter_mut().find(|r| r.role_id == target_id) {
+                role.asks_in_flight += 1;
+                role.status = "running".into();
                 role.model = Some(model);
             }
+            node_update(&view)
+        };
+        if let Some(event) = update {
+            self.emit(handle, event);
         }
     }
 
-    /// ask/请求结算：role 完成计数与 token 记账，发 Usage + NodeUpdated 更新；
+    /// ask/world/artifact 请求结算：role/phase 计数与完整 token/费用记账，发 NodeUpdated + Usage；
     /// artifact 发布成功补发 Artifact 事件（与 preset 声明同形）。
     pub(super) fn record_settle(
         &self,
@@ -88,50 +150,68 @@ impl WorkflowManager {
             }
             return;
         }
-        let (is_ask, tokens) = match (request, outcome) {
-            (DriverRequest::Ask { .. }, DriverOutcome::Completed(v)) => (
-                true,
-                v.get("usage")
-                    .and_then(|u| u.get("spent_tokens"))
-                    .and_then(|t| t.as_u64())
-                    .unwrap_or(0),
-            ),
-            (DriverRequest::Ask { .. }, _) => (true, 0),
-            _ => (false, 0),
-        };
-        if !is_ask {
+        if let DriverRequest::WorldRun { site_id, .. } = request {
+            let phase_name = site_phase_name(&handle.meta.lock().plan, site_id);
+            let update = {
+                let mut view = handle.view.lock();
+                if let Some(name) = phase_name
+                    && let Some(phase) = view.phases.iter_mut().find(|p| p.id == name)
+                {
+                    phase.world_done += 1;
+                }
+                node_update(&view)
+            };
+            if let Some(event) = update {
+                self.emit(handle, event);
+            }
             return;
         }
         let DriverRequest::Ask {
+            site_id,
             actor_site_id,
             actor_ordinal,
             ..
         } = request
         else {
-            unreachable!()
+            return;
         };
-        let usage = {
+        let (failed, usage_delta) = match outcome {
+            DriverOutcome::Completed(v) => (false, v.get("usage").cloned()),
+            DriverOutcome::Failed { .. } => (true, None),
+        };
+        let tokens = usage_delta
+            .as_ref()
+            .and_then(|u| u.get("spent_tokens"))
+            .and_then(|t| t.as_u64())
+            .unwrap_or(0);
+        let phase_name = site_phase_name(&handle.meta.lock().plan, site_id);
+        let target_id = role_id_for(actor_site_id, *actor_ordinal);
+        let (updates, usage) = {
             let mut view = handle.view.lock();
-            if let Some(role) = view.roles.iter_mut().find(|r| {
-                r.role_id == *actor_site_id
-                    || r.role_id == format!("{actor_site_id}#{actor_ordinal}")
-            }) {
+            if let Some(role) = view.roles.iter_mut().find(|r| r.role_id == target_id) {
                 role.asks_in_flight = role.asks_in_flight.saturating_sub(1);
                 role.asks_done += 1;
                 role.spent_tokens += tokens;
+                role.status = if failed {
+                    "failed".into()
+                } else if role.asks_in_flight > 0 {
+                    "running".into()
+                } else {
+                    "done".into()
+                };
             }
-            let spent = view
-                .usage
-                .get("spent_tokens")
-                .and_then(|t| t.as_u64())
-                .unwrap_or(0)
-                + tokens;
-            view.usage["spent_tokens"] = json!(spent);
-            view.usage.clone()
-        };
-        let updates = {
-            let view = handle.view.lock();
-            (view.phases.clone(), view.roles.clone())
+            if let Some(name) = phase_name
+                && let Some(phase) = view.phases.iter_mut().find(|p| p.id == name)
+            {
+                phase.asks_done += 1;
+            }
+            if let Some(delta) = &usage_delta {
+                accumulate_usage(&mut view.usage, delta);
+            }
+            (
+                (view.phases.clone(), view.roles.clone()),
+                view.usage.clone(),
+            )
         };
         self.emit(
             handle,
@@ -145,50 +225,83 @@ impl WorkflowManager {
 
     /// Session 事件 → SessionUpdate::Workflow + run view 更新。
     pub(super) fn on_session_event(&self, handle: &Arc<RunHandle>, event: SessionEvent) {
-        let update = match event {
+        match event {
             SessionEvent::ActorCreated {
                 site_id,
                 ordinal,
                 name,
             } => {
-                let mut view = handle.view.lock();
-                // fan-out 时同名 actor 的 ordinal>0 实例以 `site#ord` 区分记账。
-                let role_id = if ordinal == 0 {
-                    site_id
-                } else {
-                    format!("{site_id}#{ordinal}")
+                let (fan_out, initial_model) = {
+                    let meta = handle.meta.lock();
+                    let fan = ordinal > 0 || plan_role_fan_out(&meta.plan, &site_id);
+                    let model = driver::resolve_actor_model(&meta, &site_id, ordinal, &Value::Null);
+                    (
+                        fan,
+                        (!model.is_empty() && model != "default").then_some(model),
+                    )
                 };
-                view.roles.push(WorkflowRoleState {
-                    role_id,
-                    name,
-                    status: "running".into(),
-                    model: None,
-                    asks_done: 0,
-                    asks_in_flight: 0,
-                    spent_tokens: 0,
-                    fan_out: false,
-                });
-                node_update(&view)
+                let role_id = role_id_for(&site_id, ordinal);
+                let update = {
+                    let mut view = handle.view.lock();
+                    if !view.roles.iter().any(|r| r.role_id == role_id) {
+                        view.roles.push(WorkflowRoleState {
+                            role_id,
+                            name,
+                            status: "pending".into(),
+                            model: initial_model,
+                            asks_done: 0,
+                            asks_in_flight: 0,
+                            spent_tokens: 0,
+                            fan_out,
+                        });
+                    }
+                    node_update(&view)
+                };
+                if let Some(ev) = update {
+                    self.emit(handle, ev);
+                }
             }
             SessionEvent::Phase { name } => {
-                let next = {
+                let update = {
                     let mut view = handle.view.lock();
-                    let next = format!("phase#{}", view.phases.len() + 1);
-                    view.phases.push(WorkflowPhaseState {
-                        id: next.clone(),
-                        name: name.clone(),
-                        status: "running".into(),
-                        entered_at_ms: Some(crate::session::store::now_ms()),
-                        asks_done: 0,
-                        world_done: 0,
-                    });
-                    next
+                    // 切入新 phase 时把先前仍在 running 的其他 phase 推进为 done。
+                    for p in &mut view.phases {
+                        if p.id != name && p.status == "running" {
+                            p.status = "done".into();
+                        }
+                    }
+                    if let Some(existing) = view.phases.iter_mut().find(|p| p.id == name) {
+                        existing.status = "running".into();
+                    } else {
+                        // id 与编译器 PhaseNode.id（即 phase 名）保持一致，图节点可直接按 id 匹配。
+                        view.phases.push(WorkflowPhaseState {
+                            id: name.clone(),
+                            name: name.clone(),
+                            status: "running".into(),
+                            entered_at_ms: Some(crate::session::store::now_ms()),
+                            asks_done: 0,
+                            world_done: 0,
+                        });
+                    }
+                    node_update(&view)
                 };
-                let _ = next;
-                Some(WorkflowEvent::PhaseEntered { phase: name })
+                self.emit(handle, WorkflowEvent::PhaseEntered { phase: name });
+                if let Some(ev) = update {
+                    self.emit(handle, ev);
+                }
             }
-            SessionEvent::Log { level, message } => Some(WorkflowEvent::Log { level, message }),
+            SessionEvent::Log { level, message } => {
+                self.emit(handle, WorkflowEvent::Log { level, message });
+            }
             SessionEvent::Report { item, artifact_id } => {
+                // Resume 确定性重放期间跳过前一次运行已落盘的 report（facade：不重复显示）。
+                {
+                    let mut view = handle.view.lock();
+                    if view.report_cursor < view.prior_reports_count {
+                        view.report_cursor += 1;
+                        return;
+                    }
+                }
                 // 存 {item, artifact_id}：table/metrics/board/chart 的数据源靠
                 // artifact_id 把 report 项路由到声明的 artifact。
                 handle
@@ -200,22 +313,35 @@ impl WorkflowManager {
                     } else {
                         json!({"item": item})
                     });
-                Some(WorkflowEvent::Report { item, artifact_id })
+                self.emit(handle, WorkflowEvent::Report { item, artifact_id });
             }
             SessionEvent::DeclareArtifact {
                 member,
                 spec,
                 artifact_id,
             } => {
-                let mut meta = handle.meta.lock();
-                meta.artifacts.push(json!({
+                let entry = json!({
                     "member": member,
                     "artifact_id": artifact_id,
                     "spec": spec,
-                }));
-                Some(WorkflowEvent::Artifact {
-                    artifact: json!({"member": member, "artifact_id": artifact_id, "spec": spec}),
-                })
+                });
+                let inserted = {
+                    let mut meta = handle.meta.lock();
+                    let exists = meta.artifacts.iter().any(|a| {
+                        a.get("artifact_id") == entry.get("artifact_id")
+                            && a.get("member") == entry.get("member")
+                            && a.get("version").is_none()
+                    });
+                    if !exists {
+                        meta.artifacts.push(entry.clone());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if inserted {
+                    self.emit(handle, WorkflowEvent::Artifact { artifact: entry });
+                }
             }
             SessionEvent::HoleOpened {
                 site_id,
@@ -224,20 +350,32 @@ impl WorkflowManager {
                 prompt,
                 schema,
             } => {
-                handle.meta.lock().holes.push(json!({
-                    "site_id": site_id,
-                    "ordinal": ordinal,
-                    "name": name,
-                    "prompt": prompt,
-                    "schema": schema,
-                }));
-                Some(WorkflowEvent::HoleOpened {
-                    site_id,
-                    ordinal,
-                    name,
-                    prompt,
-                    schema,
-                })
+                {
+                    let mut meta = handle.meta.lock();
+                    if !meta
+                        .holes
+                        .iter()
+                        .any(|h| h["name"].as_str() == Some(name.as_str()))
+                    {
+                        meta.holes.push(json!({
+                            "site_id": site_id,
+                            "ordinal": ordinal,
+                            "name": name,
+                            "prompt": prompt,
+                            "schema": schema,
+                        }));
+                    }
+                }
+                self.emit(
+                    handle,
+                    WorkflowEvent::HoleOpened {
+                        site_id,
+                        ordinal,
+                        name,
+                        prompt,
+                        schema,
+                    },
+                );
             }
             SessionEvent::HoleCancelled { name } => {
                 handle
@@ -245,23 +383,54 @@ impl WorkflowManager {
                     .lock()
                     .holes
                     .retain(|h| h["name"].as_str() != Some(name.as_str()));
-                Some(WorkflowEvent::HoleFilled { name })
+                self.emit(handle, WorkflowEvent::HoleFilled { name });
             }
-            SessionEvent::ActorDiverged { name } => Some(WorkflowEvent::Log {
-                level: "warn".into(),
-                message: format!("actor \"{name}\" diverged from its predecessor's transcript"),
-            }),
-        };
-        if let Some(event) = update {
-            self.emit(handle, event);
+            SessionEvent::ActorDiverged { name } => {
+                self.emit(
+                    handle,
+                    WorkflowEvent::Log {
+                        level: "warn".into(),
+                        message: format!(
+                            "actor \"{name}\" diverged from its predecessor's transcript"
+                        ),
+                    },
+                );
+            }
         }
     }
 
-    /// 终态：更新 meta、写 run.json、向主会话投递完成通知。
+    /// 终态：收敛活跃 phase/role 状态、更新 meta、写 run.json、向主会话投递完成通知（幂等）。
     pub(super) fn persist_terminal(&self, handle: &Arc<RunHandle>) {
-        let Some(terminal) = handle.view.lock().terminal.clone() else {
-            return;
+        let (terminal, final_node_update) = {
+            let mut view = handle.view.lock();
+            let Some(terminal) = view.terminal.clone() else {
+                return;
+            };
+            if view.terminal_persisted {
+                return;
+            }
+            view.terminal_persisted = true;
+            let final_node_status = match terminal.status {
+                TerminalStatus::Completed => "done",
+                TerminalStatus::Errored => "failed",
+                TerminalStatus::Stopped { .. } => "cancelled",
+            };
+            for phase in &mut view.phases {
+                if phase.status == "running" {
+                    phase.status = final_node_status.into();
+                }
+            }
+            for role in &mut view.roles {
+                role.asks_in_flight = 0;
+                if role.status == "running" || (role.status == "pending" && role.asks_done > 0) {
+                    role.status = final_node_status.into();
+                }
+            }
+            (terminal, node_update(&view))
         };
+        if let Some(ev) = final_node_update {
+            self.emit(handle, ev);
+        }
         let mut meta = handle.meta.lock();
         apply_terminal(&mut meta, &terminal);
         let (status, notice_body) = match &meta.status {

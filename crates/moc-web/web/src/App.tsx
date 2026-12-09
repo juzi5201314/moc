@@ -61,6 +61,7 @@ export function App() {
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
   const wfApproval = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvals[0] ?? null);
+  const wfApprovalCount = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvals.length);
   const wfApprovalOpen = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvalOpen);
   const focusedStack = useUi((state) => state.focusedAgents[sessionId]) ?? EMPTY_FOCUS_STACK;
   const focusedAgentId = focusedStack.at(-1) ?? null;
@@ -226,6 +227,7 @@ export function App() {
             <WorkflowApprovalDialog
               sessionId={sessionId}
               approval={wfApproval}
+              queueCount={wfApprovalCount}
               open={wfApprovalOpen && wfApproval !== null}
               onOpenChange={(open) => setWorkflowApprovalOpen(sessionId, open)}
             />

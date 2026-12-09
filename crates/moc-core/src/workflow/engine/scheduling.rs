@@ -41,6 +41,9 @@ impl Engine {
                         .get(&actor_key)
                         .and_then(|a| a.name.as_ref().zip(a.import.as_ref()))
                         .and_then(|(name, import)| {
+                            if import.consumed == 0 {
+                                return None;
+                            }
                             let session = self.prior_actor_sessions_by_name.get(name)?.clone();
                             // 截断点 = 最后一条已导入 ask 的 user_turns（driver 交付时
                             // 记入 outcome.result；缺省 0 表示不导入任何 user 回合）。
@@ -320,13 +323,20 @@ impl Engine {
         actions.push(EngineAction::Finalized(Box::new(terminal)));
     }
 
-    /// 取消整个 run。
+    /// 取消整个 run（默认用户停止）。
     pub fn cancel(&mut self, code: impl Into<String>) -> Vec<EngineAction> {
+        self.cancel_with_reason(code, StopReason::User)
+    }
+
+    /// 按给定停止原因取消整个 run（供 user 停止与 shutdown 中断区分落盘）。
+    pub fn cancel_with_reason(
+        &mut self,
+        code: impl Into<String>,
+        reason: StopReason,
+    ) -> Vec<EngineAction> {
         let mut actions = Vec::new();
         self.finish(
-            TerminalStatus::Stopped {
-                reason: StopReason::User,
-            },
+            TerminalStatus::Stopped { reason },
             None,
             Some(code.into()),
             Some("run cancelled".into()),
@@ -336,7 +346,10 @@ impl Engine {
     }
 
     pub(super) fn account(&mut self, outcome: &Value) {
-        if let Some(u) = outcome.get("usage") {
+        if let Some(u) = outcome
+            .get("usage")
+            .or_else(|| outcome.pointer("/result/usage"))
+        {
             self.usage.spent_tokens += u.get("spent_tokens").and_then(|t| t.as_u64()).unwrap_or(0);
         }
     }

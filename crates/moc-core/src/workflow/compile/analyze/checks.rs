@@ -229,7 +229,8 @@ impl<'a> Walker<'a> {
         }
 
         // persona → model_source / persona_excerpt / DUP 之后的 role
-        let (model_source, persona_excerpt, routed_span) = self.persona_of(persona, name_arg, args);
+        let (model_source, persona_excerpt, routed_spans) =
+            self.persona_of(persona, name_arg, args);
         self.roles.push(Role {
             role_id: id.clone(),
             name_pattern: name_arg.and_then(|a| name_pattern_of(a)),
@@ -238,8 +239,9 @@ impl<'a> Walker<'a> {
             model_source,
             ask_sites: Vec::new(),
         });
-        if let Some(span) = routed_span {
-            self.role_model_spans.push((self.roles.len() - 1, span));
+        if !routed_spans.is_empty() {
+            self.role_model_spans
+                .push((self.roles.len() - 1, routed_spans));
         }
         self.walk_exprs(args);
     }
@@ -249,10 +251,10 @@ impl<'a> Walker<'a> {
         persona: Option<&'a Expression<'a>>,
         name: Option<&'a Expression<'a>>,
         args: &[&'a Expression<'a>],
-    ) -> (ModelSource, Option<String>, Option<Span>) {
+    ) -> (ModelSource, Option<String>, Vec<Span>) {
         let mut excerpt = None;
         let mut model_source = ModelSource::Inherit;
-        let mut routed_span = None;
+        let mut routed_spans = Vec::new();
         let model_expr = match persona {
             Some(Expression::StringLiteral(s)) => {
                 excerpt = Some(truncate_chars(&s.value, 200));
@@ -294,48 +296,82 @@ impl<'a> Walker<'a> {
                         };
                     }
                 }
-                // model(...) 或绑到 model() 的标识符 → 路由到 ModelRef；
+                // model(...)、绑到 model() 的标识符，或在多个 ModelRef 间条件选择 → 路由到 ModelRef 列表；
                 // span → site_id 在 finish_plan 统一解析（此时 model() 站点尚未登记）。
-                _ if self.model_ref_span(model).is_some() => {
-                    model_source = ModelSource::Routed { refs: Vec::new() };
-                    routed_span = self.model_ref_span(model);
-                }
                 _ => {
-                    self.diag(
-                        super::super::NON_LITERAL_MODEL,
-                        "persona.model must be a literal, a model() ModelRef, or a literal union",
-                        model.span(),
-                    );
+                    let mut spans = Vec::new();
+                    if self.collect_model_ref_spans(
+                        model,
+                        &mut spans,
+                        &mut std::collections::HashSet::new(),
+                    ) && !spans.is_empty()
+                    {
+                        model_source = ModelSource::Routed { refs: Vec::new() };
+                        routed_spans = spans;
+                    } else {
+                        self.diag(
+                            super::super::NON_LITERAL_MODEL,
+                            "persona.model must be a literal, a model() ModelRef, or a conditional over ModelRefs",
+                            model.span(),
+                        );
+                    }
                 }
             }
         }
         let _ = name;
         let _ = args;
-        (model_source, excerpt, routed_span)
+        (model_source, excerpt, routed_spans)
     }
 
-    /// 表达式若（直接或经变量绑定）是 `model(...)` 调用，返回其 span。
-    pub(super) fn model_ref_span(&self, expr: &'a Expression<'a>) -> Option<Span> {
-        let call = match expr {
-            Expression::CallExpression(c) => Some(c),
-            Expression::ParenthesizedExpression(p) => match &p.expression {
-                Expression::CallExpression(c) => Some(c),
-                _ => None,
-            },
-            Expression::Identifier(i) => match self
-                .symbol_of(i)
-                .and_then(|sym| self.binding_init.get(&sym).copied())
-            {
-                Some(Expression::CallExpression(c)) => Some(c),
-                _ => None,
-            },
-            _ => None,
-        }?;
-        if matches!(&call.callee, Expression::Identifier(c) if c.name == "model" && self.is_global(c))
-        {
-            Some(call.span)
-        } else {
-            None
+    /// 表达式若完全由 `model(...)` 调用（含变量绑定与三元条件选择）构成，收集全部 model() span。
+    pub(super) fn collect_model_ref_spans(
+        &self,
+        expr: &'a Expression<'a>,
+        out: &mut Vec<Span>,
+        seen: &mut std::collections::HashSet<oxc_semantic::SymbolId>,
+    ) -> bool {
+        match expr {
+            Expression::CallExpression(c) => {
+                if matches!(&c.callee, Expression::Identifier(id) if id.name == "model" && self.is_global(id))
+                {
+                    if !out.contains(&c.span) {
+                        out.push(c.span);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            Expression::ParenthesizedExpression(p) => {
+                self.collect_model_ref_spans(&p.expression, out, seen)
+            }
+            Expression::TSAsExpression(e) => self.collect_model_ref_spans(&e.expression, out, seen),
+            Expression::TSSatisfiesExpression(e) => {
+                self.collect_model_ref_spans(&e.expression, out, seen)
+            }
+            Expression::TSNonNullExpression(e) => {
+                self.collect_model_ref_spans(&e.expression, out, seen)
+            }
+            Expression::ConditionalExpression(c) => {
+                self.collect_model_ref_spans(&c.consequent, out, seen)
+                    && self.collect_model_ref_spans(&c.alternate, out, seen)
+            }
+            Expression::Identifier(i) => {
+                let Some(sym) = self.symbol_of(i) else {
+                    return false;
+                };
+                if !seen.insert(sym) {
+                    return false;
+                }
+                let ok = self
+                    .binding_init
+                    .get(&sym)
+                    .copied()
+                    .is_some_and(|init| self.collect_model_ref_spans(init, out, seen));
+                seen.remove(&sym);
+                ok
+            }
+            _ => false,
         }
     }
 
@@ -406,9 +442,13 @@ impl<'a> Walker<'a> {
                 );
             }
             Some(n) => {
-                if let Some(first) = self.hole_names.get(n) {
+                if let Some(first) = self.hole_names.get(n).or_else(|| self.phase_names.get(n)) {
                     let (line, col) = line_col(self.source, first.start);
-                    self.diag(super::super::HOLE_NAME_DUP, format!("hole name \"{n}\" conflicts with a hole or phase declared at L{line}:C{col}"), args[0].span());
+                    self.diag(
+                        super::super::HOLE_NAME_DUP,
+                        format!("hole name \"{n}\" conflicts with a hole or phase declared at L{line}:C{col}"),
+                        args[0].span(),
+                    );
                 } else {
                     self.hole_names.insert(n.clone(), args[0].span());
                 }
@@ -445,15 +485,30 @@ impl<'a> Walker<'a> {
             }
         } else {
             let close = call.span.end - 1;
+            let has_trailing_comma = args.last().is_some_and(|last| {
+                let start = (last.span().end as usize).min(self.source.len());
+                let end = (close as usize).min(self.source.len());
+                start <= end && self.source[start..end].contains(',')
+            });
+            let sep = if has_trailing_comma { " " } else { ", " };
             if args.len() >= 2 {
                 self.inserts
-                    .push((close, "hole", ", (__src)=>eval(__src)".into()));
+                    .push((close, "hole", format!("{sep}(__src)=>eval(__src)")));
             } else {
-                self.inserts
-                    .push((close, "hole", ", undefined, (__src)=>eval(__src)".into()));
+                self.inserts.push((
+                    close,
+                    "hole",
+                    format!("{sep}undefined, (__src)=>eval(__src)"),
+                ));
             }
         }
-        self.walk_exprs(args);
+        for arg in args {
+            if body_arg.is_some_and(|b| std::ptr::eq(*b, *arg)) {
+                self.walk_deferred(arg);
+            } else {
+                self.walk_expr(arg);
+            }
+        }
     }
 
     pub(super) fn member_call(
@@ -463,10 +518,12 @@ impl<'a> Walker<'a> {
         args: &[&'a Expression<'a>],
     ) {
         let member = m.property.name.as_str();
-        // `x.ask(...)`：receiver 可解析到 agent() 产出 → ask 站点。
+        // `x.ask(...)`：receiver 可解析到 agent() 产出（或 hole-fill 内引用的外层绑定）→ ask 站点。
         if member == "ask" {
             let type_arg = call.type_arguments.as_ref().and_then(|t| t.params.first());
-            if self.resolves_to_agent(&m.object) {
+            let outer_hole_actor = self.options.allow_free_vars
+                && matches!(&m.object, Expression::Identifier(i) if self.is_global(i));
+            if self.resolves_to_agent(&m.object) || outer_hole_actor {
                 let label = receiver_label(&m.object);
                 let id = self.add_site(SiteKind::Ask, call, label, Some(&m.object), type_arg);
                 self.insert_at(self.open_paren(call), &id);
@@ -691,23 +748,181 @@ impl<'a> Walker<'a> {
 
     /// `x` 是否解析为 agent() 调用产出（ask receiver 判定）。
     pub(super) fn resolves_to_agent(&self, expr: &'a Expression<'a>) -> bool {
+        self.resolves_to_agent_inner(expr, &mut std::collections::HashSet::new())
+    }
+
+    fn resolves_to_agent_inner(
+        &self,
+        expr: &'a Expression<'a>,
+        seen: &mut std::collections::HashSet<oxc_semantic::SymbolId>,
+    ) -> bool {
         match expr {
-            Expression::CallExpression(c) => {
-                matches!(&c.callee, Expression::Identifier(i) if i.name == "agent" && self.is_global(i))
+            Expression::CallExpression(c) => match &c.callee {
+                Expression::Identifier(i) if i.name == "agent" && self.is_global(i) => true,
+                // 工厂函数 `const mk = () => agent(...)` 或 `function mk() { return agent(...); }`
+                Expression::Identifier(i) => self.symbol_of(i).is_some_and(|sym| {
+                    if !seen.insert(sym) {
+                        return false;
+                    }
+                    let ok = self
+                        .binding_init
+                        .get(&sym)
+                        .copied()
+                        .is_some_and(|init| self.fn_returns_agent(init, seen))
+                        || self.fn_decl.get(&sym).copied().is_some_and(|func| {
+                            self.stmts_return_agent(
+                                func.body
+                                    .as_ref()
+                                    .map(|b| b.statements.as_slice())
+                                    .unwrap_or(&[]),
+                                seen,
+                            )
+                        });
+                    seen.remove(&sym);
+                    ok
+                }),
+                _ => false,
+            },
+            Expression::ParenthesizedExpression(p) => {
+                self.resolves_to_agent_inner(&p.expression, seen)
             }
-            Expression::ParenthesizedExpression(p) => self.resolves_to_agent(&p.expression),
+            Expression::ConditionalExpression(c) => {
+                self.resolves_to_agent_inner(&c.consequent, seen)
+                    || self.resolves_to_agent_inner(&c.alternate, seen)
+            }
+            Expression::ComputedMemberExpression(m) => self.collection_of_agents(&m.object, seen),
             Expression::Identifier(i) => {
-                if let Some(sym) = self.symbol_of(i) {
-                    matches!(self.binding_init.get(&sym), Some(Expression::CallExpression(c)) if matches!(&c.callee, Expression::Identifier(callee) if callee.name == "agent"))
-                } else {
-                    false
+                let Some(sym) = self.symbol_of(i) else {
+                    return false;
+                };
+                if !seen.insert(sym) {
+                    return false;
                 }
+                let ok = self
+                    .binding_init
+                    .get(&sym)
+                    .copied()
+                    .is_some_and(|init| self.resolves_to_agent_inner(init, seen))
+                    || self
+                        .iter_source
+                        .get(&sym)
+                        .copied()
+                        .is_some_and(|src| self.collection_of_agents(src, seen))
+                    || self
+                        .param_owner
+                        .get(&sym)
+                        .copied()
+                        .is_some_and(|(owner, idx)| {
+                            self.fn_calls.get(&owner).is_some_and(|calls| {
+                                calls.iter().any(|(call, _, _, _)| {
+                                    call.arguments
+                                        .get(idx)
+                                        .and_then(|a| a.as_expression())
+                                        .is_some_and(|arg| self.resolves_to_agent_inner(arg, seen))
+                                })
+                            })
+                        });
+                seen.remove(&sym);
+                ok
             }
-            Expression::AwaitExpression(a) => self.resolves_to_agent(&a.argument),
-            Expression::TSAsExpression(e) => self.resolves_to_agent(&e.expression),
-            Expression::TSSatisfiesExpression(e) => self.resolves_to_agent(&e.expression),
-            Expression::TSTypeAssertion(e) => self.resolves_to_agent(&e.expression),
-            Expression::TSNonNullExpression(e) => self.resolves_to_agent(&e.expression),
+            Expression::AwaitExpression(a) => self.resolves_to_agent_inner(&a.argument, seen),
+            Expression::TSAsExpression(e) => self.resolves_to_agent_inner(&e.expression, seen),
+            Expression::TSSatisfiesExpression(e) => {
+                self.resolves_to_agent_inner(&e.expression, seen)
+            }
+            Expression::TSTypeAssertion(e) => self.resolves_to_agent_inner(&e.expression, seen),
+            Expression::TSNonNullExpression(e) => self.resolves_to_agent_inner(&e.expression, seen),
+            _ => false,
+        }
+    }
+
+    fn fn_returns_agent(
+        &self,
+        expr: &'a Expression<'a>,
+        seen: &mut std::collections::HashSet<oxc_semantic::SymbolId>,
+    ) -> bool {
+        match expr {
+            Expression::ArrowFunctionExpression(f) => {
+                self.stmts_return_agent(&f.body.statements, seen)
+            }
+            Expression::FunctionExpression(f) => self.stmts_return_agent(
+                f.body
+                    .as_ref()
+                    .map(|b| b.statements.as_slice())
+                    .unwrap_or(&[]),
+                seen,
+            ),
+            Expression::ParenthesizedExpression(p) => self.fn_returns_agent(&p.expression, seen),
+            _ => false,
+        }
+    }
+
+    fn stmts_return_agent(
+        &self,
+        stmts: &'a [Statement<'a>],
+        seen: &mut std::collections::HashSet<oxc_semantic::SymbolId>,
+    ) -> bool {
+        for stmt in stmts {
+            match stmt {
+                Statement::ExpressionStatement(e) => {
+                    if self.resolves_to_agent_inner(&e.expression, seen) {
+                        return true;
+                    }
+                }
+                Statement::ReturnStatement(r) => {
+                    if r.argument
+                        .as_ref()
+                        .is_some_and(|a| self.resolves_to_agent_inner(a, seen))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn collection_of_agents(
+        &self,
+        expr: &'a Expression<'a>,
+        seen: &mut std::collections::HashSet<oxc_semantic::SymbolId>,
+    ) -> bool {
+        match expr {
+            Expression::ArrayExpression(a) => a.elements.iter().any(|el| {
+                el.as_expression()
+                    .is_some_and(|e| self.resolves_to_agent_inner(e, seen))
+            }),
+            Expression::CallExpression(c) => {
+                if let Expression::StaticMemberExpression(m) = &c.callee
+                    && m.property.name == "map"
+                {
+                    return c
+                        .arguments
+                        .first()
+                        .and_then(|a| a.as_expression())
+                        .is_some_and(|cb| self.fn_returns_agent(cb, seen));
+                }
+                false
+            }
+            Expression::Identifier(i) => {
+                let Some(sym) = self.symbol_of(i) else {
+                    return false;
+                };
+                if !seen.insert(sym) {
+                    return false;
+                }
+                let ok = self
+                    .binding_init
+                    .get(&sym)
+                    .copied()
+                    .is_some_and(|init| self.collection_of_agents(init, seen));
+                seen.remove(&sym);
+                ok
+            }
+            Expression::ParenthesizedExpression(p) => {
+                self.collection_of_agents(&p.expression, seen)
+            }
             _ => false,
         }
     }

@@ -185,35 +185,54 @@ pub(crate) async fn world_read_impl(
 ) -> DriverOutcome {
     match op {
         "files_glob" => {
-            let pattern = args.get(0).and_then(|v| v.as_str()).unwrap_or("");
-            match glob_files(cwd, pattern) {
-                Ok(paths) => DriverOutcome::Completed(json!(paths)),
-                Err(e) => DriverOutcome::Failed {
-                    code: "E_WORLD".into(),
-                    message: e,
-                },
+            let cwd = cwd.to_path_buf();
+            let pattern = args
+                .get(0)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            match tokio::task::spawn_blocking(move || glob_files(&cwd, &pattern)).await {
+                Ok(Ok(paths)) => DriverOutcome::Completed(json!(paths)),
+                Ok(Err(e)) => fail_world(e),
+                Err(e) => fail_world(format!("files.glob task failed: {e}")),
             }
         }
         "files_read" => {
-            let path = args.get(0).and_then(|v| v.as_str()).unwrap_or("");
-            match workspace_file(cwd, path).and_then(|p| read_capped(&p, cap).map_err(fail_world)) {
-                Ok(text) => DriverOutcome::Completed(json!(text)),
-                Err(o) => o,
+            let cwd = cwd.to_path_buf();
+            let path = args
+                .get(0)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            match tokio::task::spawn_blocking(move || {
+                workspace_file(&cwd, &path).and_then(|p| read_capped(&p, cap).map_err(fail_world))
+            })
+            .await
+            {
+                Ok(Ok(text)) => DriverOutcome::Completed(json!(text)),
+                Ok(Err(o)) => o,
+                Err(e) => fail_world(format!("files.read task failed: {e}")),
             }
         }
         "files_grep" => {
             // 第二参数是路径 glob 过滤（"*.ts"、"src/**"），不是路径。
-            let pattern = args.get(0).and_then(|v| v.as_str()).unwrap_or("");
+            let cwd = cwd.to_path_buf();
+            let pattern = args
+                .get(0)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
             let glob = args
                 .get(1)
                 .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty());
-            match grep_files(cwd, pattern, glob) {
-                Ok(matches) => DriverOutcome::Completed(json!(matches)),
-                Err(e) => DriverOutcome::Failed {
-                    code: "E_WORLD".into(),
-                    message: e,
-                },
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            match tokio::task::spawn_blocking(move || grep_files(&cwd, &pattern, glob.as_deref()))
+                .await
+            {
+                Ok(Ok(matches)) => DriverOutcome::Completed(json!(matches)),
+                Ok(Err(e)) => fail_world(e),
+                Err(e) => fail_world(format!("files.grep task failed: {e}")),
             }
         }
         "git_changed_files" | "git_diff" | "git_status" | "git_log" => {
@@ -503,8 +522,9 @@ pub(super) async fn capture_stream(
                 buf.extend(&chunk[..n]);
             }
             OutputMode::Tail(limit) => {
+                let effective = limit.min(cap);
                 buf.extend(&chunk[..n]);
-                let excess = buf.len().saturating_sub(limit);
+                let excess = buf.len().saturating_sub(effective);
                 buf.drain(..excess);
             }
             OutputMode::Discard => {}
@@ -527,19 +547,19 @@ pub(super) fn glob_files(cwd: &std::path::Path, pattern: &str) -> Result<Vec<Str
             && glob.is_match(rel)
         {
             out.push(rel.display().to_string());
+            if out.len() > facade::FILES_GLOB_MAX {
+                return Err(format!(
+                    "files.glob matched more than {} files",
+                    facade::FILES_GLOB_MAX
+                ));
+            }
         }
-    }
-    if out.len() > facade::FILES_GLOB_MAX {
-        return Err(format!(
-            "files.glob matched more than {} files",
-            facade::FILES_GLOB_MAX
-        ));
     }
     out.sort();
     Ok(out)
 }
 
-/// files.read：只读前 cap 字节。
+/// files.read：只读前 cap 字节；若在 cap 边界截断了多字节 UTF-8 字符尾部则回退到字符边界。
 pub(super) fn read_capped(path: &std::path::Path, cap: usize) -> Result<String, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -547,6 +567,12 @@ pub(super) fn read_capped(path: &std::path::Path, cap: usize) -> Result<String, 
     file.take(cap as u64)
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
+    if data.len() == cap
+        && let Err(err) = std::str::from_utf8(&data)
+        && err.error_len().is_none()
+    {
+        data.truncate(err.valid_up_to());
+    }
     Ok(String::from_utf8_lossy(&data).into_owned())
 }
 

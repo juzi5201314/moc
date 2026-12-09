@@ -134,16 +134,17 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     match outcome {
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
-                let pending = match attached.snapshot {
+                let (pending, active_workflows) = match attached.snapshot {
                     SessionAttachSnapshotPayload::Inline { snapshot } => {
-                        snapshot.pending_interactions
+                        (snapshot.pending_interactions, snapshot.active_workflows)
                     }
-                    SessionAttachSnapshotPayload::Chunk { .. } => Vec::new(),
+                    SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), Vec::new()),
                 };
                 let _ = app.events.send(AppEvent::SessionAttached {
                     session_id: info.id.clone(),
                     subscription_id: attached.subscription_id.clone(),
                     pending_interactions: pending,
+                    active_workflows,
                 });
                 app.attached_sessions
                     .insert(info.id.clone(), attached.subscription_id);
@@ -197,14 +198,17 @@ pub(crate) async fn attach_and_notify(
     read_only: bool,
 ) -> Result<(), moc_protocol::RpcCallError> {
     let attached = attach_session(client, session_id, read_only).await?;
-    let pending_interactions = match attached.snapshot {
-        SessionAttachSnapshotPayload::Inline { snapshot } => snapshot.pending_interactions,
-        SessionAttachSnapshotPayload::Chunk { .. } => Vec::new(),
+    let (pending_interactions, active_workflows) = match attached.snapshot {
+        SessionAttachSnapshotPayload::Inline { snapshot } => {
+            (snapshot.pending_interactions, snapshot.active_workflows)
+        }
+        SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), Vec::new()),
     };
     let _ = events.send(AppEvent::SessionAttached {
         session_id: session_id.to_owned(),
         subscription_id: attached.subscription_id,
         pending_interactions,
+        active_workflows,
     });
     Ok(())
 }

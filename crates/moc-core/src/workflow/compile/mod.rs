@@ -215,6 +215,12 @@ pub struct CompileOptions<'a> {
     pub site_prefix: Option<String>,
     /// 模型目录解析器；提供时启用 UNKNOWN_MODEL（SaveWorkflow 不提供）。
     pub model_exists: Option<&'a dyn Fn(&str) -> bool>,
+    /// 顶层默认覆盖的 phase 名（hole-fill 继承所在 phase，不再人工前置 runtime `phase()` 语句）。
+    pub default_phase: Option<String>,
+    /// 允许未解析的自由变量（hole-fill 闭包引用外层脚本绑定），同时继续封禁已知非确定/宿主全局。
+    pub allow_free_vars: bool,
+    /// 允许 phase 不含 ask/world.run（hole-fill 可能只返回计算值）。
+    pub allow_empty_phase: bool,
 }
 
 /// 编译入口：脚本体为 async 函数体（允许顶层 await 与 `return`；禁 import/export/declare）。

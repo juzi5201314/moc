@@ -63,10 +63,24 @@ impl WorkflowManager {
             "amend" => RunMode::Amend,
             _ => RunMode::Fresh,
         };
-        let journal = FileJournal::open(&dir)
+        let prior_dir = if mode == RunMode::Amend {
+            meta.resumed_from
+                .as_deref()
+                .map(|id| self.run_dir(id))
+                .transpose()?
+        } else {
+            None
+        };
+        let journal = FileJournal::open_with_prior(&dir, prior_dir.as_deref())
             .map_err(|e| CoreError::Session(format!("failed to open journal: {e}")))?;
+        let ceiling = self.inner.config.read().workflow.max_concurrency_ceiling;
+        let max_concurrency = if meta.max_concurrency > 0 {
+            meta.max_concurrency.min(ceiling)
+        } else {
+            ceiling
+        };
         let config = EngineConfig {
-            max_concurrency: self.inner.config.read().workflow.max_concurrency_ceiling,
+            max_concurrency,
             label: meta.title.clone(),
             mode,
             resumed_from: meta.resumed_from.clone(),
@@ -89,6 +103,16 @@ impl WorkflowManager {
                 );
             }
         });
+        let prior_reports_count = if mode == RunMode::Resume {
+            meta.reports.len()
+        } else {
+            0
+        };
+        let initial_usage = if mode == RunMode::Resume && meta.usage.is_object() {
+            meta.usage.clone()
+        } else {
+            json!({})
+        };
         let handle = Arc::new(RunHandle {
             id: run_id.clone(),
             dir: dir.clone(),
@@ -96,10 +120,12 @@ impl WorkflowManager {
             view: Mutex::new(RunView {
                 phases: Vec::new(),
                 roles: Vec::new(),
-                usage: json!({}),
+                usage: initial_usage,
                 terminal: None,
+                terminal_persisted: false,
                 actor_sessions: HashMap::new(),
-                actor_first_sent: std::collections::HashSet::new(),
+                prior_reports_count,
+                report_cursor: 0,
             }),
             engine: Mutex::new(engine),
             publish_lock: Mutex::new(()),
@@ -125,6 +151,12 @@ impl WorkflowManager {
                 }
             }
         }
+        self.emit(
+            &handle,
+            moc_protocol::WorkflowEvent::RunStatus {
+                status: moc_protocol::WorkflowRunStatus::Running,
+            },
+        );
         let manager = Arc::clone(self);
         let handle2 = Arc::clone(&handle);
         self.spawn_run(Arc::clone(&handle), async move {
@@ -196,7 +228,11 @@ impl WorkflowManager {
                 moc_i18n::t!("core.err.workflow_run_not_running", id = run_id).into_owned(),
             ));
         };
-        self.cancel_run(&handle, "E_STOPPED");
+        self.cancel_run(
+            &handle,
+            "E_STOPPED",
+            crate::workflow::engine::StopReason::User,
+        );
         // 终态落盘在 run_loop 异步完成；summary 先按已记录的终态投影。
         let mut meta = handle.meta.lock().clone();
         if let Some(terminal) = handle.view.lock().terminal.clone() {
@@ -209,7 +245,11 @@ impl WorkflowManager {
     pub async fn shutdown(self: &Arc<Self>) {
         let handles: Vec<_> = self.runs.lock().values().cloned().collect();
         for handle in &handles {
-            self.cancel_run(handle, "E_SHUTDOWN");
+            self.cancel_run(
+                handle,
+                "E_SHUTDOWN",
+                crate::workflow::engine::StopReason::Interrupted,
+            );
         }
         // 全部任务共用一个超时，避免单个 worker 卡死或逐个超时拖住卸载。
         let wait = async {
@@ -232,8 +272,13 @@ impl WorkflowManager {
         }
     }
 
-    fn cancel_run(self: &Arc<Self>, handle: &Arc<RunHandle>, code: &str) {
-        let actions = handle.engine.lock().cancel(code);
+    fn cancel_run(
+        self: &Arc<Self>,
+        handle: &Arc<RunHandle>,
+        code: &str,
+        reason: crate::workflow::engine::StopReason,
+    ) {
+        let actions = handle.engine.lock().cancel_with_reason(code, reason);
         // 先发布终态再唤醒取消令牌，避免 run_loop 将主动关闭误判为 worker 崩溃。
         self.apply_actions(handle, actions);
         handle.cancel.cancel();
@@ -242,33 +287,55 @@ impl WorkflowManager {
             .send(WorkflowHostMessage::Cancel { code: code.into() });
     }
 
-    /// `workflow_set_role_model`：run 中生效（写 meta + journal 之外的覆盖表）。
+    /// `workflow_set_role_model`：run 中生效（写 meta + 同步实时视图并发射 NodeUpdated）。
     pub fn set_role_model(
         &self,
         run_id: &str,
         role_id: &str,
         model: &str,
     ) -> Result<(), CoreError> {
-        if let Some(handle) = self.runs.lock().get(run_id) {
-            let mut meta = handle.meta.lock();
-            if model == "inherit" {
-                meta.role_models.remove(role_id);
-            } else {
-                meta.role_models
-                    .insert(role_id.to_string(), model.to_string());
-            }
-            let dir = handle.dir.clone();
-            drop(meta);
-            let meta = handle.meta.lock().clone();
+        let clear = model.is_empty() || model == "inherit";
+        let normalized = if clear { "inherit" } else { model };
+        if let Some(handle) = self.runs.lock().get(run_id).cloned() {
+            let meta_snapshot = {
+                let mut meta = handle.meta.lock();
+                if clear {
+                    meta.role_models.remove(role_id);
+                } else {
+                    meta.role_models
+                        .insert(role_id.to_string(), model.to_string());
+                }
+                meta.clone()
+            };
             let _ = std::fs::write(
-                dir.join("run.json"),
-                serde_json::to_vec_pretty(&meta).unwrap_or_default(),
+                handle.dir.join("run.json"),
+                serde_json::to_vec_pretty(&meta_snapshot).unwrap_or_default(),
             );
+            // 同步更新 view.roles 中对应 role 的显示模型并广播 NodeUpdated。
+            let node_event = {
+                let mut view = handle.view.lock();
+                let mut changed = false;
+                for role in &mut view.roles {
+                    if role.role_id == role_id
+                        || role
+                            .role_id
+                            .strip_prefix(role_id)
+                            .is_some_and(|rest| rest.starts_with('#'))
+                    {
+                        role.model = if clear { None } else { Some(model.to_string()) };
+                        changed = true;
+                    }
+                }
+                changed.then(|| super::node_update(&view)).flatten()
+            };
+            if let Some(event) = node_event {
+                self.emit(&handle, event);
+            }
             return Ok(());
         }
         let dir = self.run_dir(run_id)?;
         if let Ok(mut meta) = read_run_meta(&dir) {
-            if model == "inherit" {
+            if clear {
                 meta.role_models.remove(role_id);
             } else {
                 meta.role_models
@@ -287,7 +354,7 @@ impl WorkflowManager {
                     .lock()
                     .entry(run_id.to_string())
                     .or_default()
-                    .insert(role_id.to_string(), model.to_string());
+                    .insert(role_id.to_string(), normalized.to_string());
             }
             return Ok(());
         }
@@ -298,7 +365,7 @@ impl WorkflowManager {
                 .lock()
                 .entry(run_id.to_string())
                 .or_default()
-                .insert(role_id.to_string(), model.to_string());
+                .insert(role_id.to_string(), normalized.to_string());
             return Ok(());
         }
         Err(CoreError::Session(format!(
@@ -309,6 +376,52 @@ impl WorkflowManager {
     /// 丢弃 run 的待合并 role 覆盖（launch 审批被 Reject 后不留孤儿条目）。
     pub fn drop_pending_role_models(&self, run_id: &str) {
         self.pending_role_models.lock().remove(run_id);
+    }
+
+    /// hole-fill 审批通过后将新增命令与 ask<T> schema 合入运行中 run 的元数据（供 resume 与运行时查阅）。
+    pub fn merge_hole_plan(
+        &self,
+        run_id: &str,
+        new_commands: &[String],
+        schemas: &[(String, serde_json::Value)],
+    ) {
+        let Some(handle) = self.runs.lock().get(run_id).cloned() else {
+            return;
+        };
+        let meta_snapshot = {
+            let mut meta = handle.meta.lock();
+            for cmd in new_commands {
+                if !meta.commands.contains(cmd) {
+                    meta.commands.push(cmd.clone());
+                }
+            }
+            if !schemas.is_empty() {
+                if !meta.plan.is_object() {
+                    meta.plan = json!({});
+                }
+                let arr = meta
+                    .plan
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("schemas")
+                    .or_insert_with(|| json!([]));
+                if let Some(list) = arr.as_array_mut() {
+                    for (site_id, schema) in schemas {
+                        if !list
+                            .iter()
+                            .any(|pair| pair.get(0).and_then(|v| v.as_str()) == Some(site_id))
+                        {
+                            list.push(json!([site_id, schema]));
+                        }
+                    }
+                }
+            }
+            meta.clone()
+        };
+        let _ = std::fs::write(
+            handle.dir.join("run.json"),
+            serde_json::to_vec_pretty(&meta_snapshot).unwrap_or_default(),
+        );
     }
 
     /// resume 准备：只允许 stopped run；读草稿编译；改过的草稿不得引入
@@ -354,6 +467,9 @@ impl WorkflowManager {
             )));
         }
         meta.status = "running".into();
+        meta.stop_reason = None;
+        meta.finished_at_ms = None;
+        meta.error = None;
         meta.mode = "resume".into();
         Ok((meta, compiled))
     }

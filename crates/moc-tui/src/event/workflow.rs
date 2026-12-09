@@ -7,6 +7,37 @@ use crate::modal::Modal;
 use crate::protocol::AppEvent;
 use crate::protocol::EmbeddedConnection;
 
+/// 审批请求入队/弹窗（按 request_id 去重，供实时事件与 session/attach 恢复共用）。
+pub(super) fn enqueue_workflow_approval(
+    app: &mut App,
+    request: Box<moc_protocol::methods::WorkflowApproval>,
+) {
+    let dup_modal = matches!(
+        app.modal.as_ref(),
+        Some(Modal::WorkflowApproval { state }) if state.request.request_id == request.request_id
+    );
+    let dup_parked = app
+        .workflow
+        .parked_approval
+        .as_ref()
+        .is_some_and(|s| s.request.request_id == request.request_id);
+    let dup_queued = app
+        .workflow
+        .queued_approvals
+        .iter()
+        .any(|a| a.request_id == request.request_id);
+    if dup_modal || dup_parked || dup_queued {
+        return;
+    }
+    if app.modal.is_some() {
+        app.workflow.queued_approvals.push_back(request);
+    } else {
+        app.set_modal(Some(Modal::WorkflowApproval {
+            state: Box::new(crate::workflow::WorkflowApprovalState::new(request)),
+        }));
+    }
+}
+
 /// workflow 事件：审批弹窗（modal 占用时退化为胶囊计数）、run 面板实时投影、
 /// 活跃 run 胶囊与终态通知。
 pub(super) fn apply_workflow_update(
@@ -19,13 +50,7 @@ pub(super) fn apply_workflow_update(
         E::ApprovalRequested { request } => {
             // modal 占用时完整载荷进队列（丢载荷该 run 的审批永远到不了，run 挂死）；
             // 空档时直接弹窗。
-            if app.modal.is_some() {
-                app.workflow.queued_approvals.push_back(request);
-            } else {
-                app.set_modal(Some(Modal::WorkflowApproval {
-                    state: Box::new(crate::workflow::WorkflowApprovalState::new(request)),
-                }));
-            }
+            enqueue_workflow_approval(app, request);
         }
         E::ApprovalResolved { request_id, .. } => {
             app.workflow
@@ -95,18 +120,34 @@ pub(super) fn apply_workflow_update(
                 state.log_line(format!("[{level}] {message}"));
             }
         }
-        E::Report { item, .. } => {
+        E::Report { item, artifact_id } => {
             if let Some(Modal::WorkflowRun { state }) = app.modal.as_mut()
                 && state.run_id == run_id
             {
-                state.reports.push(item);
+                // 与快照 reports 条目同形（{"item": ..., "artifact_id": ...}），
+                // 让 table/metrics/board/chart 预设产物实时刷新。
+                let mut entry = serde_json::json!({ "item": item });
+                if let Some(id) = artifact_id {
+                    entry["artifact_id"] = serde_json::json!(id);
+                }
+                state.reports.push(entry);
             }
         }
         E::Artifact { artifact } => {
             if let Some(Modal::WorkflowRun { state }) = app.modal.as_mut()
                 && state.run_id == run_id
             {
-                state.artifacts.push(artifact);
+                let aid = artifact.get("artifact_id").and_then(|v| v.as_str());
+                let member = artifact.get("member").and_then(|v| v.as_str());
+                let version = artifact.get("version").and_then(|v| v.as_u64());
+                let dup = state.artifacts.iter().any(|existing| {
+                    existing.get("artifact_id").and_then(|v| v.as_str()) == aid
+                        && existing.get("member").and_then(|v| v.as_str()) == member
+                        && existing.get("version").and_then(|v| v.as_u64()) == version
+                });
+                if !dup {
+                    state.artifacts.push(artifact);
+                }
             }
         }
         E::HoleOpened { name, prompt, .. } => {

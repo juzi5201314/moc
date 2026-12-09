@@ -122,10 +122,19 @@ pub struct FileJournal {
 impl FileJournal {
     /// 打开（创建）run_dir/journal.jsonl；读取已有记录作重放源。
     pub fn open(run_dir: &Path) -> std::io::Result<Self> {
+        Self::open_with_prior(run_dir, None)
+    }
+
+    /// 打开（创建）`run_dir/journal.jsonl`；当提供 `prior_dir`（Amend 模式）时，
+    /// 从 `prior_dir/journal.jsonl` 只读加载重放/导入源，写入仍只追加到 `run_dir`。
+    pub fn open_with_prior(run_dir: &Path, prior_dir: Option<&Path>) -> std::io::Result<Self> {
         std::fs::create_dir_all(run_dir)?;
         let path = run_dir.join("journal.jsonl");
-        let prior = if path.exists() {
-            let reader = BufReader::new(File::open(&path)?);
+        let source_path = prior_dir
+            .map(|dir| dir.join("journal.jsonl"))
+            .unwrap_or_else(|| path.clone());
+        let prior = if source_path.exists() {
+            let reader = BufReader::new(File::open(&source_path)?);
             let mut records = Vec::new();
             for line in reader.lines() {
                 let line = line?;

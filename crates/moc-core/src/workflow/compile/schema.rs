@@ -21,11 +21,7 @@ pub(super) fn synthesize(
 ) -> Result<Value, String> {
     let mut defs: BTreeMap<String, Value> = BTreeMap::new();
     let mut visiting: BTreeSet<String> = BTreeSet::new();
-    for (name, decl) in decls {
-        let schema = decl_schema(*decl, decls, source, &mut defs, &mut visiting, name)?;
-        defs.insert(name.clone(), schema);
-    }
-    let schema = type_schema(ty, decls, source, &mut defs, &mut BTreeSet::new())?;
+    let schema = type_schema(ty, decls, source, &mut defs, &mut visiting)?;
     if let Value::Object(mut obj) = schema {
         if !defs.is_empty() {
             obj.insert(
@@ -41,25 +37,25 @@ pub(super) fn synthesize(
     Ok(json!({"allOf": [schema], "$defs": defs}))
 }
 
-fn decl_schema(
+fn ensure_decl_schema(
+    name: &str,
     decl: TypeDecl<'_>,
     decls: &std::collections::HashMap<String, TypeDecl<'_>>,
     source: &str,
     defs: &mut BTreeMap<String, Value>,
     visiting: &mut BTreeSet<String>,
-    name: &str,
-) -> Result<Value, String> {
-    if !visiting.insert(name.to_string()) {
-        return Err(format!(
-            "recursive type reference through `{name}` is not representable"
-        ));
+) -> Result<(), String> {
+    if defs.contains_key(name) || !visiting.insert(name.to_string()) {
+        // 已合成或正在合成（递归接口通过 $ref 自引用，合法 JSON Schema）。
+        return Ok(());
     }
     let schema = match decl {
         TypeDecl::Interface(d) => interface_schema(d, decls, source, defs, visiting)?,
         TypeDecl::Alias(d) => type_schema(&d.type_annotation, decls, source, defs, visiting)?,
     };
     visiting.remove(name);
-    Ok(schema)
+    defs.insert(name.to_string(), schema);
+    Ok(())
 }
 
 fn interface_schema(
@@ -265,7 +261,8 @@ fn type_schema(
                 }
                 _ => {}
             }
-            if decls.contains_key(name) {
+            if let Some(decl) = decls.get(name) {
+                ensure_decl_schema(name, *decl, decls, source, defs, visiting)?;
                 Ok(json!({"$ref": format!("#/$defs/{name}")}))
             } else {
                 Err(format!(
@@ -314,7 +311,7 @@ fn union_schema(
             _ => variants.push(type_schema(ty, decls, source, defs, visiting)?),
         }
     }
-    if !enum_values.is_empty() && variants.is_empty() {
+    if !enum_values.is_empty() && variants.is_empty() && !has_null {
         return Ok(json!({"enum": enum_values}));
     }
     if !enum_values.is_empty() {
@@ -345,7 +342,7 @@ fn jsdoc_text(span: oxc_span::Span, source: &str) -> Option<String> {
     let before = source[..span.start as usize].trim_end();
     let start = before.rfind("/**")?;
     let end = before.rfind("*/")?;
-    if end < start {
+    if end < start + 3 {
         return None;
     }
     let raw = &before[start + 3..end];

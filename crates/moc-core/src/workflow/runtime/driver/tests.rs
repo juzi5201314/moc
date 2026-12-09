@@ -391,6 +391,7 @@ fn resolve_actor_model_ordering() {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
+        max_concurrency: 0,
         subagent_model: Some("sub-m".into()),
         session_model: Some("sess-m".into()),
         result: None,

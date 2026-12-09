@@ -175,47 +175,57 @@ impl WorkflowDriver {
             let meta = self.run.meta.lock();
             resolve_actor_model(&meta, actor_site_id, *actor_ordinal, persona)
         };
-        let child_id = match existing {
-            Some(id) => id,
-            None => match self
-                .spawn_actor(context, instructions, schema, &model, persona)
-                .await
-            {
-                Ok(id) => {
-                    self.run.engine.lock().actor_session_created(
-                        actor_site_id,
-                        *actor_ordinal,
-                        &id,
-                    );
+        let effective_schema = structured_schema(schema);
+        let (child_id, spawned_now) = match existing {
+            Some(id) => (id, false),
+            None => match context {
+                // Resume 时复用 journal 已记录的子会话，不重复 spawn 孤儿会话。
+                ActorContext::Existing { child_session_id }
+                    if self.inner.sessions.get(child_session_id).await.is_ok() =>
+                {
                     self.run
                         .view
                         .lock()
                         .actor_sessions
-                        .insert(actor_key.clone(), id.clone());
-                    id
+                        .insert(actor_key.clone(), child_session_id.clone());
+                    (child_session_id.clone(), false)
                 }
-                Err(outcome) => return outcome,
+                _ => {
+                    let spawn_ctx = match context {
+                        ActorContext::Existing { .. } => &ActorContext::Fresh,
+                        other => other,
+                    };
+                    match self
+                        .spawn_actor(spawn_ctx, instructions, &effective_schema, &model, persona)
+                        .await
+                    {
+                        Ok(id) => {
+                            self.run.engine.lock().actor_session_created(
+                                actor_site_id,
+                                *actor_ordinal,
+                                &id,
+                            );
+                            self.run
+                                .view
+                                .lock()
+                                .actor_sessions
+                                .insert(actor_key.clone(), id.clone());
+                            (id, true)
+                        }
+                        Err(outcome) => return outcome,
+                    }
+                }
             },
         };
-        // 会话已存在 → message + wait；首 ask 已随 spawn 发出时跳过 message。
-        let first = matches!(context, ActorContext::Fresh | ActorContext::SeedFrom { .. })
-            && self
-                .run
-                .view
-                .lock()
-                .actor_first_sent
-                .insert(actor_key.clone());
         let max_repairs = self.inner.config.read().workflow.ask_max_repairs;
         // 用量差分：本 ask（含 schema 修复重试）在子会话累计用量上的增量；费用按
         // actor 解析模型的 per-million 定价折算。
         let pricing = self
-            .inner
-            .project_config(std::path::Path::new(&self.run.cwd))
-            .ok()
-            .and_then(|config| config.resolve_model(&model).ok())
+            .resolve_model_for_child(&model)
+            .await
             .and_then(|m| m.pricing);
         let usage_before = self.child_usage(&child_id).await;
-        let mut text = if first {
+        let mut text = if spawned_now {
             None
         } else {
             Some(instructions.clone())
@@ -223,51 +233,75 @@ impl WorkflowDriver {
         for attempt in 0..=max_repairs {
             let send_text = text
                 .take()
-                .or_else(|| (attempt > 0 || !first).then(|| instructions.clone()));
-            if let Some(text) = send_text
-                && let Err(e) = crate::agents::message_workflow(
-                    Arc::clone(&self.inner),
-                    self.run.capabilities.clone(),
-                    self.session_id.clone(),
-                    &self.run.id,
-                    child_id.clone(),
-                    text,
-                )
-                .await
-            {
-                return DriverOutcome::Failed {
-                    code: "E_ACTOR".into(),
-                    message: format!("failed to deliver message to actor: {e}"),
+                .or_else(|| (attempt > 0 || !spawned_now).then(|| instructions.clone()));
+            if let Some(msg) = send_text {
+                let latest_model = {
+                    let meta = self.run.meta.lock();
+                    resolve_actor_model(&meta, actor_site_id, *actor_ordinal, persona)
                 };
+                self.sync_actor_before_message(&child_id, &latest_model, &effective_schema)
+                    .await;
+                if let Err(outcome) = self.deliver_workflow_message(&child_id, msg).await {
+                    return outcome;
+                }
             }
-            let result = crate::agents::wait(
+            let entry = match crate::agents::wait_workflow_actor(
                 &self.inner,
                 &self.session_id,
-                Some(vec![child_id.clone()]),
-                None,
-                None,
+                &child_id,
                 &self.run.cancel,
             )
-            .await;
-            let Ok(result) = result else {
+            .await
+            {
+                Ok(entry) => entry,
+                Err(e) => {
+                    return DriverOutcome::Failed {
+                        code: "E_ACTOR".into(),
+                        message: format!("failed while waiting for actor: {e}"),
+                    };
+                }
+            };
+            if self.run.cancel.is_cancelled()
+                || entry.status == moc_protocol::methods::AgentStatus::Stopped
+            {
+                return DriverOutcome::Failed {
+                    code: "E_CANCELLED".into(),
+                    message: "workflow actor cancelled".into(),
+                };
+            }
+            if entry.status == moc_protocol::methods::AgentStatus::Failed {
+                let detail = entry
+                    .message
+                    .as_ref()
+                    .map(|m| m.text())
+                    .filter(|t| !t.trim().is_empty())
+                    .or_else(|| entry.finish_reason.map(|r| format!("{r:?}")))
+                    .unwrap_or_else(|| "actor turn failed".into());
                 return DriverOutcome::Failed {
                     code: "E_ACTOR".into(),
-                    message: format!("failed while waiting for actor: {}", result.unwrap_err()),
+                    message: detail,
                 };
+            }
+            // 交付值：schema 化的优先取 structured_result，兼容模型把 JSON 放进报告文本；
+            // 纯文本 ask 取 yield 报告。
+            let value = if effective_schema.is_some() {
+                entry
+                    .structured_result
+                    .clone()
+                    .filter(|v| !v.is_null())
+                    .or_else(|| {
+                        entry
+                            .message
+                            .as_ref()
+                            .and_then(|m| serde_json::from_str::<Value>(m.text().trim()).ok())
+                    })
+            } else {
+                entry
+                    .structured_result
+                    .clone()
+                    .filter(|v| !v.is_null())
+                    .or_else(|| entry.message.as_ref().map(|m| Value::String(m.text())))
             };
-            let Some(entry) = result.agents.first() else {
-                return DriverOutcome::Failed {
-                    code: "E_ACTOR".into(),
-                    message: "actor session unreachable".into(),
-                };
-            };
-            // 交付值：schema 化的取 structured_result（Null 视为未交付）；自由
-            // 文本交付取 yield 报告。
-            let value = entry
-                .structured_result
-                .clone()
-                .filter(|v| !v.is_null())
-                .or_else(|| entry.message.as_ref().map(|m| Value::String(m.text())));
             let usage = usage_diff(
                 &self.child_usage(&child_id).await,
                 &usage_before,
@@ -276,13 +310,13 @@ impl WorkflowDriver {
             // 交付统计子会话 transcript 的 User 消息数（SeedFrom 截断点；
             // schema 修复重试也占 user 位）。
             let user_turns = self.child_user_turns(&child_id).await;
-            match (&schema, &value) {
-                (Some(schema), Some(v)) if schema_ok(schema, v) => {
+            match (&effective_schema, &value) {
+                (Some(target_schema), Some(v)) if schema_ok(target_schema, v) => {
                     return DriverOutcome::Completed(
                         json!({"value": v, "usage": usage, "user_turns": user_turns}),
                     );
                 }
-                (Some(schema), _) => {
+                (Some(target_schema), _) => {
                     if attempt == max_repairs {
                         return DriverOutcome::Failed {
                             code: "E_SCHEMA".into(),
@@ -291,18 +325,128 @@ impl WorkflowDriver {
                         };
                     }
                     text = Some(format!(
-                        "Previous reply failed output_schema validation. Return ONLY JSON matching:\n{}",
-                        serde_json::to_string_pretty(schema).unwrap_or_default()
+                        "Your previous reply did not satisfy output_schema. Call `yield` with a `result` JSON value strictly matching:\n{}",
+                        serde_json::to_string_pretty(target_schema).unwrap_or_default()
                     ));
                 }
                 (None, _) => {
+                    let final_val = if schema.is_some() {
+                        match value {
+                            Some(Value::String(s)) => Value::String(s),
+                            Some(other) => Value::String(other.to_string()),
+                            None => Value::String(String::new()),
+                        }
+                    } else {
+                        value.unwrap_or(Value::Null)
+                    };
                     return DriverOutcome::Completed(json!({
-                        "value": value.unwrap_or(Value::Null),
+                        "value": final_val,
                         "usage": usage,
                         "user_turns": user_turns,
                     }));
                 }
             }
+        }
+        unreachable!()
+    }
+
+    async fn resolve_model_for_child(&self, model: &str) -> Option<crate::ResolvedModel> {
+        let config = self
+            .inner
+            .project_config(std::path::Path::new(&self.run.cwd))
+            .ok()?;
+        let selector = if model == "inherit" {
+            let parent = self.inner.sessions.get(&self.session_id).await.ok()?;
+            let m = parent.state.lock().await.model.clone();
+            m
+        } else {
+            model.to_owned()
+        };
+        config.resolve_model(&selector).ok()
+    }
+
+    /// 续问/修复前同步子会话的 `output_schema` 与最新角色模型，避免同一 actor 混用
+    /// 纯文本与结构化 ask 或中途改模型不生效。
+    async fn sync_actor_before_message(
+        &self,
+        child_id: &str,
+        model: &str,
+        effective_schema: &Option<Value>,
+    ) {
+        self.inner.runtime(child_id).await.wait_agent_finish().await;
+        if let Ok(record) = self.inner.sessions.get(child_id).await {
+            let current_model = {
+                let mut state = record.state.lock().await;
+                if let Some(meta) = state.agent.as_mut() {
+                    meta.output_schema = effective_schema.clone();
+                }
+                state.model.clone()
+            };
+            if let Some(resolved) = self.resolve_model_for_child(model).await {
+                let target = resolved.actual_selector().to_owned();
+                if target != current_model {
+                    let _ = self.inner.sessions.set_model(child_id, target).await;
+                }
+            }
+        }
+    }
+
+    /// 向已有子 actor 投递消息并检查回执；若命中上一轮「正在收尾」窗口则待落定后重试一次。
+    async fn deliver_workflow_message(
+        &self,
+        child_id: &str,
+        msg: String,
+    ) -> Result<(), DriverOutcome> {
+        self.inner.runtime(child_id).await.wait_agent_finish().await;
+        for retry in 0..2 {
+            let res = crate::agents::message_workflow(
+                Arc::clone(&self.inner),
+                self.run.capabilities.clone(),
+                self.session_id.clone(),
+                &self.run.id,
+                child_id.to_owned(),
+                msg.clone(),
+            )
+            .await
+            .map_err(|e| DriverOutcome::Failed {
+                code: "E_ACTOR".into(),
+                message: format!("failed to deliver message to actor: {e}"),
+            })?;
+            let failed = res
+                .receipts
+                .first()
+                .filter(|r| r.outcome == moc_protocol::methods::AgentMessageOutcome::Failed);
+            let Some(receipt) = failed else {
+                return Ok(());
+            };
+            if retry == 0
+                && !self.run.cancel.is_cancelled()
+                && self
+                    .inner
+                    .agents
+                    .lock()
+                    .await
+                    .items
+                    .get(child_id)
+                    .is_some_and(|rt| crate::agents::live(rt.info.status))
+            {
+                let _ = crate::agents::wait_workflow_actor(
+                    &self.inner,
+                    &self.session_id,
+                    child_id,
+                    &self.run.cancel,
+                )
+                .await;
+                self.inner.runtime(child_id).await.wait_agent_finish().await;
+                continue;
+            }
+            return Err(DriverOutcome::Failed {
+                code: "E_ACTOR".into(),
+                message: receipt
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "failed to deliver message to actor".into()),
+            });
         }
         unreachable!()
     }
@@ -657,6 +801,18 @@ use world::workspace_file;
 pub(crate) use world::world_read_impl;
 pub(crate) use world::world_run_impl;
 
+/// 纯文本 `ask()` 的默认 `{"type": "string"}` 不开启子会话结构化 `output_schema`，
+/// 避免子代理以普通 `yield({ report })` 交付时被拒绝。
+fn structured_schema(schema: &Option<Value>) -> Option<Value> {
+    let s = schema.as_ref()?;
+    if s.as_object()
+        .is_some_and(|m| m.len() == 1 && m.get("type").and_then(|v| v.as_str()) == Some("string"))
+    {
+        return None;
+    }
+    Some(s.clone())
+}
+
 fn schema_ok(schema: &Value, value: &Value) -> bool {
     jsonschema::validator_for(schema)
         .map(|v| v.is_valid(value))
@@ -755,6 +911,9 @@ fn content_type_of(path: &std::path::Path) -> &'static str {
 /// SeedFrom 截断点：跳过 header，保留到第 `user_turns` 个 user 消息所属回合结束
 ///（即第 user_turns+1 个 user 消息之前；不足则取全部）。
 fn transcript_prefix(entries: &[Entry], asks: u32) -> Vec<Entry> {
+    if asks == 0 || entries.len() <= 1 {
+        return Vec::new();
+    }
     let mut seen = 0u32;
     let mut end = entries.len();
     for (i, entry) in entries.iter().enumerate().skip(1) {

@@ -57,4 +57,35 @@ describe("layoutPhases", () => {
     expect(info.hole).toBe(false);
     expect(phaseNodeInfo(PLAN.phases[2], PLAN).hole).toBe(true);
   });
+
+  it("真实编译器输出：phase id 边、world-run# 计数与跨 phase role(ask_sites)", () => {
+    const compiledPlan = {
+      phases: [
+        { id: "plan", name: "plan", kind: "phase", sites: ["actor#1", "ask#1"] },
+        { id: "build", name: "build", kind: "phase", sites: ["ask#2", "world-run#1"] },
+        { id: "review", name: "review", kind: "phase", sites: ["ask#3"] },
+      ],
+      edges: [
+        { from: "plan", to: "build", kind: "order" },
+        { from: "build", to: "review", kind: "data" },
+        { from: "review", to: "build", kind: "back" },
+      ],
+      roles: [
+        {
+          role_id: "actor#1",
+          name_pattern: "engineer",
+          ask_sites: ["ask#1", "ask#2", "ask#3"],
+        },
+      ],
+    };
+    const { layers, edges } = layoutPhases(compiledPlan);
+    expect(layers.map((l) => l.map((n) => n.id))).toEqual([["plan"], ["build"], ["review"]]);
+    expect(edges).toContainEqual({ from: "plan", to: "build", kind: "order" });
+    expect(edges).toContainEqual({ from: "build", to: "review", kind: "data" });
+    expect(edges).toContainEqual({ from: "review", to: "build", kind: "back" });
+    const buildInfo = phaseNodeInfo(compiledPlan.phases[1], compiledPlan);
+    expect(buildInfo.roles).toEqual(["engineer"]);
+    expect(buildInfo.asks).toBe(1);
+    expect(buildInfo.worlds).toBe(1);
+  });
 });

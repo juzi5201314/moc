@@ -11,14 +11,18 @@ use ratatui::text::Span;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// phase 分层：返回每层 phase id（按最长路径；回边/order 边与 data 边都入图，
-/// 但只 data 边决定层次——order 边画虚线）。
+/// phase 分层：返回每层 phase id（按最长路径；支持编译器直接发出的 phase id 边，
+/// 也兼容 site id 边；回边不参与拓扑分层，避免循环把整张图压回第 0 层）。
 pub fn phase_layers(plan: &Value) -> Vec<Vec<String>> {
     let phases = plan
         .get("phases")
         .and_then(|p| p.as_array())
         .cloned()
         .unwrap_or_default();
+    let phase_ids: std::collections::BTreeSet<String> = phases
+        .iter()
+        .filter_map(|p| p.get("id").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
     // site → phase id。
     let mut site_phase: BTreeMap<String, String> = BTreeMap::new();
     for phase in &phases {
@@ -38,8 +42,14 @@ pub fn phase_layers(plan: &Value) -> Vec<Vec<String>> {
             }
         }
     }
-    // phase 级 data 边聚合。
-
+    let resolve_phase = |raw: &str| -> Option<String> {
+        if phase_ids.contains(raw) {
+            Some(raw.to_string())
+        } else {
+            site_phase.get(raw).cloned()
+        }
+    };
+    // phase 级前向边聚合（跳过 back 回边）。
     let mut edges: Vec<(String, String)> = Vec::new();
     for edge in plan
         .get("edges")
@@ -47,15 +57,16 @@ pub fn phase_layers(plan: &Value) -> Vec<Vec<String>> {
         .cloned()
         .unwrap_or_default()
     {
+        if edge.get("kind").and_then(|v| v.as_str()) == Some("back") {
+            continue;
+        }
         let (Some(from), Some(to)) = (
             edge.get("from").and_then(|v| v.as_str()),
             edge.get("to").and_then(|v| v.as_str()),
         ) else {
             continue;
         };
-        let (Some(from_phase), Some(to_phase)) =
-            (site_phase.get(from).cloned(), site_phase.get(to).cloned())
-        else {
+        let (Some(from_phase), Some(to_phase)) = (resolve_phase(from), resolve_phase(to)) else {
             continue;
         };
         if from_phase != to_phase {

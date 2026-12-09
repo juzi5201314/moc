@@ -917,3 +917,87 @@ fn resume_replay_registers_artifact_member() {
         "重放登记的 member 冲突应 errored"
     );
 }
+
+#[test]
+fn hole_fill_resume_and_amend_import_regressions() {
+    // 1) fill_hole 写入的 input_hash 与 HoleResolve 请求匹配，resume 重放不报 InputHashMismatch。
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(
+        Box::new(FileJournal::open(dir.path()).unwrap()),
+        EngineConfig {
+            max_concurrency: 4,
+            label: "hole-resume".into(),
+            mode: RunMode::Fresh,
+            resumed_from: None,
+        },
+    );
+    let hole_req = || EngineRequest::HoleResolve {
+        request_id: 1,
+        site_id: "hole#1".into(),
+    };
+    let _ = e.handle_step(step(vec![], vec![hole_req()], ScriptState::Running));
+    let filled_actions = e.fill_hole("hole#1", 0, "(async()=>\"ok\")".into());
+    assert!(filled_actions.iter().any(|a| matches!(
+        a,
+        EngineAction::Complete {
+            request_id: 1,
+            outcome: DriverOutcome::Completed(_)
+        }
+    )));
+    drop(e);
+
+    // 用同一目录 journal 以 Resume 启动，重放同一 hole 应零成本命中而非 InputHashMismatch。
+    let mut resumed = Engine::new(
+        Box::new(FileJournal::open(dir.path()).unwrap()),
+        EngineConfig {
+            max_concurrency: 4,
+            label: "hole-resume".into(),
+            mode: RunMode::Resume,
+            resumed_from: None,
+        },
+    );
+    let replay_actions = resumed.handle_step(step(vec![], vec![hole_req()], ScriptState::Running));
+    assert!(
+        replay_actions.iter().any(|a| matches!(
+            a,
+            EngineAction::Complete {
+                request_id: 1,
+                outcome: DriverOutcome::Completed(v)
+            } if v == &json!({"body": "(async()=>\"ok\")"})
+        )),
+        "resume 应直接重放已填的 hole：{replay_actions:?}"
+    );
+    assert!(
+        !replay_actions
+            .iter()
+            .any(|a| matches!(a, EngineAction::Finalized(_)))
+    );
+
+    // 2) Amend 首 ask 即分叉（consumed == 0）应使用 ActorContext::Fresh，而非 SeedFrom { user_turns: 0 }。
+    let persona_key = input_hash(&json!({}));
+    let prior = vec![
+        actor_record("actor#1", 0, "a", "prior-child"),
+        ask_record(
+            "ask#1",
+            0,
+            1,
+            "old-prompt",
+            "a",
+            &persona_key,
+            "prior-child",
+            1,
+            json!("old"),
+        ),
+    ];
+    let mut amended = engine(RunMode::Amend, prior);
+    let actions = amended.handle_step(step(
+        vec![actor_event("a")],
+        vec![ask_req(1, "ask#1", 1, "different-prompt")],
+        ScriptState::Running,
+    ));
+    let ctx = actions.iter().find_map(|a| match a {
+        EngineAction::Dispatch(DriverRequest::Ask { context, .. }) => Some(context),
+        _ => None,
+    });
+    assert_eq!(ctx, Some(&ActorContext::Fresh));
+}

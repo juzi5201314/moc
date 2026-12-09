@@ -200,4 +200,43 @@ describe("WorkflowApprovalDialog", () => {
     expect(getByText("Approve").hasAttribute("disabled")).toBe(true);
     expect(getByText("Reject").hasAttribute("disabled")).toBe(true);
   });
+
+  it("切换审批请求时重置上一条覆盖与拒绝态，hole_fill 展示待审脚本体", async () => {
+    const view = render(
+      <WorkflowApprovalDialog sessionId="s1" approval={approval} open onOpenChange={() => {}} />,
+    );
+    const pickers = view.getAllByText(/select|default/);
+    fireEvent.click(pickers[0]);
+    fireEvent.click(view.getByText("Reject"));
+    fireEvent.change(view.getByPlaceholderText(/Rejection feedback/), {
+      target: { value: "stale feedback" },
+    });
+
+    const nextApproval: WorkflowApproval = {
+      ...approval,
+      request_id: "req-2",
+      kind: "hole_fill",
+      script: 'return await world.run("ls", []);',
+      new_commands: ["ls"],
+    };
+    view.rerender(
+      <WorkflowApprovalDialog
+        sessionId="s1"
+        approval={nextApproval}
+        open
+        onOpenChange={() => {}}
+      />,
+    );
+    expect(view.getByRole("dialog").querySelector("[data-language='ts'] pre")?.textContent).toBe(
+      nextApproval.script,
+    );
+    fireEvent.click(view.getByText("Approve"));
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+    expect(approve.mock.calls[0][1]).toBe("req-2");
+    expect(approve.mock.calls[0][2]).toEqual({
+      action: "approve",
+      role_models: {},
+      model_ref_map: {},
+    });
+  });
 });

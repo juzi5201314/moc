@@ -139,11 +139,12 @@ impl Renderer {
                                 let _ = writeln!(out, "  +cmd {command}");
                             }
                         }
-                        let decision = workflow_decision_prompt(&mut out, state.input.clone());
-                        let client = self.0.lock().client.clone();
-                        if let Some((client, session_id)) =
-                            client.zip(self.0.lock().session_id.clone())
-                        {
+                        let input = state.input.clone();
+                        let client = state.client.clone();
+                        let session_id = state.session_id.clone();
+                        drop(state);
+                        let decision = workflow_decision_prompt(&mut out, input);
+                        if let Some((client, session_id)) = client.zip(session_id) {
                             let request_id = request.request_id.clone();
                             tokio::spawn(async move {
                                 let _ = client

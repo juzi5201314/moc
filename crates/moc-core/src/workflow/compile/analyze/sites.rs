@@ -106,7 +106,7 @@ impl<'a> Walker<'a> {
             Expression::FunctionExpression(f) => self.walk_function(f),
             Expression::ArrowFunctionExpression(f) => {
                 self.register_params_farrow(f);
-                let saved_phase = self.phase.take();
+                let saved_phase = self.phase.clone();
                 self.block_depth += 1;
                 self.walk_stmts(&f.body.statements);
                 self.block_depth -= 1;

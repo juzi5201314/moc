@@ -202,15 +202,19 @@ wf_tool!(
 // —— 实现 ——
 
 impl CreateWorkflowTool {
-    async fn run_create(&self, ctx: &ToolCtx, args: Value) -> Result<ToolOutcome, ToolError> {
+    async fn run_create(&self, ctx: &ToolCtx, mut args: Value) -> Result<ToolOutcome, ToolError> {
         let manager = activated(ctx).await?;
         // skill gate：saved 豁免（脚本已定稿），其余提交脚本的路径都要过。
+        let saved_name = args
+            .get("saved")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
         let source = match (
-            args.get("saved").and_then(|v| v.as_str()),
+            saved_name.as_deref(),
             args.get("script").and_then(|v| v.as_str()),
             args.get("path").and_then(|v| v.as_str()),
         ) {
-            (Some(saved), _, _) => load_saved(ctx, saved)?,
+            (Some(saved), _, _) => load_saved(ctx, saved, &mut args)?,
             (None, Some(script), _) => script.to_string(),
             (None, None, Some(path)) => read_script(ctx, path)?,
             _ => {
@@ -220,7 +224,7 @@ impl CreateWorkflowTool {
                 ));
             }
         };
-        if args.get("saved").is_none() {
+        if saved_name.is_none() {
             skill_gate(ctx)?;
         }
         launch_flow(ctx, &manager, source, args, "fresh", None).await
@@ -228,7 +232,7 @@ impl CreateWorkflowTool {
 }
 
 impl AmendWorkflowTool {
-    async fn run_amend(&self, ctx: &ToolCtx, args: Value) -> Result<ToolOutcome, ToolError> {
+    async fn run_amend(&self, ctx: &ToolCtx, mut args: Value) -> Result<ToolOutcome, ToolError> {
         let manager = activated(ctx).await?;
         let run_id = args
             .get("run_id")
@@ -236,6 +240,16 @@ impl AmendWorkflowTool {
             .map(str::to_string)
             .ok_or_else(|| ToolError::new("E_ARGS", "amend_workflow requires `run_id`"))?;
         let prior_dir = manager.run_dir(&run_id).map_err(tool_err)?;
+        if let Ok(prior_meta) = manager.meta(&run_id)
+            && let Some(obj) = args.as_object_mut()
+        {
+            if !obj.contains_key("args") && !prior_meta.args.is_null() {
+                obj.insert("args".into(), prior_meta.args);
+            }
+            if !obj.contains_key("max_concurrency") && prior_meta.max_concurrency > 0 {
+                obj.insert("max_concurrency".into(), json!(prior_meta.max_concurrency));
+            }
+        }
         let source = match (
             args.get("script").and_then(|v| v.as_str()),
             args.get("path").and_then(|v| v.as_str()),
@@ -316,15 +330,13 @@ impl FillHoleTool {
                     })
             })
             .unwrap_or_default();
-        let source = if phase.is_empty() {
-            body.to_string()
-        } else {
-            format!("phase({phase:?});\n{body}")
-        };
         let compiled = crate::workflow::compile::compile(
-            &source,
+            body,
             &crate::workflow::compile::CompileOptions {
                 site_prefix: Some(format!("hole@{hole}/")),
+                default_phase: (!phase.is_empty()).then_some(phase),
+                allow_free_vars: true,
+                allow_empty_phase: true,
                 ..Default::default()
             },
         );
@@ -369,13 +381,13 @@ impl FillHoleTool {
                         args: Value::Null,
                         max_concurrency: 0,
                         kind: moc_protocol::WorkflowApprovalKind::HoleFill,
-                        new_commands: Some(new_commands),
+                        new_commands: Some(new_commands.clone()),
                     };
                     let op = ctx.op.with_cancel(ctx.cancel.clone());
                     let decision = manager
                         .request_approval(&op, approval)
                         .await
-                        .map_err(|_| ToolError::new("E_CANCELLED", "approval cancelled"))?;
+                        .map_err(approval_err)?;
                     match decision {
                         moc_protocol::WorkflowDecision::Approve { .. } => {}
                         moc_protocol::WorkflowDecision::Reject { feedback } => {
@@ -386,6 +398,8 @@ impl FillHoleTool {
                         }
                     }
                 }
+                // 把 hole 体新批准命令与 ask<T> schema 合入当前 run 的 meta（运行期与重放共用）。
+                manager.merge_hole_plan(run_id, &new_commands, &c.plan.schemas);
                 // 交付降级体（guest evalFill 经 eval 运行）：包成函数表达式。
                 let filled = format!("(async()=>{{\n{}\n}})", c.lowered);
                 manager
@@ -603,7 +617,7 @@ async fn eval_loop(
     let start = WorkflowHostMessage::Start {
         request: WorkflowStartRequest {
             code: compiled.lowered.clone(),
-            args: Value::Null,
+            args: json!({}),
             run: WireRunInfo {
                 id: "eval".into(),
                 resumed_from: None,
@@ -780,6 +794,11 @@ async fn launch_flow(
         .iter()
         .map(|m| (m.ref_id.clone(), m.model_id.clone()))
         .collect();
+    let wf_args = args
+        .get("args")
+        .cloned()
+        .filter(|v| !v.is_null())
+        .unwrap_or_else(|| json!({}));
     let approval = moc_protocol::WorkflowApproval {
         request_id: manager.alloc_request_id("wf", &run_id),
         run_id: run_id.clone(),
@@ -789,7 +808,7 @@ async fn launch_flow(
             role_models,
             model_ref_map,
         },
-        args: args.get("args").cloned().unwrap_or(Value::Null),
+        args: wf_args.clone(),
         max_concurrency,
         kind: if mode == "amend" {
             moc_protocol::WorkflowApprovalKind::Amend
@@ -803,10 +822,10 @@ async fn launch_flow(
     let decision = manager
         .request_approval(&op, approval)
         .await
-        .map_err(|_| ToolError::new("E_CANCELLED", "approval cancelled"))?;
+        .map_err(approval_err)?;
     // 决策落地：TUI 回传完整 defaults、Web 只回传改动项——服务端统一只保留
     // 与 defaults 不同的条目（未改动的 role 不能被钉死，否则 persona.model /
-    // subagent_model / ref 重映射全部失效）；"inherit" 视为无覆盖。
+    // subagent_model / ref 重映射全部失效）；空串或 "inherit" 视为无覆盖。
     let (role_models, model_ref_map) = match decision {
         moc_protocol::WorkflowDecision::Approve {
             role_models,
@@ -815,12 +834,16 @@ async fn launch_flow(
             role_models
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|(k, v)| v != "inherit" && defaults.role_models.get(k) != Some(v))
+                .filter(|(k, v)| {
+                    !v.is_empty() && v != "inherit" && defaults.role_models.get(k) != Some(v)
+                })
                 .collect(),
             model_ref_map
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|(k, v)| v != "inherit" && defaults.model_ref_map.get(k) != Some(v))
+                .filter(|(k, v)| {
+                    !v.is_empty() && v != "inherit" && defaults.model_ref_map.get(k) != Some(v)
+                })
                 .collect(),
         ),
         moc_protocol::WorkflowDecision::Reject { feedback } => {
@@ -838,7 +861,8 @@ async fn launch_flow(
         stop_reason: None,
         title: state.session.title.clone(),
         plan: serde_json::to_value(&compiled.plan).unwrap_or_default(),
-        args: args.get("args").cloned().unwrap_or(Value::Null),
+        args: wf_args,
+        max_concurrency,
         commands: compiled
             .plan
             .commands
@@ -930,8 +954,8 @@ fn valid_saved_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-/// 读取 saved workflow（project → global），并校验/填 args 默认值。
-fn load_saved(ctx: &ToolCtx, name: &str) -> Result<String, ToolError> {
+/// 读取 saved workflow（project → global），并按 `<name>.json` 校验必填 args、填默认值。
+fn load_saved(ctx: &ToolCtx, name: &str, tool_args: &mut Value) -> Result<String, ToolError> {
     if !valid_saved_name(name) {
         return Err(ToolError::new(
             "E_ARGS",
@@ -944,14 +968,67 @@ fn load_saved(ctx: &ToolCtx, name: &str) -> Result<String, ToolError> {
     ] {
         let script = dir.join(format!("{name}.ts"));
         if script.exists() {
-            return std::fs::read_to_string(&script)
-                .map_err(|e| ToolError::new("E_IO", e.to_string()));
+            let source = std::fs::read_to_string(&script)
+                .map_err(|e| ToolError::new("E_IO", e.to_string()))?;
+            let meta_path = dir.join(format!("{name}.json"));
+            if let Ok(meta_text) = std::fs::read_to_string(&meta_path)
+                && let Ok(meta) = serde_json::from_str::<Value>(&meta_text)
+                && let Some(specs) = meta.get("args").and_then(|v| v.as_array())
+                && !specs.is_empty()
+            {
+                apply_saved_args(name, specs, tool_args)?;
+            }
+            return Ok(source);
         }
     }
     Err(ToolError::new(
         "E_NOT_FOUND",
         format!("saved workflow `{name}` not found"),
     ))
+}
+
+fn apply_saved_args(name: &str, specs: &[Value], tool_args: &mut Value) -> Result<(), ToolError> {
+    let Some(root) = tool_args.as_object_mut() else {
+        return Ok(());
+    };
+    let entry = root.entry("args").or_insert_with(|| json!({}));
+    if entry.is_null() {
+        *entry = json!({});
+    }
+    let Some(map) = entry.as_object_mut() else {
+        return Err(ToolError::new(
+            "E_ARGS",
+            format!("saved workflow `{name}` expects `args` to be an object"),
+        ));
+    };
+    for spec in specs {
+        let Some(key) = spec.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let missing = map.get(key).is_none_or(|v| v.is_null());
+        if !missing {
+            continue;
+        }
+        if let Some(default) = spec.get("default")
+            && !default.is_null()
+        {
+            map.insert(key.to_owned(), default.clone());
+        } else if spec
+            .get("required")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return Err(ToolError::new(
+                "E_ARGS",
+                format!("saved workflow `{name}` requires arg `{key}`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn approval_err(e: CoreError) -> ToolError {
+    ToolError::new("E_CANCELLED", e.to_string())
 }
 
 fn tool_err(e: CoreError) -> ToolError {

@@ -104,7 +104,10 @@ impl Engine {
             let actor_key = (actor_site_id.clone(), *actor_ordinal);
             // 先在借用域内算出结果，再推 actions（避免 self 二次可变借用）。
             enum Import {
-                Hit(Value),
+                Hit {
+                    outcome: Value,
+                    extra: Map<String, Value>,
+                },
                 Diverged(Option<String>),
             }
             let result = (|| {
@@ -122,7 +125,14 @@ impl Engine {
                             && entry.input_hash == hash =>
                     {
                         import.consumed += 1;
-                        Import::Hit(entry.outcome.clone())
+                        let mut extra = entry.extra.clone();
+                        extra.insert("actor_site_id".into(), json!(actor_site_id));
+                        extra.insert("actor_ordinal".into(), json!(actor_ordinal));
+                        extra.insert("imported".into(), json!(true));
+                        Import::Hit {
+                            outcome: entry.outcome.clone(),
+                            extra,
+                        }
                     }
                     _ => {
                         import.diverged = true;
@@ -131,7 +141,21 @@ impl Engine {
                 })
             })();
             match result {
-                Some(Import::Hit(outcome_json)) => {
+                Some(Import::Hit {
+                    outcome: outcome_json,
+                    extra,
+                }) => {
+                    let record = JournalRecord {
+                        kind,
+                        site_id: site_id.clone(),
+                        ordinal,
+                        input_hash: hash.clone(),
+                        settle: self.settle,
+                        outcome: outcome_json.clone(),
+                        extra,
+                    };
+                    self.settle += 1;
+                    let _ = self.store.append(&record);
                     self.account(&outcome_json);
                     actions.push(EngineAction::Complete {
                         request_id,
@@ -160,6 +184,11 @@ impl Engine {
         if let Some(record) = record {
             if record.input_hash == hash {
                 self.consumed.insert(record.key());
+                if kind == RecordKind::Hole
+                    && let Some(name) = self.open_holes.remove(&(site_id.clone(), ordinal))
+                {
+                    actions.push(EngineAction::Session(SessionEvent::HoleCancelled { name }));
+                }
                 let outcome = guest_outcome(kind, outcome_of(&record.outcome));
                 self.account(&record.outcome);
                 actions.push(EngineAction::Complete {
@@ -363,16 +392,18 @@ impl Engine {
         };
         if let Some(pending) = self.pending.remove(&request_id) {
             // 交付形状 = `{"body": code}`：guest 的 hole() 读 `answer.body`
-            // 再 evalFill。journal outcome 的 `result` 键必须同形——重放经
-            // `outcome_of` 取 `result` 交付。
+            // 再 evalFill。input_hash 必须与 HoleResolve 的 request_hash 一致，否则 resume
+            // 重放必然触发 InputHashMismatch；填充体哈希记录在 extra.body_hash。
+            let mut extra = Map::new();
+            extra.insert("body_hash".into(), json!(input_hash(&json!(code))));
             let record = JournalRecord {
                 kind: RecordKind::Hole,
                 site_id: pending.site_id.clone(),
                 ordinal: pending.ordinal,
-                input_hash: input_hash(&json!(code)),
+                input_hash: pending.input_hash,
                 settle: self.settle,
                 outcome: json!({"status": "filled", "code": code, "result": {"body": code}}),
-                extra: Map::new(),
+                extra,
             };
             self.settle += 1;
             let _ = self.store.append(&record);

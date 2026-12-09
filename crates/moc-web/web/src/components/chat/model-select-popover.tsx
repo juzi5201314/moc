@@ -899,7 +899,9 @@ export function RoleModelPicker({
   muted,
   specials,
   preferOff,
+  disabled,
   ariaLabel,
+  className,
   onChange,
 }: {
   /** 当前显式 selector；空串表示未显式覆盖（沿用默认/继承值）。 */
@@ -910,22 +912,26 @@ export function RoleModelPicker({
   muted?: boolean;
   specials?: SpecialModelOption[];
   preferOff?: boolean;
+  disabled?: boolean;
   ariaLabel?: string;
+  className?: string;
   onChange: (next: string) => void;
 }) {
   const [open, setOpen] = useState(false);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={disabled ? false : open} onOpenChange={(next) => !disabled && setOpen(next)}>
       <PopoverTrigger asChild>
         <Button
           type="button"
           size="sm"
           variant="secondary"
+          disabled={disabled}
           aria-label={ariaLabel}
           className={cn(
             "group/rmp h-8 w-full justify-between gap-2 rounded-lg bg-accent/70 px-2.5 font-normal text-ui hover:bg-accent",
             (muted ?? !value) && "text-muted-foreground",
+            className,
           )}
         >
           <span className="min-w-0 truncate text-left">

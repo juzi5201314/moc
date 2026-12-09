@@ -265,3 +265,45 @@ pub(crate) async fn wait(
         }
     }
 }
+
+/// workflow driver 等待单个子 actor 结束当前回合：不受父会话收件箱/steering 消息
+/// 或 `wait_agent` 180s 轮询窗口打断，只在目标进入终态或 run 取消时返回。
+pub(crate) async fn wait_workflow_actor(
+    inner: &CoreInner,
+    session_id: &str,
+    child_id: &str,
+    cancel: &CancellationToken,
+) -> Result<AgentWaitEntry, CoreError> {
+    let targets = resolve_wait_targets(inner, session_id, Some(vec![child_id.to_owned()])).await?;
+    loop {
+        let WaitSnapshot {
+            rows,
+            mut watched,
+            settled,
+        } = {
+            let registry = inner.agents.lock().await;
+            wait_snapshot(&registry, &targets)
+        };
+        if settled || cancel.is_cancelled() {
+            return rows
+                .into_iter()
+                .next()
+                .map(|row| row.entry)
+                .ok_or_else(|| invalid("actor session unreachable"));
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                let registry = inner.agents.lock().await;
+                let snapshot = wait_snapshot(&registry, &targets);
+                return snapshot
+                    .rows
+                    .into_iter()
+                    .next()
+                    .map(|row| row.entry)
+                    .ok_or_else(|| invalid("actor session unreachable"));
+            }
+            _ = await_any(&mut watched) => {}
+        }
+    }
+}

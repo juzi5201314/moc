@@ -31,6 +31,21 @@ function num(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
+function escapeMermaid(text: string): string {
+  return text
+    .replace(/[\r\n]+/g, " ")
+    .replace(/"/g, "'")
+    .trim();
+}
+
+function escapeQuadrantLabel(text: string): string {
+  return (
+    escapeMermaid(text)
+      .replace(/[:[\]]/g, " ")
+      .trim() || "point"
+  );
+}
+
 /**
  * spec + report items → Mermaid 源。无数据点返回 null。
  * xychart-beta 只支持线性 y；`scale:"log"` 时在标题注明按线性绘制。
@@ -63,21 +78,22 @@ export function chartToMermaid(spec: ChartSpecLite, items: unknown[]): string | 
     const lo = Math.min(...all);
     const hi = Math.max(...all);
     const span = Math.max(hi - lo, 1e-9);
-    const xs = series[0].points.map((p) => Number(p.x));
-    const xLo = Math.min(...xs.filter(Number.isFinite));
-    const xHi = Math.max(...xs.filter(Number.isFinite));
+    const finiteXs = series[0].points.map((p) => Number(p.x)).filter(Number.isFinite);
+    const xLo = finiteXs.length > 0 ? Math.min(...finiteXs) : 0;
+    const xHi = finiteXs.length > 0 ? Math.max(...finiteXs) : 1;
     const xSpan = Math.max(xHi - xLo, 1e-9);
     const lines = [
       "quadrantChart",
-      `  title ${spec.title ?? "scatter"} (x ${xLo}..${xHi}, y ${lo}..${hi})`,
+      `  title ${escapeMermaid(spec.title ?? "scatter")} (x ${xLo}..${xHi}, y ${lo}..${hi})`,
       "  x-axis 0 --> 1",
       "  y-axis 0 --> 1",
     ];
     for (const s of series) {
+      const safeLabel = escapeQuadrantLabel(s.label);
       for (const p of s.points) {
         const nx = Number.isFinite(Number(p.x)) ? (Number(p.x) - xLo) / xSpan : 0.5;
         const ny = (p.y - lo) / span;
-        lines.push(`  ${s.label}: [${nx.toFixed(4)}, ${ny.toFixed(4)}]`);
+        lines.push(`  ${safeLabel}: [${nx.toFixed(4)}, ${ny.toFixed(4)}]`);
       }
     }
     return lines.join("\n");
@@ -85,7 +101,9 @@ export function chartToMermaid(spec: ChartSpecLite, items: unknown[]): string | 
 
   // xychart-beta：line/bar；baseline = 常值 series。
   const kind = type === "bar" ? "bar" : "line";
-  const title = `${spec.title ?? "chart"}${spec.scale === "log" ? ` (${t("chart.linear_axis")})` : ""}`;
+  const title = escapeMermaid(
+    `${spec.title ?? "chart"}${spec.scale === "log" ? ` (${t("chart.linear_axis")})` : ""}`,
+  );
   const ys = series.flatMap((s) => s.points.map((p) => p.y));
   if (baseline !== undefined) ys.push(baseline);
   const lo = Math.min(0, Math.min(...ys));
@@ -94,7 +112,7 @@ export function chartToMermaid(spec: ChartSpecLite, items: unknown[]): string | 
   const lines = [
     "xychart-beta",
     `  title "${title}"`,
-    `  x-axis [${categories.map((c) => `"${c}"`).join(", ")}]`,
+    `  x-axis [${categories.map((c) => `"${escapeMermaid(c)}"`).join(", ")}]`,
     `  y-axis ${(lo - pad).toPrecision(4)} --> ${(hi + pad).toPrecision(4)}`,
   ];
   for (const s of series) {

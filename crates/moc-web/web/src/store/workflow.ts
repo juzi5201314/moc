@@ -38,6 +38,12 @@ export type WorkflowRunView = {
   artifacts: Record<string, unknown>[];
   holes: Record<string, unknown>[];
   usage: unknown;
+  result?: unknown;
+  error?: string | null;
+  created_at_ms?: number | null;
+  finished_at_ms?: number | null;
+  resumed_from?: string | null;
+  script_path?: string | null;
   /** 尾部日志（最多 200 行）。 */
   log: string[];
   /** artifact_id → 选中版本（1 起；缺省最新）。 */
@@ -85,9 +91,18 @@ const emptyView = (runId: string): WorkflowRunView => ({
   artifacts: [],
   holes: [],
   usage: null,
+  result: undefined,
+  error: null,
+  created_at_ms: null,
+  finished_at_ms: null,
+  resumed_from: null,
+  script_path: null,
   log: [],
   artifactVersions: {},
 });
+
+const isActiveStatus = (status: WorkflowRunStatus | null | undefined): boolean =>
+  status?.state === "running" || status?.state === "pending";
 
 /** `interaction_id -> { sessionId, requestId }`，供 `interaction_resolved` 精确关闭弹窗。 */
 const approvalByInteraction = new Map<string, { sessionId: string; requestId: string }>();
@@ -143,6 +158,34 @@ function removeApproval(bucket: SessionWorkflowState, requestId: string): void {
   if (bucket.approvals.length === 0) bucket.approvalOpen = false;
 }
 
+function upsertRunList(
+  bucket: SessionWorkflowState,
+  runId: string,
+  patch: Partial<WorkflowRunSummary> & { status: WorkflowRunStatus },
+): void {
+  const existing = bucket.runList.find((run) => run.run_id === runId);
+  if (existing) {
+    existing.status = patch.status;
+    if (patch.title !== undefined) existing.title = patch.title;
+    if (patch.created_at_ms !== undefined) existing.created_at_ms = patch.created_at_ms;
+    if (patch.finished_at_ms !== undefined) existing.finished_at_ms = patch.finished_at_ms;
+    if (patch.error !== undefined) existing.error = patch.error;
+    if (patch.result !== undefined) existing.result = patch.result;
+    if (patch.resumed_from !== undefined) existing.resumed_from = patch.resumed_from;
+  } else {
+    bucket.runList.unshift({
+      run_id: runId,
+      title: patch.title ?? bucket.runs[runId]?.title ?? runId,
+      status: patch.status,
+      created_at_ms: patch.created_at_ms ?? bucket.runs[runId]?.created_at_ms ?? Date.now(),
+      finished_at_ms: patch.finished_at_ms ?? null,
+      error: patch.error ?? null,
+      result: patch.result,
+      resumed_from: patch.resumed_from ?? null,
+    });
+  }
+}
+
 function setRunStatus(
   bucket: SessionWorkflowState,
   runId: string,
@@ -150,20 +193,32 @@ function setRunStatus(
 ): void {
   if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
   bucket.runs[runId].status = status;
-  const item = bucket.runList.find((run) => run.run_id === runId);
-  if (item) item.status = status;
+  upsertRunList(bucket, runId, { status });
+}
+
+function pushLog(view: WorkflowRunView, line: string): void {
+  view.log.push(line);
+  if (view.log.length > 200) view.log.splice(0, view.log.length - 200);
 }
 
 function applyRunSnapshot(
   bucket: SessionWorkflowState,
   runId: string,
   snapshot: WorkflowRunSnapshot,
+  preserveNewerTerminal = false,
 ): void {
+  const prev = bucket.runs[runId];
   const view = emptyView(runId);
-  view.log = bucket.runs[runId]?.log ?? [];
-  view.artifactVersions = bucket.runs[runId]?.artifactVersions ?? {};
+  view.log = prev?.log ?? [];
+  view.artifactVersions = prev?.artifactVersions ?? {};
   view.title = snapshot.title ?? runId;
-  view.status = snapshot.status;
+  // 若本地已收到终态事件而拉回的是更早的运行中快照，保留终态避免状态倒退。
+  const keepTerminal =
+    preserveNewerTerminal &&
+    prev?.status != null &&
+    !isActiveStatus(prev.status) &&
+    isActiveStatus(snapshot.status);
+  view.status = keepTerminal ? prev.status : snapshot.status;
   view.plan = (snapshot.plan as Record<string, unknown>) ?? null;
   view.phases = snapshot.phases ?? [];
   view.roles = snapshot.roles ?? [];
@@ -177,8 +232,24 @@ function applyRunSnapshot(
   view.artifacts = (snapshot.artifacts ?? []) as Record<string, unknown>[];
   view.holes = (snapshot.holes ?? []) as Record<string, unknown>[];
   view.usage = snapshot.usage;
+  view.result = snapshot.result;
+  view.error = snapshot.error ?? null;
+  view.created_at_ms = snapshot.created_at_ms ?? null;
+  view.finished_at_ms = snapshot.finished_at_ms ?? null;
+  view.resumed_from = snapshot.resumed_from ?? null;
+  view.script_path = snapshot.script_path ?? null;
   bucket.runs[runId] = view;
-  setRunStatus(bucket, runId, snapshot.status);
+  if (view.status) {
+    upsertRunList(bucket, runId, {
+      title: view.title,
+      status: view.status,
+      created_at_ms: view.created_at_ms,
+      finished_at_ms: view.finished_at_ms,
+      error: view.error,
+      result: view.result,
+      resumed_from: view.resumed_from,
+    });
+  }
 }
 
 export function applyWorkflowEvent(
@@ -205,9 +276,7 @@ export function applyWorkflowEvent(
     }
     case "log": {
       if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
-      const view = bucket.runs[runId];
-      view.log.push(`[${event.level}] ${event.message}`);
-      if (view.log.length > 200) view.log.splice(0, view.log.length - 200);
+      pushLog(bucket.runs[runId], `[${event.level}] ${event.message}`);
       break;
     }
     case "report": {
@@ -219,9 +288,18 @@ export function applyWorkflowEvent(
     case "artifact": {
       if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
       const view = bucket.runs[runId];
-      const artifact = event.artifact as Record<string, unknown>;
-      artifact.artifact_id ??= "";
-      view.artifacts.push(artifact);
+      const raw = (event.artifact ?? {}) as Record<string, unknown>;
+      const artifact: Record<string, unknown> = {
+        ...raw,
+        artifact_id: typeof raw.artifact_id === "string" ? raw.artifact_id : "",
+      };
+      const dup = view.artifacts.some(
+        (existing) =>
+          existing.artifact_id === artifact.artifact_id &&
+          existing.member === artifact.member &&
+          existing.version === artifact.version,
+      );
+      if (!dup) view.artifacts.push(artifact);
       break;
     }
     case "hole_opened": {
@@ -243,8 +321,11 @@ export function applyWorkflowEvent(
       view.usage = event.usage;
       break;
     }
-    case "phase_entered":
+    case "phase_entered": {
+      if (!bucket.runs[runId]) bucket.runs[runId] = emptyView(runId);
+      pushLog(bucket.runs[runId], `phase → ${event.phase}`);
       break;
+    }
   }
 }
 
@@ -400,32 +481,33 @@ export async function openWorkflowRun(sessionId: string, runId: string): Promise
   set((state) => applyRunSnapshot(ensureSession(state, sessionId), runId, snapshot));
 }
 
-/** 运行面板用快照补偿错过的状态通知；不覆盖更新的实时状态。 */
+/** 运行面板用快照补偿错过的状态/终态元数据；保留已累积日志与版本选择，不覆盖更新的终态。 */
 export async function refreshWorkflowRun(
   sessionId: string,
   runId: string,
   signal: AbortSignal,
 ): Promise<void> {
-  const previous = selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId];
   const snapshot = await workflowRun(sessionId, runId);
-  if (
-    !signal.aborted &&
-    selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId] === previous
-  ) {
-    set((state) => applyRunSnapshot(ensureSession(state, sessionId), runId, snapshot));
+  if (!signal.aborted) {
+    set((state) => applyRunSnapshot(ensureSession(state, sessionId), runId, snapshot, true));
   }
 }
 
-/** 当前会话的 workflow 徽标数：待审批 + 活跃 run。 */
+/** 当前会话的 workflow 徽标数：待审批 + 活跃 run（runs 与 runList 去重合并）。 */
 export function selectWorkflowBadges(
   state: WorkflowState,
   sessionId: string | null | undefined,
 ): { approvals: number; runs: number } {
   const bucket = selectSessionWorkflow(state, sessionId);
+  const activeIds = new Set<string>();
+  for (const [id, view] of Object.entries(bucket.runs)) {
+    if (isActiveStatus(view.status)) activeIds.add(id);
+  }
+  for (const summary of bucket.runList) {
+    if (isActiveStatus(summary.status)) activeIds.add(summary.run_id);
+  }
   return {
     approvals: bucket.approvals.length,
-    runs: Object.values(bucket.runs).filter(
-      (view) => view.status?.state === "running" || view.status?.state === "pending",
-    ).length,
+    runs: activeIds.size,
   };
 }

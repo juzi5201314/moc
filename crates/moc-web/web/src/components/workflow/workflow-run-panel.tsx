@@ -1,44 +1,41 @@
 // workflow 面板标签视图：WorkflowRunsPanel（运行列表）+ WorkflowRunTabView（单 run 实时详情）。
-// 实时图着色 + role 模型热改 + reports/artifacts/log/holes + 停止/续跑。
-// artifacts 按 member 渲染：file/markdown 预览（session/workflow_artifact 取内容），
-// table key 去重、metrics 取最新值、board 按 status 分列（无专用组件，Tailwind 注释处自绘），
-// chart 经 Streamdown/Mermaid 渲染。
+// 遵循 DESIGN.md 次级面板 40px 顶栏、语义徽标、Overview/Artifacts/Log 分段切换与实时状态同步。
 
-import { Loader2Icon, RefreshCwIcon } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
-import { Streamdown } from "streamdown";
 import {
-  streamdownControls,
-  streamdownPlugins,
-  useStreamdownTranslations,
-} from "@/components/ai-elements/message";
+  AlertCircleIcon,
+  AlertTriangleIcon,
+  CircleHelpIcon,
+  ClockIcon,
+  FileCode2Icon,
+  GitBranchIcon,
+  Loader2Icon,
+  PlayIcon,
+  RefreshCwIcon,
+  SquareIcon,
+  TerminalIcon,
+} from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { ArtifactCard, CopySnippetButton } from "@/components/workflow/workflow-artifacts";
 import { WorkflowModelSelect } from "@/components/workflow/workflow-model-select";
+import { formatDuration, formatTokens, relativeTime } from "@/lib/format";
 import { type MsgKey, t, useT } from "@/lib/i18n";
-import { type ChartSpecLite, chartToMermaid } from "@/lib/workflow-chart";
-import type { WorkflowRunStatus } from "@/protocol/types";
+import { cn } from "@/lib/utils";
+import type { WorkflowPlan, WorkflowPlanRole } from "@/lib/workflow-graph";
+import type { WorkflowRoleState, WorkflowRunStatus } from "@/protocol/types";
 import { openWorkflowRunTab } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
-import type { WorkflowRunView } from "@/store/workflow";
 import {
   openWorkflowRun,
   refreshWorkflowRun,
   selectSessionWorkflow,
+  setWorkflowApprovalOpen,
   setWorkflowRunList,
   useWorkflow,
-  workflowArtifact,
   workflowResume,
   workflowRuns,
   workflowSetRoleModel,
@@ -52,6 +49,8 @@ const WorkflowGraph = lazy(() =>
   })),
 );
 
+type BadgeVariant = "brand" | "success" | "destructive" | "warn" | "secondary";
+
 const STATUS_LABEL: Record<string, MsgKey> = {
   pending: "wfr.pending",
   running: "ag.running",
@@ -60,279 +59,229 @@ const STATUS_LABEL: Record<string, MsgKey> = {
   stopped: "wfr.stopped",
 };
 
-function statusText(status: WorkflowRunStatus | null): string {
+function statusVariant(status: WorkflowRunStatus | null | undefined): BadgeVariant {
+  switch (status?.state) {
+    case "running":
+      return "brand";
+    case "completed":
+      return "success";
+    case "errored":
+      return "destructive";
+    case "stopped":
+      return "warn";
+    default:
+      return "secondary";
+  }
+}
+
+function statusText(status: WorkflowRunStatus | null | undefined): string {
   if (!status) return "…";
   const key = STATUS_LABEL[status.state];
-  return key ? t(key) : status.state;
-}
-
-/** report item 的 dot path 取值（"a.b" → item.a.b）。 */
-function fieldGet(item: unknown, field: string): unknown {
-  let cur = item;
-  for (const part of field.split(".")) {
-    if (cur == null || typeof cur !== "object") return undefined;
-    cur = (cur as Record<string, unknown>)[part];
+  const base = key ? t(key) : status.state;
+  if (status.state === "stopped" && "reason" in status && status.reason) {
+    return `${base} · ${status.reason}`;
   }
-  return cur;
+  return base;
 }
 
-function fieldText(item: unknown, field: string): string {
-  const v = fieldGet(item, field);
-  return v == null ? "—" : typeof v === "string" ? v : JSON.stringify(v);
+function roleDotTone(status: string): string {
+  switch (status) {
+    case "running":
+      return "bg-brand";
+    case "done":
+    case "completed":
+      return "bg-success";
+    case "failed":
+    case "errored":
+      return "bg-destructive";
+    default:
+      return "bg-text-tertiary/60";
+  }
 }
 
-function ArtifactBlock({
-  run,
-  artifact,
-  versions,
-  sessionId,
-}: {
-  run: WorkflowRunView;
-  artifact: Record<string, unknown>;
-  /** 同一 artifact_id 的全部声明（=版本序列，索引 0 为 v1）。 */
-  versions: Record<string, unknown>[];
-  sessionId: string;
-}) {
-  const translations = useStreamdownTranslations();
-  const member = String(artifact.member ?? "file");
-  const id = String(artifact.artifact_id ?? "");
-  const spec = (artifact.spec ?? {}) as Record<string, unknown>;
-  const items = run.reports.filter((r) => r.artifact_id === id).map((r) => r.item);
-  const [content, setContent] = useState<string | null>(null);
-  // 版本从 1 起；默认最新（最后一版）。
-  const [version, setVersion] = useState(versions.length);
-
-  const load = (v: number) => {
-    void workflowArtifact({
-      session_id: sessionId,
-      run_id: run.run_id,
-      artifact_id: id,
-      version: v,
-    })
-      .then((result) =>
-        setContent(
-          typeof result.content === "string"
-            ? result.content
-            : JSON.stringify(result.content, null, 2),
-        ),
-      )
-      .catch((error) => toast.error(t("wfr.artifact_failed", { error: String(error) })));
-  };
-
-  return (
-    <div className="space-y-1">
-      <div className="text-ui text-foreground">
-        [{member}] {String(spec.title ?? artifact.title ?? id)}
-      </div>
-      {versions.length > 1 && (
-        <Select
-          value={String(version)}
-          onValueChange={(v) => {
-            setVersion(Number(v));
-            setContent(null);
-          }}
-        >
-          <SelectTrigger className="h-7 w-[110px] text-ui">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {Array.from({ length: versions.length }, (_, i) => i + 1).map((v) => (
-              <SelectItem key={v} value={String(v)}>
-                v{v}/{versions.length}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )}
-      {member === "file" || member === "markdown" ? (
-        content === null ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => load(version)}
-            className="h-7 px-2 text-ui"
-          >
-            {t("wfr.view")}
-          </Button>
-        ) : member === "markdown" ? (
-          <Streamdown
-            plugins={streamdownPlugins}
-            controls={streamdownControls}
-            translations={translations}
-          >
-            {content}
-          </Streamdown>
-        ) : (
-          <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-ui">{content}</pre>
-        )
-      ) : null}
-      {member === "table" && <TableArtifact spec={spec} items={items} />}
-      {member === "metrics" && <MetricsArtifact spec={spec} items={items} />}
-      {member === "board" && <BoardArtifact spec={spec} items={items} />}
-      {member === "chart" && <ChartArtifact spec={spec} items={items} />}
-    </div>
-  );
+function extractUsage(usage: unknown): {
+  spentTokens: number;
+  costUsd: number | null;
+} {
+  if (!usage || typeof usage !== "object") return { spentTokens: 0, costUsd: null };
+  const rec = usage as Record<string, unknown>;
+  const spentTokens = typeof rec.spent_tokens === "number" ? rec.spent_tokens : 0;
+  const costUsd = typeof rec.cost_usd === "number" && rec.cost_usd > 0 ? rec.cost_usd : null;
+  return { spentTokens, costUsd };
 }
 
-type Field = { field?: string; label?: string; unit?: string };
-
-function fieldLabel(f: Field): string {
-  return `${f.label ?? f.field ?? "?"}${f.unit ? ` ${f.unit}` : ""}`;
+function formatCost(usd: number): string {
+  if (usd < 0.001) return `$${usd.toFixed(4)}`;
+  if (usd < 0.1) return `$${usd.toFixed(3)}`;
+  return `$${usd.toFixed(2)}`;
 }
 
-function TableArtifact({ spec, items }: { spec: Record<string, unknown>; items: unknown[] }) {
-  const columns = (spec.columns ?? []) as Field[];
-  const key = spec.key as string | undefined;
-  // key 去重：同 key 后续项替换（保序取最后值）。
-  const rows = useMemo(() => {
-    const map = new Map<string, unknown>();
-    for (const item of items) {
-      map.set(key ? fieldText(item, key) : String(map.size), item);
-    }
-    return [...map.values()];
-  }, [items, key]);
-  // 无表格组件，用最小 Tailwind 网格外貌渲染（AI Elements 未提供表格）。
-  return (
-    <div className="text-ui">
-      <div className="flex gap-4 text-muted-foreground">
-        {columns.map((c) => (
-          <span key={fieldLabel(c)}>{fieldLabel(c)}</span>
-        ))}
-      </div>
-      {rows.map((row, i) => (
-        <div key={fieldText(row, (spec.key as string) ?? "id") + String(i)} className="flex gap-4">
-          {columns.map((c) => (
-            <span key={fieldLabel(c)}>{fieldText(row, c.field ?? "")}</span>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function MetricsArtifact({ spec, items }: { spec: Record<string, unknown>; items: unknown[] }) {
-  const fields = (spec.metrics ?? []) as Field[];
-  return (
-    <div className="flex flex-wrap gap-3 text-ui">
-      {fields.map((f) => {
-        const path = f.field ?? "";
-        const latest = [...items].reverse().find((item) => fieldGet(item, path) !== undefined);
-        const value = latest === undefined ? "—" : fieldText(latest, path);
-        return (
-          <div key={fieldLabel(f)} className="rounded-lg bg-muted px-3 py-1.5">
-            <span className="text-muted-foreground">{fieldLabel(f)}</span> {value}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function BoardArtifact({ spec, items }: { spec: Record<string, unknown>; items: unknown[] }) {
-  const keyF = String(spec.key ?? "");
-  const statusF = String(spec.status ?? "");
-  const columns = [...((spec.columns ?? []) as string[]), "other"];
-  // key 去重：后到同 key 卡移动/更新。
-  const cards = useMemo(() => {
-    const map = new Map<string, unknown>();
-    for (const item of items) map.set(fieldText(item, keyF), item);
-    return [...map.entries()];
-  }, [items, keyF]);
-  const titleF = String(spec.card_title ?? spec.cardTitle ?? keyF);
-  return (
-    <div className="flex gap-4 text-ui">
-      {columns.map((column) => {
-        const inColumn = cards.filter(([, item]) =>
-          column === "other"
-            ? !columns.slice(0, -1).includes(fieldText(item, statusF))
-            : fieldText(item, statusF) === column,
-        );
-        return (
-          <div key={column} className="min-w-0 flex-1">
-            <div className="text-muted-foreground">
-              {column} ×{inColumn.length}
-            </div>
-            {inColumn.map(([key, item]) => (
-              <div key={key} className="truncate">
-                {fieldText(item, titleF)}
-              </div>
-            ))}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function ChartArtifact({ spec, items }: { spec: Record<string, unknown>; items: unknown[] }) {
-  const t = useT();
-  const translations = useStreamdownTranslations();
-  // 经现有 Streamdown/Mermaid 管线渲染（xychart-beta / quadrantChart）。
-  const source = chartToMermaid(spec as ChartSpecLite, items);
-  if (!source) return <div className="text-ui text-text-tertiary">{t("wfr.no_data")}</div>;
-  return (
-    <Streamdown
-      plugins={streamdownPlugins}
-      controls={streamdownControls}
-      translations={translations}
-    >
-      {`\`\`\`mermaid
-${source}
-\`\`\``}
-    </Streamdown>
-  );
+function formatResult(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
 }
 
 /** Workflow 运行列表标签：列出当前会话所有 run，点击某行打开独立的 workflow:<id> 标签。 */
 export function WorkflowRunsPanel({ sessionId }: { sessionId: string }) {
-  const t = useT();
+  const translate = useT();
   const isDraft = sessionId === "draft-session";
+  const readOnly = useTranscript((s) => s.bySession[sessionId]?.readOnly ?? true);
   const runList = useWorkflow((s) => selectSessionWorkflow(s, sessionId).runList);
+  const approvalsCount = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvals.length);
   const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
-  const reload = () => {
+  const reload = useCallback(() => {
     if (isDraft) return;
     setLoading(true);
     void workflowRuns(sessionId)
       .then((runs) => setWorkflowRunList(sessionId, runs))
-      .catch((error) => toast.error(t("slash.runs_failed", { error: String(error) })))
+      .catch((error) => toast.error(translate("slash.runs_failed", { error: String(error) })))
       .finally(() => setLoading(false));
-  };
+  }, [isDraft, sessionId, translate]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 挂载与切会话时拉取运行列表
   useEffect(() => {
     reload();
-  }, [isDraft, sessionId]);
+  }, [reload]);
+
+  const sortedRuns = useMemo(
+    () => [...runList].sort((a, b) => (b.created_at_ms ?? 0) - (a.created_at_ms ?? 0)),
+    [runList],
+  );
+
+  const quickAct = (
+    event: React.MouseEvent,
+    runId: string,
+    fn: () => Promise<void>,
+    label: string,
+  ) => {
+    event.stopPropagation();
+    setBusyId(runId);
+    void fn()
+      .catch((error) =>
+        toast.error(
+          translate("wfr.act_failed", {
+            label,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        ),
+      )
+      .finally(() => setBusyId(null));
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3">
-        <span className="text-xs font-medium text-muted-foreground">{t("wfr.runs_title")}</span>
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
+        <span className="text-ui font-medium text-foreground">{translate("wfr.runs_title")}</span>
         {!isDraft && (
-          <IconButton label={t("it.refresh")} size="xs" onClick={reload} disabled={loading}>
+          <IconButton label={translate("it.refresh")} size="xs" onClick={reload} disabled={loading}>
             {loading ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
           </IconButton>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        {runList.length === 0 ? (
-          <PanelEmpty title={t("wfr.no_runs")} />
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        {approvalsCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setWorkflowApprovalOpen(sessionId, true)}
+            className="mb-3 flex w-full items-center justify-between gap-2 rounded-xl bg-warn/10 px-3 py-2 text-left text-xs text-foreground ring-1 ring-inset ring-warn/25 transition-colors hover:bg-warn/15"
+          >
+            <span className="flex items-center gap-2 font-medium">
+              <AlertTriangleIcon className="size-3.5 shrink-0 text-warn" />
+              <span>{translate("wfr.pending_approvals", { count: approvalsCount })}</span>
+            </span>
+            <Badge variant="warn">{translate("wfr.open")}</Badge>
+          </button>
+        )}
+
+        {sortedRuns.length === 0 ? (
+          <PanelEmpty title={translate("wfr.no_runs")} hint={translate("wfr.no_runs_hint")} />
         ) : (
-          <div className="flex flex-col gap-1">
-            {runList.map((run) => (
-              <button
-                key={run.run_id}
-                type="button"
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ui transition-colors hover:bg-surface-hover"
-                onClick={() => openWorkflowRunTab(sessionId, run.run_id, true)}
-                onDoubleClick={() => openWorkflowRunTab(sessionId, run.run_id, false)}
-              >
-                <Badge variant="secondary">{statusText(run.status)}</Badge>
-                <span className="min-w-0 flex-1 truncate text-foreground">
-                  {run.title ?? run.run_id}
-                </span>
-              </button>
-            ))}
+          <div className="flex flex-col gap-1.5">
+            {sortedRuns.map((run) => {
+              const isRunning = run.status.state === "running" || run.status.state === "pending";
+              const isStopped = run.status.state === "stopped";
+              const durationMs =
+                run.created_at_ms && run.finished_at_ms
+                  ? Math.max(0, run.finished_at_ms - run.created_at_ms)
+                  : null;
+              return (
+                <div
+                  key={run.run_id}
+                  className="group relative flex items-center gap-2 rounded-xl bg-card px-3 py-2.5 ring-1 ring-inset ring-border-subtle transition-colors hover:bg-surface-hover"
+                >
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 flex-col gap-1 text-left"
+                    onClick={() => openWorkflowRunTab(sessionId, run.run_id, true)}
+                    onDoubleClick={() => openWorkflowRunTab(sessionId, run.run_id, false)}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Badge variant={statusVariant(run.status)}>
+                        {run.status.state === "running" && (
+                          <Loader2Icon className="size-3 motion-safe:animate-spin" />
+                        )}
+                        {statusText(run.status)}
+                      </Badge>
+                      <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
+                        {run.title || run.run_id}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-2xs text-text-tertiary tabular-nums">
+                      <span className="font-mono">{run.run_id}</span>
+                      {run.created_at_ms && <span>{relativeTime(run.created_at_ms)}</span>}
+                      {durationMs !== null && <span>{formatDuration(durationMs)}</span>}
+                      {run.resumed_from && (
+                        <span>{translate("wfr.resumed_from", { runId: run.resumed_from })}</span>
+                      )}
+                    </div>
+                    {run.error && <p className="truncate text-xs text-destructive">{run.error}</p>}
+                  </button>
+
+                  {!readOnly && isRunning && (
+                    <IconButton
+                      label={translate("wfr.stop")}
+                      size="xs"
+                      disabled={busyId === run.run_id}
+                      className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                      onClick={(e) =>
+                        quickAct(
+                          e,
+                          run.run_id,
+                          () => workflowStop(sessionId, run.run_id),
+                          translate("wfr.stop"),
+                        )
+                      }
+                    >
+                      <SquareIcon className="text-destructive" />
+                    </IconButton>
+                  )}
+                  {!readOnly && isStopped && (
+                    <IconButton
+                      label={translate("wfr.resume")}
+                      size="xs"
+                      disabled={busyId === run.run_id}
+                      className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                      onClick={(e) =>
+                        quickAct(
+                          e,
+                          run.run_id,
+                          () => workflowResume(sessionId, run.run_id),
+                          translate("wfr.resume"),
+                        )
+                      }
+                    >
+                      <PlayIcon className="text-success" />
+                    </IconButton>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -340,32 +289,84 @@ export function WorkflowRunsPanel({ sessionId }: { sessionId: string }) {
   );
 }
 
-/** 单个 Workflow 运行详情标签：图 + role 模型热改 + reports / artifacts / holes / log。 */
+type RunTab = "overview" | "artifacts" | "log";
+
+function TabPill({
+  active,
+  count,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  count?: number;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors",
+        active
+          ? "bg-accent text-foreground"
+          : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+      )}
+    >
+      <span>{children}</span>
+      {count !== undefined && count > 0 && (
+        <span className="text-2xs text-text-tertiary tabular-nums">{count}</span>
+      )}
+    </button>
+  );
+}
+
+/** 单个 Workflow 运行详情标签：Overview（图+指标+角色）/ Artifacts / Log 三段式视图。 */
 export function WorkflowRunTabView({ sessionId, runId }: { sessionId: string; runId: string }) {
-  const t = useT();
+  const translate = useT();
   const isDraft = sessionId === "draft-session";
   const readOnly = useTranscript((s) => s.bySession[sessionId]?.readOnly ?? true);
   const view = useWorkflow((s) => selectSessionWorkflow(s, sessionId).runs[runId]);
+  const [tab, setTab] = useState<RunTab>("overview");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(!view);
   const [error, setError] = useState<string | null>(null);
-  const stoppable = view?.status?.state === "running" || view?.status?.state === "pending";
+  const statusState = view?.status?.state ?? null;
+  const stoppable = statusState === "running" || statusState === "pending";
+  const resumable = statusState === "stopped";
 
-  const loadSnapshot = () => {
+  const loadSnapshot = useCallback(() => {
     if (isDraft) return;
     setLoading(true);
     setError(null);
     void openWorkflowRun(sessionId, runId)
       .catch((err) => setError(err instanceof Error ? err.message : String(err)))
       .finally(() => setLoading(false));
-  };
+  }, [isDraft, sessionId, runId]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 恢复持久化标签或打开新 run 时拉快照
   useEffect(() => {
     if (isDraft) return;
-    if (!selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId]) loadSnapshot();
+    const current = selectSessionWorkflow(useWorkflow.getState(), sessionId).runs[runId];
+    if (!current?.plan) loadSnapshot();
     else setLoading(false);
-  }, [isDraft, sessionId, runId]);
+  }, [isDraft, sessionId, runId, loadSnapshot]);
+
+  // 活跃期间轻量轮询补齐快照；切到终态时补拉一次拿 result / error / finished_at_ms。
+  const prevState = useRef<string | null>(statusState);
+  useEffect(() => {
+    const previous = prevState.current;
+    prevState.current = statusState;
+    if (isDraft) return;
+    const becameTerminal =
+      (previous === "running" || previous === "pending") &&
+      statusState !== null &&
+      statusState !== "running" &&
+      statusState !== "pending";
+    if (!becameTerminal) return;
+    const controller = new AbortController();
+    void refreshWorkflowRun(sessionId, runId, controller.signal).catch(() => {});
+    return () => controller.abort();
+  }, [isDraft, sessionId, runId, statusState]);
 
   useEffect(() => {
     if (isDraft || !stoppable) return;
@@ -391,176 +392,452 @@ export function WorkflowRunTabView({ sessionId, runId }: { sessionId: string; ru
     void fn()
       .catch((err) =>
         toast.error(
-          t("wfr.act_failed", { label, error: err instanceof Error ? err.message : String(err) }),
+          translate("wfr.act_failed", {
+            label,
+            error: err instanceof Error ? err.message : String(err),
+          }),
         ),
       )
       .finally(() => setBusy(false));
   };
+
+  // 将运行时角色与静态 plan.roles 合并，避免首 ask 派发前 Roles 区空白。
+  const mergedRoles = useMemo((): WorkflowRoleState[] => {
+    if (!view) return [];
+    const runtimeById = new Map(view.roles.map((r) => [r.role_id, r]));
+    const planRoles = ((view.plan as WorkflowPlan | null)?.roles ?? []) as WorkflowPlanRole[];
+    const list: WorkflowRoleState[] = [];
+    const seen = new Set<string>();
+    for (const pr of planRoles) {
+      const id = pr.role_id ?? "";
+      if (!id) continue;
+      seen.add(id);
+      const live = runtimeById.get(id);
+      if (live) {
+        list.push(live);
+      } else {
+        list.push({
+          role_id: id,
+          name: pr.name_pattern ?? id,
+          fan_out: Boolean(pr.fan_out),
+          status: "idle",
+          model: pr.model_source?.kind === "literal" ? pr.model_source.model : undefined,
+          asks_in_flight: 0,
+          asks_done: 0,
+          spent_tokens: 0,
+        });
+      }
+    }
+    for (const live of view.roles) {
+      if (!seen.has(live.role_id)) list.push(live);
+    }
+    return list;
+  }, [view]);
+
+  // 同一 artifact_id 多次声明=版本序列；primary 置顶展示。
+  const artifactGroups = useMemo(() => {
+    if (!view) return [];
+    const groups = new Map<string, Record<string, unknown>[]>();
+    for (const artifact of view.artifacts) {
+      const id = String(artifact.artifact_id ?? "");
+      const list = groups.get(id) ?? [];
+      list.push(artifact);
+      groups.set(id, list);
+    }
+    return [...groups.entries()].sort(([, a], [, b]) => {
+      const aPrimary = a.some((item) => Boolean(item.primary)) ? 1 : 0;
+      const bPrimary = b.some((item) => Boolean(item.primary)) ? 1 : 0;
+      return bPrimary - aPrimary;
+    });
+  }, [view]);
+
+  const unassignedReports = useMemo(
+    () => (view ? view.reports.filter((r) => !r.artifact_id) : []),
+    [view],
+  );
+
+  const statusOfPhase = useCallback(
+    (id: string) => {
+      if (!view) return { status: "pending" };
+      const openHole = view.holes.find((h) => h.site_id === id || h.name === id);
+      if (openHole) return { status: "open" };
+      const phase = view.phases.find((p) => p.id === id || p.name === id);
+      if (!phase) return { status: "pending" };
+      const parts: string[] = [];
+      if ((phase.asks_done ?? 0) > 0) parts.push(`${phase.asks_done} ask`);
+      if ((phase.world_done ?? 0) > 0) parts.push(`${phase.world_done} cmd`);
+      return { status: phase.status, detail: parts.join(" · ") };
+    },
+    [view],
+  );
 
   if (error && !view) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
         <p className="max-w-72 text-xs text-destructive">{error}</p>
         <Button size="xs" variant="secondary" onClick={loadSnapshot}>
-          {t("common.retry")}
+          {translate("common.retry")}
         </Button>
       </div>
     );
   }
 
   if (!view) {
-    return <PanelEmpty title={t("common.loading")} />;
+    return <PanelEmpty title={translate("common.loading")} />;
   }
 
-  const resumable = view.status?.state === "stopped";
+  const plan = view.plan as WorkflowPlan | null;
+  const usage = extractUsage(view.usage);
+  const durationMs =
+    view.created_at_ms && view.finished_at_ms
+      ? Math.max(0, view.finished_at_ms - view.created_at_ms)
+      : null;
+  const totalPhases = plan?.phases?.length ?? view.phases.length;
+  const donePhases = view.phases.filter(
+    (p) => p.status === "done" || p.status === "completed",
+  ).length;
+  const roleModelEditable = !readOnly && !busy && (stoppable || resumable);
+  const logEntriesCount = view.log.length + unassignedReports.length;
+  const resultText =
+    view.result !== undefined && view.result !== null ? formatResult(view.result) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
-        <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
-          {view.title}
-        </span>
-        <Badge variant="secondary">{statusText(view.status)}</Badge>
-        {resumable && (
-          <Button
-            variant="success"
-            size="xs"
-            disabled={readOnly || busy}
-            onClick={() => act(() => workflowResume(sessionId, view.run_id), t("wfr.resume"))}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
+        <div className="flex min-w-0 items-center gap-1">
+          <TabPill active={tab === "overview"} onClick={() => setTab("overview")}>
+            Overview
+          </TabPill>
+          <TabPill
+            active={tab === "artifacts"}
+            count={artifactGroups.length}
+            onClick={() => setTab("artifacts")}
           >
-            {t("wfr.resume")}
-          </Button>
-        )}
-        {stoppable && (
-          <Button
-            variant="destructive"
-            size="xs"
-            disabled={readOnly || busy}
-            onClick={() => act(() => workflowStop(sessionId, view.run_id), t("wfr.stop"))}
-          >
-            {t("wfr.stop")}
-          </Button>
-        )}
-        <IconButton label={t("it.refresh")} size="xs" disabled={loading} onClick={loadSnapshot}>
-          {loading ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
-        </IconButton>
-      </div>
-
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
-        <div className="h-[280px] shrink-0">
-          <Suspense
-            fallback={
-              <div className="grid h-full place-items-center text-ui text-muted-foreground">…</div>
-            }
-          >
-            <WorkflowGraph
-              plan={view.plan}
-              statusOf={(id) => {
-                const phase = view.phases.find((p) => p.id === id);
-                return phase
-                  ? {
-                      status: phase.status,
-                      detail: `ask ${phase.asks_done ?? 0} · world ${phase.world_done ?? 0}`,
-                    }
-                  : { status: "pending" };
-              }}
-            />
-          </Suspense>
+            {translate("wfr.artifacts")}
+          </TabPill>
+          <TabPill active={tab === "log"} count={logEntriesCount} onClick={() => setTab("log")}>
+            {translate("wfr.log")}
+          </TabPill>
         </div>
 
-        <div className="flex flex-col gap-2">
-          <div className="text-xs font-medium text-muted-foreground">{t("wfr.roles")}</div>
-          {view.roles.map((role) => (
-            <Card
-              key={role.role_id}
-              className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl bg-code p-3 text-ui"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 font-medium">
-                  <span className="truncate">{role.name ?? role.role_id}</span>
-                  {role.fan_out && <Badge variant="secondary">×N</Badge>}
-                </div>
-                <div className="text-xs text-text-tertiary">
-                  {role.status} {role.asks_done ?? 0}/
-                  {(role.asks_in_flight ?? 0) + (role.asks_done ?? 0)} asks
-                  {role.spent_tokens ? ` ${role.spent_tokens} tok` : ""}
-                </div>
-              </div>
-              <WorkflowModelSelect
-                value={role.model ?? ""}
-                disabled={readOnly || busy}
-                onSelect={(selector) => {
-                  if (!selector) return;
-                  act(
-                    () => workflowSetRoleModel(sessionId, view.run_id, role.role_id, selector),
-                    t("wfr.hot_swap"),
-                  );
-                }}
-              />
-            </Card>
-          ))}
-        </div>
-
-        {view.reports.length > 0 && (
-          <div className="flex flex-col gap-1">
-            <div className="text-xs font-medium text-muted-foreground">{t("wfr.reports")}</div>
-            {view.reports.slice(-20).map((report, index) => (
-              <div
-                // biome-ignore lint/suspicious/noArrayIndexKey: report item 可重复，按到达顺序展示
-                key={`${index}:${JSON.stringify(report.item)}`}
-                className="truncate text-ui text-text-tertiary"
-              >
-                {JSON.stringify(report.item)}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {view.artifacts.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <div className="text-xs font-medium text-muted-foreground">{t("wfr.artifacts")}</div>
-            {(() => {
-              // 同一 artifact_id 多次声明=版本；展示取最新声明，版本序列全传给块。
-              const groups = new Map<string, Record<string, unknown>[]>();
-              for (const artifact of view.artifacts) {
-                const id = String(artifact.artifact_id ?? "");
-                const list = groups.get(id) ?? [];
-                list.push(artifact);
-                groups.set(id, list);
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Badge variant={statusVariant(view.status)}>
+            {statusState === "running" && (
+              <Loader2Icon className="size-3 motion-safe:animate-spin" />
+            )}
+            {statusText(view.status)}
+          </Badge>
+          {resumable && (
+            <Button
+              variant="success"
+              size="xs"
+              disabled={readOnly || busy}
+              onClick={() =>
+                act(() => workflowResume(sessionId, view.run_id), translate("wfr.resume"))
               }
-              return [...groups.entries()].map(([id, versions]) => (
-                <ArtifactBlock
-                  key={id}
-                  run={view}
-                  artifact={versions[versions.length - 1]}
-                  versions={versions}
-                  sessionId={sessionId}
-                />
-              ));
-            })()}
-          </div>
-        )}
-
-        {view.holes.length > 0 && (
-          <div className="flex flex-col gap-1">
-            <div className="text-xs font-medium text-muted-foreground">{t("wfr.holes")}</div>
-            {view.holes.map((hole) => (
-              <div key={String(hole.name)} className="text-ui text-warn">
-                ? {String(hole.name)} {typeof hole.prompt === "string" ? `— ${hole.prompt}` : ""}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {view.log.length > 0 && (
-          <div className="flex flex-col gap-1">
-            <div className="text-xs font-medium text-muted-foreground">{t("wfr.log")}</div>
-            <pre className="max-h-48 overflow-auto rounded-lg bg-code p-2.5 font-mono text-xs whitespace-pre-wrap text-text-tertiary">
-              {view.log.join("\n")}
-            </pre>
-          </div>
-        )}
+            >
+              {translate("wfr.resume")}
+            </Button>
+          )}
+          {stoppable && (
+            <Button
+              variant="destructive"
+              size="xs"
+              disabled={readOnly || busy}
+              onClick={() => act(() => workflowStop(sessionId, view.run_id), translate("wfr.stop"))}
+            >
+              {translate("wfr.stop")}
+            </Button>
+          )}
+          <IconButton
+            label={translate("it.refresh")}
+            size="xs"
+            disabled={loading}
+            onClick={loadSnapshot}
+          >
+            {loading ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+          </IconButton>
+        </div>
       </div>
+
+      {tab === "overview" && (
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+          <section className="space-y-2.5 rounded-xl bg-code/60 px-3.5 py-3 ring-1 ring-inset ring-border-subtle">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <h3 className="truncate text-ui font-medium text-foreground">{view.title}</h3>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-2xs text-text-tertiary tabular-nums">
+                  <span className="font-mono">{view.run_id}</span>
+                  {view.created_at_ms && (
+                    <span className="inline-flex items-center gap-1">
+                      <ClockIcon className="size-3" />
+                      {relativeTime(view.created_at_ms)}
+                    </span>
+                  )}
+                  {view.resumed_from && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openWorkflowRunTab(sessionId, view.resumed_from as string, false)
+                      }
+                      className="inline-flex items-center gap-1 text-brand hover:underline"
+                    >
+                      <GitBranchIcon className="size-3" />
+                      <span>{translate("wfr.resumed_from", { runId: view.resumed_from })}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              {view.script_path && (
+                <div className="flex shrink-0 items-center gap-1 rounded-md bg-card px-2 py-0.5 text-2xs text-muted-foreground ring-1 ring-inset ring-border-subtle">
+                  <FileCode2Icon className="size-3 shrink-0" />
+                  <span className="max-w-[160px] truncate font-mono" title={view.script_path}>
+                    script.ts
+                  </span>
+                  <CopySnippetButton text={view.script_path} label={translate("wfr.open_script")} />
+                </div>
+              )}
+            </div>
+
+            {(usage.spentTokens > 0 ||
+              usage.costUsd !== null ||
+              durationMs !== null ||
+              totalPhases > 0) && (
+              <div className="flex flex-wrap gap-x-5 gap-y-1.5 border-t border-border-subtle pt-2.5 text-xs tabular-nums">
+                {totalPhases > 0 && (
+                  <div>
+                    <span className="text-text-tertiary">Phases </span>
+                    <span className="font-medium text-foreground">
+                      {donePhases}/{totalPhases}
+                    </span>
+                  </div>
+                )}
+                {usage.spentTokens > 0 && (
+                  <div>
+                    <span className="text-text-tertiary">Tokens </span>
+                    <span className="font-medium text-foreground">
+                      {formatTokens(usage.spentTokens)}
+                    </span>
+                  </div>
+                )}
+                {usage.costUsd !== null && (
+                  <div>
+                    <span className="text-text-tertiary">Cost </span>
+                    <span className="font-medium text-foreground">{formatCost(usage.costUsd)}</span>
+                  </div>
+                )}
+                {durationMs !== null && (
+                  <div>
+                    <span className="text-text-tertiary">Duration </span>
+                    <span className="font-medium text-foreground">
+                      {formatDuration(durationMs)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {view.error && (
+            <section className="flex items-start gap-2.5 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+              <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
+              <p className="min-w-0 flex-1 break-words whitespace-pre-wrap leading-5">
+                {view.error}
+              </p>
+            </section>
+          )}
+
+          {view.holes.length > 0 && (
+            <section className="space-y-2 rounded-xl bg-warn/10 px-3.5 py-3 ring-1 ring-inset ring-warn/25">
+              <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                <CircleHelpIcon className="size-3.5 shrink-0 text-warn" />
+                <span>{translate("wfr.holes")}</span>
+                <span className="text-2xs font-normal text-muted-foreground">
+                  {translate("wfr.hole_waiting")}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {view.holes.map((hole) => (
+                  <div
+                    key={String(hole.name)}
+                    className="rounded-lg bg-card px-3 py-2 text-xs ring-1 ring-inset ring-border-subtle"
+                  >
+                    <div className="font-mono font-medium text-foreground">{String(hole.name)}</div>
+                    {typeof hole.prompt === "string" && hole.prompt && (
+                      <p className="mt-0.5 text-muted-foreground">{hole.prompt}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {resultText !== null && (
+            <section className="space-y-1.5 rounded-xl bg-code/70 px-3.5 py-3 ring-1 ring-inset ring-border-subtle">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">Result</span>
+                <CopySnippetButton text={resultText} />
+              </div>
+              <pre className="max-h-60 overflow-auto font-mono text-xs whitespace-pre-wrap break-words text-foreground">
+                {resultText}
+              </pre>
+            </section>
+          )}
+
+          {(plan?.phases?.length ?? 0) > 0 && (
+            <div className="h-[280px] shrink-0">
+              <Suspense
+                fallback={
+                  <div className="grid h-full place-items-center rounded-xl bg-widget-stage text-ui text-muted-foreground ring-1 ring-inset ring-border-subtle">
+                    …
+                  </div>
+                }
+              >
+                <WorkflowGraph plan={plan} statusOf={statusOfPhase} />
+              </Suspense>
+            </div>
+          )}
+
+          {mergedRoles.length > 0 && (
+            <section className="space-y-1.5">
+              <div className="text-xs font-medium text-muted-foreground">
+                {translate("wfr.roles")}
+              </div>
+              <div className="divide-y divide-border-subtle rounded-xl bg-code/60 ring-1 ring-inset ring-border-subtle">
+                {mergedRoles.map((role) => {
+                  const totalAsks = (role.asks_in_flight ?? 0) + (role.asks_done ?? 0);
+                  return (
+                    <div
+                      key={role.role_id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2 text-ui font-medium text-foreground">
+                          <span
+                            className={cn("size-2 shrink-0 rounded-full", roleDotTone(role.status))}
+                          />
+                          <span className="truncate">{role.name ?? role.role_id}</span>
+                          {role.fan_out && <Badge variant="secondary">×N</Badge>}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2.5 text-2xs text-text-tertiary tabular-nums">
+                          <span>{role.status}</span>
+                          {totalAsks > 0 && (
+                            <span>
+                              {role.asks_done ?? 0}/{totalAsks} asks
+                            </span>
+                          )}
+                          {(role.spent_tokens ?? 0) > 0 && (
+                            <span>{formatTokens(role.spent_tokens ?? 0)} tok</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="w-[216px] shrink-0">
+                        <WorkflowModelSelect
+                          value={role.model ?? ""}
+                          disabled={!roleModelEditable}
+                          ariaLabel={role.name ?? role.role_id}
+                          onSelect={(selector) => {
+                            act(
+                              () =>
+                                workflowSetRoleModel(
+                                  sessionId,
+                                  view.run_id,
+                                  role.role_id,
+                                  selector || "inherit",
+                                ),
+                              translate("wfr.hot_swap"),
+                            );
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {view.commands.length > 0 && (
+            <section className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <TerminalIcon className="size-3.5" />
+                <span>{translate("wfa.commands")}</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {view.commands.map((command) => (
+                  <code
+                    key={command}
+                    className="rounded-md bg-code px-2 py-0.5 font-mono text-xs text-foreground ring-1 ring-inset ring-border-subtle"
+                  >
+                    {command}
+                  </code>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {tab === "artifacts" && (
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+          {artifactGroups.length === 0 ? (
+            <PanelEmpty title={translate("wfr.no_artifacts")} />
+          ) : (
+            artifactGroups.map(([id, versions]) => (
+              <ArtifactCard
+                key={id}
+                run={view}
+                artifact={versions[versions.length - 1]}
+                versions={versions}
+                sessionId={sessionId}
+              />
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === "log" && (
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+          {logEntriesCount === 0 ? (
+            <PanelEmpty title={translate("wfr.no_logs")} />
+          ) : (
+            <>
+              {unassignedReports.length > 0 && (
+                <section className="space-y-1.5">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {translate("wfr.reports")}
+                  </div>
+                  <div className="divide-y divide-border-subtle rounded-xl bg-code/70 ring-1 ring-inset ring-border-subtle">
+                    {unassignedReports.slice(-50).map((report, index) => (
+                      <pre
+                        // biome-ignore lint/suspicious/noArrayIndexKey: report item 可重复，按到达顺序展示
+                        key={`${index}:${JSON.stringify(report.item)}`}
+                        className="overflow-x-auto px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words text-foreground"
+                      >
+                        {formatResult(report.item)}
+                      </pre>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {view.log.length > 0 && (
+                <section className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      {translate("wfr.log")}
+                    </span>
+                    <CopySnippetButton text={view.log.join("\n")} />
+                  </div>
+                  <pre className="overflow-auto rounded-xl bg-code p-3 font-mono text-xs whitespace-pre-wrap leading-5 text-muted-foreground ring-1 ring-inset ring-border-subtle">
+                    {view.log.join("\n")}
+                  </pre>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

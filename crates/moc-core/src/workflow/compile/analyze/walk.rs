@@ -94,9 +94,15 @@ impl<'a> Walker<'a> {
             Some(n) => {
                 if let Some(first) = self.hole_names.get(n) {
                     let (line, col) = line_col(self.source, first.start);
-                    self.diag(super::super::HOLE_NAME_DUP, format!("phase name \"{n}\" conflicts with a hole or phase declared at L{line}:C{col}"), args[0].span());
+                    self.diag(
+                        super::super::HOLE_NAME_DUP,
+                        format!(
+                            "phase name \"{n}\" conflicts with a hole declared at L{line}:C{col}"
+                        ),
+                        args[0].span(),
+                    );
                 } else {
-                    self.hole_names.insert(n.clone(), args[0].span());
+                    self.phase_names.entry(n.clone()).or_insert(args[0].span());
                 }
                 self.phase = name.clone();
                 if !self.phase_order.contains(n) {

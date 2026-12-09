@@ -248,12 +248,23 @@ pub fn apply_workflow_pick(
 /// 数 + 最小化审批的回放票。
 #[derive(Debug, Default)]
 pub struct WorkflowCapsule {
+    /// 当前胶囊归属的会话 id，用于切换会话时识别并重置旧会话的工作流状态。
+    pub session_id: Option<String>,
     /// modal 占用时到达的审批请求按到达序排队；胶囊点击弹出队首。
     pub queued_approvals: VecDeque<Box<WorkflowApproval>>,
     /// 当前活跃 run 的标题（有且仅有一个时显示名字）。
     pub active_runs: BTreeMap<String, String>,
     /// 最小化（Esc）的审批状态：胶囊点击重开。审批仍挂起，不算已决。
     pub parked_approval: Option<Box<WorkflowApprovalState>>,
+}
+
+impl WorkflowCapsule {
+    pub fn reset_for_session(&mut self, session_id: String) {
+        self.session_id = Some(session_id);
+        self.queued_approvals.clear();
+        self.active_runs.clear();
+        self.parked_approval = None;
+    }
 }
 
 mod artifacts;

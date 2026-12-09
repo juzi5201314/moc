@@ -190,6 +190,7 @@ pub(crate) use messaging::message_workflow;
 pub(crate) use messaging::record_yield;
 mod waiting;
 pub(crate) use waiting::wait;
+pub(crate) use waiting::wait_workflow_actor;
 mod roster;
 pub(crate) use roster::list;
 pub(crate) use roster::list_agents_only;

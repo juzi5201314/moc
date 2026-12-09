@@ -342,3 +342,81 @@ f();
     // 类型标注/断言位置被空白化但源码行数不变。
     assert_eq!(c.lowered.lines().count(), 13);
 }
+
+#[test]
+fn compiler_edge_cases_regressions() {
+    // 1) 同名 phase 合并、箭头回调继承 phase、条件 ModelRef、别名/工厂函数 agent 识别、空 JSDoc 不 panic、可空字面量联合、未引用类型不报错。
+    let c = compile_ok(
+        r#"
+type UnusedComplex = { fn: () => void };
+/** */
+interface Verdict { status: "ok" | "fail" | null; }
+phase("work");
+const fast = model("fast");
+const deep = model("deep");
+const makeWorker = () => agent("w", { model: args.deep ? deep : fast });
+const worker = makeWorker();
+const alias = worker;
+const results = await Promise.all(["a", "b"].map(async (item) => alias.ask<Verdict>(item)));
+phase("work");
+await worker.ask("wrap up");
+return results;
+"#,
+    );
+    assert_eq!(c.plan.phases.len(), 1);
+    assert_eq!(c.plan.phases[0].id, "work");
+    assert_eq!(c.plan.roles.len(), 1);
+    match &c.plan.roles[0].model_source {
+        ModelSource::Routed { refs } => {
+            assert_eq!(refs, &vec!["model#2".to_string(), "model#1".to_string()]);
+        }
+        other => panic!("expected Routed model_source, got {other:?}"),
+    }
+    assert_eq!(c.plan.roles[0].ask_sites.len(), 2);
+    let (_, schema) = c
+        .plan
+        .schemas
+        .iter()
+        .find(|(_, s)| s.pointer("/$defs/Verdict/properties/status").is_some())
+        .unwrap();
+    let status_schema = &schema["$defs"]["Verdict"]["properties"]["status"];
+    assert!(
+        status_schema.get("anyOf").is_some(),
+        "nullable literal union must preserve null: {status_schema}"
+    );
+
+    // 2) hole 尾逗号不产生语法错误 `,,`，hole 体允许外层自由变量但仍禁止宿主机全局。
+    let with_trailing = compile_ok(r#"phase("h"); await hole<string>("pick", "choose",);"#);
+    assert!(!with_trailing.lowered.contains(",,"));
+
+    let hole_body = compile(
+        r#"return await outerWorker.ask<{ ok: boolean }>("from hole");"#,
+        &CompileOptions {
+            site_prefix: Some("hole@pick/".into()),
+            default_phase: Some("h".into()),
+            allow_free_vars: true,
+            allow_empty_phase: true,
+            ..Default::default()
+        },
+    )
+    .expect("hole body with outer actor should compile");
+    assert!(hole_body.lowered.contains("hole@pick/ask#1"));
+    assert!(
+        hole_body
+            .plan
+            .schemas
+            .iter()
+            .any(|(site, _)| site == "hole@pick/ask#1")
+    );
+
+    let forbidden_in_hole = compile(
+        r#"return Date.now();"#,
+        &CompileOptions {
+            allow_free_vars: true,
+            allow_empty_phase: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(forbidden_in_hole.iter().any(|d| d.code == FORBIDDEN_GLOBAL));
+}

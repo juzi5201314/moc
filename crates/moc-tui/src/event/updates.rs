@@ -153,8 +153,10 @@ pub(super) fn enqueue_interaction(
                     .await;
             });
         }
-        // WorkflowApproval 由 `WorkflowEvent::ApprovalRequested` 驱动原有审批弹窗，此处不重复弹。
-        InteractionPayload::WorkflowApproval { .. } => {}
+        // 通过按 request_id 去重的入口接管：实时事件已弹时自动忽略，attach 恢复时补弹防死锁。
+        InteractionPayload::WorkflowApproval { approval } => {
+            super::workflow::enqueue_workflow_approval(app, approval);
+        }
     }
 }
 

@@ -541,6 +541,7 @@ async fn event_loop(
                         session_id,
                         subscription_id,
                         pending_interactions,
+                        active_workflows,
                     }) => {
                         if let Some(old_sub) = app
                             .attached_sessions
@@ -559,6 +560,27 @@ async fn event_loop(
                                     )
                                     .await;
                             });
+                        }
+                        if app.workflow.session_id.as_deref() != Some(session_id.as_str()) {
+                            app.workflow.reset_for_session(session_id.clone());
+                            if matches!(
+                                app.modal,
+                                Some(
+                                    Modal::WorkflowApproval { .. }
+                                        | Modal::WorkflowRun { .. }
+                                        | Modal::WorkflowRuns { .. }
+                                )
+                            ) {
+                                app.set_modal(None);
+                            }
+                        }
+                        for snap in active_workflows {
+                            let label = snap
+                                .summary
+                                .title
+                                .filter(|t| !t.trim().is_empty())
+                                .unwrap_or_else(|| snap.summary.run_id.clone());
+                            app.workflow.active_runs.insert(snap.summary.run_id, label);
                         }
                         for interaction in pending_interactions {
                             updates::enqueue_interaction(app, connection, interaction);

@@ -14,6 +14,7 @@ use super::super::line_col;
 use super::super::schema;
 use super::CALLABLES;
 use super::ES2022_GLOBALS;
+use super::FORBIDDEN_HOST_GLOBALS;
 use super::OBJECTS;
 use super::TYPE_NAMES;
 use super::Trace;
@@ -42,6 +43,9 @@ impl<'a> Walker<'a> {
         whitelist.insert("eval"); // hole fill 注入 (__src)=>eval(__src)
         for (name, refs) in scoping.root_unresolved_references() {
             if whitelist.contains(*name) {
+                continue;
+            }
+            if self.options.allow_free_vars && !FORBIDDEN_HOST_GLOBALS.contains(name) {
                 continue;
             }
             for id in refs {
@@ -126,49 +130,211 @@ impl<'a> Walker<'a> {
         set
     }
 
-    /// ask receiver 表达式 → 产出它的 agent() 站点 id。
+    /// ask receiver 表达式 → 产出它的 agent() 站点 id（追踪别名、工厂函数与集合）。
     pub(super) fn agent_site_of(
         &self,
         site_by_start: &HashMap<u32, usize>,
         expr: &'a Expression<'a>,
     ) -> Option<String> {
-        let call: &CallExpression = match expr {
-            Expression::CallExpression(c) => c,
-            Expression::ParenthesizedExpression(p) => match &p.expression {
-                Expression::CallExpression(c) => c,
-                _ => return None,
+        let mut seen = HashSet::new();
+        self.agent_site_of_inner(site_by_start, expr, &mut seen)
+    }
+
+    fn agent_site_of_inner(
+        &self,
+        site_by_start: &HashMap<u32, usize>,
+        expr: &'a Expression<'a>,
+        seen: &mut HashSet<SymbolId>,
+    ) -> Option<String> {
+        match expr {
+            Expression::CallExpression(c) => match &c.callee {
+                Expression::Identifier(i) if i.name == "agent" && self.is_global(i) => {
+                    site_by_start
+                        .get(&c.span.start)
+                        .map(|idx| self.sites[*idx].id.clone())
+                }
+                Expression::Identifier(i) => {
+                    let sym = self.symbol_of(i)?;
+                    if !seen.insert(sym) {
+                        return None;
+                    }
+                    let out = self
+                        .binding_init
+                        .get(&sym)
+                        .copied()
+                        .and_then(|init| self.fn_agent_site(site_by_start, init, seen))
+                        .or_else(|| {
+                            self.fn_decl.get(&sym).copied().and_then(|func| {
+                                self.stmts_agent_site(
+                                    site_by_start,
+                                    func.body
+                                        .as_ref()
+                                        .map(|b| b.statements.as_slice())
+                                        .unwrap_or(&[]),
+                                    seen,
+                                )
+                            })
+                        });
+                    seen.remove(&sym);
+                    out
+                }
+                _ => None,
             },
+            Expression::ParenthesizedExpression(p) => {
+                self.agent_site_of_inner(site_by_start, &p.expression, seen)
+            }
+            Expression::ConditionalExpression(c) => self
+                .agent_site_of_inner(site_by_start, &c.consequent, seen)
+                .or_else(|| self.agent_site_of_inner(site_by_start, &c.alternate, seen)),
+            Expression::ComputedMemberExpression(m) => {
+                self.collection_agent_site(site_by_start, &m.object, seen)
+            }
             Expression::Identifier(i) => {
                 let sym = self.symbol_of(i)?;
-                match *self.binding_init.get(&sym)? {
-                    Expression::CallExpression(c) => c,
-                    _ => return None,
+                if !seen.insert(sym) {
+                    return None;
                 }
+                let out = self
+                    .binding_init
+                    .get(&sym)
+                    .copied()
+                    .and_then(|init| self.agent_site_of_inner(site_by_start, init, seen))
+                    .or_else(|| {
+                        self.iter_source
+                            .get(&sym)
+                            .copied()
+                            .and_then(|src| self.collection_agent_site(site_by_start, src, seen))
+                    })
+                    .or_else(|| {
+                        self.param_owner.get(&sym).copied().and_then(|(owner, idx)| {
+                            self.fn_calls.get(&owner).and_then(|calls| {
+                                calls.iter().find_map(|(call, _, _, _)| {
+                                    call.arguments
+                                        .get(idx)
+                                        .and_then(|a| a.as_expression())
+                                        .and_then(|arg| {
+                                            self.agent_site_of_inner(site_by_start, arg, seen)
+                                        })
+                                })
+                            })
+                        })
+                    });
+                seen.remove(&sym);
+                out
             }
             Expression::AwaitExpression(a) => {
-                return self.agent_site_of(site_by_start, &a.argument);
+                self.agent_site_of_inner(site_by_start, &a.argument, seen)
             }
             Expression::TSAsExpression(e) => {
-                return self.agent_site_of(site_by_start, &e.expression);
+                self.agent_site_of_inner(site_by_start, &e.expression, seen)
             }
             Expression::TSSatisfiesExpression(e) => {
-                return self.agent_site_of(site_by_start, &e.expression);
+                self.agent_site_of_inner(site_by_start, &e.expression, seen)
             }
             Expression::TSTypeAssertion(e) => {
-                return self.agent_site_of(site_by_start, &e.expression);
+                self.agent_site_of_inner(site_by_start, &e.expression, seen)
             }
             Expression::TSNonNullExpression(e) => {
-                return self.agent_site_of(site_by_start, &e.expression);
+                self.agent_site_of_inner(site_by_start, &e.expression, seen)
             }
-            _ => return None,
-        };
-        if !matches!(&call.callee, Expression::Identifier(i) if i.name == "agent" && self.is_global(i))
-        {
-            return None;
+            _ => None,
         }
-        site_by_start
-            .get(&call.span.start)
-            .map(|i| self.sites[*i].id.clone())
+    }
+
+    fn fn_agent_site(
+        &self,
+        site_by_start: &HashMap<u32, usize>,
+        expr: &'a Expression<'a>,
+        seen: &mut HashSet<SymbolId>,
+    ) -> Option<String> {
+        match expr {
+            Expression::ArrowFunctionExpression(f) => {
+                self.stmts_agent_site(site_by_start, &f.body.statements, seen)
+            }
+            Expression::FunctionExpression(f) => self.stmts_agent_site(
+                site_by_start,
+                f.body
+                    .as_ref()
+                    .map(|b| b.statements.as_slice())
+                    .unwrap_or(&[]),
+                seen,
+            ),
+            Expression::ParenthesizedExpression(p) => {
+                self.fn_agent_site(site_by_start, &p.expression, seen)
+            }
+            _ => None,
+        }
+    }
+
+    fn stmts_agent_site(
+        &self,
+        site_by_start: &HashMap<u32, usize>,
+        stmts: &'a [Statement<'a>],
+        seen: &mut HashSet<SymbolId>,
+    ) -> Option<String> {
+        for stmt in stmts {
+            match stmt {
+                Statement::ExpressionStatement(e) => {
+                    if let Some(id) = self.agent_site_of_inner(site_by_start, &e.expression, seen) {
+                        return Some(id);
+                    }
+                }
+                Statement::ReturnStatement(r) => {
+                    if let Some(id) = r
+                        .argument
+                        .as_ref()
+                        .and_then(|a| self.agent_site_of_inner(site_by_start, a, seen))
+                    {
+                        return Some(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn collection_agent_site(
+        &self,
+        site_by_start: &HashMap<u32, usize>,
+        expr: &'a Expression<'a>,
+        seen: &mut HashSet<SymbolId>,
+    ) -> Option<String> {
+        match expr {
+            Expression::ArrayExpression(a) => a.elements.iter().find_map(|el| {
+                el.as_expression()
+                    .and_then(|e| self.agent_site_of_inner(site_by_start, e, seen))
+            }),
+            Expression::CallExpression(c) => {
+                if let Expression::StaticMemberExpression(m) = &c.callee
+                    && m.property.name == "map"
+                {
+                    return c
+                        .arguments
+                        .first()
+                        .and_then(|a| a.as_expression())
+                        .and_then(|cb| self.fn_agent_site(site_by_start, cb, seen));
+                }
+                None
+            }
+            Expression::Identifier(i) => {
+                let sym = self.symbol_of(i)?;
+                if !seen.insert(sym) {
+                    return None;
+                }
+                let out = self
+                    .binding_init
+                    .get(&sym)
+                    .copied()
+                    .and_then(|init| self.collection_agent_site(site_by_start, init, seen));
+                seen.remove(&sym);
+                out
+            }
+            Expression::ParenthesizedExpression(p) => {
+                self.collection_agent_site(site_by_start, &p.expression, seen)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn finish_plan(mut self, source: &str) -> Result<CompiledWorkflow, Vec<Diagnostic>> {
@@ -263,41 +429,48 @@ impl<'a> Walker<'a> {
                 role.ask_sites = asks.clone();
             }
         }
-        // persona.model 的 model() 路由：span → site_id。
-        for (role_idx, span) in &self.role_model_spans {
-            if let Some(site_idx) = site_by_start.get(&span.start) {
-                self.roles[*role_idx].model_source = ModelSource::Routed {
-                    refs: vec![self.sites[*site_idx].id.clone()],
-                };
+        // persona.model 的 model() 路由：span 列表 → site_id 列表。
+        for (role_idx, spans) in &self.role_model_spans {
+            let refs: Vec<String> = spans
+                .iter()
+                .filter_map(|span| site_by_start.get(&span.start))
+                .map(|site_idx| self.sites[*site_idx].id.clone())
+                .collect();
+            if !refs.is_empty() {
+                self.roles[*role_idx].model_source = ModelSource::Routed { refs };
             }
         }
 
-        // PHASE_EMPTY：phase 节点须含 ask 或 world.run
-        for phase in &self.phases {
-            let sites = self.phase_sites.get(&phase.id).cloned().unwrap_or_default();
-            let covered = sites.iter().any(|id| {
-                self.sites
-                    .iter()
-                    .find(|s| &s.id == id)
-                    .is_some_and(|s| matches!(s.kind, SiteKind::Ask | SiteKind::WorldRun))
-            });
-            if !covered {
-                let span = self
-                    .sites
-                    .iter()
-                    .find(|s| s.kind == SiteKind::Phase && s.label.as_deref() == Some(&phase.name))
-                    .map_or(Span::new(0, 0), |s| s.span);
-                let (line, col) = line_col(source, span.start);
-                self.diagnostics.push(Diagnostic {
-                    code: super::super::PHASE_EMPTY,
-                    message: format!("phase \"{}\" contains no ask or world.run", phase.name),
-                    line,
-                    col,
+        // PHASE_EMPTY：phase 节点须含 ask 或 world.run（hole-fill 编译可跳过）
+        if !self.options.allow_empty_phase {
+            for phase in &self.phases {
+                let sites = self.phase_sites.get(&phase.id).cloned().unwrap_or_default();
+                let covered = sites.iter().any(|id| {
+                    self.sites
+                        .iter()
+                        .find(|s| &s.id == id)
+                        .is_some_and(|s| matches!(s.kind, SiteKind::Ask | SiteKind::WorldRun))
                 });
+                if !covered {
+                    let span = self
+                        .sites
+                        .iter()
+                        .find(|s| {
+                            s.kind == SiteKind::Phase && s.label.as_deref() == Some(&phase.name)
+                        })
+                        .map_or(Span::new(0, 0), |s| s.span);
+                    let (line, col) = line_col(source, span.start);
+                    self.diagnostics.push(Diagnostic {
+                        code: super::super::PHASE_EMPTY,
+                        message: format!("phase \"{}\" contains no ask or world.run", phase.name),
+                        line,
+                        col,
+                    });
+                }
             }
-        }
-        if !self.diagnostics.is_empty() {
-            return Err(self.diagnostics);
+            if !self.diagnostics.is_empty() {
+                return Err(self.diagnostics);
+            }
         }
 
         // —— 边：def-use 数据边 + 保守 order 边 ——
@@ -310,10 +483,19 @@ impl<'a> Walker<'a> {
             visiting: HashSet::new(),
             sub: Vec::new(),
         };
+        // hole 站点在图中是独立节点（id = site.id），映射到自身以连入依赖边；
+        // 普通站点映射到其所属 phase。
         let site_phases: HashMap<String, BTreeSet<String>> = self
             .sites
             .iter()
-            .map(|s| (s.id.clone(), s.phase.iter().cloned().collect()))
+            .map(|s| {
+                let nodes = if s.kind == SiteKind::Hole {
+                    BTreeSet::from([s.id.clone()])
+                } else {
+                    s.phase.iter().cloned().collect()
+                };
+                (s.id.clone(), nodes)
+            })
             .collect();
         let phase_first_site: HashMap<String, u32> = {
             let mut m = HashMap::new();
@@ -325,6 +507,11 @@ impl<'a> Walker<'a> {
                     .min()
                     .unwrap_or(0);
                 m.insert(name.clone(), first);
+            }
+            for s in &self.sites {
+                if s.kind == SiteKind::Hole {
+                    m.insert(s.id.clone(), s.span.start);
+                }
             }
             m
         };
