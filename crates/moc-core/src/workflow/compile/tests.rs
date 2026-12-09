@@ -386,7 +386,9 @@ return results;
     );
 
     // 2) hole 尾逗号不产生语法错误 `,,`，hole 体允许外层自由变量但仍禁止宿主机全局。
-    let with_trailing = compile_ok(r#"phase("h"); await hole<string>("pick", "choose",);"#);
+    let with_trailing = compile_ok(&format!(
+        r#"phase("h"); await hole<string>("pick", "choose",); {ASK}"#
+    ));
     assert!(!with_trailing.lowered.contains(",,"));
 
     let hole_body = compile(

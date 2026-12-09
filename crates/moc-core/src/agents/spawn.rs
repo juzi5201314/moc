@@ -223,11 +223,16 @@ pub(crate) async fn spawn(
         .sessions
         .ensure_write_lease(&session.id, &record, &capabilities.frontend)
         .await?;
-    // SeedFrom：导入的 transcript 前缀写在 header 之后、插件消息与 task 之前，
-    // 让新子会话的前缀历史与前驱 actor 会话逐字一致（真 fork，不写前驱文件）。
-    if !spec.seed_entries.is_empty() {
-        let mut combined = record.state.lock().await.log_entries();
-        combined.extend(spec.seed_entries.iter().cloned());
+    // SeedFrom：仅将首条导入 entry 的 parent_id 接到新会话末条记录；
+    // 前缀的条目身份与其余内容保持不变，前驱文件仍是只读审计记录。
+    let mut seed_entries = spec.seed_entries;
+    if let Some(first) = seed_entries.first_mut() {
+        let mut combined = {
+            let state = record.state.lock().await;
+            first.set_parent_id(state.last_entry_id.clone());
+            state.log_entries()
+        };
+        combined.extend(seed_entries);
         inner.sessions.rewrite(&session.id, combined).await?;
     }
     let info = info_from_session(&session, AgentStatus::Queued);

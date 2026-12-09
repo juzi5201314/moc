@@ -1687,6 +1687,15 @@ async fn amend_imports_then_seeds_from_divergence() {
     // SeedFrom fork 的新子会话存在且含导入前缀（"step one" 历史）。
     let run2_dir = run_dir_of(&harness, &session, &run2);
     let journal2 = std::fs::read_to_string(run2_dir.join("journal.jsonl")).unwrap();
+    assert_eq!(
+        journal2
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|record| record["kind"] == "ask" && record["imported"] == true)
+            .count(),
+        1,
+        "未变 ask 应作为 imported 记录写入新 run journal"
+    );
     let new_child_id = journal2
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -1721,6 +1730,13 @@ async fn amend_imports_then_seeds_from_divergence() {
         .read_entries(&paths)
         .await
         .unwrap();
+    for pair in entries.windows(2) {
+        assert_eq!(
+            pair[1].parent_id(),
+            Some(pair[0].id()),
+            "导入前缀必须接到新会话头，且整条 transcript 链连续"
+        );
+    }
     let contains = |needle: &str| {
         entries.iter().any(|entry| match entry {
             moc_core::session::entries::Entry::Message { message, .. } => {

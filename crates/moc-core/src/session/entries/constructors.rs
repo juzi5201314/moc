@@ -419,6 +419,33 @@ impl Entry {
             | Self::GoalChange { parent_id, .. } => parent_id.as_deref(),
         }
     }
+
+    /// 将导入前缀接到新会话，保留条目身份和其余内容。
+    pub(crate) fn set_parent_id(&mut self, parent: String) {
+        match self {
+            Self::Header { parent_id, .. }
+            | Self::Message { parent_id, .. }
+            | Self::Compaction { parent_id, .. }
+            | Self::EngineChange { parent_id, .. }
+            | Self::AutonomyChange { parent_id, .. }
+            | Self::PlanMode { parent_id, .. }
+            | Self::WorkflowActivated { parent_id, .. }
+            | Self::PermissionChange { parent_id, .. }
+            | Self::ModelChange { parent_id, .. }
+            | Self::FastModeChange { parent_id, .. }
+            | Self::TitleChange { parent_id, .. }
+            | Self::Todos { parent_id, .. }
+            | Self::Plan { parent_id, .. }
+            | Self::PlanFeedback { parent_id, .. }
+            | Self::ChildTool { parent_id, .. }
+            | Self::PtcState { parent_id, .. }
+            | Self::Usage { parent_id, .. }
+            | Self::ClmContext { parent_id, .. }
+            | Self::ResetBoundary { parent_id, .. }
+            | Self::ReasoningBoundary { parent_id, .. }
+            | Self::GoalChange { parent_id, .. } => *parent_id = Some(parent),
+        }
+    }
     pub fn at_ms(&self) -> u64 {
         match self {
             Self::Header { at_ms, .. }

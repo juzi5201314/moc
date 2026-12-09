@@ -361,8 +361,12 @@ fn replay_rejects_broken_parent_chains() {
         "标题".into(),
         10,
     );
-    let entry = Entry::from_payload(EntryPayload::ResetBoundary, "wrong-parent".into(), 11);
-    assert!(SessionState::from_entries(vec![header, entry]).is_err());
+    let mut entry = Entry::from_payload(EntryPayload::ResetBoundary, "wrong-parent".into(), 11);
+    assert!(SessionState::from_entries(vec![header.clone(), entry.clone()]).is_err());
+    let id = entry.id().to_owned();
+    entry.set_parent_id(header.id().to_owned());
+    assert_eq!(entry.id(), id, "重连不能改变条目身份");
+    SessionState::from_entries(vec![header, entry]).expect("重连后的记录链应可回放");
 }
 
 /// Fusion 模型切换的边界：只换 sidekick（或切回同一 lead 的单模型）时
