@@ -56,6 +56,12 @@ struct StopArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RetryArgs {
+    agent_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WaitArgs {
     agent_ids: Option<Vec<String>>,
     timeout_secs: Option<u64>,
@@ -80,6 +86,7 @@ pub struct SpawnAgentTool;
 pub struct ListAgentsTool;
 pub struct MessageAgentTool;
 pub struct StopAgentTool;
+pub struct RetryAgentTool;
 pub struct WaitAgentTool;
 pub struct YieldTool;
 pub struct SidekickTool;
@@ -370,6 +377,60 @@ impl Tool for StopAgentTool {
     }
 }
 
+impl Tool for RetryAgentTool {
+    fn name(&self) -> &'static str {
+        "retry_agent"
+    }
+    fn description(&self) -> &'static str {
+        "Retry a failed, stopped, or suspended direct child subagent in place, preserving its full conversation history and completed tool results without respawning."
+    }
+    fn tier(&self) -> Tier {
+        Tier::Write
+    }
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+    fn def(&self) -> ToolDef {
+        ToolDef::new(
+            "retry_agent",
+            schema(
+                serde_json::json!({
+                    "agent_id": {"type": "string", "minLength": 1}
+                }),
+                &["agent_id"],
+            ),
+        )
+    }
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolCtx,
+        args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
+        Box::pin(async move {
+            let args: RetryArgs = serde_json::from_value(args)
+                .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
+            let agent = crate::agents::retry_agent(
+                std::sync::Arc::clone(&ctx.core),
+                ctx.op.capabilities.clone(),
+                ctx.session_id.clone(),
+                text(&args.agent_id, "agent_id")?,
+                true,
+            )
+            .await
+            .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?;
+            let mut body = serde_json::json!({
+                "agent_id": agent.id,
+                "status": crate::agents::status_word(agent.status),
+                "model": agent.model,
+            });
+            if let Some(preset) = agent.preset {
+                body["role"] = serde_json::Value::String(preset);
+            }
+            Ok(ToolOutcome::success(body.to_string()))
+        })
+    }
+}
+
 impl Tool for WaitAgentTool {
     fn name(&self) -> &'static str {
         "wait_agent"
@@ -414,7 +475,7 @@ impl Tool for WaitAgentTool {
                 prompt_id: ctx.prompt_id.clone(),
                 tool_call_id: ctx.tool_call_id.clone(),
             };
-            let result = crate::agents::wait(
+            let result = match crate::agents::wait_checked(
                 &ctx.core,
                 &ctx.session_id,
                 args.agent_ids,
@@ -423,7 +484,15 @@ impl Tool for WaitAgentTool {
                 &ctx.cancel,
             )
             .await
-            .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?;
+            .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?
+            {
+                crate::agents::WaitOutcome::AllSuspended(_) => {
+                    return Ok(ToolOutcome::suspend_wait(
+                        crate::service::prompt::tools::SUSPENDED_WAIT,
+                    ));
+                }
+                crate::agents::WaitOutcome::Ready(result) => result,
+            };
             let json = serde_json::to_value(&result).expect("AgentWaitResult 可序列化");
             let mut outcome = ToolOutcome::success(json.to_string());
             outcome.structured_content = Some(json);
@@ -537,6 +606,15 @@ impl Tool for SidekickTool {
             {
                 Ok(crate::agents::sidekick::Handoff::Json(json)) => {
                     Ok(ToolOutcome::success(json.to_string()))
+                }
+                Ok(crate::agents::sidekick::Handoff::Suspended { agent_id }) => {
+                    Ok(ToolOutcome::suspend_sidekick(
+                        agent_id.clone(),
+                        format!(
+                            "{}{agent_id}",
+                            crate::service::prompt::tools::SUSPENDED_SIDEKICK_PREFIX
+                        ),
+                    ))
                 }
                 Ok(crate::agents::sidekick::Handoff::Cancelled) => {
                     let mut outcome = ToolOutcome::failure(

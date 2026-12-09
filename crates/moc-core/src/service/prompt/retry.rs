@@ -1,6 +1,9 @@
+use super::ReplayCall;
 use super::RetryTrim;
 use super::tools::NOT_EXECUTED;
+use super::tools::SUSPENDED_WAIT;
 use super::tools::persist_tool_result_with_images;
+use super::tools::suspended_sidekick_id;
 use crate::service::CoreInner;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
@@ -180,15 +183,23 @@ pub(super) async fn trim_failed_tail(
             moc_i18n::t!("core.err.retry_turn_completed").into_owned(),
         ));
     }
-    // 尾部先剥掉不属于模型上下文、但同属这一轮的东西：取消路径给「模型请求过、一个都
-    // 没跑」的工具补的占位结果，以及用量、PTC 子结果这类记账条目。整段一起剪掉，留下
-    // 的前缀 parent 链才连续。
-    let mut placeholders = Vec::new();
+    // 尾部先剥掉不属于模型上下文、但同属这一轮的东西：取消/挂起路径给未完成工具补的
+    // 占位结果，以及用量、PTC 子结果这类记账条目。整段一起剪掉，留下的前缀 parent 链才连续。
+    let mut placeholders: Vec<(String, String)> = Vec::new();
+    let mut has_async_messages = false;
     let mut tail_start = entries.len();
     while tail_start > 0 {
         match &entries[tail_start - 1] {
             Entry::Usage { .. } | Entry::ChildTool { .. } | Entry::PtcState { .. } => {
                 tail_start -= 1
+            }
+            Entry::Message {
+                agent_result: Some(_),
+                ..
+            }
+            | Entry::Message { agent: Some(_), .. } => {
+                has_async_messages = true;
+                tail_start -= 1;
             }
             Entry::Message {
                 message,
@@ -206,13 +217,89 @@ pub(super) async fn trim_failed_tail(
                 placeholders.extend(
                     message
                         .tool_results()
-                        .map(|result| result.content.clone())
+                        .map(|result| (result.tool_call_id.clone(), result.content.clone()))
                         .collect::<Vec<_>>(),
                 );
                 tail_start -= 1;
             }
             _ => break,
         }
+    }
+    // 分支 A：等待中的子代理全部上游挂起导致的暂停占位（支持同批前面已有真实完成的工具）。
+    // 只剪掉尾部的挂起占位，按原调用顺序原地重放被暂停的调用；已完成的真实工具结果保留不动。
+    if !placeholders.is_empty()
+        && placeholders
+            .iter()
+            .all(|(_, text)| text == SUSPENDED_WAIT || suspended_sidekick_id(text).is_some())
+    {
+        let mut assistant_idx = tail_start;
+        while assistant_idx > 0 {
+            match &entries[assistant_idx - 1] {
+                Entry::Usage { .. } | Entry::ChildTool { .. } | Entry::PtcState { .. } => {
+                    assistant_idx -= 1;
+                }
+                Entry::Message { message, .. } if message.role == Role::Tool => {
+                    assistant_idx -= 1;
+                }
+                _ => break,
+            }
+        }
+        if let Some(Entry::Message { message, .. }) = assistant_idx
+            .checked_sub(1)
+            .and_then(|index| entries.get(index))
+            && message.role == Role::Assistant
+        {
+            let suspended_map: std::collections::HashMap<&str, Option<&str>> = placeholders
+                .iter()
+                .map(|(id, text)| (id.as_str(), suspended_sidekick_id(text)))
+                .collect();
+            let replay: Vec<ReplayCall> = message
+                .tool_calls()
+                .filter_map(|call| {
+                    suspended_map
+                        .get(call.id.as_str())
+                        .map(|sidekick| ReplayCall {
+                            call: call.clone(),
+                            resume_sidekick: sidekick.map(str::to_owned),
+                        })
+                })
+                .collect();
+            if replay.len() == suspended_map.len() {
+                // 仅撤销挂起占位和提示终态，保留已提交子工具、命名状态与异步代理结果。
+                let mut index = 0;
+                entries.retain(|entry| {
+                    let remove = index >= tail_start
+                        && match entry {
+                            Entry::Message {
+                                tool: Some(tool), ..
+                            } => suspended_map.contains_key(tool.tool_call_id.as_str()),
+                            Entry::Message {
+                                message,
+                                finish_reason: Some(_),
+                                ..
+                            } => message.role == Role::Custom,
+                            _ => false,
+                        };
+                    index += 1;
+                    !remove
+                });
+                // 删除中间占位后重连 parent 链，条目 ID 和真实结果保持不变。
+                for index in 1..entries.len() {
+                    let parent = entries[index - 1].id().to_owned();
+                    entries[index].set_parent_id(parent);
+                }
+                inner
+                    .sessions
+                    .rewrite(session_id, entries)
+                    .await
+                    .map_err(to_rpc)?;
+                return Ok(RetryTrim::Replay(replay));
+            }
+        }
+    }
+    // 普通失败裁剪不能越过新到的代理消息；挂起分支已显式保留它们并重连父链。
+    if has_async_messages {
+        return Ok(RetryTrim::Nothing);
     }
     let Some(Entry::Message {
         message,
@@ -242,7 +329,9 @@ pub(super) async fn trim_failed_tail(
             .map_err(to_rpc)?;
         return Ok(RetryTrim::Dropped);
     }
-    if placeholders.len() != calls.len() || placeholders.iter().any(|text| text != NOT_EXECUTED) {
+    if placeholders.len() != calls.len()
+        || placeholders.iter().any(|(_, text)| text != NOT_EXECUTED)
+    {
         return Ok(RetryTrim::Nothing);
     }
     entries.truncate(tail_start);
@@ -251,7 +340,15 @@ pub(super) async fn trim_failed_tail(
         .rewrite(session_id, entries)
         .await
         .map_err(to_rpc)?;
-    Ok(RetryTrim::Replay(calls))
+    Ok(RetryTrim::Replay(
+        calls
+            .into_iter()
+            .map(|call| ReplayCall {
+                call,
+                resume_sidekick: None,
+            })
+            .collect(),
+    ))
 }
 
 /// 这个结束原因是否代表「这一轮没跑完、可以整轮重来」。

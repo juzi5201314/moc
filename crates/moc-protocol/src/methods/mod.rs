@@ -76,9 +76,10 @@ pub use session::{SessionExport, SessionExportParams, SessionExportResult};
 pub use agent::{
     AgentActivitySnapshot, AgentInfo, AgentList, AgentListParams, AgentListResult, AgentMessage,
     AgentMessageMeta, AgentMessageOutcome, AgentMessageParams, AgentMessageReceipt,
-    AgentMessageResult, AgentProgressEvent, AgentProgressSnapshot, AgentResultMeta, AgentRole,
-    AgentSpawn, AgentSpawnParams, AgentSpawnResult, AgentStatus, AgentStop, AgentStopParams,
-    AgentStopResult, AgentWait, AgentWaitEntry, AgentWaitParams, AgentWaitResult, ToolProgressRow,
+    AgentMessageResult, AgentProgressEvent, AgentProgressSnapshot, AgentResultMeta, AgentRetry,
+    AgentRetryParams, AgentRetryResult, AgentRole, AgentSpawn, AgentSpawnParams, AgentSpawnResult,
+    AgentStatus, AgentStop, AgentStopParams, AgentStopResult, AgentWait, AgentWaitEntry,
+    AgentWaitParams, AgentWaitResult, ToolProgressRow,
 };
 pub use ask::{AskAnswer, AskOption, AskParams, AskQuestion, AskResult};
 pub use bash::{BashCommand, BashParams, BashResult, SessionBash};
@@ -332,6 +333,7 @@ mod tests {
             (<AgentList as Method>::NAME, "agent/list"),
             (<AgentMessage as Method>::NAME, "agent/message"),
             (<AgentStop as Method>::NAME, "agent/stop"),
+            (<AgentRetry as Method>::NAME, "agent/retry"),
             (<AgentWait as Method>::NAME, "agent/wait"),
             (<JobList as Method>::NAME, "job/list"),
             (<JobReadOutput as Method>::NAME, "job/output"),
@@ -400,6 +402,7 @@ mod tests {
         client::<AgentList>();
         client::<AgentMessage>();
         client::<AgentStop>();
+        client::<AgentRetry>();
         client::<AgentWait>();
         client::<SessionCompact>();
         client::<SessionContextContent>();

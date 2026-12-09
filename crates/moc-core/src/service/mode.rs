@@ -854,6 +854,7 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "list_agents",
             "message_agent",
             "stop_agent",
+            "retry_agent",
             "wait_agent",
             "yield",
             "sidekick",

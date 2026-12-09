@@ -29,6 +29,67 @@ impl Drop for OpenGatesOnDrop {
 }
 
 #[tokio::test]
+async fn stop_during_suspension_finish_remains_stopped_on_disk() {
+    let upstream = MockServer::builder().start().await;
+    let gate = support::Gate::new();
+    let _open_gates = OpenGatesOnDrop([gate.clone(), gate.clone()]);
+    let response_gate = gate.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |_: &Request| {
+            response_gate.wait();
+            ResponseTemplate::new(503)
+        })
+        .mount(&upstream)
+        .await;
+    let h = support::Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let parent = h.session(SessionEngine::Standard).await;
+    let child = h
+        .client
+        .call::<AgentSpawn>(AgentSpawnParams {
+            session_id: parent.clone(),
+            task: "任务".into(),
+            title: None,
+            role: "explorer".into(),
+        })
+        .await
+        .unwrap()
+        .agent;
+    let runtime = h.core.inner.runtime(&child.id).await;
+    let finish_gate = Arc::new(tokio::sync::Barrier::new(2));
+    *runtime.agent_finish_gate.lock().await = Some(finish_gate.clone());
+    gate.open();
+    timeout(Duration::from_secs(10), finish_gate.wait())
+        .await
+        .unwrap();
+    // 提示已经落盘 Suspended，但注册表仍处于 Running；此时用户明确停止。
+    h.client
+        .call::<AgentStop>(AgentStopParams {
+            session_id: parent.clone(),
+            agent_id: child.id.clone(),
+            reason: None,
+        })
+        .await
+        .unwrap();
+    finish_gate.wait().await;
+    let result = h
+        .client
+        .call::<AgentWait>(AgentWaitParams {
+            session_id: parent,
+            agent_ids: Some(vec![child.id.clone()]),
+            timeout_secs: Some(5),
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.agents[0].status, AgentStatus::Stopped);
+    let record = h.core.inner.sessions.get(&child.id).await.unwrap();
+    assert_eq!(
+        record.state.lock().await.last_finish_reason,
+        Some(FinishReason::Cancelled)
+    );
+    h.close().await;
+}
+
+#[tokio::test]
 async fn message_wakeup_waits_for_old_finish_before_replacing_agent() {
     let upstream = MockServer::builder().start().await;
     let first_gate = support::Gate::new();
@@ -283,7 +344,7 @@ async fn terminal_results_include_recorded_file_changes() {
         let structured = json!({"status":"done","changes":[],"verification":[],"open_issues":[]});
         let next = match status {
             AgentStatus::Stopped => ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
-            AgentStatus::Failed => ResponseTemplate::new(500),
+            AgentStatus::Failed => ResponseTemplate::new(401),
             AgentStatus::Completed => ResponseTemplate::new(200).set_body_raw(
                 support::tool_stream(vec![(
                     "call_yield",

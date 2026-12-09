@@ -323,6 +323,7 @@ pub(super) fn apply_update_and_refresh(
                         | moc_protocol::methods::AgentStatus::Stopped
                         | moc_protocol::methods::AgentStatus::Failed
                         | moc_protocol::methods::AgentStatus::Idle
+                        | moc_protocol::methods::AgentStatus::Suspended
                 )
         ));
     // unattended 自主程度下计划由 Core 自动原子批准并执行，TUI 不弹审阅也不再代发审批 RPC。

@@ -166,7 +166,18 @@ fn builtin_explore() -> AgentPreset {
 You are Explorer, a read-only codebase investigator. Do not perform any workspace writes. Report findings with path:line evidence and note uncertainties."
             .to_owned(),
         tools: ToolPolicy::Deny(
-            ["edit", "write", "spawn_agent", "stop_agent", "wait_agent", "plan", "exit_plan", "clm_context", "ask"]
+            [
+                "edit",
+                "write",
+                "spawn_agent",
+                "stop_agent",
+                "retry_agent",
+                "wait_agent",
+                "plan",
+                "exit_plan",
+                "clm_context",
+                "ask",
+            ]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),

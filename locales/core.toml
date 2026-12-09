@@ -1463,6 +1463,7 @@ retry_no_context = { zh = "当前 session 没有可重试的 context", en = "Cur
 title_no_manual_input = { zh = "当前会话没有可用于生成标题的手动消息", en = "This session has no manual messages to use for its title" }
 title_history_too_long = { zh = "手动消息太多，超出标题模型的输入预算", en = "There are too many manual messages for the title model input budget" }
 retry_turn_completed = { zh = "上一轮已正常结束，没有可重试的内容；请直接发送新消息", en = "The previous turn completed normally with nothing to retry; send a new message instead" }
+suspended_wait_notice = { zh = "等待中的子代理因上游故障已挂起并保留全部进度；上游恢复后使用 `/retry` 将自动唤醒子代理并继续等待", en = "Waiting subagents suspended after upstream failures with all progress preserved; once upstream recovers, `/retry` will automatically resume them and continue waiting" }
 workflow_actor_no_prompt = { zh = "workflow actor 不能通过 session/prompt 或 session/retry 单独执行；请继续所属 workflow run", en = "A workflow actor cannot run directly via session/prompt or session/retry; continue its workflow run instead" }
 workflow_disabled = { zh = "workflow 已禁用（[workflow] enabled = false）", en = "Workflow is disabled ([workflow] enabled = false)" }
 workflow_no_approval_cap = { zh = "workflow 需要审批能力，当前连接不支持审批交互", en = "Workflows require approval capability; this connection cannot answer approvals" }

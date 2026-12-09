@@ -250,9 +250,9 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
     let recorded = Arc::clone(&bodies);
     mount_router(&upstream, move |body| {
         recorded.lock().push(body.clone());
-        // gpt-cheap 上游直接 500；换型后重跑走 gpt-alt。
+        // gpt-cheap 鉴权失败；换型后重跑走 gpt-alt。
         if body["model"] == "gpt-cheap" {
-            return ResponseTemplate::new(500).set_body_string("upstream boom");
+            return ResponseTemplate::new(401).set_body_string("unauthorized");
         }
         if body["model"] == "gpt-alt" {
             return sidekick_yield_call("RETRIED_REPORT");
@@ -298,7 +298,7 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
     )
     .await;
     let lead_id = harness.session(moc_protocol::SessionEngine::Standard).await;
-    // 首轮 handoff：sidekick 上游 500 → 注册表 Failed，lead 拿到 failed。
+    // 首轮 handoff：sidekick 上游 401 → 注册表 Failed，lead 拿到 failed。
     assert_eq!(
         harness.prompt(&lead_id, "开工").await.message.text(),
         "LEAD_DONE"

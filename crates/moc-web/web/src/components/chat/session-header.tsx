@@ -12,6 +12,7 @@ import {
   MoreHorizontalIcon,
   PanelRightIcon,
   PencilIcon,
+  RefreshCwIcon,
   SquareIcon,
   SquarePenIcon,
   Trash2Icon,
@@ -32,7 +33,12 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { modelName } from "@/lib/models";
-import { AGENT_STATUS_STYLE, isSubagentActive, sortSubagents } from "@/lib/subagents";
+import {
+  AGENT_STATUS_STYLE,
+  isSubagentRetryable,
+  isSubagentStoppable,
+  sortSubagents,
+} from "@/lib/subagents";
 import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
@@ -172,6 +178,7 @@ export function SubagentFocusHeader({
   const currentView = useTranscript((state) => state.bySession[currentId]);
   const bySession = useTranscript((state) => state.bySession);
   const [stopping, setStopping] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
   const siblings = useMemo(
@@ -183,7 +190,8 @@ export function SubagentFocusHeader({
   const rootTitle = rootInfo?.title || t("hd.untitled");
   const cwd = rootInfo?.cwd || currentView?.info.cwd;
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
-  const active = isSubagentActive(agentInfo?.status, currentView?.running);
+  const canStop = isSubagentStoppable(agentInfo?.status, currentView?.running);
+  const canRetry = isSubagentRetryable(agentInfo?.status, currentView?.running);
   const model = agentInfo?.model || currentView?.info.model;
 
   const titleOf = (id: string, idx: number): string => {
@@ -199,6 +207,17 @@ export function SubagentFocusHeader({
       toast.error(t("cb.stop_failed", { error: errorText(error) }));
     } finally {
       setStopping(false);
+    }
+  };
+
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await rpc.call("agent/retry", { session_id: parentId, agent_id: currentId });
+    } catch (error) {
+      toast.error(t("act.retry_failed", { error: errorText(error) }));
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -343,7 +362,21 @@ export function SubagentFocusHeader({
       </nav>
 
       <div className="flex shrink-0 items-center gap-0.5">
-        {active && !parentReadOnly && (
+        {canRetry && !parentReadOnly && (
+          <IconButton
+            label={t("common.retry")}
+            size="sm"
+            disabled={retrying}
+            onClick={() => void retry()}
+          >
+            {retrying ? (
+              <Loader2Icon className="animate-spin" />
+            ) : (
+              <RefreshCwIcon className="size-3.5" />
+            )}
+          </IconButton>
+        )}
+        {canStop && !parentReadOnly && (
           <IconButton
             label={t("keys.stop")}
             size="sm"

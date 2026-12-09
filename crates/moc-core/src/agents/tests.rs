@@ -154,6 +154,34 @@ async fn terminal_agent_returns_its_completion_snapshot() {
 }
 
 #[test]
+fn suspended_wait_pauses_only_when_no_target_can_make_progress() {
+    let mut registry = AgentRegistry::default();
+    let mut suspended = running_agent(Arc::new(Notify::new()));
+    suspended.info.status = AgentStatus::Suspended;
+    registry.items.insert(suspended.info.id.clone(), suspended);
+    let snapshot = wait_snapshot(&registry, &[target("ses_agent00001")]);
+    assert!(snapshot.all_suspended);
+    assert!(!snapshot.settled);
+    assert!(!terminal(AgentStatus::Suspended));
+    let mut other = running_agent(Arc::new(Notify::new()));
+    other.info.id = "ses_agent00002".into();
+    registry.items.insert(other.info.id.clone(), other);
+    let targets = [target("ses_agent00001"), target("ses_agent00002")];
+    let running = wait_snapshot(&registry, &targets);
+    assert!(!running.all_suspended);
+    assert!(!running.settled);
+    registry
+        .items
+        .get_mut("ses_agent00002")
+        .unwrap()
+        .info
+        .status = AgentStatus::Completed;
+    let completed = wait_snapshot(&registry, &targets);
+    assert!(completed.settled, "已完成结果优先交付");
+    assert!(!completed.all_suspended);
+}
+
+#[test]
 fn preview_text_truncates_on_char_boundary() {
     assert_eq!(preview_text("abc", 3), ("abc".to_owned(), false));
     assert_eq!(preview_text("abcd", 3), ("abc…".to_owned(), true));

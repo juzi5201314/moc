@@ -22,6 +22,8 @@ struct CommittedTool {
     duration_ms: u64,
     diff: Option<moc_protocol::methods::ToolDiff>,
     end_turn: bool,
+    /// 工具因等待的活跃子代理全部上游挂起而暂停本轮。
+    suspend_turn: bool,
     observation: Option<(u128, bool, bool)>,
     /// 上游协议错误：本步骤仍以失败结果入库，但必须终止本批次。
     protocol_fault: Option<String>,
@@ -39,9 +41,10 @@ async fn run_step(
     inner: &CoreInner,
     ctx: &ToolCtx,
     call: &moc_llm::ToolCall,
+    resume_sidekick: Option<&str>,
     start: Instant,
 ) -> Result<CommittedTool, CoreError> {
-    let anchor_scope = if call.name == "execute" {
+    let anchor_scope = if resume_sidekick.is_none() && call.name == "execute" {
         ctx.anchors
             .restore(&ctx.paths.sidecar)
             .await
@@ -52,19 +55,65 @@ async fn run_step(
     } else {
         None
     };
-    let (outcome, protocol_fault) = match execute_tool(inner, ctx, call, true).await {
-        Ok(outcome) => (outcome, None),
-        Err(CoreError::Protocol(message)) => (
-            ToolOutcome::failure("E_PROTOCOL", message.clone()),
-            Some(message),
-        ),
-        Err(error) => (ToolOutcome::failure("E_TOOL", error.to_string()), None),
+    let (outcome, protocol_fault) = if let Some(agent_id) = resume_sidekick {
+        (
+            resume_suspended_sidekick(ctx, &call.id, agent_id).await,
+            None,
+        )
+    } else {
+        match execute_tool(inner, ctx, call, true).await {
+            Ok(outcome) => (outcome, None),
+            Err(CoreError::Protocol(message)) => (
+                ToolOutcome::failure("E_PROTOCOL", message.clone()),
+                Some(message),
+            ),
+            Err(error) => (ToolOutcome::failure("E_TOOL", error.to_string()), None),
+        }
     };
     let duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let mut committed =
         commit_outcome_with_scope(inner, ctx, call, outcome, duration_ms, anchor_scope).await?;
     committed.protocol_fault = protocol_fault;
     Ok(committed)
+}
+
+/// 重放此前因 sidekick 上游挂起而暂停的阻塞调用：直接接续等待该 sidekick，不重复投递消息。
+pub(crate) async fn resume_suspended_sidekick(
+    ctx: &ToolCtx,
+    call_id: &str,
+    agent_id: &str,
+) -> ToolOutcome {
+    let progress = crate::agents::WaitProgress {
+        op: ctx.op.clone(),
+        prompt_id: ctx.prompt_id.clone(),
+        tool_call_id: call_id.to_owned(),
+    };
+    match crate::agents::sidekick::resume_wait(
+        &ctx.core,
+        &ctx.session_id,
+        agent_id.to_owned(),
+        &progress,
+        &ctx.cancel,
+    )
+    .await
+    {
+        Ok(crate::agents::sidekick::Handoff::Json(json)) => ToolOutcome::success(json.to_string()),
+        Ok(crate::agents::sidekick::Handoff::Suspended { agent_id }) => {
+            ToolOutcome::suspend_sidekick(
+                agent_id.clone(),
+                format!("{SUSPENDED_SIDEKICK_PREFIX}{agent_id}"),
+            )
+        }
+        Ok(crate::agents::sidekick::Handoff::Cancelled) => {
+            let mut outcome = ToolOutcome::failure(
+                "E_CANCELLED",
+                "Prompt cancelled; the sidekick was stopped. To resume its interrupted work, call sidekick with mode=\"retry\".",
+            );
+            outcome.status = Some(ToolStatus::Cancelled);
+            outcome
+        }
+        Err(error) => ToolOutcome::failure("E_AGENT", error.to_string()),
+    }
 }
 
 /// 把一次执行结果归档、格式化并追加到 transcript；返回通知前端所需的小结构。
@@ -180,11 +229,13 @@ async fn commit_prepared(
             finish_reason,
         )
         .await?;
+    let suspend_turn = matches!(outcome.control, ToolControl::SuspendTurn { .. });
     Ok(CommittedTool {
         status,
         duration_ms,
         diff: outcome.diff,
         end_turn: outcome.control == ToolControl::EndTurn,
+        suspend_turn,
         observation,
         protocol_fault: None,
         result,
@@ -193,6 +244,7 @@ async fn commit_prepared(
 
 pub(super) struct ToolBatchResult {
     pub control_end: bool,
+    pub suspend_turn: bool,
     pub observations: Vec<(u128, bool, bool)>,
 }
 
@@ -553,7 +605,12 @@ async fn execute_tool(
             format!("tool `{name}` is not registered"),
         ));
     };
-    if !ctx.allow_agents && matches!(name, "spawn_agent" | "stop_agent" | "wait_agent") {
+    if !ctx.allow_agents
+        && matches!(
+            name,
+            "spawn_agent" | "stop_agent" | "retry_agent" | "wait_agent"
+        )
+    {
         return Ok(ToolOutcome::failure(
             "E_MODE",
             "Subagents cannot create or control other subagents",
@@ -871,6 +928,23 @@ enum PermissionAnswer {
 /// `/retry` 靠这句原文区分「确实没执行」（可以安全重放）与「执行到一半被打断」
 /// （结果未知，只能让模型重新决定），所以改文案会改变重试行为。
 pub(super) const NOT_EXECUTED: &str = "Prompt cancelled; this call was not executed.";
+
+/// `wait_agent`（及同批未开始调用）因等待的子代理全部上游挂起而暂停时的占位正文；
+/// `/retry` 识别后将其剪掉并原地重放。
+pub(crate) const SUSPENDED_WAIT: &str =
+    "Suspended while waiting for subagents; retry will resume subagents and replay this wait.";
+
+/// 阻塞 `sidekick` 已投递任务后因上游挂起暂停时的占位前缀（后接 agent_id）；
+/// `/retry` 识别后接续等待该 sidekick 而不重复投递消息。
+pub(crate) const SUSPENDED_SIDEKICK_PREFIX: &str =
+    "Suspended while waiting for sidekick; retry will resume and continue waiting. sidekick_id=";
+
+pub(super) fn suspended_sidekick_id(content: &str) -> Option<&str> {
+    content
+        .strip_prefix(SUSPENDED_SIDEKICK_PREFIX)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
 
 pub(super) async fn persist_tool_result(
     inner: &CoreInner,

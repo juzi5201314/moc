@@ -54,6 +54,13 @@ pub(crate) async fn run_prompt(
 
 /// 思维链重复后最多纠偏几次；再重复就按循环终止。
 const MAX_THINKING_REDIRECTS: usize = 3;
+/// 上游瞬态故障重试耗尽或等待的子代理全部挂起时的提示级终态。
+pub(crate) const FINISH_SUSPENDED: &str = "suspended";
+
+/// 该结束原因是否代表「上游瞬态挂起、可恢复」。
+pub(crate) fn is_suspended_reason(reason: Option<&moc_llm::FinishReason>) -> bool {
+    matches!(reason, Some(moc_llm::FinishReason::Other(kind)) if kind == FINISH_SUSPENDED)
+}
 
 /// 不追加任何用户消息，按会话现有上下文继续跑一次提示。
 ///
@@ -100,12 +107,8 @@ fn turn_inputs(
     let fixed_tokens = counter
         .messages_tokens(system)
         .saturating_add(counter.tools_tokens(tools));
-    let measurement = compact::context_measurement(
-        state,
-        &messages[system.len()..],
-        fixed_tokens,
-        Some(model),
-    );
+    let measurement =
+        compact::context_measurement(state, &messages[system.len()..], fixed_tokens, Some(model));
     TurnInputs {
         messages,
         context_tokens: measurement.total_tokens,
@@ -184,14 +187,22 @@ async fn flush_reminders(
 pub(super) mod execution;
 mod skills;
 
+/// `/retry` 原地重放的一条工具调用。
+pub(super) struct ReplayCall {
+    pub call: moc_llm::ToolCall,
+    /// 阻塞 `sidekick` 已投递任务后因上游挂起暂停：重放时直接接续等待该 agent_id，
+    /// 不再重复投递消息。
+    pub resume_sidekick: Option<String>,
+}
+
 /// `/retry` 对 transcript 尾部的处理结果。
 enum RetryTrim {
     /// 尾部没有可剪的失败回合：按现有上下文原样重发，模型自己接着往下走。
     Nothing,
     /// 已剪掉被打断的半截回复（含它后面的记账条目）。
     Dropped,
-    /// 失败回合的工具调用一个都没跑：占位结果已删，直接重放这批调用。
-    Replay(Vec<moc_llm::ToolCall>),
+    /// 失败或挂起暂停的工具调用：占位结果已删，直接重放这批调用。
+    Replay(Vec<ReplayCall>),
 }
 
 /// 请求耗时警告：到时间只推一条通知，请求结束时取消计时器。

@@ -81,6 +81,7 @@ fn register_all(
     client::<AgentList>(generator, client_map);
     client::<AgentMessage>(generator, client_map);
     client::<AgentStop>(generator, client_map);
+    client::<AgentRetry>(generator, client_map);
     client::<AgentWait>(generator, client_map);
     // bash.rs
     client::<SessionBash>(generator, client_map);

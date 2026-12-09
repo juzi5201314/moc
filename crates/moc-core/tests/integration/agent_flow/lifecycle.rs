@@ -63,7 +63,7 @@ async fn failed_child_agent_reports_its_error_to_the_parent() {
     let upstream = MockServer::builder().start().await;
     mount_router(&upstream, |body| {
         if body.to_string().contains("CHILD_TASK") {
-            return ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            return ResponseTemplate::new(401).set_body_json(serde_json::json!({
                 "error": {"message": "上游拒绝子代理", "code": "boom"}
             }));
         }

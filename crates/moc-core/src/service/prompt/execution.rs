@@ -1,5 +1,7 @@
+use super::FINISH_SUSPENDED;
 use super::MAX_THINKING_REDIRECTS;
 use super::PromptRun;
+use super::ReplayCall;
 use super::RequestWarning;
 use super::flush_reminders;
 use super::guard::CycleAction;
@@ -282,9 +284,9 @@ pub(super) async fn run_prompt_locked(
             final_reason = FinishReason::Cancelled;
             break 'turns;
         }
-        let calls: Vec<moc_llm::ToolCall> = match replay_calls.take() {
-            // `/retry` 剪掉的批次整批都没跑：直接重放这批调用，不花模型请求，也不注入新的
-            // 尾部提醒；`is_first_turn` 留给紧接着那次真实请求。
+        let calls: Vec<ReplayCall> = match replay_calls.take() {
+            // `/retry` 剪掉的批次整批都没跑（或等待挂起暂停）：直接重放这批调用，不花模型请求，
+            // 也不注入新的尾部提醒；`is_first_turn` 留给紧接着那次真实请求。
             Some(calls) => calls,
             None => {
                 if params.max_turns.is_some_and(|max| model_turns >= max) {
@@ -541,6 +543,16 @@ pub(super) async fn run_prompt_locked(
                                         message,
                                     ));
                                 }
+                                Err(crate::CoreError::Llm(error))
+                                    if subagent
+                                        && error.is_transient_upstream()
+                                        && !cancel.is_cancelled() =>
+                                {
+                                    emit_fatal(op, &prompt_id, &error.to_string());
+                                    last_message = Message::assistant_text(error.summary());
+                                    final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                                    break 'turns;
+                                }
                                 Err(compact_error) => {
                                     if cancel.is_cancelled() {
                                         final_reason = FinishReason::Cancelled;
@@ -634,6 +646,11 @@ pub(super) async fn run_prompt_locked(
                             )
                             .await;
                             emit_fatal(op, &prompt_id, &error.to_string());
+                            if subagent && error.is_transient_upstream() {
+                                last_message = Message::assistant_text(error.summary());
+                                final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                                break 'turns;
+                            }
                             return Err(RpcError::new(
                                 RpcErrorCode::InternalError.code(),
                                 error.to_string(),
@@ -795,6 +812,11 @@ pub(super) async fn run_prompt_locked(
                             Ok(delay) => delay,
                             Err(error) => {
                                 emit_fatal(op, &prompt_id, &error.to_string());
+                                if subagent && error.is_transient_upstream() {
+                                    last_message = Message::assistant_text(error.summary());
+                                    final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                                    break 'turns;
+                                }
                                 return Err(RpcError::new(
                                     RpcErrorCode::InternalError.code(),
                                     error.to_string(),
@@ -832,7 +854,7 @@ pub(super) async fn run_prompt_locked(
                     }
                     Err(StreamRecovery::Overflow) => {
                         stream_overflows += 1;
-                        let compact_report = compact::compact(
+                        let compact_report = match compact::compact(
                             &inner,
                             op,
                             &params.session_id,
@@ -842,7 +864,20 @@ pub(super) async fn run_prompt_locked(
                             None,
                         )
                         .await
-                        .map_err(to_rpc)?;
+                        {
+                            Ok(report) => report,
+                            Err(crate::CoreError::Llm(error))
+                                if subagent
+                                    && error.is_transient_upstream()
+                                    && !cancel.is_cancelled() =>
+                            {
+                                emit_fatal(op, &prompt_id, &error.to_string());
+                                last_message = Message::assistant_text(error.summary());
+                                final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                                break 'turns;
+                            }
+                            Err(error) => return Err(to_rpc(error)),
+                        };
                         if !compact_report.created_headroom {
                             final_reason = FinishReason::Length;
                             break 'turns;
@@ -1113,6 +1148,12 @@ pub(super) async fn run_prompt_locked(
                     break 'turns;
                 }
                 calls
+                    .into_iter()
+                    .map(|call| ReplayCall {
+                        call,
+                        resume_sidekick: None,
+                    })
+                    .collect()
             }
         };
         let tool_ctx = ToolCtx {
@@ -1156,6 +1197,20 @@ pub(super) async fn run_prompt_locked(
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };
         let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls).await?;
+        if batch.suspend_turn {
+            if !subagent {
+                op.emit(SessionUpdate::GuardNotice {
+                    prompt_id: prompt_id.clone(),
+                    message: t!("core.err.suspended_wait_notice").into_owned(),
+                    terminal: true,
+                    transient: false,
+                });
+            } else {
+                last_message = Message::assistant_text("Waiting for suspended child subagents");
+            }
+            final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+            break 'turns;
+        }
         let control_end = batch.control_end;
         if !control_end && !cancel.is_cancelled() && project_config.limits.loop_detection {
             match tool_cycles.record(&batch.observations) {

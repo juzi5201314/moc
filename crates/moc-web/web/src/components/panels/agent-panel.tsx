@@ -1,7 +1,7 @@
 // 子代理侧面板标签视图：在不切走主舞台的情况下对照查看与对话干预子代理，
 // 点击顶栏子代理标题可直接进入 Full View，支持面板内可折叠的多子代理分组清单。
 
-import { ListIcon, Loader2Icon, PlusIcon, SquareIcon } from "lucide-react";
+import { ListIcon, Loader2Icon, PlusIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -19,7 +19,13 @@ import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { Button } from "@/components/ui/button";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { modelName } from "@/lib/models";
-import { AGENT_STATUS_STYLE, isSubagentActive, sortSubagents } from "@/lib/subagents";
+import {
+  AGENT_STATUS_STYLE,
+  isSubagentActive,
+  isSubagentRetryable,
+  isSubagentStoppable,
+  sortSubagents,
+} from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { AgentInfo } from "@/protocol/types";
@@ -59,6 +65,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
   const everOnline = useConnection((state) => state.everOnline);
   const [error, setError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
@@ -111,8 +118,23 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
     }
   };
 
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await rpc.call("agent/retry", { session_id: sessionId, agent_id: agentId });
+      void refreshAgents(sessionId).catch(() => undefined);
+    } catch (err) {
+      toast.error(
+        t("act.retry_failed", { error: err instanceof Error ? err.message : String(err) }),
+      );
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
-  const active = isSubagentActive(agentInfo?.status, view?.running);
+  const canStop = isSubagentStoppable(agentInfo?.status, view?.running);
+  const canRetry = isSubagentRetryable(agentInfo?.status, view?.running);
   const title = agentInfo?.title || view?.info.title || agentId;
   const model = agentInfo?.model || view?.info.model;
   const rosterCovering = rosterOpen && !wide;
@@ -208,7 +230,21 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
         {status && <span className="shrink-0 text-2xs text-text-tertiary">{t(status.label)}</span>}
         <SessionSyncBadge sessionId={agentId} />
         <div className="flex shrink-0 items-center gap-0.5">
-          {active && !parentReadOnly && (
+          {canRetry && !parentReadOnly && (
+            <IconButton
+              label={t("common.retry")}
+              size="xs"
+              disabled={retrying}
+              onClick={() => void retry()}
+            >
+              {retrying ? (
+                <Loader2Icon className="animate-spin" />
+              ) : (
+                <RefreshCwIcon className="size-3.5" />
+              )}
+            </IconButton>
+          )}
+          {canStop && !parentReadOnly && (
             <IconButton
               label={t("keys.stop")}
               size="xs"

@@ -61,12 +61,17 @@ pub enum Tier {
     Exec,
 }
 
-/// 工具执行后提示是否继续：`Continue` 照常进入下一轮，`EndTurn` 结束本轮（如提交计划后）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// 工具执行后提示是否继续：`Continue` 照常进入下一轮，`EndTurn` 结束本轮（如提交计划后），
+/// `SuspendTurn` 表示等待的活跃子代理均已上游挂起，按未完成暂停并等待父会话 `/retry` 重放。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ToolControl {
     #[default]
     Continue,
     EndTurn,
+    SuspendTurn {
+        /// 阻塞 `sidekick` 已投递后挂起时附带其 agent_id，供重放时直接接续等待。
+        sidekick_agent_id: Option<String>,
+    },
 }
 
 /// 工具的原始输出与执行状态；模型看到的文本由统一的出口生成。
@@ -121,6 +126,36 @@ impl ToolOutcome {
             images: Vec::new(),
             control: ToolControl::EndTurn,
             status: None,
+            diff: None,
+        }
+    }
+
+    pub fn suspend_wait(content: impl Into<ToolOutput>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: true,
+            structured_content: None,
+            error_code: Some("E_SUSPENDED".into()),
+            images: Vec::new(),
+            control: ToolControl::SuspendTurn {
+                sidekick_agent_id: None,
+            },
+            status: Some(moc_protocol::methods::ToolStatus::Cancelled),
+            diff: None,
+        }
+    }
+
+    pub fn suspend_sidekick(agent_id: String, content: impl Into<ToolOutput>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: true,
+            structured_content: None,
+            error_code: Some("E_SUSPENDED".into()),
+            images: Vec::new(),
+            control: ToolControl::SuspendTurn {
+                sidekick_agent_id: Some(agent_id),
+            },
+            status: Some(moc_protocol::methods::ToolStatus::Cancelled),
             diff: None,
         }
     }
@@ -425,7 +460,7 @@ impl ToolScope {
         let visible = match name {
             "spawn_agent" => self.control_agents && !self.roles.is_empty(),
             "sidekick" => self.fusion && self.control_agents,
-            "stop_agent" | "wait_agent" => self.control_agents,
+            "stop_agent" | "retry_agent" | "wait_agent" => self.control_agents,
             "yield" => self.subagent,
             name if ToolRegistry::is_goal_tool(name) => !self.subagent,
             name if crate::workflow::runtime::WORKFLOW_TOOLS.contains(&name) => self.workflows,
@@ -488,6 +523,7 @@ impl ToolRegistry {
                 Arc::new(agent::ListAgentsTool),
                 Arc::new(agent::MessageAgentTool),
                 Arc::new(agent::StopAgentTool),
+                Arc::new(agent::RetryAgentTool),
                 Arc::new(agent::WaitAgentTool),
                 Arc::new(agent::YieldTool),
                 Arc::new(agent::SidekickTool),

@@ -154,6 +154,7 @@ export const en: Record<MsgKey, string> = {
   "th.incomplete_paused": "Turn paused; retry to continue",
   "th.incomplete_error": "Task stopped due to an error",
   "th.incomplete_compacted": "Context compacted; task paused",
+  "th.incomplete_suspended": "Suspended after upstream failure; retry once upstream recovers",
   "th.incomplete_reason": "Task ended unexpectedly ({reason})",
   "th.details": "Details",
   "th.expand": "Expand",
@@ -717,6 +718,7 @@ export const en: Record<MsgKey, string> = {
   // ---------- inspector tabs ----------
   "ag.queued": "Queued",
   "ag.running": "Running",
+  "ag.suspended": "Suspended",
   "ag.idle": "Idle",
   "ag.completed": "Completed",
   "ag.stopped": "Stopped",
@@ -1200,6 +1202,7 @@ export const en: Record<MsgKey, string> = {
   "sb.status_ask": "Waiting for answer",
   "sb.status_plan": "Plan ready",
   "sb.status_failed": "Failed",
+  "sb.status_suspended": "Suspended",
   "sb.status_workflow_failed": "Workflow failed",
   "sb.status_stopped_loop": "Stopped · loop",
   "sb.status_stopped_max_turns": "Stopped · max turns",

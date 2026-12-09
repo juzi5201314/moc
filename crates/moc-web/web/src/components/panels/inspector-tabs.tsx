@@ -27,7 +27,12 @@ import {
 import { formatDuration, relativeTime } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { compactTokens, modelCost, modelName, sessionCost } from "@/lib/models";
-import { AGENT_STATUS_STYLE, isSubagentActive, sortSubagents } from "@/lib/subagents";
+import {
+  AGENT_STATUS_STYLE,
+  isSubagentRetryable,
+  isSubagentStoppable,
+  sortSubagents,
+} from "@/lib/subagents";
 import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage";
 import { type FetchState, useFetch } from "@/lib/use-fetch";
 import { cn } from "@/lib/utils";
@@ -168,6 +173,18 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
     }
   };
 
+  const retry = async (agentId: string) => {
+    setBusy(agentId);
+    try {
+      await rpc.call("agent/retry", { session_id: sessionId, agent_id: agentId });
+      reload();
+    } catch (retryError) {
+      toast.error(t("act.retry_failed", { error: errorText(retryError) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="flex flex-col">
       <SectionBar title={t("it.agents_n", { n: agents.length })} onBack={onBack}>
@@ -251,7 +268,8 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
         <ul className="space-y-px px-2 pb-3">
           {agents.map((agent) => {
             const status = AGENT_STATUS_STYLE[agent.status];
-            const active = isSubagentActive(agent.status);
+            const canStop = isSubagentStoppable(agent.status);
+            const canRetry = isSubagentRetryable(agent.status);
             return (
               <li key={agent.id} className="group/agent relative">
                 <button
@@ -278,20 +296,37 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
                     {modelName(agent.model)} · {relativeTime(agent.updated_at_ms)}
                   </span>
                 </button>
-                {active && !readOnly && (
-                  <IconButton
-                    label={t("keys.stop")}
-                    size="xs"
-                    disabled={busy === agent.id}
-                    onClick={() => void stop(agent.id)}
-                    className="absolute top-1.5 right-1.5"
-                  >
-                    {busy === agent.id ? (
-                      <Loader2Icon className="animate-spin" />
-                    ) : (
-                      <SquareIcon className="size-3 fill-current" />
+                {!readOnly && (canRetry || canStop) && (
+                  <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5">
+                    {canRetry && (
+                      <IconButton
+                        label={t("common.retry")}
+                        size="xs"
+                        disabled={busy === agent.id}
+                        onClick={() => void retry(agent.id)}
+                      >
+                        {busy === agent.id ? (
+                          <Loader2Icon className="animate-spin" />
+                        ) : (
+                          <RefreshCwIcon />
+                        )}
+                      </IconButton>
                     )}
-                  </IconButton>
+                    {canStop && (
+                      <IconButton
+                        label={t("keys.stop")}
+                        size="xs"
+                        disabled={busy === agent.id}
+                        onClick={() => void stop(agent.id)}
+                      >
+                        {busy === agent.id ? (
+                          <Loader2Icon className="animate-spin" />
+                        ) : (
+                          <SquareIcon className="size-3 fill-current" />
+                        )}
+                      </IconButton>
+                    )}
+                  </div>
                 )}
               </li>
             );

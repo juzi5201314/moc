@@ -1134,6 +1134,7 @@ pick_model_once = { zh = "请选择本次使用的 model，选择后将自动记
 no_restorable = { zh = "当前目录没有可恢复的 session。", en = "No resumable session in this directory." }
 boot_failed_fmt = { zh = "启动 session 失败：%{err}", en = "Failed to start session: %{err}" }
 subagent_stopped = { zh = "已停止该 subagent。", en = "Subagent stopped." }
+subagent_retried = { zh = "已重试该 subagent。", en = "Subagent retried." }
 subagent_already_stopped = { zh = "该 subagent 已结束。", en = "Subagent already finished." }
 agent_load_failed_fmt = { zh = "加载 subagent 会话失败：%{err}", en = "Failed to load subagent session: %{err}" }
 create_failed_fmt = { zh = "创建 session 失败：%{err}", en = "Failed to create session: %{err}" }

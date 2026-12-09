@@ -112,6 +112,17 @@ impl LlmError {
         }
     }
 
+    /// 是否为上游瞬态故障（含重试预算耗尽前的可重试根因）。
+    ///
+    /// 与 [`Self::is_retryable`] 的区别在于：`RetriesExhausted` 不再在单次请求内继续退避，
+    /// 但只要其最后一次失败属于可重试上游故障，子代理即可进入 `Suspended` 挂起等待恢复。
+    pub fn is_transient_upstream(&self) -> bool {
+        match self {
+            LlmError::RetriesExhausted { last, .. } => last.is_retryable(),
+            other => other.is_retryable(),
+        }
+    }
+
     pub(crate) fn with_request_diagnostics(
         mut self,
         diagnostics: crate::RequestDiagnostics,

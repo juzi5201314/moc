@@ -73,10 +73,39 @@ fn parallel(ctx: &ToolCtx, operation: &Operation) -> bool {
     }
 }
 
+/// 挂起重试沿用原调用 ID；已完成的工具、状态读取和发现结果直接交还脚本。
+async fn perform_recorded(
+    ctx: &ToolCtx,
+    journal: &super::replay::Journal,
+    request: HostRequest,
+) -> (u32, Result<Value, ScriptError>, Option<ToolOutcome>) {
+    let id = request.id;
+    let resume_sidekick = match journal.load(&request).await {
+        Ok(super::replay::Replay::Completed(result, images)) => {
+            let mut outcome = ToolOutcome::success("");
+            outcome.images = images;
+            return (id, result, Some(outcome));
+        }
+        Ok(super::replay::Replay::Sidekick(agent_id)) => Some(agent_id),
+        Ok(super::replay::Replay::New) => None,
+        Err(err) => {
+            let outcome = ToolOutcome::failure(&err.code, &err.message);
+            return (id, Err(err), Some(outcome));
+        }
+    };
+    let operation = serde_json::to_value(&request.operation).expect("操作可序列化");
+    let (id, result, tool) = perform(ctx, request, None, resume_sidekick.as_deref()).await;
+    if let Err(err) = journal.save(id, operation, &result, tool.as_ref()).await {
+        let outcome = ToolOutcome::failure(&err.code, &err.message);
+        return (id, Err(err), Some(outcome));
+    }
+    (id, result, tool)
+}
 async fn perform(
     ctx: &ToolCtx,
     request: HostRequest,
     cancelled: Option<&str>,
+    resume_sidekick: Option<&str>,
 ) -> (u32, Result<Value, ScriptError>, Option<ToolOutcome>) {
     let id = request.id;
     if let Operation::Tool { name, arguments } = request.operation {
@@ -102,6 +131,8 @@ async fn perform(
                 ToolOutcome::failure(code, "code execution terminated; this call was cancelled");
             outcome.status = Some(ToolStatus::Cancelled);
             outcome
+        } else if let Some(agent_id) = resume_sidekick {
+            crate::service::prompt::tools::resume_suspended_sidekick(ctx, &call_id, agent_id).await
         } else {
             crate::service::prompt::tools::execute_nested_tool(&ctx.core, ctx, &call, true)
                 .await
@@ -225,6 +256,7 @@ pub(super) async fn run(
     mut guest: Guest,
     deadline: tokio::time::Instant,
 ) -> ToolOutcome {
+    let journal = super::replay::Journal::new(ctx).await;
     let mut child = ctx.clone();
     child.cancel = ctx.cancel.child_token();
     let (interactions, events) = tokio::sync::mpsc::unbounded_channel();
@@ -328,7 +360,7 @@ pub(super) async fn run(
                 break;
             }
             let request = queue.pop_front().expect("队列非空");
-            active.push(Box::pin(perform(&child, request, None)));
+            active.push(Box::pin(perform_recorded(&child, &journal, request)));
             if !safe {
                 break;
             }
@@ -366,7 +398,12 @@ pub(super) async fn run(
         if let Some(mut tool) = tool {
             recorded_tools = true;
             images.append(&mut tool.images);
-            if tool.control == ToolControl::EndTurn {
+            if tool.control != ToolControl::Continue
+                || tool
+                    .error_code
+                    .as_deref()
+                    .is_some_and(|code| code.starts_with("E_REPLAY_"))
+            {
                 outcome = tool;
                 break;
             }
@@ -384,7 +421,7 @@ pub(super) async fn run(
     };
     guest.cancel(code);
     while let Some(request) = queue.pop_front() {
-        let (_, _, tool) = perform(&child, request, Some(code)).await;
+        let (_, _, tool) = perform(&child, request, Some(code), None).await;
         if let Some(mut tool) = tool {
             recorded_tools = true;
             images.append(&mut tool.images);
@@ -397,11 +434,17 @@ pub(super) async fn run(
         }
     }
     guest.shutdown().await;
+    if matches!(outcome.control, ToolControl::SuspendTurn { .. }) {
+        // 外层重放 execute；内部 sidekick 目标已写入恢复记录，不可让提示层跳过脚本后半段。
+        outcome = ToolOutcome::suspend_wait(crate::service::prompt::tools::SUSPENDED_WAIT);
+    } else {
+        journal.clear().await;
+    }
     if recorded_tools
         && outcome.is_error
         && !matches!(
             outcome.error_code.as_deref(),
-            Some("E_CANCELLED" | "E_TURN_ENDED")
+            Some("E_CANCELLED" | "E_TURN_ENDED" | "E_SUSPENDED")
         )
     {
         super::result::recover_children(ctx, &mut outcome).await;

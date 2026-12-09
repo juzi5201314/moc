@@ -19,12 +19,14 @@ use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 
-/// handoff 的两种收口。
+/// handoff 的三种收口。
 pub(crate) enum Handoff {
     /// 正常产出：JSON 作为工具结果正文。
     ///
     /// `agent_id` 必须存在：`referenced_agent_ids` 依赖它做回退/孤儿跟踪。
     Json(Value),
+    /// 阻塞等待期间 sidekick 因上游瞬态故障挂起：父会话同步暂停并在 `/retry` 时接续等待。
+    Suspended { agent_id: String },
     /// lead 的取消令牌触发：sidekick 已停，工具层回统一的取消结果。
     Cancelled,
 }
@@ -435,6 +437,53 @@ pub(crate) async fn handoff(
         )));
     }
 
+    await_handoff(
+        inner,
+        session_id,
+        agent_id,
+        delivery,
+        agent_model,
+        notes,
+        progress,
+        cancel,
+    )
+    .await
+}
+
+/// 主会话 `/retry` 重放此前因 sidekick 上游挂起而暂停的阻塞调用：
+/// 不再重复投递消息，直接接续等待已被级联唤醒的 sidekick 完成并取回报告。
+pub(crate) async fn resume_wait(
+    inner: &Arc<CoreInner>,
+    session_id: &str,
+    agent_id: String,
+    progress: &WaitProgress,
+    cancel: &CancellationToken,
+) -> Result<Handoff, CoreError> {
+    let agent_model = model_of(inner, &agent_id).await;
+    await_handoff(
+        inner,
+        session_id,
+        agent_id,
+        "resumed",
+        agent_model,
+        Vec::new(),
+        progress,
+        cancel,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn await_handoff(
+    inner: &Arc<CoreInner>,
+    session_id: &str,
+    agent_id: String,
+    delivery: &str,
+    agent_model: String,
+    mut notes: Vec<String>,
+    progress: &WaitProgress,
+    cancel: &CancellationToken,
+) -> Result<Handoff, CoreError> {
     // 阻塞等待期间标记 awaited：报告随工具结果直达 lead，完成通知不再投递。
     {
         let mut registry = inner.agents.lock().await;
@@ -443,7 +492,7 @@ pub(crate) async fn handoff(
         }
     }
     let result = loop {
-        let result = super::wait(
+        match super::wait_checked(
             inner,
             session_id,
             Some(vec![agent_id.clone()]),
@@ -451,9 +500,21 @@ pub(crate) async fn handoff(
             Some(progress),
             cancel,
         )
-        .await?;
-        if !result.timed_out {
-            break result;
+        .await?
+        {
+            super::WaitOutcome::AllSuspended(_) => {
+                // 清回 awaited：若用户绕过主会话 /retry 直接单独唤醒 sidekick，结果仍可回传父会话。
+                let mut registry = inner.agents.lock().await;
+                if let Some(runtime) = registry.items.get_mut(&agent_id) {
+                    runtime.awaited = false;
+                }
+                return Ok(Handoff::Suspended { agent_id });
+            }
+            super::WaitOutcome::Ready(result) => {
+                if !result.timed_out {
+                    break result;
+                }
+            }
         }
     };
     if result.settled {

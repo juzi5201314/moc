@@ -51,6 +51,8 @@ import { PLAN_STATUS_META } from "@/lib/plan-annotation";
 import {
   AGENT_STATUS_STYLE,
   isSubagentActive,
+  isSubagentRetryable,
+  isSubagentStoppable,
   sortSubagents,
   subagentDurationMs,
 } from "@/lib/subagents";
@@ -405,6 +407,19 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
     }
   };
 
+  const retryAgent = async (agentId: string) => {
+    if (busyId) return;
+    setBusyId(agentId);
+    try {
+      await rpc.call("agent/retry", { session_id: sessionId, agent_id: agentId });
+      void refreshAgents(sessionId).catch(() => undefined);
+    } catch (error) {
+      toast.error(t("act.retry_failed", { error: errorText(error) }));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const openAgentFullView = (agentId: string) => {
     setOpen(false);
     if (focusedStack && focusedStack.length === 1) {
@@ -669,7 +684,8 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
             <ul className="space-y-px">
               {agents.map((agent) => {
                 const style = AGENT_STATUS_STYLE[agent.status];
-                const active = isSubagentActive(agent.status);
+                const canStop = isSubagentStoppable(agent.status);
+                const canRetry = isSubagentRetryable(agent.status);
                 const selected = focusedAgentId === agent.id;
                 const durationMs = subagentDurationMs(agent, now);
                 return (
@@ -714,7 +730,21 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
                       >
                         <PanelRightIcon />
                       </IconButton>
-                      {active && !readOnly && (
+                      {canRetry && !readOnly && (
+                        <IconButton
+                          label={t("common.retry")}
+                          size="xs"
+                          disabled={busyId === agent.id}
+                          onClick={() => void retryAgent(agent.id)}
+                        >
+                          {busyId === agent.id ? (
+                            <Loader2Icon className="animate-spin" />
+                          ) : (
+                            <RefreshCwIcon />
+                          )}
+                        </IconButton>
+                      )}
+                      {canStop && !readOnly && (
                         <IconButton
                           label={t("keys.stop")}
                           size="xs"

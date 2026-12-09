@@ -22,7 +22,10 @@ pub(crate) async fn active_run(
         })
 }
 
-async fn run_id(inner: &CoreInner, session: &SessionInfo) -> Result<Option<String>, CoreError> {
+pub(crate) async fn run_id(
+    inner: &CoreInner,
+    session: &SessionInfo,
+) -> Result<Option<String>, CoreError> {
     let record = inner.sessions.get(&session.id).await?;
     Ok(record
         .state

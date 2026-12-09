@@ -112,6 +112,30 @@ pub(super) fn stop_agent_operation(app: &App, connection: &EmbeddedConnection, a
     });
 }
 
+/// 重试一个非运行中的直接子代理：聚焦子代理时 `/retry` 走 `agent/retry`，
+/// 保证状态回写注册表且收尾报告仍能通知父会话。
+pub(super) fn retry_agent_operation(app: &App, connection: &EmbeddedConnection, agent_id: String) {
+    let Some(parent_session_id) = app.agents_root_id() else {
+        return;
+    };
+    let client = connection.client.clone();
+    let events = app.events.clone();
+    tokio::spawn(async move {
+        let result = client
+            .call::<moc_protocol::methods::AgentRetry>(moc_protocol::methods::AgentRetryParams {
+                session_id: parent_session_id,
+                agent_id: agent_id.clone(),
+            })
+            .await
+            .map(|_| crate::subagent::AgentOperationNotice {
+                target: agent_id,
+                message: t!("tui.event.subagent_retried").into_owned(),
+            })
+            .map_err(anyhow::Error::from);
+        let _ = events.send(AppEvent::SubagentOperation(result));
+    });
+}
+
 /// 聚焦进入或返回：按 `/resume` 同路加载目标会话。
 ///
 /// 聚焦期间另一侧的更新被忽略（见 `apply_update_and_refresh` 的代理面分支），

@@ -32,6 +32,7 @@ fn child_agent_controls_only_exist_in_full_engines() {
         "list_agents",
         "message_agent",
         "stop_agent",
+        "retry_agent",
         "wait_agent",
         "yield",
         "sidekick",

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: db79d2051c0a7fcd
+// schema sha256: bf3ee4299f7d4256
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -10,7 +10,9 @@
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentStatus".
  */
-export type AgentStatus = "queued" | "running" | "completed" | "stopped" | "failed" | "idle";
+export type AgentStatus =
+  | ("queued" | "running" | "completed" | "stopped" | "failed" | "idle")
+  | "suspended";
 /**
  * 一次代理间消息投递的结果。
  *
@@ -1833,6 +1835,27 @@ export interface AgentResultMeta {
   agent_id: string;
   status: AgentStatus;
   title: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentRetryParams".
+ */
+export interface AgentRetryParams {
+  /**
+   * 要重试的直接子代理 ID。
+   */
+  agent_id: string;
+  /**
+   * 父会话 ID。
+   */
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentRetryResult".
+ */
+export interface AgentRetryResult {
+  agent: AgentInfo;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

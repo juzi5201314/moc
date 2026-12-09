@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub enum AgentStatus {
     Queued,
     Running,
+    /// 上游瞬态故障重试耗尽（或等待的子代理全部挂起）后的可恢复挂起态。
+    Suspended,
     Completed,
     Stopped,
     Failed,
@@ -185,6 +187,25 @@ pub struct AgentStopResult {
     pub status: AgentStatus,
 }
 
+/// `agent/retry`：原地重试失败、停止或挂起的直接子代理，保留完整历史与已完成工具。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgentRetry;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRetryParams {
+    /// 父会话 ID。
+    pub session_id: String,
+    /// 要重试的直接子代理 ID。
+    pub agent_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRetryResult {
+    pub agent: AgentInfo,
+}
+
 /// `agent/wait`：等待子代理进入终态或被消息唤醒。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentWait;
@@ -291,6 +312,12 @@ client_method!(
     AgentMessageResult
 );
 client_method!(AgentStop, "agent/stop", AgentStopParams, AgentStopResult);
+client_method!(
+    AgentRetry,
+    "agent/retry",
+    AgentRetryParams,
+    AgentRetryResult
+);
 client_method!(AgentWait, "agent/wait", AgentWaitParams, AgentWaitResult);
 
 #[cfg(test)]
@@ -332,6 +359,7 @@ mod tests {
         let values = [
             (AgentStatus::Queued, "queued"),
             (AgentStatus::Running, "running"),
+            (AgentStatus::Suspended, "suspended"),
             (AgentStatus::Completed, "completed"),
             (AgentStatus::Stopped, "stopped"),
             (AgentStatus::Failed, "failed"),

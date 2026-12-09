@@ -19,6 +19,7 @@ export type SessionDisplayKind =
   | "waiting_ask"
   | "waiting_plan"
   | "failed"
+  | "suspended"
   | "stopped_loop"
   | "stopped_max_turns"
   | "stopped_length"
@@ -173,6 +174,7 @@ function classifyOutcome(
 ): {
   kind:
     | "failed"
+    | "suspended"
     | "stopped_loop"
     | "stopped_max_turns"
     | "stopped_length"
@@ -185,6 +187,16 @@ function classifyOutcome(
   detail?: string;
 } | null {
   const reason = outcome.finish_reason ? finishReasonKey(outcome.finish_reason) : "";
+  if (reason === "suspended") {
+    return {
+      kind: "suspended",
+      category: "warning",
+      tone: "warn",
+      priority: 68,
+      label: translate("sb.status_suspended"),
+      detail: outcome.error ?? undefined,
+    };
+  }
   if (outcome.phase === "failed" || reason === "error") {
     return {
       kind: "failed",

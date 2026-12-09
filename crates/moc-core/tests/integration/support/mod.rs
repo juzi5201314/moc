@@ -294,6 +294,28 @@ impl Harness {
         );
     }
 
+    /// 重建 Core 与连接，保留会话目录，验证恢复不依赖内存注册表。
+    pub async fn restart(self) -> Self {
+        self.server.shutdown();
+        self.connection.wait().await;
+        self.core.shutdown().await;
+        drop(self.server);
+        drop(self.client);
+        drop(self.core);
+        let core = Core::new(CoreConfig {
+            home: self.root.path().join("home"),
+            cwd: self.root.path().join("work"),
+            user_home: Some(self.root.path().join("userhome")),
+            session_dir: Some(self.root.path().join("sessions")),
+            ptc_worker: moc_test_bin().map(|program| PtcWorkerCommand {
+                program,
+                args: vec!["--ptc-worker".into()],
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        Self::build(self.root, core).await
+    }
     pub async fn close(self) {
         self.server.shutdown();
         self.connection.wait().await;

@@ -29,22 +29,33 @@ pub(super) async fn current_info(
         .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")))
 }
 
+/// 无运行条目时，从落盘终态还原可恢复/手动停止状态；普通已完成会话仍显示 Idle。
+pub(super) fn persisted_status(reason: Option<&moc_llm::FinishReason>) -> AgentStatus {
+    match reason {
+        Some(moc_llm::FinishReason::Other(kind)) if kind == "suspended" => AgentStatus::Suspended,
+        Some(moc_llm::FinishReason::Other(kind)) if kind == "error" => AgentStatus::Failed,
+        Some(moc_llm::FinishReason::Cancelled | moc_llm::FinishReason::Interrupted) => {
+            AgentStatus::Stopped
+        }
+        _ => AgentStatus::Idle,
+    }
+}
 /// 从会话表和注册表构建调用方看到的代理关系。
 ///
-/// 注册表里没有条目时按 `Idle` 处理（以前跑过，当前进程里没有运行）。
+/// 注册表里没有条目时，从落盘终态还原挂起、失败和手动停止状态。
 pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, CoreError> {
-    let sessions = inner.sessions.known().await?;
+    let sessions = inner.sessions.known_with_finish_reasons().await?;
     let registry = inner.agents.lock().await;
-    let status_of = |id: &str| {
-        registry
-            .items
-            .get(id)
-            .map_or(AgentStatus::Idle, |runtime| runtime.info.status)
+    let status_of = |id: &str, last_finish_reason: Option<&moc_llm::FinishReason>| {
+        registry.items.get(id).map_or_else(
+            || persisted_status(last_finish_reason),
+            |runtime| runtime.info.status,
+        )
     };
     let me = sessions
         .iter()
-        .find(|session| session.id == session_id)
-        .cloned()
+        .find(|(session, _)| session.id == session_id)
+        .map(|(session, _)| session.clone())
         .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
     let parent_id = me.parent_session_id.clone();
     let mut children = Vec::new();
@@ -55,7 +66,7 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
     // 名册随之恢复。标记集合按首个命中的方向惰性取一次。
     let mut own_orphans: Option<std::collections::BTreeSet<String>> = None;
     let mut parent_orphans: Option<std::collections::BTreeSet<String>> = None;
-    for session in sessions {
+    for (session, last_finish_reason) in sessions {
         if session.id == session_id {
             continue;
         }
@@ -70,7 +81,7 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
             {
                 continue;
             }
-            let status = status_of(&session.id);
+            let status = status_of(&session.id, last_finish_reason.as_ref());
             children.push(AgentEntry { session, status });
             continue;
         }
@@ -78,7 +89,7 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
             continue;
         };
         if session.id == parent_id {
-            let status = status_of(&session.id);
+            let status = status_of(&session.id, last_finish_reason.as_ref());
             parent = Some(AgentEntry { session, status });
             continue;
         }
@@ -93,7 +104,7 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
             {
                 continue;
             }
-            let status = status_of(&session.id);
+            let status = status_of(&session.id, last_finish_reason.as_ref());
             siblings.push(AgentEntry { session, status });
         }
     }
@@ -188,25 +199,83 @@ pub(crate) async fn stop(
     agent_id: String,
     _reason: Option<String>,
 ) -> Result<AgentStopResult, CoreError> {
-    let mut registry = inner.agents.lock().await;
-    let runtime = registry
-        .items
-        .get_mut(&agent_id)
-        .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")))?;
-    if runtime.info.parent_id != session_id {
-        return Err(invalid("target is not a direct child of the caller"));
-    }
-    if live(runtime.info.status) {
-        runtime.cancel.cancel();
+    let peers = peers(inner, &session_id).await?;
+    let child = peers
+        .children
+        .iter()
+        .find(|entry| entry.session.id == agent_id)
+        .ok_or_else(|| invalid("target is not a direct child of the caller"))?;
+    let status = {
+        let registry = inner.agents.lock().await;
+        if let Some(runtime) = registry.items.get(&agent_id) {
+            if live(runtime.info.status) {
+                runtime.cancel.cancel();
+                return Ok(AgentStopResult {
+                    stopped: true,
+                    status: AgentStatus::Stopped,
+                });
+            }
+            runtime.info.status
+        } else {
+            child.status
+        }
+    };
+    if status != AgentStatus::Suspended {
         return Ok(AgentStopResult {
-            stopped: true,
-            status: AgentStatus::Stopped,
+            stopped: false,
+            status,
         });
     }
+
+    // 持有提示锁跨过落盘与注册表更新，阻止 retry 与 stop 交错把新一轮改成 Stopped。
+    let record = inner.sessions.get(&agent_id).await?;
+    let _prompt_lock = record.try_prompt_lock()?;
+    inner.runtime(&agent_id).await.wait_agent_finish().await;
+    mark_suspended_stopped(inner, &session_id, &agent_id).await?;
     Ok(AgentStopResult {
-        stopped: false,
-        status: runtime.info.status,
+        stopped: true,
+        status: AgentStatus::Stopped,
     })
+}
+
+/// 持久化手动停止后再发布状态；写入失败不能向用户声称已经停掉。
+async fn mark_suspended_stopped(
+    inner: &CoreInner,
+    parent_id: &str,
+    agent_id: &str,
+) -> Result<(), CoreError> {
+    inner
+        .sessions
+        .append_message(
+            agent_id,
+            moc_llm::Message {
+                role: moc_llm::Role::Custom,
+                content: Vec::new().into(),
+            },
+            None,
+            Some(moc_llm::FinishReason::Cancelled),
+        )
+        .await?;
+    {
+        let mut registry = inner.agents.lock().await;
+        if let Some(runtime) = registry.items.get_mut(agent_id) {
+            runtime.cancel.cancel();
+            runtime.info.status = AgentStatus::Stopped;
+            runtime.info.updated_at_ms = crate::session::store::now_ms();
+            runtime.finish_reason = Some(moc_llm::FinishReason::Cancelled);
+            runtime.notify.notify_waiters();
+        }
+    }
+    inner.publish_session_update(
+        parent_id,
+        None,
+        moc_protocol::methods::SessionUpdate::AgentStatusChanged {
+            agent_id: agent_id.to_owned(),
+            status: AgentStatus::Stopped,
+            last_message: None,
+        },
+    );
+    Ok(())
 }
 
 /// 子代理提示：固定角色契约与尾部通信名册。
@@ -278,6 +347,7 @@ pub(crate) fn status_word(status: AgentStatus) -> &'static str {
     match status {
         AgentStatus::Queued => "queued",
         AgentStatus::Running => "running",
+        AgentStatus::Suspended => "suspended",
         AgentStatus::Completed => "completed",
         AgentStatus::Stopped => "stopped",
         AgentStatus::Failed => "failed",

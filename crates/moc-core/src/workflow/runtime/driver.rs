@@ -269,14 +269,22 @@ impl WorkflowDriver {
                     message: "workflow actor cancelled".into(),
                 };
             }
-            if entry.status == moc_protocol::methods::AgentStatus::Failed {
+            if entry.status == moc_protocol::methods::AgentStatus::Failed
+                || entry.status == moc_protocol::methods::AgentStatus::Suspended
+            {
                 let detail = entry
                     .message
                     .as_ref()
                     .map(|m| m.text())
                     .filter(|t| !t.trim().is_empty())
                     .or_else(|| entry.finish_reason.map(|r| format!("{r:?}")))
-                    .unwrap_or_else(|| "actor turn failed".into());
+                    .unwrap_or_else(|| {
+                        if entry.status == moc_protocol::methods::AgentStatus::Suspended {
+                            "actor suspended after transient upstream failures".into()
+                        } else {
+                            "actor turn failed".into()
+                        }
+                    });
                 return DriverOutcome::Failed {
                     code: "E_ACTOR".into(),
                     message: detail,

@@ -152,7 +152,13 @@ pub(super) async fn resolve_profile(
             workflow_scope::active_run(inner, &parent.session.id, &run_id).await?;
             // actor 只能执行脚本分配的 ask；新增 actor 与生命周期编排归 driver 所有。
             let mut tools = tools.unwrap_or_else(|| ToolPolicy::Deny(Default::default()));
-            let control = ["spawn_agent", "sidekick", "stop_agent", "wait_agent"];
+            let control = [
+                "spawn_agent",
+                "sidekick",
+                "stop_agent",
+                "retry_agent",
+                "wait_agent",
+            ];
             match &mut tools {
                 ToolPolicy::Allow(names) => names.retain(|name| !control.contains(&name.as_str())),
                 ToolPolicy::Deny(names) => names.extend(control.into_iter().map(str::to_owned)),

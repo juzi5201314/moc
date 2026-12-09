@@ -1190,6 +1190,7 @@ impl JsonPreview {
             | "spawn_agent"
             | "message_agent"
             | "stop_agent"
+            | "retry_agent"
             | "ask"
             | "sidekick"
             | "plan"

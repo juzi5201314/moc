@@ -617,7 +617,9 @@ pub(crate) fn persisted_outcome_status(
     updated_at_ms: Option<u64>,
 ) -> Option<SessionOutcomeStatus> {
     let phase = match reason {
-        FinishReason::Other(kind) if kind == "error" => OperationPhase::Failed,
+        FinishReason::Other(kind) if kind == "error" || kind == super::prompt::FINISH_SUSPENDED => {
+            OperationPhase::Failed
+        }
         FinishReason::Cancelled | FinishReason::Interrupted => OperationPhase::Cancelled,
         FinishReason::LoopDetected
         | FinishReason::MaxTurns
@@ -654,7 +656,7 @@ fn outcome_status_of(state: &HubState) -> Option<SessionOutcomeStatus> {
                     | FinishReason::Cancelled
                     | FinishReason::Interrupted
             )
-        );
+        ) || super::prompt::is_suspended_reason(outcome.finish_reason.as_ref());
         if !is_abnormal {
             return None;
         }

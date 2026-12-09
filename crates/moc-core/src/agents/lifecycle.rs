@@ -266,17 +266,25 @@ async fn finish(
         gate.wait().await;
         gate.wait().await;
     }
-    let (status, message, finish_reason) = match result {
+    let (mut status, message, mut finish_reason) = match result {
         Ok(result) => {
-            let status = if cancel.is_cancelled()
-                || result.finish_reason == FinishReason::Cancelled
-                || result.finish_reason.is_guard_stop()
-            {
-                AgentStatus::Stopped
+            if crate::service::prompt::is_suspended_reason(Some(&result.finish_reason)) {
+                (
+                    AgentStatus::Suspended,
+                    Some(result.message),
+                    Some(result.finish_reason),
+                )
             } else {
-                AgentStatus::Completed
-            };
-            (status, Some(result.message), Some(result.finish_reason))
+                let status = if cancel.is_cancelled()
+                    || result.finish_reason == FinishReason::Cancelled
+                    || result.finish_reason.is_guard_stop()
+                {
+                    AgentStatus::Stopped
+                } else {
+                    AgentStatus::Completed
+                };
+                (status, Some(result.message), Some(result.finish_reason))
+            }
         }
         Err(error) if cancel.is_cancelled() => {
             tracing::debug!(agent_id = %agent_id, %error, "子代理已取消");
@@ -294,6 +302,56 @@ async fn finish(
             )
         }
     };
+    // 上游挂起不交付失败报告；状态提交与 stop 共用注册表锁，用户取消优先。
+    if status == AgentStatus::Suspended {
+        {
+            let mut registry = inner.agents.lock().await;
+            let Some(runtime) = registry.items.get_mut(&agent_id) else {
+                return;
+            };
+            if !cancel.is_cancelled() {
+                let text = message.as_ref().map(Message::text).unwrap_or_default();
+                let trimmed = text.trim();
+                let last_message = (!trimmed.is_empty()).then(|| preview_text(trimmed, 240).0);
+                runtime.info.status = AgentStatus::Suspended;
+                runtime.info.updated_at_ms = now_ms();
+                runtime.info.last_message = last_message.clone();
+                runtime.message = message;
+                runtime.finish_reason = finish_reason;
+                runtime.active_tools.clear();
+                let notify = Arc::clone(&runtime.notify);
+                notify.notify_waiters();
+                inner.publish_session_update(
+                    &parent_id,
+                    None,
+                    SessionUpdate::AgentStatusChanged {
+                        agent_id,
+                        status: AgentStatus::Suspended,
+                        last_message,
+                    },
+                );
+                return;
+            }
+        }
+        status = AgentStatus::Stopped;
+        finish_reason = Some(FinishReason::Cancelled);
+        // 提示层可能已经落盘 Suspended，取消在收尾间隙到达时必须覆盖，否则重启会误恢复。
+        if let Err(error) = inner
+            .sessions
+            .append_message(
+                &agent_id,
+                Message {
+                    role: moc_llm::Role::Custom,
+                    content: Vec::new().into(),
+                },
+                None,
+                Some(FinishReason::Cancelled),
+            )
+            .await
+        {
+            tracing::warn!(%agent_id, %error, "持久化子代理取消终态失败");
+        }
+    }
     let finish_for_event = finish_reason.clone();
     let changes = recorded_changes(&record).await;
     let (message, last_message, title, notify, notice) = {
@@ -444,7 +502,7 @@ async fn deliver_result(
     Ok(())
 }
 
-/// sidekick `mode="retry"` 的唤醒：失败/停止态的代理会话不带新消息重跑一轮。
+/// 失败/停止/挂起态的子代理不带新消息重跑一轮。
 ///
 /// 与 `deliver` 的唤醒路径同构：重建注册表条目（收件箱重开、cancel 重新挂
 /// 父令牌），预占的提示锁转交给 `activate`；`retry = true` 让
@@ -475,4 +533,133 @@ pub(crate) async fn retry_wakeup(
         },
     )
     .await
+}
+
+/// 原地重试指定的直接子代理（`retry_agent` 工具与 `agent/retry` RPC 共用）。
+///
+/// 保留目标子代理的完整上下文与已完成工具结果；提示入口会在恢复模型或等待调用前，
+/// 继续唤醒它的挂起后代。先登记父令牌，再启动后代，保证停止操作仍可级联。
+pub(crate) async fn retry_agent(
+    inner: Arc<CoreInner>,
+    capabilities: ClientCapabilitySnapshot,
+    parent_id: String,
+    agent_id: String,
+    from_tool: bool,
+) -> Result<moc_protocol::methods::AgentInfo, CoreError> {
+    let agent_id = super::validate_text(&agent_id, "agent_id")?;
+    let peers = super::roster::peers(&inner, &parent_id).await?;
+    let child = peers
+        .children
+        .iter()
+        .find(|entry| entry.session.id == agent_id)
+        .ok_or_else(|| super::invalid(format!("target `{agent_id}` is not a direct child")))?;
+    if from_tool && child.session.agent_preset.as_deref() == Some(super::preset::SIDEKICK_PRESET) {
+        return Err(super::invalid(
+            "Address the sidekick through the sidekick tool with mode=\"retry\".",
+        ));
+    }
+    if workflow_scope::run_id(&inner, &child.session)
+        .await?
+        .is_some()
+    {
+        return Err(super::invalid(
+            "workflow actors are controlled by their workflow run and cannot be retried directly",
+        ));
+    }
+    if super::live(child.status) {
+        return Err(CoreError::Session(
+            "target subagent is already running".into(),
+        ));
+    }
+    // 是否可重试看 transcript 正向标记，不依赖可能已清空的内存注册表（跨重启仍准确）。
+    let entries = inner.sessions.read_entries(&child.session.id).await?;
+    if crate::service::prompt::turn_completed(&entries) {
+        return Err(CoreError::Session(
+            "target subagent's last turn already completed; use message_agent to send a follow-up instead"
+                .into(),
+        ));
+    }
+
+    let record = inner.sessions.get(&child.session.id).await?;
+    let prompt_lock = record.try_prompt_lock().map_err(|_| {
+        CoreError::Session("target subagent is still finishing; try again shortly".into())
+    })?;
+    retry_wakeup(
+        Arc::clone(&inner),
+        capabilities,
+        parent_id,
+        &child.session,
+        prompt_lock,
+    )
+    .await?;
+    current_info(&inner, &child.session.id).await
+}
+
+/// 恢复 `root_id` 子树中挂起的非孤儿代理（含 sidekick），跳过 workflow actor 子树。
+///
+/// 挂起的子代理先启动，再由自己的提示入口恢复后代；其取消令牌已重新挂到父节点，
+/// 因而跨进程恢复也保留完整的取消关系。非挂起节点继续向下查找。
+pub(crate) async fn resume_suspended_descendants(
+    inner: Arc<CoreInner>,
+    capabilities: ClientCapabilitySnapshot,
+    root_id: String,
+) -> Result<Vec<moc_protocol::methods::AgentInfo>, CoreError> {
+    let sessions = inner.sessions.known_with_finish_reasons().await?;
+    let registry_statuses: std::collections::HashMap<String, AgentStatus> = {
+        let registry = inner.agents.lock().await;
+        registry
+            .items
+            .iter()
+            .map(|(id, runtime)| (id.clone(), runtime.info.status))
+            .collect()
+    };
+    // 按 parent_session_id 建索引，只遍历 root_id 的非孤儿子树。
+    let mut by_parent: std::collections::HashMap<String, Vec<(SessionInfo, AgentStatus)>> =
+        std::collections::HashMap::new();
+    for (session, last_finish_reason) in sessions {
+        let Some(parent_id) = session.parent_session_id.clone() else {
+            continue;
+        };
+        let status = registry_statuses
+            .get(&session.id)
+            .copied()
+            .unwrap_or_else(|| super::roster::persisted_status(last_finish_reason.as_ref()));
+        by_parent
+            .entry(parent_id)
+            .or_default()
+            .push((session, status));
+    }
+
+    let mut resumed = Vec::new();
+    let mut pending = vec![root_id];
+    while let Some(parent_id) = pending.pop() {
+        let Some(children) = by_parent.remove(&parent_id) else {
+            continue;
+        };
+        let orphans = inner.sessions.orphan_marks(&parent_id).await;
+        for (session, status) in children {
+            if orphans.contains(&session.id)
+                || status == AgentStatus::Stopped
+                || workflow_scope::run_id(&inner, &session).await?.is_some()
+            {
+                continue;
+            }
+            if status != AgentStatus::Suspended {
+                pending.push(session.id);
+                continue;
+            }
+            let record = inner.sessions.get(&session.id).await?;
+            let prompt_lock = record.try_prompt_lock()?;
+            retry_wakeup(
+                Arc::clone(&inner),
+                capabilities.clone(),
+                parent_id.clone(),
+                &session,
+                prompt_lock,
+            )
+            .await?;
+            resumed.push(current_info(&inner, &session.id).await?);
+        }
+    }
+    Ok(resumed)
 }

@@ -20,15 +20,16 @@ fn live(status: AgentStatus) -> bool {
     matches!(status, AgentStatus::Queued | AgentStatus::Running)
 }
 
-/// 统一状态排序优先级：运行中 → 排队 → 失败 → 完成 → 空闲 → 已停止。
+/// 统一状态排序优先级：运行中 → 排队 → 挂起 → 失败 → 完成 → 空闲 → 已停止。
 pub fn status_rank(status: AgentStatus) -> u8 {
     match status {
         AgentStatus::Running => 0,
         AgentStatus::Queued => 1,
-        AgentStatus::Failed => 2,
-        AgentStatus::Completed => 3,
-        AgentStatus::Idle => 4,
-        AgentStatus::Stopped => 5,
+        AgentStatus::Suspended => 2,
+        AgentStatus::Failed => 3,
+        AgentStatus::Completed => 4,
+        AgentStatus::Idle => 5,
+        AgentStatus::Stopped => 6,
     }
 }
 

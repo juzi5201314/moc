@@ -282,31 +282,46 @@ impl SessionTable {
         Ok(sessions)
     }
 
-    /// 已知会话：合并磁盘上的会话和内存里已加载的会话，内存记录优先。
+    /// 已知会话（附带最近终态）：合并磁盘上的会话和内存里已加载的会话，内存记录优先。
     ///
     /// `list` 只看磁盘，而 transcript 要到首次写入 entry 或插件状态时才落盘：
     /// `session/new` 和刚 spawn 的子代理可能只存在于内存里，解析代理关系时仍须可见。
-    pub async fn known(&self) -> Result<Vec<SessionInfo>, CoreError> {
-        let mut sessions: HashMap<String, SessionInfo> = self
+    pub async fn known_with_finish_reasons(
+        &self,
+    ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
+        let mut sessions: HashMap<String, (SessionInfo, Option<moc_llm::FinishReason>)> = self
             .store
-            .list()
+            .list_with_finish_reasons()
             .await?
             .into_iter()
-            .map(|info| (info.id.clone(), info))
+            .map(|(info, reason)| (info.id.clone(), (info, reason)))
             .collect();
         let records: Vec<Arc<SessionRecord>> = self.records.read().values().cloned().collect();
         for record in records {
-            let info = record.state.lock().await.session_info();
-            sessions.insert(info.id.clone(), info);
+            let state = record.state.lock().await;
+            let info = state.session_info();
+            let reason = state.last_finish_reason.clone();
+            sessions.insert(info.id.clone(), (info, reason));
         }
-        let mut sessions: Vec<SessionInfo> = sessions.into_values().collect();
+        let mut sessions: Vec<(SessionInfo, Option<moc_llm::FinishReason>)> =
+            sessions.into_values().collect();
         // 固定顺序：按创建时间排列，子代理的解析顺序因此稳定，等待快照不会随哈希顺序抖动。
-        sessions.sort_by(|left, right| {
+        sessions.sort_by(|(left, _), (right, _)| {
             left.created_at_ms
                 .cmp(&right.created_at_ms)
                 .then_with(|| left.id.cmp(&right.id))
         });
         Ok(sessions)
+    }
+
+    /// 已知会话：合并磁盘上的会话和内存里已加载的会话，内存记录优先。
+    pub async fn known(&self) -> Result<Vec<SessionInfo>, CoreError> {
+        Ok(self
+            .known_with_finish_reasons()
+            .await?
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect())
     }
 
     /// 从内存表里卸载会话，不删除 JSONL 和 sidecar。

@@ -151,6 +151,16 @@ describe("resolveSessionStatus", () => {
 
     expect(
       resolve({
+        state: "idle",
+        last_outcome: {
+          phase: "failed",
+          finish_reason: { Other: "suspended" },
+        },
+      }),
+    ).toMatchObject({ kind: "suspended", category: "warning", label: "Suspended" });
+
+    expect(
+      resolve({
         state: "running",
         activity_kind: "retrying",
         retry_attempt: 2,

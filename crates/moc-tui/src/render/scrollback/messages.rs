@@ -371,6 +371,7 @@ pub(super) fn agent_result_block(
 ) -> Vec<Line<'static>> {
     let color = match meta.status {
         moc_protocol::methods::AgentStatus::Failed => theme.accent_error,
+        moc_protocol::methods::AgentStatus::Suspended => theme.accent_warning,
         moc_protocol::methods::AgentStatus::Stopped => theme.gray_bright,
         _ => theme.accent_tool,
     };

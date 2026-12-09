@@ -884,6 +884,7 @@ pub(crate) fn agent_status_label(status: moc_protocol::methods::AgentStatus) -> 
     match status {
         AgentStatus::Queued => labels::status::QUEUED,
         AgentStatus::Running => labels::status::RUNNING,
+        AgentStatus::Suspended => labels::status::SUSPENDED,
         AgentStatus::Completed => labels::status::DONE,
         AgentStatus::Stopped => labels::status::STOPPED,
         AgentStatus::Failed => labels::status::FAILED,

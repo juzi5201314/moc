@@ -56,6 +56,7 @@ pub mod chip {
 pub mod status {
     pub const QUEUED: &str = "queued";
     pub const RUNNING: &str = "running";
+    pub const SUSPENDED: &str = "suspended";
     pub const DONE: &str = "done";
     pub const STOPPED: &str = "stopped";
     pub const FAILED: &str = "failed";

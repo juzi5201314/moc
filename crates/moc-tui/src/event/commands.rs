@@ -621,6 +621,7 @@ pub(super) fn ask_once(app: &mut App, connection: &EmbeddedConnection, rest: &st
 }
 
 /// `/retry`：不追加任何用户消息，按现有上下文重新请求一次；只有空闲时可用。
+/// 聚焦在子代理上时走 `agent/retry`，确保注册表状态与父会话通知不脱节。
 pub(super) fn retry(app: &mut App, connection: &EmbeddedConnection) {
     if app.read_only {
         app.set_notice(t!("tui.queue.read_only"));
@@ -636,6 +637,10 @@ pub(super) fn retry(app: &mut App, connection: &EmbeddedConnection) {
         || app.inflight_session_ops.contains(&session_id)
     {
         app.set_notice(t!("tui.cmd.retry_busy"));
+        return;
+    }
+    if app.focused.is_some() {
+        super::agents::retry_agent_operation(app, connection, session_id);
         return;
     }
     app.inflight_prompts.insert(session_id.clone());

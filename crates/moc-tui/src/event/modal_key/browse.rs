@@ -149,6 +149,7 @@ pub(super) fn handle(
                             agent.status,
                             moc_protocol::methods::AgentStatus::Running
                                 | moc_protocol::methods::AgentStatus::Queued
+                                | moc_protocol::methods::AgentStatus::Suspended
                         )
                     {
                         actions.subagent_stop = Some(agent.id.clone());

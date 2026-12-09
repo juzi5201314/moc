@@ -1,6 +1,7 @@
 //! 提示输入准备：重试尾部、插件改写与用户消息持久化，顺序与原执行入口一致。
 
 use super::PromptRun;
+use super::ReplayCall;
 use super::RetryTrim;
 use super::request::project_input;
 use super::retry::trim_failed_tail;
@@ -19,7 +20,7 @@ pub(super) struct Prepared {
     pub(super) state_snapshot: crate::session::state::SessionMetadata,
     pub(super) project_config: Arc<crate::ResolvedConfig>,
     pub(super) model: crate::ResolvedModel,
-    pub(super) replay_calls: Option<Vec<moc_llm::ToolCall>>,
+    pub(super) replay_calls: Option<Vec<ReplayCall>>,
     pub(super) user_message: Option<Message>,
     pub(super) user_entry_id: Option<String>,
     pub(super) plugins: Arc<moc_plugin::PluginHost>,
@@ -57,7 +58,7 @@ pub(super) async fn prepare(
         .map_err(to_rpc)?
         .with_fast_mode(state_snapshot.session.fast_mode);
     // `/retry` 剪掉的失败回合如果整批工具都没跑，就直接重放这批调用，省掉一次模型请求。
-    let mut replay_calls: Option<Vec<moc_llm::ToolCall>> = None;
+    let mut replay_calls: Option<Vec<ReplayCall>> = None;
     let mut input_image_names = Vec::new();
     let user_message = match run {
         PromptRun::Normal | PromptRun::AgentUserWake => {
@@ -100,6 +101,29 @@ pub(super) async fn prepare(
                     });
                     replay_calls = Some(calls);
                 }
+            }
+            // 在重放等待或请求模型前唤醒挂起子代理；每个子代理在自己的提示入口继续恢复后代。
+            let resumed = crate::agents::resume_suspended_descendants(
+                Arc::clone(inner),
+                op.capabilities.clone(),
+                params.session_id.clone(),
+            )
+            .await
+            .map_err(to_rpc)?;
+            if !resumed.is_empty() && replay_calls.is_none() {
+                let list = resumed
+                    .iter()
+                    .map(|agent| format!("\"{}\" ({})", agent.title, agent.id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                record
+                    .state
+                    .lock()
+                    .await
+                    .notices
+                    .push(crate::session::state::SessionNotice::new(format!(
+                        "Resumed suspended subagents (now running): {list}. Use wait_agent to collect their results instead of respawning."
+                    )));
             }
             None
         }

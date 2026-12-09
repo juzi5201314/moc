@@ -151,6 +151,7 @@ export const zh = {
   "th.incomplete_paused": "回合已暂停，可重试继续",
   "th.incomplete_error": "任务因错误中断",
   "th.incomplete_compacted": "上下文已压缩，任务已暂停",
+  "th.incomplete_suspended": "因上游故障已挂起并保留进度，恢复后请重试继续",
   "th.incomplete_reason": "任务未正常结束（{reason}）",
   "th.details": "Details",
   "th.expand": "Expand",
@@ -695,6 +696,7 @@ export const zh = {
   // ---------- 检查面板分页（inspector-tabs.tsx） ----------
   "ag.queued": "Queued",
   "ag.running": "Running",
+  "ag.suspended": "Suspended",
   "ag.idle": "Idle",
   "ag.completed": "Completed",
   "ag.stopped": "Stopped",
@@ -1171,6 +1173,7 @@ export const zh = {
   "sb.status_ask": "等待回答提问",
   "sb.status_plan": "待审阅计划",
   "sb.status_failed": "运行失败",
+  "sb.status_suspended": "已挂起",
   "sb.status_workflow_failed": "工作流失败",
   "sb.status_stopped_loop": "循环保护已停止",
   "sb.status_stopped_max_turns": "达轮数上限已停止",

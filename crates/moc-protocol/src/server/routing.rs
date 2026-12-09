@@ -377,6 +377,10 @@ impl<S: AgentService> ServerDispatch<S> {
                 let params = params_from_value::<AgentStop>(params)?;
                 value_from(service.agent_stop(ctx, params).await?)
             }
+            <AgentRetry as Method>::NAME => {
+                let params = params_from_value::<AgentRetry>(params)?;
+                value_from(service.agent_retry(ctx, params).await?)
+            }
             <AgentWait as Method>::NAME => {
                 let params = params_from_value::<AgentWait>(params)?;
                 value_from(service.agent_wait(ctx, params).await?)

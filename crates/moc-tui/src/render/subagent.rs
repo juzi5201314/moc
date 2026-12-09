@@ -17,6 +17,7 @@ pub(crate) fn status_glyph(
     use moc_protocol::methods::AgentStatus;
     match status {
         AgentStatus::Queued | AgentStatus::Running => ("●", theme.accent_running),
+        AgentStatus::Suspended => ("⏸", theme.accent_warning),
         AgentStatus::Completed | AgentStatus::Idle => ("✓", theme.accent_success),
         AgentStatus::Failed => ("✘", theme.accent_error),
         AgentStatus::Stopped => ("■", theme.gray),

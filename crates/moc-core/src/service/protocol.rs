@@ -10,17 +10,17 @@ use super::{
 use crate::compact;
 use crate::session::store::now_ms;
 use moc_protocol::methods::{
-    AgentListParams, AgentListResult, AgentMessageParams, AgentMessageResult, AgentSpawnParams,
-    AgentSpawnResult, AgentStopParams, AgentStopResult, AgentWaitParams, AgentWaitResult,
-    BtwCancelParams, BtwCancelResult, ChartAnalyzeParams, ChartAnalyzeResult,
-    ClientUpdateCapabilitiesParams, CompactResult, ConfigGetParams, ConfigGetResult,
-    ContextContentResult, ContextUsageResult, Empty, EmptyParams, FsCreateDirParams,
-    FsCreateDirResult, FsCreateFileParams, FsCreateFileResult, FsDeleteParams, FsFileEncoding,
-    FsListDirParams, FsListDirResult, FsReadFileParams, FsReadFileResult, FsRenameParams,
-    FsRenameResult, FsWriteFileParams, FsWriteFileResult, GoalAction, InitializeParams,
-    InitializeResult, JobListParams, JobListResult, JobOutputParams, JobOutputResult, JobResult,
-    JobTarget, McpListParams, McpReconnectParams, McpStatusSnapshot, OperationKind,
-    OperationOutcomeSummary, OperationPhase, PluginListParams, PluginListResult,
+    AgentListParams, AgentListResult, AgentMessageParams, AgentMessageResult, AgentRetryParams,
+    AgentRetryResult, AgentSpawnParams, AgentSpawnResult, AgentStopParams, AgentStopResult,
+    AgentWaitParams, AgentWaitResult, BtwCancelParams, BtwCancelResult, ChartAnalyzeParams,
+    ChartAnalyzeResult, ClientUpdateCapabilitiesParams, CompactResult, ConfigGetParams,
+    ConfigGetResult, ContextContentResult, ContextUsageResult, Empty, EmptyParams,
+    FsCreateDirParams, FsCreateDirResult, FsCreateFileParams, FsCreateFileResult, FsDeleteParams,
+    FsFileEncoding, FsListDirParams, FsListDirResult, FsReadFileParams, FsReadFileResult,
+    FsRenameParams, FsRenameResult, FsWriteFileParams, FsWriteFileResult, GoalAction,
+    InitializeParams, InitializeResult, JobListParams, JobListResult, JobOutputParams,
+    JobOutputResult, JobResult, JobTarget, McpListParams, McpReconnectParams, McpStatusSnapshot,
+    OperationKind, OperationOutcomeSummary, OperationPhase, PluginListParams, PluginListResult,
     PluginReloadParams, PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult,
     PromptResult, ResourceCompleteParams, ResourceCompleteResult, ResourceInspectParams,
     ResourceInspectResult, ResourceListParams, ResourceListResult, ResourceReadParams,
@@ -433,6 +433,28 @@ impl AgentService for Core {
         )
         .await
         .map_err(to_rpc)
+    }
+
+    async fn agent_retry(
+        &self,
+        ctx: RequestContext,
+        params: AgentRetryParams,
+    ) -> Result<AgentRetryResult, RpcError> {
+        self.inner
+            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        let caps = self
+            .inner
+            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+        let agent = crate::agents::retry_agent(
+            Arc::clone(&self.inner),
+            caps,
+            params.session_id,
+            params.agent_id,
+            false,
+        )
+        .await
+        .map_err(to_rpc)?;
+        Ok(AgentRetryResult { agent })
     }
 
     async fn agent_wait(

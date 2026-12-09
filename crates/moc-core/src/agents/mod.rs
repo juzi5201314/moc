@@ -179,6 +179,8 @@ mod result;
 pub(crate) use lifecycle::child_cancel;
 pub(crate) use lifecycle::note_activity;
 pub(crate) use lifecycle::note_activity_finished;
+pub(crate) use lifecycle::resume_suspended_descendants;
+pub(crate) use lifecycle::retry_agent;
 pub(crate) use lifecycle::retry_wakeup;
 mod messaging;
 pub(crate) use messaging::close_inbox_if_empty;
@@ -189,7 +191,9 @@ pub(crate) use messaging::message;
 pub(crate) use messaging::message_workflow;
 pub(crate) use messaging::record_yield;
 mod waiting;
+pub(crate) use waiting::WaitOutcome;
 pub(crate) use waiting::wait;
+pub(crate) use waiting::wait_checked;
 pub(crate) use waiting::wait_workflow_actor;
 mod roster;
 pub(crate) use roster::list;
@@ -309,6 +313,8 @@ struct WaitSnapshot {
     rows: Vec<WaitRow>,
     watched: Vec<std::pin::Pin<Box<OwnedNotified>>>,
     settled: bool,
+    /// 没有运行中或已落定的目标，且所有等待目标都处于 `Suspended`（上游瞬态挂起）。
+    all_suspended: bool,
 }
 
 /// 运行中 `wait_agent` 的进度推送目标。

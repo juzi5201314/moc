@@ -103,7 +103,7 @@ fn todo_list(state: &SessionState) -> Option<String> {
     Some(section)
 }
 
-/// 压缩前已启动、仍在排队或运行的子代理。
+/// 压缩前已启动、尚未结束的子代理，包含等待上游恢复的挂起任务。
 async fn running_agents(inner: &CoreInner, state: &SessionState) -> Option<String> {
     let now = now_ms();
     let mut lines = Vec::new();
@@ -115,11 +115,12 @@ async fn running_agents(inner: &CoreInner, state: &SessionState) -> Option<Strin
         let status = match info.status {
             AgentStatus::Queued => "queued",
             AgentStatus::Running => "running",
+            AgentStatus::Suspended => "suspended",
             _ => continue,
         };
         let secs = now.saturating_sub(info.created_at_ms) / 1000;
         lines.push(format!(
-            "- \"{}\": `{}` (running for {secs}s, {status})",
+            "- \"{}\": `{}` (started {secs}s ago, {status})",
             info.id, info.title
         ));
     }
@@ -127,7 +128,7 @@ async fn running_agents(inner: &CoreInner, state: &SessionState) -> Option<Strin
         return None;
     }
     Some(format!(
-        "## Running Subagents\nStill running from before compaction (use `wait_agent` or `stop_agent` with agent_id):\n{}",
+        "## Unfinished Subagents\nPreserved from before compaction. Use `wait_agent` to collect results; suspended agents retain progress and resume on parent /retry. Do not replace them.\n{}",
         lines.join("\n")
     ))
 }

@@ -133,6 +133,7 @@ mod behavior;
 mod configuration;
 mod lifecycle;
 mod messaging;
+mod suspension;
 mod waiting;
 
 /// 请求体里的工具名，保持上游顺序。

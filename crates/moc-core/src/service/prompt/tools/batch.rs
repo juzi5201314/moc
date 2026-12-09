@@ -76,7 +76,7 @@ pub(in super::super) async fn execute_tool_batch(
     inner: &CoreInner,
     tool_ctx: &ToolCtx,
     record: &Arc<crate::session::SessionRecord>,
-    calls: &[moc_llm::ToolCall],
+    calls: &[super::super::ReplayCall],
 ) -> Result<ToolBatchResult, RpcError> {
     let config = &tool_ctx.config;
     let parallel_limit = config.tools.max_concurrent_calls;
@@ -91,9 +91,9 @@ pub(in super::super) async fn execute_tool_batch(
             batch_id: crate::ids::entry_id(),
             calls: calls
                 .iter()
-                .map(|call| moc_protocol::methods::ToolBatchCall {
-                    tool_call_id: call.id.clone(),
-                    name: call.name.clone(),
+                .map(|item| moc_protocol::methods::ToolBatchCall {
+                    tool_call_id: item.call.id.clone(),
+                    name: item.call.name.clone(),
                 })
                 .collect(),
         });
@@ -105,13 +105,17 @@ pub(in super::super) async fn execute_tool_batch(
     let mut pending: FuturesUnordered<PendingTool<'_>> = FuturesUnordered::new();
     let mut stop_reason = None;
     let mut end_prompt = false;
+    let mut suspend_prompt = false;
 
-    'calls: for (index, call) in calls.iter().enumerate() {
+    'calls: for (index, item) in calls.iter().enumerate() {
+        let call = &item.call;
+        let resume_sidekick = item.resume_sidekick.as_deref();
         // 调度只查询并行性；工具解析、入口限制与执行许可统一由 execute_tool 判定。
-        let parallel = tool_ctx
-            .catalog
-            .get(&call.name)
-            .is_some_and(|tool| tool.parallel_safe());
+        let parallel = resume_sidekick.is_none()
+            && tool_ctx
+                .catalog
+                .get(&call.name)
+                .is_some_and(|tool| tool.parallel_safe());
 
         if !parallel {
             while let Some((done, committed)) = pending.next().await {
@@ -123,7 +127,7 @@ pub(in super::super) async fn execute_tool_batch(
                     tool_ctx,
                     session_id,
                     prompt_id,
-                    &calls[done],
+                    &calls[done].call,
                     committed,
                     &mut observations,
                     &mut end_prompt,
@@ -145,7 +149,7 @@ pub(in super::super) async fn execute_tool_batch(
         let start = Instant::now();
         if parallel {
             pending.push(Box::pin(async move {
-                (index, run_step(inner, tool_ctx, call, start).await)
+                (index, run_step(inner, tool_ctx, call, None, start).await)
             }));
             if pending.len() == parallel_limit
                 && let Some((done, committed)) = pending.next().await
@@ -158,7 +162,7 @@ pub(in super::super) async fn execute_tool_batch(
                     tool_ctx,
                     session_id,
                     prompt_id,
-                    &calls[done],
+                    &calls[done].call,
                     committed,
                     &mut observations,
                     &mut end_prompt,
@@ -166,10 +170,11 @@ pub(in super::super) async fn execute_tool_batch(
                 .await?;
             }
         } else {
-            let committed = run_step(inner, tool_ctx, call, start)
+            let committed = run_step(inner, tool_ctx, call, resume_sidekick, start)
                 .await
                 .map_err(to_rpc)?;
             note_protocol_fault(&mut stop_reason, &committed);
+            suspend_prompt |= committed.suspend_turn;
             finished[index] = true;
             finish_committed_tool(
                 inner,
@@ -182,7 +187,7 @@ pub(in super::super) async fn execute_tool_batch(
                 &mut end_prompt,
             )
             .await?;
-            if stop_reason.is_some() || end_prompt {
+            if stop_reason.is_some() || end_prompt || suspend_prompt {
                 break 'calls;
             }
         }
@@ -198,7 +203,7 @@ pub(in super::super) async fn execute_tool_batch(
                 tool_ctx,
                 session_id,
                 prompt_id,
-                &calls[done],
+                &calls[done].call,
                 committed,
                 &mut observations,
                 &mut end_prompt,
@@ -207,10 +212,11 @@ pub(in super::super) async fn execute_tool_batch(
         }
     }
 
-    for (index, call) in calls.iter().enumerate() {
+    for (index, item) in calls.iter().enumerate() {
         if finished[index] {
             continue;
         }
+        let call = &item.call;
         if !started[index] && stop_reason.is_none() {
             tool_ctx.op.emit(SessionUpdate::ToolStarted {
                 prompt_id: prompt_id.to_owned(),
@@ -221,13 +227,18 @@ pub(in super::super) async fn execute_tool_batch(
             });
         }
         // 没执行到的调用在这里补一条结果并提交，保证每个工具调用都有配对结果。
-        let (code, message) = if stop_reason.is_some() {
-            ("E_CANCELLED", "Prompt aborted; this call was not executed.")
+        let outcome = if suspend_prompt {
+            ToolOutcome::suspend_wait(super::SUSPENDED_WAIT)
         } else {
-            ("E_TURN_ENDED", "Turn ended; later calls were not executed.")
+            let (code, message) = if stop_reason.is_some() {
+                ("E_CANCELLED", "Prompt aborted; this call was not executed.")
+            } else {
+                ("E_TURN_ENDED", "Turn ended; later calls were not executed.")
+            };
+            let mut outcome = ToolOutcome::failure(code, message);
+            outcome.status = Some(ToolStatus::Cancelled);
+            outcome
         };
-        let mut outcome = ToolOutcome::failure(code, message);
-        outcome.status = Some(ToolStatus::Cancelled);
         let committed = commit_outcome(inner, tool_ctx, call, outcome, 0)
             .await
             .map_err(to_rpc)?;
@@ -255,22 +266,24 @@ pub(in super::super) async fn execute_tool_batch(
         }
     }
     // 全是只读调用的批次不必在意完成顺序；含写入屏障的批次必须按顺序执行。
-    if calls.iter().all(|call| {
-        inner
-            .tools
-            .get(&call.name)
-            .or_else(|| {
-                tool_ctx
-                    .catalog
-                    .get(&call.name)
-                    .filter(|tool| tool.origin() == crate::tools::ToolOrigin::Plugin)
-            })
-            .is_some_and(|tool| tool.parallel_safe())
+    if calls.iter().all(|item| {
+        item.resume_sidekick.is_none()
+            && inner
+                .tools
+                .get(&item.call.name)
+                .or_else(|| {
+                    tool_ctx
+                        .catalog
+                        .get(&item.call.name)
+                        .filter(|tool| tool.origin() == crate::tools::ToolOrigin::Plugin)
+                })
+                .is_some_and(|tool| tool.parallel_safe())
     }) {
         observations.sort_unstable_by_key(|(fingerprint, _, _)| *fingerprint);
     }
     Ok(ToolBatchResult {
         control_end: end_prompt,
+        suspend_turn: suspend_prompt,
         observations,
     })
 }

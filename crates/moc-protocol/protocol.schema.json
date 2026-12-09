@@ -307,6 +307,36 @@
       ],
       "type": "object"
     },
+    "AgentRetryParams": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "description": "要重试的直接子代理 ID。",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "父会话 ID。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "agent_id"
+      ],
+      "type": "object"
+    },
+    "AgentRetryResult": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentInfo"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
     "AgentRole": {
       "additionalProperties": false,
       "description": "当前调用方可派发的固定角色；定义归配置所有，不向客户端开放覆盖。",
@@ -366,15 +396,24 @@
     },
     "AgentStatus": {
       "description": "子代理的运行状态。",
-      "enum": [
-        "queued",
-        "running",
-        "completed",
-        "stopped",
-        "failed",
-        "idle"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "stopped",
+            "failed",
+            "idle"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "suspended",
+          "description": "上游瞬态故障重试耗尽（或等待的子代理全部挂起）后的可恢复挂起态。",
+          "type": "string"
+        }
+      ]
     },
     "AgentStopParams": {
       "additionalProperties": false,
@@ -13317,6 +13356,15 @@
           "$ref": "#/$defs/AgentMessageResult"
         },
         "type": "AgentMessage"
+      },
+      "agent/retry": {
+        "params": {
+          "$ref": "#/$defs/AgentRetryParams"
+        },
+        "result": {
+          "$ref": "#/$defs/AgentRetryResult"
+        },
+        "type": "AgentRetry"
       },
       "agent/spawn": {
         "params": {

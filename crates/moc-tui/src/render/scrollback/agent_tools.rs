@@ -154,6 +154,7 @@ pub(super) fn wait_agent_tool_rows(
     for (title, status, elapsed_ms, activity) in rows.into_iter().take(limit) {
         let (glyph, color) = match status {
             AgentStatus::Queued | AgentStatus::Running => ("▸", theme.accent_running),
+            AgentStatus::Suspended => ("⏸", theme.accent_warning),
             AgentStatus::Completed => ("◆", theme.accent_tool),
             AgentStatus::Stopped => ("◼", theme.gray_dim),
             AgentStatus::Failed => ("✘", theme.accent_error),

@@ -1,6 +1,7 @@
 //! execute 工具：在 Core 级长期 QuickJS Host 中执行独立 Runtime；工具调用和会话权限仍由宿主负责。
 
 mod process;
+mod replay;
 mod result;
 mod scheduler;
 mod state;

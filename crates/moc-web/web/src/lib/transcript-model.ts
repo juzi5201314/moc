@@ -2486,6 +2486,7 @@ export function incompleteNoticeInfo(reason: FinishReason | undefined): {
   if (typeof reason === "object") {
     if (reason.Other === "error") return { text: t("th.incomplete_error"), tone: "error" };
     if (reason.Other === "compacted") return { text: t("th.incomplete_compacted"), tone: "warn" };
+    if (reason.Other === "suspended") return { text: t("th.incomplete_suspended"), tone: "warn" };
     return { text: t("th.incomplete_reason", { reason: reason.Other }), tone: "warn" };
   }
   switch (reason) {
