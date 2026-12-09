@@ -532,7 +532,7 @@ fn recent_models_deduplicate_by_model_and_skip_unavailable() {
         ["p/a:low", "p/c:off", "fusion:p/a:low+p/b:off"]
     );
     assert_eq!(config.require_last_model().unwrap().selector, "p/a:low");
-    // 删掉的模型从列表里跳过，不占名额。
+    // 不可用模型跳过后由更早的历史补足名额；固定后的补位沿用同一规则。
     fs::write(
         home.join("config.toml"),
         format!(
@@ -543,7 +543,91 @@ fn recent_models_deduplicate_by_model_and_skip_unavailable() {
     .unwrap();
     assert_eq!(
         selectors(&ResolvedConfig::load(&boot).unwrap()),
-        ["p/a:low", "fusion:p/a:low+p/b:off"]
+        ["p/a:low", "fusion:p/a:low+p/b:off", "p/b:off"]
+    );
+}
+
+#[test]
+fn pinned_models_keep_order_and_do_not_consume_recent_slots_or_select_models() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        "[models]\nrecent=2\n[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+[providers.p.models.a]\nthinking_levels=['low','high']\n\
+[providers.p.models.b]\nreasoning=false\n[providers.p.models.c]\nreasoning=false\n\
+[providers.p.models.\"qwen:8b\"]\nreasoning=false\n",
+    )
+    .unwrap();
+    let boot = core_config(&home, dir.path(), Vec::new());
+    let mut config = ResolvedConfig::load(&boot).unwrap();
+    config.set_model_pinned("p/a", true).unwrap();
+    config.set_model_pinned("p/qwen:8b", true).unwrap();
+    config.set_model_pinned("p/a", true).unwrap();
+    assert_eq!(config.pinned_models().unwrap(), ["p/qwen:8b", "p/a"]);
+    assert!(config.last_model().unwrap().is_none());
+    assert!(config.recent_models().unwrap().is_empty());
+    for invalid in ["p/missing", "p/a:high", "fusion:p/a+p/b"] {
+        assert!(config.set_model_pinned(invalid, true).is_err());
+    }
+    config.set_model_pinned("p/a", false).unwrap();
+    for selector in ["p/c", "p/b", "p/a:high"] {
+        config
+            .remember_model(&config.resolve_model(selector).unwrap())
+            .unwrap();
+    }
+    config.set_model_pinned("p/a", true).unwrap();
+    assert_eq!(
+        config.unpinned_recent_models().unwrap().len(),
+        2,
+        "固定后从历史补足名额"
+    );
+    // 恢复原固定顺序，后续使用不应重排。
+    config.set_model_pinned("p/qwen:8b", false).unwrap();
+    config.set_model_pinned("p/qwen:8b", true).unwrap();
+    for selector in ["p/a:high", "p/b", "p/c", "p/a:low"] {
+        config
+            .remember_model(&config.resolve_model(selector).unwrap())
+            .unwrap();
+    }
+    let recent = |config: &ResolvedConfig| {
+        config
+            .unpinned_recent_models()
+            .unwrap()
+            .into_iter()
+            .map(|model| model.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(recent(&config), ["p/c", "p/b"]);
+    assert_eq!(config.pinned_models().unwrap(), ["p/qwen:8b", "p/a"]);
+    assert_eq!(config.model_levels().unwrap()["p/a"], "low");
+
+    // 取消固定按真实使用顺序回到 Recent，不把刚取消的旧模型推到第一位。
+    config
+        .remember_model(&config.resolve_model("p/b").unwrap())
+        .unwrap();
+    config.set_model_pinned("p/a", false).unwrap();
+    assert_eq!(recent(&config), ["p/b", "p/a"]);
+    assert_eq!(config.require_last_model().unwrap().id, "p/b");
+    // 从未使用的固定项取消后不出现在 Recent。
+    config.set_model_pinned("p/qwen:8b", false).unwrap();
+    assert_eq!(recent(&config), ["p/b", "p/a"]);
+    config.set_model_pinned("p/a", true).unwrap();
+    assert_eq!(recent(&config), ["p/b", "p/c"]);
+
+    config.recent_limit = 0;
+    config
+        .remember_model(&config.resolve_model("p/a:high").unwrap())
+        .unwrap();
+    assert!(recent(&config).is_empty());
+    assert_eq!(config.pinned_models().unwrap(), ["p/a"]);
+    assert_eq!(
+        ResolvedConfig::load(&boot)
+            .unwrap()
+            .pinned_models()
+            .unwrap(),
+        ["p/a"]
     );
 }
 
@@ -581,6 +665,8 @@ fn model_levels_survive_recent_eviction_prune_deleted_and_preserve_disabled() {
     assert_eq!(levels.get("p/a").map(String::as_str), Some("high"));
     assert_eq!(levels.get("p/b").map(String::as_str), Some("xhigh"));
     assert_eq!(levels.get("p/c").map(String::as_str), Some("low"));
+    config.set_model_pinned("p/a", true).unwrap();
+    config.set_model_pinned("p/c", true).unwrap();
 
     // 仅清理差集时，其他项目专属模型的持久化记忆不应被误删。
     let other_project_cfg_text = format!(
@@ -595,6 +681,7 @@ fn model_levels_survive_recent_eviction_prune_deleted_and_preserve_disabled() {
     cfg_b
         .remember_model(&cfg_b.resolve_model("other/custom:high").unwrap())
         .unwrap();
+    cfg_b.set_model_pinned("other/custom", true).unwrap();
     // 在无 project_b 配置的上下文中切模型或按差集清理，other/custom 必须保留。
     config
         .remember_model(&config.resolve_model("p/b:xhigh").unwrap())
@@ -605,6 +692,7 @@ fn model_levels_survive_recent_eviction_prune_deleted_and_preserve_disabled() {
     let disabled_cfg = ResolvedConfig::load(&boot).unwrap();
     disabled_cfg.prune_removed_models(&config).unwrap();
     assert!(!disabled_cfg.model_levels().unwrap().contains_key("p/a"));
+    assert_eq!(disabled_cfg.pinned_models().unwrap(), ["p/c"]);
     // 删除 p/c 后执行差集 prune，p/c 必须自动移除，而停用的 p/a 与跨项目的 other/custom 仍保留。
     fs::write(home.join("config.toml"), cfg_text("enabled=false\n", false)).unwrap();
     let deleted_cfg = ResolvedConfig::load(&boot).unwrap();
@@ -620,6 +708,7 @@ fn model_levels_survive_recent_eviction_prune_deleted_and_preserve_disabled() {
     // 重新启用 p/a 后应立刻恢复之前记住的 high。
     fs::write(home.join("config.toml"), cfg_text("", false)).unwrap();
     let restored = ResolvedConfig::load(&boot).unwrap();
+    assert_eq!(restored.pinned_models().unwrap(), ["p/a"]);
     assert_eq!(
         restored
             .model_levels()

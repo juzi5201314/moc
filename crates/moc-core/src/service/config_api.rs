@@ -74,6 +74,15 @@ pub(super) async fn config_get(
             .into_iter()
             .map(|model| model.selector)
             .collect(),
+        pinned_models: config.pinned_models().map_err(to_rpc)?,
+        unpinned_recent_models: Some(
+            config
+                .unpinned_recent_models()
+                .map_err(to_rpc)?
+                .into_iter()
+                .map(|model| model.selector)
+                .collect(),
+        ),
         model_levels: config.model_levels().map_err(to_rpc)?,
         agents: vec![AgentProfile {
             id: "moc".into(),

@@ -9,6 +9,7 @@ import type { ConnectionStatus } from "@/protocol/rpc";
 import {
   type CommandMeta,
   type ConfigGetResult,
+  type ConfigReply,
   type InitializeResult,
   PROTOCOL_VERSION,
 } from "@/protocol/types";
@@ -62,13 +63,17 @@ useConnection.subscribe(({ config }, previous) => {
 const NO_MODELS: ConfigGetResult["models"] = [];
 const NO_COMMANDS: CommandMeta[] = [];
 const NO_RECENT: string[] = [];
+const NO_PINNED: string[] = [];
 const NO_LEVELS: Record<string, string> = {};
 
 /** 模型目录选择器：config 未加载时返回同一个空数组，避免 `?? []` 每次产生新引用导致无限重渲染。 */
 export const selectModels = (state: ConnectionState) => state.config?.models ?? NO_MODELS;
-/** 最近使用的完整 selector（新到旧）；同 `selectModels` 的稳定空数组理由。 */
+/** WebUI 使用排除固定项后补足名额的列表；旧服务端仍使用原 Recent。 */
 export const selectRecentModels = (state: ConnectionState) =>
-  state.config?.recent_models ?? NO_RECENT;
+  state.config?.unpinned_recent_models ?? state.config?.recent_models ?? NO_RECENT;
+/** 固定的裸模型 ID，按固定顺序排列。 */
+export const selectPinnedModels = (state: ConnectionState) =>
+  state.config?.pinned_models ?? NO_PINNED;
 /** 按模型 ID 记忆的思考等级；同 `selectModels` 的稳定空对象理由。 */
 export const selectModelLevels = (state: ConnectionState) =>
   state.config?.model_levels ?? NO_LEVELS;
@@ -76,6 +81,16 @@ export const selectModelLevels = (state: ConnectionState) =>
 export const selectCommands = (state: ConnectionState) => state.commands ?? NO_COMMANDS;
 /** 特性开关快照选择器：config 未加载时为 undefined，消费方按「全部开启」处理。 */
 export const selectFeatures = (state: ConnectionState) => state.config?.features;
+
+/** 保存固定偏好后刷新权威快照，不修改会话模型或最近使用时间。 */
+export async function setModelPinned(modelId: string, pinned: boolean): Promise<void> {
+  await rpc.call<ConfigReply>("config/manage", {
+    action: "pin_model",
+    model_id: modelId,
+    pinned,
+  });
+  await useConnection.getState().refreshConfig();
+}
 
 clientListeners.status.add((status) => useConnection.setState({ status }));
 clientListeners.ready.add((server) => {

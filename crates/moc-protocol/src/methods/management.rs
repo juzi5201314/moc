@@ -45,6 +45,11 @@ pub enum ConfigAction {
         cwd: String,
         selector: String,
     },
+    /// 固定或取消固定可用的裸模型 ID，不切换模型或更新最近使用。
+    PinModel {
+        model_id: String,
+        pinned: bool,
+    },
     Maintenance {
         apply: bool,
     },

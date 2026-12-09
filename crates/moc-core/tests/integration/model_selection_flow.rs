@@ -92,6 +92,18 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     .await
     .unwrap();
     assert_eq!(remembered(&tui).await.as_deref(), Some("p/a:high"));
+    // 固定偏好与默认模型独立，其他 core 实例读取同一持久化状态。
+    web.call::<ConfigManage>(ConfigAction::PinModel {
+        model_id: "p/a".into(),
+        pinned: true,
+    })
+    .await
+    .unwrap();
+    let pinned_config = tui.call::<ConfigGet>(ConfigGetParams {}).await.unwrap();
+    assert_eq!(pinned_config.pinned_models, ["p/a"]);
+    assert_eq!(pinned_config.recent_models, ["p/a:high"]);
+    assert_eq!(pinned_config.unpinned_recent_models, Some(Vec::new()));
+    assert_eq!(pinned_config.default_model.as_deref(), Some("p/a:high"));
     let session = create(&tui, None, true).await;
     assert_eq!(session.model, "p/a:high");
     let selected = tui
@@ -228,6 +240,13 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     let restarted = Core::new(boot()).unwrap();
     let (fresh, fresh_connection) = connect(&restarted, "tui").await;
     let fresh_config = fresh.call::<ConfigGet>(ConfigGetParams {}).await.unwrap();
+    assert_eq!(fresh_config.pinned_models, ["p/a"]);
+    assert!(
+        fresh_config
+            .recent_models
+            .iter()
+            .any(|item| item.starts_with("fusion:"))
+    );
     assert_eq!(
         fresh_config.default_model.as_deref(),
         Some(latest.model.as_str())

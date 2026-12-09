@@ -2,8 +2,8 @@
 // 详情卡里改思考强度会直接切到该模型，Fast Mode 是会话级开关。
 // selector 形如 `provider/model[:level]`；规范 Fusion selector 经 Fusion 卡配置。
 
-import { CheckIcon, ChevronDownIcon, Settings2Icon } from "lucide-react";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { CheckIcon, ChevronDownIcon, PinIcon, Settings2Icon } from "lucide-react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,12 +36,15 @@ import {
   providerOf,
   reasoningLevels,
 } from "@/lib/models";
+import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import type { ModelInfo, ModelPricing } from "@/protocol/types";
 import {
   selectModelLevels,
   selectModels,
+  selectPinnedModels,
   selectRecentModels,
+  setModelPinned,
   useConnection,
 } from "@/store/connection";
 import { setSessionFastMode, setSessionModel } from "@/store/lifecycle";
@@ -52,6 +55,8 @@ import { openSettings, useUi } from "@/store/ui";
 const FUSION_VALUE = "fusion";
 /** 「最近使用」项的 cmdk value 前缀：同一模型可同时出现在最近使用与供应商分组，value 不能相同。 */
 const RECENT_PREFIX = "recent:";
+/** 固定项独立于供应商分组，避免 cmdk value 重复。 */
+const PINNED_PREFIX = "pinned:";
 /** 角色特殊项（inherit / local / none / 默认回落）的 cmdk value 前缀，避免与空串或模型 ID 撞名。 */
 const SPECIAL_PREFIX = "special:";
 
@@ -190,6 +195,9 @@ function ModelCard({
   fast,
   onLevel,
   onFast,
+  pinned,
+  pinPending,
+  onPin,
 }: {
   model: ModelInfo;
   level: string | undefined;
@@ -199,6 +207,9 @@ function ModelCard({
   onLevel: (level: string) => void;
   /** 会话级开关；非会话目标（新会话模型、设置角色）不传，行整体隐藏。 */
   onFast?: (next: boolean) => void;
+  pinned: boolean;
+  pinPending: boolean;
+  onPin: () => void;
 }) {
   const t = useT();
   const baseLevels = model.thinking_levels ?? [];
@@ -214,8 +225,25 @@ function ModelCard({
   ].filter(Boolean);
   return (
     <>
-      <div className="px-4 pt-3.5 pb-2">
-        <div className="truncate text-sm font-medium text-foreground">{modelName(model.id)}</div>
+      <div className="px-4 pt-3 pb-2">
+        <div className="flex min-h-8 items-center justify-between gap-2">
+          <div className="min-w-0 truncate text-sm font-medium text-foreground">
+            {modelName(model.id)}
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t(pinned ? "mp.unpin" : "mp.pin")}
+            title={t(pinned ? "mp.unpin" : "mp.pin")}
+            aria-pressed={pinned}
+            aria-disabled={pinPending}
+            onClick={onPin}
+            className={cn("-mr-1", pinned && "text-foreground")}
+          >
+            <PinIcon className={cn(pinned && "fill-current")} />
+          </Button>
+        </div>
         <div className="mt-1 text-xs text-text-tertiary">{meta.join(" · ")}</div>
       </div>
       {(reasoningLevels(model).length > 0 || model.fast_mode) && (
@@ -399,9 +427,21 @@ function PickerPanel({
   onClose: () => void;
 }) {
   const t = useT();
+  const narrow = useNarrow();
   const models = useConnection(selectModels);
   const recents = useConnection(selectRecentModels);
   const rememberedLevels = useConnection(selectModelLevels);
+  const pinned = useConnection(selectPinnedModels);
+  const pinnedIds = useMemo(() => new Set(pinned), [pinned]);
+  const pinnedModels = useMemo(() => {
+    const byId = new Map(models.map((model) => [model.id, model]));
+    return pinned.flatMap((id) => {
+      const model = byId.get(id);
+      return model ? [model] : [];
+    });
+  }, [models, pinned]);
+  const [pinPending, setPinPending] = useState(false);
+  const pinBusy = useRef(false);
   const fusionDefaults = useConnection((state) => state.config?.fusion);
   const info = useTranscript((state) => (sessionId ? state.bySession[sessionId]?.info : undefined));
   const fast = Boolean(info?.fast_mode);
@@ -414,19 +454,44 @@ function PickerPanel({
   const fusion = allowFusion ? parseFusion(effectiveSelector) : null;
   const parsed = parseSelector(effectiveSelector, models);
   const isSpecialSelected = Boolean(specials?.some((option) => option.value === effectiveSelector));
-  const [active, setActive] = useState(
-    isSpecialSelected ? `${SPECIAL_PREFIX}${effectiveSelector}` : fusion ? FUSION_VALUE : parsed.id,
-  );
+  const [activeValue, setActive] = useState(() => {
+    if (isSpecialSelected) return `${SPECIAL_PREFIX}${effectiveSelector}`;
+    if (fusion) return FUSION_VALUE;
+    return pinnedIds.has(parsed.id) ? `${PINNED_PREFIX}${parsed.id}` : parsed.id;
+  });
   const [search, setSearch] = useState("");
+  // 固定项与 Recent 重排时保持详情身份；搜索只显示供应商分组。
+  const pinnedActiveId = activeValue.startsWith(PINNED_PREFIX)
+    ? activeValue.slice(PINNED_PREFIX.length)
+    : null;
+  const recentActiveId = activeValue.startsWith(RECENT_PREFIX)
+    ? activeValue.slice(RECENT_PREFIX.length)
+    : null;
+  let active = activeValue;
+  if (pinnedActiveId && (search || !pinnedIds.has(pinnedActiveId))) {
+    active = pinnedActiveId;
+  } else if (recentActiveId && pinnedIds.has(recentActiveId)) {
+    active = search ? recentActiveId : `${PINNED_PREFIX}${recentActiveId}`;
+  }
   // 只有高亮项挂这个 ref；换高亮时换成新的锚对象，Popper 据此重新定位。
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const list = useRef<HTMLDivElement>(null);
+  const trackAnchor = useCallback((node: HTMLElement | null) => {
+    // 焦点留在详情卡时，固定分组的重排也必须让新锚点保持可见。
+    if (node && !list.current?.contains(document.activeElement)) {
+      node.scrollIntoView({ block: "nearest" });
+    }
+    setAnchor(node);
+  }, []);
   const anchorRef = useMemo(
     () =>
       anchor && {
         current: {
-          // 横向取整张列表、纵向取高亮行：卡片间距不受行内边距与滚动条影响。
+          // 窄屏锚在整张列表上下，避免侧置详情越界；宽屏继续与高亮行对齐。
           getBoundingClientRect: () => {
+            if (narrow && list.current?.parentElement) {
+              return list.current.parentElement.getBoundingClientRect();
+            }
             const row = anchor.getBoundingClientRect();
             const box = (list.current ?? anchor).getBoundingClientRect();
             return new DOMRect(box.left, row.top, box.width, row.height);
@@ -435,9 +500,9 @@ function PickerPanel({
           contextElement: anchor,
         },
       },
-    [anchor],
+    [anchor, narrow],
   );
-  const anchorFor = (value: string) => (value === active ? setAnchor : undefined);
+  const anchorFor = (value: string) => (value === active ? trackAnchor : undefined);
   // 初始草稿：当前就是 Fusion 沿用两侧；否则取 models.fusion 默认；都没有就把当前值放进 lead。
   const [draft, setDraft] = useState<FusionDraft>(
     () => fusion ?? fusionDefaults ?? { lead: effectiveSelector, sidekick: "" },
@@ -564,7 +629,12 @@ function PickerPanel({
   const activeModel =
     specialActive || fusionActive
       ? undefined
-      : models.find((model) => model.id === (recentParsed?.id ?? active));
+      : models.find(
+          (model) =>
+            model.id ===
+            (recentParsed?.id ??
+              (active.startsWith(PINNED_PREFIX) ? active.slice(PINNED_PREFIX.length) : active)),
+        );
   const activeLevel = activeModel
     ? recentParsed
       ? !fusion && !isSpecialSelected && activeModel.id === parsed.id && parsed.level !== undefined
@@ -573,6 +643,54 @@ function PickerPanel({
       : levelFor(activeModel)
     : undefined;
 
+  const togglePin = async () => {
+    if (!activeModel || pinBusy.current) return;
+    const modelId = activeModel.id;
+    const next = !pinnedIds.has(modelId);
+    pinBusy.current = true;
+    setPinPending(true);
+    try {
+      await setModelPinned(modelId, next);
+      setActive((previous) => {
+        if (previous !== activeValue) return previous;
+        return next && !search ? `${PINNED_PREFIX}${modelId}` : modelId;
+      });
+    } catch (error) {
+      toast.error(t("mp.pin_failed", { error: errorText(error) }));
+    } finally {
+      pinBusy.current = false;
+      setPinPending(false);
+    }
+  };
+
+  const modelItem = (model: ModelInfo, value: string, pinnedGroup = false) => {
+    const selected = !fusion && !isSpecialSelected && model.id === parsed.id;
+    const level = pinnedGroup || selected ? levelFor(model) : undefined;
+    return (
+      <CommandItem
+        key={value}
+        ref={anchorFor(value)}
+        value={value}
+        // 固定分组只在无搜索时出现；跳过注册，避免卸载固定项时 cmdk 自动高亮首项。
+        forceMount={pinnedGroup}
+        keywords={[model.id]}
+        onSelect={() => pickModel(model)}
+        className="gap-3 rounded-lg px-2 py-1.5"
+      >
+        <span className="min-w-0 flex-1 truncate text-ui text-foreground">
+          {modelName(model.id)}
+          {level && level !== "off" && <span className="text-text-tertiary"> {level}</span>}
+        </span>
+        {pinnedGroup && (
+          <span className="shrink-0 text-xs text-text-tertiary">{providerOf(model.id)}</span>
+        )}
+        {pinnedIds.has(model.id) && (
+          <PinIcon aria-label={t("mp.group_pinned")} className="size-3 text-muted-foreground" />
+        )}
+        <CheckIcon className={cn("size-3.5 text-muted-foreground", !selected && "invisible")} />
+      </CommandItem>
+    );
+  };
   return (
     <Popover open={Boolean(anchorRef && (fusionActive || activeModel))} onOpenChange={onClose}>
       {anchorRef && <PopoverAnchor virtualRef={anchorRef} />}
@@ -621,6 +739,11 @@ function PickerPanel({
                   </CommandItem>
                 );
               })}
+            </CommandGroup>
+          )}
+          {!search && pinnedModels.length > 0 && (
+            <CommandGroup heading={t("mp.group_pinned")} className="p-0 pb-1">
+              {pinnedModels.map((model) => modelItem(model, `${PINNED_PREFIX}${model.id}`, true))}
             </CommandGroup>
           )}
           {/* 搜索时不列最近使用：同一模型会在两组各命中一次。 */}
@@ -700,28 +823,7 @@ function PickerPanel({
           )}
           {groupByProvider(models).map(([provider, list]) => (
             <CommandGroup key={provider} heading={provider} className="p-0 pb-1">
-              {list.map((model) => {
-                const selected = !fusion && !isSpecialSelected && model.id === parsed.id;
-                return (
-                  <CommandItem
-                    key={model.id}
-                    ref={anchorFor(model.id)}
-                    value={model.id}
-                    onSelect={() => pickModel(model)}
-                    className="gap-3 rounded-lg px-2 py-1.5"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-ui text-foreground">
-                      {modelName(model.id)}
-                      {selected && parsed.level && parsed.level !== "off" && (
-                        <span className="text-text-tertiary"> {parsed.level}</span>
-                      )}
-                    </span>
-                    <CheckIcon
-                      className={cn("size-3.5 text-muted-foreground", !selected && "invisible")}
-                    />
-                  </CommandItem>
-                );
-              })}
+              {list.map((model) => modelItem(model, model.id))}
             </CommandGroup>
           ))}
         </CommandList>
@@ -742,10 +844,10 @@ function PickerPanel({
 
       {/* 列表区的点击不算「外部」：关闭交给外层弹层；Esc 先到这一层，直接关掉整个选择器。 */}
       <PopoverContent
-        side="right"
+        side={narrow ? "top" : "right"}
         align="start"
         sideOffset={8}
-        alignOffset={-4}
+        alignOffset={narrow ? 0 : -4}
         collisionPadding={12}
         hideWhenDetached
         onOpenAutoFocus={(event) => event.preventDefault()}
@@ -762,6 +864,9 @@ function PickerPanel({
             fast={fast}
             onLevel={(level) => pickLevel(activeModel, level)}
             onFast={sessionId ? toggleFast : undefined}
+            pinned={pinnedIds.has(activeModel.id)}
+            pinPending={pinPending}
+            onPin={() => void togglePin()}
           />
         ) : (
           <FusionCard

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useI18n } from "@/lib/i18n";
 import type { ModelInfo } from "@/protocol/types";
@@ -7,6 +7,7 @@ import { useUi } from "@/store/ui";
 const state = vi.hoisted(() => ({
   models: [] as ModelInfo[],
   recent: [] as string[],
+  pinned: [] as string[],
   levels: {} as Record<string, string>,
   selector: "provider/first",
 }));
@@ -17,6 +18,7 @@ vi.mock("@/store/connection", () => ({
       config: {
         models: state.models,
         recent_models: state.recent,
+        pinned_models: state.pinned,
         model_levels: state.levels,
         default_model: state.selector,
       },
@@ -24,6 +26,13 @@ vi.mock("@/store/connection", () => ({
   selectModels: (value: { config: { models: ModelInfo[] } }) => value.config.models,
   selectRecentModels: (value: { config: { recent_models: string[] } }) =>
     value.config.recent_models,
+  selectPinnedModels: (value: { config: { pinned_models: string[] } }) =>
+    value.config.pinned_models,
+  setModelPinned: vi.fn(async (id: string, pinned: boolean) => {
+    state.pinned = pinned ? [id, ...state.pinned] : state.pinned.filter((item) => item !== id);
+    if (pinned)
+      state.recent = state.recent.filter((item) => !item.startsWith(`${id}:`) && item !== id);
+  }),
   selectModelLevels: (value: { config: { model_levels: Record<string, string> } }) =>
     value.config.model_levels,
 }));
@@ -33,6 +42,7 @@ vi.mock("@/store/lifecycle", () => ({
   setSessionFastMode: vi.fn(() => Promise.resolve()),
 }));
 
+import { setModelPinned } from "@/store/connection";
 import { ModelPicker, RoleModelPicker } from "./model-select-popover";
 
 const initialUi = useUi.getState();
@@ -40,6 +50,11 @@ const initialLocale = useI18n.getState().locale;
 const scrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
 
 beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -56,6 +71,8 @@ beforeEach(() => {
   useUi.setState({ modelPicker: "mobile-picker" });
   state.models = [{ id: "provider/first", display_name: "First", thinking_levels: [] }];
   state.recent = [];
+  state.pinned = [];
+  vi.clearAllMocks();
   state.levels = {};
   state.selector = "provider/first";
 });
@@ -188,4 +205,78 @@ it("ModelPicker 在供应商列表与搜索结果中优先使用按模型记忆�
   const option = await waitFor(() => view.getByRole("option", { name: /remembered/i }));
   fireEvent.click(option);
   expect(setSessionModel).toHaveBeenCalledWith("mobile-picker", "provider/remembered:high");
+});
+
+it("详情卡固定不切换模型或关窗，Recent 移入 Pinned 后保持详情和按钮焦点", async () => {
+  const { setSessionModel } = await import("@/store/lifecycle");
+  state.models = [
+    { id: "provider/first", display_name: "First", thinking_levels: ["off", "high"] },
+    { id: "provider/second", display_name: "Second", thinking_levels: ["off", "high"] },
+  ];
+  state.recent = ["provider/first:high", "provider/second:off"];
+  state.levels = { "provider/first": "high" };
+  state.selector = "provider/first:high";
+  const view = render(<ModelPicker sessionId="mobile-picker" />);
+  // 方向键高亮 Recent，覆盖条目在固定后从分组中卸载的情况。
+  fireEvent.keyDown(view.getByPlaceholderText(/model/i), { key: "Home" });
+  const pin = view.getByRole("button", { name: "Pin" });
+  pin.focus();
+  fireEvent.click(pin);
+  await waitFor(() => expect(pin.getAttribute("aria-pressed")).toBe("true"));
+  expect(setModelPinned).toHaveBeenCalledWith("provider/first", true);
+  expect(setSessionModel).not.toHaveBeenCalled();
+  // jsdom 没有布局，hideWhenDetached 会隐藏浮层；仍应保持挂载、打开和焦点。
+  const dialogs = view.getAllByRole("dialog", { hidden: true });
+  expect(dialogs).toHaveLength(2);
+  expect(dialogs.every((node) => node.getAttribute("data-state") === "open")).toBe(true);
+  expect(document.activeElement).toBe(pin);
+  const groups = view.getAllByRole("group");
+  expect(groups[0]).toBe(view.getByRole("group", { name: "Pinned" }));
+  expect(groups[0].textContent).toContain("first high");
+  expect(groups[1]).toBe(view.getByRole("group", { name: "Recent" }));
+  expect(groups[1].textContent).not.toContain("first");
+  fireEvent.click(pin);
+  await waitFor(() => expect(pin.getAttribute("aria-pressed")).toBe("false"));
+  expect(setModelPinned).toHaveBeenLastCalledWith("provider/first", false);
+  expect(document.activeElement).toBe(pin);
+  expect(setSessionModel).not.toHaveBeenCalled();
+});
+
+it("搜索固定模型只显示一次且保留固定标记，选择沿用记忆等级", async () => {
+  const { setSessionModel } = await import("@/store/lifecycle");
+  state.models = [
+    { id: "provider/first", display_name: "First", thinking_levels: ["off", "low", "high"] },
+    { id: "provider/second", display_name: "Second", thinking_levels: ["off", "low", "high"] },
+  ];
+  state.pinned = ["provider/second"];
+  state.levels = { "provider/second": "high" };
+  const view = render(<ModelPicker sessionId="mobile-picker" />);
+  fireEvent.change(view.getByPlaceholderText(/model/i), { target: { value: "second" } });
+  await waitFor(() => expect(view.getAllByRole("option")).toHaveLength(1));
+  const option = view.getByRole("option");
+  expect(within(option).getByLabelText("Pinned")).toBeTruthy();
+  fireEvent.click(option);
+  expect(setSessionModel).toHaveBeenCalledWith("mobile-picker", "provider/second:high");
+});
+
+it("固定保存失败保持原分组，进行中的重复操作只提交一次", async () => {
+  const { toast } = await import("sonner");
+  const error = vi.spyOn(toast, "error");
+  let rejectSave!: (error: Error) => void;
+  vi.mocked(setModelPinned).mockImplementationOnce(
+    () =>
+      new Promise<void>((_, reject) => {
+        rejectSave = reject;
+      }),
+  );
+  const view = render(<ModelPicker sessionId="mobile-picker" />);
+  const pin = view.getByRole("button", { name: "Pin" });
+  fireEvent.click(pin);
+  fireEvent.click(pin);
+  expect(setModelPinned).toHaveBeenCalledTimes(1);
+  rejectSave(new Error("保存失败"));
+  await waitFor(() => expect(error).toHaveBeenCalled());
+  expect(pin.getAttribute("aria-pressed")).toBe("false");
+  expect(pin.getAttribute("aria-disabled")).toBe("false");
+  expect(view.queryByText("Pinned")).toBeNull();
 });

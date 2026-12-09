@@ -535,6 +535,10 @@ pub(super) async fn manage(
             config.remember_model(&model)?;
             Ok(ConfigReply::Updated(model.selector))
         }
+        ConfigAction::PinModel { model_id, pinned } => {
+            inner.config().set_model_pinned(&model_id, pinned)?;
+            Ok(ConfigReply::Updated(model_id))
+        }
         ConfigAction::Maintenance { apply } => {
             let cancel = ctx.cancel();
             let _epoch = tokio::select! {

@@ -2071,6 +2071,28 @@
         },
         {
           "additionalProperties": false,
+          "description": "固定或取消固定可用的裸模型 ID，不切换模型或更新最近使用。",
+          "properties": {
+            "action": {
+              "const": "pin_model",
+              "type": "string"
+            },
+            "model_id": {
+              "type": "string"
+            },
+            "pinned": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "model_id",
+            "pinned"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "maintenance",
@@ -2214,12 +2236,29 @@
           },
           "type": "array"
         },
+        "pinned_models": {
+          "description": "固定的可用裸模型 ID，按固定时间倒序，不占最近使用名额。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "recent_models": {
           "description": "最近主动选择且在当前配置可用的完整 selector，新到旧，至多 `[models] recent` 条；\n同一模型只保留最近一次的思考等级，Fusion 组合整体算一条。",
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "unpinned_recent_models": {
+          "description": "排除固定项后补足名额的最近使用列表；支持固定分组的前端使用此字段。\n`None` 表示旧服务端尚未提供，空数组表示没有未固定的最近模型。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [

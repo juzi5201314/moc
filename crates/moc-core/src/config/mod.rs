@@ -206,13 +206,50 @@ impl ResolvedConfig {
         )
     }
 
-    /// 最近使用且在当前配置下仍可解析的模型，新到旧，至多 `recent_limit` 条。
+    /// 最近使用且可用的模型，新到旧，保留未支持固定分组前端的原有语义。
     pub fn recent_models(&self) -> Result<Vec<ResolvedModel>, CoreError> {
-        Ok(selection::load_recent(&self.home)?
+        self.recent_models_filtered(false)
+    }
+
+    /// 排除固定项后补足 `recent_limit` 名额，供显示独立固定分组的前端使用。
+    pub fn unpinned_recent_models(&self) -> Result<Vec<ResolvedModel>, CoreError> {
+        self.recent_models_filtered(true)
+    }
+
+    fn recent_models_filtered(
+        &self,
+        exclude_pinned: bool,
+    ) -> Result<Vec<ResolvedModel>, CoreError> {
+        let snapshot = selection::load_snapshot(&self.home)?;
+        Ok(snapshot
+            .recent
             .iter()
             .filter_map(|selector| self.resolve_model(selector).ok())
+            .filter(|model| {
+                !exclude_pinned || model.fusion.is_some() || !snapshot.pinned.contains(&model.id)
+            })
             .take(self.recent_limit)
             .collect())
+    }
+
+    /// 当前可用的固定模型 ID，保持用户固定顺序，不绑定思考等级。
+    pub fn pinned_models(&self) -> Result<Vec<String>, CoreError> {
+        Ok(selection::load_snapshot(&self.home)?
+            .pinned
+            .into_iter()
+            .filter(|id| self.resolve_model(id).is_ok())
+            .collect())
+    }
+
+    /// 只接受可用的裸模型 ID；Fusion 组合与带等级的 selector 不属于固定模型。
+    pub fn set_model_pinned(&self, model_id: &str, pinned: bool) -> Result<(), CoreError> {
+        let model = self.resolve_model(model_id)?;
+        if model.fusion.is_some() || model.id != model_id {
+            return Err(CoreError::Config(
+                moc_i18n::t!("core.err.model_fmt_bad", value = model_id).into_owned(),
+            ));
+        }
+        selection::set_pinned(&self.home, model_id, pinned)
     }
 
     /// 按模型 ID 记忆的思考等级（仅返回当前启用、支持推理且等级仍合法的模型）。

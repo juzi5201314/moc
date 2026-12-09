@@ -43,6 +43,13 @@ pub struct ConfigGetResult {
     /// 同一模型只保留最近一次的思考等级，Fusion 组合整体算一条。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_models: Vec<String>,
+    /// 固定的可用裸模型 ID，按固定时间倒序，不占最近使用名额。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_models: Vec<String>,
+    /// 排除固定项后补足名额的最近使用列表；支持固定分组的前端使用此字段。
+    /// `None` 表示旧服务端尚未提供，空数组表示没有未固定的最近模型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpinned_recent_models: Option<Vec<String>>,
     /// 按模型 ID 记忆的最近一次主动选择的思考等级；仅包含当前配置可用且受该模型支持的等级，
     /// 不受 `[models] recent` 条数截断影响。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -176,6 +183,8 @@ mod tests {
             }],
             default_model: Some("deepseek-flash".into()),
             recent_models: vec!["deepseek-flash:max".into()],
+            pinned_models: vec!["deepseek-flash".into()],
+            unpinned_recent_models: Some(Vec::new()),
             model_levels: BTreeMap::from([("deepseek-flash".into(), "max".into())]),
             agents: vec![AgentProfile {
                 id: "build".into(),
@@ -198,6 +207,8 @@ mod tests {
                 "models": [{ "id": "deepseek-flash", "display_name": "DeepSeek Flash", "context_window": 128000, "pricing": { "input": 0.27, "output": 1.1, "cache_read": 0.07 }, "inputs": ["text", "image"], "fast_mode": true }],
                 "default_model": "deepseek-flash",
                 "recent_models": ["deepseek-flash:max"],
+                "pinned_models": ["deepseek-flash"],
+                "unpinned_recent_models": [],
                 "model_levels": {"deepseek-flash": "max"},
                 "agents": [{ "id": "build", "display_name": "Build" }],
                 "default_agent": "build",

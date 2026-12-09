@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: ef53137323099694
+// schema sha256: db79d2051c0a7fcd
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -384,6 +384,11 @@ export type ConfigAction =
       action: "select_model";
       cwd: string;
       selector: string;
+    }
+  | {
+      action: "pin_model";
+      model_id: string;
+      pinned: boolean;
     }
   | {
       action: "maintenance";
@@ -2782,10 +2787,19 @@ export interface ConfigGetResult {
    */
   models: ModelInfo[];
   /**
+   * 固定的可用裸模型 ID，按固定时间倒序，不占最近使用名额。
+   */
+  pinned_models?: string[];
+  /**
    * 最近主动选择且在当前配置可用的完整 selector，新到旧，至多 `[models] recent` 条；
    * 同一模型只保留最近一次的思考等级，Fusion 组合整体算一条。
    */
   recent_models?: string[];
+  /**
+   * 排除固定项后补足名额的最近使用列表；支持固定分组的前端使用此字段。
+   * `None` 表示旧服务端尚未提供，空数组表示没有未固定的最近模型。
+   */
+  unpinned_recent_models?: string[] | null;
 }
 /**
  * Fusion 组合的两侧模型，均为规范 `供应商/模型:等级` selector。

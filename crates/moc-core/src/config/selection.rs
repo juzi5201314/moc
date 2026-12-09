@@ -1,4 +1,4 @@
-//! 用户最近主动选择的模型；所有前端共用，独立于静态配置与会话日志。
+//! 用户主动选择的模型与固定偏好；所有前端共用，独立于静态配置与会话日志。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,9 +12,12 @@ use moc_i18n::t;
 #[serde(deny_unknown_fields)]
 struct Selection {
     model: Option<String>,
-    /// 最近使用的完整 selector，新到旧；`[models] recent` 为 0 时不记录。
+    /// 使用历史，新到旧；每个单模型保留一条，Fusion 组合至多保留 `recent` 条。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent: Vec<String>,
+    /// 固定的裸模型 ID，按固定时间倒序；重复使用不会改变顺序。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pinned: Vec<String>,
     /// 按模型 ID（`provider/model`）记忆最近一次主动选择的思考等级；
     /// 不受 `[models] recent` 截断影响。采用 `BTreeMap` 保持 TOML 键序稳定，
     /// 条目随已删除模型自动清理，规模受已配置模型数约束。
@@ -27,6 +30,7 @@ struct Selection {
 pub(super) struct SelectionSnapshot {
     pub model: Option<String>,
     pub recent: Vec<String>,
+    pub pinned: Vec<String>,
     pub levels: BTreeMap<String, String>,
 }
 
@@ -42,6 +46,7 @@ pub(super) fn load_snapshot(home: &Path) -> Result<SelectionSnapshot, CoreError>
     Ok(SelectionSnapshot {
         model: selection.model,
         recent: selection.recent,
+        pinned: selection.pinned,
         levels: selection.levels,
     })
 }
@@ -50,13 +55,29 @@ pub fn load(home: &Path) -> Result<Option<String>, CoreError> {
     Ok(read(home)?.model)
 }
 
-/// 最近使用列表（新到旧），未经可用性过滤。
-pub fn load_recent(home: &Path) -> Result<Vec<String>, CoreError> {
-    Ok(read(home)?.recent)
+/// 固定或取消固定裸模型 ID；不改变默认模型、使用顺序或思考等级。
+/// 新固定项放在最前；重复固定保持原顺序。读改写与模型选择共用文件锁。
+pub(super) fn set_pinned(home: &Path, model_id: &str, pinned: bool) -> Result<(), CoreError> {
+    std::fs::create_dir_all(home)?;
+    let _guard = crate::session::lock::SessionLockGuard::acquire(
+        home.join("model-selection.lock"),
+        "model-selection",
+    )?;
+    let mut selection = read(home)?;
+    if selection.pinned.iter().any(|id| id == model_id) == pinned {
+        return Ok(());
+    }
+    if pinned {
+        selection.pinned.insert(0, model_id.to_owned());
+    } else {
+        selection.pinned.retain(|id| id != model_id);
+    }
+    write(home, &selection)
 }
 
 /// 记一次主动选择：`model` 换成本次；`recent` 先剔除与本次同 `key` 的旧条目
-/// （同一模型的不同思考等级算一条），再前插并截到 `limit` 条。
+/// （同一模型的不同思考等级算一条），再前插。单模型保留历史以补足固定后的 Recent，
+/// 条目数受用过的模型 ID 数量约束；Fusion 组合另截到 `limit` 条，避免组合数增长。
 ///
 /// 读改写在同一把锁内完成后原子替换；并发选择以最后完成的写入为准。
 pub fn save(
@@ -94,7 +115,17 @@ pub(super) fn save_with_levels(
     let current = key(selector);
     selection.recent.retain(|entry| key(entry) != current);
     selection.recent.insert(0, selector.to_owned());
-    selection.recent.truncate(limit);
+    let mut combos = 0;
+    selection.recent.retain(|entry| {
+        if limit == 0 {
+            return false;
+        }
+        if !super::model::is_fusion_selector(entry) {
+            return true;
+        }
+        combos += 1;
+        combos <= limit
+    });
     selection.model = Some(selector.to_owned());
     for (model_id, level) in level_updates {
         selection.levels.insert(model_id.clone(), level.clone());
@@ -118,6 +149,8 @@ pub(super) fn prune(
     let mut selection = read(home)?;
     let old_recent = selection.recent.len();
     selection.recent.retain(|entry| retain_selector(entry));
+    let old_pinned = selection.pinned.len();
+    selection.pinned.retain(|id| retain_model(id));
     let old_levels = selection.levels.len();
     selection.levels.retain(|id, _| retain_model(id));
     let clear_model = selection
@@ -127,7 +160,11 @@ pub(super) fn prune(
     if clear_model {
         selection.model = None;
     }
-    if clear_model || selection.recent.len() != old_recent || selection.levels.len() != old_levels {
+    if clear_model
+        || selection.recent.len() != old_recent
+        || selection.pinned.len() != old_pinned
+        || selection.levels.len() != old_levels
+    {
         write(home, &selection)?;
     }
     Ok(())
