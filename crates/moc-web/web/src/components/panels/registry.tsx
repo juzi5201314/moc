@@ -2,8 +2,8 @@
 // 各 kind 的动态元信息按需订阅，避免无关 store 更新引起整条标签条重渲染。
 
 import {
-  AppWindowIcon,
   BotIcon,
+  CodeXmlIcon,
   FileDiffIcon,
   GitCompareArrowsIcon,
   GlobeIcon,
@@ -11,6 +11,7 @@ import {
   ListTodoIcon,
   MessagesSquareIcon,
   NetworkIcon,
+  PencilIcon,
   SquareTerminalIcon,
 } from "lucide-react";
 import { lazy, type ReactNode, Suspense } from "react";
@@ -25,6 +26,7 @@ import { WorkflowRunsPanel, WorkflowRunTabView } from "@/components/workflow/wor
 import {
   artifactKindOf,
   findArtifactContextTitle,
+  findSessionArtifactWriteTitle,
   planIdFromUri,
   resolveArtifactTitle,
 } from "@/lib/artifacts";
@@ -36,8 +38,10 @@ import { targetKey, useFiles } from "@/store/files";
 import type { PanelTab, TabRef } from "@/store/panel";
 import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { useSessions } from "@/store/sessions";
+import { sketchArtifactKey, useSketchArtifacts } from "@/store/sketch-artifacts";
 import { useTerminals } from "@/store/terminal";
 import { useTranscript } from "@/store/transcript";
+import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts";
 import { selectSessionWorkflow, useWorkflow } from "@/store/workflow";
 
 // 终端整页懒加载：xterm 依赖大，不进主包。
@@ -98,6 +102,16 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
     return state.bySession[sessionId]?.tabs.find((tab) => targetKey(tab.target) === fileKey)
       ?.content;
   });
+  const cachedWidgetContent = useWidgetArtifacts((state) =>
+    userArtifactUri && userArtifactKind === "widget"
+      ? state.entries[widgetArtifactKey(sessionId, userArtifactUri)]?.content
+      : undefined,
+  );
+  const cachedSketchContent = useSketchArtifacts((state) =>
+    userArtifactUri && userArtifactKind === "sketch"
+      ? state.entries[sketchArtifactKey(sessionId, userArtifactUri)]?.content
+      : undefined,
+  );
   const artifactPlan = useTranscript((state) =>
     artifactPlanId
       ? state.bySession[sessionId]?.plans.find((plan) => plan.plan_id === artifactPlanId)
@@ -121,7 +135,9 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
   const artifactPlanTitle = artifactPlan?.title;
   // 仅返回单条字符串，让 Zustand 用 Object.is 过滤流式正文更新，避免无关重渲染。
   const widgetFenceTitle = useTranscript((state) => {
-    if (!userArtifactUri || userArtifactKind !== "widget") return undefined;
+    if (!userArtifactUri || (userArtifactKind !== "widget" && userArtifactKind !== "sketch")) {
+      return undefined;
+    }
     return findArtifactContextTitle(
       state.bySession[sessionId]?.blocks,
       userArtifactUri,
@@ -135,6 +151,10 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
       userArtifactUri,
       userArtifactKind,
     ).linkLabel;
+  });
+  const artifactWriteTitle = useTranscript((state) => {
+    if (!userArtifactUri || !userArtifactKind || userArtifactKind === "plan") return undefined;
+    return findSessionArtifactWriteTitle(state.bySession[sessionId]?.blocks, userArtifactUri);
   });
 
   // terminal 元信息
@@ -208,8 +228,8 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
             name,
             kind: userArtifactKind ?? undefined,
             planTitle: artifactPlanTitle,
-            backendTitle: resourceTitle,
-            content: resourceContent,
+            backendTitle: resourceTitle ?? artifactWriteTitle,
+            content: resourceContent ?? cachedWidgetContent ?? cachedSketchContent,
             widgetFenceTitle,
             linkLabel: artifactLinkLabel,
           })
@@ -222,7 +242,9 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
         userArtifactKind === "plan" ? (
           <ListChecksIcon className="size-3.5 shrink-0 text-muted-foreground" />
         ) : userArtifactKind === "widget" ? (
-          <AppWindowIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <CodeXmlIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : userArtifactKind === "sketch" ? (
+          <PencilIcon className="size-3.5 shrink-0 text-muted-foreground" />
         ) : (
           <FileTypeIcon name={name} className="size-3.5 shrink-0" />
         );
@@ -233,7 +255,7 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
       return {
         icon,
         title,
-        tooltip: display,
+        tooltip: userArtifactUri ? title : display,
         dirty: fileDirty,
         badge: planHasDrafts ? (
           <span className="size-1.5 shrink-0 rounded-full bg-brand" />

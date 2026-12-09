@@ -1894,3 +1894,44 @@ it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且�
     compaction: { phase: "done", durationMs: undefined },
   });
 });
+
+it("会话私有工件改动不进入 view.diffs 与 historyDiffs，真实工作区改动照常统计", () => {
+  const widgetDiff: ToolDiff = {
+    files: [
+      {
+        path: "artifact://widgets/context-popover-mockup.html",
+        hunks: [
+          {
+            old_start: 0,
+            new_start: 1,
+            lines: [{ kind: "insert", old_no: null, new_no: 1, text: "<title>Mockup</title>" }],
+          },
+        ],
+      },
+    ],
+    truncated: false,
+  };
+  const view = createView(INFO);
+  applyUpdate(view, {
+    type: "tool_started",
+    prompt_id: "p1",
+    tool_call_id: "w1",
+    name: "write",
+    arguments: '{"path":"artifact://widgets/context-popover-mockup.html"}',
+  });
+  applyUpdate(view, {
+    type: "tool_finished",
+    prompt_id: "p1",
+    tool_call_id: "w1",
+    name: "write",
+    arguments: '{"path":"artifact://widgets/context-popover-mockup.html"}',
+    status: "completed",
+    result: { tool_call_id: "w1", content: "ok", is_error: false },
+    duration_ms: 5,
+    diff: widgetDiff,
+  });
+  // 工具块本身保留原始 diff，但全局 view.diffs 与历史汇总均剔除会话私有工件。
+  expect((view.blocks[0] as ToolBlock).diff).toEqual(widgetDiff);
+  expect(view.diffs).toHaveLength(0);
+  expect(historyDiffs(view.blocks)).toHaveLength(0);
+});

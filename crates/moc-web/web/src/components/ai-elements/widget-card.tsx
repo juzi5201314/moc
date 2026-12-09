@@ -26,6 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { extractTitleFromContent, resolveArtifactTitle } from "@/lib/artifacts";
 import {
   collectReferencedUploadedFonts,
   resolveCodeFontStack,
@@ -558,7 +559,14 @@ export const WidgetCard = memo(function WidgetCard({
   const artifactError = srcError ?? (src ? artifact?.error : undefined);
   const readyToRender = complete && !artifactError && (!src || typeof artifact?.content === "string");
 
-  const resolvedTitle = title?.trim() || t("widget.default_title");
+  const resolvedTitle = src
+    ? resolveArtifactTitle({
+        uri: src,
+        kind: "widget",
+        widgetFenceTitle: title,
+        content: artifact?.content,
+      })
+    : title?.trim() || extractTitleFromContent("widget.html", code) || t("widget.default_title");
   const key = useMemo(
     () => cacheKey(effectiveCode || src || "", resolvedTitle, chrome),
     [effectiveCode, src, resolvedTitle, chrome],

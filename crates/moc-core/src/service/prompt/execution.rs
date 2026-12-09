@@ -186,18 +186,20 @@ pub(super) async fn run_prompt_locked(
             )
             .map_err(|error| to_rpc(crate::CoreError::Tool(error.to_string())))?,
     );
-    let skills = inner
-        .session_skills(
-            std::path::Path::new(&state_snapshot.session.cwd),
-            state_snapshot.workflows_active(&project_config.workflow),
-        )
-        .map_err(to_rpc)?;
     // 会话身份只看会话头。系统提示、工具可见性和代理列表都必须以它为准，
     // 否则会出现「系统提示说我是子代理，工具表里却没有 yield」这类矛盾。
     let subagent = state_snapshot.session.is_subagent();
     let effective_caps = inner
         .effective_session_capabilities(&params.session_id, &op.capabilities)
         .await;
+    let skill_flags = inner.builtin_skill_flags_for_caps(
+        &effective_caps,
+        subagent,
+        state_snapshot.workflows_active(&project_config.workflow),
+    );
+    let skills = inner
+        .session_skills(std::path::Path::new(&state_snapshot.session.cwd), skill_flags)
+        .map_err(to_rpc)?;
     let ask_supported =
         inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
     let tools_available = inner.tools.definitions(

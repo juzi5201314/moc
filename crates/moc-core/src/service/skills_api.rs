@@ -12,10 +12,11 @@ use super::{Core, to_rpc};
 
 pub(super) async fn list(
     core: &Core,
+    ctx: &moc_protocol::RequestContext,
     params: SkillsListParams,
 ) -> Result<SkillsListResult, RpcError> {
     let (index, loaded) = if let Some(session_id) = params.session_id.as_deref() {
-        let (record, _, index) = core.resource_context(session_id).await?;
+        let (record, _, index) = core.resource_context(ctx, session_id).await?;
         // 从当前上下文重建，覆盖恢复、回退、压缩与 PTC 嵌套调用，不依赖进程内缓存。
         let loaded = {
             let state = record.state.lock().await;
@@ -29,9 +30,10 @@ pub(super) async fn list(
         let cwd = params
             .cwd
             .unwrap_or_else(|| core.inner.boot.cwd.to_string_lossy().into_owned());
+        let flags = core.inner.builtin_skill_flags(ctx, false, false);
         (
             core.inner
-                .session_skills(Path::new(&cwd), false)
+                .session_skills(Path::new(&cwd), flags)
                 .map_err(to_rpc)?,
             HashSet::new(),
         )

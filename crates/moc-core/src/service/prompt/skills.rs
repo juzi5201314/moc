@@ -11,7 +11,7 @@ pub(super) async fn apply_skill_invocation(
     inner: &CoreInner,
     message: Message,
     cwd: &str,
-    workflows_active: bool,
+    skill_flags: crate::service::runtime::BuiltinSkillFlags,
 ) -> Result<Message, RpcError> {
     let text = message.text();
     let Some(rest) = text.strip_prefix("/skill:") else {
@@ -24,9 +24,9 @@ pub(super) async fn apply_skill_invocation(
     if name.is_empty() {
         return Ok(message);
     }
-    // 会话级索引：未激活会话对 `workflow-authoring` 一律不可见（/skill: 也不例外）。
+    // 会话级索引：未激活的能力对应内置 skill 一律不可见（/skill: 也不例外）。
     let skills = inner
-        .session_skills(std::path::Path::new(cwd), workflows_active)
+        .session_skills(std::path::Path::new(cwd), skill_flags)
         .map_err(to_rpc)?;
     let mut loaded = std::collections::HashSet::new();
     let content = crate::skills::tool::render_for_invocation(&skills, name, &mut loaded)

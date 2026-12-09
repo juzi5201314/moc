@@ -116,6 +116,17 @@ impl CoreInner {
             .map(|doc| doc.state.sketches)
             .unwrap_or(true)
     }
+}
+
+/// 会话级按需注入的内置 skill 开关。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BuiltinSkillFlags {
+    pub workflows: bool,
+    pub web_widgets: bool,
+    pub web_sketches: bool,
+}
+
+impl CoreInner {
 
     /// 获取或创建会话的有序事件中心；卸载后重新创建时保证 `epoch` 严格递增。
     pub(crate) fn session_hub(&self, session_id: &str) -> Arc<SessionEventHub> {
@@ -820,20 +831,59 @@ impl CoreInner {
         Ok(index)
     }
 
-    /// 会话级 skill 索引：`workflows_active` 时注入内置 `workflow-authoring`
-    ///（只在激活会话的 `<skills>` 目录出现；不激活原样返回——零泄漏）。
+    /// 根据能力快照推导当前会话应注入的内置 skill 开关。
+    pub(crate) fn builtin_skill_flags_for_caps(
+        &self,
+        caps: &ClientCapabilitySnapshot,
+        subagent: bool,
+        workflows: bool,
+    ) -> BuiltinSkillFlags {
+        BuiltinSkillFlags {
+            workflows,
+            web_widgets: self.effective_web_widgets_enabled(caps, subagent),
+            web_sketches: self.effective_web_sketches_enabled(caps, subagent),
+        }
+    }
+
+    /// 根据请求上下文推导当前会话应注入的内置 skill 开关。
+    pub(crate) fn builtin_skill_flags(
+        &self,
+        ctx: &RequestContext,
+        subagent: bool,
+        workflows: bool,
+    ) -> BuiltinSkillFlags {
+        let caps =
+            self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+        self.builtin_skill_flags_for_caps(&caps, subagent, workflows)
+    }
+
+    /// 会话级 skill 索引：按需注入内置 `workflow-authoring`、`generative-ui` 与 `vector-sketch`
+    ///（只在对应能力开启的会话出现；未开启原样返回——零泄漏）。
     pub(crate) fn session_skills(
         &self,
         cwd: &Path,
-        workflows_active: bool,
+        flags: BuiltinSkillFlags,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let index = self.project_skills(cwd)?;
-        if !workflows_active {
+        if !flags.workflows && !flags.web_widgets && !flags.web_sketches {
+            return Ok(index);
+        }
+        let config = self.project_config(cwd)?;
+        let inject_widgets = flags.web_widgets && config.skills.enabled;
+        let inject_sketches = flags.web_sketches && config.skills.enabled;
+        if !flags.workflows && !inject_widgets && !inject_sketches {
             return Ok(index);
         }
         let mut cloned = (*index).clone();
-        let config = self.project_config(cwd)?;
-        crate::workflow::skill::inject(&mut cloned, &config.home);
+        if flags.workflows {
+            crate::workflow::skill::inject(&mut cloned, &config.home);
+        }
+        if inject_widgets {
+            crate::skills::builtin::inject_generative_ui(&mut cloned, &config.home);
+        }
+        if inject_sketches {
+            crate::skills::builtin::inject_vector_sketch(&mut cloned, &config.home);
+        }
         crate::skills::cache::Cache::load(&config.home)?.apply(&mut cloned);
         Ok(Arc::new(cloned))
     }

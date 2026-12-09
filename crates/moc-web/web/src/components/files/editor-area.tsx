@@ -37,7 +37,12 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { extractTitleFromContent, humanizeFilename } from "@/lib/artifacts";
+import {
+  artifactKindOf,
+  findArtifactContextTitle,
+  findSessionArtifactWriteTitle,
+  resolveArtifactTitle,
+} from "@/lib/artifacts";
 import type { FileTarget } from "@/lib/file-target";
 import { useI18n, useT } from "@/lib/i18n";
 import { isSketchArtifactUri } from "@/lib/sketch-uri";
@@ -153,8 +158,36 @@ function FileView({
   // 仅对会话私有产物 `artifact://widgets/*.html` 开启沙盒实时预览，工作区普通 HTML 保持源码视图。
   const isWidgetHtml = tab.target.kind === "resource" && isWidgetArtifactUri(tab.target.uri);
   const isSketchJson = tab.target.kind === "resource" && isSketchArtifactUri(tab.target.uri);
+  const userArtifactUri =
+    tab.target.kind === "resource" && artifactKindOf(tab.target.uri) ? tab.target.uri : null;
+  const userArtifactKind = userArtifactUri ? artifactKindOf(userArtifactUri) : null;
   const plans = useTranscript((state) => state.bySession[sessionId]?.plans);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
+  const resourceTitle = useFiles((state) =>
+    userArtifactUri ? state.bySession[sessionId]?.resourceTitles?.[userArtifactUri] : undefined,
+  );
+  const artifactFenceTitle = useTranscript((state) => {
+    if (!userArtifactUri || (userArtifactKind !== "widget" && userArtifactKind !== "sketch")) {
+      return undefined;
+    }
+    return findArtifactContextTitle(
+      state.bySession[sessionId]?.blocks,
+      userArtifactUri,
+      userArtifactKind,
+    ).widgetFenceTitle;
+  });
+  const artifactLinkLabel = useTranscript((state) => {
+    if (!userArtifactUri || !userArtifactKind || userArtifactKind === "plan") return undefined;
+    return findArtifactContextTitle(
+      state.bySession[sessionId]?.blocks,
+      userArtifactUri,
+      userArtifactKind,
+    ).linkLabel;
+  });
+  const artifactWriteTitle = useTranscript((state) => {
+    if (!userArtifactUri || !userArtifactKind || userArtifactKind === "plan") return undefined;
+    return findSessionArtifactWriteTitle(state.bySession[sessionId]?.blocks, userArtifactUri);
+  });
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件、内容更新或手动重置时清掉旧报错
   useEffect(() => {
@@ -180,17 +213,47 @@ function FileView({
     );
   }
 
+  const resolvedArtifactTitle = userArtifactUri
+    ? resolveArtifactTitle({
+        uri: userArtifactUri,
+        name: tabTitle(tab),
+        kind: userArtifactKind ?? undefined,
+        backendTitle: resourceTitle ?? artifactWriteTitle,
+        content: tab.content,
+        widgetFenceTitle: artifactFenceTitle,
+        linkLabel: artifactLinkLabel,
+      })
+    : null;
+
+  // 矢量画板预览自带统一 h-10 顶栏（自然语言标题 + 尺寸 + 编辑/风格/导出/查看源码），避免双头部叠堆。
+  if (
+    isSketchJson &&
+    sketchPreview &&
+    !tab.loading &&
+    !tab.error &&
+    !tab.truncated &&
+    tab.target.kind === "resource"
+  ) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <SketchPreviewView
+          sessionId={sessionId}
+          uri={tab.target.uri}
+          content={tab.content ?? ""}
+          title={resolvedArtifactTitle ?? undefined}
+          onViewSource={() => setSketchPreview(false)}
+        />
+      </div>
+    );
+  }
+
   const copyPath = () => void navigator.clipboard.writeText(breadcrumb);
   const download = () => {
     if (tab.target.kind === "fs") window.open(rawFileUrl(tab.target.path, true), "_blank");
   };
   const exportWidgetHtml = () => {
     if (!tab.content) return;
-    const rawName = tabTitle(tab);
-    const widgetTitle =
-      (tab.target.kind === "resource"
-        ? extractTitleFromContent(tab.target.uri, tab.content)
-        : undefined) ?? humanizeFilename(rawName);
+    const widgetTitle = resolvedArtifactTitle ?? tabTitle(tab);
     const html = buildStandaloneHtml(tab.content, {
       title: widgetTitle,
       dark,
@@ -223,18 +286,29 @@ function FileView({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {/* 头部：面包屑 + 操作 */}
+      {/* 头部：面向用户会话工件展示自然语言标题，普通工作区/内部文件展示路径面包屑 */}
       <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle px-4">
-        <Breadcrumb path={breadcrumb} />
+        {resolvedArtifactTitle ? (
+          <span
+            title={resolvedArtifactTitle}
+            className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+          >
+            {resolvedArtifactTitle}
+          </span>
+        ) : (
+          <Breadcrumb path={breadcrumb} />
+        )}
         {dirty && !isResource && (
           <Button size="xs" className="h-6" onClick={() => void saveFile(sessionId, key)}>
             <SaveIcon className="size-3.5" />
             {t("common.save")}
           </Button>
         )}
-        <IconButton label={t("sb.copy_path")} size="xs" onClick={copyPath}>
-          <CopyIcon />
-        </IconButton>
+        {!(isWidgetHtml && widgetPreview) && (
+          <IconButton label={t("sb.copy_path")} size="xs" onClick={copyPath}>
+            <CopyIcon />
+          </IconButton>
+        )}
         {!isResource && (
           <IconButton label={t("fe.download")} size="xs" onClick={download}>
             <DownloadIcon />
@@ -325,7 +399,7 @@ function FileView({
             <div className="flex min-h-0 flex-1 flex-col p-3">
               <WidgetFrame
                 code={tab.content ?? ""}
-                title={tabTitle(tab)}
+                title={resolvedArtifactTitle ?? tabTitle(tab)}
                 reloadNonce={widgetReloadNonce}
                 chrome="flush"
                 tailwind
@@ -345,17 +419,6 @@ function FileView({
               </div>
             )}
           </div>
-        ) : isSketchJson &&
-          sketchPreview &&
-          !tab.loading &&
-          !tab.error &&
-          !tab.truncated &&
-          tab.target.kind === "resource" ? (
-          <SketchPreviewView
-            sessionId={sessionId}
-            uri={tab.target.uri}
-            content={tab.content ?? ""}
-          />
         ) : (
           <ContentView
             sessionId={sessionId}

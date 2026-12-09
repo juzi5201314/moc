@@ -41,6 +41,7 @@ import {
 import type { SketchDocument } from "@/components/sketch/types";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { resolveArtifactTitle } from "@/lib/artifacts";
 import { useT } from "@/lib/i18n";
 import { openSketchForEdit } from "@/lib/sketch-actions";
 import { slugifySketchName } from "@/lib/sketch-uri";
@@ -235,7 +236,14 @@ export const SketchCard = memo(function SketchCard({
     return { svg, width: bounds.width, height: bounds.height };
   }, [activeDoc, effectiveStyle, dark]);
 
-  const resolvedTitle = activeDoc?.title || title || t("sk.title");
+  const resolvedTitle = src
+    ? resolveArtifactTitle({
+        uri: src,
+        kind: "sketch",
+        widgetFenceTitle: activeDoc?.title || title,
+        content: rawJson,
+      })
+    : activeDoc?.title || title || t("sk.title");
   const readOnly = useTranscript((state) =>
     sessionId ? Boolean(state.bySession[sessionId]?.readOnly) : false,
   );
@@ -496,10 +504,14 @@ export function SketchPreviewView({
   sessionId,
   uri,
   content,
+  title: preferredTitle,
+  onViewSource,
 }: {
   sessionId: string;
   uri: string;
   content: string;
+  title?: string;
+  onViewSource?: () => void;
 }) {
   const t = useT();
   const dark = useIsDark();
@@ -532,27 +544,17 @@ export function SketchPreviewView({
     return { svg, width: bounds.width, height: bounds.height };
   }, [activeDoc, effectiveStyle, dark]);
 
-  if (compiled.status === "loading") {
-    return (
-      <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-        <Shimmer>{t("sk.layouting")}</Shimmer>
-      </div>
-    );
-  }
-
-  if (compiled.status === "error" || !activeDoc || !rendered) {
-    return (
-      <div className="p-4 text-xs text-destructive">
-        {t("sk.parse_error", {
-          error: compiled.status === "error" ? compiled.error : "Unknown error",
-        })}
-      </div>
-    );
-  }
-
-  const title = activeDoc.title || uri.slice("artifact://sketches/".length);
+  const title =
+    preferredTitle ||
+    resolveArtifactTitle({
+      uri,
+      kind: "sketch",
+      backendTitle: activeDoc?.title,
+      content,
+    });
 
   const handleEdit = () => {
+    if (!activeDoc) return;
     openSketchForEdit(sessionId, { ...activeDoc, style: effectiveStyle }, {
       sourceUri: uri,
       title,
@@ -560,6 +562,7 @@ export function SketchPreviewView({
   };
 
   const handleCopySvg = async () => {
+    if (!activeDoc) return;
     const svg = exportDocumentToSvg(activeDoc, {
       includeBackground: true,
       padding: 24,
@@ -571,6 +574,7 @@ export function SketchPreviewView({
   };
 
   const handleCopyPng = async () => {
+    if (!activeDoc) return;
     if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
       toast.error(t("sk.copy_unsupported"));
       return;
@@ -587,6 +591,7 @@ export function SketchPreviewView({
   };
 
   const handleDownloadExcalidraw = () => {
+    if (!activeDoc) return;
     const json = exportToExcalidrawJson(activeDoc, {
       stylePreset: effectiveStyle,
       hostDark: dark,
@@ -599,67 +604,95 @@ export function SketchPreviewView({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
-          <span className="truncate font-medium text-foreground">{title}</span>
-          <span className="shrink-0 whitespace-nowrap text-2xs tabular-nums text-text-tertiary">
-            {rendered.width} × {rendered.height}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span title={title} className="truncate text-sm font-medium text-foreground">
+            {title}
           </span>
+          {rendered && (
+            <span className="shrink-0 whitespace-nowrap text-2xs tabular-nums text-text-tertiary">
+              {rendered.width} × {rendered.height}
+            </span>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <Button
-            size="xs"
-            variant="default"
-            onClick={handleEdit}
-            className="gap-1 whitespace-nowrap"
-          >
-            <PencilIcon className="size-3" />
-            {t("sk.edit_in_sketch")}
-          </Button>
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={() => setLocalStyle(nextStylePreset(effectiveStyle))}
-            className="whitespace-nowrap"
-          >
-            <PaletteIcon className="mr-1 size-3" />
-            {effectiveStyle === "hand-drawn"
-              ? t("sk.style_hand")
-              : effectiveStyle === "clean"
-                ? t("sk.style_clean")
-                : t("sk.style_blueprint")}
-          </Button>
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={handleDownloadExcalidraw}
-            className="whitespace-nowrap"
-          >
-            <DownloadIcon className="mr-1 size-3" />
-            .excalidraw
-          </Button>
+          {activeDoc && rendered && (
+            <>
+              <Button
+                size="xs"
+                variant="default"
+                onClick={handleEdit}
+                className="gap-1 whitespace-nowrap"
+              >
+                <PencilIcon className="size-3" />
+                {t("sk.edit_in_sketch")}
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => setLocalStyle(nextStylePreset(effectiveStyle))}
+                className="whitespace-nowrap"
+              >
+                <PaletteIcon className="mr-1 size-3" />
+                {effectiveStyle === "hand-drawn"
+                  ? t("sk.style_hand")
+                  : effectiveStyle === "clean"
+                    ? t("sk.style_clean")
+                    : t("sk.style_blueprint")}
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={handleDownloadExcalidraw}
+                className="whitespace-nowrap"
+              >
+                <DownloadIcon className="mr-1 size-3" />
+                .excalidraw
+              </Button>
+            </>
+          )}
+          {onViewSource && (
+            <IconButton label={t("fe.view_source")} size="xs" onClick={onViewSource}>
+              <CodeIcon />
+            </IconButton>
+          )}
         </div>
       </div>
-      <div className="flex flex-1 items-center justify-center overflow-auto p-6">
-        <div
-          className="max-w-full cursor-zoom-in [&>svg]:block [&>svg]:h-auto [&>svg]:max-w-full"
-          style={{ width: rendered.width }}
-          onClick={() => setPreviewOpen(true)}
-          dangerouslySetInnerHTML={{ __html: rendered.svg }}
-        />
-      </div>
-      <SketchZoomPreview
-        open={previewOpen}
-        onOpenChange={setPreviewOpen}
-        title={title}
-        svg={rendered.svg}
-        width={rendered.width}
-        height={rendered.height}
-        onEdit={handleEdit}
-        onCopyPng={handleCopyPng}
-        onCopySvg={handleCopySvg}
-        onDownloadExcalidraw={handleDownloadExcalidraw}
-      />
+      {compiled.status === "loading" ? (
+        <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
+          <Shimmer>{t("sk.layouting")}</Shimmer>
+        </div>
+      ) : compiled.status === "error" || !activeDoc || !rendered ? (
+        <div className="p-4 text-xs text-destructive">
+          {t("sk.parse_error", {
+            error: compiled.status === "error" ? compiled.error : "Unknown error",
+          })}
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-1 items-center justify-center overflow-auto p-6">
+            <div
+              className="max-w-full cursor-zoom-in [&>svg]:block [&>svg]:h-auto [&>svg]:max-w-full"
+              style={{ width: rendered.width }}
+              onClick={() => setPreviewOpen(true)}
+              dangerouslySetInnerHTML={{ __html: rendered.svg }}
+            />
+          </div>
+          <SketchZoomPreview
+            open={previewOpen}
+            onOpenChange={setPreviewOpen}
+            title={title}
+            svg={rendered.svg}
+            width={rendered.width}
+            height={rendered.height}
+            onEdit={handleEdit}
+            onCopyPng={handleCopyPng}
+            onCopySvg={handleCopySvg}
+            onDownloadExcalidraw={handleDownloadExcalidraw}
+            onViewSource={onViewSource}
+          />
+        </>
+      )}
     </div>
   );
 }

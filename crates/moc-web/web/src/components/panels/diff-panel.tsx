@@ -13,6 +13,7 @@ import {
   relativeToCwd,
 } from "@/components/panels/diff-file";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
+import { isSessionArtifactPath } from "@/lib/artifacts";
 import { useT } from "@/lib/i18n";
 import type { SessionView } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
@@ -21,11 +22,12 @@ import { openFile } from "@/store/files";
 import { usePanel } from "@/store/panel";
 import { useTranscript } from "@/store/transcript";
 
-/** 将会话内同一路径的多次编辑按先后顺序合并为单文件 diff。 */
+/** 将会话内同一路径的多次编辑按先后顺序合并为单文件 diff（排除会话私有资源 URI）。 */
 export function aggregateSessionDiffs(diffs: SessionView["diffs"] | undefined): ToolFileDiff[] {
   const byPath = new Map<string, ToolFileDiff>();
   for (const record of diffs ?? []) {
     for (const file of record.diff.files) {
+      if (isSessionArtifactPath(file.path)) continue;
       const existing = byPath.get(file.path);
       if (existing) existing.hunks = [...existing.hunks, ...file.hunks];
       else byPath.set(file.path, { path: file.path, hunks: [...file.hunks] });

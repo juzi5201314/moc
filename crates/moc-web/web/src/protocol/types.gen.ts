@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: fe65d411074e28f5
+// schema sha256: 5bf88d1797fda898
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -7838,7 +7838,7 @@ export interface WebState {
    */
   sketch_style?: "hand_drawn" | "clean" | "blueprint";
   /**
-   * 允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露画板能力与 `tool://sketch` 文档。
+   * 允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露内置 `vector-sketch` skill。
    */
   sketches?: boolean;
   /**
@@ -7854,7 +7854,7 @@ export interface WebState {
    */
   tool_detail?: "hidden" | "brief" | "full";
   /**
-   * 允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露组件能力与 `tool://widget` 文档。
+   * 允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露内置 `generative-ui` skill。
    */
   widgets?: boolean;
   /**

@@ -4,6 +4,7 @@
 import {
   BookOpenIcon,
   ClipboardListIcon,
+  CodeXmlIcon,
   DatabaseIcon,
   FileCode2Icon,
   FileIcon,
@@ -15,6 +16,7 @@ import {
   MailIcon,
   PackageIcon,
   PaperclipIcon,
+  PencilIcon,
   SettingsIcon,
   SquareSlashIcon,
   TerminalIcon,
@@ -366,6 +368,12 @@ export function RefKindIcon({
     case "local":
       return <ClipboardListIcon className={cn(cls, "text-[#2c7f72] dark:text-[#57b8a8]")} />;
     case "artifact":
+      if (path && /^artifact:\/\/widgets\/[^/]+\.html$/i.test(path)) {
+        return <CodeXmlIcon className={cn(cls, "text-muted-foreground")} />;
+      }
+      if (path && /^artifact:\/\/sketches\/[^/]+\.json$/i.test(path)) {
+        return <PencilIcon className={cn(cls, "text-muted-foreground")} />;
+      }
       return <PackageIcon className={cn(cls, "text-[#a36b2c] dark:text-[#d49d5b]")} />;
     case "history":
       return <HistoryIcon className={cn(cls, "text-muted-foreground")} />;

@@ -2,10 +2,23 @@
 // 供 Overview Panel、右侧工作台标签与文件视图共用，避免直接向用户暴露内部 ASCII 文件名。
 
 import { splitMessageParts } from "@/components/ai-elements/widget-fence";
-import type { Block } from "@/lib/transcript-model";
+import type { Block, ToolBlock } from "@/lib/transcript-model";
+import type { ToolDiff } from "@/protocol/types";
 
 export type UserArtifactKind = "plan" | "widget" | "sketch" | "artifact";
+export type VisualArtifactKind = "widget" | "sketch" | "artifact";
 export type ArtifactSubtype = "doc" | "image" | "data" | "code" | "other";
+
+/** 是否为会话私有内部资源 URI（不计入工作区变更文件列表与代码增删行数统计）。 */
+export function isSessionArtifactPath(path: string): boolean {
+  return /^(?:artifact|local|history|skill|tool):\/\//i.test(path);
+}
+
+/** 从工具 diff 中剔除会话私有资源路径，仅保留真实工作区文件变更。 */
+export function filterWorkspaceDiff(diff: ToolDiff): ToolDiff | null {
+  const files = diff.files.filter((file) => !isSessionArtifactPath(file.path));
+  return files.length > 0 ? { ...diff, files } : null;
+}
 
 const MAX_TITLE_CHARS = 120;
 const CONTENT_SNIFF_CHARS = 4096;
@@ -210,6 +223,20 @@ export function extractTitleFromContent(uri: string, content: string): string | 
         if (typeof record.name === "string") return normalizeTitle(record.name);
       }
     } catch {
+      // 流式写入或截断内容未闭合时，轻量提取头部首个 "title"/"name" 字符串字段。
+      for (const key of ["title", "name"]) {
+        const match = new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])+)"`).exec(head);
+        if (!match) continue;
+        try {
+          const decoded: unknown = JSON.parse(`"${match[1]}"`);
+          if (typeof decoded === "string") {
+            const normalized = normalizeTitle(decoded);
+            if (normalized) return normalized;
+          }
+        } catch {
+          // 忽略转义未闭合的半截字符串
+        }
+      }
       return undefined;
     }
   }
@@ -366,4 +393,137 @@ export function resolveArtifactTitle(input: {
     normalizeTitle(input.linkLabel) ??
     humanizeFilename(name)
   );
+}
+
+export type ToolArtifactAction = "create" | "update" | "read";
+
+export type ToolArtifactInfo = {
+  uri: string;
+  kind: VisualArtifactKind;
+  title: string;
+  action: ToolArtifactAction;
+};
+
+function parseToolObjectArgs(raw: string): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 剥离 read 结果自带的 `[uri#TAG]` 头与 `N│` 行号前缀，供正文标题嗅探复用。 */
+function stripReadAnchors(result: string): string {
+  const lines = result.split(/\r?\n/);
+  const start = /^\[.+?#[0-9A-F]{4}\]$/.test(lines[0] ?? "") ? 1 : 0;
+  return lines
+    .slice(start)
+    .map((line) => line.replace(/^\s*\d+│/, ""))
+    .join("\n");
+}
+
+function stripUriRange(raw: string): string {
+  return raw.trim().replace(/:\d+(?:-\d*)?$/, "");
+}
+
+/** 若工具调用操作面向用户的会话工件（widget / sketch / artifact），返回其规范 URI，否则返回 null。 */
+export function toolArtifactUri(tool: ToolBlock): string | null {
+  if (tool.name !== "write" && tool.name !== "edit" && tool.name !== "read") return null;
+  const args = parseToolObjectArgs(tool.arguments);
+  const rawPath =
+    (typeof args.path === "string" && args.path.trim()) ||
+    tool.preview?.target?.trim() ||
+    tool.diff?.files[0]?.path?.trim() ||
+    "";
+  if (!rawPath) return null;
+  const uri = stripUriRange(rawPath);
+  const kind = artifactKindOf(uri);
+  return kind === "widget" || kind === "sketch" || kind === "artifact" ? uri : null;
+}
+
+/** 在当前会话已有的 `write` 工具块中查找该 URI 最近一次写入的正文标题（供后续 edit/read 及标签兜底）。 */
+export function findSessionArtifactWriteTitle(
+  blocks: readonly Block[] | undefined,
+  uri: string,
+): string | undefined {
+  if (!blocks || blocks.length === 0) return undefined;
+  let found: string | undefined;
+  const visit = (tools: readonly ToolBlock[]) => {
+    for (const tool of tools) {
+      if (tool.name === "write" && toolArtifactUri(tool) === uri) {
+        const args = parseToolObjectArgs(tool.arguments);
+        const body = (typeof args.content === "string" && args.content) || tool.preview?.body || "";
+        const extracted = body ? extractTitleFromContent(uri, body) : undefined;
+        if (extracted) found = extracted;
+      }
+      if (tool.children.length > 0) visit(tool.children);
+    }
+  };
+  for (const block of blocks) {
+    if (block.kind === "tool") visit([block]);
+  }
+  return found;
+}
+
+/** 为面向用户的会话工件工具调用解析自然语言标题与动作语义，避免暴露内部 `.html`/`.json` 文件名。 */
+export function resolveToolArtifact(
+  tool: ToolBlock,
+  context?: {
+    blocks?: readonly Block[];
+    resourceTitle?: string;
+    content?: string;
+    fenceTitle?: string;
+    linkLabel?: string;
+    priorWriteTitle?: string;
+  },
+): ToolArtifactInfo | null {
+  const uri = toolArtifactUri(tool);
+  if (!uri) return null;
+  const kind = artifactKindOf(uri);
+  if (kind !== "widget" && kind !== "sketch" && kind !== "artifact") return null;
+
+  const args = parseToolObjectArgs(tool.arguments);
+  let inlineContent: string | undefined;
+  if (tool.name === "write") {
+    inlineContent =
+      (typeof args.content === "string" && args.content) || tool.preview?.body || undefined;
+  } else if (tool.name === "read" && tool.result && !tool.isError) {
+    inlineContent = stripReadAnchors(tool.result);
+  }
+
+  const inlineTitle = inlineContent ? extractTitleFromContent(uri, inlineContent) : undefined;
+  const ctxTitles =
+    context?.fenceTitle !== undefined || context?.linkLabel !== undefined
+      ? { widgetFenceTitle: context.fenceTitle, linkLabel: context.linkLabel }
+      : context?.blocks
+        ? findArtifactContextTitle(context.blocks, uri, kind)
+        : {};
+  const priorWrite =
+    context?.priorWriteTitle ??
+    (!inlineTitle && context?.blocks
+      ? findSessionArtifactWriteTitle(context.blocks, uri)
+      : undefined);
+
+  const title = resolveArtifactTitle({
+    uri,
+    kind,
+    widgetFenceTitle: ctxTitles.widgetFenceTitle,
+    backendTitle: inlineTitle ?? context?.resourceTitle ?? priorWrite,
+    content: context?.content,
+    linkLabel: ctxTitles.linkLabel,
+  });
+
+  const hasDeleted =
+    tool.name === "write" &&
+    (tool.diff?.files ?? []).some((file) =>
+      file.hunks.some((hunk) => hunk.lines.some((line) => line.kind === "delete")),
+    );
+  const action: ToolArtifactAction =
+    tool.name === "read" ? "read" : tool.name === "edit" || hasDeleted ? "update" : "create";
+
+  return { uri, kind, title, action };
 }
