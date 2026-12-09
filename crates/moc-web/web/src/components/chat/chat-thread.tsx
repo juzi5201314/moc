@@ -41,6 +41,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { WIDGET_INTERACTIVE_GROW_EVENT } from "@/components/ai-elements/widget-card";
 import {
   ActivityGroup,
   imageSrc,
@@ -669,7 +670,7 @@ function TranscriptRows({
     }
   };
 
-  // 点开折叠时内容应向下展开。贴底时有两处会把刚点的标题顶出视口：stick-to-bottom 的
+  // 点开折叠或 Widget 内交互变高时内容应向下展开。贴底时有两处会把光标下的内容顶出原位：stick-to-bottom 的
   // 跟随（解除后用户回到底部自动恢复）与虚拟器的末尾锚定（只在这次展开的测量期间改锚顶部，
   // 两帧后恢复，向前翻页仍按末尾锚定）。弹出菜单的触发器（aria-haspopup）不改变正文高度。
   const anchorFrame = useRef<number | null>(null);
@@ -679,13 +680,7 @@ function TranscriptRows({
     },
     [],
   );
-  const keepViewOnExpand = (event: MouseEvent) => {
-    if (
-      !(event.target instanceof Element) ||
-      !event.target.closest('button[aria-expanded="false"]:not([aria-haspopup])')
-    ) {
-      return;
-    }
+  const holdViewOnGrow = useCallback(() => {
     stopScroll();
     setAnchorEnd(false);
     if (anchorFrame.current !== null) cancelAnimationFrame(anchorFrame.current);
@@ -695,7 +690,23 @@ function TranscriptRows({
         setAnchorEnd(true);
       });
     });
+  }, [stopScroll]);
+  const keepViewOnExpand = (event: MouseEvent) => {
+    if (
+      !(event.target instanceof Element) ||
+      !event.target.closest('button[aria-expanded="false"]:not([aria-haspopup])')
+    ) {
+      return;
+    }
+    holdViewOnGrow();
   };
+  // Widget 的 iframe 在光标停留期间变高前派发该事件，点击捕获拿不到 iframe 内的交互。
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.addEventListener(WIDGET_INTERACTIVE_GROW_EVENT, holdViewOnGrow);
+    return () => el.removeEventListener(WIDGET_INTERACTIVE_GROW_EVENT, holdViewOnGrow);
+  }, [scrollRef, holdViewOnGrow]);
 
   const virtualItems = virtualizer.getVirtualItems();
 

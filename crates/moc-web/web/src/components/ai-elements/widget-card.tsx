@@ -67,6 +67,9 @@ const PAINT_FALLBACK_MS = 450;
 const MAX_BRIDGE_COPY_BYTES = 512 * 1024;
 const MAX_BRIDGE_PROMPT_BYTES = 16 * 1024;
 
+/** 光标位于 iframe 内时组件变高前在 iframe 元素上派发的冒泡事件；会话列表据此暂停贴底与末尾锚定，让内容向下展开。 */
+export const WIDGET_INTERACTIVE_GROW_EVENT = "moc-widget-interactive-grow";
+
 function readResponsiveMaxHeight(): number {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return WIDE_MAX_HEIGHT;
@@ -167,8 +170,12 @@ export function WidgetFrame({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const renderedRef = useRef(false);
   const sentThemeSigRef = useRef("");
+  // 光标是否停在 iframe 内，以及期间被推迟的最新缩矮高度。
+  const pointerInsideRef = useRef(false);
+  const pendingShrinkRef = useRef<number | null>(null);
   const [frameHeight, setFrameHeight] = useState(initialHeight);
   const [painted, setPainted] = useState(false);
+  const renderedHeight = clampHeight(frameHeight, maxHeight);
 
   useEffect(() => {
     setFrameHeight(initialHeight);
@@ -188,6 +195,7 @@ export function WidgetFrame({
     chrome,
     tailwind,
     maxHeight,
+    renderedHeight,
     fillHeight,
     suspended,
     onMeasuredHeight,
@@ -207,6 +215,7 @@ export function WidgetFrame({
     chrome,
     tailwind,
     maxHeight,
+    renderedHeight,
     fillHeight,
     suspended,
     onMeasuredHeight,
@@ -225,7 +234,44 @@ export function WidgetFrame({
     return () => window.clearTimeout(timer);
   }, [instanceId, code]);
 
+  // 同一 instanceId 生命周期内统一管理桥接消息与三路光标状态信号：
+  // 1) 桥接脚本上报的 pointer 消息保证 enter 排在悬停 resize 之前，并覆盖直接移出窗口；
+  // 2) iframe 元素 pointerenter/pointerleave 在组件脚本拦截事件时仍有效；
+  // 3) 光标在内时在父文档挂被动 pointermove，兜住拖拽或元素替换导致的离开事件丢失。
   useEffect(() => {
+    const iframe = iframeRef.current;
+    let docMoveBound = false;
+
+    const onDocPointerMove = (event: PointerEvent) => {
+      if (event.target === iframeRef.current) return;
+      leavePointer();
+    };
+
+    const enterPointer = () => {
+      if (pointerInsideRef.current || latestRef.current.fillHeight || latestRef.current.suspended) {
+        return;
+      }
+      pointerInsideRef.current = true;
+      if (!docMoveBound) {
+        document.addEventListener("pointermove", onDocPointerMove, { passive: true });
+        docMoveBound = true;
+      }
+    };
+
+    const leavePointer = () => {
+      if (docMoveBound) {
+        document.removeEventListener("pointermove", onDocPointerMove);
+        docMoveBound = false;
+      }
+      pointerInsideRef.current = false;
+      const pending = pendingShrinkRef.current;
+      if (pending === null) return;
+      pendingShrinkRef.current = null;
+      const next = clampHeight(pending, latestRef.current.maxHeight);
+      setFrameHeight(next);
+      latestRef.current.onMeasuredHeight?.(next);
+    };
+
     const buildThemePayload = () => {
       const current = latestRef.current;
       const baseTokens = readWidgetTokens(current.dark);
@@ -315,11 +361,31 @@ export function WidgetFrame({
         return;
       }
 
+      if (data.type === "pointer" && typeof data.inside === "boolean") {
+        if (data.inside) enterPointer();
+        else leavePointer();
+        return;
+      }
+
       if (data.type === "resize" && typeof data.height === "number" && Number.isFinite(data.height)) {
-        if (latestRef.current.fillHeight || latestRef.current.suspended) return;
-        const next = clampHeight(data.height, latestRef.current.maxHeight);
+        const current = latestRef.current;
+        if (current.fillHeight || current.suspended) return;
+        const next = clampHeight(data.height, current.maxHeight);
+        if (pointerInsideRef.current) {
+          if (next < current.renderedHeight) {
+            pendingShrinkRef.current = next;
+            return;
+          }
+          pendingShrinkRef.current = null;
+          // 先通知会话列表改为向下展开，与下方高度更新合并到同一次渲染。
+          if (next > current.renderedHeight) {
+            iframeRef.current?.dispatchEvent(
+              new CustomEvent(WIDGET_INTERACTIVE_GROW_EVENT, { bubbles: true }),
+            );
+          }
+        }
         setFrameHeight(next);
-        latestRef.current.onMeasuredHeight?.(next);
+        current.onMeasuredHeight?.(next);
         return;
       }
 
@@ -363,8 +429,19 @@ export function WidgetFrame({
       }
     };
 
+    iframe?.addEventListener("pointerenter", enterPointer);
+    iframe?.addEventListener("pointerleave", leavePointer);
     window.addEventListener("message", handleMessage);
-    return () => window.removeEventListener("message", handleMessage);
+    return () => {
+      iframe?.removeEventListener("pointerenter", enterPointer);
+      iframe?.removeEventListener("pointerleave", leavePointer);
+      window.removeEventListener("message", handleMessage);
+      if (docMoveBound) {
+        document.removeEventListener("pointermove", onDocPointerMove);
+      }
+      pointerInsideRef.current = false;
+      pendingShrinkRef.current = null;
+    };
   }, [instanceId]);
 
   // 宿主浅/深色、字号或字体切换时向已渲染 iframe 热推送变量与 @font-face，不丢当前交互状态。
@@ -410,7 +487,7 @@ export function WidgetFrame({
         fillHeight && "h-full flex-1",
         painted ? "opacity-100" : "opacity-0",
       )}
-      style={fillHeight ? undefined : { height: clampHeight(frameHeight, maxHeight) }}
+      style={fillHeight ? undefined : { height: renderedHeight }}
     />
   );
 }

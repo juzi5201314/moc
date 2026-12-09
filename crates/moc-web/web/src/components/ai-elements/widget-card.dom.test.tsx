@@ -34,7 +34,7 @@ vi.mock("sonner", () => ({
   },
 }));
 
-import { WidgetCard } from "./widget-card";
+import { WIDGET_INTERACTIVE_GROW_EVENT, WidgetCard } from "./widget-card";
 
 function emitSessionUpdate(sessionId: string, update: unknown) {
   const listeners = rpcListeners.get("session/update");
@@ -113,6 +113,55 @@ describe("WidgetCard 柔和画布、桥接协议与 artifact 热更新", () => {
       );
     });
     expect(iframe.style.height).toBe("760px");
+
+    // 光标停在 iframe 内：变高立即生效并冒泡通知会话列表，缩矮推迟到光标离开，阻断悬停与滚动的反馈环
+    const growSpy = vi.fn();
+    view.container.addEventListener(WIDGET_INTERACTIVE_GROW_EVENT, growSpy);
+    const sendBridge = (payload: Record<string, unknown>) =>
+      act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: { channel: "moc-widget", id, ...payload },
+            source: fakeWindow,
+          }),
+        );
+      });
+    // 1) iframe 元素 pointerenter / pointerleave
+    fireEvent.pointerEnter(iframe);
+    await sendBridge({ type: "resize", height: 780 });
+    expect(iframe.style.height).toBe("780px");
+    expect(growSpy).toHaveBeenCalledTimes(1);
+    await sendBridge({ type: "resize", height: 300 });
+    expect(iframe.style.height).toBe("780px");
+    act(() => {
+      fireEvent.pointerLeave(iframe);
+    });
+    expect(iframe.style.height).toBe("300px");
+    expect(growSpy).toHaveBeenCalledTimes(1);
+
+    // 2) 桥接 pointer 消息（不经由父页面 pointerenter/pointerleave）
+    await sendBridge({ type: "pointer", inside: true });
+    await sendBridge({ type: "resize", height: 520 });
+    expect(iframe.style.height).toBe("520px");
+    expect(growSpy).toHaveBeenCalledTimes(2);
+    await sendBridge({ type: "resize", height: 260 });
+    expect(iframe.style.height).toBe("520px");
+    await sendBridge({ type: "pointer", inside: false });
+    expect(iframe.style.height).toBe("260px");
+
+    // 3) 离开事件丢失时由父文档 pointermove 兜底收回（iframe 自身上的移动不误判）
+    await sendBridge({ type: "pointer", inside: true });
+    await sendBridge({ type: "resize", height: 420 });
+    await sendBridge({ type: "resize", height: 220 });
+    expect(iframe.style.height).toBe("420px");
+    act(() => {
+      fireEvent.pointerMove(iframe);
+    });
+    expect(iframe.style.height).toBe("420px");
+    act(() => {
+      fireEvent.pointerMove(document.body);
+    });
+    expect(iframe.style.height).toBe("220px");
 
     // 桥接 fill-prompt → 填入输入框草稿并 ack(ok: true)
     await act(async () => {

@@ -750,6 +750,20 @@ function bridgeScriptBlock(
     scheduleFirstPaint();
     scheduleMeasure();
   });
+
+  // 捕获阶段追踪光标进出 iframe 视口，确保悬停引起的 resize 前宿主已知光标在内，并补齐移出窗口时的离开信号。
+  var pointerInside = false;
+  function setPointerInside(next) {
+    if (pointerInside === next) return;
+    pointerInside = next;
+    post({ type: "pointer", inside: next });
+  }
+  function onPointerInside() { setPointerInside(true); }
+  window.addEventListener("pointerover", onPointerInside, { capture: true, passive: true });
+  window.addEventListener("pointermove", onPointerInside, { capture: true, passive: true });
+  window.addEventListener("pointerout", function (event) {
+    if (!event.relatedTarget) setPointerInside(false);
+  }, { capture: true, passive: true });
 })();
 </script>`;
 }
