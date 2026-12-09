@@ -2711,7 +2711,7 @@
           "type": "integer"
         },
         "sections": {
-          "description": "按来源分类：`system`、`AGENTS.md (p+g)`、`skills`、`tools`、`messages`；\n插件贡献提示词时额外显示 `plugins`。运行时提醒与工具结果归入 `messages`。",
+          "description": "按来源分类：`system`、`AGENTS.md`、`skills`、`tools`、`messages`；\n插件贡献提示词时额外显示 `plugins`。运行时提醒与工具结果归入 `messages`。",
           "items": {
             "$ref": "#/$defs/ContextUsageSection"
           },

@@ -39,7 +39,9 @@ const CONTEXT: ContextUsageResult = {
   context_window: 100_000,
   total_tokens: 80_000,
   sections: [
-    { name: "system", tokens: 10_000 },
+    { name: "system", tokens: 1_000 },
+    { name: "AGENTS.md", tokens: 4_000 },
+    { name: "tools", tokens: 5_000 },
     { name: "messages", tokens: 70_000 },
   ],
 };
@@ -81,13 +83,14 @@ afterEach(() => {
 });
 
 it.each([
-  [true, 85_000, 85, "自动压缩阈值 85.0% · 85,000 tokens"],
-  [true, 120_000, 100, "自动压缩阈值 120.0% · 120,000 tokens"],
-  [false, 85_000, null, "自动压缩已关闭"],
+  [true, 85_000, 85, "85%", "距自动压缩 5K · 阈值 85%"],
+  [true, 75_000, 75, "75%", "已达自动压缩阈值 · 75%"],
+  [true, 120_000, 100, null, "距自动压缩 40K · 阈值 120%"],
+  [false, 85_000, null, null, "自动压缩已关闭"],
 ] as const)(
-  "根据会话策略绘制刻度并显示实际值：%s / %s",
-  (autoEnabled, threshold, position, label) => {
-    // 径向刻度属于 classic 样式；其余样式用区段或水平线表示阈值。
+  "根据会话策略绘制刻度、斜纹保留区并显示距压缩余量：%s / %s",
+  (autoEnabled, threshold, tickPosition, zoneLeft, label) => {
+    // 径向刻度属于 classic 样式；浮层占用条在阈值小于 100% 时铺斜纹保留区。
     usePrefs.setState({ contextIndicator: "classic" });
     const ui = renderRing("s1", {
       ...CONTEXT,
@@ -96,24 +99,37 @@ it.each([
     const trigger = ui.getByRole("button", { name: "Context 80%" });
     const tick = trigger.querySelector("svg line");
     expect(tick?.getAttribute("transform") ?? null).toBe(
-      position === null ? null : `rotate(${position * 3.6} 9 9)`,
+      tickPosition === null ? null : `rotate(${tickPosition * 3.6} 9 9)`,
     );
     fireEvent.focus(trigger);
     expect(ui.getByRole("tooltip").textContent).toContain(label);
     fireEvent.click(trigger);
     const popover = ui.getByRole("dialog");
     expect(popover.textContent).toContain(label);
-    const marker = popover.querySelector<HTMLElement>('[data-slot="context-threshold-marker"]');
-    expect(marker?.style.left ?? null).toBe(position === null ? null : `${position}%`);
+    const zone = popover.querySelector<HTMLElement>('[data-slot="context-threshold-zone"]');
+    expect(zone?.style.left ?? null).toBe(zoneLeft);
   },
 );
-it("点击 Compact 在浮层原地切确认态，取消返回总览，确认带聚焦说明触发并关闭", async () => {
+
+it("展示 Messages 与 Overhead 分组（含子项占比），点击 Compact… 原地切确认态", async () => {
   const ui = renderRing();
   fireEvent.click(ui.getByRole("button", { name: "Context 80%" }));
-  expect(ui.getByRole("dialog").textContent).not.toContain("自动压缩");
+  const popover = ui.getByRole("dialog");
+  expect(popover.textContent).not.toContain("自动压缩");
+  expect(popover.textContent).not.toContain("Free space");
 
-  // 点击底部 Compact 不直接发起 RPC，而是原地切换到确认视图。
-  fireEvent.click(ui.getByRole("button", { name: "Compact" }));
+  // 验证分组顺序（Overhead 子项按 token 降序）且子项同时展示 token 与占比。
+  const rows = [...popover.querySelectorAll("li")].map((li) => li.textContent);
+  expect(rows).toEqual([
+    "Messages70K70.0%",
+    "Overhead10K10.0%",
+    "tools5K5.0%",
+    "AGENTS.md4K4.0%",
+    "system1K1.0%",
+  ]);
+
+  // 点击底部 Compact… 不直接发起 RPC，而是原地切换到确认视图。
+  fireEvent.click(ui.getByRole("button", { name: "Compact…" }));
   expect(triggerSessionCompact).not.toHaveBeenCalled();
   expect(ui.getByText("Compact context")).toBeTruthy();
 
@@ -123,7 +139,7 @@ it("点击 Compact 在浮层原地切确认态，取消返回总览，确认带�
   expect(triggerSessionCompact).not.toHaveBeenCalled();
 
   // 再次进入确认态、输入聚焦说明后确认。
-  fireEvent.click(ui.getByRole("button", { name: "Compact" }));
+  fireEvent.click(ui.getByRole("button", { name: "Compact…" }));
   const input = ui.getByRole("textbox", { name: "压缩聚焦说明" });
   fireEvent.change(input, { target: { value: "保留接口约定" } });
   fireEvent.click(ui.getByRole("button", { name: "Compact" }));
@@ -140,14 +156,14 @@ it("运行中、只读与压缩中时禁用 Compact 入口", () => {
 
   const ui = renderRing();
   fireEvent.click(ui.getByRole("button", { name: "Context 80%" }));
-  expect(ui.getByRole("button", { name: "Compact" }).hasAttribute("disabled")).toBe(true);
+  expect(ui.getByRole("button", { name: "Compact…" }).hasAttribute("disabled")).toBe(true);
 
   const readOnlyView = createView(SESSION);
   readOnlyView.readOnly = true;
   act(() => {
     useTranscript.setState({ bySession: { s1: readOnlyView } });
   });
-  expect(ui.getByRole("button", { name: "Compact" }).hasAttribute("disabled")).toBe(true);
+  expect(ui.getByRole("button", { name: "Compact…" }).hasAttribute("disabled")).toBe(true);
 
   act(() => {
     useTranscript.setState({ bySession: { s1: createView(SESSION) } });

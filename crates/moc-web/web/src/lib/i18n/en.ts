@@ -506,12 +506,15 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- status popovers ----------
   "pop.context": "Context {n}%",
-  "pop.ctx_used": "{n} used",
-  "pop.ctx_auto_threshold": "Auto-compaction threshold {percent} · {tokens} tokens",
+  "pop.ctx_auto_until_prefix": "Auto-compact in",
+  "pop.ctx_auto_threshold_short": "{percent} threshold",
+  "pop.ctx_auto_reached": "Auto-compact threshold reached",
   "pop.ctx_auto_disabled": "Auto-compaction is off",
-  "pop.ctx_free": "Free space",
+  "pop.ctx_messages": "Messages",
+  "pop.ctx_overhead": "Overhead",
   "pop.ctx_details": "Details",
   "pop.ctx_compact": "Compact",
+  "pop.ctx_compact_action": "Compact…",
   "pop.ctx_compacting": "Compacting…",
   "pop.ctx_compact_title": "Compact context",
   "pop.ctx_compact_desc":

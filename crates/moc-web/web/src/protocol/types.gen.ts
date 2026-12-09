@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: bf3ee4299f7d4256
+// schema sha256: fe65d411074e28f5
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -3030,7 +3030,7 @@ export interface ContextUsageResult {
    */
   context_window: number;
   /**
-   * 按来源分类：`system`、`AGENTS.md (p+g)`、`skills`、`tools`、`messages`；
+   * 按来源分类：`system`、`AGENTS.md`、`skills`、`tools`、`messages`；
    * 插件贡献提示词时额外显示 `plugins`。运行时提醒与工具结果归入 `messages`。
    */
   sections: ContextUsageSection[];

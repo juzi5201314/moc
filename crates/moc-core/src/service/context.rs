@@ -78,7 +78,7 @@ impl Snapshot {
                 .map(|p| counter.count(&p.text))
                 .sum::<u64>()
         };
-        let agents = piece_tokens("AGENTS.md (p+g)");
+        let agents = piece_tokens("AGENTS.md");
         let skills = piece_tokens("skills");
         let directory = piece_tokens("tools");
         let plugins = piece_tokens("plugins");
@@ -89,7 +89,7 @@ impl Snapshot {
                 "system",
                 system_tokens.saturating_sub(agents + skills + directory + plugins),
             ),
-            ("AGENTS.md (p+g)", agents),
+            ("AGENTS.md", agents),
             ("skills", skills),
             ("tools", tools + directory),
         ]
@@ -371,7 +371,7 @@ mod tests {
                 tokens: 1_000,
             },
             ContextUsageSection {
-                name: "AGENTS.md (p+g)".into(),
+                name: "AGENTS.md".into(),
                 tokens: 0,
             },
             ContextUsageSection {

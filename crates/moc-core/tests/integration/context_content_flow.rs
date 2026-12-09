@@ -87,7 +87,7 @@ async fn fresh_session_shows_assembled_context_only() {
             .iter()
             .map(|node| node.name.as_str())
             .collect::<Vec<_>>(),
-        ["system", "AGENTS.md (p+g)", "skills", "tools", "messages"]
+        ["system", "AGENTS.md", "skills", "tools", "messages"]
     );
     let system = directory(&harness, &id, &result, "system").await;
     assert!(!system.iter().any(|node| node.name == "tool policy"));
@@ -120,7 +120,7 @@ async fn fresh_session_shows_assembled_context_only() {
             .iter()
             .map(|section| section.name.as_str())
             .collect::<Vec<_>>(),
-        ["system", "AGENTS.md (p+g)", "skills", "tools", "messages"]
+        ["system", "AGENTS.md", "skills", "tools", "messages"]
     );
     assert_eq!(
         usage.total_tokens,

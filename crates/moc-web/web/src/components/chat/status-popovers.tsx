@@ -10,7 +10,6 @@ import {
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AnimatedHeight, DrillView } from "@/components/common/motion";
-import { sectionTone } from "@/components/context/section-tone";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
@@ -28,7 +27,7 @@ import { openSettings, useUi } from "@/store/ui";
 import { ContextIndicatorGlyph, percentTone } from "./context-indicator";
 
 /**
- * 上下文圆环：点击弹出简略上下文窗口（占用条 + 分块图例），点别处收起；
+ * 上下文圆环：点击弹出简略上下文窗口（总量与阈值占用条 + Messages / Overhead 分组明细），点别处收起；
  * 底部左侧进入原地手动压缩确认（可选聚焦说明），右侧进入详细上下文窗口（与 /context 同一个模态）。
  */
 export function ContextRing({
@@ -73,21 +72,45 @@ export function ContextRing({
 
   const used = context.total_tokens;
   const windowSize = context.context_window;
-  const percent = Math.min(100, Math.round((used / windowSize) * 100));
-  const share = (tokens: number) => `${((tokens / windowSize) * 100).toFixed(1)}%`;
+  const percent = windowSize > 0 ? Math.min(100, Math.round((used / windowSize) * 100)) : 0;
+  const share = (tokens: number) =>
+    windowSize > 0 ? `${((tokens / windowSize) * 100).toFixed(1)}%` : "0.0%";
+  const compactPercent = (tokens: number) =>
+    windowSize > 0 ? `${Number(((tokens / windowSize) * 100).toFixed(1))}%` : "0%";
   const indicator = usePrefs((state) => state.contextIndicator);
   const compaction = context.compaction;
+
   let thresholdPosition: number | null = null;
+  let thresholdPercentText: string | null = null;
+  let remainingText: string | null = null;
   let compactionLabel: string | undefined;
   if (compaction?.auto_enabled) {
-    thresholdPosition = Math.min(100, (compaction.threshold_tokens / windowSize) * 100);
-    compactionLabel = t("pop.ctx_auto_threshold", {
-      percent: share(compaction.threshold_tokens),
-      tokens: compaction.threshold_tokens.toLocaleString(),
-    });
+    thresholdPosition =
+      windowSize > 0 ? Math.min(100, (compaction.threshold_tokens / windowSize) * 100) : 0;
+    thresholdPercentText = compactPercent(compaction.threshold_tokens);
+    const remaining = Math.max(0, compaction.threshold_tokens - used);
+    if (remaining > 0) {
+      remainingText = compactTokens(remaining) || "0";
+      compactionLabel = `${t("pop.ctx_auto_until_prefix")} ${remainingText} · ${t("pop.ctx_auto_threshold_short", { percent: thresholdPercentText })}`;
+    } else {
+      compactionLabel = `${t("pop.ctx_auto_reached")} · ${thresholdPercentText}`;
+    }
   } else if (compaction) {
     compactionLabel = t("pop.ctx_auto_disabled");
   }
+
+  const messagesTokens =
+    context.sections.find((section) => section.name === "messages")?.tokens ?? 0;
+  // 非 messages 分块归入 Overhead，按 token 降序展示主要开销来源。
+  const overheadSections = context.sections
+    .filter((section) => section.name !== "messages")
+    .sort((a, b) => b.tokens - a.tokens);
+  const overheadTokens = overheadSections.reduce((sum, section) => sum + section.tokens, 0);
+  const overheadWidth = windowSize > 0 ? Math.min(100, (overheadTokens / windowSize) * 100) : 0;
+  const messagesWidth =
+    windowSize > 0
+      ? Math.min(Math.max(0, 100 - overheadWidth), (messagesTokens / windowSize) * 100)
+      : 0;
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -142,7 +165,7 @@ export function ContextRing({
         </TooltipTrigger>
         {/* 悬停可直接查看用量和自动压缩策略。 */}
         <TooltipContent side="top">
-          {`${t("pop.context", { n: percent })} · ${compactTokens(used) || 0} / ${compactTokens(windowSize)}`}
+          {`${t("pop.context", { n: percent })} · ${compactTokens(used) || 0} / ${compactTokens(windowSize) || 0}`}
           {compactionLabel && <span className="block">{compactionLabel}</span>}
         </TooltipContent>
       </Tooltip>
@@ -220,76 +243,117 @@ export function ContextRing({
               </div>
             ) : (
               <>
-                <div className="px-3.5 pt-3 pb-2">
-                  <div className="text-xs text-muted-foreground">{t("cv.title")}</div>
-                  <div className="mt-1 flex items-baseline justify-between gap-3 text-ui tabular-nums">
-                    <span className="font-medium text-foreground">
-                      {t("pop.ctx_used", { n: share(used) })}
+                <div className="border-b border-border-subtle px-3.5 pt-3.5 pb-3">
+                  <div className="flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-title font-semibold tracking-tight text-foreground">
+                      {compactTokens(used) || 0}
                     </span>
-                    <span className="text-muted-foreground">
-                      {compactTokens(used) || 0} / {compactTokens(windowSize)}
+                    <span className="text-ui text-muted-foreground">
+                      / {compactTokens(windowSize) || 0}
+                    </span>
+                    <span className="ml-auto text-xs font-medium text-muted-foreground">
+                      {share(used)}
                     </span>
                   </div>
-                  <div className="relative mt-2" aria-hidden="true">
-                    {/* 轨道与 Free space 用前景色透明度，避免深色模式下与浮层同色。 */}
-                    <div className="flex h-1.5 overflow-hidden rounded-full bg-foreground/10">
-                      {context.sections.map((section, index) => {
-                        const tone = sectionTone(section.name, index);
-                        return (
-                          <div
-                            key={section.name}
-                            className={cn(
-                              tone.className,
-                              "motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]",
-                            )}
-                            style={{ width: share(section.tokens), opacity: tone.opacity }}
-                          />
-                        );
-                      })}
-                    </div>
-                    {thresholdPosition !== null && (
+                  {/* 轨道用前景色透明度以兼容深浅色；阈值之后铺斜纹保留区，已用段按 Overhead + Messages 顺序从左向右生长。 */}
+                  <div
+                    className="relative mt-2.5 flex h-2 overflow-hidden rounded-full bg-foreground/10"
+                    aria-hidden="true"
+                  >
+                    {thresholdPosition !== null && thresholdPosition < 100 && (
                       <span
-                        data-slot="context-threshold-marker"
-                        className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-1 ring-popover"
+                        data-slot="context-threshold-zone"
+                        className="moc-context-threshold-zone pointer-events-none absolute inset-y-0 right-0"
                         style={{ left: `${thresholdPosition}%` }}
                       />
                     )}
+                    <div className="relative z-10 flex h-full w-full gap-px">
+                      {overheadWidth > 0 && (
+                        <div
+                          className="h-full shrink-0 bg-foreground/35 motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]"
+                          style={{ width: `${overheadWidth}%` }}
+                        />
+                      )}
+                      {messagesWidth > 0 && (
+                        <div
+                          className="h-full shrink-0 bg-brand motion-safe:transition-[width] motion-safe:duration-300 motion-safe:ease-[var(--ease-out-expo)]"
+                          style={{ width: `${messagesWidth}%` }}
+                        />
+                      )}
+                    </div>
                   </div>
-                  {compactionLabel && (
+                  {compaction && (
                     <p className="mt-2 text-xs tabular-nums text-muted-foreground">
-                      {compactionLabel}
+                      {compaction.auto_enabled && thresholdPercentText ? (
+                        remainingText ? (
+                          <>
+                            {t("pop.ctx_auto_until_prefix")}{" "}
+                            <span className="font-medium text-foreground">{remainingText}</span>
+                            {" · "}
+                            {t("pop.ctx_auto_threshold_short", { percent: thresholdPercentText })}
+                          </>
+                        ) : (
+                          <>
+                            <span className="font-medium text-warn">
+                              {t("pop.ctx_auto_reached")}
+                            </span>
+                            {` · ${thresholdPercentText}`}
+                          </>
+                        )
+                      ) : (
+                        t("pop.ctx_auto_disabled")
+                      )}
                     </p>
                   )}
                 </div>
-                <ul className="px-3.5 pb-2">
-                  {[
-                    ...context.sections.map((section, index) => ({
-                      name: section.name,
-                      tokens: section.tokens,
-                      tone: sectionTone(section.name, index),
-                    })),
-                    {
-                      name: t("pop.ctx_free"),
-                      tokens: Math.max(0, windowSize - used),
-                      tone: { className: "bg-foreground/10", opacity: 1 },
-                    },
-                  ].map((row) => (
-                    <li key={row.name} className="flex h-7 items-center gap-2.5 text-ui">
-                      <span
-                        className={cn("size-2 shrink-0 rounded-[3px]", row.tone.className)}
-                        style={{ opacity: row.tone.opacity }}
-                      />
-                      <span className="min-w-0 flex-1 truncate text-foreground">{row.name}</span>
-                      <span className="tabular-nums text-muted-foreground">
-                        {compactTokens(row.tokens) || 0}
-                      </span>
-                      <span className="w-12 text-right tabular-nums text-foreground">
-                        {share(row.tokens)}
-                      </span>
-                    </li>
-                  ))}
+                <ul className="px-3.5 py-2">
+                  <li className="flex h-7 items-center gap-2.5 text-ui">
+                    <span className="size-2 shrink-0 rounded-full bg-brand" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      {t("pop.ctx_messages")}
+                    </span>
+                    <span className="font-medium tabular-nums text-foreground">
+                      {compactTokens(messagesTokens) || 0}
+                    </span>
+                    <span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                      {share(messagesTokens)}
+                    </span>
+                  </li>
+                  {overheadSections.length > 0 && (
+                    <>
+                      <li className="flex h-7 items-center gap-2.5 text-ui">
+                        <span
+                          className="size-2 shrink-0 rounded-full bg-foreground/35"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-foreground">
+                          {t("pop.ctx_overhead")}
+                        </span>
+                        <span className="font-medium tabular-nums text-foreground">
+                          {compactTokens(overheadTokens) || 0}
+                        </span>
+                        <span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                          {share(overheadTokens)}
+                        </span>
+                      </li>
+                      {overheadSections.map((section) => (
+                        <li key={section.name} className="flex h-6 items-center gap-2.5 text-xs">
+                          <span className="size-2 shrink-0" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                            {section.name}
+                          </span>
+                          <span className="tabular-nums text-muted-foreground">
+                            {compactTokens(section.tokens) || 0}
+                          </span>
+                          <span className="w-12 shrink-0 text-right tabular-nums text-text-tertiary">
+                            {share(section.tokens)}
+                          </span>
+                        </li>
+                      ))}
+                    </>
+                  )}
                 </ul>
-                <div className="grid grid-cols-2 divide-x divide-border-subtle border-t border-border-subtle">
+                <div className="flex h-9 items-center justify-between border-t border-border-subtle px-2">
                   <button
                     type="button"
                     disabled={compactDisabled}
@@ -299,13 +363,13 @@ export function ContextRing({
                       setConfirming(true);
                     }}
                     className={cn(
-                      "flex h-9 w-full items-center gap-1.5 px-3.5 text-xs transition-colors enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40",
+                      "flex h-7 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40",
                       compacting ? "text-brand" : "text-muted-foreground",
                     )}
                   >
                     {compacting && <Loader2Icon className="size-3 shrink-0 animate-spin" />}
                     <span className="truncate">
-                      {compacting ? t("pop.ctx_compacting") : t("pop.ctx_compact")}
+                      {compacting ? t("pop.ctx_compacting") : t("pop.ctx_compact_action")}
                     </span>
                   </button>
                   <button
@@ -314,10 +378,10 @@ export function ContextRing({
                       handleOpenChange(false);
                       useUi.getState().set({ contextDialog: sessionId });
                     }}
-                    className="flex h-9 w-full items-center gap-2 px-3.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="flex h-7 items-center gap-0.5 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     {t("pop.ctx_details")}
-                    <ChevronRightIcon className="ml-auto size-3.5" />
+                    <ChevronRightIcon className="size-3.5" />
                   </button>
                 </div>
               </>

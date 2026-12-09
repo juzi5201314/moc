@@ -115,7 +115,7 @@ pub enum PieceScope {
 
 #[derive(Clone)]
 pub struct PromptPiece {
-    /// 上下文占用统计用的分类：`system`、`AGENTS.md (p+g)`、`skills`、`tools` 或 `plugins`。
+    /// 上下文占用统计用的分类：`system`、`AGENTS.md`、`skills`、`tools` 或 `plugins`。
     pub title: &'static str,
     /// 片段短名（1-3 个英文单词），上下文正文窗直接用它作标题；与 `title` 的分类互不影响。
     pub name: &'static str,
@@ -412,7 +412,7 @@ fn repo_rules_piece(context_files: &[context_files::ContextFile]) -> Option<Prom
     }
     rules.push_str("\n</repo-rules>");
     Some(PromptPiece {
-        title: "AGENTS.md (p+g)",
+        title: "AGENTS.md",
         name: PIECE_REPO_RULES,
         scope: PieceScope::Project,
         text: rules,

@@ -492,12 +492,15 @@ export const zh = {
 
   // ---------- 状态浮层（status-popovers.tsx） ----------
   "pop.context": "Context {n}%",
-  "pop.ctx_used": "{n} used",
-  "pop.ctx_auto_threshold": "自动压缩阈值 {percent} · {tokens} tokens",
+  "pop.ctx_auto_until_prefix": "距自动压缩",
+  "pop.ctx_auto_threshold_short": "阈值 {percent}",
+  "pop.ctx_auto_reached": "已达自动压缩阈值",
   "pop.ctx_auto_disabled": "自动压缩已关闭",
-  "pop.ctx_free": "Free space",
+  "pop.ctx_messages": "Messages",
+  "pop.ctx_overhead": "Overhead",
   "pop.ctx_details": "Details",
   "pop.ctx_compact": "Compact",
+  "pop.ctx_compact_action": "Compact…",
   "pop.ctx_compacting": "Compacting…",
   "pop.ctx_compact_title": "Compact context",
   "pop.ctx_compact_desc": "用当前 model 压缩旧历史并归档原文，可填写需重点保留的内容。",

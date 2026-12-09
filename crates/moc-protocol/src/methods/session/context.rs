@@ -28,7 +28,7 @@ pub struct ContextUsageResult {
     pub context_window: u64,
     /// 所有组成部分合计。
     pub total_tokens: u64,
-    /// 按来源分类：`system`、`AGENTS.md (p+g)`、`skills`、`tools`、`messages`；
+    /// 按来源分类：`system`、`AGENTS.md`、`skills`、`tools`、`messages`；
     /// 插件贡献提示词时额外显示 `plugins`。运行时提醒与工具结果归入 `messages`。
     pub sections: Vec<ContextUsageSection>,
     /// 当前会话的阈值压缩策略。旧服务端的响应省略此字段。

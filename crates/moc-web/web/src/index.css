@@ -943,3 +943,20 @@
 .moc-plan-block[data-annotated="submitted"]::before {
   background: var(--border-strong);
 }
+
+/* 上下文简略占用条的自动压缩阈值斜纹保留区（浅/深色自适应 --warn 语义色）。 */
+.moc-context-threshold-zone {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warn) 30%, transparent) 0 2.5px,
+    transparent 2.5px 5px
+  );
+}
+
+.dark .moc-context-threshold-zone {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warn) 35%, transparent) 0 2.5px,
+    transparent 2.5px 5px
+  );
+}
