@@ -566,6 +566,11 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
     HTMLElement.prototype,
     "scrollIntoView",
   );
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
   vi.stubGlobal(
     "ResizeObserver",
     class {
