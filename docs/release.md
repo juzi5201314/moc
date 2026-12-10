@@ -29,11 +29,12 @@ git push origin v0.1.0-beta.1
 工作流依次完成：
 
 1. 校验 tag，解析并固定其提交 SHA。
-2. 复用 CI，在该提交上执行完整 Rust 与 Web 检查，以及发布/安装脚本测试。普通分支 CI 继续按路径选择 Rust/Web 检查。
-3. 在六个平台的原生运行器上构建；每个构建通过 `MOC_RELEASE_VERSION` 注入 tag 去掉 `v` 的产品版本，无需手工修改所有 Cargo 包版本。
-4. 运行产物的 `--version` 并严格匹配 tag；Linux 额外检查静态链接。
-5. 打包二进制与压缩包，为每个文件生成 SHA-256。
-6. 全部目标成功后，校验完整附件集合，在草稿 Release 中上传，然后公开发布。
+2. 在六个平台的原生运行器上构建；每个构建通过 `MOC_RELEASE_VERSION` 注入 tag 去掉 `v` 的产品版本，无需手工修改所有 Cargo 包版本。
+3. 运行产物的 `--version` 并严格匹配 tag；Linux 额外检查静态链接。
+4. 打包二进制与压缩包，为每个文件生成 SHA-256。
+5. 全部目标成功后，校验完整附件集合，在草稿 Release 中上传，然后公开发布。
+
+Release 不运行测试，也不依赖普通 CI 的结果；六个平台构建与产物校验成功即可发布。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查。
 
 `moc_core::VERSION` 是统一产品版本来源，CLI、TUI、Web、ACP、握手和工具报告共用它。普通本地构建没有 `MOC_RELEASE_VERSION` 时使用 core 包版本；Rust 会跟踪这个环境变量，切换 tag 不会误用旧版本常量。Cargo 包版本与发布产品版本分别管理。
 

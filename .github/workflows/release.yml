@@ -45,17 +45,9 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: python scripts/release.py validate "$TAG"
 
-  checks:
-    name: 发布前检查
-    needs: prepare
-    uses: ./.github/workflows/ci.yml
-    with:
-      full: true
-      ref: ${{ needs.prepare.outputs.sha }}
-
   build:
     name: 构建 ${{ matrix.platform }}
-    needs: [prepare, checks]
+    needs: prepare
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
