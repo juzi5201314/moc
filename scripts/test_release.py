@@ -31,43 +31,97 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 release.version_key(invalid)
 
-    def test_publish_requires_complete_verified_assets_and_sets_channels(self):
+    def test_platform_assets_publish_incrementally_and_finalize_only_when_complete(self):
         with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory)
+            root = Path(directory)
+            output = root / "all"
+            output.mkdir()
+            remote = [{
+                "tag_name": "v2.0.0",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {"name": name}
+                    for platform in release.PLATFORMS
+                    for name in release.platform_asset_names("v2.0.0", platform)
+                ],
+            }]
+            remote.append({"tag_name": "v4.0.0", "draft": False, "prerelease": False, "assets": []})
+            uploads = []
+            edits = []
+
+            def fake_gh(*args):
+                if args[0] == "api":
+                    return json.dumps([remote])
+                if args[1] == "create":
+                    remote.append({"tag_name": args[2], "draft": True, "prerelease": False, "assets": []})
+                elif args[1] == "upload":
+                    uploads.append(args)
+                    target = next(item for item in remote if item["tag_name"] == args[2])
+                    target["assets"].extend({"name": Path(name).name} for name in args[3:] if not name.startswith("--"))
+                elif args[1] == "edit":
+                    edits.append(args)
+                    target = next(item for item in remote if item["tag_name"] == args[2])
+                    target["draft"] = "--draft=false" not in args
+                    target["prerelease"] = "--prerelease=true" in args
+                return ""
+
             for tag, prerelease, latest in [
-                ("v2.0.0-beta.1", True, False),
+                ("v2.1.0-beta.1", True, False),
                 ("v1.0.0", False, False),
                 ("v3.0.0", False, True),
             ]:
-                with self.subTest(tag=tag):
-                    for old in output.iterdir():
-                        old.unlink()
-                    for platform in release.PLATFORMS:
-                        for name in release.asset_names(tag, platform):
-                            path = output / name
-                            path.write_bytes("测试产物".encode())
-                            (output / (name + ".sha256")).write_text(f"{release.checksum(path)}  {name}\n")
-                    remote = [{"tag_name": "v2.0.0", "draft": False, "prerelease": False}]
-                    def fake_gh(*args):
-                        return json.dumps([remote]) if args[0] == "api" else ""
-                    with patch.object(release, "gh", side_effect=fake_gh) as gh, contextlib.redirect_stdout(io.StringIO()):
-                        release.publish(tag, output)
-                        commands = [call.args for call in gh.call_args_list]
-                        self.assertEqual([command[1] for command in commands[1:]], ["create", "upload", "edit"])
-                        self.assertIn(f"--prerelease={str(prerelease).lower()}", commands[-1])
-                        self.assertIn(f"--latest={str(latest).lower()}", commands[-1])
-                        remote.append({"tag_name": tag, "draft": False, "prerelease": prerelease,
-                                       "assets": [{"name": path.name} for path in output.iterdir()]})
-                        gh.reset_mock()
-                        release.publish(tag, output)
-                        self.assertEqual([call.args[0] for call in gh.call_args_list], ["api"])
-                        first = output / release.asset_names(tag, "linux-x86_64-musl")[0]
-                        first.write_bytes("损坏".encode())
-                        gh.reset_mock()
-                        with self.assertRaises(ValueError):
-                            release.publish(tag, output)
-                        gh.assert_not_called()
+                for path in output.iterdir():
+                    path.unlink()
+                for platform in release.PLATFORMS:
+                    for name in release.asset_names(tag, platform):
+                        path = output / name
+                        path.write_bytes(f"{tag} {platform}".encode())
+                        (output / (name + ".sha256")).write_text(
+                            f"{release.checksum(path)}  {name}\n", encoding="ascii"
+                        )
 
+                with patch.object(release, "gh", side_effect=fake_gh), contextlib.redirect_stdout(io.StringIO()):
+                    release.prepare(tag)
+                    for index, platform in enumerate(release.PLATFORMS):
+                        platform_output = root / platform
+                        platform_output.mkdir(exist_ok=True)
+                        for path in platform_output.iterdir():
+                            path.unlink()
+                        for name in release.asset_names(tag, platform):
+                            source = output / name
+                            (platform_output / name).write_bytes(source.read_bytes())
+                            (platform_output / (name + ".sha256")).write_bytes((output / (name + ".sha256")).read_bytes())
+                        release.publish_platform(tag, platform, platform_output)
+                        if index == 0:
+                            current = next(item for item in remote if item["tag_name"] == tag)
+                            self.assertFalse(current["draft"])
+                            self.assertEqual(
+                                {asset["name"] for asset in current["assets"]},
+                                release.platform_asset_names(tag, platform),
+                            )
+                            with self.assertRaises(ValueError):
+                                release.finalize(tag)
+                    release.publish_platform(tag, "linux-x86_64-musl", root / "linux-x86_64-musl")
+                    release.finalize(tag)
+
+                current = next(item for item in remote if item["tag_name"] == tag)
+                self.assertFalse(current["draft"])
+                self.assertEqual(current["prerelease"], prerelease)
+                self.assertEqual(
+                    {asset["name"] for asset in current["assets"]},
+                    {name for platform in release.PLATFORMS for name in release.platform_asset_names(tag, platform)},
+                )
+                self.assertIn(f"--latest={str(latest).lower()}", edits[-1])
+                tag_uploads = [call for call in uploads if call[2] == tag]
+                self.assertEqual(len(tag_uploads), len(release.PLATFORMS))
+                self.assertIn("--clobber", tag_uploads[0])
+                self.assertTrue(all("--clobber" not in call for call in tag_uploads[1:]))
+
+            damaged = root / "linux-x86_64-musl" / release.asset_names("v3.0.0", "linux-x86_64-musl")[0]
+            damaged.write_bytes(b"damaged")
+            with self.assertRaises(ValueError):
+                release.verify_platform_assets("v3.0.0", "linux-x86_64-musl", root / "linux-x86_64-musl")
     @unittest.skipIf(os.name == "nt", "Unix 安装脚本测试")
     def test_installer_platforms_checksum_failure_and_existing_update(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -87,16 +141,11 @@ args = sys.argv[1:]
 url = next(arg for arg in args if arg.startswith("https://"))
 with open(os.environ["MOC_TEST_REQUESTS"], "a") as log:
     log.write(url + "\n")
-if url.endswith("/latest"):
-    status = os.environ.get("MOC_TEST_LATEST_STATUS", "200")
-    latest = os.environ.get("MOC_TEST_LATEST_URL", "https://github.com/juzi5201314/moc/releases/tag/v1.2.3")
-    print(status + "|" + latest, end="")
-else:
-    data = pathlib.Path(os.environ["MOC_TEST_PAYLOAD"]).read_bytes()
-    if url.endswith(".sha256"):
-        digest = "0" * 64 if os.environ.get("MOC_TEST_CORRUPT") else hashlib.sha256(data).hexdigest()
-        data = (digest + "  " + url.rsplit("/", 1)[1][:-7] + "\n").encode()
-    pathlib.Path(args[args.index("-o") + 1]).write_bytes(data)
+data = pathlib.Path(os.environ["MOC_TEST_PAYLOAD"]).read_bytes()
+if url.endswith(".sha256"):
+    digest = "0" * 64 if os.environ.get("MOC_TEST_CORRUPT") else hashlib.sha256(data).hexdigest()
+    data = (digest + "  " + url.rsplit("/", 1)[1][:-7] + "\n").encode()
+pathlib.Path(args[args.index("-o") + 1]).write_bytes(data)
 ''')
             uname = commands / "uname"
             uname.write_text('#!/usr/bin/env bash\nif [[ $1 == -s ]]; then echo "$MOC_TEST_OS"; else echo "$MOC_TEST_ARCH"; fi\n')
@@ -126,16 +175,7 @@ else:
                     updated = subprocess.run(command, env=env, capture_output=True, text=True)
                     self.assertEqual(updated.returncode, 0, updated.stderr)
                     self.assertIn("已调用更新", updated.stdout)
-            # 首次不指定版本时解析 Latest 重定向，再验证下载的稳定版。
-            payload.write_text(payload.read_text().replace("1.2.3-rc.1", "1.2.3"))
-            env.update(MOC_TEST_OS="Linux", MOC_TEST_ARCH="x86_64")
-            destination = root / "stable"
-            installed = subprocess.run(
-                ["bash", str(ROOT / "distribution/install"), "--install-dir", str(destination)],
-                env=env, capture_output=True, text=True,
-            )
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            self.assertEqual((destination / "moc").read_bytes(), payload.read_bytes())
+
 
     def test_installer_channel_arguments_are_mutually_exclusive(self):
         help_result = subprocess.run(
@@ -151,33 +191,50 @@ else:
                     capture_output=True, text=True,
                 )
                 self.assertNotEqual(result.returncode, 0)
+
     @unittest.skipIf(os.name == "nt", "Unix 安装脚本测试")
-    def test_installer_beta_and_rc_channels_select_highest_semver(self):
-        page_one = [{"tag_name": f"v0.1.{index}"} for index in range(94)]
+    def test_installers_choose_highest_semver_with_current_platform_assets(self):
+        def release(tag, complete=True, draft=False, binary_only=False):
+            name = f"moc-{tag}-linux-x86_64-musl"
+            assets = []
+            if complete or binary_only:
+                assets.append({"name": name})
+            if complete:
+                assets.append({"name": name + ".sha256"})
+            return {"tag_name": tag, "draft": draft, "prerelease": "-" in tag, "assets": assets}
+
+        page_one = [{"tag_name": f"v0.1.{index}"} for index in range(93)]
         page_one.extend([
-            {"tag_name": "v3.0.0"},
-            {"tag_name": "v2.1.0-beta.2", "prerelease": True},
-            {"tag_name": "v2.1.0-beta.10", "prerelease": True},
-            {"tag_name": "v2.1.0-rc.9", "prerelease": True},
-            {"tag_name": "v9.0.0-beta.99", "draft": True, "prerelease": True},
-            {"tag_name": "v8.0.0-beta.01", "prerelease": True},
+            release("v3.0.0", complete=False),
+            release("v2.9.0"),
+            release("v2.1.0-beta.2"),
+            release("v2.1.0-beta.10"),
+            release("v2.1.0-rc.9"),
+            release("v9.0.0-beta.99", draft=True),
+            release("v8.0.0-beta.01"),
         ])
         pages = {
             1: page_one,
             2: [
-                {"tag_name": "v2.1.0-beta.11", "prerelease": True},
-                {"tag_name": "v2.1.0-rc.10", "prerelease": True},
-                {"tag_name": "v8.0.0-nightly.1", "prerelease": True},
+                release("v2.1.0-beta.11", complete=False, binary_only=True),
+                release("v2.1.0-rc.10"),
+                release("v8.0.0-nightly.1"),
+                release("v4.0.0", complete=False, binary_only=True),
             ],
+        }
+        no_stable_pages = {
+            1: [release("v2.1.0-beta.11", complete=False), release("v2.1.0-beta.10")],
         }
         requested_pages = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 from urllib.parse import parse_qs, urlparse
-                page = int(parse_qs(urlparse(self.path).query)["page"][0])
-                requested_pages.append(page)
-                body = json.dumps(pages[page]).encode()
+                parsed = urlparse(self.path)
+                page = int(parse_qs(parsed.query)["page"][0])
+                requested_pages.append((parsed.path, page))
+                source = no_stable_pages if parsed.path.endswith("/no-stable") else pages
+                body = json.dumps(source[page]).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -202,9 +259,6 @@ else:
 import hashlib, pathlib, re, sys
 args = sys.argv[1:]
 url = next(arg for arg in args if arg.startswith("https://"))
-if url.endswith("/releases/latest"):
-    print("404|" + url, end="")
-    sys.exit(0)
 name = url.rsplit("/", 1)[1]
 asset = name.removesuffix(".sha256")
 version = re.fullmatch(r"moc-(.+)-linux-x86_64-musl", asset).group(1)[1:]
@@ -222,7 +276,7 @@ pathlib.Path(args[args.index("-o") + 1]).write_bytes(payload)
                     NO_PROXY="127.0.0.1,localhost",
                     no_proxy="127.0.0.1,localhost",
                 )
-                expected = {"beta": "v2.1.0-beta.11", "rc": "v2.1.0-rc.10"}
+                expected = {"beta": "v2.1.0-beta.10", "rc": "v2.1.0-rc.10"}
                 for channel, tag in expected.items():
                     with self.subTest(channel=channel):
                         destination = root / channel
@@ -233,15 +287,28 @@ pathlib.Path(args[args.index("-o") + 1]).write_bytes(payload)
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertIn(f"moc {tag[1:]}", (destination / "moc").read_text())
                         self.assertIn(f"已安装 {tag}", result.stdout)
-                destination = root / "automatic"
-                result = subprocess.run(
-                    ["bash", str(ROOT / "distribution/install"), "--install-dir", str(destination)],
+
+                stable_dir = root / "stable"
+                stable = subprocess.run(
+                    ["bash", str(ROOT / "distribution/install"), "--install-dir", str(stable_dir)],
                     env=env, capture_output=True, text=True,
                 )
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("moc 2.1.0-beta.11", (destination / "moc").read_text())
-                self.assertIn("尚无稳定版，自动安装最新 beta", result.stderr)
-                self.assertEqual(requested_pages, [1, 2, 1, 2, 1, 2])
+                self.assertEqual(stable.returncode, 0, stable.stdout + stable.stderr)
+                self.assertIn("moc 2.9.0", (stable_dir / "moc").read_text())
+
+                automatic_dir = root / "automatic"
+                env["MOC_RELEASES_API"] = f"http://127.0.0.1:{server.server_port}/releases/no-stable"
+                automatic = subprocess.run(
+                    ["bash", str(ROOT / "distribution/install"), "--install-dir", str(automatic_dir)],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(automatic.returncode, 0, automatic.stdout + automatic.stderr)
+                self.assertIn("moc 2.1.0-beta.10", (automatic_dir / "moc").read_text())
+                self.assertIn("尚无稳定版，自动安装最新 beta", automatic.stderr)
+                self.assertEqual(
+                    requested_pages,
+                    [("/releases", 1), ("/releases", 2)] * 3 + [("/releases/no-stable", 1)],
+                )
         finally:
             server.shutdown()
             server.server_close()

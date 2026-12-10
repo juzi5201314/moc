@@ -39,7 +39,7 @@ irm https://moc.harnes.si/install.ps1 | iex
 & ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel rc
 ```
 
-默认安装最新稳定版；尚无稳定版时会自动安装最新 beta，无需传 `--beta`。需要显式选择 rc 时，Unix 使用 `--rc`，Windows 使用 `-Channel rc`；也可指定准确版本。安装器按 SemVer 选择版本。也可从 [GitHub Releases](https://github.com/juzi5201314/moc/releases) 下载当前系统与架构的分发文件。
+默认安装当前平台附件齐全的最高稳定版；若尚无稳定版，会自动安装附件齐全的最高 beta，无需传 `--beta`。分平台发布期间，安装器会跳过当前平台附件尚未齐全的版本。需要显式选择 rc 时，Unix 使用 `--rc`，Windows 使用 `-Channel rc`；也可指定准确版本。Unix 安装器自动选择版本需要 Python 3；也可从 [GitHub Releases](https://github.com/juzi5201314/moc/releases) 下载当前系统与架构的分发文件。
 
 ```bash
 moc update                  # 按当前版本通道更新

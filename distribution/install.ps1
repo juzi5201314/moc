@@ -89,36 +89,47 @@ if (!$Version -and $Channel -eq 'stable' -and (Test-Path -LiteralPath $destinati
     Add-MocPath
     return
 }
-if (!$Version -and $Channel -eq 'stable') {
-    try {
-        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/juzi5201314/moc/releases/latest' -Headers @{ 'User-Agent' = 'moc-installer' }
-        $Version = $release.tag_name
-    } catch {
-        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {
-            $Channel = 'beta'
-            Write-Host '尚无稳定版，自动安装最新 beta'
-        } else {
-            throw '无法查询 GitHub 稳定版'
-        }
-    }
-}
-if (!$Version -and $Channel -ne 'stable') {
-    $bestTag = $null
-    $bestVersion = $null
+if (!$Version) {
+    $releaseRecords = [System.Collections.Generic.List[object]]::new()
+    $stableExists = $false
     for ($page = 1; ; $page++) {
-        $releases = @(Invoke-RestMethod -Uri "https://api.github.com/repos/juzi5201314/moc/releases?per_page=100&page=$page" -Headers @{ 'User-Agent' = 'moc-installer'; 'Accept' = 'application/vnd.github+json' })
-        foreach ($release in $releases) {
+        $pageReleases = @(Invoke-RestMethod -Uri "https://api.github.com/repos/juzi5201314/moc/releases?per_page=100&page=$page" -Headers @{ 'User-Agent' = 'moc-installer'; 'Accept' = 'application/vnd.github+json' })
+        foreach ($release in $pageReleases) {
             if ($release.draft) { continue }
             $parsedVersion = Get-MocVersion $release.tag_name
-            if (!$parsedVersion -or !$parsedVersion.Prerelease -or (@($parsedVersion.Prerelease.Split('.')) -cnotcontains $Channel)) { continue }
-            if (!$bestVersion -or (Compare-MocVersion $parsedVersion $bestVersion) -gt 0) {
-                $bestTag = $release.tag_name
-                $bestVersion = $parsedVersion
-            }
+            if (!$parsedVersion) { continue }
+            if (!$parsedVersion.Prerelease) { $stableExists = $true }
+            $releaseRecords.Add([pscustomobject]@{ Release = $release; Version = $parsedVersion })
         }
-        if ($releases.Count -lt 100) { break }
+        if ($pageReleases.Count -lt 100) { break }
     }
-    if (!$bestTag) { throw "没有已发布的 $Channel 版本" }
+
+    $selectedChannel = $Channel
+    if ($selectedChannel -eq 'stable' -and !$stableExists) {
+        $selectedChannel = 'beta'
+        Write-Host '尚无稳定版，自动安装最新 beta'
+    }
+
+    $bestTag = $null
+    $bestVersion = $null
+    foreach ($record in $releaseRecords) {
+        $prerelease = $record.Version.Prerelease
+        if ($selectedChannel -eq 'stable') {
+            if ($prerelease) { continue }
+        } elseif (!$prerelease -or (@($prerelease.Split('.')) -cnotcontains $selectedChannel)) {
+            continue
+        }
+
+        $tag = $record.Release.tag_name
+        $asset = "moc-$tag-$platform.exe"
+        $assetNames = @($record.Release.assets | ForEach-Object { $_.name })
+        if ($assetNames -cnotcontains $asset -or $assetNames -cnotcontains "${asset}.sha256") { continue }
+        if (!$bestVersion -or (Compare-MocVersion $record.Version $bestVersion) -gt 0) {
+            $bestTag = $tag
+            $bestVersion = $record.Version
+        }
+    }
+    if (!$bestTag) { throw "没有具备当前平台完整附件的 $selectedChannel 版本" }
     $Version = $bestTag
 }
 $tag = 'v' + ($Version -creplace '^v', '')

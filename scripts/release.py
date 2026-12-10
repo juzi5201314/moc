@@ -1,4 +1,4 @@
-"""发布辅助：校验 SemVer、打包六个平台产物、完整上传后公开 GitHub Release。"""
+"""发布辅助：校验 SemVer、打包平台附件并增量公开 GitHub Release。"""
 
 import argparse
 import hashlib
@@ -87,18 +87,25 @@ def package(tag, platform, output):
     print(f"已验证并打包 {platform}：{tag}")
 
 
-def verify_assets(tag, output):
+def platform_asset_names(tag, platform):
     expected = set()
-    for platform in PLATFORMS:
-        for name in asset_names(tag, platform):
-            expected.update((name, name + ".sha256"))
-            path = output / name
-            expected_checksum = f"{checksum(path)}  {name}"
-            if path.with_name(name + ".sha256").read_text().strip() != expected_checksum:
-                raise ValueError(f"发布附件校验失败：{name}")
+    for name in asset_names(tag, platform):
+        expected.update((name, name + ".sha256"))
+    return expected
+
+
+def verify_platform_assets(tag, platform, output):
+    expected = platform_asset_names(tag, platform)
+    for name in asset_names(tag, platform):
+        path = output / name
+        checksum_path = output / (name + ".sha256")
+        if not path.is_file() or not checksum_path.is_file():
+            raise ValueError(f"平台附件不完整：{name}")
+        if checksum_path.read_text().strip() != f"{checksum(path)}  {name}":
+            raise ValueError(f"发布附件校验失败：{name}")
     actual = {path.name for path in output.iterdir()}
     if actual != expected:
-        raise ValueError(f"发布附件集合不完整：缺少 {expected - actual}，多出 {actual - expected}")
+        raise ValueError(f"平台附件集合不匹配：缺少 {expected - actual}，多出 {actual - expected}")
     return sorted(expected)
 
 
@@ -106,39 +113,84 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], text=True)
 
 
-def publish(tag, output):
-    key = version_key(tag)
-    names = verify_assets(tag, output)
-    # 一次遍历用于重跑检测及 Latest 选择；不依赖 API 的发布时间顺序。
+def list_releases():
     pages = json.loads(gh("api", "repos/{owner}/{repo}/releases?per_page=100", "--paginate", "--slurp"))
-    releases = [release for page in pages for release in page]
-    existing = next((release for release in releases if release["tag_name"] == tag), None)
-    if existing and not existing["draft"]:
-        if {asset["name"] for asset in existing["assets"]} != set(names):
-            raise ValueError("该 Release 已公开但附件不完整，请检查发布状态；不覆盖公开产物")
-        print(f"{tag} 已完整发布，保留现有附件")
+    return [release for page in pages for release in page]
+
+
+def find_release(tag, releases):
+    return next((release for release in releases if release["tag_name"] == tag), None)
+
+
+def prepare(tag):
+    version_key(tag)
+    if find_release(tag, list_releases()):
+        print(f"{tag} 的 Release 已存在")
         return
-    latest = key[3]
+    gh("release", "create", tag, "--draft", "--verify-tag", "--generate-notes", "--title", tag)
+    print(f"已准备 {tag} 草稿 Release")
+
+
+def is_complete_release(release):
+    tag = release["tag_name"]
+    return {asset["name"] for asset in release.get("assets", [])} == {
+        name for platform in PLATFORMS for name in platform_asset_names(tag, platform)
+    }
+
+
+def release_is_latest(tag, releases):
+    key = version_key(tag)
     for release in releases:
-        if release["draft"] or release["prerelease"]:
+        if release["tag_name"] == tag or release["draft"] or release["prerelease"]:
+            continue
+        if not is_complete_release(release):
             continue
         try:
-            other = version_key(release["tag_name"])
+            if version_key(release["tag_name"]) > key:
+                return False
         except ValueError:
             continue
-        if other[3] and other > key:
-            latest = False
+    return key[3]
+
+
+def publish_platform(tag, platform, output):
+    key = version_key(tag)
+    names = verify_platform_assets(tag, platform, output)
+    releases = list_releases()
+    existing = find_release(tag, releases)
     if not existing:
-        gh("release", "create", tag, "--draft", "--verify-tag", "--generate-notes", "--title", tag)
-    gh("release", "upload", tag, *(str(output / name) for name in names), "--clobber")
-    gh("release", "edit", tag, "--draft=false",
-       f"--prerelease={str(not key[3]).lower()}", f"--latest={str(latest).lower()}")
-    print(f"已发布 {tag}，预发布：{not key[3]}，Latest：{latest}")
+        raise ValueError(f"{tag} 尚未准备 Release 草稿")
+
+    remote = {asset["name"] for asset in existing.get("assets", [])}
+    missing = names if existing["draft"] else [name for name in names if name not in remote]
+    if missing:
+        command = ["release", "upload", tag, *(str(output / name) for name in missing)]
+        if existing["draft"]:
+            command.append("--clobber")
+        gh(*command)
+    if existing["draft"]:
+        gh("release", "edit", tag, "--draft=false", f"--prerelease={str(not key[3]).lower()}", "--latest=false")
+    print(f"已公开 {tag} 的 {platform} 附件")
+
+
+def finalize(tag):
+    key = version_key(tag)
+    releases = list_releases()
+    existing = find_release(tag, releases)
+    if not existing or existing["draft"]:
+        raise ValueError(f"{tag} 尚未公开")
+    expected = {name for platform in PLATFORMS for name in platform_asset_names(tag, platform)}
+    actual = {asset["name"] for asset in existing.get("assets", [])}
+    if actual != expected:
+        raise ValueError(f"发布附件集合不完整：缺少 {expected - actual}，多出 {actual - expected}")
+    latest = release_is_latest(tag, releases)
+    gh("release", "edit", tag, "--draft=false", f"--prerelease={str(not key[3]).lower()}", f"--latest={str(latest).lower()}")
+    print(f"{tag} 六个平台附件齐全；预发布：{not key[3]}，Latest：{latest}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["validate", "package", "publish"])
+    parser.add_argument("action", choices=["validate", "package", "prepare", "publish-platform", "finalize"])
     parser.add_argument("tag")
     parser.add_argument("--platform", choices=PLATFORMS)
     parser.add_argument("--output", type=Path, default=Path("dist"))
@@ -158,8 +210,14 @@ def main():
         if not args.platform:
             parser.error("打包必须指定 --platform")
         package(args.tag, args.platform, args.output)
+    elif args.action == "prepare":
+        prepare(args.tag)
+    elif args.action == "publish-platform":
+        if not args.platform:
+            parser.error("发布必须指定 --platform")
+        publish_platform(args.tag, args.platform, args.output)
     else:
-        publish(args.tag, args.output)
+        finalize(args.tag)
 
 
 if __name__ == "__main__":

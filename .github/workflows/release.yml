@@ -28,6 +28,8 @@ jobs:
   prepare:
     name: 校验版本与提交
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -45,11 +47,19 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: python scripts/release.py validate "$TAG"
+      - name: 准备草稿 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: python scripts/release.py prepare "$TAG"
 
   build:
     name: 构建 ${{ matrix.platform }}
     needs: prepare
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -87,8 +97,8 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
-          cache-on-failure: true
+          shared-key: release-${{ matrix.target }}-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/release.yml') }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # build.rs 自动构建内嵌 Web 前端，最终用户不需要 Node.js 或 pnpm。
       - uses: pnpm/action-setup@v6
         with:
@@ -132,14 +142,22 @@ jobs:
       - name: 校验版本并打包 Windows 分发文件
         if: runner.os == 'Windows'
         run: python scripts/release.py package $env:TAG --platform $env:PLATFORM
-      - uses: actions/upload-artifact@v7
-        with:
-          name: moc-${{ matrix.platform }}
-          path: dist/*
-          if-no-files-found: error
+      - name: 发布当前平台附件（Unix）
+        if: runner.os != 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python scripts/release.py publish-platform "$TAG" --platform "$PLATFORM"
+      - name: 发布当前平台附件（Windows）
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python scripts/release.py publish-platform $env:TAG --platform $env:PLATFORM
 
   finalize:
-    name: 公开完整发布
+    if: always() && needs.prepare.result == 'success'
+    name: 校验完整发布并更新 Latest
     needs: [prepare, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -156,14 +174,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: moc-*
-          path: dist
-          merge-multiple: true
-      - name: 校验全部附件并发布
+      - name: 校验完整发布并更新 Latest
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
-        run: python scripts/release.py publish "$TAG"
+        run: python scripts/release.py finalize "$TAG"

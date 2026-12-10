@@ -1,6 +1,6 @@
 # 发布、安装与自更新
 
-发布不需要自建服务器。GitHub Actions 测试并构建六个平台，GitHub Releases 保存二进制、压缩包和 SHA-256 校验文件，Cloudflare Workers Static Assets 提供安装脚本。
+发布使用 GitHub Actions 并行构建六个平台。每个平台的附件校验完成后即可加入公开 Release；全部平台成功后才更新 GitHub Latest。GitHub Releases 保存二进制、压缩包和 SHA-256 校验文件，Cloudflare Workers Static Assets 提供安装脚本。
 
 ## 首次接入
 
@@ -28,19 +28,20 @@ git push origin v0.2.0-beta.1
 
 工作流依次完成：
 
-1. 校验 tag，解析并固定其提交 SHA。
-2. 在六个平台的原生运行器上构建；每个构建通过 `MOC_RELEASE_VERSION` 注入 tag 去掉 `v` 的产品版本，无需手工修改所有 Cargo 包版本。
-3. 运行产物的 `--version` 并严格匹配 tag；Linux 额外检查静态链接。
-4. 打包二进制与压缩包，为每个文件生成 SHA-256。
-5. 全部目标成功后，校验完整附件集合，在草稿 Release 中上传，然后公开发布。
+1. 校验 tag，解析并固定其提交 SHA，创建草稿 Release。
+2. 在六个平台的原生运行器上并行构建；每个构建通过 `MOC_RELEASE_VERSION` 注入 tag 去掉 `v` 的产品版本，无需手工修改所有 Cargo 包版本。
+3. 每个平台单独校验产物版本；Linux 额外检查静态链接；打包二进制与压缩包，为每个文件生成 SHA-256。
+4. 平台附件完成校验后立即上传；第一个平台上传成功时公开 Release，但暂不切换 Latest。安装器和更新器只选择当前平台二进制及其 SHA-256 都已就绪的最高 SemVer。
+5. 六个平台全部成功后，串行校验完整附件集合并更新 Latest。预发布版本始终不设置 Latest。
 
-Release 不运行测试，也不依赖普通 CI 的结果；六个平台构建与产物校验成功即可发布。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查。
+Release 不运行测试，也不依赖普通 CI 的结果；平台构建与产物校验成功即可提供对应平台下载。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查。
+
 
 `moc_core::VERSION` 是统一产品版本来源，CLI、TUI、Web、ACP、握手和工具报告共用它。普通本地构建没有 `MOC_RELEASE_VERSION` 时使用 core 包版本；Rust 会跟踪这个环境变量，切换 tag 不会误用旧版本常量。Cargo 包版本与发布产品版本分别管理。
 
-预发布后缀会设置 GitHub `prerelease` 标记。只有最高稳定版本成为 Latest，补发旧稳定版本不会覆盖它。公开发布阶段串行排队，最多保留 GitHub 支持的 100 个待执行任务，避免并发写 Latest；构建仍按平台并行。
+预发布后缀会设置 GitHub `prerelease` 标记。只有附件集合完整且版本最高的稳定版成为 Latest；补发旧稳定版本不会覆盖它。完整发布的 Latest 更新阶段串行排队，最多保留 GitHub 支持的 100 个待执行任务；平台构建和附件上传不受该队列阻塞。
 
-失败任务可重跑，也可通过 **Actions → 发布 → Run workflow** 指定已有 tag。草稿允许重新上传；已经公开且附件完整的 Release 重跑时直接保留现有附件，不覆盖用户正在下载的版本。公开附件不完整时会报错，由维护者检查；不删除或重建既有公开版本。不要移动已经发布的 tag。
+失败平台可能使 Release 暂时只有部分平台附件；已就绪的平台可正常下载，客户端会跳过当前平台附件不完整的版本。失败任务可重跑，也可通过 **Actions → 发布 → Run workflow** 指定已有 tag；重跑会保留已公开附件，只补缺失附件，不覆盖既有公开文件。六个平台全部完成后，工作流校验附件集合并更新 Latest。不删除或重建既有公开版本；不要移动已经发布的 tag。
 
 ## 分发平台与文件
 
@@ -66,7 +67,7 @@ Windows 原始文件增加 `.exe` 后缀，压缩包内文件名为 `moc.exe`；
 
 分发文件内嵌 Web 前端，用户无需安装 Rust、Node.js 或 pnpm。程序执行代码任务所需的 shell、项目工具链，以及浏览器功能需要的 Chromium，仍由使用环境提供。macOS 构建使用运行器默认部署目标，本流程未配置 Developer ID 公证；Windows 未配置 Authenticode 签名。
 
-新增平台在首次真实 Actions 构建完成前应视为待验证；工作流不会在其中某个平台失败时发布部分附件。
+每个平台附件在对应原生构建和校验成功后即可下载；失败目标不会阻止其他已完成平台使用，工作流重跑后会补齐缺失平台。
 
 ## 安装和更新
 
@@ -85,7 +86,7 @@ curl -fsSL https://moc.harnes.si/install | bash -s -- --version v0.1.0-beta.2
 curl -fsSL https://moc.harnes.si/install | bash -s -- --install-dir "$HOME/bin"
 ```
 
-默认目录为 `~/.local/bin`，也可设置 `MOC_INSTALL_DIR`。若目录尚未位于 PATH，脚本会输出可加入 shell 配置的命令，不自动修改 `.bashrc` 或 `.zshrc`。稳定版安装需要 Bash、curl 和 `sha256sum` 或 `shasum`；首次安装时若尚无稳定版，会自动选择 beta，此通道选择需要 Python 3。无需 jq 或管理员权限。
+默认目录为 `~/.local/bin`，也可设置 `MOC_INSTALL_DIR`。若目录尚未位于 PATH，脚本会输出可加入 shell 配置的命令，不自动修改 `.bashrc` 或 `.zshrc`。Unix 无版本号时按 Release 附件选择通道需要 Python 3；指定 `--version` 时不需要。无需 jq 或管理员权限。
 
 Windows PowerShell：
 
@@ -101,7 +102,7 @@ irm https://moc.harnes.si/install.ps1 | iex
 
 Windows 默认安装到 `%LOCALAPPDATA%\moc\bin`，并加入用户 PATH；支持 `-InstallDir` 或 `MOC_INSTALL_DIR`。下载文件在安装目录内暂存，通过哈希和版本验证后才替换旧程序。
 
-首次安装默认使用 GitHub Latest 稳定版；若返回 404（尚无稳定版），自动选择最高 SemVer beta，无需传入 beta 参数。稳定版查询发生网络错误时会报错，不会误判成 beta fallback。需要 rc 时可显式使用 Unix `--rc` 或 Windows `-Channel rc`；指定 `--version` / `-Version` 则安装准确版本。重复执行且目标目录已有程序时，安装器调用现有程序的 `update`，按当前版本通道更新；不同安装目录仍为独立安装。
+首次安装默认选择当前平台附件齐全的最高稳定版本；若尚无稳定版本，自动选择附件齐全的最高 beta，无需传入 beta 参数。稳定版构建过程中，稳定通道会跳过当前平台尚未齐全的版本；若已有稳定版，继续使用较旧的可用稳定版，不会回退到 beta。需要 rc 时可显式使用 Unix `--rc` 或 Windows `-Channel rc`；指定 `--version` / `-Version` 则安装准确版本。重复执行且目标目录已有程序时，安装器调用现有程序的 `update`，按当前版本通道更新；不同安装目录仍为独立安装。
 
 安装完成后：
 

@@ -4,6 +4,8 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
   workflow_call:
     inputs:
       full:
@@ -20,7 +22,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-${{ inputs.ref || github.ref }}-${{ inputs.full && github.run_id || 'branch' }}
+  group: ci-${{ inputs.ref || github.ref }}-${{ (github.event_name == 'schedule' || inputs.full) && github.run_id || 'branch' }}
   cancel-in-progress: ${{ !inputs.full }}
 
 env:
@@ -33,6 +35,7 @@ jobs:
     outputs:
       rust: ${{ steps.f.outputs.rust }}
       web: ${{ steps.f.outputs.web }}
+      release_cache: ${{ steps.f.outputs.release_cache }}
     steps:
       # push 事件靠本地 git diff 判定改动，需要完整历史；
       # pull_request 事件走 GitHub API，不消耗 checkout。
@@ -42,7 +45,7 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
       - uses: dorny/paths-filter@v3
         id: f
-        if: ${{ !inputs.full }}
+        if: ${{ !inputs.full && github.event_name != 'schedule' }}
         with:
           filters: |
             rust:
@@ -52,9 +55,18 @@ jobs:
               - 'Cargo.lock'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/release.yml'
             web:
               - 'crates/moc-web/web/**'
               - '.github/workflows/ci.yml'
+            release_cache:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/**/Cargo.toml'
+              - '.cargo/**'
+              - 'rust-toolchain*'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/release.yml'
 
   rust:
     needs: changes
@@ -144,6 +156,7 @@ jobs:
         run: pnpm test
 
   distribution:
+    if: github.event_name != 'schedule'
     name: 检查发布与安装脚本
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -165,3 +178,82 @@ jobs:
           $parseErrors = $null
           [System.Management.Automation.Language.Parser]::ParseFile("$PWD/distribution/install.ps1", [ref]$tokens, [ref]$parseErrors) | Out-Null
           if ($parseErrors.Count) { $parseErrors | Format-List; exit 1 }
+
+  release-cache:
+    name: 维护 release 依赖缓存（${{ matrix.platform }}）
+    needs: changes
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && needs.changes.outputs.release_cache == 'true')
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64-musl
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - platform: linux-aarch64-musl
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - platform: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+          - platform: macos-aarch64
+            os: macos-15
+            target: aarch64-apple-darwin
+          - platform: windows-x86_64-msvc
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: windows-aarch64-msvc
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          shared-key: release-${{ matrix.target }}-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/release.yml') }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - uses: pnpm/action-setup@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          package_json_file: crates/moc-web/web/package.json
+      - uses: actions/setup-node@v7
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: crates/moc-web/web/pnpm-lock.yaml
+      - uses: actions/setup-python@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+      - name: 安装 Linux 原生构建依赖
+        if: runner.os == 'Linux' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools nasm
+      - name: 安装 macOS 汇编器
+        if: runner.os == 'macOS' && steps.cache.outputs.cache-hit != 'true'
+        run: brew install nasm
+      - name: 构建 Linux 静态二进制
+        if: runner.os == 'Linux' && steps.cache.outputs.cache-hit != 'true'
+        env:
+          CC: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo build --release --locked --bin moc --target "$TARGET"
+      - name: 构建 macOS 二进制
+        if: runner.os == 'macOS' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked --bin moc --target "$TARGET"
+      - name: 构建 Windows 静态 CRT 二进制
+        if: runner.os == 'Windows' && steps.cache.outputs.cache-hit != 'true'
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked --bin moc --target $env:TARGET

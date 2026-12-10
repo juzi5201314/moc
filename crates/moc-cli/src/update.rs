@@ -203,7 +203,7 @@ impl Updater {
                 let Some(version) = parse_tag(&release.tag_name) else {
                     continue;
                 };
-                if release.draft || !channel.allows(&version) {
+                if release.draft || !channel.allows(&version) || !has_platform_assets(&release) {
                     continue;
                 }
                 if latest
@@ -423,6 +423,15 @@ fn asset_file_name(tag: &str) -> Option<String> {
     Some(format!("moc-{tag}-{platform}{extension}"))
 }
 
+fn has_platform_assets(release: &Release) -> bool {
+    let Some(name) = asset_file_name(&release.tag_name) else {
+        return true;
+    };
+    let checksum = format!("{name}.sha256");
+    release.assets.iter().any(|asset| asset.name == name)
+        && release.assets.iter().any(|asset| asset.name == checksum)
+}
+
 fn parse_tag(tag: &str) -> Option<Version> {
     let tag = tag.trim();
     let version = tag.strip_prefix('v').unwrap_or(tag);
@@ -461,12 +470,33 @@ fn verify_sha256(bytes: &[u8], expected: &str) -> Result<()> {
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn release(tag: &str, available: bool, draft: bool) -> serde_json::Value {
+        let assets = if available {
+            let name = asset_file_name(tag).unwrap();
+            vec![
+                serde_json::json!({"name": name, "browser_download_url": "https://example.test/binary"}),
+                serde_json::json!({"name": format!("{name}.sha256"), "browser_download_url": "https://example.test/checksum"}),
+            ]
+        } else {
+            Vec::new()
+        };
+        serde_json::json!({"tag_name": tag, "draft": draft, "assets": assets})
+    }
+
+    fn release_without_checksum(tag: &str) -> serde_json::Value {
+        let name = asset_file_name(tag).unwrap();
+        serde_json::json!({
+            "tag_name": tag,
+            "draft": false,
+            "assets": [{"name": name, "browser_download_url": "https://example.test/binary"}],
+        })
+    }
 
     #[test]
     fn parses_version_tags() {
@@ -535,25 +565,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn selects_highest_semver_across_pages_and_channels() {
+    async fn selects_highest_available_semver_across_pages_and_channels() {
         use wiremock::matchers::query_param;
         for stable_wins in [false, true] {
             let server = MockServer::start().await;
             let older = vec![serde_json::json!({"tag_name": "v0.1.0"}); 100];
             let mut releases = vec![
-                serde_json::json!({"tag_name": "v2.0.0"}),
-                serde_json::json!({"tag_name": "v2.1.0-rc.2", "prerelease": true}),
-                serde_json::json!({"tag_name": "v2.3.0-alpha.1", "prerelease": true}),
-                serde_json::json!({"tag_name": "v2.1.0-rc.10", "prerelease": true}),
-                serde_json::json!({"tag_name": "v2.1.0-beta.1", "prerelease": true}),
-                serde_json::json!({"tag_name": "v9.0.0", "draft": true}),
-                serde_json::json!({"tag_name": "nightly"}),
-                // 即使发布者忘记勾选 prerelease，稳定通道也不能选中此版本。
-                serde_json::json!({"tag_name": "v2.1.0-beta.2"}),
-                serde_json::json!({"tag_name": "v2.2.0-beta.1", "prerelease": true}),
+                release("v2.0.0", true, false),
+                release("v2.1.0-rc.2", true, false),
+                release("v2.3.0-alpha.1", true, false),
+                release("v2.1.0-rc.10", true, false),
+                release("v2.1.0-beta.1", true, false),
+                release("v9.0.0", true, true),
+                release("v2.1.0-beta.2", false, false),
+                release_without_checksum("v2.2.0-beta.1"),
+                release("v3.0.0", false, false),
             ];
             if stable_wins {
-                releases.push(serde_json::json!({"tag_name": "v2.1.0"}));
+                releases.push(release("v2.1.0", true, false));
             }
             for (page, body) in [("1", older), ("2", releases)] {
                 Mock::given(method("GET"))
@@ -586,7 +615,11 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .tag_name,
-                "v2.2.0-beta.1"
+                if stable_wins {
+                    "v2.1.0"
+                } else {
+                    "v2.1.0-rc.10"
+                }
             );
             assert_eq!(
                 updater

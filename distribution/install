@@ -47,28 +47,9 @@ main() (
     local repo=https://github.com/juzi5201314/moc
     local curl_args=(-fsSL --retry 3 --connect-timeout 15 --max-time 300 --proto '=https' --tlsv1.2)
     local tag="$requested"
-    if [[ "$channel" == stable && -z "$tag" ]]; then
-        local latest_result status latest
-        latest_result=$(curl --silent --show-error --retry 3 --connect-timeout 15 --max-time 300 --proto '=https' --tlsv1.2 --location --head --output /dev/null --write-out '%{http_code}|%{url_effective}' "$repo/releases/latest") || {
-            printf '无法连接 GitHub Releases\n' >&2
-            exit 1
-        }
-        status=${latest_result%%|*}
-        latest=${latest_result#*|}
-        case "$status" in
-            200)
-                tag=${latest##*/}
-                tag=${tag//%2B/+}
-                tag=${tag//%2b/+} ;;
-            404)
-                channel=beta
-                printf '尚无稳定版，自动安装最新 beta\n' >&2 ;;
-            *) printf '查询稳定版失败（HTTP %s）\n' "$status" >&2; exit 1 ;;
-        esac
-    fi
-    if [[ "$channel" != stable ]]; then
-        command -v python3 >/dev/null || { printf '选择 %s 版本需要 Python 3\n' "$channel" >&2; exit 1; }
-        tag=$(python3 - "$channel" <<'PY'
+    if [[ -z "$tag" ]]; then
+        command -v python3 >/dev/null || { printf '选择默认版本通道需要 Python 3\n' >&2; exit 1; }
+        tag=$(python3 - "$channel" "$platform" <<'PY'
 import json
 import os
 import re
@@ -76,7 +57,7 @@ import sys
 import urllib.error
 import urllib.request
 
-channel = sys.argv[1]
+channel, platform = sys.argv[1:]
 api = os.environ.get("MOC_RELEASES_API", "https://api.github.com/repos/juzi5201314/moc/releases")
 pattern = re.compile(r"v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*))?(?:[+][0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*)?")
 
@@ -99,34 +80,55 @@ def version_key(tag):
                 identifiers.append((1, identifier))
     return (*numbers, prerelease is None, tuple(identifiers)), prerelease
 
-best = None
+releases = []
 page = 1
 while True:
-    url = f"{api}?per_page=100&page={page}"
-    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "moc-installer"})
+    request = urllib.request.Request(
+        f"{api}?per_page=100&page={page}",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "moc-installer"},
+    )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            releases = json.load(response)
+            current_page = json.load(response)
     except (OSError, urllib.error.URLError, json.JSONDecodeError) as error:
         print(f"读取 GitHub Releases 失败：{error}", file=sys.stderr)
         sys.exit(1)
-    for release in releases:
-        if release.get("draft"):
-            continue
-        parsed = version_key(release.get("tag_name", ""))
-        if parsed is None or parsed[1] is None:
-            continue
-        if channel not in parsed[1].split("."):
-            continue
-        if best is None or parsed[0] > best[0]:
-            best = parsed[0], release["tag_name"]
-    if len(releases) < 100:
+    releases.extend(current_page)
+    if len(current_page) < 100:
         break
     page += 1
-if best is None:
-    print(f"没有已发布的 {channel} 版本", file=sys.stderr)
+
+valid = []
+for release in releases:
+    if release.get("draft"):
+        continue
+    parsed = version_key(release.get("tag_name", ""))
+    if parsed is not None:
+        valid.append((parsed[0], parsed[1], release))
+
+if channel == "stable":
+    stable = [item for item in valid if item[1] is None]
+    if stable:
+        candidates = stable
+    else:
+        channel = "beta"
+        print("尚无稳定版，自动安装最新 beta", file=sys.stderr)
+        candidates = [item for item in valid if item[1] is not None and "beta" in item[1].split(".")]
+else:
+    candidates = [item for item in valid if item[1] is not None and channel in item[1].split(".")]
+
+extension = ".exe" if platform.startswith("windows-") else ""
+def has_assets(item):
+    tag = item[2]["tag_name"]
+    name = f"moc-{tag}-{platform}{extension}"
+    assets = {asset.get("name") for asset in item[2].get("assets", [])}
+    return name in assets and f"{name}.sha256" in assets
+
+available = [item for item in candidates if has_assets(item)]
+if not available:
+    print(f"没有具备当前平台完整附件的 {channel} 版本", file=sys.stderr)
     sys.exit(1)
-print(best[1])
+print(max(available, key=lambda item: item[0])[2]["tag_name"])
 PY
         )
     fi
