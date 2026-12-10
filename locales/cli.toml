@@ -3,10 +3,10 @@ _version = 2
 # moc-cli 用户面文案：clap 帮助、行式输出、update 命令。
 
 [cli.update]
-help = { zh = "更新 moc。默认选择最高稳定版本；--beta 包含 beta、rc 等所有预发布版本，按 SemVer 选择最高版本。", en = "Update moc to the highest stable version. --beta includes all prereleases (beta, rc, etc.) and selects the highest SemVer version." }
+help = { zh = "更新 moc。稳定版默认跟随稳定版；beta 跟随最高 beta、rc 或稳定版；rc 跟随最高 rc 或稳定版。--beta 强制选择所有通道中的最高版本。", en = "Update moc according to its installed channel: stable follows stable, beta follows beta/rc/stable, and rc follows rc/stable. --beta selects the highest version across all channels." }
 version_help = { zh = "安装指定版本，可用于降级，例如 v0.1.0-rc.1", en = "Install an exact version, including downgrades, e.g. v0.1.0-rc.1" }
-beta_help = { zh = "包含所有预发布版本；也会选择更新的稳定版", en = "Include all prereleases as well as newer stable releases" }
-no_release = { zh = "未找到符合条件的发布版本；若只有预发布版，请使用 moc update --beta", en = "No matching release found; use moc update --beta to include prereleases" }
+beta_help = { zh = "忽略当前通道，选择 stable、beta、rc 等所有版本中的最高版本", en = "Ignore the current channel and select the highest version across stable and all prerelease channels" }
+no_release = { zh = "当前更新通道没有可用版本；可用 moc update --beta 检查所有通道", en = "No release is available for the current channel; use moc update --beta to check all channels" }
 no_exe = { zh = "无法定位 moc 可执行文件", en = "Cannot locate the moc executable" }
 no_http_client = { zh = "无法创建 HTTP 客户端", en = "Failed to create the HTTP client" }
 latest = { zh = "已经是最新版本（v%{v}）", en = "Already on the latest version (v%{v})" }

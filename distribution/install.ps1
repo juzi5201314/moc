@@ -94,9 +94,15 @@ if (!$Version -and $Channel -eq 'stable') {
         $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/juzi5201314/moc/releases/latest' -Headers @{ 'User-Agent' = 'moc-installer' }
         $Version = $release.tag_name
     } catch {
-        throw '无法获取稳定版；请使用 -Channel beta、-Channel rc 或 -Version 指定预发布版本'
+        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {
+            $Channel = 'beta'
+            Write-Host '尚无稳定版，自动安装最新 beta'
+        } else {
+            throw '无法查询 GitHub 稳定版'
+        }
     }
-} elseif (!$Version) {
+}
+if (!$Version -and $Channel -ne 'stable') {
     $bestTag = $null
     $bestVersion = $null
     for ($page = 1; ; $page++) {

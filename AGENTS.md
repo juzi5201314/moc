@@ -7,7 +7,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 - 构建：`cargo build`（调试）/ `cargo build --release`（产物在 `target/release/moc`）
 - 测试：`cargo test --workspace --locked`（本地快速全量测试；文档测试按 `cargo test -p moc-llm -p moc-protocol --locked --doc` 跑，CI 使用 `cargo nextest run --workspace --locked && cargo test -p moc-llm -p moc-protocol --locked --doc`）；迭代期跑单 crate：`cargo test -p <crate>`
 - 前端（`crates/moc-web/web/`）：`pnpm lint`（biome）/ `pnpm build`（tsc + vite）/ `pnpm test`（vitest）
-- 发布：推送合法 `v<SemVer>` tag 自动触发六平台构建与 GitHub Release；预发布后缀自动标记 prerelease。`moc update` 选择最高稳定版，`moc update --beta` 包含所有预发布版；均不自动降级。安装入口与 Cloudflare Secrets 配置见 `docs/release.md`。
+- 发布：推送合法 `v<SemVer>` tag 自动触发六平台构建与 GitHub Release；预发布后缀自动标记 prerelease。安装器在无稳定版时默认回退到最高 beta。`moc update` 按当前版本通道更新（stable→stable、beta→beta/rc/stable、rc→rc/stable）；`moc update --beta` 显式包含所有通道。均不自动降级。安装入口与 Cloudflare Secrets 配置见 `docs/release.md`。
 - 发布验证：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。产品版本共用 `moc_core::VERSION`，发布构建通过 `MOC_RELEASE_VERSION` 注入已校验的 tag 版本。
 - 用户信息（TUI / Web / 行式 CLI）：`/debuginfo` 查看工具统计与压缩次数；`/session` 查看会话身份与存储；`/mcp [reconnect [server]]` 共用 `mcp/list` / `mcp/reconnect` 与 `mcp/status_updated` 查看当前工作区 MCP 连接状态、stderr 尾部与手动重连。均不写模型上下文。
 - 用户导出（TUI / Web / 行式 CLI）：`/export [path]` 共用 `session/export`，将历史脱敏写为 Markdown，不覆盖已有文件；Web 在正文的 JSON 编码不超过 8 MiB 时同时下载，超限仅提示文件路径。不调用模型或改变会话。

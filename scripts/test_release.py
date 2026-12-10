@@ -88,7 +88,9 @@ url = next(arg for arg in args if arg.startswith("https://"))
 with open(os.environ["MOC_TEST_REQUESTS"], "a") as log:
     log.write(url + "\n")
 if url.endswith("/latest"):
-    print("https://github.com/juzi5201314/moc/releases/tag/v1.2.3", end="")
+    status = os.environ.get("MOC_TEST_LATEST_STATUS", "200")
+    latest = os.environ.get("MOC_TEST_LATEST_URL", "https://github.com/juzi5201314/moc/releases/tag/v1.2.3")
+    print(status + "|" + latest, end="")
 else:
     data = pathlib.Path(os.environ["MOC_TEST_PAYLOAD"]).read_bytes()
     if url.endswith(".sha256"):
@@ -136,6 +138,11 @@ else:
             self.assertEqual((destination / "moc").read_bytes(), payload.read_bytes())
 
     def test_installer_channel_arguments_are_mutually_exclusive(self):
+        help_result = subprocess.run(
+            ["bash", str(ROOT / "distribution/install"), "--help"],
+            capture_output=True, text=True,
+        )
+        self.assertIn("没有稳定版时自动安装最新 beta", help_result.stdout)
         for arguments in (("--beta", "--rc"), ("--beta", "--version", "v1.0.0"),
                           ("--rc", "--version", "v1.0.0")):
             with self.subTest(arguments=arguments):
@@ -195,6 +202,9 @@ else:
 import hashlib, pathlib, re, sys
 args = sys.argv[1:]
 url = next(arg for arg in args if arg.startswith("https://"))
+if url.endswith("/releases/latest"):
+    print("404|" + url, end="")
+    sys.exit(0)
 name = url.rsplit("/", 1)[1]
 asset = name.removesuffix(".sha256")
 version = re.fullmatch(r"moc-(.+)-linux-x86_64-musl", asset).group(1)[1:]
@@ -220,10 +230,18 @@ pathlib.Path(args[args.index("-o") + 1]).write_bytes(payload)
                             ["bash", str(ROOT / "distribution/install"), f"--{channel}", "--install-dir", str(destination)],
                             env=env, capture_output=True, text=True,
                         )
-                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertIn(f"moc {tag[1:]}", (destination / "moc").read_text())
                         self.assertIn(f"已安装 {tag}", result.stdout)
-                self.assertEqual(requested_pages, [1, 2, 1, 2])
+                destination = root / "automatic"
+                result = subprocess.run(
+                    ["bash", str(ROOT / "distribution/install"), "--install-dir", str(destination)],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("moc 2.1.0-beta.11", (destination / "moc").read_text())
+                self.assertIn("尚无稳定版，自动安装最新 beta", result.stderr)
+                self.assertEqual(requested_pages, [1, 2, 1, 2, 1, 2])
         finally:
             server.shutdown()
             server.server_close()

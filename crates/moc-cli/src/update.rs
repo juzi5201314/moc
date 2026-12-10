@@ -19,8 +19,6 @@ struct Release {
     assets: Vec<Asset>,
     #[serde(default)]
     draft: bool,
-    #[serde(default)]
-    prerelease: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -33,6 +31,46 @@ struct Updater {
     client: reqwest::Client,
     api_base: String,
     exe: PathBuf,
+}
+#[derive(Clone, Copy)]
+enum UpdateChannel {
+    Stable,
+    Beta,
+    Rc,
+    All,
+}
+
+impl UpdateChannel {
+    fn for_current(current: &Version, include_all: bool) -> Self {
+        if include_all {
+            Self::All
+        } else if current.pre.is_empty() {
+            Self::Stable
+        } else if has_prerelease_identifier(current, "rc") {
+            Self::Rc
+        } else {
+            Self::Beta
+        }
+    }
+
+    fn allows(self, version: &Version) -> bool {
+        if version.pre.is_empty() {
+            return true;
+        }
+        match self {
+            Self::Stable => false,
+            Self::Beta => {
+                has_prerelease_identifier(version, "beta")
+                    || has_prerelease_identifier(version, "rc")
+            }
+            Self::Rc => has_prerelease_identifier(version, "rc"),
+            Self::All => true,
+        }
+    }
+}
+
+fn has_prerelease_identifier(version: &Version, expected: &str) -> bool {
+    version.pre.as_str().split('.').any(|part| part == expected)
 }
 
 #[derive(Debug, clap::Parser)]
@@ -47,7 +85,14 @@ pub struct UpdateArgs {
 pub async fn run(args: UpdateArgs) -> Result<()> {
     let updater = Updater::new()?;
     updater.cleanup_stale();
-    updater.execute(args.version, args.beta).await
+    let current =
+        Version::parse(CURRENT_VERSION).context(t!("cli.update.bad_current").to_string())?;
+    updater
+        .execute(
+            args.version,
+            UpdateChannel::for_current(&current, args.beta),
+        )
+        .await
 }
 
 impl Updater {
@@ -71,7 +116,7 @@ impl Updater {
         })
     }
 
-    async fn execute(&self, requested: Option<String>, include_prerelease: bool) -> Result<()> {
+    async fn execute(&self, requested: Option<String>, channel: UpdateChannel) -> Result<()> {
         let release = match requested.as_deref() {
             Some(input) => {
                 let release = self.fetch_requested(input).await?;
@@ -84,7 +129,7 @@ impl Updater {
                 release
             }
             None => {
-                let Some(release) = self.fetch_latest(include_prerelease).await? else {
+                let Some(release) = self.fetch_latest(channel).await? else {
                     bail!("{}", t!("cli.update.no_release"));
                 };
                 if !is_newer(&release.tag_name, CURRENT_VERSION)? {
@@ -133,7 +178,7 @@ impl Updater {
         Ok(())
     }
 
-    async fn fetch_latest(&self, include_prerelease: bool) -> Result<Option<Release>> {
+    async fn fetch_latest(&self, channel: UpdateChannel) -> Result<Option<Release>> {
         // GitHub 列表按时间排列，必须遍历所有页才能正确处理补发旧版与预发布版。
         let mut latest: Option<(Version, Release)> = None;
         for page in 1u64.. {
@@ -158,9 +203,7 @@ impl Updater {
                 let Some(version) = parse_tag(&release.tag_name) else {
                     continue;
                 };
-                if release.draft
-                    || (!include_prerelease && (release.prerelease || !version.pre.is_empty()))
-                {
+                if release.draft || !channel.allows(&version) {
                     continue;
                 }
                 if latest
@@ -442,6 +485,27 @@ mod tests {
         assert!(is_newer("v0.2.0-rc.10", "0.2.0-rc.2").unwrap());
         assert!(!is_newer("v0.2.0+build.2", "0.2.0+build.1").unwrap());
     }
+    #[test]
+    fn update_channel_follows_the_installed_prerelease_family() {
+        let stable = Version::parse("0.2.0").unwrap();
+        let beta = Version::parse("0.2.0-beta.1").unwrap();
+        let rc = Version::parse("0.2.0-rc.1").unwrap();
+        let stable_channel = UpdateChannel::for_current(&stable, false);
+        let beta_channel = UpdateChannel::for_current(&beta, false);
+        let rc_channel = UpdateChannel::for_current(&rc, false);
+        let all_channel = UpdateChannel::for_current(&stable, true);
+
+        assert!(stable_channel.allows(&stable));
+        assert!(!stable_channel.allows(&beta));
+        assert!(beta_channel.allows(&beta));
+        assert!(beta_channel.allows(&rc));
+        assert!(beta_channel.allows(&stable));
+        assert!(rc_channel.allows(&rc));
+        assert!(!rc_channel.allows(&beta));
+        assert!(rc_channel.allows(&stable));
+        assert!(all_channel.allows(&beta));
+        assert!(!beta_channel.allows(&Version::parse("0.3.0-nightly.1").unwrap()));
+    }
 
     #[test]
     fn parses_checksums() {
@@ -479,12 +543,14 @@ mod tests {
             let mut releases = vec![
                 serde_json::json!({"tag_name": "v2.0.0"}),
                 serde_json::json!({"tag_name": "v2.1.0-rc.2", "prerelease": true}),
+                serde_json::json!({"tag_name": "v2.3.0-alpha.1", "prerelease": true}),
                 serde_json::json!({"tag_name": "v2.1.0-rc.10", "prerelease": true}),
                 serde_json::json!({"tag_name": "v2.1.0-beta.1", "prerelease": true}),
                 serde_json::json!({"tag_name": "v9.0.0", "draft": true}),
                 serde_json::json!({"tag_name": "nightly"}),
                 // 即使发布者忘记勾选 prerelease，稳定通道也不能选中此版本。
                 serde_json::json!({"tag_name": "v2.1.0-beta.2"}),
+                serde_json::json!({"tag_name": "v2.2.0-beta.1", "prerelease": true}),
             ];
             if stable_wins {
                 releases.push(serde_json::json!({"tag_name": "v2.1.0"}));
@@ -495,7 +561,7 @@ mod tests {
                     .and(query_param("page", page))
                     .and(query_param("per_page", "100"))
                     .respond_with(ResponseTemplate::new(200).set_body_json(body))
-                    .expect(2)
+                    .expect(4)
                     .mount(&server)
                     .await;
             }
@@ -505,16 +571,44 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                updater.fetch_latest(false).await.unwrap().unwrap().tag_name,
+                updater
+                    .fetch_latest(UpdateChannel::Stable)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .tag_name,
                 if stable_wins { "v2.1.0" } else { "v2.0.0" }
             );
             assert_eq!(
-                updater.fetch_latest(true).await.unwrap().unwrap().tag_name,
+                updater
+                    .fetch_latest(UpdateChannel::Beta)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .tag_name,
+                "v2.2.0-beta.1"
+            );
+            assert_eq!(
+                updater
+                    .fetch_latest(UpdateChannel::Rc)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .tag_name,
                 if stable_wins {
                     "v2.1.0"
                 } else {
                     "v2.1.0-rc.10"
                 }
+            );
+            assert_eq!(
+                updater
+                    .fetch_latest(UpdateChannel::All)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .tag_name,
+                "v2.3.0-alpha.1"
             );
         }
     }
@@ -565,7 +659,7 @@ mod tests {
 
         let updater =
             Updater::with_api(format!("{}/repos/test/moc", server.uri()), exe.clone()).unwrap();
-        updater.execute(None, false).await.unwrap();
+        updater.execute(None, UpdateChannel::Stable).await.unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), payload);
     }

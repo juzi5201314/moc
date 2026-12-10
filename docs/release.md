@@ -20,8 +20,8 @@
 先提交代码，再在目标提交上创建 tag：
 
 ```bash
-git tag -a v0.1.0-beta.1 -m "发布 moc 0.1.0-beta.1"
-git push origin v0.1.0-beta.1
+git tag -a v0.2.0-beta.1 -m "发布 moc 0.2.0-beta.1"
+git push origin v0.2.0-beta.1
 ```
 
 后续可发布 `v0.1.0-rc.1`、`v0.1.0` 等任意合法 SemVer tag。`v*` 会触发工作流，非法版本会在构建前失败，例如 `v1`、`v01.0.0`、`v1.0.0-beta.01`。
@@ -75,18 +75,17 @@ Linux / macOS：
 ```bash
 curl -fsSL https://moc.harnes.si/install | bash
 
-# 安装 beta 或 rc 通道的最高 SemVer 版本
-curl -fsSL https://moc.harnes.si/install | bash -s -- --beta
+# 无稳定版时默认自动安装最新 beta；需要 rc 时可显式选择
 curl -fsSL https://moc.harnes.si/install | bash -s -- --rc
 
 # 安装指定版本
-curl -fsSL https://moc.harnes.si/install | bash -s -- --version v0.1.0-beta.1
+curl -fsSL https://moc.harnes.si/install | bash -s -- --version v0.1.0-beta.2
 
 # 自定义安装位置
 curl -fsSL https://moc.harnes.si/install | bash -s -- --install-dir "$HOME/bin"
 ```
 
-默认目录为 `~/.local/bin`，也可设置 `MOC_INSTALL_DIR`。若目录尚未位于 PATH，脚本会输出可加入 shell 配置的命令，不自动修改 `.bashrc` 或 `.zshrc`。默认稳定版安装需要 Bash、curl 和 `sha256sum` 或 `shasum`；选择 beta/rc 通道还需要 Python 3 用于解析 GitHub Releases。无需 jq 或管理员权限。
+默认目录为 `~/.local/bin`，也可设置 `MOC_INSTALL_DIR`。若目录尚未位于 PATH，脚本会输出可加入 shell 配置的命令，不自动修改 `.bashrc` 或 `.zshrc`。稳定版安装需要 Bash、curl 和 `sha256sum` 或 `shasum`；首次安装时若尚无稳定版，会自动选择 beta，此通道选择需要 Python 3。无需 jq 或管理员权限。
 
 Windows PowerShell：
 
@@ -94,26 +93,25 @@ Windows PowerShell：
 irm https://moc.harnes.si/install.ps1 | iex
 
 # 带参数调用安装脚本
-& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Version v0.1.0-beta.1
+& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Version v0.1.0-beta.2
 
-# 安装 beta 或 rc 通道的最高 SemVer 版本
-& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel beta
+# 无稳定版时默认自动安装 beta；需要 rc 时可显式选择
 & ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel rc
 ```
 
 Windows 默认安装到 `%LOCALAPPDATA%\moc\bin`，并加入用户 PATH；支持 `-InstallDir` 或 `MOC_INSTALL_DIR`。下载文件在安装目录内暂存，通过哈希和版本验证后才替换旧程序。
 
-脚本首次安装默认读取 GitHub Latest 稳定版。尚无稳定版时，可用 `--beta` / `--rc` 或 `-Channel beta` / `-Channel rc` 选择对应通道的最高 SemVer 版本；Unix 通道选择要求 Python 3。重复执行且目标目录已有程序时，默认稳定通道会调用该程序的 `update`；显式选择 beta 或 rc 时会安装所选通道版本。不同安装目录会得到独立安装，请确认 `command -v moc` / `Get-Command moc` 指向预期路径。
+首次安装默认使用 GitHub Latest 稳定版；若返回 404（尚无稳定版），自动选择最高 SemVer beta，无需传入 beta 参数。稳定版查询发生网络错误时会报错，不会误判成 beta fallback。需要 rc 时可显式使用 Unix `--rc` 或 Windows `-Channel rc`；指定 `--version` / `-Version` 则安装准确版本。重复执行且目标目录已有程序时，安装器调用现有程序的 `update`，按当前版本通道更新；不同安装目录仍为独立安装。
 
 安装完成后：
 
 ```bash
-moc update                  # 最高稳定版本
-moc update --beta           # 所有已发布版本中最高的 SemVer，包含稳定版、beta、rc 等
+moc update                  # 按当前版本通道自动更新
+moc update --beta           # 忽略当前通道，选择所有版本中的最高 SemVer
 moc update v0.1.0-rc.1       # 明确安装指定版本，允许降级
 ```
 
-`moc update --beta` 表示放开预发布限制，并不限于名字包含 beta 的版本；它会在全部 stable、beta、rc 等已发布版本中选择最高 SemVer。安装器的 `--beta` / `--rc`（Windows `-Channel beta` / `-Channel rc`）则分别限定对应通道。上述选项均不会保存为永久更新通道；每次需要时显式传入。`moc update --beta` 与指定版本互斥。
+稳定版只跟随稳定版；beta 会跟随 beta、rc 或稳定版；rc 会跟随 rc 或稳定版。每种通道都按 SemVer 选择最高版本且不自动降级。`moc update --beta` 可从任一通道显式选择所有已发布版本中的最高 SemVer；该参数与指定版本互斥。
 
 版本优先级示例：
 
@@ -121,7 +119,7 @@ moc update v0.1.0-rc.1       # 明确安装指定版本，允许降级
 0.1.9 < 0.2.0-beta.1 < 0.2.0-rc.2 < 0.2.0-rc.10 < 0.2.0
 ```
 
-自更新遍历 GitHub Releases 分页并按 SemVer 选择最高版本，忽略草稿、无效版本标签和构建元数据的排序差异，不按发布时间决定版本高低。默认和 `--beta` 均不自动降级；无符合条件的 Release、缺少当前平台附件、下载或校验失败时会报错并保留旧程序。更新当前可执行文件，配置与历史不受影响；已有运行进程需要重新启动才能使用新版。
+自更新遍历 GitHub Releases 分页并按 SemVer 选择当前通道允许的最高版本，忽略草稿、无效版本标签和构建元数据的排序差异，不按发布时间决定版本高低。stable、beta、rc 自动通道以及显式 `--beta` 均不自动降级；无符合条件的 Release、缺少当前平台附件、下载或校验失败时会报错并保留旧程序。更新当前可执行文件，配置与历史不受影响；已有运行进程需要重新启动才能使用新版。
 
 ## 托管与验证边界
 

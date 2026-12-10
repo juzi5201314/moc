@@ -26,8 +26,7 @@ Linux / macOS 一键安装或更新（安装入口完成 Cloudflare 首次部署
 ```bash
 curl -fsSL https://moc.harnes.si/install | bash
 
-# 没有稳定版时选择 beta 或 rc
-curl -fsSL https://moc.harnes.si/install | bash -s -- --beta
+# 需要显式选择 rc 时
 curl -fsSL https://moc.harnes.si/install | bash -s -- --rc
 ```
 
@@ -36,19 +35,19 @@ Windows PowerShell：
 ```powershell
 irm https://moc.harnes.si/install.ps1 | iex
 
-# 安装预发布版本
-& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel beta
+# 需要显式选择 rc 时
+& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel rc
 ```
 
-默认安装最新稳定版；尚无稳定版时，可选择 beta 或 rc 通道。Unix 使用 `--beta` / `--rc`，Windows 使用 `-Channel beta` / `-Channel rc`；也可指定准确版本。选择通道会安装该通道最高 SemVer 版本。也可从 [GitHub Releases](https://github.com/juzi5201314/moc/releases) 下载当前系统与架构的分发文件。
+默认安装最新稳定版；尚无稳定版时会自动安装最新 beta，无需传 `--beta`。需要显式选择 rc 时，Unix 使用 `--rc`，Windows 使用 `-Channel rc`；也可指定准确版本。安装器按 SemVer 选择版本。也可从 [GitHub Releases](https://github.com/juzi5201314/moc/releases) 下载当前系统与架构的分发文件。
 
 ```bash
-moc update                  # 更新到最高稳定版本
-moc update --beta           # 更新到最高版本，包含稳定版、beta、rc 等
+moc update                  # 按当前版本通道更新
+moc update --beta           # 忽略当前通道，更新到所有版本中的最高 SemVer
 moc update v0.1.0-rc.1       # 安装指定版本，允许降级
 ```
 
-默认安装与 `moc update` 按 SemVer 更新到最高稳定版且不自动降级；安装器的 beta/rc 选项选择对应通道。`moc update --beta` 包含全部通道并选择最高版本。完整的平台矩阵、安装参数、发布与 Cloudflare 接入见 [docs/release.md](docs/release.md)。
+稳定版安装只跟随稳定版；beta 安装会跟随 beta、rc 或稳定版，rc 安装会跟随 rc 或稳定版。均按 SemVer 选择最高版本且不自动降级。`moc update --beta` 可从任一版本显式选择所有通道中的最高版本。完整的平台矩阵、安装参数、发布与 Cloudflare 接入见 [docs/release.md](docs/release.md)。
 
 从源码构建需要 Rust 1.88+、Node.js ≥ 22 与 `pnpm`（编译期构建内嵌 Web 前端；Linux 还需 `nasm`）：
 

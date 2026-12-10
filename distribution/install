@@ -15,7 +15,7 @@ main() (
                 channel_selected=1
                 shift ;;
             -h|--help)
-                printf '%s\n' '用法：install [--beta | --rc | --version VERSION] [--install-dir 路径]' '默认安装最新稳定版；--beta 或 --rc 安装对应通道中的最高 SemVer 版本。'
+                printf '%s\n' '用法：install [--beta | --rc | --version VERSION] [--install-dir 路径]' '默认安装最新稳定版；没有稳定版时自动安装最新 beta。需要时可显式选择 beta 或 rc。'
                 exit 0 ;;
             *) printf '未知参数：%s\n' "$1" >&2; exit 1 ;;
         esac
@@ -47,6 +47,25 @@ main() (
     local repo=https://github.com/juzi5201314/moc
     local curl_args=(-fsSL --retry 3 --connect-timeout 15 --max-time 300 --proto '=https' --tlsv1.2)
     local tag="$requested"
+    if [[ "$channel" == stable && -z "$tag" ]]; then
+        local latest_result status latest
+        latest_result=$(curl --silent --show-error --retry 3 --connect-timeout 15 --max-time 300 --proto '=https' --tlsv1.2 --location --head --output /dev/null --write-out '%{http_code}|%{url_effective}' "$repo/releases/latest") || {
+            printf '无法连接 GitHub Releases\n' >&2
+            exit 1
+        }
+        status=${latest_result%%|*}
+        latest=${latest_result#*|}
+        case "$status" in
+            200)
+                tag=${latest##*/}
+                tag=${tag//%2B/+}
+                tag=${tag//%2b/+} ;;
+            404)
+                channel=beta
+                printf '尚无稳定版，自动安装最新 beta\n' >&2 ;;
+            *) printf '查询稳定版失败（HTTP %s）\n' "$status" >&2; exit 1 ;;
+        esac
+    fi
     if [[ "$channel" != stable ]]; then
         command -v python3 >/dev/null || { printf '选择 %s 版本需要 Python 3\n' "$channel" >&2; exit 1; }
         tag=$(python3 - "$channel" <<'PY'
@@ -110,15 +129,6 @@ if best is None:
 print(best[1])
 PY
         )
-    elif [[ -z "$tag" ]]; then
-        local latest
-        latest=$(curl "${curl_args[@]}" -I -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || {
-            printf '无法获取稳定版；使用 --beta、--rc 或 --version 指定预发布版本\n' >&2
-            exit 1
-        }
-        tag=${latest##*/}
-        tag=${tag//%2B/+}
-        tag=${tag//%2b/+}
     fi
     tag="v${tag#v}"
     [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || {
