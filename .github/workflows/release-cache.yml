@@ -1,0 +1,193 @@
+name: 预热 Release 缓存
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - ".cargo/**"
+      - "rust-toolchain*"
+      - ".github/workflows/release*.yml"
+      - "scripts/pack_web_assets.py"
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 独立工作流且禁止抢占取消，防止 master 连续推送打断六平台 release 缓存预热。
+concurrency:
+  group: release-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHONUTF8: "1"
+
+jobs:
+  build-web:
+    name: 构建并打包 WebUI 静态资源
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: crates/moc-web/web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: crates/moc-web/web/pnpm-lock.yaml
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 安装 zstd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
+      - name: 构建并并行压缩 WebUI 资源
+        run: |
+          pnpm --dir crates/moc-web/web install --frozen-lockfile
+          pnpm --dir crates/moc-web/web run build
+          python scripts/pack_web_assets.py --dist crates/moc-web/web/dist --out web-assets --level 19
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-assets
+          path: web-assets/
+          retention-days: 1
+
+  warm:
+    name: 预热 ${{ matrix.platform }} 缓存
+    needs: build-web
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64-musl
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            jobs: "4"
+          - platform: linux-aarch64-musl
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            jobs: "4"
+          - platform: macos-x86_64
+            os: macos-15
+            target: x86_64-apple-darwin
+            jobs: "3"
+          - platform: macos-aarch64
+            os: macos-15
+            target: aarch64-apple-darwin
+            jobs: "3"
+          - platform: windows-x86_64-msvc
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            jobs: "4"
+          - platform: windows-aarch64-msvc
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            jobs: "4"
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_BUILD_JOBS: ${{ matrix.jobs }}
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      MOC_WEB_PREBUILT_ASSETS: ${{ github.workspace }}/web-assets
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-assets
+          path: web-assets
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: 启用 sccache（GitHub Actions 后端）
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-v2-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-on-failure: true
+      - name: 安装 Linux musl 工具链与 mold 链接器
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools mold
+      - name: 配置 Windows lld-link 链接器
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld) {
+            $sysroot = (rustc --print sysroot).Trim()
+            $hostTriple = ((rustc -vV) | Select-String '^host:\s+(.+)$').Matches[0].Groups[1].Value.Trim()
+            $gccLdDir = Join-Path $sysroot "lib\rustlib\$hostTriple\bin\gcc-ld"
+            if (Test-Path (Join-Path $gccLdDir "lld-link.exe")) {
+              $gccLdDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $lld = Join-Path $gccLdDir "lld-link.exe"
+            } elseif (Test-Path (Join-Path $sysroot "lib\rustlib\$hostTriple\bin\rust-lld.exe")) {
+              $shimDir = Join-Path $env:RUNNER_TEMP "lld-bin"
+              New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
+              Copy-Item (Join-Path $sysroot "lib\rustlib\$hostTriple\bin\rust-lld.exe") (Join-Path $shimDir "lld-link.exe")
+              $shimDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $lld = Join-Path $shimDir "lld-link.exe"
+            }
+          }
+          # lld-link 不会像 rustc 默认 link.exe 那样自动查询 VS 注册表，需注入 vcvars 的 LIB 路径。
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcLib = $env:LIB
+          if ($lld -and -not $vcLib -and (Test-Path $vswhere)) {
+            $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+            if (-not $vsPath) {
+              $vsPath = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            }
+            $vcvars = if ($vsPath) { Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat" } else { $null }
+            $vcArch = if ($env:TARGET -like "aarch64-*") { "arm64" } else { "x64" }
+            if ($vcvars -and (Test-Path $vcvars)) {
+              $envLines = cmd /c "`"$vcvars`" $vcArch >nul 2>&1 && set"
+              foreach ($line in $envLines) {
+                if ($line -match '^(LIB|LIBPATH)=(.+)$') {
+                  "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+                  if ($Matches[1] -eq "LIB") { $vcLib = $Matches[2] }
+                }
+              }
+            }
+          }
+          if ($lld -and $vcLib) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+      - name: 预热 Linux 静态构建缓存
+        if: runner.os == 'Linux'
+        env:
+          CC: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker"
+        run: cargo build --release --locked --bin moc --target "$TARGET"
+      - name: 预热 macOS 构建缓存
+        if: runner.os == 'macOS'
+        env:
+          CC_x86_64_apple_darwin: clang
+        run: |
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          cargo build --release --locked --bin moc --target "$TARGET"
+      - name: 预热 Windows 静态 CRT 构建缓存
+        if: runner.os == 'Windows'
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked --bin moc --target $env:TARGET
+      - name: 输出 sccache 统计
+        if: always()
+        run: sccache --show-stats

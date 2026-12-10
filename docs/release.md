@@ -29,15 +29,16 @@ git push origin v0.2.0-beta.1
 工作流依次完成：
 
 1. 校验 tag，解析并固定其提交 SHA，创建草稿 Release。
-2. 在六个平台的原生运行器上并行构建；每个构建通过 `MOC_RELEASE_VERSION` 注入 tag 去掉 `v` 的产品版本，无需手工修改所有 Cargo 包版本。
-3. 每个平台单独校验产物版本；Linux 额外检查静态链接；打包二进制与压缩包，为每个文件生成 SHA-256。
-4. 平台附件完成校验后立即上传；第一个平台上传成功时公开 Release，但暂不切换 Latest。安装器和更新器只选择当前平台二进制及其 SHA-256 都已就绪的最高 SemVer。
-5. 六个平台全部成功后，串行校验完整附件集合并更新 Latest。预发布版本始终不设置 Latest。
+2. 在独立 `build-web` 任务中单次构建并并行压缩 WebUI 静态资源产物（`web_assets.bin` + `web_assets.rs`），上传为工作流构件供六个平台经 `MOC_WEB_PREBUILT_ASSETS` 直接复用。
+3. 并行构建六个平台（`macos-x86_64` 在 `macos-15` 上交叉编译并经 Rosetta 2 运行 `--version` 校验，其余目标使用对应平台运行器，并统一启用 `sccache` 与快速链接器）；每个构建通过 `MOC_RELEASE_VERSION` 注入 tag 去掉 `v` 的产品版本，无需手工修改所有 Cargo 包版本。
+4. 每个平台单独校验产物版本；Linux 额外检查静态链接与无动态解释器段；打包二进制与压缩包，为每个文件生成 SHA-256。
+5. 平台附件完成校验后立即上传；第一个平台上传成功时公开 Release，但暂不切换 Latest。安装器和更新器只选择当前平台二进制及其 SHA-256 都已就绪的最高 SemVer。
+6. 六个平台全部成功后，串行校验完整附件集合并更新 Latest。预发布版本始终不设置 Latest。
 
-Release 不运行测试，也不依赖普通 CI 的结果；平台构建与产物校验成功即可提供对应平台下载。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查。
+Release 不运行测试，也不依赖普通 CI 的结果；平台构建与产物校验成功即可提供对应平台下载。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查；`release-cache.yml` 作为独立非取消工作流持续预热六平台 release 缓存。
 
 
-`moc_core::VERSION` 是统一产品版本来源，CLI、TUI、Web、ACP、握手和工具报告共用它。普通本地构建没有 `MOC_RELEASE_VERSION` 时使用 core 包版本；Rust 会跟踪这个环境变量，切换 tag 不会误用旧版本常量。Cargo 包版本与发布产品版本分别管理。
+`moc_cli::VERSION` 是唯一读取 `MOC_RELEASE_VERSION` 环境变量的产品版本入口，进程启动时注入 `moc_shared::version()`，供 Core、TUI、Web、ACP、握手和工具报告共用。这样切换发布 tag 仅重编最终二进制 `moc-cli`，上游库全部命中缓存。普通本地构建未设置 `MOC_RELEASE_VERSION` 时回退到工作区包版本；Cargo 包版本与发布产品版本分别管理。
 
 预发布后缀会设置 GitHub `prerelease` 标记。只有附件集合完整且版本最高的稳定版成为 Latest；补发旧稳定版本不会覆盖它。完整发布的 Latest 更新阶段串行排队，最多保留 GitHub 支持的 100 个待执行任务；平台构建和附件上传不受该队列阻塞。
 
