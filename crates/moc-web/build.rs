@@ -1,29 +1,30 @@
 //! 编译期构建前端，并把产物嵌进二进制。
 //!
-//! 前端输入（`INPUTS`）变化时 cargo 才重跑本脚本：先 `pnpm install --frozen-lockfile`，
-//! 再 `pnpm build` 输出到 `OUT_DIR/dist`（经 `MOC_WEB_OUT_DIR` 传给 `vite.config.ts`）。
+//! 两条路径：
+//! 1. **预打包复用（`MOC_WEB_PREBUILT_ASSETS`）**：CI 的独立 `build-web` 任务单次构建并
+//!    打包 `web_assets.bin` + `web_assets.rs` 后，六个平台通过该环境变量直接拷贝复用，
+//!    无需安装 Node.js / pnpm，也无需重复执行 zstd -19 压缩。
+//! 2. **本地自动构建**：前端输入（`INPUTS`）变化时 cargo 才重跑本脚本；仅在
+//!    `node_modules` 缺失或比 `package.json`/`pnpm-lock.yaml` 旧时执行 `pnpm install`，
+//!    随后 `pnpm run build` 输出到 `OUT_DIR/dist`（经 `MOC_WEB_OUT_DIR` 传给 `vite.config.ts`），
+//!    跳过已高熵压缩扩展名并按 CPU 核数并发复用地完成每文件独立 zstd 帧压缩。
+//!
 //! 产物不落在源码树里：被监视的路径里不会出现本脚本自己写的文件，否则每次编译都会判定过期。
-//!
-//! 包管理器以 `pnpm-lock.yaml` 为唯一锁文件：PATH 上有 pnpm 就直接用；只有 npm 时
-//! 经 `npm exec` 运行 `package.json` 的 `packageManager` 钉住的 pnpm 版本，依赖解析结果不变。
-//!
-//! 每个资源单独压成标准 zstd 帧，构建期生成静态索引；支持 zstd 的浏览器
-//! 直接读取嵌入帧，不支持的请求只解压当前资源，响应结束后释放。
-//! 相比整包压缩，二进制稍大，但避免约 16MiB 资源正文和压缩缓存常驻。
-//!
-//! sourcemap（`*.map`）不进二进制：它是给开发时的 `pnpm dev` 用的，
-//! 生产前端靠 `vite.config.ts` 关掉生成。
+//! sourcemap（`*.map`）不进二进制：它是给开发时的 `pnpm dev` 用的，生产前端靠 `vite.config.ts` 关掉生成。
 
 use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 /// 只影响构建期耗时与嵌入体积：release 用 19 级换最小体积；
-/// 其余 profile 前端一改就要重压，用 3 级（17MB 产物 19 级约 5s，3 级约 0.04s，体积多约四分之一）。
+/// 其余 profile 前端一改就要重压，用 3 级兼顾速度与体积。
 const RELEASE_LEVEL: i32 = 19;
 const DEV_LEVEL: i32 = 3;
+const MIN_COMPRESS_BYTES: usize = 1024;
 
 /// 影响前端产物的输入，相对 `web/`。只列源码与配置：`node_modules`、`dist` 不在内。
 const INPUTS: &[&str] = &[
@@ -38,11 +39,34 @@ const INPUTS: &[&str] = &[
     "tsconfig.node.json",
 ];
 
+/// 已高熵压缩的媒体/字体/归档格式：二次 zstd 压缩几乎零收益却白耗 CPU。
+const PRECOMPRESSED_EXTENSIONS: &[&str] = &[
+    "avif", "br", "gif", "gz", "ico", "jpeg", "jpg", "mp3", "mp4", "ogg", "png", "webm", "webp",
+    "woff2", "zst",
+];
+
 fn main() {
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("cargo 总会设置 OUT_DIR"));
+    println!("cargo:rerun-if-env-changed=MOC_WEB_PREBUILT_ASSETS");
+
+    if let Some(prebuilt) = env::var_os("MOC_WEB_PREBUILT_ASSETS").filter(|v| !v.is_empty()) {
+        let prebuilt_dir = PathBuf::from(prebuilt);
+        let bin_src = prebuilt_dir.join("web_assets.bin");
+        let rs_src = prebuilt_dir.join("web_assets.rs");
+        println!("cargo:rerun-if-changed={}", bin_src.display());
+        println!("cargo:rerun-if-changed={}", rs_src.display());
+        fs::copy(&bin_src, out_dir.join("web_assets.bin")).unwrap_or_else(|error| {
+            panic!("复制预打包资源 {} 失败：{error}", bin_src.display());
+        });
+        fs::copy(&rs_src, out_dir.join("web_assets.rs")).unwrap_or_else(|error| {
+            panic!("复制预打包索引 {} 失败：{error}", rs_src.display());
+        });
+        return;
+    }
+
     let manifest_dir = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").expect("cargo 总会设置 CARGO_MANIFEST_DIR"),
     );
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("cargo 总会设置 OUT_DIR"));
     let web = manifest_dir.join("web");
     for input in INPUTS {
         println!("cargo:rerun-if-changed=web/{input}");
@@ -50,11 +74,13 @@ fn main() {
 
     let dist = out_dir.join("dist");
     let pnpm = pnpm(&web);
-    run(&pnpm, &web, &dist, &["install", "--frozen-lockfile"]);
+    if !node_modules_fresh(&web) {
+        run(&pnpm, &web, &dist, &["install", "--frozen-lockfile"]);
+    }
     run(&pnpm, &web, &dist, &["run", "build"]);
 
-    // (URL 路径, 文件内容)；按 URL 排序，运行时二分查找。
-    let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
+    // (URL 路径, 文件路径, 文件内容)；按 URL 排序，运行时二分查找。
+    let mut assets: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
     let mut files = Vec::new();
     collect_files(&dist, &mut files);
     for file in files {
@@ -74,34 +100,129 @@ fn main() {
         );
         let body =
             fs::read(&file).unwrap_or_else(|error| panic!("读取 {} 失败：{error}", file.display()));
-        assets.push((url, body));
+        assets.push((url, file, body));
     }
-    assets.sort();
+    assets.sort_by(|a, b| a.0.cmp(&b.0));
 
     let level = if env::var("PROFILE").as_deref() == Ok("release") {
         RELEASE_LEVEL
     } else {
         DEV_LEVEL
     };
+
+    // 并行压缩且每个工作线程复用一个 zstd Compressor 上下文，避免逐文件反复分配大型哈希表。
+    let compressed_slots = compress_parallel(&assets, level);
+
     let mut packed = Vec::new();
     let mut source = String::from("static ASSETS: &[Asset] = &[\n");
-    for (url, body) in assets {
-        let compressed = zstd::bulk::compress(&body, level).expect("zstd 压缩 web 资源失败");
-        let (stored, encoded) = if body.len() >= 1024 && compressed.len() < body.len() {
-            (compressed.as_slice(), true)
-        } else {
-            (body.as_slice(), false)
+    for ((url, _, body), compressed) in assets.iter().zip(compressed_slots.into_iter()) {
+        let (stored, encoded) = match compressed {
+            Some(ref data) if data.len() < body.len() => (data.as_slice(), true),
+            _ => (body.as_slice(), false),
         };
         let offset = packed.len();
         packed.extend_from_slice(stored);
         source.push_str(&format!(
             "Asset {{ path: {url:?}, offset: {offset}, stored_len: {}, raw_len: {}, compressed: {encoded} }},\n",
-            stored.len(), body.len(),
+            stored.len(),
+            body.len(),
         ));
     }
     source.push_str("] ;\nstatic ARCHIVE: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/web_assets.bin\"));\n");
     fs::write(out_dir.join("web_assets.bin"), packed).expect("OUT_DIR 可写");
     fs::write(out_dir.join("web_assets.rs"), source).expect("OUT_DIR 可写");
+}
+
+fn should_compress(path: &Path, raw_len: usize) -> bool {
+    if raw_len < MIN_COMPRESS_BYTES {
+        return false;
+    }
+    !path.extension().is_some_and(|ext| {
+        PRECOMPRESSED_EXTENSIONS
+            .iter()
+            .any(|skip| ext.eq_ignore_ascii_case(skip))
+    })
+}
+
+fn compress_parallel(assets: &[(String, PathBuf, Vec<u8>)], level: i32) -> Vec<Option<Vec<u8>>> {
+    let mut results: Vec<Option<Vec<u8>>> = (0..assets.len()).map(|_| None).collect();
+    let worker_count = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .min(assets.len().max(1));
+
+    if worker_count <= 1 {
+        let mut compressor =
+            zstd::bulk::Compressor::new(level).expect("初始化 zstd 压缩器失败");
+        for ((_, path, body), slot) in assets.iter().zip(results.iter_mut()) {
+            if should_compress(path, body.len()) {
+                *slot = Some(
+                    compressor
+                        .compress(body)
+                        .expect("zstd 压缩 web 资源失败"),
+                );
+            }
+        }
+        return results;
+    }
+
+    let next_index = AtomicUsize::new(0);
+    let results_mutex: Vec<std::sync::Mutex<Option<Vec<u8>>>> =
+        (0..assets.len()).map(|_| std::sync::Mutex::new(None)).collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let next_index = &next_index;
+            let results_mutex = &results_mutex;
+            scope.spawn(move || {
+                let mut compressor =
+                    zstd::bulk::Compressor::new(level).expect("初始化 zstd 压缩器失败");
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    if index >= assets.len() {
+                        break;
+                    }
+                    let (_, ref path, ref body) = assets[index];
+                    if should_compress(path, body.len()) {
+                        let compressed = compressor
+                            .compress(body)
+                            .expect("zstd 压缩 web 资源失败");
+                        *results_mutex[index].lock().expect("锁未中毒") = Some(compressed);
+                    }
+                }
+            });
+        }
+    });
+
+    for (dst, src) in results.iter_mut().zip(results_mutex.into_iter()) {
+        *dst = src.into_inner().expect("锁未中毒");
+    }
+    results
+}
+
+/// 当 `node_modules/.modules.yaml` 与 `vite` 可执行入口存在且不早于锁文件时，跳过重复 `pnpm install`。
+fn node_modules_fresh(web: &Path) -> bool {
+    let modules_yaml = web.join("node_modules").join(".modules.yaml");
+    let Some(installed_at) = file_mtime(&modules_yaml) else {
+        return false;
+    };
+    let vite_bin = web.join("node_modules").join(".bin");
+    if !vite_bin.join("vite").exists() && !vite_bin.join("vite.cmd").exists() {
+        return false;
+    }
+    for manifest in ["package.json", "pnpm-lock.yaml"] {
+        let Some(manifest_at) = file_mtime(&web.join(manifest)) else {
+            return false;
+        };
+        if installed_at < manifest_at {
+            return false;
+        }
+    }
+    true
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
 }
 
 /// 调用 pnpm 的方式：可执行文件与前置参数。

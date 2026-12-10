@@ -63,7 +63,6 @@ pub mod web;
 pub mod workflow;
 pub mod workspace;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use session::{
@@ -227,7 +226,8 @@ pub use workspace::{
 ///
 /// 不用 `null` 表达「无结果」：`null` 与「字段缺失」「结构错误」在前端难以区分，
 /// 空对象则能直接反序列化成零字段结构体。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 

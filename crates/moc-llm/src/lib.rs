@@ -134,3 +134,8 @@ pub use types::{
     ReasoningSummary, RequestOptions, ResponseFormat, Role, StreamEvent, ToolCall, ToolChoice,
     ToolDef, ToolResult, Usage,
 };
+
+/// 幂等安装 rustls 的 `ring` 加密后端（`reqwest` 启用 `rustls-no-provider` 时必须先注册）。
+pub fn ensure_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}

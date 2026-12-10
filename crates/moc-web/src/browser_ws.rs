@@ -120,7 +120,7 @@ async fn send_state(
     state: moc_browser::BrowserStateSnapshot,
     headless: bool,
 ) -> bool {
-    let dto = moc_core::browser_state_dto(root_id.to_owned(), state, headless);
+    let dto = moc_shared::browser_dto::map_state_snapshot(root_id.to_owned(), state, headless);
     let payload = json!({ "type": "state", "state": dto }).to_string();
     tx.send(Message::Text(payload.into())).await.is_ok()
 }
@@ -130,7 +130,7 @@ async fn send_hint(
     root_id: &str,
     hint: moc_browser::ActionHint,
 ) -> bool {
-    let dto = moc_core::browser_action_hint_dto(root_id.to_owned(), hint);
+    let dto = moc_shared::browser_dto::map_action_hint(root_id.to_owned(), hint);
     let payload = json!({ "type": "action_hint", "hint": dto }).to_string();
     tx.send(Message::Text(payload.into())).await.is_ok()
 }
@@ -180,7 +180,7 @@ async fn next_sub_event(sub: &mut Option<ScreencastSubscription>) -> Option<Scre
 }
 
 async fn effective_headless(
-    core: &moc_core::Core,
+    core: &dyn moc_shared::host::WebHost,
     manager: &BrowserManager,
     root_id: &str,
 ) -> bool {
@@ -190,7 +190,11 @@ async fn effective_headless(
     core.session_browser_config(root_id).await.headless
 }
 
-async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
+async fn serve(
+    socket: WebSocket,
+    core: Arc<dyn moc_shared::host::WebHost>,
+    root_id: String,
+) {
     let manager = core.browser_manager();
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut manager_rx = manager.subscribe_events();
@@ -230,7 +234,7 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                     }
                     Some(ScreencastEvent::State(state)) => {
                         let active = state.active;
-                        let headless = effective_headless(&core, &manager, &root_id).await;
+                        let headless = effective_headless(core.as_ref(), &manager, &root_id).await;
                         if !send_state(&mut ws_tx, &root_id, state, headless).await {
                             break;
                         }
@@ -261,7 +265,7 @@ async fn serve(socket: WebSocket, core: Arc<moc_core::Core>, root_id: String) {
                 match mgr_ev {
                     Ok(ManagerEvent::StateChanged { session_id, state }) if session_id == root_id => {
                         let active = state.active;
-                        let headless = effective_headless(&core, &manager, &root_id).await;
+                        let headless = effective_headless(core.as_ref(), &manager, &root_id).await;
                         if sub.is_none() {
                             if !send_state(&mut ws_tx, &root_id, state, headless).await {
                                 break;

@@ -9,6 +9,7 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
+moc-workspace-hack.workspace = true
 # 统一启用 server feature，避免在单测与非单测 crate 之间切换时触发 rmcp 及上游 crate 全量重编。
 rmcp = { version = "3.4.1", default-features = false, features = [
     "client",
@@ -21,6 +22,7 @@ globset.workspace = true
 http.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

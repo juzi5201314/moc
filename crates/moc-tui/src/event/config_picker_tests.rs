@@ -3,6 +3,7 @@ use crate::event::modal_key::handle_modal_key;
 use crate::event::usage::usage_table;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyModifiers;
+use moc_core::Core;
 use moc_protocol::ConfigGet;
 use moc_protocol::ConfigGetParams;
 use moc_protocol::SessionNew;

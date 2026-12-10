@@ -435,7 +435,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
     })
     .expect("construct core");
     let (core_side, frontend_side) = transport::duplex(64 * 1024);
-    let server = Server::with_options((*core).clone(), ServerOptions::default());
+    let server = core.server(ServerOptions::default());
     let connection = server.spawn(core_side);
     let updates = Arc::new(Mutex::new(Vec::new()));
     let update_sink = Arc::clone(&updates);

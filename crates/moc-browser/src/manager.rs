@@ -1864,6 +1864,7 @@ async fn resolve_cdp_ws_url(raw: &str) -> Result<String, BrowserError> {
     }
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let endpoint = format!("{}/json/version", raw.trim_end_matches('/'));
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .no_proxy()

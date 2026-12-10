@@ -90,8 +90,8 @@ fn protocol_wire_name(protocol: moc_llm::Protocol) -> String {
 }
 
 pub async fn list_models(State(state): State<AppState>) -> Json<ModelsResponse> {
-    let cfg = state.core.config_snapshot();
-    let models = cfg
+    let models = state
+        .core
         .available_image_models()
         .into_iter()
         .map(|m| ImageModelRow {
@@ -604,10 +604,9 @@ pub async fn generate(
         return err_response(StatusCode::BAD_REQUEST, t!("web.playground.model_required"));
     }
 
-    let core_cfg = state.core.config_snapshot();
-    let resolved_model = match core_cfg.resolve_image_model(&model_selector) {
+    let resolved_model = match state.core.resolve_image_model(&model_selector) {
         Ok(model) => model,
-        Err(error) => return err_response(StatusCode::BAD_REQUEST, error.to_string()),
+        Err(error) => return err_response(StatusCode::BAD_REQUEST, error),
     };
     let is_gemini = resolved_model.llm.protocol == moc_llm::Protocol::GeminiGenerateContent;
     let params = if is_gemini {

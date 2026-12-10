@@ -139,7 +139,7 @@ impl PlaygroundConfig {
         {
             return config_home.join(rest);
         }
-        let expanded = moc_core::config::expand_user_path(raw);
+        let expanded = moc_shared::paths::expand_user_path(raw);
         if expanded.is_absolute() {
             expanded
         } else {

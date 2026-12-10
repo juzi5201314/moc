@@ -1,4 +1,5 @@
-[build]
-# 单个 rustc/链接器峰值约 1–1.5GB；默认按核数并发会在 12 核机器上把
-# 测试构建峰值推到 20GB。需要全速时用 cargo --jobs N 覆盖。
-jobs = 6
+# Cargo 构建配置。
+#
+# 开发/测试构建已切换至 `debug = "line-tables-only"` 并拆解前端/内核依赖，
+# 单目标链接内存峰值显著下降，不再硬编码 `jobs = 6`（避免多核开发机限速或 3–4 核 CI 超配）。
+# 低内存环境可按需通过 `CARGO_BUILD_JOBS=N` 或 `cargo --jobs N` 限制并发。

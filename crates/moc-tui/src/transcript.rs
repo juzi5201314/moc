@@ -256,7 +256,7 @@ pub struct ToolCallStart {
 #[derive(Debug, Clone)]
 pub struct TableChartState {
     /// 图表数据（类别、系列、单位、极性）。
-    pub spec: moc_core::chart::ChartSpec,
+    pub spec: moc_chart::ChartSpec,
     /// 已编码的图形载荷；`None` = 尚未贴过图。
     pub payload: Option<std::sync::Arc<crate::render::graphics::encode::Payload>>,
     /// 载荷对应的像素尺寸；与当前布局不一致即失效。

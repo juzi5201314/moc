@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::agent::{AgentInfo, SuspendReasonKind, ToolProgressRow};
@@ -23,7 +22,8 @@ use crate::FinishReason;
 use crate::method::{ClientRequest, Method, ServerNotification};
 
 /// Core 托管的长操作类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationKind {
     Prompt,
@@ -37,7 +37,8 @@ pub enum OperationKind {
 }
 
 /// Core 托管操作的当前阶段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum OperationPhase {
     Queued,
@@ -50,7 +51,8 @@ pub enum OperationPhase {
 }
 
 /// 历史重写原因；在线观察者收到 `HistoryReset` 后按需重同步快照。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryResetReason {
     Rewind,
@@ -60,7 +62,8 @@ pub enum HistoryResetReason {
 }
 
 /// 正在执行的模型请求自动重试倒计时快照。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiveRetryNotice {
     pub message: String,
@@ -75,7 +78,8 @@ pub struct LiveRetryNotice {
 }
 
 /// 正在进行中的循环护栏或慢请求提示。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiveGuardNotice {
     pub message: String,
@@ -85,7 +89,8 @@ pub struct LiveGuardNotice {
 }
 
 /// 尚未落库的运行中工具调用状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum LiveToolStatus {
     /// 正在流式生成参数预览，尚未进入正式执行。
@@ -95,7 +100,8 @@ pub enum LiveToolStatus {
 }
 
 /// 尚未落库或正在运行中的工具调用快照（含流式预览与进度行）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiveToolSnapshot {
     pub tool_call_id: String,
@@ -120,7 +126,8 @@ pub struct LiveToolSnapshot {
 }
 
 /// 尚未提交的正文或思考块；delta 中保存该块的累计全文，不合并不同身份的块。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiveAssistantBlock {
     pub id: String,
@@ -128,7 +135,8 @@ pub struct LiveAssistantBlock {
     pub delta: super::update::AssistantDelta,
 }
 /// 正在执行的主操作投影（用于 `session/attach` 恢复未落库状态）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiveOperationSnapshot {
     pub operation_id: String,
@@ -163,7 +171,8 @@ pub struct LiveOperationSnapshot {
 }
 
 /// 最近一次已完成操作的有限终态摘要；正文归入持久化历史或旁路投影。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperationOutcomeSummary {
     pub operation_id: String,
@@ -179,7 +188,8 @@ pub struct OperationOutcomeSummary {
 }
 
 /// 旁路问答单轮状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BtwTurnStatus {
     Waiting,
@@ -190,7 +200,8 @@ pub enum BtwTurnStatus {
 }
 
 /// Core 内存中保留的有界旁路问答轮次投影（`btw` 不写入 JSONL，靠它跨断线恢复完整问答）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BtwTurnSnapshot {
     pub operation_id: String,
@@ -212,7 +223,8 @@ pub struct BtwTurnSnapshot {
 }
 
 /// 全局技能摘要压缩阶段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SkillsCompactStatePhase {
     Preparing,
@@ -225,7 +237,8 @@ pub enum SkillsCompactStatePhase {
 }
 
 /// 全局 `skills/compact` 投影快照与进度载荷。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SkillsCompactSnapshot {
     pub operation_id: String,
@@ -246,7 +259,8 @@ pub struct SkillsCompactSnapshot {
 }
 
 /// Core 持有的待处理交互载荷。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionPayload {
     Ask { params: AskParams },
@@ -255,7 +269,8 @@ pub enum InteractionPayload {
 }
 
 /// Core 持有的一条待处理用户交互记录。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PendingInteraction {
     pub interaction_id: String,
@@ -269,7 +284,8 @@ pub struct PendingInteraction {
 }
 
 /// 正常作答的结构化答案载荷。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionAnswer {
     Ask { result: AskResult },
@@ -278,7 +294,8 @@ pub enum InteractionAnswer {
 }
 
 /// 交互结算形态：区分正常作答、用户跳过/取消与前端能力不支持。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum InteractionResolution {
     Answered {
@@ -304,7 +321,8 @@ impl Method for SessionInteractionReply {
 }
 impl ClientRequest for SessionInteractionReply {}
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionInteractionReplyParams {
     pub session_id: String,
@@ -314,7 +332,8 @@ pub struct SessionInteractionReplyParams {
     pub resolution: InteractionResolution,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionInteractionReplyResult {
     /// 本次回复是否成为该交互的唯一有效结算。
@@ -325,7 +344,8 @@ pub struct SessionInteractionReplyResult {
 }
 
 /// `session/attach` 的访问模式。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionAttachMode {
     /// 请求控制权（写租约 + 允许取消/回复交互/发提示）。
@@ -351,7 +371,8 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionAttachParams {
     pub session_id: String,
@@ -376,7 +397,8 @@ pub struct SessionAttachParams {
 }
 
 /// 会话挂起或中断后尚未完成的可恢复工作摘要（供前端提示一键继续）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RecoverableWorkSummary {
     /// 主会话当前回合是否处于挂起/未正常结束状态。
@@ -397,7 +419,8 @@ pub struct RecoverableWorkSummary {
 }
 
 /// 同一一致性边界冻结的完整会话快照。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSnapshot {
     pub session: SessionInfo,
@@ -430,7 +453,8 @@ pub struct SessionSnapshot {
 }
 
 /// 冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionAttachSnapshotPayload {
     Inline {
@@ -445,7 +469,8 @@ pub enum SessionAttachSnapshotPayload {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionAttachResult {
     pub subscription_id: String,
@@ -467,7 +492,8 @@ impl Method for SessionDetach {
 }
 impl ClientRequest for SessionDetach {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionDetachParams {
     pub session_id: String,
@@ -486,7 +512,8 @@ impl Method for SessionSubscriptionLagged {
 }
 impl ServerNotification for SessionSubscriptionLagged {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSubscriptionLaggedParams {
     pub session_id: String,
@@ -497,7 +524,8 @@ pub struct SessionSubscriptionLaggedParams {
 }
 
 /// 会话简要运行态（供侧栏感知未打开会话）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionRunState {
     #[default]
@@ -508,7 +536,8 @@ pub enum SessionRunState {
 }
 
 /// 会话当前阻塞等待人工处理的具体类别（优先级：`Permission > WorkflowApproval > Browser > Ask > Plan`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionWaitingKind {
     Permission,
@@ -519,7 +548,8 @@ pub enum SessionWaitingKind {
 }
 
 /// 会话运行态的细分子阶段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionActivityKind {
     Working,
@@ -529,7 +559,8 @@ pub enum SessionActivityKind {
 }
 
 /// 最近一次主操作或冷扫描持久化的精简终态摘要（供侧栏感知失败、护栏停止与取消）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionOutcomeStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -548,7 +579,8 @@ fn is_zero_u32(value: &u32) -> bool {
 }
 
 /// 单个会话带单调版本号的简要运行状态。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionStatusSummary {
     pub session_id: String,
@@ -616,7 +648,8 @@ impl Method for ClientUpdateCapabilities {
 }
 impl ClientRequest for ClientUpdateCapabilities {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ClientUpdateCapabilitiesParams {
     pub capabilities: ClientCapabilities,

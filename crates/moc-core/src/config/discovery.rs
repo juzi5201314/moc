@@ -24,6 +24,7 @@ fn build_client(
     config: &LlmConfig,
     timeout: Option<Duration>,
 ) -> Result<reqwest::Client, CoreError> {
+    moc_llm::ensure_tls_provider();
     let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     if let Some(seconds) = config.connect_timeout_secs {
         builder = builder.connect_timeout(Duration::from_secs_f64(seconds));

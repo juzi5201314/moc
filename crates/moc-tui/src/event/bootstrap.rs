@@ -38,7 +38,7 @@ pub(super) fn init_logging() {
         .or_else(|_| std::env::var("HOME").map(|home| format!("{home}/.moc")))
         .unwrap_or_else(|_| "/tmp".into());
     let path = std::path::Path::new(&home).join("tui.log");
-    let Ok(log) = moc_core::logging::RollingLog::open(&path) else {
+    let Ok(log) = moc_shared::logging::RollingLog::open(&path) else {
         return;
     };
     let _ = tracing_subscriber::fmt()

@@ -9,9 +9,10 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
+moc-workspace-hack.workspace = true
 moc-i18n.workspace = true
-moc-core = { path = "../moc-core" }
 moc-protocol = { path = "../moc-protocol" }
+moc-shared.workspace = true
 agent-client-protocol = { version = "=3.6.0", features = ["stdio"] }
 anyhow.workspace = true
 # 会话列表里的 updated_at 要 RFC 3339 文本；统一走 workspace feature，避免与 moc-tui 重复编译。

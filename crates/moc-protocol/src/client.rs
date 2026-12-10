@@ -26,8 +26,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::connection::{
-    BoxFuture, Connection, ConnectionOptions, FinishGuard, Inbound, Outbound, Traffic,
-    params_from_value, value_from,
+    BoxFuture, BoxedReader, BoxedWriter, Connection, ConnectionOptions, FinishGuard, Inbound,
+    Outbound, Traffic, params_from_value, value_from,
 };
 use crate::error::{ConnectError, ProtocolError, RpcCallError, RpcError, RpcErrorCode};
 use crate::frame::{DEFAULT_MAX_FRAME_BYTES, Framing};
@@ -163,10 +163,19 @@ impl ClientBuilder {
         self,
         stream: T,
     ) -> Result<(ClientHandle, InitializeResult), ConnectError> {
+        let (reader, writer) = tokio::io::split(stream);
+        self.connect_boxed(Box::new(reader), Box::new(writer)).await
+    }
+
+    #[inline(never)]
+    async fn connect_boxed(
+        self,
+        reader: BoxedReader,
+        writer: BoxedWriter,
+    ) -> Result<(ClientHandle, InitializeResult), ConnectError> {
         if let Some(name) = self.duplicates.first() {
             return Err(ProtocolError::DuplicateHandler(name).into());
         }
-        let (reader, writer) = tokio::io::split(stream);
         let closed = CancellationToken::new();
         // 握手期间还没有句柄负责关闭；必须在启动任务前兜底 future 被丢弃的路径。
         let close_on_drop = closed.clone().drop_guard();

@@ -26,7 +26,7 @@ impl App {
         let width = usize::from(self.scrollback_area.width)
             .saturating_sub(crate::render::PROSE_INDENT)
             .max(8);
-        let prepared: Result<moc_core::chart::ChartSpec, String> = {
+        let prepared: Result<moc_chart::ChartSpec, String> = {
             let Some(entry_block) = self.blocks.get(entry) else {
                 return;
             };
@@ -47,9 +47,9 @@ impl App {
             match rendered.raw.get(table) {
                 None => Err(t!("tui.err.table_changed").into_owned()),
                 Some(raw) => {
-                    let analysis = moc_core::chart::analyze(raw);
-                    moc_core::chart::plan(&analysis)
-                        .map(|plan| moc_core::chart::build(&analysis, &plan))
+                    let analysis = moc_chart::analyze(raw);
+                    moc_chart::plan(&analysis)
+                        .map(|plan| moc_chart::build(&analysis, &plan))
                         .ok_or_else(|| t!("tui.err.table_not_chartable").into_owned())
                 }
             }

@@ -49,7 +49,7 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
     })
     .expect("construct core");
     let (core_side, frontend_side) = transport::duplex(64 * 1024);
-    let server = Server::with_options((*core).clone(), ServerOptions::default());
+    let server = core.server(ServerOptions::default());
     let connection = server.spawn(core_side);
     let updates = Arc::new(Mutex::new(Vec::new()));
     let update_sink = Arc::clone(&updates);

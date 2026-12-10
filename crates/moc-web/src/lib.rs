@@ -30,8 +30,8 @@ use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use moc_core::{Core, CoreServer};
 use moc_i18n::t;
+use moc_shared::host::{CoreServerHandle, WebHost};
 use serde::Deserialize;
 use tokio::net::TcpListener;
 
@@ -55,7 +55,7 @@ pub struct WebOptions {
 }
 
 /// 启动 Web 前端，直到进程退出。
-pub async fn run(core: Arc<Core>, options: WebOptions) -> anyhow::Result<()> {
+pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<()> {
     let (listener, fell_back) = listen(options.port, options.fallback)
         .await
         .with_context(|| t!("web.err.bind_failed", port = options.port).into_owned())?;
@@ -113,9 +113,9 @@ async fn listen(port: u16, fallback: bool) -> std::io::Result<(TcpListener, bool
 #[derive(Clone)]
 struct AppState {
     /// 进程内端点（`api` 模块）直读 core 数据：procstats、沙盒能力、特性开关。
-    pub(crate) core: Arc<Core>,
+    pub(crate) core: Arc<dyn WebHost>,
     token: Arc<String>,
-    server: CoreServer,
+    server: CoreServerHandle,
     /// 终端分页的进程内 PTY 表；条目经 DELETE 显式杀进程，进程退出时
     /// master fd 关闭、shell 收 SIGHUP 结束。
     terminals: terminal::Terminals,

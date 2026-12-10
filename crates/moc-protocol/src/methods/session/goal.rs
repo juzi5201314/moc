@@ -1,11 +1,11 @@
-use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
 /// 一轮 goal 续跑的落库标记：写进该轮用户消息条目，回放时按它累计
 /// [`GoalView::rounds_started`]。与 [`super::agent::AgentMessageMeta`] 同层，
 /// 都是「这条用户消息不是人直接敲的」的来源标注。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GoalRoundMeta {
     /// 本轮归属的目标 ID（CAS 身份的一半）。
@@ -17,7 +17,8 @@ pub struct GoalRoundMeta {
 }
 
 /// 目标的生命周期相位。armed/disarmed 是进程内属性，不在此列。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalPhase {
     /// 进行中：armed 时每轮提示结束自动续跑。
@@ -31,7 +32,8 @@ pub enum GoalPhase {
 }
 
 /// 机器可路由 + 人类可读的 blocked 原因。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GoalBlockReason {
     /// 稳定分类码（如 `model-reported`），lower-kebab-case。
@@ -41,7 +43,8 @@ pub struct GoalBlockReason {
 }
 
 /// 当前目标投影：持久快照 + 回放计数 + 进程内 armed。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GoalView {
     /// 目标 ID（同一会话内不复用）。
@@ -63,7 +66,8 @@ pub struct GoalView {
 }
 
 /// `session/goal` 的动作。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum GoalAction {
     /// 查看当前目标。
@@ -82,7 +86,8 @@ pub enum GoalAction {
 }
 
 /// `session/goal` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionGoalParams {
     /// 目标会话。
@@ -91,7 +96,8 @@ pub struct SessionGoalParams {
 }
 
 /// `session/goal` 的结果：变更后的当前目标（clear 或无目标时为 `None`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionGoalResult {
     #[serde(default)]

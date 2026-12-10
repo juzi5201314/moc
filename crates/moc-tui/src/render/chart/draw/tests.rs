@@ -1,6 +1,6 @@
 use super::*;
 
-use moc_core::chart::{Dimension, Point};
+use moc_chart::{Dimension, Point};
 
 use crate::render::canvas::Canvas;
 use crate::render::chart::with_fonts;

@@ -1029,6 +1029,7 @@ async fn download_remote_image_inner(
         }
 
         let pinned = validate_and_pin_target(&current_url, upstream.as_ref()).await?;
+        crate::ensure_tls_provider();
         let mut builder = ReqwestClient::builder()
             .redirect(Policy::none())
             .connect_timeout(base_connect_timeout.min(remaining));

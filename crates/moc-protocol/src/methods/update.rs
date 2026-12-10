@@ -30,7 +30,6 @@
 //! [`SessionUpdate`] 与 [`AssistantDelta`] 是会增长的枚举：core 可以新增变体
 //! （不升 major），前端遇到不认识的 `type` 必须**整条丢弃**而不是报错或断开连接。
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::diff::ToolDiff;
@@ -54,7 +53,8 @@ impl Method for SessionUpdateMethod {
 impl ServerNotification for SessionUpdateMethod {}
 
 /// `session/update` 的参数（协议 2.0 封装：带订阅身份、epoch、单调 seq 与可选操作 ID）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionUpdateParams {
     /// 会话 ID。
@@ -72,7 +72,8 @@ pub struct SessionUpdateParams {
     pub update: SessionUpdate,
 }
 /// 同一模型响应返回的一批工具调用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolBatchCall {
     /// 调用 ID。
@@ -82,7 +83,8 @@ pub struct ToolBatchCall {
 }
 
 /// 流式预览里的命名文本块（用于 `spawn_agent` 任务、`yield` 报告、`message_agent` 消息等）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolPreviewEntry {
     /// 块标题（可为空，由前端按工具名回退默认标签）。
@@ -93,7 +95,8 @@ pub struct ToolPreviewEntry {
 }
 
 /// `execute` 脚本流式解析出的单个子工具调用预览（非递归，PTC 不允许嵌套 `execute`）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolPreviewCall {
     /// 子工具名（如 `read`、`grep`、`edit`、`write`、`bash`、`mcp__...`）。
@@ -125,7 +128,8 @@ pub struct ToolPreviewCall {
 }
 
 /// 已解码的临时工具预览；正文与元数据有界，不代表工具已经执行。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolPreviewContent {
     pub target: String,
@@ -148,7 +152,8 @@ pub struct ToolPreviewContent {
 }
 
 /// 本轮临时身份到权威调用身份的映射。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolPreviewResolution {
     pub preview_id: String,
@@ -156,7 +161,8 @@ pub struct ToolPreviewResolution {
 }
 
 /// 一条会话更新。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionUpdate {
     /// 父会话中的子代理卡片已创建。
@@ -573,7 +579,8 @@ pub enum SessionUpdate {
 }
 
 /// 一处「本地请求值 ≠ 上游回显值」。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamFieldMismatch {
     /// 被改写的字段。
@@ -585,7 +592,8 @@ pub struct UpstreamFieldMismatch {
 }
 
 /// 可能被上游静默改写的请求字段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum UpstreamField {
     /// 模型 id（上游 `model` 字段）。
@@ -595,7 +603,8 @@ pub enum UpstreamField {
 }
 
 /// assistant 增量。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AssistantDelta {
     /// 正文增量。

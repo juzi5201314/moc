@@ -18,7 +18,7 @@ use super::prop_key_name;
 use super::receiver_label;
 use super::truncate_chars;
 use super::valid_artifact_id;
-use crate::workflow::facade;
+use crate::facade;
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use oxc_span::Span;

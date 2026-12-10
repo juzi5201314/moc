@@ -256,8 +256,8 @@ fn spawn(cwd: PathBuf, id: u64, cols: u16, rows: u16) -> std::io::Result<Arc<Ter
     // 用户终端加载用户配置：不能用给 agent 的空闲参数（--noprofile/-NoProfile）。
     #[cfg(windows)]
     let (mut builder, shell_label) = {
-        use moc_core::shell::ShellKind;
-        let choice = moc_core::shell::detect()
+        use moc_shared::shell::ShellKind;
+        let choice = moc_shared::shell::detect()
             .ok_or_else(|| std::io::Error::other("no supported shell found on this platform"))?;
         let args: &[&str] = match choice.kind {
             ShellKind::Bash | ShellKind::GitBash => &["--login", "-i"],

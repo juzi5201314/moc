@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use moc_core::Core;
 use moc_i18n::t;
 use moc_protocol::SessionEngine;
+use moc_shared::host::TuiHost;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::app::{App, Focus};
@@ -36,7 +36,7 @@ pub struct TuiOptions {
 }
 
 /// 运行 TUI 直到退出。
-pub async fn run(core: Arc<Core>, opts: TuiOptions) -> anyhow::Result<()> {
+pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()> {
     init_logging();
     let theme = Theme::global();
     let (tui_store, preferences) = crate::config::TuiStore::load(&core.config_home())?;
@@ -185,7 +185,7 @@ async fn event_loop(
     let mut next_activity_tick = tokio::time::Instant::now() + ACTIVITY_TICK;
     let mut next_marquee_tick = tokio::time::Instant::now() + render::todo_hud::MARQUEE_TICK;
     let mut dirty = true;
-    let mut memory = moc_core::memory::IdleReclaim::new(std::time::Instant::now());
+    let mut memory = moc_shared::memory::IdleReclaim::new(std::time::Instant::now());
     loop {
         crate::btw::flush_cancel(app, connection);
         if app.should_quit {

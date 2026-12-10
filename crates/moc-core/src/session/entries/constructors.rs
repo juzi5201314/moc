@@ -12,10 +12,22 @@ use moc_protocol::methods::SessionPermission;
 use moc_protocol::methods::TranscriptEntry;
 
 impl Entry {
-    // 固定 JSON 编码的实例化位置，避免日志追加与重写各自展开大型 Entry 的 Serde 链。
+    /// 统一走 `&mut dyn std::io::Write` 写入 JSON，将全 crate 的 `Entry::serialize`
+    /// 单态化实例收敛为唯一一份，避免按不同 Writer 类型重复展开大型 Serde 状态机。
+    #[inline(never)]
+    pub(crate) fn write_json_to(
+        &self,
+        mut writer: &mut dyn std::io::Write,
+    ) -> serde_json::Result<()> {
+        serde_json::to_writer(&mut writer, self)
+    }
+
+    // 固定 JSON 编码的实例化位置，复用 write_json_to 的单一 Serde 单态化。
     #[inline(never)]
     pub(crate) fn to_json_vec(&self) -> serde_json::Result<Vec<u8>> {
-        serde_json::to_vec(self)
+        let mut buf = Vec::new();
+        self.write_json_to(&mut buf)?;
+        Ok(buf)
     }
 
     /// 创建 JSONL 文件的第一行。

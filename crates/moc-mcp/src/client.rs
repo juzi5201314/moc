@@ -118,6 +118,7 @@ pub(crate) fn default_connector(
     let server = server.to_owned();
     let transport = transport.clone();
     let http_client = matches!(transport, Transport::Http { .. }).then(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::builder()
             .connect_timeout(connect_timeout)
             .build()
@@ -751,6 +752,7 @@ mod tests {
         use std::collections::HashMap;
         use std::sync::Arc;
 
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = McpHttpClient(reqwest::Client::builder().no_proxy().build().unwrap());
         let sid: Arc<str> = Arc::from("session-1");
 

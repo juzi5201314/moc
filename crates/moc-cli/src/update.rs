@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const REPO: &str = "juzi5201314/moc";
-const CURRENT_VERSION: &str = moc_core::VERSION;
+const CURRENT_VERSION: &str = crate::VERSION;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +104,7 @@ impl Updater {
     }
 
     fn with_api(api_base: String, exe: PathBuf) -> Result<Self> {
+        moc_llm::ensure_tls_provider();
         let client = reqwest::Client::builder()
             .user_agent(format!("moc-updater/{CURRENT_VERSION}"))
             .timeout(Duration::from_secs(300))

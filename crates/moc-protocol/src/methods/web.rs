@@ -10,7 +10,6 @@
 //! `web/state_save` 成功后 core 向其余读过 `web/state` 的连接广播
 //! `web/state_updated`，负载就是新文档——收到即采用，无需回读。
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::SessionPermission;
@@ -30,7 +29,8 @@ impl Method for WebStateGet {
 impl ClientRequest for WebStateGet {}
 
 /// `web/state` 的参数：空对象。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WebStateGetParams {}
 
@@ -48,7 +48,8 @@ impl Method for WebStateSave {
 impl ClientRequest for WebStateSave {}
 
 /// `web/state_save` 的参数。
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WebStateSaveParams {
     /// 最近一次 `web/state` 返回的 `revision`；不一致时 core 拒绝写入。
@@ -84,7 +85,8 @@ fn normalize_font_family(value: &mut String) {
 }
 
 /// `web.toml` 的内容：字段名与 `tui.toml` 的对应项保持同一套词汇。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct WebState {
     /// 界面主题；`system` 跟随系统明暗。
@@ -159,7 +161,8 @@ impl Default for WebState {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WebChatWidth {
     #[default]
@@ -168,7 +171,8 @@ pub enum WebChatWidth {
     Full,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WebTheme {
     #[default]
@@ -177,7 +181,8 @@ pub enum WebTheme {
     Dark,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WebSubmitAction {
     #[default]
@@ -186,7 +191,8 @@ pub enum WebSubmitAction {
 }
 
 /// 思考块 / 工具块的显示档位，与 `tui.toml` 的 `thinking_detail`、`tool_detail` 同义。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WebDetailLevel {
     Hidden,
@@ -196,7 +202,8 @@ pub enum WebDetailLevel {
 }
 
 /// 画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WebSketchStyle {
     #[default]
@@ -206,7 +213,8 @@ pub enum WebSketchStyle {
 }
 
 /// 上下文占用指示器样式：均只占一个圆环位置（`percent` 额外跟随百分比）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WebContextIndicator {
     /// 细弧圆环 + 阈值径向短刻度（旧样式）。
@@ -223,7 +231,8 @@ pub enum WebContextIndicator {
 }
 
 /// 一份带版本戳的状态文档。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WebStateDocument {
     /// 文件内容的版本戳；`web/state_save` 必须带上最新读到的值。

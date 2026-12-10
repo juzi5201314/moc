@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_client_protocol::schema::v1::{self as acp, ClientCapabilities, SessionNotification};
 use agent_client_protocol::{Client, ConnectionTo};
-use moc_core::Core;
+use moc_shared::host::AcpHost;
 use moc_protocol::error::RpcCallError;
 use moc_protocol::methods::{
     ConfigGet, ConfigGetParams, ConfigGetResult, SessionAttach, SessionAttachMode,
@@ -316,7 +316,7 @@ impl<B: Backend> Bridge<B> {
 /// 运行 ACP agent：起内嵌 core 服务端 + 协议客户端，然后服务 stdio 到 EOF。
 ///
 /// 返回 `Ok` 表示客户端正常断开；core 的关停由调用方（CLI 外层）统一负责。
-pub async fn serve(core: Arc<Core>, options: AcpOptions) -> anyhow::Result<()> {
+pub async fn serve(core: Arc<dyn AcpHost>, options: AcpOptions) -> anyhow::Result<()> {
     let server = core.server(ServerOptions::default());
     let (frontend_side, connection) = server.connect(64 * 1024);
     let bridge = Arc::new(Bridge::new(options));

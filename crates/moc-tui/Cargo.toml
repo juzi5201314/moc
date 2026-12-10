@@ -9,11 +9,17 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
+moc-workspace-hack.workspace = true
+moc-chart.workspace = true
 moc-i18n.workspace = true
 tempfile.workspace = true
-moc-core = { path = "../moc-core" }
 moc-protocol = { path = "../moc-protocol" }
-ratatui = "0.30.2"
+moc-shared.workspace = true
+ratatui = { version = "0.30.2", default-features = false, features = [
+    "crossterm",
+    "layout-cache",
+    "underline-color",
+] }
 # 分页排版只需 core 类型的序列化，不启用其他终端后端的 serde。
 ratatui-core = { version = "0.1.2", features = ["serde"] }
 zstd.workspace = true
@@ -62,6 +68,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 rustix.workspace = true
 
 [dev-dependencies]
+moc-core = { path = "../moc-core" }
 tempfile.workspace = true
 wiremock.workspace = true
 moc-i18n.workspace = true

@@ -1,4 +1,3 @@
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::method::{ClientRequest, Method};
@@ -8,14 +7,16 @@ use crate::method::{ClientRequest, Method};
 pub struct WorkspaceGitBranch;
 
 /// 当前工作目录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceGitBranchParams {
     pub cwd: String,
 }
 
 /// 目录是否处于 Git 仓库中及当前 HEAD 概要。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceGitBranchResult {
     /// 当前分支名；游离头指针（detached）或非仓库时为 `None`，空仓库（unborn）为初始分支名。
@@ -44,7 +45,8 @@ impl Method for WorkspaceGitBranch {
 impl ClientRequest for WorkspaceGitBranch {}
 
 /// 工作区 Git 脏状态计数。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GitWorktreeStatus {
     /// 已暂存（index）的变更条目数。
@@ -65,7 +67,8 @@ impl GitWorktreeStatus {
 }
 
 /// 仓库正在进行中的多步 Git 操作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GitOperation {
     Merge,
@@ -76,7 +79,8 @@ pub enum GitOperation {
 }
 
 /// 本地分支条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GitBranchEntry {
     /// 本地分支短名（如 `master`、`feat/git-switch`）。
@@ -92,7 +96,8 @@ pub struct GitBranchEntry {
 }
 
 /// 远程跟踪分支条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GitRemoteBranchEntry {
     /// 远程引用短名（如 `origin/feat-x`）。
@@ -109,13 +114,15 @@ pub struct GitRemoteBranchEntry {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkspaceGitBranches;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceGitBranchesParams {
     pub cwd: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceGitBranchesResult {
     /// 是否处于 Git 仓库中。
@@ -161,7 +168,8 @@ impl Method for WorkspaceGitBranches {
 impl ClientRequest for WorkspaceGitBranches {}
 
 /// 脏工作区切换策略。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GitSwitchDirtyPolicy {
     /// 发现未提交/未跟踪更改或 detached HEAD 时不切换，返回 `NeedsConfirmation`。
@@ -174,7 +182,8 @@ pub enum GitSwitchDirtyPolicy {
 }
 
 /// 切换分支被硬阻断的原因分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GitSwitchBlockReason {
     NotARepo,
@@ -194,7 +203,8 @@ pub enum GitSwitchBlockReason {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkspaceGitSwitch;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceGitSwitchParams {
     pub cwd: String,
@@ -211,7 +221,8 @@ pub struct WorkspaceGitSwitchParams {
     pub dirty: GitSwitchDirtyPolicy,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum WorkspaceGitSwitchResult {
     /// 切换或新建分支成功。

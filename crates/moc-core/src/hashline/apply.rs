@@ -1,14 +1,11 @@
 //! Hashline 批量编辑解析、验证、搬运与原子提交。
 
 use std::fmt::Write as _;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use serde::Deserialize;
 use thiserror::Error;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{Mutex, MutexGuard};
 
 use super::served::read_snapshot;
 use crate::error::CoreError;
@@ -19,22 +16,9 @@ use moc_protocol::{
     DiffHunk, DiffLineKind, LineChange, ToolDiff, ToolFileDiff, build_hunks_from_changes,
 };
 
-const COMMIT_LOCK_COUNT: usize = 64;
-static COMMIT_LOCKS: LazyLock<[Mutex<()>; COMMIT_LOCK_COUNT]> =
-    LazyLock::new(|| std::array::from_fn(|_| Mutex::new(())));
-
-/// 规范化提交锁路径，覆盖目标尚不存在但父目录包含符号链接的情况。
-pub fn resolve_commit_lock_path(path: &Path) -> PathBuf {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        return canonical;
-    }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
-            .map(|parent| parent.join(name))
-            .unwrap_or_else(|_| path.to_owned()),
-        _ => path.to_owned(),
-    }
-}
+pub use moc_shared::commit_lock::{
+    lock_commit_paths, lock_commit_paths_blocking, resolve_commit_lock_path,
+};
 
 #[derive(Debug, Error)]
 pub enum EditError {
@@ -668,48 +652,6 @@ async fn commit_plan(
         content: output,
         diff: Some(diff),
     })
-}
-
-/// 串行化进程内的文件提交。
-pub async fn lock_commit_paths(
-    source: &Path,
-    target: Option<&Path>,
-) -> Vec<MutexGuard<'static, ()>> {
-    let mut slots = vec![commit_lock_slot(source)];
-    if let Some(target) = target {
-        slots.push(commit_lock_slot(target));
-    }
-    slots.sort_unstable();
-    slots.dedup();
-
-    let mut guards = Vec::with_capacity(slots.len());
-    for slot in slots {
-        guards.push(COMMIT_LOCKS[slot].lock().await);
-    }
-    guards
-}
-
-pub(crate) fn lock_commit_paths_blocking(
-    source: &Path,
-    target: Option<&Path>,
-) -> Vec<MutexGuard<'static, ()>> {
-    let mut slots = vec![commit_lock_slot(source)];
-    if let Some(target) = target {
-        slots.push(commit_lock_slot(target));
-    }
-    slots.sort_unstable();
-    slots.dedup();
-
-    slots
-        .into_iter()
-        .map(|slot| COMMIT_LOCKS[slot].blocking_lock())
-        .collect()
-}
-
-fn commit_lock_slot(path: &Path) -> usize {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    path.hash(&mut hasher);
-    hasher.finish() as usize % COMMIT_LOCK_COUNT
 }
 
 /// 授权预览：计算 edit 将产生的结构化 diff，不落盘、不更新 served 状态。

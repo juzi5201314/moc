@@ -286,6 +286,7 @@ impl<'de> Deserialize<'de> for MessageContent {
     }
 }
 // 线上就是内容块数组：schema 内联为 `ContentPart[]`，不单独建 $def。
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for MessageContent {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "MessageContent".into()

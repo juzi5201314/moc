@@ -54,6 +54,7 @@ pub(super) fn serialized_bytes(value: &impl serde::Serialize) -> usize {
         }
     }
     let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, value).expect("会话记录可序列化且计数写者不会失败");
+    let mut writer: &mut dyn std::io::Write = &mut counter;
+    serde_json::to_writer(&mut writer, value).expect("会话记录可序列化且计数写者不会失败");
     counter.0
 }

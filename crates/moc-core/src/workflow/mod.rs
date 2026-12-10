@@ -1,8 +1,8 @@
 //! Workflow 核心：facade 声明（单一事实源）、编译器、执行引擎与 journal。
 
-pub mod compile;
+pub use moc_workflow_compile as compile;
 pub mod engine;
-pub mod facade;
+pub use moc_workflow_compile::facade;
 pub mod runtime;
 pub mod skill;
 

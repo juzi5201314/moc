@@ -241,7 +241,7 @@ impl<B: Backend> Bridge<B> {
         }
         responder.respond(
             InitializeResponse::new(ProtocolVersion::V1)
-                .agent_info(Implementation::new("moc", moc_core::VERSION))
+                .agent_info(Implementation::new("moc", moc_shared::version()))
                 .agent_capabilities(agent_capabilities()),
         )
     }

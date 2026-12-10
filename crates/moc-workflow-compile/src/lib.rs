@@ -4,12 +4,14 @@
 //! 降级策略：类型语法「空白化」（非换行字符替换为空格）+ facade 调用点
 //! 插入 `__wf.` 前缀与 site_id 实参。两者都不增删行，产物行号与源 1:1。
 
+pub mod facade;
+
 mod analyze;
 mod lower;
 mod schema;
 
 // artifact id 校验：编译期分析与运行期（driver/service）共用。
-pub(crate) use analyze::valid_artifact_id;
+pub use analyze::valid_artifact_id;
 
 use serde::Serialize;
 use serde_json::Value;

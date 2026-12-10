@@ -24,8 +24,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::connection::{
-    BoxFuture, Connection, ConnectionOptions, FinishGuard, Inbound, now_ms, params_from_value,
-    value_from,
+    BoxFuture, BoxedReader, BoxedWriter, Connection, ConnectionOptions, FinishGuard, Inbound,
+    now_ms, params_from_value, value_from,
 };
 use crate::error::{RpcError, RpcErrorCode};
 use crate::frame::{DEFAULT_MAX_FRAME_BYTES, Framing};
@@ -195,6 +195,16 @@ impl<S: AgentService> Server<S> {
         token: CancellationToken,
     ) -> ServerConnection {
         let (reader, writer) = tokio::io::split(stream);
+        self.launch_boxed(Box::new(reader), Box::new(writer), token)
+    }
+
+    #[inline(never)]
+    fn launch_boxed(
+        self: &Arc<Self>,
+        reader: BoxedReader,
+        writer: BoxedWriter,
+        token: CancellationToken,
+    ) -> ServerConnection {
         let id = self
             .service
             .alloc_connection_id()

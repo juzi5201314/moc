@@ -6,13 +6,13 @@
 //! - `browser/reset_profile`：清空持久化浏览器 Profile 目录（登录态 / Cookie）；
 //! - `browser/control`：接管 / 归还 / 恢复人工暂停 / 关闭 / 查询会话浏览器状态。
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::method::{ClientRequest, Method};
 
 /// WSL 环境网络模式（非 WSL 平台固定为 `not_wsl`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserWslMode {
     NotWsl,
@@ -21,7 +21,8 @@ pub enum BrowserWslMode {
 }
 
 /// 浏览器候选来源。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserOrigin {
     Local,
@@ -29,7 +30,8 @@ pub enum BrowserOrigin {
 }
 
 /// 浏览器控制权状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserControlMode {
     Agent,
@@ -38,7 +40,8 @@ pub enum BrowserControlMode {
 }
 
 /// 浏览器 AI 光标动画状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserCursorState {
     Idle,
@@ -51,7 +54,8 @@ pub enum BrowserCursorState {
 }
 
 /// 单个探测到的 Chromium 候选。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserCandidateInfo {
     pub name: String,
@@ -65,12 +69,14 @@ pub struct BrowserCandidateInfo {
 }
 
 /// `browser/probe` 参数（空对象）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserProbeParams {}
 
 /// `browser/probe` 响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserProbeResult {
     pub platform: String,
@@ -96,7 +102,8 @@ impl Method for BrowserProbe {
 impl ClientRequest for BrowserProbe {}
 
 /// `browser/test` 参数。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserTestParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,7 +113,8 @@ pub struct BrowserTestParams {
 }
 
 /// `browser/test` 响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserTestResult {
     pub ok: bool,
@@ -134,7 +142,8 @@ impl Method for BrowserTest {
 impl ClientRequest for BrowserTest {}
 
 /// `browser/reset_profile` 参数。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserResetProfileParams {
     /// 浏览器运行中是否先强制关闭再清空目录。
@@ -143,7 +152,8 @@ pub struct BrowserResetProfileParams {
 }
 
 /// `browser/reset_profile` 响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserResetProfileResult {
     pub ok: bool,
@@ -167,7 +177,8 @@ impl Method for BrowserResetProfile {
 impl ClientRequest for BrowserResetProfile {}
 
 /// 单个浏览器页签摘要（用于 WebUI 多标签条展示与切换）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserTabInfo {
     pub id: String,
@@ -177,7 +188,8 @@ pub struct BrowserTabInfo {
 }
 
 /// 单个会话的浏览器状态快照（供 `browser/control` 与 `SessionUpdate::BrowserStateChanged` 共用）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserStateSnapshot {
     pub session_id: String,
@@ -207,7 +219,8 @@ pub struct BrowserStateSnapshot {
 }
 
 /// 浏览器动作视觉提示（用于 WebUI Canvas 光标与意图胶囊动画）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserActionHint {
     pub session_id: String,
@@ -226,7 +239,8 @@ pub struct BrowserActionHint {
 }
 
 /// `browser/control` 支持的操作类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserControlAction {
     Launch,
@@ -238,7 +252,8 @@ pub enum BrowserControlAction {
 }
 
 /// `browser/control` 参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserControlParams {
     pub session_id: String,
@@ -249,7 +264,8 @@ pub struct BrowserControlParams {
 }
 
 /// `browser/control` 响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrowserControlResult {
     pub state: BrowserStateSnapshot,

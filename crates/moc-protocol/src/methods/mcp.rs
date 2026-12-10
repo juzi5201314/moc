@@ -4,11 +4,11 @@
 //! 连接进度、失败原因与 stderr 尾部，同时不阻塞正常会话。
 
 use crate::method::{ClientRequest, Method, ServerNotification};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// 单个 MCP server 的连接阶段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum McpServerPhase {
     Connecting,
@@ -19,7 +19,8 @@ pub enum McpServerPhase {
 }
 
 /// 单个 MCP server 的对外状态摘要。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct McpServerInfo {
     pub name: String,
@@ -46,7 +47,8 @@ pub struct McpServerInfo {
 }
 
 /// 一个工作目录的 MCP 全量状态快照；`mcp/list`、`mcp/reconnect` 与 `mcp/status_updated` 共用。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct McpStatusSnapshot {
     /// 规范化后的项目目录。
@@ -72,7 +74,8 @@ impl Method for McpList {
 
 impl ClientRequest for McpList {}
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct McpListParams {
     /// 会话 ID；非空时使用该会话的 cwd。
@@ -96,7 +99,8 @@ impl Method for McpReconnect {
 
 impl ClientRequest for McpReconnect {}
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct McpReconnectParams {
     /// 会话 ID；非空时使用该会话的 cwd。

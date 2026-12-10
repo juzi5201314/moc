@@ -325,7 +325,7 @@ impl Tool for ReportTool {
             let (provider, model, thinking) = split_model_selector(&ctx.model);
             let engine = engine_name(ctx.engine).to_owned();
             let mode = mode_name(ctx.mode).to_owned();
-            let moc_version = crate::VERSION.to_owned();
+            let moc_version = crate::version().to_owned();
 
             let timestamp_ms = now_ms();
             let (seen_at, month) = format_utc_and_month(timestamp_ms);

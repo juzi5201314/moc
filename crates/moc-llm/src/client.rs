@@ -564,6 +564,7 @@ impl ClientBuilder {
     }
 
     fn build_http(&self) -> Result<reqwest::Client, LlmError> {
+        crate::ensure_tls_provider();
         let mut builder = reqwest::Client::builder();
         if let Some(user_agent) = &self.user_agent {
             builder = builder.user_agent(user_agent);
@@ -589,6 +590,7 @@ mod tests {
 
     #[tokio::test]
     async fn response_body_over_limit_returns_stream_error() {
+        crate::ensure_tls_provider();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"12345".to_vec()))

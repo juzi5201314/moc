@@ -100,11 +100,11 @@ impl Entry {
         match self {
             Entry::Text | Entry::Key => Ok(text.to_owned()),
             Entry::Level => {
-                let level: moc_core::ThinkingLevel = text
+                let level: moc_shared::ThinkingLevel = text
                     .parse()
-                    .map_err(|error: moc_core::CoreError| anyhow::anyhow!(error.detail()))?;
+                    .map_err(|error: moc_shared::CoreError| anyhow::anyhow!(error.detail()))?;
                 anyhow::ensure!(
-                    level != moc_core::ThinkingLevel::Off,
+                    level != moc_shared::ThinkingLevel::Off,
                     "{}",
                     t!("tui.ctrl.off_always")
                 );

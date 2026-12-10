@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use moc_protocol::SessionPermission;
 use tempfile::TempDir;
@@ -26,50 +26,16 @@ mod macos;
 pub(crate) use paths::{is_within, resolve_access_path, resolve_landing};
 pub(crate) use scratch::SandboxScratch;
 
-/// 实际执行约束的平台后端。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SandboxRunner {
-    Bubblewrap,
-    Seatbelt,
-}
-
-impl SandboxRunner {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Bubblewrap => "bubblewrap",
-            Self::Seatbelt => "sandbox-exec",
-        }
-    }
-}
-
-/// 当前平台的可用能力；由 `Core::new` 探测一次后缓存。
-#[derive(Debug, Clone)]
-pub struct SandboxSupport {
-    pub runner: Option<SandboxRunner>,
-    /// 始终包含 [`SessionPermission::Full`]。
-    pub modes: Vec<SessionPermission>,
-    /// Linux 下 bwrap 是否支持 `--overlay` 且探测通过。
-    pub home_overlay: bool,
-}
-
-impl SandboxSupport {
-    pub fn full_only() -> Self {
-        Self {
-            runner: None,
-            modes: vec![SessionPermission::Full],
-            home_overlay: false,
-        }
-    }
-
-    pub fn supports(&self, mode: SessionPermission) -> bool {
-        self.modes.contains(&mode)
-    }
-}
+pub use moc_shared::sandbox::{SandboxRunner, SandboxSupport};
 
 /// 进程内只探测一次；测试/嵌入方可用 `Core::new_with_sandbox_support` 覆盖。
 pub fn detect() -> SandboxSupport {
-    static SUPPORT: OnceLock<SandboxSupport> = OnceLock::new();
-    SUPPORT.get_or_init(detect_uncached).clone()
+    moc_shared::sandbox::register_detector(detect_uncached);
+    moc_shared::sandbox::detect()
+}
+
+pub(crate) fn register_detector() {
+    moc_shared::sandbox::register_detector(detect_uncached);
 }
 
 fn detect_uncached() -> SandboxSupport {

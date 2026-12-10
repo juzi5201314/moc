@@ -1,411 +1,226 @@
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+use serde_json::Value;
+
 use super::ServerDispatch;
-use crate::connection::{params_from_value, value_from};
+use crate::connection::{BoxFuture, params_from_value, value_from};
 use crate::error::{RpcError, RpcErrorCode};
 use crate::method::Method;
 use crate::methods::*;
 use crate::service::{AgentService, RequestContext};
-use serde_json::Value;
-use std::sync::Arc;
 
-impl<S: AgentService> ServerDispatch<S> {
-    /// 已握手连接的方法分发。
-    pub(super) async fn route(
-        self: &Arc<Self>,
-        ctx: RequestContext,
-        method: &str,
-        params: Option<Value>,
-    ) -> Result<Value, RpcError> {
-        let service = &self.server.service;
-        match method {
-            <ClientUpdateCapabilities as Method>::NAME => {
-                let params = params_from_value::<ClientUpdateCapabilities>(params)?;
-                value_from(service.client_update_capabilities(ctx, params).await?)
-            }
-            <SessionAttach as Method>::NAME => {
-                let params = params_from_value::<SessionAttach>(params)?;
-                value_from(service.session_attach(ctx, params).await?)
-            }
-            <SessionDetach as Method>::NAME => {
-                let params = params_from_value::<SessionDetach>(params)?;
-                value_from(service.session_detach(ctx, params).await?)
-            }
-            <SessionInteractionReply as Method>::NAME => {
-                let params = params_from_value::<SessionInteractionReply>(params)?;
-                value_from(service.session_interaction_reply(ctx, params).await?)
-            }
-            <SkillsList as Method>::NAME => {
-                let params = params_from_value::<SkillsList>(params)?;
-                value_from(service.skills_list(ctx, params).await?)
-            }
-            <SkillsCompact as Method>::NAME => {
-                let params = params_from_value::<SkillsCompact>(params)?;
-                value_from(service.skills_compact(ctx, params).await?)
-            }
-            <SkillsCancel as Method>::NAME => {
-                let params = params_from_value::<SkillsCancel>(params)?;
-                value_from(service.skills_cancel(ctx, params).await?)
-            }
-            <ConfigManage as Method>::NAME => {
-                let params = params_from_value::<ConfigManage>(params)?;
-                value_from(service.config_manage(ctx, params).await?)
-            }
-            <SessionSteer as Method>::NAME => {
-                let params = params_from_value::<SessionSteer>(params)?;
-                value_from(service.session_steer(ctx, params).await?)
-            }
-            <SessionUnsteer as Method>::NAME => {
-                let params = params_from_value::<SessionUnsteer>(params)?;
-                value_from(service.session_unsteer(ctx, params).await?)
-            }
-            <ConfigGet as Method>::NAME => {
-                let params = params_from_value::<ConfigGet>(params)?;
-                value_from(service.config_get(ctx, params).await?)
-            }
-            <WebStateGet as Method>::NAME => {
-                let params = params_from_value::<WebStateGet>(params)?;
-                value_from(service.web_state(ctx, params).await?)
-            }
-            <WebStateSave as Method>::NAME => {
-                let params = params_from_value::<WebStateSave>(params)?;
-                value_from(service.web_state_save(ctx, params).await?)
-            }
-            <PluginList as Method>::NAME => {
-                let params = params_from_value::<PluginList>(params)?;
-                value_from(service.plugin_list(ctx, params).await?)
-            }
-            <PluginReload as Method>::NAME => {
-                let params = params_from_value::<PluginReload>(params)?;
-                value_from(service.plugin_reload(ctx, params).await?)
-            }
-            <PluginRunCommand as Method>::NAME => {
-                let params = params_from_value::<PluginRunCommand>(params)?;
-                value_from(service.plugin_run_command(ctx, params).await?)
-            }
-            <McpList as Method>::NAME => {
-                let params = params_from_value::<McpList>(params)?;
-                value_from(service.mcp_list(ctx, params).await?)
-            }
-            <McpReconnect as Method>::NAME => {
-                let params = params_from_value::<McpReconnect>(params)?;
-                value_from(service.mcp_reconnect(ctx, params).await?)
-            }
-            <BrowserProbe as Method>::NAME => {
-                let params = params_from_value::<BrowserProbe>(params)?;
-                value_from(service.browser_probe(ctx, params).await?)
-            }
-            <BrowserTest as Method>::NAME => {
-                let params = params_from_value::<BrowserTest>(params)?;
-                value_from(service.browser_test(ctx, params).await?)
-            }
-            <BrowserResetProfile as Method>::NAME => {
-                let params = params_from_value::<BrowserResetProfile>(params)?;
-                value_from(service.browser_reset_profile(ctx, params).await?)
-            }
-            <BrowserControl as Method>::NAME => {
-                let params = params_from_value::<BrowserControl>(params)?;
-                value_from(service.browser_control(ctx, params).await?)
-            }
-            <ResourceComplete as Method>::NAME => {
-                let params = params_from_value::<ResourceComplete>(params)?;
-                value_from(service.resource_complete(ctx, params).await?)
-            }
-            <ResourceInspect as Method>::NAME => {
-                let params = params_from_value::<ResourceInspect>(params)?;
-                value_from(service.resource_inspect(ctx, params).await?)
-            }
-            <ResourceList as Method>::NAME => {
-                let params = params_from_value::<ResourceList>(params)?;
-                value_from(service.resource_list(ctx, params).await?)
-            }
-            <ResourceRead as Method>::NAME => {
-                let params = params_from_value::<ResourceRead>(params)?;
-                value_from(service.resource_read(ctx, params).await?)
-            }
-            <ResourceWrite as Method>::NAME => {
-                let params = params_from_value::<ResourceWrite>(params)?;
-                value_from(service.resource_write(ctx, params).await?)
-            }
-            <FsListDir as Method>::NAME => {
-                let params = params_from_value::<FsListDir>(params)?;
-                value_from(service.fs_list_dir(ctx, params).await?)
-            }
-            <FsCreateDir as Method>::NAME => {
-                let params = params_from_value::<FsCreateDir>(params)?;
-                value_from(service.fs_create_dir(ctx, params).await?)
-            }
-            <FsReadFile as Method>::NAME => {
-                let params = params_from_value::<FsReadFile>(params)?;
-                value_from(service.fs_read_file(ctx, params).await?)
-            }
-            <FsWriteFile as Method>::NAME => {
-                let params = params_from_value::<FsWriteFile>(params)?;
-                value_from(service.fs_write_file(ctx, params).await?)
-            }
-            <FsCreateFile as Method>::NAME => {
-                let params = params_from_value::<FsCreateFile>(params)?;
-                value_from(service.fs_create_file(ctx, params).await?)
-            }
-            <FsRename as Method>::NAME => {
-                let params = params_from_value::<FsRename>(params)?;
-                value_from(service.fs_rename(ctx, params).await?)
-            }
-            <FsDelete as Method>::NAME => {
-                let params = params_from_value::<FsDelete>(params)?;
-                value_from(service.fs_delete(ctx, params).await?)
-            }
-            <ChartAnalyze as Method>::NAME => {
-                let params = params_from_value::<ChartAnalyze>(params)?;
-                value_from(service.chart_analyze(ctx, params).await?)
-            }
-            <WorkspaceGitBranch as Method>::NAME => {
-                let params = params_from_value::<WorkspaceGitBranch>(params)?;
-                value_from(service.workspace_git_branch(ctx, params).await?)
-            }
-            <WorkspaceGitBranches as Method>::NAME => {
-                let params = params_from_value::<WorkspaceGitBranches>(params)?;
-                value_from(service.workspace_git_branches(ctx, params).await?)
-            }
-            <WorkspaceGitSwitch as Method>::NAME => {
-                let params = params_from_value::<WorkspaceGitSwitch>(params)?;
-                value_from(service.workspace_git_switch(ctx, params).await?)
-            }
-            <SessionNew as Method>::NAME => {
-                let params = params_from_value::<SessionNew>(params)?;
-                value_from(service.session_new(ctx, params).await?)
-            }
-            <SessionList as Method>::NAME => {
-                let params = params_from_value::<SessionList>(params)?;
-                value_from(service.session_list(ctx, params).await?)
-            }
-            <SessionSearch as Method>::NAME => {
-                let params = params_from_value::<SessionSearch>(params)?;
-                value_from(service.session_search(ctx, params).await?)
-            }
-            <SessionLoad as Method>::NAME => {
-                let params = params_from_value::<SessionLoad>(params)?;
-                value_from(service.session_load(ctx, params).await?)
-            }
-            <SessionHistory as Method>::NAME => {
-                let params = params_from_value::<SessionHistory>(params)?;
-                value_from(service.session_history(ctx, params).await?)
-            }
-            <SessionLoadPage as Method>::NAME => {
-                let params = params_from_value::<SessionLoadPage>(params)?;
-                value_from(service.session_load_page(ctx, params).await?)
-            }
-            <SessionRewind as Method>::NAME => {
-                let params = params_from_value::<SessionRewind>(params)?;
-                value_from(service.session_rewind(ctx, params).await?)
-            }
-            <SessionRedo as Method>::NAME => {
-                let params = params_from_value::<SessionRedo>(params)?;
-                value_from(service.session_redo(ctx, params).await?)
-            }
-            <SessionReask as Method>::NAME => {
-                let params = params_from_value::<SessionReask>(params)?;
-                value_from(service.session_reask(ctx, params).await?)
-            }
-            <SessionUnload as Method>::NAME => {
-                let params = params_from_value::<SessionUnload>(params)?;
-                value_from(service.session_unload(ctx, params).await?)
-            }
-            <SessionRename as Method>::NAME => {
-                let params = params_from_value::<SessionRename>(params)?;
-                value_from(service.session_rename(ctx, params).await?)
-            }
-            <SessionRegenerateTitle as Method>::NAME => {
-                let params = params_from_value::<SessionRegenerateTitle>(params)?;
-                value_from(service.session_regenerate_title(ctx, params).await?)
-            }
-            <SessionDelete as Method>::NAME => {
-                let params = params_from_value::<SessionDelete>(params)?;
-                value_from(service.session_delete(ctx, params).await?)
-            }
-            <SessionUnlock as Method>::NAME => {
-                let params = params_from_value::<SessionUnlock>(params)?;
-                value_from(service.session_unlock(ctx, params).await?)
-            }
-            <SessionSetEngine as Method>::NAME => {
-                let params = params_from_value::<SessionSetEngine>(params)?;
-                value_from(service.session_set_engine(ctx, params).await?)
-            }
-            <SessionSetAutonomy as Method>::NAME => {
-                let params = params_from_value::<SessionSetAutonomy>(params)?;
-                value_from(service.session_set_autonomy(ctx, params).await?)
-            }
-            <SessionSetPermission as Method>::NAME => {
-                let params = params_from_value::<SessionSetPermission>(params)?;
-                value_from(service.session_set_permission(ctx, params).await?)
-            }
-            <SessionSetModel as Method>::NAME => {
-                let params = params_from_value::<SessionSetModel>(params)?;
-                value_from(service.session_set_model(ctx, params).await?)
-            }
-            <SessionSetFastMode as Method>::NAME => {
-                let params = params_from_value::<SessionSetFastMode>(params)?;
-                value_from(service.session_set_fast_mode(ctx, params).await?)
-            }
-            <SessionGoal as Method>::NAME => {
-                let params = params_from_value::<SessionGoal>(params)?;
-                value_from(service.session_goal(ctx, params).await?)
-            }
-            <SessionPlanMode as Method>::NAME => {
-                let params = params_from_value::<SessionPlanMode>(params)?;
-                value_from(service.session_plan_mode(ctx, params).await?)
-            }
-            <SessionPlanApprove as Method>::NAME => {
-                let params = params_from_value::<SessionPlanApprove>(params)?;
-                value_from(service.session_plan_approve(ctx, params).await?)
-            }
-            <SessionPlanRevise as Method>::NAME => {
-                let params = params_from_value::<SessionPlanRevise>(params)?;
-                value_from(service.session_plan_revise(ctx, params).await?)
-            }
-            <SessionPlanDiff as Method>::NAME => {
-                let params = params_from_value::<SessionPlanDiff>(params)?;
-                value_from(service.session_plan_diff(ctx, params).await?)
-            }
-            <SessionWorkflowActivate as Method>::NAME => {
-                let params = params_from_value::<SessionWorkflowActivate>(params)?;
-                value_from(service.session_workflow_activate(ctx, params).await?)
-            }
-            <SessionWorkflowApprove as Method>::NAME => {
-                let params = params_from_value::<SessionWorkflowApprove>(params)?;
-                value_from(service.session_workflow_approve(ctx, params).await?)
-            }
-            <SessionWorkflowRuns as Method>::NAME => {
-                let params = params_from_value::<SessionWorkflowRuns>(params)?;
-                value_from(service.session_workflow_runs(ctx, params).await?)
-            }
-            <SessionWorkflowRun as Method>::NAME => {
-                let params = params_from_value::<SessionWorkflowRun>(params)?;
-                value_from(service.session_workflow_run(ctx, params).await?)
-            }
-            <SessionWorkflowStop as Method>::NAME => {
-                let params = params_from_value::<SessionWorkflowRun>(params)?;
-                value_from(service.session_workflow_stop(ctx, params).await?)
-            }
-            <SessionWorkflowResume as Method>::NAME => {
-                let params = params_from_value::<SessionWorkflowRun>(params)?;
-                value_from(service.session_workflow_resume(ctx, params).await?)
-            }
-            <SessionWorkflowSetRoleModel as Method>::NAME => {
-                let params = params_from_value::<SessionWorkflowSetRoleModel>(params)?;
-                value_from(service.session_workflow_set_role_model(ctx, params).await?)
-            }
-            <SessionWorkflowArtifact as Method>::NAME => {
-                let params = params_from_value::<SessionWorkflowArtifact>(params)?;
-                value_from(service.session_workflow_artifact(ctx, params).await?)
-            }
-            <SessionCompact as Method>::NAME => {
-                let params = params_from_value::<SessionCompact>(params)?;
-                value_from(service.session_compact(ctx, params).await?)
-            }
-            <SessionTools as Method>::NAME => {
-                let params = params_from_value::<SessionTools>(params)?;
-                value_from(service.session_tools(ctx, params).await?)
-            }
-            <SessionContext as Method>::NAME => {
-                let params = params_from_value::<SessionContext>(params)?;
-                value_from(service.session_context(ctx, params).await?)
-            }
-            <SessionContextContent as Method>::NAME => {
-                let params = params_from_value::<SessionContextContent>(params)?;
-                value_from(service.session_context_content(ctx, params).await?)
-            }
-            <SessionContextRead as Method>::NAME => {
-                let params = params_from_value::<SessionContextRead>(params)?;
-                value_from(service.session_context_read(ctx, params).await?)
-            }
-            <SessionContextClose as Method>::NAME => {
-                let params = params_from_value::<SessionContextClose>(params)?;
-                value_from(service.session_context_close(ctx, params).await?)
-            }
-            <SessionUsage as Method>::NAME => {
-                let params = params_from_value::<SessionUsage>(params)?;
-                value_from(service.session_usage(ctx, params).await?)
-            }
-            <SessionDebugInfo as Method>::NAME => {
-                let params = params_from_value::<SessionDebugInfo>(params)?;
-                value_from(service.session_debug_info(ctx, params).await?)
-            }
-            <SessionExport as Method>::NAME => {
-                let params = params_from_value::<SessionExport>(params)?;
-                value_from(service.session_export(ctx, params).await?)
-            }
-            <SessionInspect as Method>::NAME => {
-                let params = params_from_value::<SessionInspect>(params)?;
-                value_from(service.session_inspect(ctx, params).await?)
-            }
-            <SessionBash as Method>::NAME => {
-                let params = params_from_value::<SessionBash>(params)?;
-                value_from(service.session_bash(ctx, params).await?)
-            }
-            <SessionPrompt as Method>::NAME => {
-                let params = params_from_value::<SessionPrompt>(params)?;
-                value_from(service.session_prompt(ctx, params).await?)
-            }
-            <SessionRetry as Method>::NAME => {
-                let params = params_from_value::<SessionRetry>(params)?;
-                value_from(service.session_retry(ctx, params).await?)
-            }
-            <SessionBtw as Method>::NAME => {
-                let params = params_from_value::<SessionBtw>(params)?;
-                value_from(service.session_btw(ctx, params).await?)
-            }
-            <SessionBtwCancel as Method>::NAME => {
-                let params = params_from_value::<SessionBtwCancel>(params)?;
-                value_from(service.session_btw_cancel(ctx, params).await?)
-            }
-            <SessionCancel as Method>::NAME => {
-                let params = params_from_value::<SessionCancel>(params)?;
-                value_from(service.session_cancel(ctx, params).await?)
-            }
-            <SessionPause as Method>::NAME => {
-                let params = params_from_value::<SessionPause>(params)?;
-                value_from(service.session_pause(ctx, params).await?)
-            }
-            <AgentSpawn as Method>::NAME => {
-                let params = params_from_value::<AgentSpawn>(params)?;
-                value_from(service.agent_spawn(ctx, params).await?)
-            }
-            <AgentList as Method>::NAME => {
-                let params = params_from_value::<AgentList>(params)?;
-                value_from(service.agent_list(ctx, params).await?)
-            }
-            <AgentMessage as Method>::NAME => {
-                let params = params_from_value::<AgentMessage>(params)?;
-                value_from(service.agent_message(ctx, params).await?)
-            }
-            <AgentStop as Method>::NAME => {
-                let params = params_from_value::<AgentStop>(params)?;
-                value_from(service.agent_stop(ctx, params).await?)
-            }
-            <AgentRetry as Method>::NAME => {
-                let params = params_from_value::<AgentRetry>(params)?;
-                value_from(service.agent_retry(ctx, params).await?)
-            }
-            <AgentWait as Method>::NAME => {
-                let params = params_from_value::<AgentWait>(params)?;
-                value_from(service.agent_wait(ctx, params).await?)
-            }
-            <JobList as Method>::NAME => {
-                let params = params_from_value::<JobList>(params)?;
-                value_from(service.job_list(ctx, params).await?)
-            }
-            <JobReadOutput as Method>::NAME => {
-                let params = params_from_value::<JobReadOutput>(params)?;
-                value_from(service.job_output(ctx, params).await?)
-            }
-            <JobKill as Method>::NAME => {
-                let params = params_from_value::<JobKill>(params)?;
-                value_from(service.job_kill(ctx, params).await?)
-            }
-            <JobBackground as Method>::NAME => {
-                let params = params_from_value::<JobBackground>(params)?;
-                value_from(service.job_background(ctx, params).await?)
-            }
-            _ => Err(RpcError::of(RpcErrorCode::MethodNotFound)),
+type RouteFn<S> =
+    fn(&Arc<ServerDispatch<S>>, RequestContext, Option<Value>) -> BoxFuture<Result<Value, RpcError>>;
+
+/// 编译期字节序字符串比较（UTF-8 与 `str::cmp` 顺序完全一致）。
+const fn cmp_str(a: &str, b: &str) -> Ordering {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let len = if a.len() < b.len() { a.len() } else { b.len() };
+    let mut i = 0;
+    while i < len {
+        if a[i] < b[i] {
+            return Ordering::Less;
         }
+        if a[i] > b[i] {
+            return Ordering::Greater;
+        }
+        i += 1;
+    }
+    if a.len() < b.len() {
+        Ordering::Less
+    } else if a.len() > b.len() {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
     }
 }
+
+/// 编译期对 `(方法名, 槽位号)` 静态路由索引做插入排序，并校验无重复方法名。
+///
+/// 该索引表完全与 `S: AgentService` 无关：全程序只在 `moc-protocol` 编译并存放一份，
+/// 运行期通过非泛型二分查找 `lookup_route_slot` 定位槽位后直接调用对应叶函数指针，
+/// 彻底拆解原 97 分支单函数巨型 `async` 状态机。
+const fn sort_route_index<const N: usize>(
+    names: [&'static str; N],
+) -> [(&'static str, usize); N] {
+    let mut table = [("", 0usize); N];
+    let mut i = 0;
+    while i < N {
+        table[i] = (names[i], i);
+        i += 1;
+    }
+    let mut i = 1;
+    while i < N {
+        let mut j = i;
+        while j > 0 {
+            match cmp_str(table[j - 1].0, table[j].0) {
+                Ordering::Greater => {
+                    let tmp = table[j - 1];
+                    table[j - 1] = table[j];
+                    table[j] = tmp;
+                    j -= 1;
+                }
+                Ordering::Equal => panic!("duplicate RPC method in routing table"),
+                Ordering::Less => break,
+            }
+        }
+        i += 1;
+    }
+    table
+}
+
+macro_rules! define_routes {
+    ( $( ($method:ty, $params_method:ty, $handler:ident, $service_fn:ident) ),* $(,)? ) => {
+        const ROUTE_COUNT: usize = 0 $( + { let _ = stringify!($handler); 1 } )*;
+
+        static ROUTE_INDEX: [(&'static str, usize); ROUTE_COUNT] = sort_route_index([
+            $( <$method as Method>::NAME, )*
+        ]);
+
+        /// 非泛型 $O(\log N)$ 二分查找，将方法名映射为处理器槽位号。
+        #[inline(never)]
+        fn lookup_route_slot(method: &str) -> Option<usize> {
+            ROUTE_INDEX
+                .binary_search_by_key(&method, |&(name, _)| name)
+                .ok()
+                .map(|idx| ROUTE_INDEX[idx].1)
+        }
+
+        $(
+            #[inline(never)]
+            fn $handler<S: AgentService>(
+                dispatch: &Arc<ServerDispatch<S>>,
+                ctx: RequestContext,
+                params: Option<Value>,
+            ) -> BoxFuture<Result<Value, RpcError>> {
+                let dispatch = Arc::clone(dispatch);
+                Box::pin(async move {
+                    let params = params_from_value::<$params_method>(params)?;
+                    value_from(dispatch.server.service.$service_fn(ctx, params).await?)
+                })
+            }
+        )*
+
+        impl<S: AgentService> ServerDispatch<S> {
+            const HANDLERS: [RouteFn<S>; ROUTE_COUNT] = [
+                $( $handler::<S>, )*
+            ];
+
+            /// 已握手连接的方法分发：非泛型编译期排序索引表 + 独立装箱叶函数。
+            pub(super) fn route(
+                self: &Arc<Self>,
+                ctx: RequestContext,
+                method: &str,
+                params: Option<Value>,
+            ) -> BoxFuture<Result<Value, RpcError>> {
+                match lookup_route_slot(method) {
+                    Some(slot) => Self::HANDLERS[slot](self, ctx, params),
+                    None => Box::pin(std::future::ready(Err(RpcError::of(
+                        RpcErrorCode::MethodNotFound,
+                    )))),
+                }
+            }
+        }
+    };
+}
+
+define_routes![
+    (ClientUpdateCapabilities, ClientUpdateCapabilities, handle_client_update_capabilities, client_update_capabilities),
+    (SessionAttach, SessionAttach, handle_session_attach, session_attach),
+    (SessionDetach, SessionDetach, handle_session_detach, session_detach),
+    (SessionInteractionReply, SessionInteractionReply, handle_session_interaction_reply, session_interaction_reply),
+    (SkillsList, SkillsList, handle_skills_list, skills_list),
+    (SkillsCompact, SkillsCompact, handle_skills_compact, skills_compact),
+    (SkillsCancel, SkillsCancel, handle_skills_cancel, skills_cancel),
+    (ConfigManage, ConfigManage, handle_config_manage, config_manage),
+    (SessionSteer, SessionSteer, handle_session_steer, session_steer),
+    (SessionUnsteer, SessionUnsteer, handle_session_unsteer, session_unsteer),
+    (ConfigGet, ConfigGet, handle_config_get, config_get),
+    (WebStateGet, WebStateGet, handle_web_state, web_state),
+    (WebStateSave, WebStateSave, handle_web_state_save, web_state_save),
+    (PluginList, PluginList, handle_plugin_list, plugin_list),
+    (PluginReload, PluginReload, handle_plugin_reload, plugin_reload),
+    (PluginRunCommand, PluginRunCommand, handle_plugin_run_command, plugin_run_command),
+    (McpList, McpList, handle_mcp_list, mcp_list),
+    (McpReconnect, McpReconnect, handle_mcp_reconnect, mcp_reconnect),
+    (BrowserProbe, BrowserProbe, handle_browser_probe, browser_probe),
+    (BrowserTest, BrowserTest, handle_browser_test, browser_test),
+    (BrowserResetProfile, BrowserResetProfile, handle_browser_reset_profile, browser_reset_profile),
+    (BrowserControl, BrowserControl, handle_browser_control, browser_control),
+    (ResourceComplete, ResourceComplete, handle_resource_complete, resource_complete),
+    (ResourceInspect, ResourceInspect, handle_resource_inspect, resource_inspect),
+    (ResourceList, ResourceList, handle_resource_list, resource_list),
+    (ResourceRead, ResourceRead, handle_resource_read, resource_read),
+    (ResourceWrite, ResourceWrite, handle_resource_write, resource_write),
+    (FsListDir, FsListDir, handle_fs_list_dir, fs_list_dir),
+    (FsCreateDir, FsCreateDir, handle_fs_create_dir, fs_create_dir),
+    (FsReadFile, FsReadFile, handle_fs_read_file, fs_read_file),
+    (FsWriteFile, FsWriteFile, handle_fs_write_file, fs_write_file),
+    (FsCreateFile, FsCreateFile, handle_fs_create_file, fs_create_file),
+    (FsRename, FsRename, handle_fs_rename, fs_rename),
+    (FsDelete, FsDelete, handle_fs_delete, fs_delete),
+    (ChartAnalyze, ChartAnalyze, handle_chart_analyze, chart_analyze),
+    (WorkspaceGitBranch, WorkspaceGitBranch, handle_workspace_git_branch, workspace_git_branch),
+    (WorkspaceGitBranches, WorkspaceGitBranches, handle_workspace_git_branches, workspace_git_branches),
+    (WorkspaceGitSwitch, WorkspaceGitSwitch, handle_workspace_git_switch, workspace_git_switch),
+    (SessionNew, SessionNew, handle_session_new, session_new),
+    (SessionList, SessionList, handle_session_list, session_list),
+    (SessionSearch, SessionSearch, handle_session_search, session_search),
+    (SessionLoad, SessionLoad, handle_session_load, session_load),
+    (SessionHistory, SessionHistory, handle_session_history, session_history),
+    (SessionLoadPage, SessionLoadPage, handle_session_load_page, session_load_page),
+    (SessionRewind, SessionRewind, handle_session_rewind, session_rewind),
+    (SessionRedo, SessionRedo, handle_session_redo, session_redo),
+    (SessionReask, SessionReask, handle_session_reask, session_reask),
+    (SessionUnload, SessionUnload, handle_session_unload, session_unload),
+    (SessionRename, SessionRename, handle_session_rename, session_rename),
+    (SessionRegenerateTitle, SessionRegenerateTitle, handle_session_regenerate_title, session_regenerate_title),
+    (SessionDelete, SessionDelete, handle_session_delete, session_delete),
+    (SessionUnlock, SessionUnlock, handle_session_unlock, session_unlock),
+    (SessionSetEngine, SessionSetEngine, handle_session_set_engine, session_set_engine),
+    (SessionSetAutonomy, SessionSetAutonomy, handle_session_set_autonomy, session_set_autonomy),
+    (SessionSetPermission, SessionSetPermission, handle_session_set_permission, session_set_permission),
+    (SessionSetModel, SessionSetModel, handle_session_set_model, session_set_model),
+    (SessionSetFastMode, SessionSetFastMode, handle_session_set_fast_mode, session_set_fast_mode),
+    (SessionGoal, SessionGoal, handle_session_goal, session_goal),
+    (SessionPlanMode, SessionPlanMode, handle_session_plan_mode, session_plan_mode),
+    (SessionPlanApprove, SessionPlanApprove, handle_session_plan_approve, session_plan_approve),
+    (SessionPlanRevise, SessionPlanRevise, handle_session_plan_revise, session_plan_revise),
+    (SessionPlanDiff, SessionPlanDiff, handle_session_plan_diff, session_plan_diff),
+    (SessionWorkflowActivate, SessionWorkflowActivate, handle_session_workflow_activate, session_workflow_activate),
+    (SessionWorkflowApprove, SessionWorkflowApprove, handle_session_workflow_approve, session_workflow_approve),
+    (SessionWorkflowRuns, SessionWorkflowRuns, handle_session_workflow_runs, session_workflow_runs),
+    (SessionWorkflowRun, SessionWorkflowRun, handle_session_workflow_run, session_workflow_run),
+    (SessionWorkflowStop, SessionWorkflowRun, handle_session_workflow_stop, session_workflow_stop),
+    (SessionWorkflowResume, SessionWorkflowRun, handle_session_workflow_resume, session_workflow_resume),
+    (SessionWorkflowSetRoleModel, SessionWorkflowSetRoleModel, handle_session_workflow_set_role_model, session_workflow_set_role_model),
+    (SessionWorkflowArtifact, SessionWorkflowArtifact, handle_session_workflow_artifact, session_workflow_artifact),
+    (SessionCompact, SessionCompact, handle_session_compact, session_compact),
+    (SessionTools, SessionTools, handle_session_tools, session_tools),
+    (SessionContext, SessionContext, handle_session_context, session_context),
+    (SessionContextContent, SessionContextContent, handle_session_context_content, session_context_content),
+    (SessionContextRead, SessionContextRead, handle_session_context_read, session_context_read),
+    (SessionContextClose, SessionContextClose, handle_session_context_close, session_context_close),
+    (SessionUsage, SessionUsage, handle_session_usage, session_usage),
+    (SessionDebugInfo, SessionDebugInfo, handle_session_debug_info, session_debug_info),
+    (SessionExport, SessionExport, handle_session_export, session_export),
+    (SessionInspect, SessionInspect, handle_session_inspect, session_inspect),
+    (SessionBash, SessionBash, handle_session_bash, session_bash),
+    (SessionPrompt, SessionPrompt, handle_session_prompt, session_prompt),
+    (SessionRetry, SessionRetry, handle_session_retry, session_retry),
+    (SessionBtw, SessionBtw, handle_session_btw, session_btw),
+    (SessionBtwCancel, SessionBtwCancel, handle_session_btw_cancel, session_btw_cancel),
+    (SessionCancel, SessionCancel, handle_session_cancel, session_cancel),
+    (SessionPause, SessionPause, handle_session_pause, session_pause),
+    (AgentSpawn, AgentSpawn, handle_agent_spawn, agent_spawn),
+    (AgentList, AgentList, handle_agent_list, agent_list),
+    (AgentMessage, AgentMessage, handle_agent_message, agent_message),
+    (AgentStop, AgentStop, handle_agent_stop, agent_stop),
+    (AgentRetry, AgentRetry, handle_agent_retry, agent_retry),
+    (AgentWait, AgentWait, handle_agent_wait, agent_wait),
+    (JobList, JobList, handle_job_list, job_list),
+    (JobReadOutput, JobReadOutput, handle_job_output, job_output),
+    (JobKill, JobKill, handle_job_kill, job_kill),
+    (JobBackground, JobBackground, handle_job_background, job_background),
+];

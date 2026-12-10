@@ -166,8 +166,8 @@ fn note_of(table: &TableAnalysis, label: usize, row: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chart::plan::plan;
-    use crate::chart::table::{RawTable, analyze};
+    use crate::plan::plan;
+    use crate::table::{RawTable, analyze};
 
     fn table(header: &[&str], rows: &[&[&str]]) -> RawTable {
         RawTable {

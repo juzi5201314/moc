@@ -263,7 +263,7 @@ impl TuiStore {
         let original = read_optional(&path)?;
         let mut merged = serde_json::to_value(TuiConfig::default())?;
         let stored: toml::Value = toml::from_str(&original)?;
-        moc_core::config::editor::merge_json(&mut merged, serde_json::to_value(stored)?);
+        moc_shared::json_merge::merge_json(&mut merged, serde_json::to_value(stored)?);
         let mut config: TuiConfig = serde_json::from_value(merged)?;
         config.tool_detail = config.tool_detail.tool_preset();
         config.statusline = config.statusline.filter(|text| !text.trim().is_empty());
@@ -274,7 +274,7 @@ impl TuiStore {
         KeyMap::compile(config)?;
         let parent = self.path.parent().expect("TUI 配置父目录");
         std::fs::create_dir_all(parent)?;
-        let _guard = moc_core::session::lock::SessionLockGuard::acquire(
+        let _guard = moc_shared::lock::SessionLockGuard::acquire(
             parent.join("tui-config.lock"),
             "tui-config",
         )?;

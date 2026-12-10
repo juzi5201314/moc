@@ -2780,38 +2780,95 @@ impl BrowserSession {
         let target_id_opt = params.get("targetId").and_then(Value::as_str);
 
         // 只读查询不抢控制权锁，也不触发光标移动
+        if let Some(res) =
+            Box::pin(self.dispatch_readonly_op(op, &params, target_id_opt)).await
+        {
+            return res;
+        }
+
+        // 所有写/导航/交互操作前先确认控制权归 AI，并持有原子动作锁
+        self.wait_for_agent_control(cancel).await?;
+        let _action_guard = self.action_lock.lock().await;
+        if *self.control_mode.read() != ControlMode::Agent {
+            return Err(BrowserError::HumanControlled);
+        }
+        let _busy = AgentBusyGuard::enter(self);
+
         match op {
-            "url" => {
+            "newPage" | "bringToFront" | "closePage" | "goto" | "reload" | "goBack"
+            | "goForward" | "waitForLoadState" | "waitForDomSettle" | "waitForSelector"
+            | "waitForURL" | "waitForTimeout" | "setViewportSize" => {
+                Box::pin(self.dispatch_nav_wait_op(op, &params, target_id_opt, cancel, deadline))
+                    .await
+            }
+            "click" | "dblclick" | "hover" | "fill" | "type" | "press" | "selectOption"
+            | "check" | "scrollIntoView" | "setInputFiles" => {
+                Box::pin(self.dispatch_dom_input_op(
+                    op,
+                    &params,
+                    target_id_opt,
+                    upload_guard,
+                    cancel,
+                    deadline,
+                ))
+                .await
+            }
+            "mouse" | "keyboard" | "screenshot" | "evaluate" => {
+                Box::pin(self.dispatch_device_eval_op(
+                    op,
+                    &params,
+                    target_id_opt,
+                    cancel,
+                    deadline,
+                    screenshots,
+                ))
+                .await
+            }
+            other => Err(BrowserError::InvalidArgument(format!(
+                "unsupported browser operation `{other}`"
+            ))),
+        }
+    }
+
+    #[inline(never)]
+    async fn dispatch_readonly_op(
+        &self,
+        op: &str,
+        params: &Value,
+        target_id_opt: Option<&str>,
+    ) -> Option<Result<Value, BrowserError>> {
+        match op {
+            "url" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let (url, _) = self.refresh_tab_meta(&tab.target_id).await;
-                return Ok(Value::String(url));
-            }
-            "title" => {
+                Ok(Value::String(url))
+            }.await),
+            "title" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let (_, title) = self.refresh_tab_meta(&tab.target_id).await;
-                return Ok(Value::String(title));
-            }
+                Ok(Value::String(title))
+            }.await),
             "viewportSize" => {
                 let (w, h) = *self.viewport.lock();
-                return Ok(json!({"width": w, "height": h}));
+                Some(Ok(json!({"width": w, "height": h})))
             }
             "consoleLogs" => {
                 let limit = params
                     .pointer("/options/limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(50) as usize;
-                return Ok(
-                    serde_json::to_value(self.recent_console_logs(limit)).unwrap_or(json!([]))
-                );
+                Some(Ok(
+                    serde_json::to_value(self.recent_console_logs(limit)).unwrap_or(json!([])),
+                ))
             }
             "networkErrors" => {
                 let limit = params
                     .pointer("/options/limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(50) as usize;
-                return Ok(
-                    serde_json::to_value(self.recent_network_errors(limit)).unwrap_or(json!([]))
-                );
+                Some(Ok(
+                    serde_json::to_value(self.recent_network_errors(limit)).unwrap_or(json!([])),
+                ))
             }
             "listPages" => {
                 let ids: Vec<String> = self
@@ -2820,29 +2877,29 @@ impl BrowserSession {
                     .iter()
                     .map(|t| t.target_id.clone())
                     .collect();
-                return Ok(json!(ids));
+                Some(Ok(json!(ids)))
             }
-            "snapshot" => {
+            "snapshot" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let opts = params.get("options").cloned().unwrap_or(json!({}));
-                return self.snapshot_tab(&tab.target_id, opts).await;
-            }
-            "count" => {
+                self.snapshot_tab(&tab.target_id, opts).await
+            }.await),
+            "count" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
                 let res = self
                     .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
                     .await?;
-                return Ok(res.get("count").cloned().unwrap_or(json!(0)));
-            }
-            "isVisible" | "isEnabled" | "isChecked" | "boundingBox" => {
+                Ok(res.get("count").cloned().unwrap_or(json!(0)))
+            }.await),
+            "isVisible" | "isEnabled" | "isChecked" | "boundingBox" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
                 let res = self
                     .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
                     .await?;
                 let first = res.pointer("/matches/0");
-                return Ok(match op {
+                Ok(match op {
                     "isVisible" => json!(
                         first
                             .and_then(|m| m.get("visible"))
@@ -2866,17 +2923,17 @@ impl BrowserSession {
                         .cloned()
                         .unwrap_or(Value::Null),
                     _ => Value::Null,
-                });
-            }
-            "textContent" | "innerText" | "inputValue" => {
+                })
+            }.await),
+            "textContent" | "innerText" | "inputValue" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
                 let res = self
                     .call_page_agent(&tab.target_id, "readText", json!([chain, op]), false)
                     .await?;
-                return check_page_result(res, "value");
-            }
-            "getAttribute" => {
+                check_page_result(res, "value")
+            }.await),
+            "getAttribute" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
                 let attr = params
@@ -2886,19 +2943,21 @@ impl BrowserSession {
                 let res = self
                     .call_page_agent(&tab.target_id, "readAttr", json!([chain, attr]), false)
                     .await?;
-                return check_page_result(res, "value");
-            }
-            _ => {}
+                check_page_result(res, "value")
+            }.await),
+            _ => None,
         }
+    }
 
-        // 所有写/导航/交互操作前先确认控制权归 AI，并持有原子动作锁
-        self.wait_for_agent_control(cancel).await?;
-        let _action_guard = self.action_lock.lock().await;
-        if *self.control_mode.read() != ControlMode::Agent {
-            return Err(BrowserError::HumanControlled);
-        }
-        let _busy = AgentBusyGuard::enter(self);
-
+    #[inline(never)]
+    async fn dispatch_nav_wait_op(
+        &self,
+        op: &str,
+        params: &Value,
+        target_id_opt: Option<&str>,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, BrowserError> {
         match op {
             "newPage" => {
                 let target_id = self.open_new_tab().await?;
@@ -3209,6 +3268,23 @@ impl BrowserSession {
                 self.apply_viewport(width, height, false).await?;
                 Ok(json!({"width": width, "height": height}))
             }
+            other => Err(BrowserError::InvalidArgument(format!(
+                "unsupported browser operation `{other}`"
+            ))),
+        }
+    }
+
+    #[inline(never)]
+    async fn dispatch_dom_input_op(
+        &self,
+        op: &str,
+        params: &Value,
+        target_id_opt: Option<&str>,
+        upload_guard: &UploadGuard,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, BrowserError> {
+        match op {
             "click" | "dblclick" | "hover" => {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
@@ -3552,6 +3628,23 @@ impl BrowserSession {
                 upload?;
                 Ok(json!({"uploaded": browser_paths.len()}))
             }
+            other => Err(BrowserError::InvalidArgument(format!(
+                "unsupported browser operation `{other}`"
+            ))),
+        }
+    }
+
+    #[inline(never)]
+    async fn dispatch_device_eval_op(
+        &self,
+        op: &str,
+        params: &Value,
+        target_id_opt: Option<&str>,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+        screenshots: &mut Vec<CapturedScreenshot>,
+    ) -> Result<Value, BrowserError> {
+        match op {
             "mouse" => {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let action = params

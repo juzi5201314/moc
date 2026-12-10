@@ -285,6 +285,7 @@ impl Serialize for FeatureStates {
 }
 
 // 线上是 `key -> bool` 表：schema 直接复用 map 形状，不单独建 $def。
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for FeatureStates {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "FeatureStates".into()

@@ -13,7 +13,6 @@
 
 use crate::features::FeatureFlag;
 use crate::methods::{PluginCommandInfo, PluginInfo};
-use schemars::JsonSchema;
 use std::borrow::Cow;
 
 /// 命令来源（Gemini 七类来源的子集；新增注册方时扩展成员）。
@@ -88,7 +87,8 @@ pub enum DynamicArg {
 }
 
 /// 参数填写形态：驱动前端的二级菜单、参数补全、命令胶囊收拢与输入引导。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ParamKind {
     /// 自由文本（自然语言：问题、提示、目标原文、执行指令等，留在胶囊外）。
@@ -106,7 +106,8 @@ pub enum ParamKind {
 }
 
 /// 运行时动态参数来源：前端从已有状态实时供给候选与状态标记。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicSource {
     /// 沙盒权限模式（`full` / `workspace` / `workspace_only`）。
@@ -148,7 +149,8 @@ pub struct CommandParamSpec {
 }
 
 /// 可序列化的静态枚举 / 子命令候选元数据（内置命令零拷贝借用，插件命令持有所有权）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ParamChoiceMeta {
     pub value: Cow<'static, str>,
@@ -160,7 +162,8 @@ pub struct ParamChoiceMeta {
 }
 
 /// 可序列化的结构化参数元数据（内置 `/commands.json` 与插件 `plugin/list` 共用）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommandParamMeta {
     pub name: Cow<'static, str>,

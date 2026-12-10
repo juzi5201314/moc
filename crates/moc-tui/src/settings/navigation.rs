@@ -36,7 +36,7 @@ impl SettingsPanel {
         } else {
             data.effective.clone()
         };
-        moc_core::config::catalog::complete_view(&mut self.effective);
+        moc_shared::catalog::complete_view(&mut self.effective);
         // 服务端目录包含插件声明的字段（即便插件尚未加载成功也能修复配置）；
         // 不能用本地值推断结果覆盖它，否则动态字段会丢失且描述/类型会漂移。
         // 供应商目录按当前 API 重建，避免本地切换协议后旧字段与候选值继续残留。
@@ -47,7 +47,7 @@ impl SettingsPanel {
             .filter(|field| !field.path.first().is_some_and(|part| part == "providers"))
             .cloned()
             .collect();
-        for field in moc_core::config::catalog::fields(&self.effective) {
+        for field in moc_shared::catalog::fields(&self.effective) {
             if !self
                 .fields
                 .iter()

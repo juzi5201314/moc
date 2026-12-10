@@ -8,7 +8,7 @@ use super::tables::table_metrics;
 use super::tables::table_row_lines;
 use super::tables::table_rule;
 use super::tables::table_widths;
-use moc_core::chart;
+use moc_chart as chart;
 use ratatui::text::Line;
 
 impl<'a> MdRenderer<'a> {

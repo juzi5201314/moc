@@ -21,12 +21,12 @@ use schema::{
     ConfigDocument, SandboxConfig, validate_compaction, validate_plugins, validate_skills,
 };
 
-pub mod catalog;
+pub use moc_shared::catalog;
 pub mod discovery;
 pub mod editor;
 pub mod model;
-pub(crate) mod parameters;
-pub mod presets;
+pub(crate) use moc_shared::parameters;
+pub use moc_shared::presets;
 mod schema;
 pub mod selection;
 pub mod web;
@@ -555,21 +555,7 @@ pub fn resolve_models(config: &CoreConfig) -> anyhow::Result<Vec<ResolvedModel>>
 }
 
 /// 展开 `~` 前缀的用户路径（`[skills] dirs` 等扩展配置使用）。
-pub fn expand_user_path(value: &str) -> PathBuf {
-    if let Some(rest) = value
-        .strip_prefix("~/")
-        .or_else(|| value.strip_prefix("~\\"))
-        && let Some(home) = crate::paths::home_dir()
-    {
-        return home.join(rest);
-    }
-    if value == "~"
-        && let Some(home) = crate::paths::home_dir()
-    {
-        return home;
-    }
-    PathBuf::from(value)
-}
+pub use moc_shared::paths::expand_user_path;
 
 fn expand_home_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();

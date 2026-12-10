@@ -13,7 +13,7 @@
 
 use std::fmt::Write as _;
 
-use moc_core::chart::{ChartKind, ChartSpec, Point, Series};
+use moc_chart::{ChartKind, ChartSpec, Point, Series};
 use moc_i18n::t;
 
 use super::ChartLayout;

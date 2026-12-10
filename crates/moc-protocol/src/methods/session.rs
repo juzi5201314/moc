@@ -14,7 +14,6 @@
 //! core 返回 [`crate::RpcErrorCode::SessionLocked`]，`force=true` 则无条件清除。
 
 use super::{plan::PlanInfo, todo::TodoPhase};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::method::{ClientRequest, Method};
@@ -42,7 +41,8 @@ pub struct SessionLoadPage;
 pub struct SessionRewind;
 
 /// `session/rewind` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionRewindParams {
     /// 目标会话。
@@ -62,7 +62,8 @@ pub struct SessionRewindParams {
 pub struct SessionRedo;
 
 /// `session/redo` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionRedoParams {
     /// 目标会话。
@@ -92,7 +93,8 @@ fn is_true(value: &bool) -> bool {
 }
 
 /// `session/reask` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionReaskParams {
     /// 目标会话。
@@ -139,7 +141,8 @@ pub struct SessionUnlock;
 /// plan 与 ask 不是引擎：plan 是叠加在任意引擎上的持久模式
 /// （[`SessionInfo::plan_active`]，`session/plan_mode` 进出），ask 是
 /// [`super::prompt::PromptParams::mode`] 声明的单次提示只读模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionEngine {
     /// 旧 transcript 写作 `normal`；读取时按别名映射，写入一律用 `standard`。
@@ -155,9 +158,8 @@ pub enum SessionEngine {
 /// 会话自主程度：哪些确认由系统代答而不打扰用户。
 ///
 /// 档位从低到高单向收紧人工介入；`session/set_autonomy` 随时可改，随会话持久化。
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionAutonomy {
     /// 默认：所有确认都等用户本人。
@@ -170,7 +172,8 @@ pub enum SessionAutonomy {
 }
 
 /// 会话命令执行权限。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionPermission {
     #[default]
@@ -295,7 +298,8 @@ pub use goal::SessionGoalParams;
 pub use goal::SessionGoalResult;
 
 /// `session/tools`：返回当前会话下一轮请求的工具定义。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionToolsParams {
     pub session_id: String,
@@ -329,7 +333,8 @@ impl Method for SessionContextClose {
 impl ClientRequest for SessionContextClose {}
 
 /// `session/new` 的参数。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionNewParams {
     /// 工作目录；`None` 由 core 取自己的当前目录。
@@ -353,7 +358,8 @@ pub struct SessionNewParams {
 }
 
 /// 一条会话的元信息。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionInfo {
     /// 会话 ID，由 core 生成（如 `ses_7f3a`）。
@@ -425,7 +431,8 @@ impl SessionInfo {
 ///
 /// 内核文件锁没有安全的跨进程抢占方式，core 不会因为 `unlock` 而清除别人的锁：
 /// 要接管会话，请让持有者 `session/unload` 或退出进程。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionLockInfo {
     /// 持锁进程 PID。
@@ -440,12 +447,14 @@ pub struct SessionLockInfo {
 }
 
 /// `session/list` 的参数：空对象。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionListParams {}
 
 /// `session/list` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionListResult {
     /// 会话列表；core 按 `updated_at_ms` 降序排列。
@@ -463,7 +472,8 @@ pub struct SessionListResult {
 pub struct SessionSearch;
 
 /// `session/search` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSearchParams {
     /// 搜索词；对消息 `Text` 块做大小写不敏感的子串匹配。
@@ -477,7 +487,8 @@ pub struct SessionSearchParams {
 }
 
 /// 会话内的一条命中。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSearchMatch {
     /// 命中条目的 transcript ID，可用于历史定位。
@@ -491,7 +502,8 @@ pub struct SessionSearchMatch {
 }
 
 /// 一个会话的命中：取它最近的几条匹配。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSearchHit {
     /// 命中的会话（与 `session/list` 相同的投影）。
@@ -501,7 +513,8 @@ pub struct SessionSearchHit {
 }
 
 /// `session/search` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSearchResult {
     /// 命中的会话，按 `session/list` 的 `updated_at_ms` 降序。
@@ -512,7 +525,8 @@ pub struct SessionSearchResult {
 }
 
 /// `session/load` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionLoadParams {
     /// 目标会话。
@@ -536,7 +550,8 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// 前滚候选列表的独立分页；正文保持完整，超预算的单条候选独占一页。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RedoPageParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -545,7 +560,8 @@ pub struct RedoPageParams {
 }
 
 /// 计划版本按创建顺序分页；游标是当前计划列表的排他上界，追加版本不移动旧下标。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlanPageParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -555,7 +571,8 @@ pub struct PlanPageParams {
 }
 
 /// `session/load_page` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionLoadPageParams {
     pub session_id: String,
@@ -579,7 +596,8 @@ pub struct SessionLoadPageParams {
 }
 
 /// `session/load_page` 的结果。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionLoadPageResult {
     pub session: SessionInfo,
@@ -609,7 +627,8 @@ pub struct SessionLoadPageResult {
 }
 
 /// `session/load` 的结果。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionLoadResult {
     /// 会话元信息（含锁投影）。
@@ -633,7 +652,8 @@ pub struct SessionLoadResult {
 }
 
 /// `session/unload` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionUnloadParams {
     /// 目标会话。
@@ -641,7 +661,8 @@ pub struct SessionUnloadParams {
 }
 
 /// `session/rename` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionRenameParams {
     /// 目标会话。
@@ -651,14 +672,16 @@ pub struct SessionRenameParams {
 }
 
 /// `session/regenerate_title` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionRegenerateTitleParams {
     pub session_id: String,
 }
 
 /// `session/delete` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionDeleteParams {
     /// 目标会话。
@@ -666,7 +689,8 @@ pub struct SessionDeleteParams {
 }
 
 /// `session/unlock` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionUnlockParams {
     /// 目标会话。
@@ -677,7 +701,8 @@ pub struct SessionUnlockParams {
 }
 
 /// `session/set_engine` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSetEngineParams {
     pub session_id: String,
@@ -685,7 +710,8 @@ pub struct SessionSetEngineParams {
 }
 
 /// `session/set_autonomy` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSetAutonomyParams {
     pub session_id: String,
@@ -693,7 +719,8 @@ pub struct SessionSetAutonomyParams {
 }
 
 /// `session/set_permission` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSetPermissionParams {
     pub session_id: String,
@@ -704,7 +731,8 @@ pub struct SessionSetPermissionParams {
 }
 
 /// `session/set_fast_mode` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSetFastModeParams {
     pub session_id: String,
@@ -712,7 +740,8 @@ pub struct SessionSetFastModeParams {
 }
 
 /// `session/set_model` 的参数：按选择器切换会话模型。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSetModelParams {
     /// 目标会话。
@@ -725,7 +754,8 @@ pub struct SessionSetModelParams {
 }
 
 /// 目标模型容不下当前上下文时 [`SessionSetModel`] 执行的动作。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionModelOverflowAction {
     /// 直接切换，交给后续请求的既有压缩逻辑。
@@ -738,7 +768,8 @@ pub enum SessionModelOverflowAction {
 }
 
 /// 一次模型切换检查出的容量缺口。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelSwitchOverflow {
     /// 当前上下文按目标模型口径的估算 token 数。
@@ -752,7 +783,8 @@ pub struct ModelSwitchOverflow {
 }
 
 /// `session/set_model` 的结果。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSetModelResult {
     /// 当前会话信息；`overflow` 非空且动作为 `ask` 时仍是切换前的模型。
@@ -766,7 +798,8 @@ pub struct SessionSetModelResult {
 }
 
 /// `session/compact` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionCompactParams {
     pub session_id: String,
@@ -775,7 +808,8 @@ pub struct SessionCompactParams {
 }
 
 /// 一次上下文压缩的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompactResult {
     /// 最终 checkpoint 的稳定条目 ID；无操作或旧服务端没有此字段。

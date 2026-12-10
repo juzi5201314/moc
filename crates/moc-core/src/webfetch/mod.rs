@@ -92,8 +92,9 @@ pub async fn extract_urls(
 /// 全部抓取请求共享的连接池；请求级超时由各请求自身设置。
 pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        moc_llm::ensure_tls_provider();
         reqwest::Client::builder()
-            .user_agent(format!("moc/{}", crate::VERSION))
+            .user_agent(format!("moc/{}", crate::version()))
             .build()
             .expect("构建 reqwest 客户端失败")
     });

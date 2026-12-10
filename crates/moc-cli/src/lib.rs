@@ -14,6 +14,13 @@ pub mod update;
 pub use args::CliArgs;
 pub use args::OutputFormat;
 
+/// 所有前端与自更新共用的产品版本；发布构建由校验过的 Git tag 注入。
+/// 仅在最终二进制 crate 读取 `option_env!`，确保新 tag 只重编 `moc-cli` 而不波及上游库。
+pub const VERSION: &str = match option_env!("MOC_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// 以退出码标识的 `--print` 失败类别（权限拒绝 / 超出轮次等）：
 /// 它穿过 anyhow 错误链，main 里 downcast 后按 `code` 退出进程。
 /// 一般性错误仍是普通 anyhow 错误，退出码为 1。

@@ -174,7 +174,7 @@ impl AgentService for Core {
             protocol_version: moc_protocol::PROTOCOL_VERSION.into(),
             server: ServerInfo {
                 name: "moc-core".into(),
-                version: crate::VERSION.into(),
+                version: crate::version().into(),
             },
             capabilities: ServerCapabilities {
                 permission_requests: true,

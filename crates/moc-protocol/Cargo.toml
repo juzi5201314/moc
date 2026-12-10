@@ -9,6 +9,7 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
+moc-workspace-hack.workspace = true
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }
 tokio.workspace = true
@@ -17,7 +18,14 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-schemars = "1.2.3"
+schemars = { version = "1.2.3", optional = true }
+
+[features]
+schema = ["dep:schemars", "moc-llm/schema"]
+
+[[test]]
+name = "protocol_schema"
+required-features = ["schema"]
 
 [dev-dependencies]
 serde_json.workspace = true

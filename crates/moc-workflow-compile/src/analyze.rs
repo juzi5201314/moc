@@ -432,7 +432,7 @@ fn receiver_label(expr: &Expression<'_>) -> Option<String> {
     }
 }
 
-pub(crate) fn valid_artifact_id(id: &str) -> bool {
+pub fn valid_artifact_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id

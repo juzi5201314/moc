@@ -68,11 +68,15 @@ impl SessionLockGuard {
             }
             Err(fs4::TryLockError::Error(error)) => return Err(CoreError::Io(error)),
         }
+        let acquired_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or_default();
         let record = LockRecord {
             pid: std::process::id(),
             frontend: frontend.to_owned(),
             process_name: process_name(),
-            acquired_at_ms: crate::session::store::now_ms(),
+            acquired_at_ms,
         };
         if let Err(error) = write_record(&mut file, &record) {
             let _ = fs4::FileExt::unlock(&file);

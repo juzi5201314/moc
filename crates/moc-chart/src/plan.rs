@@ -524,8 +524,8 @@ fn polarity_of(header: &str) -> Option<Polarity> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chart::spec::{ChartSpec, build};
-    use crate::chart::table::{RawTable, analyze};
+    use crate::spec::{ChartSpec, build};
+    use crate::table::{RawTable, analyze};
 
     fn table(header: &[&str], rows: &[&[&str]]) -> RawTable {
         RawTable {

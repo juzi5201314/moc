@@ -15,9 +15,9 @@ use super::paired_deltas;
 use super::point;
 use super::progress_label;
 use super::progress_ratio;
-use moc_core::chart::Point;
-use moc_core::chart::Polarity;
-use moc_core::chart::Series;
+use moc_chart::Point;
+use moc_chart::Polarity;
+use moc_chart::Series;
 
 /// 分面小面板两列之间的列间距（像素）。
 const PANEL_COL_GAP: u32 = 28;

@@ -4,7 +4,6 @@
 //! 服务 WebUI 文件管理器的虚拟空间分页，URI 命名空间与 core 的
 //! `ResourceRouter` 一致（`local://` / `artifact://` / `history://` / `skill://` / `tool://`）。
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::method::{ClientRequest, Method};
@@ -22,7 +21,8 @@ impl Method for ResourceComplete {
 
 impl ClientRequest for ResourceComplete {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceCompleteParams {
     /// 已建会话优先使用会话目录；省略时可按 `cwd` 搜索技能。
@@ -37,7 +37,8 @@ pub struct ResourceCompleteParams {
     pub kind: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceCandidate {
     pub uri: String,
@@ -50,7 +51,8 @@ pub struct ResourceCandidate {
     pub matches: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceCompleteResult {
     pub candidates: Vec<ResourceCandidate>,
@@ -70,7 +72,8 @@ impl Method for ResourceInspect {
 
 impl ClientRequest for ResourceInspect {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceInspectParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,7 +85,8 @@ pub struct ResourceInspectParams {
     pub refs: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceInspectResult {
     /// 与 `refs` 逐项对齐；无效引用为 `None`。
@@ -90,7 +94,8 @@ pub struct ResourceInspectResult {
 }
 
 /// 一个有效引用的展示信息。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceRefInfo {
     /// `file` / `dir` / `skill` / `local` / `history` / `artifact` / `tool`。
@@ -115,7 +120,8 @@ impl Method for ResourceList {
 
 impl ClientRequest for ResourceList {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceListParams {
     pub session_id: String,
@@ -123,7 +129,8 @@ pub struct ResourceListParams {
     pub uri: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceListEntry {
     /// 子项 URI：`kind == "dir"` 可继续 `resource/list`，`"file"` 可 `resource/read`。
@@ -145,7 +152,8 @@ pub struct ResourceListEntry {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceListResult {
     /// 回显请求的 URI。
@@ -167,7 +175,8 @@ impl Method for ResourceRead {
 
 impl ClientRequest for ResourceRead {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceReadParams {
     pub session_id: String,
@@ -177,7 +186,8 @@ pub struct ResourceReadParams {
     pub max_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceReadResult {
     /// 回显请求的 URI。
@@ -210,7 +220,8 @@ impl Method for ResourceWrite {
 
 impl ClientRequest for ResourceWrite {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceWriteParams {
     pub session_id: String,
@@ -221,7 +232,8 @@ pub struct ResourceWriteParams {
     pub create_only: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceWriteResult {
     /// 回显规范化后的目标 URI。

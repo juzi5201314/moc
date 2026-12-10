@@ -32,7 +32,7 @@ impl<B: Backend> Bridge<B> {
         let update_bridge = self.clone();
         ClientBuilder::new(ClientInfo {
             name: "moc-acp".into(),
-            version: moc_core::VERSION.into(),
+            version: moc_shared::version().into(),
             frontend: "acp".into(),
         })
         .capabilities(ClientCapabilities {

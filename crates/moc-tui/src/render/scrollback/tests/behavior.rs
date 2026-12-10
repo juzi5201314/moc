@@ -53,7 +53,7 @@ fn paint_registers_entry_hits_and_bitmap_slots() {
     );
     assert_eq!(
         kind,
-        moc_core::chart::ChartKind::Grouped,
+        moc_chart::ChartKind::Grouped,
         "两个同量纲测量列应画成分组条形图"
     );
     assert_eq!(slot.rows, 6, "图例 + 2 类别 × 2 系列 + 轴");

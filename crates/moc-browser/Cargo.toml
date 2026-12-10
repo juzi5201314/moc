@@ -9,6 +9,7 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
+moc-workspace-hack.workspace = true
 base64.workspace = true
 bytes.workspace = true
 # 复用 workspace 已有 fs4 提供跨进程持久化 Profile 文件锁。
@@ -16,9 +17,9 @@ fs4.workspace = true
 futures-util.workspace = true
 http.workspace = true
 image.workspace = true
-moc-i18n.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # 复用 workspace 已有 tempfile 为 ephemeral 模式创建自动回收的隔离 user-data-dir。
@@ -28,7 +29,6 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

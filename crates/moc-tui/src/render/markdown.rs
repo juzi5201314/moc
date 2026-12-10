@@ -9,7 +9,7 @@
 //! 像素图占位行（真正的位图由 `render::graphics` 在帧后贴上），再点
 //! `▾ 隐藏图表` 收起。表格始终保留；入口只在终端支持图形协议时出现。
 
-use moc_core::chart::RawTable;
+use moc_chart::RawTable;
 
 use moc_i18n::t;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};

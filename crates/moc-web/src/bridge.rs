@@ -6,11 +6,11 @@
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
-use moc_core::CoreServer;
 use moc_protocol::ServerOptions;
+use moc_shared::host::CoreServerHandle;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-pub async fn serve(socket: WebSocket, server: CoreServer) {
+pub async fn serve(socket: WebSocket, server: CoreServerHandle) {
     let (frontend_side, connection) = server.connect(256 * 1024);
     let (mut sink, mut stream) = socket.split();
     let (mut reader, mut writer) = tokio::io::split(frontend_side);

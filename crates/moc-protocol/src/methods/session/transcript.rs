@@ -1,12 +1,12 @@
 use super::super::diff::ToolDiff;
 use super::super::job::JobInfo;
 use super::GoalRoundMeta;
-use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
 /// PTC 中由 JavaScript 发起的嵌套工具调用。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TranscriptChildCall {
     pub id: String,
@@ -25,7 +25,8 @@ pub struct TranscriptChildCall {
 /// 一条运行时提醒里的一条目。
 ///
 /// 只记摘要不记正文：正文就是消息本身，摘要只用来判断「这个条目是否已经在历史里」。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ReminderItem {
     /// 稳定条目键，例如 `sandbox`、`mode`、`mcp-index`。
@@ -35,7 +36,8 @@ pub struct ReminderItem {
 }
 
 /// 挂在一条 `Custom` 消息上的提醒标记。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ReminderStamp {
     /// 本条消息合并了哪些条目。
@@ -43,7 +45,8 @@ pub struct ReminderStamp {
 }
 
 /// 一段 assistant 正文从首个到末个流式增量的墙钟时间窗。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextSpan {
     /// 首个增量到达的 UNIX 毫秒时间戳。
@@ -53,7 +56,8 @@ pub struct TextSpan {
 }
 
 /// 一次模型响应的展示元信息。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResponseMeta {
     /// 生成该响应的模型选择器（`provider/model[:level]`）。
@@ -76,7 +80,8 @@ pub struct ResponseMeta {
 ///
 /// 阶段按执行顺序首尾相接：首段 `tokens_before` 等于整次压缩的起点，末段 `tokens_after`
 /// 等于整次压缩的终点。旧日志没有阶段链。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompactStage {
     /// 本阶段实际执行的方法：`shake` / `soft` / `grok_build` / `eocc`。
@@ -102,7 +107,8 @@ impl CompactStage {
 }
 
 /// 上下文压缩的展示信息；不包含摘要正文，也不进入模型上下文。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompactionInfo {
     pub method: String,
@@ -120,7 +126,8 @@ pub struct CompactionInfo {
 }
 
 /// 一条 transcript 条目。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TranscriptEntry {
     /// 条目 ID，由 core 生成。
@@ -198,7 +205,8 @@ impl TranscriptEntry {
 }
 
 /// 一次工具执行的终态。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolExecution {
     /// 对应的 [`crate::ToolCall::id`]。
@@ -214,7 +222,8 @@ pub struct ToolExecution {
 }
 
 /// 工具执行终态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
     /// 正常结束。

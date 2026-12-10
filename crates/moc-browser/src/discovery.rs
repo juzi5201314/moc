@@ -458,6 +458,7 @@ async fn test_cdp_url(raw_url: &str) -> BrowserTestReport {
     let lower = raw_url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let endpoint = format!("{}/json/version", raw_url.trim_end_matches('/'));
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = match reqwest::Client::builder()
             .timeout(Duration::from_secs(4))
             .no_proxy()

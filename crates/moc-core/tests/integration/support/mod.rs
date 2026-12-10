@@ -10,7 +10,7 @@ pub mod content;
 pub mod steering;
 
 use moc_core::{Core, CoreConfig, PtcWorkerCommand};
-use moc_protocol::{ClientBuilder, ClientHandle, Server, ServerConnection, methods::*, transport};
+use moc_protocol::{ClientBuilder, ClientHandle, ServerConnection, methods::*, transport};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -23,7 +23,7 @@ pub struct Harness {
     pub client: ClientHandle,
     pub updates: Arc<Mutex<Vec<SessionUpdate>>>,
     pub events: tokio::sync::broadcast::Sender<SessionUpdate>,
-    pub server: Arc<Server<Core>>,
+    pub server: moc_core::CoreServer,
     pub connection: ServerConnection,
 }
 
@@ -140,7 +140,7 @@ impl Harness {
     }
 
     async fn build_with_ask(root: tempfile::TempDir, core: Arc<Core>) -> Self {
-        let server = Server::new((*core).clone());
+        let server = core.server(moc_protocol::ServerOptions::default());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);
         let updates = Arc::new(Mutex::new(Vec::new()));
@@ -176,7 +176,7 @@ impl Harness {
     }
 
     async fn build(root: tempfile::TempDir, core: Arc<Core>) -> Self {
-        let server = Server::new((*core).clone());
+        let server = core.server(moc_protocol::ServerOptions::default());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);
         let updates = Arc::new(Mutex::new(Vec::new()));

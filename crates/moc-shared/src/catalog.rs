@@ -32,7 +32,7 @@ pub fn model_template() -> Value {
 
 /// 补齐可编辑的可选字段，仅用于页面展示，绝不回填进配置文件。
 pub fn complete_view(value: &mut Value) {
-    use super::editor::merge_json;
+    use crate::json_merge::merge_json;
     let mut system = json!({"override":null,"append":null});
     merge_json(
         &mut system,
@@ -91,7 +91,7 @@ pub fn complete_view(value: &mut Value) {
 pub fn fields(effective: &Value) -> Vec<ConfigField> {
     let mut output = Vec::new();
     walk(effective, &mut Vec::new(), None, &mut output);
-    super::parameters::append_fields(effective, &mut output);
+    crate::parameters::append_fields(effective, &mut output);
     output
 }
 
@@ -288,12 +288,12 @@ fn walk(
 ) {
     // 动态插件配置由插件声明字段后补入；目录扫描阶段不猜测 api_key/provider 等语义。
     if path.first().is_some_and(|part| part == "plugins")
-        && path.get(1).is_some_and(|name| super::is_plugin_key(name))
+        && path.get(1).is_some_and(|name| crate::model::is_plugin_key(name))
     {
         return;
     }
     let api = if path.len() == 2 && path[0] == "providers" {
-        value.get("api").and_then(super::parameters::protocol)
+        value.get("api").and_then(crate::parameters::protocol)
     } else {
         api
     };

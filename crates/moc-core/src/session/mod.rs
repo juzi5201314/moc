@@ -3,7 +3,7 @@
 mod archive;
 pub mod entries;
 mod history_cache;
-pub mod lock;
+pub use moc_shared::lock;
 pub(crate) mod log;
 pub mod maintenance;
 pub(crate) mod search;

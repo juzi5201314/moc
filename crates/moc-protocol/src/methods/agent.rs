@@ -2,11 +2,11 @@
 
 use crate::method::{ClientRequest, Method};
 use crate::{FinishReason, Message};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// 子代理的运行状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {
     Queued,
@@ -20,7 +20,8 @@ pub enum AgentStatus {
 }
 
 /// 子代理或会话进入可恢复挂起态的具体原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SuspendReasonKind {
     /// 上游 429 / 并发或速率限制触发限流挂起。
@@ -40,7 +41,8 @@ pub enum SuspendReasonKind {
 }
 
 /// 子代理信息；`id` 直接使用持久化子会话 ID。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentInfo {
     pub id: String,
@@ -68,7 +70,8 @@ pub struct AgentInfo {
 }
 
 /// 一次代理间消息投递的结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentMessageOutcome {
     /// 目标正在运行，消息进入其收件箱，将在下一个轮边界注入。
@@ -80,7 +83,8 @@ pub enum AgentMessageOutcome {
 }
 
 /// 一条代理间消息的来源元信息；随消息条目持久化。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentMessageMeta {
     pub from_id: String,
@@ -90,7 +94,8 @@ pub struct AgentMessageMeta {
 }
 
 /// 子代理终态结果的来源；完整报告只供前端展示，模型仍消费原有结果提醒。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentResultMeta {
     pub agent_id: String,
@@ -99,7 +104,8 @@ pub struct AgentResultMeta {
 }
 
 /// 单个目标的投递回执。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentMessageReceipt {
     pub agent_id: String,
@@ -113,7 +119,8 @@ pub struct AgentMessageReceipt {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentMessage;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentMessageParams {
     /// 调用方会话 ID。
@@ -126,7 +133,8 @@ pub struct AgentMessageParams {
     pub from_user: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentMessageResult {
     /// 每个目标一条，按解析顺序。
@@ -134,7 +142,8 @@ pub struct AgentMessageResult {
 }
 
 /// 运行中 `wait_agent` 的进度行（`session/update` 的 `tool_progress` 使用）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolProgressRow {
     pub agent_id: String,
@@ -160,7 +169,8 @@ pub struct ToolProgressRow {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentSpawn;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentSpawnParams {
     /// 调用方会话 ID。
@@ -172,7 +182,8 @@ pub struct AgentSpawnParams {
     pub role: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentSpawnResult {
     pub agent: AgentInfo,
@@ -182,7 +193,8 @@ pub struct AgentSpawnResult {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentList;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentListParams {
     /// 调用方会话 ID。
@@ -190,14 +202,16 @@ pub struct AgentListParams {
 }
 
 /// 当前调用方可派发的固定角色；定义归配置所有，不向客户端开放覆盖。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentRole {
     pub name: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentListResult {
     pub agents: Vec<AgentInfo>,
@@ -208,7 +222,8 @@ pub struct AgentListResult {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentStop;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentStopParams {
     /// 调用方会话 ID。
@@ -218,7 +233,8 @@ pub struct AgentStopParams {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentStopResult {
     pub stopped: bool,
@@ -229,7 +245,8 @@ pub struct AgentStopResult {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentRetry;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentRetryParams {
     /// 父会话 ID。
@@ -238,7 +255,8 @@ pub struct AgentRetryParams {
     pub agent_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentRetryResult {
     pub agent: AgentInfo,
@@ -248,7 +266,8 @@ pub struct AgentRetryResult {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentWait;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentWaitParams {
     /// 调用方会话 ID。
@@ -262,7 +281,8 @@ pub struct AgentWaitParams {
 }
 
 /// 子代理工具调用进度事件。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentProgressEvent {
     ToolStarted,
@@ -270,7 +290,8 @@ pub enum AgentProgressEvent {
 }
 
 /// wait_agent 返回给主代理的当前工具活动。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentActivitySnapshot {
     pub tool: String,
@@ -280,7 +301,8 @@ pub struct AgentActivitySnapshot {
 }
 
 /// 子代理最近一次可观测进展及距今时间。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentProgressSnapshot {
     pub event: AgentProgressEvent,
@@ -290,7 +312,8 @@ pub struct AgentProgressSnapshot {
 }
 
 /// 单个被等待代理的快照。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentWaitEntry {
     pub id: String,
@@ -311,7 +334,8 @@ pub struct AgentWaitEntry {
     pub last_progress: Option<AgentProgressSnapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentWaitResult {
     /// 本次等待覆盖的全部代理快照（按解析顺序）。

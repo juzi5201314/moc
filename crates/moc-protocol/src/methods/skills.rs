@@ -1,11 +1,11 @@
 //! 技能目录查询与摘要维护：独立请求，不创建会话或追加聊天历史。
 
 use crate::method::{ClientRequest, Method, ServerNotification};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// 读取已有会话或草稿工作区的技能目录，不创建会话。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SkillsListParams {
     #[serde(default)]
@@ -14,7 +14,8 @@ pub struct SkillsListParams {
     pub cwd: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SkillInfo {
     pub name: String,
     pub description: String,
@@ -26,7 +27,8 @@ pub struct SkillInfo {
     pub loaded: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SkillsListResult {
     pub skills: Vec<SkillInfo>,
 }
@@ -41,7 +43,8 @@ impl Method for SkillsList {
 }
 impl ClientRequest for SkillsList {}
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SkillsCompactAction {
     #[default]
@@ -64,7 +67,8 @@ impl SkillsCompactAction {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SkillsCompactParams {
     /// 已有会话使用其模型与目录；留空时只使用草稿参数，不创建会话。
@@ -78,7 +82,8 @@ pub struct SkillsCompactParams {
     pub action: SkillsCompactAction,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SkillsCompactResult {
     pub compressed: usize,
     pub skipped: usize,

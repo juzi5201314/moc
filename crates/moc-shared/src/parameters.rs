@@ -12,8 +12,8 @@ use moc_llm::{Protocol, ReasoningSummary, ThinkingWire};
 use moc_protocol::{ChoiceOption, ConfigField, FieldKind};
 use serde_json::{Map, Value};
 
-use super::model::ThinkingLevel;
 use crate::CoreError;
+use crate::model::ThinkingLevel;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -291,12 +291,12 @@ impl Kind {
     }
 }
 
-pub(super) fn protocol(value: &Value) -> Option<Protocol> {
+pub fn protocol(value: &Value) -> Option<Protocol> {
     serde_json::from_value(value.clone()).ok()
 }
 
 /// 不补值到文档：未配置的字段仍有独立入口，清空后回到供应商／上层默认。
-pub(super) fn append_fields(effective: &Value, output: &mut Vec<ConfigField>) {
+pub fn append_fields(effective: &Value, output: &mut Vec<ConfigField>) {
     let Some(providers) = effective.get("providers").and_then(Value::as_object) else {
         return;
     };
@@ -369,7 +369,7 @@ fn append(
     }
 }
 
-pub(crate) fn get<'a>(body: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+pub fn get<'a>(body: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     let mut segments = path.split('.');
     let mut value = body.get(segments.next()?)?;
     for segment in segments {
@@ -378,7 +378,7 @@ pub(crate) fn get<'a>(body: &'a Map<String, Value>, path: &str) -> Option<&'a Va
     Some(value)
 }
 
-pub(super) fn validate(
+pub fn validate(
     api: Protocol,
     body: &Map<String, Value>,
     label: &str,
@@ -444,19 +444,19 @@ pub(super) fn validate(
 }
 
 /// 模型覆盖逐层合并对象、整体替换数组，保留供应商中未覆盖的同级字段。
-pub(super) fn merge_body(
+pub fn merge_body(
     provider: &Map<String, Value>,
     model: &Map<String, Value>,
 ) -> Map<String, Value> {
     let mut merged = Value::Object(provider.clone());
-    super::editor::merge_json(&mut merged, Value::Object(model.clone()));
+    crate::json_merge::merge_json(&mut merged, Value::Object(model.clone()));
     match merged {
         Value::Object(object) => object,
         _ => unreachable!("合并两个对象仍为对象"),
     }
 }
 
-pub(crate) fn summary(api: Protocol, body: &Map<String, Value>) -> ReasoningSummary {
+pub fn summary(api: Protocol, body: &Map<String, Value>) -> ReasoningSummary {
     if api == Protocol::GeminiGenerateContent {
         return match get(body, "generationConfig.thinkingConfig.includeThoughts")
             .and_then(Value::as_bool)
@@ -479,7 +479,7 @@ pub(crate) fn summary(api: Protocol, body: &Map<String, Value>) -> ReasoningSumm
         .unwrap_or(ReasoningSummary::Auto)
 }
 
-pub(super) fn default_effort(
+pub fn default_effort(
     api: Protocol,
     body: &Map<String, Value>,
     wire: &ThinkingWire,
@@ -522,8 +522,8 @@ mod tests {
             "anthropic":{"api":"anthropic_messages","models":{"m":{}}},
             "gemini":{"api":"gemini_generate_content","models":{"m":{}}}
         }});
-        super::super::catalog::complete_view(&mut effective);
-        let fields = super::super::catalog::fields(&effective);
+        crate::catalog::complete_view(&mut effective);
+        let fields = crate::catalog::fields(&effective);
         for (id, name) in [
             ("chat", "frequency_penalty"),
             ("responses", "reasoning.summary"),

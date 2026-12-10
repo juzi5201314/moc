@@ -233,7 +233,7 @@ pub fn blocks_from_entries_with_children(
 /// `@` 附件注入块还原成 chip 标记：`[file path]` / `[dir path]`，按路径引用的文件是
 /// `[#name path]`；图片标签块返回空串——紧随其后的图片块自己显示为 `[image#N]`。
 fn attachment_marker(text: &str) -> Option<String> {
-    let attachment = moc_core::resources::attach::parse_attachment(text)?;
+    let attachment = moc_shared::attach::parse_attachment(text)?;
     Some(match (attachment.path, attachment.reference) {
         (None, _) => String::new(),
         (Some(path), Some(reference)) => format!("[{reference} {path}]"),

@@ -1,13 +1,13 @@
 //! WebUI 的进程内 JSON 端点：数据只在 `moc web` 进程里现取（procstats 环形
 //! 缓冲、特性注册表、平台探测、工具报告），不进 JSON-RPC 协议表。端点均受令牌保护。
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use moc_core::tools::report::read_report_month;
 use moc_protocol::features::{FEATURES, FeatureFlag, FlagToggle};
 use serde::{Deserialize, Serialize};
 
@@ -23,9 +23,8 @@ pub(crate) async fn reports(
     State(state): State<AppState>,
     Query(query): Query<ReportsQuery>,
 ) -> Response {
-    let home = state.core.config_home();
-    match tokio::task::spawn_blocking(move || read_report_month(&home, query.month.as_deref()))
-        .await
+    let core = Arc::clone(&state.core);
+    match tokio::task::spawn_blocking(move || core.read_report_month(query.month.as_deref())).await
     {
         Ok(Ok(report)) => ([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response(),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidInput => {
@@ -119,7 +118,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         },
-        tokio::task::spawn_blocking(moc_core::browser_probe),
+        tokio::task::spawn_blocking(moc_shared::browser_dto::probe_report),
     );
     let browser = match probe.ok() {
         Some(report) => match report.resolved {
@@ -151,7 +150,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
         },
     };
     Json(DoctorInfo {
-        version: moc_core::VERSION,
+        version: moc_shared::version(),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         config_home: state.core.config_home().display().to_string(),
@@ -165,7 +164,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
     })
 }
 
-/// `/procstats.json`：`moc_core::procstats` 环形缓冲的窗口快照。
+/// `/procstats.json`：`moc_shared::procstats` 环形缓冲的窗口快照。
 /// `at` 是 Instant（不可序列化），转成距查询时刻的毫秒数下发。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,7 +188,7 @@ pub struct ProcSample {
 
 pub async fn procstats() -> Json<ProcStatsResponse> {
     let now = Instant::now();
-    let samples = moc_core::procstats::samples()
+    let samples = moc_shared::procstats::samples()
         .iter()
         .map(|sample| ProcSample {
             age_ms: now.saturating_duration_since(sample.at).as_millis() as u64,
@@ -202,8 +201,8 @@ pub async fn procstats() -> Json<ProcStatsResponse> {
         })
         .collect();
     Json(ProcStatsResponse {
-        interval_secs: moc_core::procstats::INTERVAL.as_secs(),
-        window_secs: moc_core::procstats::WINDOW_SECS,
+        interval_secs: moc_shared::procstats::INTERVAL.as_secs(),
+        window_secs: moc_shared::procstats::WINDOW_SECS,
         samples,
     })
 }

@@ -31,7 +31,6 @@
 //! 「即时」仅指不排在出站队列后面。取消操作是幂等的：获准时若没有进行中的提示，
 //! 返回 `cancelled = false` 且整体成功。
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::method::{ClientRequest, Method};
@@ -41,7 +40,8 @@ use crate::{FinishReason, ImageDetail, ImageSource, Message, Usage};
 ///
 /// 模式与 [`super::session::SessionEngine`] 引擎是两个正交轴：引擎决定交互
 /// 形态且会话级锁定，模式只收紧本次提示的执行许可，不落库、不推送变更事件。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PromptMode {
     /// 只读问答：写工具与执行工具在本次提示内全部拒绝。
@@ -70,7 +70,8 @@ pub struct SessionCancel;
 pub struct SessionPause;
 
 /// `session/prompt` 的参数。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PromptParams {
     /// 目标会话。
@@ -98,7 +99,8 @@ pub struct PromptParams {
 }
 
 /// `session/retry` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionRetryParams {
     /// 目标会话；必须已经加载且当前没有进行中的提示。
@@ -106,7 +108,8 @@ pub struct SessionRetryParams {
 }
 
 /// 一段用户输入。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InputPart {
     /// 文本。
@@ -133,7 +136,8 @@ pub enum InputPart {
 }
 
 /// 一次提示的终态。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PromptResult {
     /// 会话 ID。
@@ -149,7 +153,8 @@ pub struct PromptResult {
 }
 
 /// `session/cancel` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionCancelParams {
     /// 目标会话。
@@ -160,7 +165,8 @@ pub struct SessionCancelParams {
 }
 
 /// `session/cancel` 的结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionCancelResult {
     /// 是否真的取消了进行中的提示。
@@ -168,7 +174,8 @@ pub struct SessionCancelResult {
 }
 
 /// `session/pause` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionPauseParams {
     /// 目标会话 ID。
@@ -176,7 +183,8 @@ pub struct SessionPauseParams {
 }
 
 /// `session/pause` 的结果。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionPauseResult {
     /// 主会话是否有进行中的提示被休眠挂起。

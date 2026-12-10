@@ -23,7 +23,7 @@ pub(super) fn monitor_lines(width: usize, theme: &Theme) -> Vec<Line<'static>> {
             dim,
         ))];
     }
-    let samples = moc_core::procstats::samples();
+    let samples = moc_shared::procstats::samples();
     if samples.len() < 2 {
         return vec![Line::from(Span::styled(
             t!("tui.monitor.sampling").into_owned(),
@@ -31,7 +31,7 @@ pub(super) fn monitor_lines(width: usize, theme: &Theme) -> Vec<Line<'static>> {
         ))];
     }
     let now = Instant::now();
-    let window = Duration::from_secs(moc_core::procstats::WINDOW_SECS);
+    let window = Duration::from_secs(moc_shared::procstats::WINDOW_SECS);
     let latest = *samples.last().expect("samples 已判非空");
 
     let row = |label: &str,
@@ -61,15 +61,15 @@ pub(super) fn monitor_lines(width: usize, theme: &Theme) -> Vec<Line<'static>> {
             .fold((0.0, 0.0f64), |(sum, peak), (_, v)| (sum + v, peak.max(*v)));
         (sum / points.len().max(1) as f64, peak)
     };
-    let instant = |field: fn(&moc_core::procstats::Sample) -> f64| -> Vec<(Instant, f64)> {
+    let instant = |field: fn(&moc_shared::procstats::Sample) -> f64| -> Vec<(Instant, f64)> {
         samples.iter().map(|s| (s.at, field(s))).collect()
     };
     let rate_line = |label: &str,
                      color: Color,
-                     field: fn(&moc_core::procstats::Sample) -> u64,
+                     field: fn(&moc_shared::procstats::Sample) -> u64,
                      total: u64|
      -> Line<'static> {
-        let points = moc_core::procstats::rates(&samples, field);
+        let points = moc_shared::procstats::rates(&samples, field);
         let current = points.last().map(|(_, rate)| *rate).unwrap_or(0.0);
         row(
             label,

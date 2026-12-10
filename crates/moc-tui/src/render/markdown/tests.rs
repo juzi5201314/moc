@@ -5,7 +5,7 @@ use crate::render::image::layout as image_layout;
 use crate::render::markdown::resources::file_key;
 use crate::render::markdown::resources::file_url_path;
 use crate::render::markdown::resources::percent_decode;
-use moc_core::chart;
+use moc_chart as chart;
 use std::path::PathBuf;
 
 use crate::render::graphics::{CellPixels, GraphicsProto};

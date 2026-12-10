@@ -416,7 +416,7 @@ impl SettingsPanel {
     /// 登记可选模型并按已知模型家族与供应商协议补全初始能力；会话模型仍由用户在模型选择器中选择。
     pub(super) fn insert_model(&mut self, provider: &str, id: &str) -> anyhow::Result<()> {
         let api = self.effective["providers"][provider]["api"].as_str();
-        let entry = moc_core::config::presets::model_entry_for_id_and_api(id, api);
+        let entry = moc_shared::presets::model_entry_for_id_and_api(id, api);
         self.insert_model_entry(provider, id, entry)
     }
 

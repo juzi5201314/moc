@@ -8,7 +8,7 @@ use super::TABLE_COLUMN_GAP;
 use super::TABLE_COLUMN_TOKEN_MAX;
 use super::TableAcc;
 use crate::theme::Theme;
-use moc_core::chart::RawTable;
+use moc_chart::RawTable;
 use pulldown_cmark::Alignment;
 use ratatui::style::Modifier;
 use ratatui::style::Style;

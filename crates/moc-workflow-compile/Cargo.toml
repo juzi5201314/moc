@@ -1,0 +1,19 @@
+[package]
+name = "moc-workflow-compile"
+version = "0.1.0"
+edition = "2024"
+authors = ["soeur@soeur.dev@gmail.com"]
+
+# 无文档测试；避免 cargo test --workspace 对零用例库重复跑 rustdoc。
+[lib]
+doctest = false
+
+[dependencies]
+# 关闭 oxc_parser 默认的 regular_expression 特性，剔除未使用的 oxc_regular_expression 编译。
+oxc_allocator = "=0.96.0"
+oxc_ast = "=0.96.0"
+oxc_parser = { version = "=0.96.0", default-features = false }
+oxc_semantic = "=0.96.0"
+oxc_span = "=0.96.0"
+serde.workspace = true
+serde_json.workspace = true

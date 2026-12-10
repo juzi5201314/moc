@@ -92,7 +92,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
     })
     .expect("construct core");
     let (core_side, frontend_side) = transport::duplex(64 * 1024);
-    let server = Server::with_options((*core).clone(), ServerOptions::default());
+    let server = core.server(ServerOptions::default());
     let connection = server.spawn(core_side);
     let updates = Arc::new(Mutex::new(Vec::new()));
     let update_sink = Arc::clone(&updates);
@@ -387,7 +387,7 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
     })
     .expect("construct core");
     let (core_side, frontend_side) = transport::duplex(64 * 1024);
-    let server = Server::with_options((*core).clone(), ServerOptions::default());
+    let server = core.server(ServerOptions::default());
     let connection = server.spawn(core_side);
     let updates = Arc::new(Mutex::new(Vec::new()));
     let update_sink = Arc::clone(&updates);
@@ -654,7 +654,7 @@ async fn prompt_keeps_arguments_when_tool_name_precedes_call_id() {
     })
     .expect("construct core");
     let (core_side, frontend_side) = transport::duplex(64 * 1024);
-    let server = Server::with_options((*core).clone(), ServerOptions::default());
+    let server = core.server(ServerOptions::default());
     let connection = server.spawn(core_side);
     let updates = Arc::new(Mutex::new(Vec::new()));
     let update_sink = Arc::clone(&updates);

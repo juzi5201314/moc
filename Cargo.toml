@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-tok", "crates/moc-tui", "crates/moc-web"]
+members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workflow-compile", "crates/moc-workspace-hack"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -11,7 +11,9 @@ serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 serde_yaml = "0.9"
 semver = "1"
 sha2 = "0.10"
-reqwest = { version = "0.13.5", features = ["stream", "json", "gzip", "multipart"] }
+# TLS 走 rustls + ring，免除 aws-lc-sys 的数百个 C/ASM 文件编译与 nasm 系统依赖。
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "charset", "http2", "system-proxy", "stream", "json", "gzip", "multipart"] }
+rustls = { version = "0.23.45", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 thiserror = { version = "2.0.21" }
 anyhow = { version = "1.0.104" }
 clap = { version = "4.5", features = ["derive"] }
@@ -61,8 +63,17 @@ rquickjs = { version = "=0.14.0", features = ["loader"] }
 moc-i18n = { path = "crates/moc-i18n" }
 # 多家族离线分词计数：内嵌 zstd 压缩词表（OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
 moc-tok = { path = "crates/moc-tok" }
-# 图像编解码（moc-llm / moc-tui / moc-web 统一 feature 集合，避免切换 -p 重编）
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "color_quant", "avif"] }
+# 纯文本表格→图表语义规划层（零外部依赖）
+moc-chart = { path = "crates/moc-chart" }
+# 前端与核心共用的轻量运行时基础库与宿主契约（打破前端与 moc-core 串行编译依赖）
+moc-shared = { path = "crates/moc-shared" }
+# 独立 workflow TS 静态分析与降级编译器（隔离 oxc_* 依赖）
+moc-workflow-compile = { path = "crates/moc-workflow-compile" }
+# 工作区内部特征统一占位库（零新外部依赖，消除切换 -p / build / test 的级联重编）
+moc-workspace-hack = { path = "crates/moc-workspace-hack" }
+# 图像编解码（moc-llm / moc-browser / moc-tui / moc-web 统一 feature 集合；AVIF 仅 moc-web 直接走 ravif，避免 rav1e 阻塞关键路径）
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "color_quant"] }
+ravif = { version = "0.13.0", default-features = false }
 png = "0.18.1"
 gif = "0.14.2"
 webpx = { version = "0.4", features = ["animation"] }
@@ -71,17 +82,17 @@ trash = "=5.2.9"
 # 复用 Cargo.lock 已有版本供 moc-browser 的 CDP WebSocket 传输使用。
 tokio-tungstenite = "0.29.0"
 
-# 测试/开发构建只需要行号，不需要完整 DWARF：
-# 完整调试信息会让单个集成测试二进制达到 0.4–0.65GB，
-# 多个目标并行链接时峰值内存被放大。
+# 测试/开发构建仅需文件与行号栈帧（line-tables-only），避免 debug=1(limited) 生成
+# 200MiB+ 类型/变量 DWARF 信息（.debug_str/.debug_info），大幅压低代码生成、链接耗时与峰值内存。
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
 
-# 优化 proc-macro 与 build.rs（serde_derive、schemars_derive、moc-i18n/moc-web 构建脚本），显著加速增量展开。
+# proc-macro 与 build.rs 去除调试信息并采用轻度优化（opt-level=1），平衡宏编译耗时与展开速度。
 [profile.dev.build-override]
-opt-level = 2
+opt-level = 1
+debug = false
 
-# 工作区自身 moc-* 保留 debug = 1 行号，外部依赖去除 DWARF 调试信息以加速代码生成与链接并降低峰值内存。
+# 工作区自身 moc-* 保留行号表，外部依赖去除 DWARF 调试信息以加速代码生成与链接并降低峰值内存。
 [profile.dev.package."*"]
 debug = false
 
@@ -110,9 +121,14 @@ opt-level = 2
 opt-level = 2
 
 [profile.test]
-debug = 1
+debug = "line-tables-only"
 
-# 发布产物不带符号表：`moc` 的 strip 前后差约 15.8MB，
+# 发布产物保持全局 opt-level = 3（Cargo 默认）并去除符号表：`moc` 的 strip 前后差约 15.8MB，
 # 而崩溃栈本来就不靠内嵌符号表还原。
 [profile.release]
 strip = true
+
+# release 构建脚本与 proc-macro 开启优化且不生成调试信息，防止 moc-web build.rs 中的 zstd-sys 在 -O0 下慢速压缩。
+[profile.release.build-override]
+opt-level = 2
+debug = false

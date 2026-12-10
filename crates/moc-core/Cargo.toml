@@ -9,14 +9,18 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
+moc-workspace-hack.workspace = true
 moc-browser = { path = "../moc-browser" }
+moc-chart.workspace = true
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }
 moc-mcp = { path = "../moc-mcp" }
 moc-plugin = { path = "../moc-plugin" }
 moc-protocol = { path = "../moc-protocol" }
 moc-ptc-protocol = { path = "../moc-ptc-protocol" }
+moc-shared.workspace = true
 moc-tok.workspace = true
+moc-workflow-compile.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
@@ -56,13 +60,6 @@ aho-corasick = "1"
 xxhash-rust.workspace = true
 brush-parser.workspace = true
 jsonschema = { version = "0.60.2", default-features = false }
-oxc_parser = "=0.96.0"
-oxc_ast = "=0.96.0"
-oxc_semantic = "=0.96.0"
-oxc_span = "=0.96.0"
-oxc_ast_visit = "=0.96.0"
-oxc_allocator = "=0.96.0"
-sysinfo = { version = "=0.40.0", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

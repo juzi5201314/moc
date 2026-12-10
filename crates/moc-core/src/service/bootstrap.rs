@@ -39,9 +39,125 @@ impl CoreServer {
         (frontend_side, connection)
     }
 
+    /// 在已有 duplex 流上拉起服务端连接，避免集成测试跨 crate 重新单态化 `Server<Core>`。
+    #[inline(never)]
+    pub fn spawn(&self, stream: tokio::io::DuplexStream) -> moc_protocol::ServerConnection {
+        self.server.spawn(stream)
+    }
+
+    /// 以类型擦除句柄形式交付给解耦后的前端。
+    pub fn into_handle(self) -> moc_shared::host::CoreServerHandle {
+        moc_shared::host::CoreServerHandle::new(Arc::new(self))
+    }
+
     /// 取消本服务端的全部连接，保持协议层原有的收尾语义。
     pub fn shutdown(&self) {
         self.server.shutdown();
+    }
+}
+
+impl moc_shared::host::CoreServerOps for CoreServer {
+    fn connect(&self, capacity: usize) -> (tokio::io::DuplexStream, moc_protocol::ServerConnection) {
+        CoreServer::connect(self, capacity)
+    }
+
+    fn shutdown(&self) {
+        CoreServer::shutdown(self);
+    }
+}
+
+impl moc_shared::host::AcpHost for Core {
+    fn server(&self, options: moc_protocol::ServerOptions) -> moc_shared::host::CoreServerHandle {
+        Core::server(self, options).into_handle()
+    }
+}
+
+impl moc_shared::host::TuiHost for Core {
+    fn config_home(&self) -> PathBuf {
+        Core::config_home(self)
+    }
+
+    fn sandbox_support(&self) -> crate::sandbox::SandboxSupport {
+        Core::sandbox_support(self)
+    }
+
+    fn server(&self, options: moc_protocol::ServerOptions) -> moc_shared::host::CoreServerHandle {
+        Core::server(self, options).into_handle()
+    }
+}
+
+impl moc_shared::host::WebHost for Core {
+    fn config_home(&self) -> PathBuf {
+        Core::config_home(self)
+    }
+
+    fn features(&self) -> moc_protocol::features::FeatureStates {
+        Core::features(self)
+    }
+
+    fn sandbox_support(&self) -> crate::sandbox::SandboxSupport {
+        Core::sandbox_support(self)
+    }
+
+    fn llm_client(&self) -> moc_llm::Client {
+        Core::llm_client(self)
+    }
+
+    fn browser_manager(&self) -> Arc<moc_browser::BrowserManager> {
+        Core::browser_manager(self)
+    }
+
+    fn server(&self, options: moc_protocol::ServerOptions) -> moc_shared::host::CoreServerHandle {
+        Core::server(self, options).into_handle()
+    }
+
+    fn session_uploads_dir<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
+        Box::pin(Core::session_uploads_dir(self, session_id))
+    }
+
+    fn root_session_id<'a>(&'a self, session_id: &'a str) -> moc_shared::host::BoxFuture<'a, String> {
+        Box::pin(Core::root_session_id(self, session_id))
+    }
+
+    fn session_browser_config<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, moc_browser::BrowserConfig> {
+        Box::pin(Core::session_browser_config(self, session_id))
+    }
+
+    fn available_image_models(&self) -> Vec<moc_shared::host::WebImageModel> {
+        self.config_snapshot()
+            .available_image_models()
+            .into_iter()
+            .map(|m| moc_shared::host::WebImageModel {
+                id: m.id,
+                provider_id: m.provider_id,
+                model_id: m.model_id,
+                llm: m.llm,
+            })
+            .collect()
+    }
+
+    fn resolve_image_model(&self, selector: &str) -> Result<moc_shared::host::WebImageModel, String> {
+        self.config_snapshot()
+            .resolve_image_model(selector)
+            .map(|m| moc_shared::host::WebImageModel {
+                id: m.id,
+                provider_id: m.provider_id,
+                model_id: m.model_id,
+                llm: m.llm,
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn read_report_month(&self, month: Option<&str>) -> std::io::Result<serde_json::Value> {
+        let home = self.config_home();
+        let report = crate::tools::report::read_report_month(&home, month)?;
+        serde_json::to_value(report).map_err(std::io::Error::other)
     }
 }
 
@@ -224,6 +340,7 @@ impl Core {
         config: CoreConfig,
         sandbox_support: crate::sandbox::SandboxSupport,
     ) -> anyhow::Result<Arc<Self>> {
+        crate::sandbox::register_detector();
         let mut resolved = ResolvedConfig::load(&config)?;
         // 进程级语言初始化由前端入口（moc-cli）在启动 Core 后调用，避免库构造在并发测试中竞争全局 locale。
         if resolved.sandbox.default_mode != moc_protocol::SessionPermission::Full

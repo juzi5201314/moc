@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 async fn connect(core: &Arc<Core>, frontend: &str) -> (ClientHandle, ServerConnection) {
     let (server_side, client_side) = transport::duplex(65536);
-    let server = Server::new((**core).clone());
+    let server = core.server(moc_protocol::ServerOptions::default());
     let connection = server.spawn(server_side);
     let (client, _) = ClientBuilder::new(ClientInfo {
         name: frontend.into(),

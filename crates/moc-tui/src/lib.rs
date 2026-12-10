@@ -40,4 +40,6 @@ pub use event::{TuiOptions, run};
 pub use transcript::DetailLevel;
 
 /// 前端产品版本（与 CLI、自更新及握手保持一致）。
-pub const VERSION: &str = moc_core::VERSION;
+pub fn version() -> &'static str {
+    moc_shared::version()
+}

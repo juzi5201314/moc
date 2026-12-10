@@ -18,7 +18,7 @@ use crate::render::overlay;
 use crate::render::wrap::{clip_line, str_width, truncate, wrap_text};
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyModifiers};
-use moc_core::config::presets::PROVIDER_PRESETS;
+use moc_shared::presets::PROVIDER_PRESETS;
 use moc_i18n::t;
 use ratatui::Frame;
 use ratatui::layout::Rect;

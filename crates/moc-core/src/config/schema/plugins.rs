@@ -33,29 +33,7 @@ pub struct PluginsConfig {
     pub configs: BTreeMap<String, toml::Value>,
 }
 
-/// `[plugins]` 下由宿主占用的键；插件名不得与这些键冲突。
-pub const HOST_PLUGIN_KEYS: &[&str] = &[
-    "enabled",
-    "user",
-    "project",
-    "dirs",
-    "disable",
-    "max_plugins",
-    "memory_limit_bytes",
-    "load_timeout_ms",
-    "call_timeout_ms",
-    "max_prompt_chars",
-];
-
-/// 判断一个动态键是否可作为插件名。
-pub fn is_plugin_key(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_lowercase()
-        && name.bytes().all(|character| {
-            character.is_ascii_lowercase() || character.is_ascii_digit() || character == b'-'
-        })
-        && !HOST_PLUGIN_KEYS.contains(&name)
-}
+pub use moc_shared::model::{HOST_PLUGIN_KEYS, is_plugin_key};
 
 impl Default for PluginsConfig {
     fn default() -> Self {

@@ -7,35 +7,34 @@
 #[cfg(test)]
 extern crate self as moc_core;
 
-/// 所有前端与自更新共用的产品版本；发布构建由校验过的 Git tag 注入。
-/// Cargo 会跟踪 option_env! 的环境变量变化，本地构建使用 core 包版本。
-pub const VERSION: &str = match option_env!("MOC_RELEASE_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
+/// 所有前端与自更新共用的产品版本；发布构建由 `moc-cli` 在入口处注入。
+/// 核心库不再直接读取 `option_env!("MOC_RELEASE_VERSION")`，避免新 tag 触发全量重编。
+pub fn version() -> &'static str {
+    moc_shared::version()
+}
 
 pub(crate) mod agents;
-pub mod chart;
+pub use moc_chart as chart;
 pub mod clm;
 pub mod compact;
 mod concurrency;
 pub mod config;
-mod error;
+pub use moc_shared::error;
 pub mod fs;
 pub(crate) mod goal;
 pub mod hashline;
-pub mod i18n;
+pub use moc_shared::i18n;
 pub mod ids;
 pub mod limits;
-pub mod logging;
-pub mod memory;
-mod paths;
-pub mod procstats;
+pub use moc_shared::logging;
+pub use moc_shared::memory;
+pub(crate) use moc_shared::paths;
+pub use moc_shared::procstats;
 pub mod resources;
 pub mod sandbox;
 pub mod service;
 pub mod session;
-pub mod shell;
+pub use moc_shared::shell;
 pub mod skills;
 pub mod system_prompt;
 mod tips;
@@ -46,8 +45,8 @@ pub use service::{Core, CoreServer};
 
 pub use config::model::{ModelCapabilities, ResolvedModel, ThinkingLevel};
 pub use config::{ResolvedConfig, resolve_models};
-pub use error::CoreError;
-pub use service::browser_api::{
+pub use moc_shared::CoreError;
+pub use moc_shared::browser_dto::{
     map_action_hint as browser_action_hint_dto, map_state_snapshot as browser_state_dto,
     probe_report as browser_probe,
 };

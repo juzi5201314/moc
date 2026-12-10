@@ -105,7 +105,7 @@ pub fn report(app: &App) -> String {
         .into_owned(),
     );
 
-    let browser = moc_core::browser_probe();
+    let browser = moc_shared::browser_dto::probe_report();
     match browser.resolved {
         Some(resolved) => {
             let ver = resolved

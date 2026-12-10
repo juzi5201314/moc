@@ -4,6 +4,7 @@ use crate::event::modal_key::handle_modal_key;
 use crate::event::mouse::handle_mouse_with_connection;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyModifiers;
+use moc_core::Core;
 use moc_protocol::InputPart;
 use moc_protocol::SessionLoad;
 use moc_protocol::SessionLoadParams;

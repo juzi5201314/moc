@@ -150,7 +150,7 @@ pub fn resolve_explicit(
     }
     let has_separator = trimmed.contains('/') || trimmed.contains('\\') || trimmed.starts_with('~');
     let program = if has_separator {
-        let expanded = crate::config::expand_user_path(trimmed);
+        let expanded = crate::paths::expand_user_path(trimmed);
         validate_shell_file(&expanded)?;
         expanded
     } else {
@@ -775,7 +775,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 #[cfg(unix)]
-pub(crate) fn find_in_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+pub fn find_in_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let path = path?;
     std::env::split_paths(path)
         .map(|directory| directory.join(name))

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use moc_core::Core;
+use moc_shared::host::TuiHost;
 use moc_i18n::t;
 use moc_protocol::{
     ClientBuilder, ClientHandle, ClientInfo, RpcError, ServerConnection, ServerOptions,
@@ -295,7 +295,7 @@ impl EmbeddedConnection {
 
 /// 建立内嵌连接并注册全部处理器。
 pub async fn connect_embedded(
-    core: Arc<Core>,
+    core: Arc<dyn TuiHost>,
     events: UnboundedSender<AppEvent>,
 ) -> anyhow::Result<EmbeddedConnection> {
     let (update_tx, update_rx) = channel(256);
@@ -305,7 +305,7 @@ pub async fn connect_embedded(
 
     let builder = ClientBuilder::new(ClientInfo {
         name: "moc-tui".into(),
-        version: moc_core::VERSION.into(),
+        version: moc_shared::version().into(),
         frontend: "tui".into(),
     })
     .capabilities(ClientCapabilities {

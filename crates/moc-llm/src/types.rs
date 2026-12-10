@@ -7,14 +7,14 @@
 use std::collections::BTreeMap;
 
 use moc_i18n::t;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::CacheConfig;
 use crate::error::LlmError;
 
 /// 消息角色。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Role {
     /// 系统提示。
     System,
@@ -76,7 +76,8 @@ macro_rules! message_content {
 /// | `Assistant` | `Text`、`Reasoning`、`ToolCall` |
 /// | `Tool` | 恰好一个 `ToolResult` |
 /// | `Custom` | `Text` |
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Message {
     /// 消息角色。
     pub role: Role,
@@ -220,7 +221,8 @@ impl Message {
 }
 
 /// 消息内容块。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ContentPart {
     /// 文本。
     Text(String),
@@ -242,7 +244,8 @@ pub enum ContentPart {
 }
 
 /// 图片来源。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ImageSource {
     /// 远端 URL。
     Url(String),
@@ -256,7 +259,8 @@ pub enum ImageSource {
 }
 
 /// 图片精度提示。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ImageDetail {
     /// 由上游自行决定。
@@ -279,7 +283,8 @@ impl ImageDetail {
 }
 
 /// 一次工具调用。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ToolCall {
     /// 调用 ID；工具结果靠它与调用配对。
     pub id: String,
@@ -319,7 +324,8 @@ impl ToolCall {
 }
 
 /// 一条工具执行结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ToolResult {
     /// 对应的 [`ToolCall::id`]。
     pub tool_call_id: String,
@@ -335,7 +341,8 @@ pub struct ToolResult {
 }
 
 /// 思维链块。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ReasoningBlock {
     /// Chat 的 `reasoning_content`；Anthropic 的 `thinking`（`signature` 原样回传）。
     Text {
@@ -360,7 +367,8 @@ pub enum ReasoningBlock {
 
 /// Responses reasoning 的持久化表示。flatten 保持既有会话的 Item JSON 可读，
 /// 本地字段独立于 raw，编码请求时只发送 raw，绝不改写 summary 或加密数据。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ReasoningItem {
     /// 原始线上对象（包括未来增加的字段）。
     #[serde(flatten)]
@@ -428,7 +436,8 @@ impl ReasoningBlock {
 }
 
 /// 工具定义。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ToolDef {
     /// 工具名。
     pub name: String,
@@ -603,7 +612,8 @@ impl ReasoningConfig {
 }
 
 /// 结束原因。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FinishReason {
     /// 自然结束。
     Stop,
@@ -676,7 +686,8 @@ impl std::fmt::Display for FinishReason {
 /// | `cached_input_tokens` | `prompt_tokens_details.cached_tokens` | `cache_read_input_tokens` | `input_tokens_details.cached_tokens` | `cachedContentTokenCount` |
 /// | `cache_creation_input_tokens` | 无 | `cache_creation_input_tokens` | 无 | 无 |
 /// | `reasoning_tokens` | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` | `thoughtsTokenCount` |
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Usage {
     /// 完整输入 token 数，含缓存命中与缓存写入部分。
     pub input_tokens: u64,

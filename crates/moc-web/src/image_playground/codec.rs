@@ -8,7 +8,6 @@ use std::io::Cursor;
 use std::num::NonZeroU64;
 
 use anyhow::Context as _;
-use image::codecs::avif::AvifEncoder;
 use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngDecoder, PngEncoder};
@@ -688,18 +687,25 @@ fn encode_apng(width: u32, height: u32, frames: &[AnimFrame]) -> anyhow::Result<
 
 fn encode_avif(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
     let rgba = img.to_rgba8();
-    let mut out = Vec::new();
-    // speed=6 在单图体积与 CPU 耗时（约 1-2s）之间取实用平衡。
-    let encoder = AvifEncoder::new_with_speed_quality(&mut out, 6, quality.clamp(1, 100));
-    encoder
-        .write_image(
-            rgba.as_raw(),
-            rgba.width(),
-            rgba.height(),
-            image::ExtendedColorType::Rgba8,
-        )
+    let pixels: Vec<ravif::RGBA8> = rgba
+        .as_raw()
+        .chunks_exact(4)
+        .map(|px| ravif::RGBA8::new(px[0], px[1], px[2], px[3]))
+        .collect();
+    let quality = f32::from(quality.clamp(1, 100));
+    // speed=6 在单图体积与 CPU 耗时（约 1-2s）之间取实用平衡，参数与原 image::codecs::avif 完全一致。
+    let encoded = ravif::Encoder::new()
+        .with_quality(quality)
+        .with_alpha_quality(quality)
+        .with_speed(6)
+        .with_bit_depth(ravif::BitDepth::Eight)
+        .encode_rgba(ravif::Img::new(
+            &pixels,
+            rgba.width() as usize,
+            rgba.height() as usize,
+        ))
         .with_context(|| t!("web.playground.codec.avif_encode").into_owned())?;
-    Ok(out)
+    Ok(encoded.avif_file)
 }
 
 fn encode_jpeg(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {

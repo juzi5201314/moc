@@ -384,7 +384,7 @@ pub fn spawn_chart_encode(
     events: tokio::sync::mpsc::UnboundedSender<AppEvent>,
     table: usize,
     image_id: u32,
-    spec: moc_core::chart::ChartSpec,
+    spec: moc_chart::ChartSpec,
     chart_layout: ChartLayout,
     proto: GraphicsProto,
     theme: &'static crate::theme::Theme,

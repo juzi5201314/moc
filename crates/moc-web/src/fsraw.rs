@@ -212,8 +212,8 @@ async fn upload_to(
     }
     drop(file);
     // 流式读 body 可能很慢：锁只在发布前获取，避免慢上传长期占住同槽路径。
-    let lock_path = moc_core::hashline::apply::resolve_commit_lock_path(&target);
-    let _commit_guards = moc_core::hashline::apply::lock_commit_paths(&lock_path, None).await;
+    let lock_path = moc_shared::commit_lock::resolve_commit_lock_path(&target);
+    let _commit_guards = moc_shared::commit_lock::lock_commit_paths(&lock_path, None).await;
     // 不覆盖发布不能使用 exists + rename；persist_noclobber 在发布时原子拒绝竞争者。
     let published = tokio::task::spawn_blocking(move || {
         if overwrite {
@@ -246,9 +246,9 @@ async fn upload_to(
     axum::Json(serde_json::json!({"path": path.to_string_lossy()})).into_response()
 }
 
-/// 路径校验：复用 core 的 `~` 展开与绝对路径要求。
-fn expand(raw: &str) -> Result<std::path::PathBuf, moc_core::fs::PathError> {
-    moc_core::fs::expand(raw)
+/// 路径校验：复用共享层的 `~` 展开与绝对路径要求。
+fn expand(raw: &str) -> Result<std::path::PathBuf, moc_shared::fs_path::PathError> {
+    moc_shared::fs_path::expand(raw)
 }
 
 /// 按扩展名的 Content-Type 小表；其余一律 octet-stream。

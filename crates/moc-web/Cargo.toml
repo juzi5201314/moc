@@ -9,11 +9,12 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
+moc-workspace-hack.workspace = true
 moc-browser = { path = "../moc-browser" }
 moc-i18n.workspace = true
-moc-core = { path = "../moc-core" }
 moc-llm = { path = "../moc-llm" }
 moc-protocol = { path = "../moc-protocol" }
+moc-shared.workspace = true
 axum = { version = "0.8", features = ["ws", "multipart"] }
 anyhow.workspace = true
 futures-util.workspace = true
@@ -31,8 +32,9 @@ libc.workspace = true
 sha2.workspace = true
 uuid.workspace = true
 trash.workspace = true
-# Image Playground 图像编解码（与 workspace image 统一 feature 集合）。
+# Image Playground 图像编解码（与 workspace image 统一 feature 集合；AVIF 走独立 ravif）。
 image.workspace = true
+ravif.workspace = true
 png.workspace = true
 gif.workspace = true
 webpx.workspace = true

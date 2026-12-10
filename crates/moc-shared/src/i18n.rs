@@ -22,7 +22,7 @@ pub fn init(language: &str) {
 }
 
 /// 记录前端上报的界面语言（BCP 47），随后按 `language` 配置重新生效。
-pub(crate) fn set_client_locale(locale: &str, language: &str) {
+pub fn set_client_locale(locale: &str, language: &str) {
     let hint = if locale.starts_with("zh") {
         HINT_ZH
     } else {
@@ -32,7 +32,7 @@ pub(crate) fn set_client_locale(locale: &str, language: &str) {
     init(language);
 }
 
-pub(crate) fn resolve(language: &str) -> &'static str {
+pub fn resolve(language: &str) -> &'static str {
     match language {
         "zh" => "zh",
         "en" => "en",
@@ -57,6 +57,6 @@ fn detect() -> &'static str {
 
 /// 尝试取翻译，整条 locale 回退链都找不到时返回 `None`（区别于 `t!` 的 `locale.key` 兜底）。
 /// 数据化查表（如配置目录）用它判断键是否存在。
-pub(crate) fn try_t(key: &str) -> Option<Cow<'static, str>> {
+pub fn try_t(key: &str) -> Option<Cow<'static, str>> {
     moc_i18n::try_t(key)
 }

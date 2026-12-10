@@ -7,13 +7,13 @@
 //! - `title` / `body` 里的文本是给用户看的，core 负责把工具名、命令、路径
 //!   等细节拼进去（协议层不做任何本地化）。
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::diff::ToolDiff;
 
 /// `session/request_permission` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRequestParams {
     /// 会话 ID。
@@ -50,7 +50,8 @@ pub struct PermissionRequestParams {
 }
 
 /// 权限请求的结构化展示详情，使 Web 等富交互前端无需解析 `body` 纯文本。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PermissionDetails {
     /// 精炼主标题（不含括号分类与命令片段，由 `category` 与 `command` 独立呈现）。
@@ -80,7 +81,8 @@ pub struct PermissionDetails {
 }
 
 /// 一个可选答案。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PermissionOption {
     /// 选项 ID，由 core 定义（如 `allow_once`）。
@@ -92,7 +94,8 @@ pub struct PermissionOption {
 }
 
 /// 选项语义分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionOptionKind {
     /// 允许这一次。
@@ -104,7 +107,8 @@ pub enum PermissionOptionKind {
 }
 
 /// `session/request_permission` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PermissionResult {
     /// 前端选中的 `PermissionOption::id`。

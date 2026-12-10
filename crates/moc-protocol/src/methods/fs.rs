@@ -4,7 +4,6 @@
 //! `fs/write_file` / `fs/create_file` / `fs/rename` / `fs/delete` 供文件管理器
 //! 与编辑器使用。路径必须是绝对路径或以 `~` 开头。
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::method::{ClientRequest, Method};
@@ -31,7 +30,8 @@ impl Method for FsListDir {
 impl ClientRequest for FsListDir {}
 
 /// `fs/list_dir` 的参数。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsListDirParams {
     /// 绝对路径或以 `~` 开头；`None` 取 core 的当前目录。
@@ -46,7 +46,8 @@ pub struct FsListDirParams {
 }
 
 /// `fs/list_dir` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsListDirResult {
     /// 规范化后的绝对路径。
@@ -64,7 +65,8 @@ pub struct FsListDirResult {
 }
 
 /// 一个目录项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsDirEntry {
     /// 条目名。
@@ -91,7 +93,8 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// 目录项类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FsEntryKind {
     Dir,
@@ -99,7 +102,8 @@ pub enum FsEntryKind {
 }
 
 /// 文件内容编码判定。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FsFileEncoding {
     Utf8,
@@ -120,7 +124,8 @@ impl Method for FsCreateDir {
 impl ClientRequest for FsCreateDir {}
 
 /// `fs/create_dir` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsCreateDirParams {
     /// 父目录：绝对路径或以 `~` 开头，必须已存在。
@@ -130,7 +135,8 @@ pub struct FsCreateDirParams {
 }
 
 /// `fs/create_dir` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsCreateDirResult {
     /// 新目录的绝对路径。
@@ -151,7 +157,8 @@ impl Method for FsReadFile {
 impl ClientRequest for FsReadFile {}
 
 /// `fs/read_file` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsReadFileParams {
     /// 绝对路径或以 `~` 开头。
@@ -163,7 +170,8 @@ pub struct FsReadFileParams {
 }
 
 /// `fs/read_file` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsReadFileResult {
     /// 规范化后的绝对路径。
@@ -196,7 +204,8 @@ impl Method for FsWriteFile {
 impl ClientRequest for FsWriteFile {}
 
 /// `fs/write_file` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsWriteFileParams {
     /// 绝对路径或以 `~` 开头；必须是已存在的普通文件。
@@ -209,7 +218,8 @@ pub struct FsWriteFileParams {
 }
 
 /// `fs/write_file` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsWriteFileResult {
     /// 规范化后的绝对路径。
@@ -235,7 +245,8 @@ impl Method for FsCreateFile {
 impl ClientRequest for FsCreateFile {}
 
 /// `fs/create_file` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsCreateFileParams {
     /// 父目录：绝对路径或以 `~` 开头，必须已存在。
@@ -245,7 +256,8 @@ pub struct FsCreateFileParams {
 }
 
 /// `fs/create_file` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsCreateFileResult {
     /// 新文件的绝对路径。
@@ -266,7 +278,8 @@ impl Method for FsRename {
 impl ClientRequest for FsRename {}
 
 /// `fs/rename` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsRenameParams {
     /// 源路径：绝对路径或以 `~` 开头。
@@ -276,7 +289,8 @@ pub struct FsRenameParams {
 }
 
 /// `fs/rename` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsRenameResult {
     /// 目标的规范化绝对路径。
@@ -297,7 +311,8 @@ impl Method for FsDelete {
 impl ClientRequest for FsDelete {}
 
 /// `fs/delete` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsDeleteParams {
     /// 绝对路径或以 `~` 开头。

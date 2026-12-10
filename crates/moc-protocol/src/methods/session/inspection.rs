@@ -1,21 +1,22 @@
 //! 用户侧会话信息与 Markdown 导出；正文与结构化摘要均由 core 生成，不加入模型历史。
 
 use crate::method::{ClientRequest, Method};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// `/debuginfo`：工具使用统计和上下文压缩记录。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionDebugInfo;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionDebugInfoParams {
     pub session_id: String,
 }
 
 /// 单个工具或总计的执行结果计数。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolUsageCounts {
     pub calls: u64,
@@ -27,7 +28,8 @@ pub struct ToolUsageCounts {
 }
 
 /// 单个工具的调用统计行。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolUsageRow {
     pub name: String,
@@ -35,7 +37,8 @@ pub struct ToolUsageRow {
 }
 
 /// `/debuginfo` 响应：包含面向终端的本地化纯文本与面向富前端的结构化统计。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionDebugInfoResult {
     /// 本地化纯文本报告（供 TUI/CLI 输出与纯文本复制）。
@@ -63,14 +66,16 @@ impl ClientRequest for SessionDebugInfo {}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionInspect;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionInspectParams {
     pub session_id: String,
 }
 
 /// 某一类存储空间的统计。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionSpaceStats {
     pub files: u64,
@@ -80,7 +85,8 @@ pub struct SessionSpaceStats {
 }
 
 /// 会话日志文件的磁盘状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionLogState {
     Present,
@@ -90,7 +96,8 @@ pub enum SessionLogState {
 }
 
 /// 会话附属目录分组。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionInspectGroup {
     /// 原始目录名（如 `plans`、`artifacts`、`outputs`、`jobs`）。
@@ -106,7 +113,8 @@ pub struct SessionInspectGroup {
 }
 
 /// `/session` 响应：包含面向终端的本地化纯文本与面向富前端的结构化元数据。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionInspectResult {
     /// 本地化纯文本报告（供 TUI/CLI 输出与纯文本复制）。
@@ -143,7 +151,8 @@ impl ClientRequest for SessionInspect {}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionExport;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionExportParams {
     pub session_id: String,
@@ -152,7 +161,8 @@ pub struct SessionExportParams {
     pub path: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionExportResult {
     pub path: String,

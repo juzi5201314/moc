@@ -528,33 +528,7 @@ pub fn patch_plugin(
     write_atomic(config_path, &output)
 }
 
-pub fn merge_json(target: &mut Json, overlay: Json) {
-    match (target, overlay) {
-        (Json::Object(target), Json::Object(overlay)) => {
-            for (key, value) in overlay {
-                merge_json(target.entry(key).or_insert(Json::Null), value);
-            }
-        }
-        (target, overlay) => *target = overlay,
-    }
-}
-
-pub fn remove_nulls(value: &mut Json) {
-    match value {
-        Json::Object(object) => {
-            object.retain(|_, value| !value.is_null());
-            for value in object.values_mut() {
-                remove_nulls(value);
-            }
-        }
-        Json::Array(values) => {
-            for value in values {
-                remove_nulls(value);
-            }
-        }
-        _ => {}
-    }
-}
+pub use moc_shared::json_merge::{merge_json, remove_nulls};
 
 pub fn empty_document() -> Json {
     json!({})

@@ -1,12 +1,12 @@
 //! 结构化提问 DTO（经 `session/update` 广播与 `session/interaction_reply` 结算）。
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::methods::InputPart;
 
 /// 一次或多次用户提问。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AskParams {
     pub session_id: String,
@@ -16,7 +16,8 @@ pub struct AskParams {
 }
 
 /// 一个问题及其候选答案。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AskQuestion {
     pub id: String,
@@ -32,7 +33,8 @@ pub struct AskQuestion {
 }
 
 /// 一个用户可选答案。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AskOption {
     pub label: String,
@@ -45,14 +47,16 @@ pub struct AskOption {
 }
 
 /// 前端为问题返回的答案集合。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AskResult {
     pub answers: Vec<AskAnswer>,
 }
 
 /// 一个问题对应的选择或自定义输入。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AskAnswer {
     pub id: String,

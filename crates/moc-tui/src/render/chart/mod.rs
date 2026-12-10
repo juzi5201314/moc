@@ -1,4 +1,4 @@
-//! 图表栅格化：把 `moc_core::chart::ChartSpec` 生成透明 SVG 并交给 `resvg` 渲染为位图。
+//! 图表栅格化：把 `moc_chart::ChartSpec` 生成透明 SVG 并交给 `resvg` 渲染为位图。
 //!
 //! 管线分层：
 //! - [`fonts`]：共享 `resvg::usvg::fontdb`（系统等宽字体优先，内嵌 CJK 子集兜底）与同源测宽；
@@ -8,7 +8,7 @@
 //!
 //! 图片尺寸严格等于「终端格数 × 单元格像素尺寸」的整数倍，终端不做缩放。
 
-use moc_core::chart::{ChartKind, ChartSpec};
+use moc_chart::{ChartKind, ChartSpec};
 
 use crate::render::canvas::Canvas;
 use crate::render::graphics::{CellPixels, GraphicsProto, cell_supported};
@@ -223,7 +223,7 @@ pub fn warm_fonts() {
 mod tests {
     use super::*;
 
-    use moc_core::chart::{ChartSpec, Dimension, Point, Series};
+    use moc_chart::{ChartSpec, Dimension, Point, Series};
 
     fn spec(kind: ChartKind, categories: usize, series: usize) -> ChartSpec {
         ChartSpec {

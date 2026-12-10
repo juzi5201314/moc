@@ -61,7 +61,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
     })
     .expect("construct core");
     let (core_side, frontend_side) = transport::duplex(64 * 1024);
-    let server = Server::new((*core).clone());
+    let server = core.server(moc_protocol::ServerOptions::default());
     let connection = server.spawn(core_side);
     let (client, _) = ClientBuilder::new(ClientInfo {
         name: "model-switch-test".into(),

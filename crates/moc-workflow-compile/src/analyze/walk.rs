@@ -12,7 +12,7 @@ use super::bound_names;
 use super::literal_string;
 use super::scoping_symbol;
 use super::stmt_as_phase_marker;
-use crate::workflow::facade;
+use crate::facade;
 use oxc_ast::ast::*;
 use oxc_semantic::SymbolId;
 use oxc_span::GetSpan;

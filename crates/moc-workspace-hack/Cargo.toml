@@ -1,0 +1,69 @@
+[package]
+name = "moc-workspace-hack"
+version = "0.1.0"
+edition = "2024"
+authors = ["soeur@soeur.dev@gmail.com"]
+
+# 无文档测试；空库仅用于统一工作区特征集合，消除切换 -p / cargo build / cargo test 触发的级联重编。
+[lib]
+doctest = false
+
+[dependencies]
+# 全部为 Cargo.lock 已有外部依赖，不引入任何新 crate；仅统一跨成员特征集合。
+aho-corasick = { version = "1.1.5", features = ["default"] }
+allocator-api2 = { version = "0.2.21", features = ["alloc", "default", "std"] }
+arrayvec = { version = "0.7.8", features = ["default", "std"] }
+bitflags = { version = "2.13.2", features = ["serde", "std"] }
+bstr = { version = "1.13.1", features = ["alloc", "default", "std", "unicode"] }
+bytemuck = { version = "1.25.2", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
+compact_str = { version = "0.9.1", features = ["default", "serde", "std"] }
+crc32fast = { version = "1.5.2", features = ["default", "std"] }
+crossbeam-utils = { version = "0.8.23", features = ["default", "std"] }
+derive_more = { version = "2.1.1", features = ["default", "display", "from", "is_variant", "std"] }
+form_urlencoded = { version = "1.2.2", features = ["alloc", "default", "std"] }
+futures = { version = "0.3.34", features = ["alloc", "async-await", "default", "executor", "std"] }
+futures-channel = { version = "0.3.34", features = ["alloc", "default", "sink", "std"] }
+futures-io = { version = "0.3.34", features = ["default", "std"] }
+futures-task = { version = "0.3.34", features = ["alloc", "std"] }
+futures-util = { version = "0.3.34", features = ["alloc", "async-await", "async-await-macro", "channel", "default", "io", "sink", "std"] }
+# dev-dependencies 中的 wiremock 会开启 hyper/full；统一后切换 cargo build 与 cargo test 零重编。
+hyper = { version = "1.11.1", features = ["full"] }
+hyper-util = { version = "0.1.20", features = ["client", "client-legacy", "client-proxy", "client-proxy-system", "default", "http1", "http2", "server", "service", "tokio"] }
+icu_locale_core = { version = "2.4.0", features = ["alloc", "zerovec"] }
+icu_provider = { version = "2.4.0", features = ["alloc", "baked"] }
+itertools = { version = "0.14.0", features = ["default", "use_alloc", "use_std"] }
+libc = { version = "0.2.189", features = ["default", "extra_traits", "std"] }
+litemap = { version = "0.8.3", features = ["alloc"] }
+log = { version = "0.4.34", features = ["std"] }
+memchr = { version = "2.8.3", features = ["default"] }
+mio = { version = "1.2.3", features = ["default", "log", "net", "os-ext", "os-poll"] }
+num-bigint = { version = "0.4.8", features = ["default", "std"] }
+num-rational = { version = "0.4.2", features = ["default", "num-bigint", "num-bigint-std", "std"] }
+num-traits = { version = "0.2.19", features = ["default", "i128", "std"] }
+potential_utf = { version = "0.1.6", features = ["alloc", "writeable", "zerovec"] }
+regex-automata = { version = "0.4.18", features = ["default"] }
+regex-syntax = { version = "0.8.11", features = ["default"] }
+scopeguard = { version = "1.2.0", features = ["default", "use_std"] }
+serde = { version = "1.0.229", features = ["alloc", "default", "derive", "rc", "std"] }
+serde_core = { version = "1.0.229", features = ["alloc", "default", "rc", "result", "std"] }
+serde_json = { version = "1.0.151", features = ["alloc", "default", "float_roundtrip", "preserve_order", "raw_value", "std"] }
+simd-adler32 = { version = "0.3.10", features = ["const-generics", "default", "std"] }
+stable_deref_trait = { version = "1.2.1", features = ["alloc"] }
+strum = { version = "0.28.0", features = ["default", "derive", "std"] }
+tinystr = { version = "0.8.5", features = ["alloc", "zerovec"] }
+tower = { version = "0.5.3", features = ["log", "make", "retry", "timeout", "tracing", "util"] }
+ttf-parser = { version = "0.25.1", features = ["core_maths", "default", "no-std-float"] }
+uuid = { version = "1.26.1", features = ["default", "std", "v4", "v7"] }
+writeable = { version = "0.6.4", features = ["alloc"] }
+yoke = { version = "0.8.4", features = ["alloc", "derive"] }
+zerofrom = { version = "0.1.8", features = ["alloc", "derive"] }
+zerotrie = { version = "0.2.5", features = ["alloc", "yoke", "zerofrom"] }
+zerovec = { version = "0.11.9", features = ["alloc", "derive", "yoke"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.5", features = ["alloc", "default", "event", "fs", "std", "stdio", "termios"] }
+
+[build-dependencies]
+cc = { version = "1.4.7", features = ["parallel"] }
+syn = { version = "2.0.119", features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit-mut"] }

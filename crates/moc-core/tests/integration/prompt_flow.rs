@@ -46,7 +46,7 @@ use moc_protocol::methods::{
     SessionUnloadParams, SessionUpdate, SessionUpdateMethod, SessionUsage, SessionUsageParams,
     UpstreamField,
 };
-use moc_protocol::{ClientBuilder, Server, ServerOptions, transport};
+use moc_protocol::{ClientBuilder, ServerOptions, transport};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 mod behavior;

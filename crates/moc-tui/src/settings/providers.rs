@@ -2,7 +2,7 @@
 //! 模型钻取编辑、按需添加请求参数、预设新建、连通性测试、模型发现与批量管理。
 
 use super::*;
-use moc_core::config::presets::{PROVIDER_PRESETS, model_entry_from_catalog_for_api};
+use moc_shared::presets::{PROVIDER_PRESETS, model_entry_from_catalog_for_api};
 use moc_protocol::ProviderTestResult;
 
 #[cfg(test)]
@@ -68,7 +68,7 @@ fn rewrite_single_selector(
     let level = selector
         .strip_prefix(&old_prefix)
         .and_then(|rest| rest.strip_prefix(':'))?;
-    if level.parse::<moc_core::ThinkingLevel>().is_ok() {
+    if level.parse::<moc_shared::ThinkingLevel>().is_ok() {
         Some(format!("{new_prefix}:{level}"))
     } else {
         None
@@ -81,7 +81,7 @@ pub(super) fn rewrite_selector(
     old_id: &str,
     new_id: &str,
 ) -> Option<String> {
-    if let Some(rest) = selector.strip_prefix(moc_core::config::model::FUSION_PREFIX) {
+    if let Some(rest) = selector.strip_prefix(moc_shared::FUSION_PREFIX) {
         let (lead, sidekick) = rest.split_once('+')?;
         let new_lead = rewrite_single_selector(lead, provider, old_id, new_id);
         let new_sidekick = rewrite_single_selector(sidekick, provider, old_id, new_id);
@@ -90,7 +90,7 @@ pub(super) fn rewrite_selector(
         }
         return Some(format!(
             "{}{}+{}",
-            moc_core::config::model::FUSION_PREFIX,
+            moc_shared::FUSION_PREFIX,
             new_lead.as_deref().unwrap_or(lead),
             new_sidekick.as_deref().unwrap_or(sidekick)
         ));
@@ -99,7 +99,7 @@ pub(super) fn rewrite_selector(
 }
 
 fn selector_mentions_model(selector: &str, provider: &str, model: &str) -> bool {
-    if let Some(rest) = selector.strip_prefix(moc_core::config::model::FUSION_PREFIX) {
+    if let Some(rest) = selector.strip_prefix(moc_shared::FUSION_PREFIX) {
         let Some((lead, sidekick)) = rest.split_once('+') else {
             return false;
         };

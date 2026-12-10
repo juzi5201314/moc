@@ -389,7 +389,7 @@ pub(crate) fn encode_zstd_entries(entries: &[Entry]) -> Result<Vec<u8>, CoreErro
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), LEVEL)?;
     encoder.include_checksum(true)?;
     for entry in entries {
-        serde_json::to_writer(&mut encoder, entry).map_err(|error| {
+        entry.write_json_to(&mut encoder).map_err(|error| {
             CoreError::Session(t!("core.err.transcript_serialize", error = error).into_owned())
         })?;
         encoder.write_all(b"\n")?;

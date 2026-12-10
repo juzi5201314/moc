@@ -51,6 +51,11 @@ use crate::method::{ClientRequest, Method, ServerRequest};
 /// 读缓冲大小：单次 `read` 的上限，更长的报文体由解码器自己拼接。
 const READ_CHUNK: usize = 16 * 1024;
 
+/// 类型擦除后的读半边，避免连接内核随每个传输类型重复单态化。
+pub(crate) type BoxedReader = Box<dyn AsyncRead + Unpin + Send>;
+/// 类型擦除后的写半边，避免写任务随每个传输类型重复单态化。
+pub(crate) type BoxedWriter = Box<dyn AsyncWrite + Unpin + Send>;
+
 /// 连接级参数。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ConnectionOptions {
@@ -415,16 +420,16 @@ impl Connection {
     }
 
     /// 读写主循环：起写任务、读帧、分发、收尾。
-    pub(crate) async fn run<R, W>(
+    ///
+    /// 读写半边在入口前统一擦除为 `Box<dyn AsyncRead/AsyncWrite>`，保证整套连接主循环与写任务
+    /// 只在 `moc-protocol` 内生成一份机器码，不随下游 crate 和 `Transport` 类型重复单态化。
+    pub(crate) async fn run(
         &self,
-        mut reader: R,
-        writer: W,
+        mut reader: BoxedReader,
+        writer: BoxedWriter,
         outbound: mpsc::Receiver<Outbound>,
         dispatch: Arc<dyn Inbound>,
-    ) where
-        R: AsyncRead + Unpin + Send + 'static,
-        W: AsyncWrite + Unpin + Send + 'static,
-    {
+    ) {
         let mut write_task = tokio::spawn(write_loop(
             writer,
             outbound,
@@ -558,15 +563,13 @@ fn read_step(decoder: &mut FrameDecoder) -> Result<ReadStep, FrameError> {
 /// 写任务：独占写半边，组帧后逐条 `write_all` + `flush`。
 ///
 /// 每帧都 flush：stdio 下前端看不到更新会以为卡死。
-async fn write_loop<W>(
-    mut writer: W,
+async fn write_loop(
+    mut writer: BoxedWriter,
     mut outbound: mpsc::Receiver<Outbound>,
     options: ConnectionOptions,
     closed: CancellationToken,
     pending: Arc<PendingMap>,
-) where
-    W: AsyncWrite + Unpin + Send + 'static,
-{
+) {
     let mut buffers = WriteBuffers::new(options.framing, options.max_frame_bytes);
     loop {
         let message = tokio::select! {
@@ -721,16 +724,13 @@ enum Wait<'a> {
 }
 
 /// 写出一条出站报文；返回 `false` 表示写半边已不可用。
-async fn write_one<W>(
-    writer: &mut W,
+async fn write_one(
+    writer: &mut BoxedWriter,
     buffers: &mut WriteBuffers,
     message: Outbound,
     pending: &PendingMap,
     wait: Wait<'_>,
-) -> bool
-where
-    W: AsyncWrite + Unpin,
-{
+) -> bool {
     // 降级需要的信息：响应 ID（换成 -32603）、反向请求 ID（让本地等待者失败）
     let degrade = match &message {
         Outbound::Response(response) => Degrade::Response(response.id.clone()),
@@ -764,17 +764,14 @@ enum Degrade {
 
 impl Degrade {
     /// 执行降级；只有「响应换成错误报文」这一路还需要继续写。
-    async fn apply<W>(
+    async fn apply(
         self,
-        writer: &mut W,
+        writer: &mut BoxedWriter,
         buffers: &mut WriteBuffers,
         pending: &PendingMap,
         detail: String,
         wait: Wait<'_>,
-    ) -> bool
-    where
-        W: AsyncWrite + Unpin,
-    {
+    ) -> bool {
         match self {
             Self::Response(id) => {
                 if !buffers.encode_fallback(id, detail) {
@@ -798,10 +795,7 @@ impl Degrade {
 }
 
 /// 把整帧写到线上并 flush；返回 `false` 表示这一帧没能完整写出。
-async fn write_frame<W>(writer: &mut W, frame: &[u8], wait: Wait<'_>) -> bool
-where
-    W: AsyncWrite + Unpin,
-{
+async fn write_frame(writer: &mut BoxedWriter, frame: &[u8], wait: Wait<'_>) -> bool {
     let mut written = 0;
     while written < frame.len() {
         let slice = &frame[written..];
