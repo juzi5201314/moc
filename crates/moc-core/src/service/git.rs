@@ -1422,6 +1422,10 @@ mod tests {
                 let rebase = Command::new("git")
                     .args(["rebase", backend, "upstream"])
                     .current_dir(root)
+                    .env("GIT_AUTHOR_NAME", "moc-test")
+                    .env("GIT_AUTHOR_EMAIL", "test@moc.local")
+                    .env("GIT_COMMITTER_NAME", "moc-test")
+                    .env("GIT_COMMITTER_EMAIL", "test@moc.local")
                     .output()
                     .unwrap();
                 assert!(!rebase.status.success(), "预期 rebase 因冲突暂停");
