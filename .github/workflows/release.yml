@@ -1,4 +1,4 @@
-name: Release
+name: 发布
 
 on:
   push:
@@ -7,149 +7,170 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and publish"
+        description: "需要构建和发布的已有版本 tag"
         required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
+  pull-requests: read
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
+  queue: max
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  prepare:
+    name: 校验版本与提交
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 校验 SemVer tag
+        id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: python scripts/release.py validate "$TAG"
+
+  checks:
+    name: 发布前检查
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+      ref: ${{ needs.prepare.outputs.sha }}
+
   build:
-    name: build (${{ matrix.name }})
+    name: 构建 ${{ matrix.platform }}
+    needs: [prepare, checks]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x86_64-musl
-            os: ubuntu-latest
+          - platform: linux-x86_64-musl
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
-          - name: windows-x86_64-msvc
+          - platform: linux-aarch64-musl
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - platform: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+          - platform: macos-aarch64
+            os: macos-15
+            target: aarch64-apple-darwin
+          - platform: windows-x86_64-msvc
             os: windows-latest
             target: x86_64-pc-windows-msvc
+          - platform: windows-aarch64-msvc
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
     env:
       TARGET: ${{ matrix.target }}
-      PLATFORM: ${{ matrix.name }}
-      VERSION: ${{ inputs.tag || github.ref_name }}
+      PLATFORM: ${{ matrix.platform }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      MOC_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: release-${{ matrix.target }}
           cache-on-failure: true
-
-      # moc-web 的 build.rs 在 cargo build 时自行 install + build 前端；这里只装工具链与缓存。
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
+      # build.rs 自动构建内嵌 Web 前端，最终用户不需要 Node.js 或 pnpm。
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: crates/moc-web/web/package.json
-
-      - name: Install Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: crates/moc-web/web/pnpm-lock.yaml
-
-      - name: Install Linux build dependencies
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 安装 Linux 原生构建依赖
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools nasm
-
-      - name: Set up mold linker
-        if: runner.os == 'Linux'
-        uses: rui314/setup-mold@v1
-
-      - name: Build moc (Linux, static musl)
+      - name: 安装 macOS 汇编器
+        if: runner.os == 'macOS'
+        run: brew install nasm
+      - name: 构建 Linux 静态二进制
         if: runner.os == 'Linux'
         env:
           CC: musl-gcc
-          CC_x86_64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: |
+          cargo build --release --locked --bin moc --target "$TARGET"
+          file "target/$TARGET/release/moc" | grep -qE 'statically linked|static-pie linked'
+      - name: 构建 macOS 二进制
+        if: runner.os == 'macOS'
         run: cargo build --release --locked --bin moc --target "$TARGET"
-
-      - name: Build moc (Windows, static CRT)
+      - name: 构建 Windows 静态 CRT 二进制
         if: runner.os == 'Windows'
-        shell: pwsh
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked --bin moc --target $env:TARGET
-
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin="target/$TARGET/release/moc"
-          file "$bin"
-          file "$bin" | grep -qE 'statically linked|static-pie linked'
-          "$bin" --version
-          mkdir -p dist
-          raw="moc-$VERSION-$PLATFORM"
-          cp "$bin" "dist/$raw"
-          (cd dist && sha256sum "$raw" > "$raw.sha256")
-
-      - name: Package (Windows)
+      - name: 校验版本并打包 Unix 分发文件
+        if: runner.os != 'Windows'
+        run: python scripts/release.py package "$TAG" --platform "$PLATFORM"
+      - name: 校验版本并打包 Windows 分发文件
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $bin = "target/$env:TARGET/release/moc.exe"
-          & $bin --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $rawName = "moc-$env:VERSION-$env:PLATFORM.exe"
-          $rawPath = Join-Path dist $rawName
-          Copy-Item $bin $rawPath
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $rawPath).Hash.ToLower()
-          "$hash  $rawName" | Set-Content -Path "$rawPath.sha256" -Encoding ascii
-
-      - name: Upload workflow artifact
-        uses: actions/upload-artifact@v7
+        run: python scripts/release.py package $env:TAG --platform $env:PLATFORM
+      - uses: actions/upload-artifact@v7
         with:
-          name: moc-${{ matrix.name }}
+          name: moc-${{ matrix.platform }}
           path: dist/*
           if-no-files-found: error
 
   finalize:
-    name: publish release
-    needs: build
-    runs-on: ubuntu-latest
+    name: 公开完整发布
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-publication
+      cancel-in-progress: false
+      queue: max
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v8
         with:
+          pattern: moc-*
           path: dist
           merge-multiple: true
-
-      - name: Create and publish release
+      - name: 校验全部附件并发布
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-            gh release edit "$TAG" --draft=false
-          else
-            gh release create "$TAG" dist/* --draft --verify-tag --generate-notes --title "$TAG"
-            gh release edit "$TAG" --draft=false
-          fi
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: python scripts/release.py publish "$TAG"

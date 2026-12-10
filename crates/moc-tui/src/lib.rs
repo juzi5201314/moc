@@ -39,5 +39,5 @@ pub mod workflow;
 pub use event::{TuiOptions, run};
 pub use transcript::DetailLevel;
 
-/// 前端版本（与 crate 版本一致，握手时上报）。
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 前端产品版本（与 CLI、自更新及握手保持一致）。
+pub const VERSION: &str = moc_core::VERSION;

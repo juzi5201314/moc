@@ -322,7 +322,7 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
     >::new()));
     let builder = ClientBuilder::new(ClientInfo {
         name: "moc-cli".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: moc_core::VERSION.into(),
         frontend: if args.print { "print" } else { "tui" }.into(),
     })
     .capabilities(ClientCapabilities {

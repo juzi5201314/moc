@@ -151,7 +151,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
         },
     };
     Json(DoctorInfo {
-        version: env!("CARGO_PKG_VERSION"),
+        version: moc_core::VERSION,
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         config_home: state.core.config_home().display().to_string(),

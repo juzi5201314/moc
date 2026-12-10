@@ -3,8 +3,10 @@ _version = 2
 # moc-cli 用户面文案：clap 帮助、行式输出、update 命令。
 
 [cli.update]
-usage = { zh = "用法：moc update [version]", en = "Usage: moc update [version]" }
-help = { zh = "用法：moc update [version]\n\n省略版本号时更新到最新正式版；例如：moc update v2.2.1-rc.2", en = "Usage: moc update [version]\n\nOmit the version to update to the latest stable release; e.g. moc update v2.2.1-rc.2" }
+help = { zh = "更新 moc。默认选择最高稳定版本；--beta 包含 beta、rc 等所有预发布版本，按 SemVer 选择最高版本。", en = "Update moc to the highest stable version. --beta includes all prereleases (beta, rc, etc.) and selects the highest SemVer version." }
+version_help = { zh = "安装指定版本，可用于降级，例如 v0.1.0-rc.1", en = "Install an exact version, including downgrades, e.g. v0.1.0-rc.1" }
+beta_help = { zh = "包含所有预发布版本；也会选择更新的稳定版", en = "Include all prereleases as well as newer stable releases" }
+no_release = { zh = "未找到符合条件的发布版本；若只有预发布版，请使用 moc update --beta", en = "No matching release found; use moc update --beta to include prereleases" }
 no_exe = { zh = "无法定位 moc 可执行文件", en = "Cannot locate the moc executable" }
 no_http_client = { zh = "无法创建 HTTP 客户端", en = "Failed to create the HTTP client" }
 latest = { zh = "已经是最新版本（v%{v}）", en = "Already on the latest version (v%{v})" }

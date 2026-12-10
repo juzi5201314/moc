@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Linux/macOS 安装入口；只在下载、校验和版本检查全部成功后替换目标文件。
+main() (
+    set -euo pipefail
+    local requested="" install_dir="${MOC_INSTALL_DIR:-$HOME/.local/bin}" channel="stable" channel_selected=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --version|--install-dir)
+                [[ $# -ge 2 && -n "$2" ]] || { printf '参数 %s 缺少值\n' "$1" >&2; exit 1; }
+                if [[ "$1" == --version ]]; then requested="$2"; else install_dir="$2"; fi
+                shift 2 ;;
+            --beta|--rc)
+                (( channel_selected == 0 )) || { printf '%s\n' '--beta 与 --rc 不能同时使用' >&2; exit 1; }
+                channel=${1#--}
+                channel_selected=1
+                shift ;;
+            -h|--help)
+                printf '%s\n' '用法：install [--beta | --rc | --version VERSION] [--install-dir 路径]' '默认安装最新稳定版；--beta 或 --rc 安装对应通道中的最高 SemVer 版本。'
+                exit 0 ;;
+            *) printf '未知参数：%s\n' "$1" >&2; exit 1 ;;
+        esac
+    done
+    if (( channel_selected )) && [[ -n "$requested" ]]; then
+        printf '%s\n' '--beta / --rc 不能与 --version 同时使用' >&2
+        exit 1
+    fi
+    command -v curl >/dev/null || { printf '请先安装 curl\n' >&2; exit 1; }
+    local os arch platform
+    os=$(uname -s)
+    arch=$(uname -m)
+    if [[ "$os" == Darwin && "$arch" == x86_64 ]] && [[ $(sysctl -in sysctl.proc_translated 2>/dev/null || true) == 1 ]]; then
+        arch=arm64
+    fi
+    case "$os:$arch" in
+        Linux:x86_64) platform=linux-x86_64-musl ;;
+        Linux:aarch64|Linux:arm64) platform=linux-aarch64-musl ;;
+        Darwin:x86_64) platform=macos-x86_64 ;;
+        Darwin:arm64|Darwin:aarch64) platform=macos-aarch64 ;;
+        *) printf '暂不支持 %s/%s；Windows 请使用 /install.ps1\n' "$os" "$arch" >&2; exit 1 ;;
+    esac
+    mkdir -p "$install_dir"
+    install_dir=$(cd "$install_dir" && pwd)
+    if [[ "$channel" == stable && -z "$requested" && -x "$install_dir/moc" ]]; then
+        "$install_dir/moc" update
+        exit $?
+    fi
+    local repo=https://github.com/juzi5201314/moc
+    local curl_args=(-fsSL --retry 3 --connect-timeout 15 --max-time 300 --proto '=https' --tlsv1.2)
+    local tag="$requested"
+    if [[ "$channel" != stable ]]; then
+        command -v python3 >/dev/null || { printf '选择 %s 版本需要 Python 3\n' "$channel" >&2; exit 1; }
+        tag=$(python3 - "$channel" <<'PY'
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+channel = sys.argv[1]
+api = os.environ.get("MOC_RELEASES_API", "https://api.github.com/repos/juzi5201314/moc/releases")
+pattern = re.compile(r"v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*))?(?:[+][0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*)?")
+
+def version_key(tag):
+    match = pattern.fullmatch(tag)
+    if not match:
+        return None
+    numbers = tuple(int(value) for value in match.group(1, 2, 3))
+    if any(value > 2**64 - 1 for value in numbers):
+        return None
+    identifiers = []
+    prerelease = match.group(4)
+    if prerelease is not None:
+        for identifier in prerelease.split("."):
+            if identifier.isdigit():
+                if len(identifier) > 1 and identifier.startswith("0"):
+                    return None
+                identifiers.append((0, int(identifier)))
+            else:
+                identifiers.append((1, identifier))
+    return (*numbers, prerelease is None, tuple(identifiers)), prerelease
+
+best = None
+page = 1
+while True:
+    url = f"{api}?per_page=100&page={page}"
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "moc-installer"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            releases = json.load(response)
+    except (OSError, urllib.error.URLError, json.JSONDecodeError) as error:
+        print(f"读取 GitHub Releases 失败：{error}", file=sys.stderr)
+        sys.exit(1)
+    for release in releases:
+        if release.get("draft"):
+            continue
+        parsed = version_key(release.get("tag_name", ""))
+        if parsed is None or parsed[1] is None:
+            continue
+        if channel not in parsed[1].split("."):
+            continue
+        if best is None or parsed[0] > best[0]:
+            best = parsed[0], release["tag_name"]
+    if len(releases) < 100:
+        break
+    page += 1
+if best is None:
+    print(f"没有已发布的 {channel} 版本", file=sys.stderr)
+    sys.exit(1)
+print(best[1])
+PY
+        )
+    elif [[ -z "$tag" ]]; then
+        local latest
+        latest=$(curl "${curl_args[@]}" -I -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || {
+            printf '无法获取稳定版；使用 --beta、--rc 或 --version 指定预发布版本\n' >&2
+            exit 1
+        }
+        tag=${latest##*/}
+        tag=${tag//%2B/+}
+        tag=${tag//%2b/+}
+    fi
+    tag="v${tag#v}"
+    [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || {
+        printf '无效的版本：%s\n' "$tag" >&2; exit 1;
+    }
+    local tmp asset expected checksum_name actual version_output
+    tmp=$(mktemp -d "$install_dir/.moc-install.XXXXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+    asset="moc-$tag-$platform"
+    printf '正在下载 %s（%s）\n' "$tag" "$platform"
+    curl "${curl_args[@]}" "$repo/releases/download/$tag/$asset" -o "$tmp/moc"
+    curl "${curl_args[@]}" "$repo/releases/download/$tag/$asset.sha256" -o "$tmp/checksum"
+    read -r expected checksum_name < "$tmp/checksum"
+    [[ "$expected" =~ ^[0-9a-fA-F]{64}$ && "$checksum_name" == "$asset" ]] || {
+        printf '校验文件格式错误\n' >&2; exit 1;
+    }
+    if command -v sha256sum >/dev/null; then
+        actual=$(sha256sum "$tmp/moc")
+    elif command -v shasum >/dev/null; then
+        actual=$(shasum -a 256 "$tmp/moc")
+    else
+        printf '请先安装 sha256sum 或 shasum\n' >&2; exit 1
+    fi
+    actual=${actual%% *}
+    [[ "$actual" == "$expected" ]] || { printf 'SHA-256 校验失败，保留已有安装\n' >&2; exit 1; }
+    chmod 755 "$tmp/moc"
+    version_output=$("$tmp/moc" --version)
+    [[ "$version_output" == "moc ${tag#v}" ]] || { printf '下载的程序版本不匹配\n' >&2; exit 1; }
+    [[ ! -d "$install_dir/moc" ]] || { printf '安装目标是目录，无法替换\n' >&2; exit 1; }
+    mv -f "$tmp/moc" "$install_dir/moc"
+    printf '已安装 %s 到 %s/moc\n' "$tag" "$install_dir"
+    case ":$PATH:" in
+        *":$install_dir:"*) ;;
+        *) printf '请将以下内容加入 shell 配置文件并重新打开终端：\nexport PATH=%q:"$PATH"\n' "$install_dir" ;;
+    esac
+)
+main "$@"

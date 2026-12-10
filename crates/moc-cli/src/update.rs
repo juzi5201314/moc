@@ -9,8 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const REPO: &str = "juzi5201314/moc";
-const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const USER_AGENT: &str = concat!("moc-updater/", env!("CARGO_PKG_VERSION"));
+const CURRENT_VERSION: &str = moc_core::VERSION;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -18,6 +17,10 @@ struct Release {
     tag_name: String,
     #[serde(default)]
     assets: Vec<Asset>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,10 +35,19 @@ struct Updater {
     exe: PathBuf,
 }
 
-pub async fn run(requested: Option<String>) -> Result<()> {
+#[derive(Debug, clap::Parser)]
+#[command(name = "moc update", bin_name = "moc update", about = t!("cli.update.help").into_owned())]
+pub struct UpdateArgs {
+    #[arg(conflicts_with = "beta", help = t!("cli.update.version_help").into_owned())]
+    pub version: Option<String>,
+    #[arg(long, help = t!("cli.update.beta_help").into_owned())]
+    pub beta: bool,
+}
+
+pub async fn run(args: UpdateArgs) -> Result<()> {
     let updater = Updater::new()?;
     updater.cleanup_stale();
-    updater.execute(requested).await
+    updater.execute(args.version, args.beta).await
 }
 
 impl Updater {
@@ -48,7 +60,7 @@ impl Updater {
 
     fn with_api(api_base: String, exe: PathBuf) -> Result<Self> {
         let client = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
+            .user_agent(format!("moc-updater/{CURRENT_VERSION}"))
             .timeout(Duration::from_secs(300))
             .build()
             .context(t!("cli.update.no_http_client").to_string())?;
@@ -59,11 +71,12 @@ impl Updater {
         })
     }
 
-    async fn execute(&self, requested: Option<String>) -> Result<()> {
+    async fn execute(&self, requested: Option<String>, include_prerelease: bool) -> Result<()> {
         let release = match requested.as_deref() {
             Some(input) => {
                 let release = self.fetch_requested(input).await?;
-                let current = Version::parse(CURRENT_VERSION).expect("Cargo version must be valid");
+                let current = Version::parse(CURRENT_VERSION)
+                    .context(t!("cli.update.bad_current").to_string())?;
                 if parse_tag(&release.tag_name).as_ref() == Some(&current) {
                     println!("{}", t!("cli.update.latest", v = CURRENT_VERSION));
                     return Ok(());
@@ -71,9 +84,8 @@ impl Updater {
                 release
             }
             None => {
-                let Some(release) = self.fetch_latest().await? else {
-                    println!("{}", t!("cli.update.latest", v = CURRENT_VERSION));
-                    return Ok(());
+                let Some(release) = self.fetch_latest(include_prerelease).await? else {
+                    bail!("{}", t!("cli.update.no_release"));
                 };
                 if !is_newer(&release.tag_name, CURRENT_VERSION)? {
                     println!("{}", t!("cli.update.latest", v = CURRENT_VERSION));
@@ -84,8 +96,10 @@ impl Updater {
         };
 
         let tag = release.tag_name.as_str();
-        let Some(asset_name) = asset_file_name(tag) else {
-            println!(
+        let asset = asset_file_name(tag)
+            .and_then(|name| release.assets.iter().find(|asset| asset.name == name));
+        let Some(asset) = asset else {
+            bail!(
                 "{}",
                 t!(
                     "cli.update.unsupported",
@@ -93,20 +107,8 @@ impl Updater {
                     platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
                 )
             );
-            return Ok(());
         };
-        let Some(asset) = release.assets.iter().find(|asset| asset.name == asset_name) else {
-            println!(
-                "{}",
-                t!(
-                    "cli.update.unsupported",
-                    tag = tag,
-                    platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
-                )
-            );
-            return Ok(());
-        };
-        let checksum_name = format!("{asset_name}.sha256");
+        let checksum_name = format!("{}.sha256", asset.name);
         let Some(checksum_asset) = release
             .assets
             .iter()
@@ -131,26 +133,48 @@ impl Updater {
         Ok(())
     }
 
-    async fn fetch_latest(&self) -> Result<Option<Release>> {
-        let url = self.release_url(None)?;
-        let response = self
-            .client
-            .get(url)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .context(t!("cli.update.gh_unreachable").to_string())?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+    async fn fetch_latest(&self, include_prerelease: bool) -> Result<Option<Release>> {
+        // GitHub 列表按时间排列，必须遍历所有页才能正确处理补发旧版与预发布版。
+        let mut latest: Option<(Version, Release)> = None;
+        for page in 1u64.. {
+            let mut url = self.release_url(None)?;
+            url.query_pairs_mut()
+                .append_pair("per_page", "100")
+                .append_pair("page", &page.to_string());
+            let releases: Vec<Release> = self
+                .client
+                .get(url)
+                .header("Accept", "application/vnd.github+json")
+                .send()
+                .await
+                .context(t!("cli.update.gh_unreachable").to_string())?
+                .error_for_status()
+                .context(t!("cli.update.gh_failed").to_string())?
+                .json()
+                .await
+                .context(t!("cli.update.gh_parse").to_string())?;
+            let last_page = releases.len() < 100;
+            for release in releases {
+                let Some(version) = parse_tag(&release.tag_name) else {
+                    continue;
+                };
+                if release.draft
+                    || (!include_prerelease && (release.prerelease || !version.pre.is_empty()))
+                {
+                    continue;
+                }
+                if latest
+                    .as_ref()
+                    .is_none_or(|(current, _)| version.cmp_precedence(current).is_gt())
+                {
+                    latest = Some((version, release));
+                }
+            }
+            if last_page {
+                break;
+            }
         }
-        let response = response
-            .error_for_status()
-            .context(t!("cli.update.gh_failed").to_string())?;
-        response
-            .json()
-            .await
-            .context(t!("cli.update.gh_parse").to_string())
-            .map(Some)
+        Ok(latest.map(|(_, release)| release))
     }
 
     async fn fetch_requested(&self, input: &str) -> Result<Release> {
@@ -201,14 +225,9 @@ impl Updater {
             .path_segments_mut()
             .map_err(|_| anyhow!("{}", t!("cli.update.bad_api_url")))?;
         segments.push("releases");
-        match tag {
-            Some(tag) => {
-                segments.push("tags");
-                segments.push(tag);
-            }
-            None => {
-                segments.push("latest");
-            }
+        if let Some(tag) = tag {
+            segments.push("tags");
+            segments.push(tag);
         }
         drop(segments);
         Ok(url)
@@ -348,12 +367,14 @@ fn replace_file(_tmp: &Path, _exe: &Path) -> std::io::Result<()> {
 }
 
 fn asset_file_name(tag: &str) -> Option<String> {
-    let platform = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        "linux-x86_64-musl"
-    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        "windows-x86_64-msvc"
-    } else {
-        return None;
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "linux-x86_64-musl",
+        ("linux", "aarch64") => "linux-aarch64-musl",
+        ("macos", "x86_64") => "macos-x86_64",
+        ("macos", "aarch64") => "macos-aarch64",
+        ("windows", "x86_64") => "windows-x86_64-msvc",
+        ("windows", "aarch64") => "windows-aarch64-msvc",
+        _ => return None,
     };
     let extension = if cfg!(windows) { ".exe" } else { "" };
     Some(format!("moc-{tag}-{platform}{extension}"))
@@ -369,7 +390,7 @@ fn is_newer(tag: &str, current: &str) -> Result<bool> {
     let latest =
         parse_tag(tag).with_context(|| t!("cli.update.bad_tag", tag = tag).into_owned())?;
     let current = Version::parse(current).context(t!("cli.update.bad_current").to_string())?;
-    Ok(latest > current)
+    Ok(latest.cmp_precedence(&current).is_gt())
 }
 
 fn parse_checksum(text: &str) -> Result<String> {
@@ -417,6 +438,9 @@ mod tests {
         assert!(!is_newer("v0.1.0", "0.1.0").unwrap());
         assert!(!is_newer("v0.1.0-rc.1", "0.1.0").unwrap());
         assert!(is_newer("v0.1.0", "0.1.0-rc.1").unwrap());
+        assert!(is_newer("v0.2.0-beta.1", "0.1.9").unwrap());
+        assert!(is_newer("v0.2.0-rc.10", "0.2.0-rc.2").unwrap());
+        assert!(!is_newer("v0.2.0+build.2", "0.2.0+build.1").unwrap());
     }
 
     #[test]
@@ -427,6 +451,73 @@ mod tests {
         assert!(parse_checksum("not-a-hash  moc").is_err());
     }
 
+    #[test]
+    fn update_arguments_distinguish_beta_from_exact_versions() {
+        use clap::Parser;
+        assert!(
+            UpdateArgs::try_parse_from(["update", "--beta"])
+                .unwrap()
+                .beta
+        );
+        assert_eq!(
+            UpdateArgs::try_parse_from(["update", "v0.2.0-rc.1"])
+                .unwrap()
+                .version
+                .as_deref(),
+            Some("v0.2.0-rc.1")
+        );
+        assert!(UpdateArgs::try_parse_from(["update", "--beta", "v0.2.0"]).is_err());
+        assert!(UpdateArgs::try_parse_from(["update", "--unknown"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn selects_highest_semver_across_pages_and_channels() {
+        use wiremock::matchers::query_param;
+        for stable_wins in [false, true] {
+            let server = MockServer::start().await;
+            let older = vec![serde_json::json!({"tag_name": "v0.1.0"}); 100];
+            let mut releases = vec![
+                serde_json::json!({"tag_name": "v2.0.0"}),
+                serde_json::json!({"tag_name": "v2.1.0-rc.2", "prerelease": true}),
+                serde_json::json!({"tag_name": "v2.1.0-rc.10", "prerelease": true}),
+                serde_json::json!({"tag_name": "v2.1.0-beta.1", "prerelease": true}),
+                serde_json::json!({"tag_name": "v9.0.0", "draft": true}),
+                serde_json::json!({"tag_name": "nightly"}),
+                // 即使发布者忘记勾选 prerelease，稳定通道也不能选中此版本。
+                serde_json::json!({"tag_name": "v2.1.0-beta.2"}),
+            ];
+            if stable_wins {
+                releases.push(serde_json::json!({"tag_name": "v2.1.0"}));
+            }
+            for (page, body) in [("1", older), ("2", releases)] {
+                Mock::given(method("GET"))
+                    .and(path("/repos/test/moc/releases"))
+                    .and(query_param("page", page))
+                    .and(query_param("per_page", "100"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .expect(2)
+                    .mount(&server)
+                    .await;
+            }
+            let updater = Updater::with_api(
+                format!("{}/repos/test/moc", server.uri()),
+                PathBuf::from("unused"),
+            )
+            .unwrap();
+            assert_eq!(
+                updater.fetch_latest(false).await.unwrap().unwrap().tag_name,
+                if stable_wins { "v2.1.0" } else { "v2.0.0" }
+            );
+            assert_eq!(
+                updater.fetch_latest(true).await.unwrap().unwrap().tag_name,
+                if stable_wins {
+                    "v2.1.0"
+                } else {
+                    "v2.1.0-rc.10"
+                }
+            );
+        }
+    }
     #[tokio::test]
     async fn installs_matching_release_asset() {
         let server = MockServer::start().await;
@@ -455,8 +546,8 @@ mod tests {
         });
 
         Mock::given(method("GET"))
-            .and(path("/repos/test/moc/releases/latest"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(release))
+            .and(path("/repos/test/moc/releases"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(vec![release]))
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -474,7 +565,7 @@ mod tests {
 
         let updater =
             Updater::with_api(format!("{}/repos/test/moc", server.uri()), exe.clone()).unwrap();
-        updater.execute(None).await.unwrap();
+        updater.execute(None, false).await.unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), payload);
     }

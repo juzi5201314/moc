@@ -7,6 +7,13 @@
 #[cfg(test)]
 extern crate self as moc_core;
 
+/// 所有前端与自更新共用的产品版本；发布构建由校验过的 Git tag 注入。
+/// Cargo 会跟踪 option_env! 的环境变量变化，本地构建使用 core 包版本。
+pub const VERSION: &str = match option_env!("MOC_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub(crate) mod agents;
 pub mod chart;
 pub mod clm;

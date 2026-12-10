@@ -21,7 +21,36 @@ MOC 的全称是 Mind Over Code。
 
 ## 安装
 
-需要 Rust 1.88+ 以及 Node.js ≥ 22 与 `pnpm`（用于编译期构建内嵌 Web 前端；Linux 还需 `nasm`）：
+Linux / macOS 一键安装或更新（安装入口完成 Cloudflare 首次部署后可用）：
+
+```bash
+curl -fsSL https://moc.harnes.si/install | bash
+
+# 没有稳定版时选择 beta 或 rc
+curl -fsSL https://moc.harnes.si/install | bash -s -- --beta
+curl -fsSL https://moc.harnes.si/install | bash -s -- --rc
+```
+
+Windows PowerShell：
+
+```powershell
+irm https://moc.harnes.si/install.ps1 | iex
+
+# 安装预发布版本
+& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel beta
+```
+
+默认安装最新稳定版；尚无稳定版时，可选择 beta 或 rc 通道。Unix 使用 `--beta` / `--rc`，Windows 使用 `-Channel beta` / `-Channel rc`；也可指定准确版本。选择通道会安装该通道最高 SemVer 版本。也可从 [GitHub Releases](https://github.com/juzi5201314/moc/releases) 下载当前系统与架构的分发文件。
+
+```bash
+moc update                  # 更新到最高稳定版本
+moc update --beta           # 更新到最高版本，包含稳定版、beta、rc 等
+moc update v0.1.0-rc.1       # 安装指定版本，允许降级
+```
+
+默认安装与 `moc update` 按 SemVer 更新到最高稳定版且不自动降级；安装器的 beta/rc 选项选择对应通道。`moc update --beta` 包含全部通道并选择最高版本。完整的平台矩阵、安装参数、发布与 Cloudflare 接入见 [docs/release.md](docs/release.md)。
+
+从源码构建需要 Rust 1.88+、Node.js ≥ 22 与 `pnpm`（编译期构建内嵌 Web 前端；Linux 还需 `nasm`）：
 
 ```bash
 cargo build --release
@@ -35,7 +64,7 @@ cargo build --release
 
 1. 启动终端界面：
    ```bash
-   ./target/release/moc
+   moc
    ```
 
 2. 首次运行会引导配置模型。按 `Ctrl+G` 或输入 `/config` 打开设置：
@@ -54,6 +83,7 @@ moc acp                       # 作为 ACP 代理供 Zed 等编辑器接入
 moc --print "问题"            # 一次性非交互输出
 moc --list                    # 查看历史会话
 moc --resume <id>             # 恢复指定会话
+moc update --beta             # 包含预发布版本，更新到最高 SemVer
 ```
 
 行式模式下，日志输出到 `stderr`，`stdout` 只保留回答正文；需要排查问题时设置 `RUST_LOG=debug`。

@@ -93,7 +93,7 @@ pub async fn extract_urls(
 pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
-            .user_agent(format!("moc/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("moc/{}", crate::VERSION))
             .build()
             .expect("构建 reqwest 客户端失败")
     });

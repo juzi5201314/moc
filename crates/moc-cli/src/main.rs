@@ -1,5 +1,4 @@
 use clap::Parser;
-use moc_i18n::t;
 
 fn main() -> anyhow::Result<()> {
     // 先用系统语言探测兜底：配置加载前的错误（含配置本身的错误）也能本地化；
@@ -15,18 +14,11 @@ fn main() -> anyhow::Result<()> {
         return moc_ptc_worker::run_workflow_stdio().map_err(anyhow::Error::msg);
     }
     if argv.get(1).is_some_and(|arg| arg == "update") {
-        if argv.len() > 3 {
-            anyhow::bail!("{}", t!("cli.update.usage"));
-        }
-        let version = argv.get(2).cloned();
-        if matches!(version.as_deref(), Some("-h" | "--help")) {
-            println!("{}", t!("cli.update.help"));
-            return Ok(());
-        }
+        let args = moc_cli::update::UpdateArgs::parse_from(argv.into_iter().skip(1));
         return tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?
-            .block_on(moc_cli::update::run(version));
+            .block_on(moc_cli::update::run(args));
     }
     // 其余参数保持平铺；`moc web` / `moc acp` 只剥掉位置上的子命令名。
     let frontend = match argv.get(1).map(String::as_str) {

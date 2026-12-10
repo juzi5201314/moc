@@ -5,7 +5,7 @@ use moc_i18n::t;
 use moc_protocol::methods::SessionEngine;
 
 #[derive(Debug, Parser)]
-#[command(name = "moc", version, about = t!("cli.args.about").into_owned())]
+#[command(name = "moc", version = moc_core::VERSION, about = t!("cli.args.about").into_owned())]
 pub struct CliArgs {
     /// 启动时发送的提示词。
     #[arg(help = t!("cli.args.prompt").into_owned())]

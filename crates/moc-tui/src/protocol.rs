@@ -304,7 +304,7 @@ pub async fn connect_embedded(
 
     let builder = ClientBuilder::new(ClientInfo {
         name: "moc-tui".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: moc_core::VERSION.into(),
         frontend: "tui".into(),
     })
     .capabilities(ClientCapabilities {

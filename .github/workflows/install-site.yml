@@ -1,0 +1,67 @@
+name: 部署安装入口
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'distribution/**'
+      - 'deploy/**'
+      - 'scripts/release.py'
+      - 'scripts/test_release.py'
+      - '.github/workflows/install-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: 发布 Cloudflare 静态安装脚本
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: 检查部署凭据
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo '请按 docs/release.md 配置 CLOUDFLARE_ACCOUNT_ID 和 CLOUDFLARE_API_TOKEN' >&2
+            exit 1
+          fi
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 验证安装脚本
+        run: |
+          bash -n distribution/install
+          python -m unittest discover -s scripts -p test_release.py
+      - name: 检查 PowerShell 语法
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/distribution/install.ps1", [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count) { $parseErrors | Format-List; exit 1 }
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: crates/moc-web/web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: 部署静态资源与自定义域名
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: pnpm dlx wrangler@4.172.1 deploy --config deploy/wrangler.jsonc
+      - name: 验证线上脚本内容
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors https://moc.harnes.si/install -o /tmp/moc-install
+          cmp distribution/install /tmp/moc-install
+          curl --fail --silent --show-error --retry 5 --retry-all-errors https://moc.harnes.si/install.ps1 -o /tmp/moc-install.ps1
+          cmp distribution/install.ps1 /tmp/moc-install.ps1

@@ -1,5 +1,6 @@
 /target
 /.zcode/
+/.wrangler/
 /crates/moc-web/web/node_modules/
 /crates/moc-web/web/dist/
 
