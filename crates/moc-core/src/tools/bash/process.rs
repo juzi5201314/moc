@@ -984,7 +984,7 @@ mod unix_tests {
             memory_swap_bytes: 0,
         };
         let process = Process::spawn(
-            bash_args("printf 'CORE_COUNT=%s' \"$(nproc)\""),
+            bash_args("IFS=: read -r _ _ cgroup_path < /proc/self/cgroup; read quota period < \"/sys/fs/cgroup${cgroup_path}/cpu.max\"; printf 'CPU_QUOTA=%s CPU_PERIOD=%s' \"$quota\" \"$period\""),
             test_shell(),
             directory.path().to_owned(),
             Some(Duration::from_secs(10)),
@@ -997,7 +997,10 @@ mod unix_tests {
         let result = process.completion.await.expect("等待受限 shell");
         let (text, _) = log.read_tail(10).expect("读取输出");
         assert_eq!(result.code(), Some(0), "log: {text}");
-        assert!(text.contains("CORE_COUNT=1"), "实际输出：{text}");
+        assert!(
+            text.contains("CPU_QUOTA=100000 CPU_PERIOD=100000"),
+            "实际 CPU 配额：{text}"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1027,7 +1030,7 @@ mod unix_tests {
         for pty in [false, true] {
             for path in [directory.path().display().to_string(), String::new()] {
                 let mut args = bash_args(
-                    "v=hello; printf 'VALUE=%s\\n' \"${v}\"; printf 'CORE_COUNT='; /usr/bin/nproc",
+                    "v=hello; printf 'VALUE=%s\\n' \"${v}\"; IFS=: read -r _ _ cgroup_path < /proc/self/cgroup; read quota period < \"/sys/fs/cgroup${cgroup_path}/cpu.max\"; printf 'CPU_QUOTA=%s CPU_PERIOD=%s' \"$quota\" \"$period\"",
                 );
                 args.pty = Some(pty);
                 args.env = Some(BTreeMap::from([("PATH".into(), path)]));
@@ -1052,7 +1055,10 @@ mod unix_tests {
                 let (text, _) = log.read_tail(10).unwrap();
                 assert_eq!(result.code(), Some(0), "{text}");
                 assert!(text.contains("VALUE=hello"), "{text}");
-                assert!(text.contains("CORE_COUNT=1"), "{text}");
+                assert!(
+                    text.contains("CPU_QUOTA=100000 CPU_PERIOD=100000"),
+                    "实际 CPU 配额：{text}"
+                );
                 assert!(!marker.exists());
             }
         }
