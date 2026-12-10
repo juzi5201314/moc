@@ -1761,6 +1761,10 @@ mod tests {
         let merge = Command::new("git")
             .args(["merge", "side"])
             .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "moc-test")
+            .env("GIT_AUTHOR_EMAIL", "test@moc.local")
+            .env("GIT_COMMITTER_NAME", "moc-test")
+            .env("GIT_COMMITTER_EMAIL", "test@moc.local")
             .output()
             .unwrap();
         assert!(!merge.status.success());
