@@ -6,9 +6,15 @@ import {
   ChevronRightIcon,
   CircleAlertIcon,
   CircleXIcon,
+  CodeXmlIcon,
+  DatabaseIcon,
+  FileCode2Icon,
+  FileTextIcon,
   ForwardIcon,
+  ImageIcon,
   Loader2Icon,
   type LucideIcon,
+  PencilIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -27,6 +33,17 @@ import {
   TooltipTrigger,
   useHasTooltipProvider,
 } from "@/components/ui/tooltip";
+import {
+  artifactKindOf,
+  basenameOfUri,
+  classifyArtifact,
+  findArtifactContextTitle,
+  findSessionArtifactWriteTitle,
+  isSessionArtifactPath,
+  resolveToolArtifact,
+  toolArtifactUri,
+  type VisualArtifactKind,
+} from "@/lib/artifacts";
 import { parseLinkTarget } from "@/lib/file-target";
 import { clockTime, formatDuration } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
@@ -69,10 +86,12 @@ import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { ImageSource, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
-import { openFile } from "@/store/files";
+import { openFile, targetKey, useFiles } from "@/store/files";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
+import { sketchArtifactKey, useSketchArtifacts } from "@/store/sketch-artifacts";
 import { useTranscript } from "@/store/transcript";
+import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts";
 
 export function imageSrc(source: ImageSource): string {
   return "Url" in source
@@ -115,10 +134,11 @@ export function toggleKeepingHeader(
   if (stuck) requestAnimationFrame(() => header.scrollIntoView({ block: "start" }));
 }
 
-/** 标题行：图标 · 动作 · 对象 · 次级范围 · 尾注；可展开时整行可点。 */
+/** 标题行：动作 · [图标]对象 · 次级范围 · 尾注；可展开或直达打开时整行可点。 */
 function RowHeader({
   verb,
   target,
+  targetIcon,
   targetTitle,
   scope,
   failed,
@@ -139,6 +159,8 @@ function RowHeader({
   atMs?: number;
   verb: string;
   target?: string;
+  /** 紧跟在动词后、对象文本前的轻量类型图标（行首不插图标，保证整列动词左缘对齐）。 */
+  targetIcon?: ReactNode;
   /** 目标被缩写显示时（如文件只留文件名），悬停提示里的完整文本。 */
   targetTitle?: string;
   onTargetClick?: () => void;
@@ -159,13 +181,23 @@ function RowHeader({
   onToggle: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const rowClickable = interactive || Boolean(onTargetClick);
+  const targetLabel = targetIcon ? (
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1">
+      {targetIcon}
+      <span className="min-w-0 truncate">{target}</span>
+    </span>
+  ) : (
+    target
+  );
+  const separateTargetButton = interactive && Boolean(onTargetClick);
   return (
     <div
       ref={ref}
       className={cn(
         // 参照 Devin：整行同一档 tertiary 灰、26px 行距，悬停整行提到 muted；「过程」标题保持 muted，高出一级。
         "group/row flex h-6.5 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-ui text-text-tertiary transition-colors",
-        interactive && "hover:text-muted-foreground",
+        rowClickable && "hover:text-muted-foreground",
         // 钉住时正文从行底滚过，需要不透明背景与层级；嵌套行不钉，避免多层叠头。
         // 位于已展开的「过程」内时，--moc-sticky-top 让出过程标题的高度，两级标题叠放不互相遮挡。
         sticky
@@ -175,12 +207,21 @@ function RowHeader({
     >
       <button
         type="button"
-        disabled={!interactive}
+        disabled={!rowClickable}
         aria-label={target ? `${verb} ${target}` : verb}
         aria-expanded={interactive ? open : undefined}
-        title={onTargetClick ? undefined : target}
-        onClick={() => toggleKeepingHeader(ref.current, Boolean(sticky) && open, onToggle)}
-        className="absolute inset-0 rounded-md"
+        title={separateTargetButton ? undefined : (targetTitle ?? target)}
+        onClick={() => {
+          if (interactive) {
+            toggleKeepingHeader(ref.current, Boolean(sticky) && open, onToggle);
+          } else {
+            onTargetClick?.();
+          }
+        }}
+        className={cn(
+          "absolute inset-0 rounded-md",
+          !interactive && onTargetClick && "cursor-pointer",
+        )}
       />
       {/* 参照 Devin：时间落在正文列左外侧的固定槽，--moc-row-indent 抵消「过程」缩进让各级对齐；
           列外留白不足（主舞台 <56rem）时不显示，免得被裁切。 */}
@@ -209,18 +250,24 @@ function RowHeader({
           )}
         >
           {target &&
-            (onTargetClick ? (
+            (separateTargetButton ? (
               <button
                 type="button"
-                className="relative max-w-full shrink-0 truncate text-left hover:text-foreground"
+                className="relative max-w-full shrink-0 cursor-pointer truncate text-left hover:text-foreground"
                 title={targetTitle ?? target}
                 onClick={onTargetClick}
               >
-                {target}
+                {targetLabel}
               </button>
             ) : (
-              <span className="max-w-full shrink-0 truncate" title={targetTitle ?? target}>
-                {target}
+              <span
+                className={cn(
+                  "max-w-full shrink-0 truncate",
+                  !interactive && onTargetClick && "group-hover/row:text-foreground",
+                )}
+                title={targetTitle ?? target}
+              >
+                {targetLabel}
               </span>
             ))}
           {/* 主体优先完整展示，剩余空间交给次级说明截断；仅主体自身超宽时才截断主体。 */}
@@ -357,10 +404,11 @@ function ReasoningRow({
 
 type DiffTotal = { added: number; removed: number };
 
-/** 把工具块自身 diff（不含子调用）的行数累加进 total。 */
+/** 把工具块自身真实工作区文件 diff（不含子调用与会话私有工件）的行数累加进 total。 */
 function addDiffTotals(tools: readonly ToolBlock[], total: DiffTotal): DiffTotal {
   for (const tool of tools) {
     for (const file of tool.diff?.files ?? []) {
+      if (isSessionArtifactPath(file.path)) continue;
       const stats = diffStats(file);
       total.added += stats.added;
       total.removed += stats.removed;
@@ -660,6 +708,22 @@ function toolSuffix(
   );
 }
 
+function ToolArtifactIcon({ kind, uri }: { kind: VisualArtifactKind; uri: string }) {
+  const cls = "size-3.5 shrink-0";
+  if (kind === "widget") return <CodeXmlIcon className={cls} aria-hidden="true" />;
+  if (kind === "sketch") return <PencilIcon className={cls} aria-hidden="true" />;
+  switch (classifyArtifact(basenameOfUri(uri))) {
+    case "image":
+      return <ImageIcon className={cls} aria-hidden="true" />;
+    case "data":
+      return <DatabaseIcon className={cls} aria-hidden="true" />;
+    case "code":
+      return <FileCode2Icon className={cls} aria-hidden="true" />;
+    default:
+      return <FileTextIcon className={cls} aria-hidden="true" />;
+  }
+}
+
 function ToolRow({
   tool,
   axis,
@@ -682,6 +746,51 @@ function ToolRow({
   const now = useNow(Boolean(tool.job && jobActive(tool.job)));
   const args = parseArgs(tool.arguments);
   const headline = toolHeadline(tool);
+  const artifactUri = toolArtifactUri(tool);
+  const artifactKind = artifactUri ? artifactKindOf(artifactUri) : null;
+  // 仅面向用户的会话工件按需订阅自然语言标题源，普通工作区工具零额外订阅开销。
+  const artifactResourceTitle = useFiles((state) =>
+    artifactUri ? state.bySession[sessionId]?.resourceTitles?.[artifactUri] : undefined,
+  );
+  const artifactTabContent = useFiles((state) => {
+    if (!artifactUri) return undefined;
+    const key = targetKey({ kind: "resource", uri: artifactUri });
+    return state.bySession[sessionId]?.tabs.find((tab) => targetKey(tab.target) === key)?.content;
+  });
+  const artifactWidgetContent = useWidgetArtifacts((state) =>
+    artifactUri && artifactKind === "widget"
+      ? state.entries[widgetArtifactKey(sessionId, artifactUri)]?.content
+      : undefined,
+  );
+  const artifactSketchContent = useSketchArtifacts((state) =>
+    artifactUri && artifactKind === "sketch"
+      ? state.entries[sketchArtifactKey(sessionId, artifactUri)]?.content
+      : undefined,
+  );
+  const artifactFenceTitle = useTranscript((state) => {
+    if (!artifactUri || (artifactKind !== "widget" && artifactKind !== "sketch")) return undefined;
+    return findArtifactContextTitle(state.bySession[sessionId]?.blocks, artifactUri, artifactKind)
+      .widgetFenceTitle;
+  });
+  const artifactLinkLabel = useTranscript((state) => {
+    if (!artifactUri || !artifactKind || artifactKind === "plan") return undefined;
+    return findArtifactContextTitle(state.bySession[sessionId]?.blocks, artifactUri, artifactKind)
+      .linkLabel;
+  });
+  const artifactPriorWriteTitle = useTranscript((state) => {
+    if (!artifactUri || tool.name === "write") return undefined;
+    return findSessionArtifactWriteTitle(state.bySession[sessionId]?.blocks, artifactUri);
+  });
+  const artifactInfo = artifactUri
+    ? resolveToolArtifact(tool, {
+        resourceTitle: artifactResourceTitle,
+        content: artifactWidgetContent ?? artifactSketchContent ?? artifactTabContent,
+        fenceTitle: artifactFenceTitle,
+        linkLabel: artifactLinkLabel,
+        priorWriteTitle: artifactPriorWriteTitle,
+      })
+    : null;
+
   const target =
     tool.job && tool.job.origin !== "foreground" ? jobLabel(tool.job) : headline.target;
   const forwardHint = preferBuiltinHint(tool);
@@ -722,16 +831,27 @@ function ToolRow({
     }
     return null;
   })();
-  // read / edit / write 点击目标路径在文件分页打开；单目标子代理工具点击标题直达 Full View。
+  // 会话可视化工件点击直达侧栏预览；Skill 点击打开 SKILL.md；普通 read/edit/write 打开文件分页。
   const targetClick = (() => {
     if (targetAgentId) return () => openAgent(targetAgentId);
-    if (tool.preview || (tool.name !== "read" && tool.name !== "edit" && tool.name !== "write"))
-      return undefined;
-    const target = headline.target;
-    if (!target) return undefined;
+    if (tool.preview) return undefined;
+    if (artifactInfo) {
+      return () => openFile(sessionId, { kind: "resource", uri: artifactInfo.uri }, { pin: true });
+    }
+    if (tool.name === "skill" && !failed && headline.target) {
+      return () =>
+        openFile(
+          sessionId,
+          { kind: "resource", uri: `skill://${headline.target}/SKILL.md` },
+          { pin: true },
+        );
+    }
+    if (tool.name !== "read" && tool.name !== "edit" && tool.name !== "write") return undefined;
+    const rawTarget = headline.target;
+    if (!rawTarget) return undefined;
     return () => {
       const cwd = useTranscript.getState().bySession[sessionId]?.info.cwd ?? "";
-      const parsed = parseLinkTarget(target, cwd);
+      const parsed = parseLinkTarget(rawTarget, cwd);
       const offset = tool.name === "read" ? argOffset(tool) : undefined;
       if (parsed) openFile(sessionId, parsed.target, { line: parsed.line ?? offset });
     };
@@ -793,8 +913,25 @@ function ToolRow({
     </Button>
   ) : undefined;
   const isFileTool = tool.name === "read" || tool.name === "edit" || tool.name === "write";
-  const displayTarget =
-    isFileTool && headline.target
+  const isToolActive =
+    Boolean(tool.preview) ||
+    tool.status === "running" ||
+    tool.status === "generating" ||
+    tool.status === "queued";
+  const verb = artifactInfo
+    ? artifactInfo.action === "create"
+      ? isToolActive
+        ? "Creating"
+        : "Created"
+      : artifactInfo.action === "update"
+        ? isToolActive
+          ? "Updating"
+          : "Updated"
+        : "Read"
+    : (headline.verb ?? toolDisplayName(tool.name, args));
+  const displayTarget = artifactInfo
+    ? artifactInfo.title
+    : isFileTool && headline.target
       ? headline.target
           .replace(/[\\/]+$/, "")
           .split(/[\\/]/)
@@ -804,17 +941,28 @@ function ToolRow({
     <div>
       <RowHeader
         atMs={sticky ? tool.atMs : undefined}
-        verb={headline.verb ?? toolDisplayName(tool.name, args)}
-        // 文件类工具在预览期与执行后统一只显示文件名（含行范围），避免预览切执行时标题跳宽；完整路径放悬停提示。
+        verb={verb}
+        // 会话可视化工件展示自然语言标题与轻量类型图标，隐藏内部 .html/.json 路径；普通文件工具只留文件名。
         target={displayTarget}
-        targetTitle={isFileTool && headline.target ? headline.target : undefined}
+        targetIcon={
+          artifactInfo ? (
+            <ToolArtifactIcon kind={artifactInfo.kind} uri={artifactInfo.uri} />
+          ) : undefined
+        }
+        targetTitle={
+          artifactInfo
+            ? artifactInfo.title
+            : isFileTool && headline.target
+              ? headline.target
+              : undefined
+        }
         scope={headline.scope}
         failed={failed}
         warn={blockedRedirect}
         pulse={tool.status === "generating"}
         suffix={toolSuffix(
           tool,
-          headline.stat,
+          artifactInfo ? undefined : headline.stat,
           headline.statError,
           headline.statWarn,
           now,

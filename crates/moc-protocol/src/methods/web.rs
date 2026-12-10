@@ -1,8 +1,8 @@
 //! webui 前端状态：界面偏好与用户手动添加的工作区目录。
 //!
 //! 状态保存在 core 的 `config_home()/web.toml`，与 `tui.toml` 同类：是前端
-//! 自己的文件，不进入 core 项目配置合并；其中 `widgets` 也用于控制顶层 webui
-//! 会话是否向模型暴露交互组件能力与 `tool://widget` 文档。多浏览器经
+//! 自己的文件，不进入 core 项目配置合并；其中 `widgets` / `sketches` 也用于控制顶层 webui
+//! 会话是否向模型暴露内置 `generative-ui` / `vector-sketch` skill。多浏览器经
 //! `web/state` / `web/state_save` 读写同一份文件，写以 `revision` 乐观锁互斥。
 //!
 //! 布局、标签页这类设备态仍在浏览器侧，不走这两个方法。
@@ -111,9 +111,9 @@ pub struct WebState {
     pub thinking_detail: WebDetailLevel,
     /// 工具块的显示档位：隐藏只留标题行，简略按工具给少量预览，完整显示全部输出。
     pub tool_detail: WebDetailLevel,
-    /// 允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露组件能力与 `tool://widget` 文档。
+    /// 允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露内置 `generative-ui` skill。
     pub widgets: bool,
-    /// 允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露画板能力与 `tool://sketch` 文档。
+    /// 允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露内置 `vector-sketch` skill。
     pub sketches: bool,
     /// 全局画板默认视觉风格预设（Agent 出图与手动开画板共用）。
     pub sketch_style: WebSketchStyle,

@@ -37,14 +37,14 @@ const DEFAULT_INTRO: &str = "You are a precise software-engineering agent workin
 const VISUAL_GUIDE: &str = "Use inline ```mermaid for flows/sequences/states/dependencies; ```svg for layouts/mockups/geometry Mermaid cannot express. Don't repeat diagrams in prose.\nSVG: colors only currentColor or var(--NAME), NAME=fg/muted/border/surface/accent/success/warning/error; no background/scripts/animation/foreignObject/external hrefs.";
 /// WebUI 媒体渲染基础能力声明：只要处于顶层 webui 会话即注入，与是否启用 widget 无关。
 pub const WEBUI_MEDIA_PIECE: &str = "WebUI renders local and session images inline in Markdown (`![alt](path)` for workspace/absolute paths or `![alt](artifact://...)` for session artifacts); embed images directly, and link audio/video/files with `[label](path)` or `artifact://...` to open in the inspector.";
-/// WebUI 正文交互组件交付规则，仅在启用了组件的顶层 webui 会话追加到 `webui render` 片段。
-/// 详细语法、沙盒与主题契约按需由 `tool://widget` 提供，避免在普通编码对话里常驻整段规范。
-pub const WEB_WIDGET_PIECE: &str = "Embed live UI demos and other interactive widgets directly in your reply with a `widget` fence. Read `tool://widget` before your first widget.";
+/// WebUI 正文交互组件启发式入口，仅在启用了组件与技能的顶层 webui 会话追加到 `webui render` 片段。
+/// 完整编写契约、沙盒与主题令牌按需由内置 `generative-ui` skill 渐进披露，不在系统提示常驻。
+pub const WEB_WIDGET_PIECE: &str = "WebUI supports interactive HTML widgets and UI mockups; load skill `generative-ui` before authoring one.";
 /// TUI 不支持 WebUI 交互组件围栏。
 const TUI_RENDER_PIECE: &str = "Do not use `widget` fences.";
-/// WebUI 矢量画板能力声明：仅在启用了画板的顶层 webui 会话追加到 `webui render` 片段。
-/// 详细声明式 DSL、ELK 自动布局、底图归一化标注与历史版本保留规范按需由 `tool://sketch` 提供。
-pub const WEB_SKETCH_PIECE: &str = "WebUI renders editable vector diagrams and annotated images inside the chat stream (inline fenced `sketch` blocks or session files at `artifact://sketches/<name>.json`; default hand-drawn style, user-configurable, one-click editable with version history). Prefer `sketch` over `mermaid`/`svg` for architectures, flowcharts, module/data flows, concept diagrams, wireframes, and screenshot callout annotations; reserve `mermaid` for sequence/gantt/git graphs, `svg` for exact math geometry, and `widget` for interactive Web controls. Read `tool://sketch` before emitting your first sketch.";
+/// WebUI 矢量画板启发式入口，仅在启用了画板与技能的顶层 webui 会话追加到 `webui render` 片段。
+/// 完整声明式 DSL、ELK 自动布局、底图归一化标注与版本保留规范按需由内置 `vector-sketch` skill 渐进披露。
+pub const WEB_SKETCH_PIECE: &str = "WebUI supports editable vector diagrams and screenshot annotations (prefer over mermaid/svg for architectures, flowcharts, wireframes, and callouts); load skill `vector-sketch` before authoring one.";
 /// 模型写给用户看的文本的语言要求；语言名按 `language` 配置解析后拼接。
 const USER_TEXT_RULE_PREFIX: &str = "Write text the user reads in";
 const USER_TEXT_RULE_SCOPE: &str = "tool-call descriptions, plan and todo items, ask options, artifact titles and descriptions, log lines.";
@@ -53,7 +53,7 @@ const TOOL_POLICY: &str = "Use read for files and directories, grep for content,
 const TOOL_POLICY_BUILTIN: &str = "Do not use bash (cat/grep/rg/find/ls/sed/awk/redirection) or external scripts (Python/Node/Perl/Ruby via bash) to read, search, or edit workspace files; scripting via execute over built-in tools is fine.";
 /// tools.bash.prefer_builtin 开启时追加在 TOOL_POLICY_BUILTIN 之后的一句。
 const TOOL_POLICY_PREFER_BUILTIN: &str = "Pure file-only bash calls are routed to built-in tools: read-only cat/head/tail/sed -n/ls/rg/grep/find/fd run directly via read/grep/find (prefer calling them directly); single-file sed -i/perl -pi and literal redirections fail with E_PREFER_BUILTIN without executing (use edit/write). Command-output pipes, multi-file mechanical edits, and mixed build/test chains stay in bash. Set force_bash=true only when no built-in tool suffices.";
-const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here), `artifact://sketches/<name>.json` (session-private editable vector sketches; allowed even in Ask/Plan mode), and `artifact://widgets/<name>.html` (session-private WebUI widgets). Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `local://<id>.md` (plan-mode plans), `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.\n\nBackground jobs report completion automatically. Continue independent work; use job op=output for logs or op=wait when blocked; never sleep or poll in bash.\n\nExecution modes restrict workspace mutations, not discovery; session state, todo, and user-facing `artifact://artifacts/<name>` / `artifact://sketches/<name>.json` remain available. Non-default modes add a tail reminder; otherwise workspace edits are permitted.";
+const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here) plus session artifact namespaces documented by active skills. Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `local://<id>.md` (plan-mode plans), `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.\n\nBackground jobs report completion automatically. Continue independent work; use job op=output for logs or op=wait when blocked; never sleep or poll in bash.\n\nExecution modes restrict workspace mutations, not discovery; session state, todo, and user-facing session artifacts (`artifact://artifacts/<name>` and skill-documented visual artifacts) remain available. Non-default modes add a tail reminder; otherwise workspace edits are permitted.";
 const AGENT_POLICY: &str = "Do not stop or take over a subagent's work without evidence of a stall or failure or a change in task requirements.";
 /// 项目指令块的开头一句：告诉模型下面是仓库规则文件，别和工具政策混着读。
 const REPO_RULES_INTRO: &str = "MUST follow these context files for all tasks:";
@@ -310,11 +310,13 @@ pub fn pieces(
     }
     if webui && subagent.is_none() {
         let mut parts = vec![WEBUI_MEDIA_PIECE];
-        if web_sketches {
-            parts.push(WEB_SKETCH_PIECE);
-        }
-        if web_widgets {
-            parts.push(WEB_WIDGET_PIECE);
+        if config.skills.enabled {
+            if web_sketches {
+                parts.push(WEB_SKETCH_PIECE);
+            }
+            if web_widgets {
+                parts.push(WEB_WIDGET_PIECE);
+            }
         }
         sections.push(PromptPiece {
             title: "system",
@@ -910,8 +912,8 @@ mod tests {
             false,
         );
         assert!(!prompt_text(&off).contains(WEBUI_MEDIA_PIECE));
-        assert!(!prompt_text(&off).contains("tool://widget"));
-        assert!(!prompt_text(&off).contains("tool://sketch"));
+        assert!(!prompt_text(&off).contains("generative-ui"));
+        assert!(!prompt_text(&off).contains("vector-sketch"));
 
         let media_only = build(
             &config,
@@ -938,8 +940,8 @@ mod tests {
             media_idx >= media_only.static_prefix[0],
             "webui render 必须落在 Project 作用域，不能分裂静态前缀缓存"
         );
-        assert!(!prompt_text(&media_only).contains("tool://widget"));
-        assert!(!prompt_text(&media_only).contains("tool://sketch"));
+        assert!(!prompt_text(&media_only).contains("generative-ui"));
+        assert!(!prompt_text(&media_only).contains("vector-sketch"));
 
         let on = build(
             &config,
@@ -987,8 +989,8 @@ mod tests {
             true,
         );
         assert!(!prompt_text(&subagent).contains(WEBUI_MEDIA_PIECE));
-        assert!(!prompt_text(&subagent).contains("tool://widget"));
-        assert!(!prompt_text(&subagent).contains("tool://sketch"));
+        assert!(!prompt_text(&subagent).contains("generative-ui"));
+        assert!(!prompt_text(&subagent).contains("vector-sketch"));
     }
 
     #[test]

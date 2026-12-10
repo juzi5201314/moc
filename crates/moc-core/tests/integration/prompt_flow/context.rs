@@ -700,7 +700,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         }
     };
 
-    // 1. 纯 TUI 会话：系统提示与提醒不含 widget，tool://widget 不可列也不可读。
+    // 1. 纯 TUI 会话：系统提示与提醒不含可视化引导，内置 skill 不可列也不可读。
     let (tui_client, tui_conn) = connect_as("tui").await;
     let tui_session = tui_client
         .call::<SessionNew>(SessionNewParams {
@@ -713,24 +713,24 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         })
         .await
         .expect("new tui session");
-    let tui_tools = tui_client
+    let tui_skills = tui_client
         .call::<ResourceList>(ResourceListParams {
             session_id: tui_session.id.clone(),
-            uri: "tool://".into(),
+            uri: "skill://".into(),
         })
         .await
-        .expect("list tool:// in tui");
+        .expect("list skill:// in tui");
     assert!(
-        !tui_tools
+        !tui_skills
             .entries
             .iter()
-            .any(|entry| entry.uri == "tool://widget")
+            .any(|entry| entry.name == "generative-ui" || entry.name == "vector-sketch")
     );
     assert!(
         tui_client
             .call::<ResourceRead>(ResourceReadParams {
                 session_id: tui_session.id.clone(),
-                uri: "tool://widget".into(),
+                uri: "skill://generative-ui/SKILL.md".into(),
                 max_bytes: None,
             })
             .await
@@ -748,7 +748,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         .await
         .expect("tui prompt");
 
-    // 2. WebUI 默认开启 widgets：极短引导落在 system prompt（不进 runtime reminder），详细契约由 tool://widget 按需读取。
+    // 2. WebUI 默认开启 widgets/sketches：内置 skill 进入 <skills> 目录，详细契约按需读取不常驻系统提示。
     let (web_client, web_conn) = connect_as("webui").await;
     let web_session = web_client
         .call::<SessionNew>(SessionNewParams {
@@ -761,30 +761,51 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         })
         .await
         .expect("new webui session");
-    let web_tools = web_client
+    let web_skills = web_client
         .call::<ResourceList>(ResourceListParams {
             session_id: web_session.id.clone(),
-            uri: "tool://".into(),
+            uri: "skill://".into(),
         })
         .await
-        .expect("list tool:// in webui");
+        .expect("list skill:// in webui");
     assert!(
-        web_tools
+        web_skills
             .entries
             .iter()
-            .any(|entry| entry.uri == "tool://widget")
+            .any(|entry| entry.name == "generative-ui")
+    );
+    assert!(
+        web_skills
+            .entries
+            .iter()
+            .any(|entry| entry.name == "vector-sketch")
     );
     let widget_doc = web_client
         .call::<ResourceRead>(ResourceReadParams {
             session_id: web_session.id.clone(),
-            uri: "tool://widget".into(),
+            uri: "skill://generative-ui/SKILL.md".into(),
             max_bytes: None,
         })
         .await
-        .expect("read tool://widget in webui");
+        .expect("read generative-ui skill in webui");
     let widget_doc_text = widget_doc.content.as_deref().unwrap_or_default();
     assert!(widget_doc_text.contains("moc-theme-change"));
     assert!(widget_doc_text.contains("--bg"));
+    let sketch_doc = web_client
+        .call::<ResourceRead>(ResourceReadParams {
+            session_id: web_session.id.clone(),
+            uri: "skill://vector-sketch/SKILL.md".into(),
+            max_bytes: None,
+        })
+        .await
+        .expect("read vector-sketch skill in webui");
+    assert!(
+        sketch_doc
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("SketchSpec")
+    );
     web_client
         .call::<SessionPrompt>(PromptParams {
             session_id: web_session.id.clone(),
@@ -797,7 +818,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         .await
         .expect("webui prompt (widgets enabled)");
 
-    // 3. 关闭 web.toml 的 widgets 后：系统提示与 tool://widget 均消失。
+    // 3. 关闭 web.toml 的 widgets 后：系统提示与 generative-ui 内置 skill 均消失，vector-sketch 保留。
     let state_doc = web_client
         .call::<WebStateGet>(WebStateGetParams {})
         .await
@@ -814,24 +835,30 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         .await
         .expect("disable web widgets");
     assert!(!saved.state.widgets);
-    let web_tools_off = web_client
+    let web_skills_off = web_client
         .call::<ResourceList>(ResourceListParams {
             session_id: web_session.id.clone(),
-            uri: "tool://".into(),
+            uri: "skill://".into(),
         })
         .await
-        .expect("list tool:// when disabled");
+        .expect("list skill:// when widgets disabled");
     assert!(
-        !web_tools_off
+        !web_skills_off
             .entries
             .iter()
-            .any(|entry| entry.uri == "tool://widget")
+            .any(|entry| entry.name == "generative-ui")
+    );
+    assert!(
+        web_skills_off
+            .entries
+            .iter()
+            .any(|entry| entry.name == "vector-sketch")
     );
     assert!(
         web_client
             .call::<ResourceRead>(ResourceReadParams {
                 session_id: web_session.id.clone(),
-                uri: "tool://widget".into(),
+                uri: "skill://generative-ui/SKILL.md".into(),
                 max_bytes: None,
             })
             .await
@@ -851,7 +878,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         .await
         .expect("webui prompt (widgets disabled)");
 
-    // 重新开启 widgets 后卸载，换 TUI 续聊同一会话：TUI 下不包含 widget 提示词。
+    // 重新开启 widgets 后卸载，换 TUI 续聊同一会话：TUI 下不包含可视化提示词与内置 skill。
     web_client
         .call::<WebStateSave>(WebStateSaveParams {
             revision: saved.revision,
@@ -916,35 +943,43 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
 
     let media_piece = moc_core::system_prompt::WEBUI_MEDIA_PIECE;
     let widget_piece = moc_core::system_prompt::WEB_WIDGET_PIECE;
+    let sketch_piece = moc_core::system_prompt::WEB_SKETCH_PIECE;
 
     // 请求 0：纯 TUI
     let (sys0, rest0) = parse_messages(&requests[0]);
     assert!(!sys0.contains(media_piece));
     assert!(!sys0.contains(widget_piece));
-    assert!(!sys0.contains("tool://widget"));
-    assert!(!rest0.contains("tool://widget"));
+    assert!(!sys0.contains(sketch_piece));
+    assert!(!sys0.contains("generative-ui"));
+    assert!(!sys0.contains("vector-sketch"));
+    assert!(!rest0.contains("generative-ui"));
 
-    // 请求 1：WebUI（widgets 开启）— 媒体与 widget 声明均在 system，详细契约不常驻，且不在 runtime reminder。
+    // 请求 1：WebUI（widgets & sketches 开启）— 启发式入口与 <skills> 目录在 system，详细契约不常驻。
     let (sys1, rest1) = parse_messages(&requests[1]);
     assert!(sys1.contains(media_piece));
     assert!(sys1.contains(widget_piece));
-    assert!(sys1.contains("tool://widget"));
+    assert!(sys1.contains(sketch_piece));
+    assert!(sys1.contains("- generative-ui:"));
+    assert!(sys1.contains("- vector-sketch:"));
     assert!(!sys1.contains("moc-theme-change"));
+    assert!(!sys1.contains("SketchSpec"));
     assert!(!rest1.contains(widget_piece));
-    assert!(!rest1.contains("tool://widget"));
 
-    // 请求 2：WebUI（widgets 关闭）— 保留基础媒体渲染声明，不含 widget 提示词。
+    // 请求 2：WebUI（widgets 关闭）— 保留基础媒体渲染与画板 skill，不含 widget 引导与 generative-ui。
     let (sys2, rest2) = parse_messages(&requests[2]);
     assert!(sys2.contains(media_piece));
     assert!(!sys2.contains(widget_piece));
-    assert!(!sys2.contains("tool://widget"));
+    assert!(!sys2.contains("generative-ui"));
+    assert!(sys2.contains("- vector-sketch:"));
     assert!(!rest2.contains(widget_piece));
 
-    // 请求 3：切到 TUI 续聊 — system 不含 webui 媒体与 widget 提示词。
+    // 请求 3：切到 TUI 续聊 — system 不含 webui 媒体、可视化提示词与内置可视化 skill。
     let (sys3, rest3) = parse_messages(&requests[3]);
     assert!(!sys3.contains(media_piece));
     assert!(!sys3.contains(widget_piece));
-    assert!(!sys3.contains("tool://widget"));
+    assert!(!sys3.contains(sketch_piece));
+    assert!(!sys3.contains("generative-ui"));
+    assert!(!sys3.contains("vector-sketch"));
     assert!(!rest3.contains("Interactive web widgets are unavailable"));
 
     h.close().await;

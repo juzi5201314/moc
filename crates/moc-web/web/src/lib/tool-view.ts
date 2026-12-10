@@ -3,6 +3,7 @@
 // 同一套：read 只占一行、grep/find 只报数量、bash 给单行命令 + 末尾 4 行输出、
 // edit/write 给最多 6 行 diff。全部是纯函数，组件只负责画。
 
+import { toolArtifactUri } from "@/lib/artifacts";
 import { type MsgKey, t } from "@/lib/i18n";
 import { jobActive, jobFailed } from "@/lib/job-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
@@ -366,6 +367,10 @@ export function toolFailureText(tool: ToolBlock): string | undefined {
 }
 
 export function toolExpandable(tool: ToolBlock): boolean {
+  // 面向用户的会话工件（widget/sketch/artifact）未失败时在活动流保持单行直达侧栏预览，不展开原始源码/diff。
+  if ((tool.name === "write" || tool.name === "edit") && toolArtifactUri(tool)) {
+    return !tool.preview && toolFailed(tool);
+  }
   if (tool.preview) {
     const policy = bodyPolicy(tool.name);
     if (policy === "summary" || policy === "agent-preview") return false;

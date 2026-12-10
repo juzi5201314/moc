@@ -288,10 +288,10 @@ impl AgentService for Core {
 
     async fn skills_list(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         params: moc_protocol::SkillsListParams,
     ) -> Result<moc_protocol::SkillsListResult, RpcError> {
-        super::skills_api::list(self, params).await
+        super::skills_api::list(self, &ctx, params).await
     }
     async fn skills_compact(
         &self,

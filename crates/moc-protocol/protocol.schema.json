@@ -12205,7 +12205,7 @@
         },
         "sketches": {
           "default": true,
-          "description": "允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露画板能力与 `tool://sketch` 文档。",
+          "description": "允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露内置 `vector-sketch` skill。",
           "type": "boolean"
         },
         "theme": {
@@ -12225,7 +12225,7 @@
         },
         "widgets": {
           "default": true,
-          "description": "允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露组件能力与 `tool://widget` 文档。",
+          "description": "允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露内置 `generative-ui` skill。",
           "type": "boolean"
         },
         "workspaces": {

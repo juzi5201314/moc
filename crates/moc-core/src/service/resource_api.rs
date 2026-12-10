@@ -30,7 +30,7 @@ pub(super) async fn resource_complete(
     params: ResourceCompleteParams,
 ) -> Result<ResourceCompleteResult, RpcError> {
     let candidates = if let Some(session_id) = params.session_id {
-        let (record, cwd, skills) = core.resource_context(&session_id).await?;
+        let (record, cwd, skills) = core.resource_context(&ctx, &session_id).await?;
         let tools = core.resource_tools(&ctx, &record, &params.prefix).await?;
         let sessions = core.inner.sessions.clone();
         // `@` 补全要遍历工作区，放到阻塞线程避免卡住执行器。
@@ -54,6 +54,7 @@ pub(super) async fn resource_complete(
         .map_err(|error| invalid_params(error.to_string()))?
     } else {
         let core = core.clone();
+        let flags = core.inner.builtin_skill_flags(&ctx, false, false);
         tokio::task::spawn_blocking(move || {
             let cwd = params
                 .cwd
@@ -61,7 +62,7 @@ pub(super) async fn resource_complete(
                 .unwrap_or_else(|| core.inner.boot.cwd.clone());
             let skills = core
                 .inner
-                .session_skills(&cwd, false)
+                .session_skills(&cwd, flags)
                 .map_err(super::to_rpc)?;
             Ok::<_, RpcError>(crate::resources::skill_candidates(&skills, &params.prefix))
         })
@@ -88,7 +89,7 @@ pub(super) async fn resource_inspect(
     params: ResourceInspectParams,
 ) -> Result<ResourceInspectResult, RpcError> {
     let refs = if let Some(session_id) = params.session_id {
-        let (record, cwd, skills) = core.resource_context(&session_id).await?;
+        let (record, cwd, skills) = core.resource_context(&ctx, &session_id).await?;
         let tool_ref = params
             .refs
             .iter()
@@ -115,6 +116,7 @@ pub(super) async fn resource_inspect(
         .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
     } else {
         let core = core.clone();
+        let flags = core.inner.builtin_skill_flags(&ctx, false, false);
         tokio::task::spawn_blocking(move || {
             let cwd = params
                 .cwd
@@ -122,7 +124,7 @@ pub(super) async fn resource_inspect(
                 .unwrap_or_else(|| core.inner.boot.cwd.clone());
             let skills = core
                 .inner
-                .session_skills(&cwd, false)
+                .session_skills(&cwd, flags)
                 .map_err(super::to_rpc)?;
             Ok::<_, RpcError>(
                 params
@@ -153,7 +155,7 @@ pub(super) async fn resource_list(
     ctx: RequestContext,
     params: ResourceListParams,
 ) -> Result<ResourceListResult, RpcError> {
-    let (record, cwd, skills) = core.resource_context(&params.session_id).await?;
+    let (record, cwd, skills) = core.resource_context(&ctx, &params.session_id).await?;
     let tools = core.resource_tools(&ctx, &record, &params.uri).await?;
     let sessions = core.inner.sessions.clone();
     let listing = tokio::task::spawn_blocking(move || {
@@ -198,7 +200,7 @@ pub(super) async fn resource_read(
     ctx: RequestContext,
     params: ResourceReadParams,
 ) -> Result<ResourceReadResult, RpcError> {
-    let (record, cwd, skills) = core.resource_context(&params.session_id).await?;
+    let (record, cwd, skills) = core.resource_context(&ctx, &params.session_id).await?;
     let tools = core.resource_tools(&ctx, &record, &params.uri).await?;
     let sessions = core.inner.sessions.clone();
     let uri = params.uri.clone();
@@ -262,10 +264,10 @@ pub(super) async fn resource_read(
 
 pub(super) async fn resource_write(
     core: &Core,
-    _ctx: RequestContext,
+    ctx: RequestContext,
     params: ResourceWriteParams,
 ) -> Result<ResourceWriteResult, RpcError> {
-    let (record, _cwd, _skills) = core.resource_context(&params.session_id).await?;
+    let (record, _cwd, _skills) = core.resource_context(&ctx, &params.session_id).await?;
     tokio::task::spawn_blocking(move || {
         write_resource_file(
             &record.paths,

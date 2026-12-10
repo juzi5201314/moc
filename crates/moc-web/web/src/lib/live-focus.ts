@@ -1,6 +1,7 @@
 // 实时工作焦点推导：把当前活跃段的思考流与运行中工具投影为单行动态标题。
 // 纯函数、无 DOM 与 React 依赖；没有明确来源时统一回退到默认 `Working`。
 
+import { resolveToolArtifact } from "@/lib/artifacts";
 import { t } from "@/lib/i18n";
 import { parseArgs, toolDisplayName, toolHeadline } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
@@ -188,14 +189,24 @@ export function formatToolFocus(tool: ToolBlock): string | null {
       return t("doing.code");
     }
     case "read": {
+      const artifact = resolveToolArtifact(tool);
+      if (artifact) return `Reading ${artifact.title}`;
       const path = str(args, "path") || pTarget;
       return path ? `Reading ${fileBaseName(path)}` : t("doing.read");
     }
     case "edit": {
+      const artifact = resolveToolArtifact(tool);
+      if (artifact) return `Updating ${artifact.title}`;
       const path = str(args, "path") || pTarget;
       return path ? `Editing ${fileBaseName(path)}` : t("doing.edit");
     }
     case "write": {
+      const artifact = resolveToolArtifact(tool);
+      if (artifact) {
+        return artifact.action === "update"
+          ? `Updating ${artifact.title}`
+          : `Creating ${artifact.title}`;
+      }
       const path = str(args, "path") || pTarget;
       return path ? `Writing ${fileBaseName(path)}` : t("doing.write");
     }

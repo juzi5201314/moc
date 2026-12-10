@@ -201,19 +201,20 @@ pub(super) async fn prepare(
             }
             // 代理与 goal 续跑消息原样写入会话：skill 调用对用户输入的改写不适用。
             let before_skill = message.clone();
-            let message = if agent_meta.is_none() && goal_meta.is_none() {
-                apply_skill_invocation(
-                    inner,
-                    message,
-                    &state_snapshot.session.cwd,
-                    state_snapshot.workflows_active(
-                        &inner
-                            .project_config(std::path::Path::new(&state_snapshot.session.cwd))
-                            .map_err(to_rpc)?
-                            .workflow,
-                    ),
-                )
-                .await?
+            let message = if agent_meta.is_none()
+                && goal_meta.is_none()
+                && message.text().starts_with("/skill:")
+            {
+                let effective_caps = inner
+                    .effective_session_capabilities(&params.session_id, &op.capabilities)
+                    .await;
+                let skill_flags = inner.builtin_skill_flags_for_caps(
+                    &effective_caps,
+                    state_snapshot.session.is_subagent(),
+                    state_snapshot.workflows_active(&project_config.workflow),
+                );
+                apply_skill_invocation(inner, message, &state_snapshot.session.cwd, skill_flags)
+                    .await?
             } else {
                 message
             };

@@ -244,3 +244,46 @@ it("侧栏本地图片与会话图片共用灯箱，切换文件关闭旧预览"
     useFiles.setState({ bySession: {} });
   }
 });
+
+it("侧栏打开会话 Widget 工件时顶栏展示自然语言标题而非 artifact:// 路径面包屑", () => {
+  const target: FileTarget = {
+    kind: "resource",
+    uri: "artifact://widgets/context-popover-mockup.html",
+  };
+  useFiles.setState({
+    bySession: {
+      "widget-panel": {
+        root: "workspace",
+        expanded: {},
+        nodes: {},
+        loading: {},
+        stackedView: "editor",
+        tabs: [
+          {
+            target,
+            preview: false,
+            loading: false,
+            encoding: "utf8",
+            size: 64,
+            truncated: false,
+            content: "<!doctype html><title>Context Popover Mockup</title><div>Preview body</div>",
+            lineNonce: 0,
+          },
+        ],
+      },
+    },
+  });
+  const view = render(<FileTabView sessionId="widget-panel" target={target} />, {
+    wrapper: TooltipProvider,
+  });
+  try {
+    expect(view.getByText("Context Popover Mockup")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("context-popover-mockup.html");
+    expect(view.container.textContent).not.toContain("artifact:");
+    const iframe = view.container.querySelector("iframe");
+    expect(iframe?.getAttribute("title")).toBe("Context Popover Mockup");
+  } finally {
+    view.unmount();
+    useFiles.setState({ bySession: {} });
+  }
+});

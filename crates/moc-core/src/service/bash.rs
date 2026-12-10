@@ -62,14 +62,17 @@ pub(super) async fn run(
     });
     let started = Instant::now();
     let cancel = op.cancel.clone();
+    let effective_caps = inner
+        .effective_session_capabilities(&params.session_id, &op.capabilities)
+        .await;
     let skills = {
         let state = record.state.lock().await;
-        inner
-            .session_skills(
-                &cwd,
-                crate::workflow::workflows_active(&state, &config.workflow),
-            )
-            .map_err(to_rpc)?
+        let flags = inner.builtin_skill_flags_for_caps(
+            &effective_caps,
+            state.session.is_subagent(),
+            crate::workflow::workflows_active(&state, &config.workflow),
+        );
+        inner.session_skills(&cwd, flags).map_err(to_rpc)?
     };
     let outcome = crate::tools::bash::run_manual(
         params.command.command.clone(),

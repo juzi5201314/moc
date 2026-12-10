@@ -1,11 +1,14 @@
 import { fireEvent, render, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import type { ToolBlock } from "@/lib/transcript-model";
+import { rpc } from "@/protocol/client";
+import { useFiles } from "@/store/files";
+import { selectSessionPanel, usePanel } from "@/store/panel";
 import { usePrefs } from "@/store/prefs";
-import { ActivityGroup } from "./activity";
+import { ActivityGroup, turnDiffTotal } from "./activity";
 
 beforeEach(() => {
   useI18n.setState({ locale: "en" });
@@ -942,4 +945,83 @@ it("批量合并组与 execute 嵌套子工具均使用树形分支连接线，�
     "last",
   ]);
   view.unmount();
+});
+
+it("会话可视化工件在活动流展示自然语言标题且不展开 HTML diff 或计入改动行数，点击直接打开侧栏预览", () => {
+  usePrefs.setState({ toolDetail: "brief" });
+  const initialFiles = useFiles.getState();
+  const initialPanel = usePanel.getState();
+  const rpcSpy = vi.spyOn(rpc, "call").mockResolvedValue({
+    content: "<title>Context Popover Mockup</title>",
+    encoding: "utf8",
+    size: 36,
+    truncated: false,
+  });
+  const widgetTool = tool("write", {
+    id: "w-art",
+    toolCallId: "w-art",
+    arguments: JSON.stringify({
+      path: "artifact://widgets/context-popover-mockup.html",
+      content: "<!doctype html><title>Context Popover Mockup</title><div>hello</div>",
+    }),
+    result: "wrote 1 line",
+    diff: {
+      files: [
+        {
+          path: "artifact://widgets/context-popover-mockup.html",
+          hunks: [
+            {
+              old_start: 0,
+              new_start: 1,
+              lines: [
+                {
+                  kind: "insert",
+                  old_no: null,
+                  new_no: 1,
+                  text: "<!doctype html><title>Context Popover Mockup</title><div>hello</div>",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      truncated: false,
+    },
+  });
+  const sketchTool = tool("write", {
+    id: "s-art",
+    toolCallId: "s-art",
+    arguments: JSON.stringify({
+      path: "artifact://sketches/auth-flow-v1.json",
+      content: '{"title":"Auth Flow","layout":"LR","nodes":[]}',
+    }),
+    result: "wrote 1 line",
+  });
+  const view = render(
+    <TooltipProvider>
+      <ActivityGroup blocks={[widgetTool, sketchTool]} live={false} sessionId="artifact-row" />
+    </TooltipProvider>,
+  );
+  try {
+    expect(view.getByText("Context Popover Mockup")).toBeTruthy();
+    expect(view.getByText("Auth Flow")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("context-popover-mockup.html");
+    expect(view.container.textContent).not.toContain("auth-flow-v1.json");
+    expect(view.container.textContent).not.toContain("<!doctype html>");
+    expect(turnDiffTotal([widgetTool, sketchTool])).toEqual({ added: 0, removed: 0 });
+
+    // 点击整行直接打开侧栏预览并固定标签
+    fireEvent.click(view.getByRole("button", { name: "Created Context Popover Mockup" }));
+    const panel = selectSessionPanel(usePanel.getState(), "artifact-row");
+    expect(
+      panel.groups.primary.tabs.some(
+        (tab) => tab.key === "file:res:artifact://widgets/context-popover-mockup.html",
+      ),
+    ).toBe(true);
+  } finally {
+    view.unmount();
+    rpcSpy.mockRestore();
+    useFiles.setState(initialFiles);
+    usePanel.setState(initialPanel);
+  }
 });

@@ -251,12 +251,12 @@ async fn snapshot(
         .with_fast_mode(fast_mode);
     let skills = {
         let state = record.state.lock().await;
-        inner
-            .session_skills(
-                &cwd,
-                crate::workflow::workflows_active(&state, &config.workflow),
-            )
-            .map_err(to_rpc)?
+        let flags = inner.builtin_skill_flags(
+            ctx,
+            state.session.is_subagent(),
+            crate::workflow::workflows_active(&state, &config.workflow),
+        );
+        inner.session_skills(&cwd, flags).map_err(to_rpc)?
     };
     let context_files = inner.project_context_files(session_id, &cwd).await;
     let mcp_summary = inner.mcp_summary(&config).await.map_err(to_rpc)?;

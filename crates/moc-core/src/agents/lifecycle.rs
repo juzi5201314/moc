@@ -138,7 +138,9 @@ pub(crate) async fn child_cancel(inner: &CoreInner, parent_id: &str) -> Cancella
 /// 启动一次子代理提示。
 ///
 /// `wakeup` 只对「代理消息唤醒」给出。
-pub(super) async fn activate(
+/// 返回显式 `+ Send` 的 `BoxFuture`，切断 `activate -> run_prompt_with_lock -> retry_wakeup -> activate`
+/// 之间的异步自递归 `Send` 推断环（与 `spawn_detached_prompt` 同理）。
+pub(super) fn activate(
     inner: Arc<CoreInner>,
     capabilities: ClientCapabilitySnapshot,
     parent_id: String,
@@ -146,103 +148,105 @@ pub(super) async fn activate(
     task: String,
     cancel: CancellationToken,
     wakeup: Wakeup,
-) -> Result<(), CoreError> {
-    let Wakeup {
-        agent,
-        prompt_lock,
-        retry,
-        emit_user,
-    } = wakeup;
-    let record = inner.sessions.get(&agent_id).await?;
-    let session = record.state.lock().await.session.clone();
-    workflow_scope::actor_run(&inner, &session).await?;
-    let op_guard = inner
-        .operations
-        .try_admit_main_with_cancel(
-            agent_id.clone(),
-            if retry {
-                OperationKind::Retry
-            } else {
-                OperationKind::Prompt
-            },
-            cancel.clone(),
-            &inner.shutdown,
-        )
-        .map_err(|_| CoreError::Session(moc_i18n::t!("core.err.session_busy").into_owned()))?;
-    // 锁被占说明该会话还有提示没结束，唤醒只能放弃（调用方据此改走收件箱）。
-    let prompt_lock = match prompt_lock {
-        Some(lock) => lock,
-        None => record.try_prompt_lock()?,
-    };
-    {
-        let mut registry = inner.agents.lock().await;
-        let runtime = registry
-            .items
-            .get_mut(&agent_id)
-            .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")))?;
-        runtime.info.status = AgentStatus::Running;
-        runtime.info.updated_at_ms = now_ms();
-    }
-    inner.publish_session_update(
-        &parent_id,
-        None,
-        SessionUpdate::AgentStatusChanged {
-            agent_id: agent_id.clone(),
-            status: AgentStatus::Running,
-            last_message: None,
-        },
-    );
-    let child_hub = inner.session_hub(&agent_id);
-    let child_op = OperationContext::new(
-        op_guard.operation_id.clone(),
-        agent_id.clone(),
-        cancel.clone(),
-        capabilities,
-        child_hub,
-    );
-    let task_inner = Arc::clone(&inner);
-    let mut tasks = inner.agent_tasks.lock().await;
-    // 回收已完成的任务和输出，免得 JoinSet 随会话时间无限增长。
-    while let Some(result) = tasks.try_join_next() {
-        if let Err(error) = result {
-            tracing::error!(%error, "子代理任务失败");
-        }
-    }
-    tasks.spawn(async move {
-        let runtime = task_inner.runtime(&agent_id).await;
-        runtime.agent_finishing.store(true, Ordering::Release);
-        let _finishing = AgentFinishGuard(runtime);
-        let result = crate::service::prompt::run_prompt_with_lock(
-            Arc::clone(&task_inner),
-            child_op,
-            op_guard,
-            PromptParams {
-                session_id: agent_id.clone(),
-                // retry 唤醒不带新输入；剪尾重放由 run_prompt_locked 负责。
-                input: if retry {
-                    Vec::new()
-                } else {
-                    vec![InputPart::Text { text: task }]
-                },
-                mode: None,
-                agent_message: agent,
-                goal_round: None,
-                max_turns: None,
-            },
-            Arc::clone(&record),
+) -> futures_util::future::BoxFuture<'static, Result<(), CoreError>> {
+    Box::pin(async move {
+        let Wakeup {
+            agent,
             prompt_lock,
-            if retry {
-                PromptRun::Retry
-            } else if emit_user {
-                PromptRun::AgentUserWake
-            } else {
-                PromptRun::Normal
+            retry,
+            emit_user,
+        } = wakeup;
+        let record = inner.sessions.get(&agent_id).await?;
+        let session = record.state.lock().await.session.clone();
+        workflow_scope::actor_run(&inner, &session).await?;
+        let op_guard = inner
+            .operations
+            .try_admit_main_with_cancel(
+                agent_id.clone(),
+                if retry {
+                    OperationKind::Retry
+                } else {
+                    OperationKind::Prompt
+                },
+                cancel.clone(),
+                &inner.shutdown,
+            )
+            .map_err(|_| CoreError::Session(moc_i18n::t!("core.err.session_busy").into_owned()))?;
+        // 锁被占说明该会话还有提示没结束，唤醒只能放弃（调用方据此改走收件箱）。
+        let prompt_lock = match prompt_lock {
+            Some(lock) => lock,
+            None => record.try_prompt_lock()?,
+        };
+        {
+            let mut registry = inner.agents.lock().await;
+            let runtime = registry
+                .items
+                .get_mut(&agent_id)
+                .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")))?;
+            runtime.info.status = AgentStatus::Running;
+            runtime.info.updated_at_ms = now_ms();
+        }
+        inner.publish_session_update(
+            &parent_id,
+            None,
+            SessionUpdate::AgentStatusChanged {
+                agent_id: agent_id.clone(),
+                status: AgentStatus::Running,
+                last_message: None,
             },
-        )
-        .await;
-        finish(task_inner, parent_id, agent_id, record, cancel, result).await;
-    });
-    Ok(())
+        );
+        let child_hub = inner.session_hub(&agent_id);
+        let child_op = OperationContext::new(
+            op_guard.operation_id.clone(),
+            agent_id.clone(),
+            cancel.clone(),
+            capabilities,
+            child_hub,
+        );
+        let task_inner = Arc::clone(&inner);
+        let mut tasks = inner.agent_tasks.lock().await;
+        // 回收已完成的任务和输出，免得 JoinSet 随会话时间无限增长。
+        while let Some(result) = tasks.try_join_next() {
+            if let Err(error) = result {
+                tracing::error!(%error, "子代理任务失败");
+            }
+        }
+        tasks.spawn(async move {
+            let runtime = task_inner.runtime(&agent_id).await;
+            runtime.agent_finishing.store(true, Ordering::Release);
+            let _finishing = AgentFinishGuard(runtime);
+            let result = crate::service::prompt::run_prompt_with_lock(
+                Arc::clone(&task_inner),
+                child_op,
+                op_guard,
+                PromptParams {
+                    session_id: agent_id.clone(),
+                    // retry 唤醒不带新输入；剪尾重放由 run_prompt_locked 负责。
+                    input: if retry {
+                        Vec::new()
+                    } else {
+                        vec![InputPart::Text { text: task }]
+                    },
+                    mode: None,
+                    agent_message: agent,
+                    goal_round: None,
+                    max_turns: None,
+                },
+                Arc::clone(&record),
+                prompt_lock,
+                if retry {
+                    PromptRun::Retry
+                } else if emit_user {
+                    PromptRun::AgentUserWake
+                } else {
+                    PromptRun::Normal
+                },
+            )
+            .await;
+            finish(task_inner, parent_id, agent_id, record, cancel, result).await;
+        });
+        Ok(())
+    })
 }
 
 async fn finish(

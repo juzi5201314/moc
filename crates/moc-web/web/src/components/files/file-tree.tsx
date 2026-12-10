@@ -1,7 +1,7 @@
 // 文件树：按需加载、键盘导航、右键菜单、inline 命名、拖拽移动与外部拖入上传。
 // 会话空间根固定 5 个命名空间，中文标签 + 行尾原文 URI。
 
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, CodeXmlIcon, ListChecksIcon, PencilIcon } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -21,6 +21,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
 import { FileTypeIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -89,7 +90,17 @@ function Row({
   const isDir = node.kind === "dir";
   const isNsRoot = sessionRoot && depth === 0;
   const nsKey = isNsRoot ? NS_LABEL[node.key] : undefined;
-  const label = nsKey ? t(nsKey) : node.name;
+  const artifactKind = !isDir && sessionRoot ? artifactKindOf(node.key) : null;
+  const label = nsKey
+    ? t(nsKey)
+    : artifactKind
+      ? resolveArtifactTitle({
+          uri: node.key,
+          name: node.name,
+          kind: artifactKind,
+          backendTitle: node.title,
+        })
+      : node.name;
 
   return (
     // biome-ignore lint/a11y/useFocusableInteractive: 键盘导航在树容器上集中处理，行不单独聚焦
@@ -113,11 +124,22 @@ function Row({
       ) : (
         <span className="w-3.5 shrink-0" />
       )}
-      {!isDir && <FileTypeIcon name={node.name} />}
+      {!isDir &&
+        (artifactKind === "widget" ? (
+          <CodeXmlIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : artifactKind === "sketch" ? (
+          <PencilIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : artifactKind === "plan" ? (
+          <ListChecksIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <FileTypeIcon name={node.name} />
+        ))}
       {isRenaming ? (
         <NamingInput initial={node.name} nodeKey={node.key} />
       ) : (
-        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <span className="min-w-0 flex-1 truncate" title={artifactKind ? label : undefined}>
+          {label}
+        </span>
       )}
       {isNsRoot && (
         <span className="shrink-0 font-mono text-2xs text-text-tertiary">{node.key}</span>

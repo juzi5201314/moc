@@ -388,6 +388,12 @@ pub fn is_sketch_artifact_uri(input: &str) -> bool {
         .is_ok_and(|uri| uri.scheme() == "artifact" && uri.authority() == "sketches")
 }
 
+/// 是否指向会话交互组件命名空间（`artifact://widgets/...`）；只读模式下允许模型生成交互原型与可视化对比交付用户。
+pub fn is_widget_artifact_uri(input: &str) -> bool {
+    InternalUri::parse(input)
+        .is_ok_and(|uri| uri.scheme() == "artifact" && uri.authority() == "widgets")
+}
+
 /// 读取输入前缀里的已注册 scheme；不是资源 URI 时返回 `None`。
 fn resource_scheme(input: &str) -> Option<ResourceScheme> {
     let (scheme, _) = input.split_once("://")?;
@@ -525,7 +531,24 @@ impl ResourceRouter {
                     .ok()?
                     .backing
                 {
-                    ResourceBacking::File(path) => file("artifact", path),
+                    ResourceBacking::File(path) => {
+                        if !path.is_file() {
+                            return None;
+                        }
+                        let title = matches!(uri.authority(), "widgets" | "sketches" | "artifacts")
+                            .then(|| title::extract_file_title(&path))
+                            .flatten();
+                        Some(ResourceRef {
+                            kind: "artifact",
+                            label: title.unwrap_or_else(|| {
+                                uri.segments().last().map_or_else(
+                                    || uri.authority().to_owned(),
+                                    std::string::ToString::to_string,
+                                )
+                            }),
+                            detail: Some(path.display().to_string()),
+                        })
+                    }
                     _ => None,
                 }
             }

@@ -562,8 +562,8 @@ async fn forward_to_builtins(
     })
 }
 
-/// 只读模式（Ask / Plan）下仅放行针对 `artifact://artifacts/...` 与 `artifact://sketches/...` 的 `write` / `edit` 调用；
-/// `edit` 禁止附带 `move`（防止经 `target_path` 旁路改写工作区）。
+/// 只读模式（Ask / Plan）下仅放行针对 `artifact://artifacts/...`、`artifact://sketches/...` 与
+/// `artifact://widgets/...` 的 `write` / `edit` 调用；`edit` 禁止附带 `move`（防止经 `target_path` 旁路改写工作区）。
 fn is_user_artifact_mutation(name: &str, raw_arguments: &str) -> bool {
     let Ok(args) = serde_json::from_str::<Value>(raw_arguments) else {
         return false;
@@ -571,6 +571,7 @@ fn is_user_artifact_mutation(name: &str, raw_arguments: &str) -> bool {
     let allowed = |path: &str| {
         crate::resources::is_user_artifact_uri(path)
             || crate::resources::is_sketch_artifact_uri(path)
+            || crate::resources::is_widget_artifact_uri(path)
     };
     match name {
         "write" => crate::tools::write::parse_args(args).is_ok_and(|parsed| allowed(&parsed.path)),

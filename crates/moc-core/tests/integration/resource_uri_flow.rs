@@ -345,8 +345,8 @@ async fn tool_documents_preserve_visibility_and_read_only_boundaries() {
     harness.close().await;
 }
 
-/// Ask 与 Plan 只读模式下仅放行对 `artifact://artifacts/<name>` 的 write/edit，
-/// 工作区文件、widgets/outputs 与 edit move 仍严格返回 E_MODE。
+/// Ask 与 Plan 只读模式下仅放行对 `artifact://artifacts/<name>`、`artifact://sketches/<name>.json` 与
+/// `artifact://widgets/<name>.html` 的 write/edit，工作区文件、outputs 与 edit move 仍严格返回 E_MODE。
 #[tokio::test]
 async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
     use moc_protocol::{InputPart, PromptMode, PromptParams, SessionEngine, SessionPrompt};
@@ -489,6 +489,11 @@ async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
             find("write_artifact")
         );
         assert!(
+            !find("write_widget").is_error,
+            "{label}: {:?}",
+            find("write_widget")
+        );
+        assert!(
             !find("read_artifact").is_error,
             "{label}: {:?}",
             find("read_artifact")
@@ -498,12 +503,7 @@ async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
             "{label}: {:?}",
             find("edit_artifact")
         );
-        for blocked in [
-            "write_workspace",
-            "write_widget",
-            "write_output",
-            "edit_move_escape",
-        ] {
+        for blocked in ["write_workspace", "write_output", "edit_move_escape"] {
             let res = find(blocked);
             assert!(
                 res.is_error && res.content.contains("E_MODE"),

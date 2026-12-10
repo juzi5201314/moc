@@ -4,7 +4,7 @@
 // 以及会话 Artifacts（Plans 与 artifact:// 工件，无内容时整段隐藏）。
 
 import {
-  AppWindowIcon,
+  CodeXmlIcon,
   DatabaseIcon,
   FileCode2Icon,
   FileTextIcon,
@@ -130,7 +130,7 @@ function artifactSubtypeLabel(subtype: ArtifactSubtype, t: ReturnType<typeof use
 function ArtifactIcon({ item }: { item: ArtifactEntry }) {
   const cls = "size-4 shrink-0 text-muted-foreground";
   if (item.kind === "plan") return <ListChecksIcon className={cls} />;
-  if (item.kind === "widget") return <AppWindowIcon className={cls} />;
+  if (item.kind === "widget") return <CodeXmlIcon className={cls} />;
   if (item.kind === "sketch") return <PencilIcon className={cls} />;
   switch (item.subtype) {
     case "image":

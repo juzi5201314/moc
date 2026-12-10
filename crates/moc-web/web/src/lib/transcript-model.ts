@@ -1,6 +1,7 @@
 // 转写模型：把 transcript 条目与 session/update 折叠成可渲染的块序列。
 // 全部是纯函数（配合 immer 的 draft 直接修改），不碰网络与 DOM，便于单测。
 
+import { filterWorkspaceDiff } from "@/lib/artifacts";
 import { type MsgKey, t } from "@/lib/i18n";
 import { jobActive, jobFailed, jobNeedsAttention, jobRunState } from "@/lib/job-view";
 import type {
@@ -605,13 +606,17 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
   const records: ToolDiffRecord[] = [];
   const visit = (tool: ToolBlock) => {
     for (const child of tool.children) visit(child);
-    if (tool.diff)
-      records.push({
-        toolCallId: tool.toolCallId,
-        name: tool.name,
-        atMs: tool.atMs ?? 0,
-        diff: tool.diff,
-      });
+    if (tool.diff) {
+      const workspaceDiff = filterWorkspaceDiff(tool.diff);
+      if (workspaceDiff) {
+        records.push({
+          toolCallId: tool.toolCallId,
+          name: tool.name,
+          atMs: tool.atMs ?? 0,
+          diff: workspaceDiff,
+        });
+      }
+    }
   };
   for (const block of blocks) if (block.kind === "tool") visit(block);
   return records;
@@ -1822,12 +1827,15 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       }
       if (update.diff) {
         block.diff = update.diff;
-        view.diffs.push({
-          toolCallId: update.tool_call_id,
-          name: update.name,
-          atMs: now,
-          diff: update.diff,
-        });
+        const workspaceDiff = filterWorkspaceDiff(update.diff);
+        if (workspaceDiff) {
+          view.diffs.push({
+            toolCallId: update.tool_call_id,
+            name: update.name,
+            atMs: now,
+            diff: workspaceDiff,
+          });
+        }
       }
       break;
     }

@@ -323,10 +323,15 @@ pub(crate) async fn model_context(
     model: &crate::ResolvedModel,
 ) -> Result<ModelContext, CoreError> {
     let cwd = std::path::Path::new(&state.session.cwd);
-    let skills = inner.session_skills(
-        cwd,
+    let effective_caps = inner
+        .effective_session_capabilities(&state.session.id, caps)
+        .await;
+    let skill_flags = inner.builtin_skill_flags_for_caps(
+        &effective_caps,
+        state.session.is_subagent(),
         crate::workflow::workflows_active(state, &config.workflow),
-    )?;
+    );
+    let skills = inner.session_skills(cwd, skill_flags)?;
     let summary = inner.mcp_summary(config).await?;
     let plugins = inner.project_plugins(cwd).await?;
     let tool_scope = crate::tools::ToolScope::for_session(
@@ -339,9 +344,6 @@ pub(crate) async fn model_context(
             state.session.agent_preset.as_deref(),
         ),
     );
-    let effective_caps = inner
-        .effective_session_capabilities(&state.session.id, caps)
-        .await;
     let ask_supported = inner.ask_available_for_caps(&effective_caps, state.session.autonomy);
     let tool_declarations = inner
         .tool_declarations(state.engine, config, ask_supported, tool_scope.clone())
@@ -353,10 +355,8 @@ pub(crate) async fn model_context(
     // 子代理的身份与任务块在普通请求里进系统提示；压缩请求必须复用同一段前缀。
     let subagent = crate::agents::subagent_prompt(inner, &state.session.id).await;
     let webui = !state.session.is_subagent() && effective_caps.frontend == "webui";
-    let web_widgets =
-        inner.effective_web_widgets_enabled(&effective_caps, state.session.is_subagent());
-    let web_sketches =
-        inner.effective_web_sketches_enabled(&effective_caps, state.session.is_subagent());
+    let web_widgets = skill_flags.web_widgets;
+    let web_sketches = skill_flags.web_sketches;
     let prompt = crate::system_prompt::build(
         config,
         model,

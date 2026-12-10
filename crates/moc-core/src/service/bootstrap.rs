@@ -139,6 +139,7 @@ impl Core {
     /// resource/* 方法共用的上下文三件套：会话记录、cwd 与会话级 skill 索引。
     pub(super) async fn resource_context(
         &self,
+        ctx: &RequestContext,
         session_id: &str,
     ) -> Result<
         (
@@ -149,16 +150,17 @@ impl Core {
         RpcError,
     > {
         let record = self.inner.sessions.get(session_id).await.map_err(to_rpc)?;
-        let cwd = PathBuf::from(&record.state.lock().await.session.cwd);
-        let config = self.inner.project_config(&cwd).map_err(to_rpc)?;
-        let workflows_active = {
+        let (cwd, subagent, workflows_active) = {
             let state = record.state.lock().await;
-            crate::workflow::workflows_active(&state, &config.workflow)
+            let cwd = PathBuf::from(&state.session.cwd);
+            let config = self.inner.project_config(&cwd).map_err(to_rpc)?;
+            let workflows_active = crate::workflow::workflows_active(&state, &config.workflow);
+            (cwd, state.session.is_subagent(), workflows_active)
         };
-        let skills = self
+        let flags = self
             .inner
-            .session_skills(&cwd, workflows_active)
-            .map_err(to_rpc)?;
+            .builtin_skill_flags(ctx, subagent, workflows_active);
+        let skills = self.inner.session_skills(&cwd, flags).map_err(to_rpc)?;
         Ok((record, cwd, skills))
     }
 
@@ -201,12 +203,6 @@ impl Core {
             ask_supported: self
                 .inner
                 .ask_available(ctx.connection_id(), metadata.session.autonomy),
-            web_widgets: self
-                .inner
-                .web_widgets_enabled(ctx, metadata.session.is_subagent()),
-            web_sketches: self
-                .inner
-                .web_sketches_enabled(ctx, metadata.session.is_subagent()),
         }))
     }
 

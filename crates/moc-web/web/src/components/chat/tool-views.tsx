@@ -8,6 +8,7 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { Ansi } from "@/components/common/ansi";
 import { TodoPhases } from "@/components/common/todo-phases";
 import { DiffBody, DiffStat, diffStats } from "@/components/panels/diff-file";
+import { toolArtifactUri } from "@/lib/artifacts";
 import { formatDuration } from "@/lib/format";
 import { highlight, highlightSync } from "@/lib/highlight";
 import { t, useT } from "@/lib/i18n";
@@ -766,6 +767,7 @@ export function toolBody(
     if (level === "hidden") return null;
     const preview = tool.preview;
     if (tool.name === "write" || tool.name === "edit") {
+      if (toolArtifactUri(tool)) return null;
       const diff =
         preview.diff ??
         (tool.name === "write" ? diffFromWriteText(preview.target, preview.body) : null);
@@ -918,6 +920,7 @@ export function toolBody(
     return fixedSummary(tool, false, onOpenAgent);
 
   if (tool.name === "edit" || tool.name === "write") {
+    if (toolArtifactUri(tool)) return null;
     if (tool.diff?.files.length)
       return <DiffCard diff={tool.diff} level={level} onExpand={onExpand} />;
     const content = arg("content");
