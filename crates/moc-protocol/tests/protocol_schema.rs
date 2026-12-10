@@ -140,6 +140,7 @@ fn register_all(
     // prompt.rs
     client::<SessionPrompt>(generator, client_map);
     client::<SessionCancel>(generator, client_map);
+    client::<SessionPause>(generator, client_map);
     client::<SessionRetry>(generator, client_map);
     client::<SessionRedo>(generator, client_map);
     client::<SessionSteer>(generator, client_map);

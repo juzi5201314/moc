@@ -49,12 +49,14 @@ import { formatDuration } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { PLAN_STATUS_META } from "@/lib/plan-annotation";
 import {
-  AGENT_STATUS_STYLE,
+  formatAgentStatusLabel,
   isSubagentActive,
+  isSubagentAutoRecovering,
   isSubagentRetryable,
   isSubagentStoppable,
   sortSubagents,
   subagentDurationMs,
+  subagentStatusDot,
 } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
@@ -175,15 +177,17 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
 
   const counts = useMemo(() => {
     let running = 0;
+    let throttled = 0;
     let failed = 0;
     for (const agent of agents) {
       if (isSubagentActive(agent.status)) running++;
+      else if (isSubagentAutoRecovering(agent)) throttled++;
       else if (agent.status === "failed") failed++;
     }
-    return { running, failed };
+    return { running, throttled, failed };
   }, [agents]);
 
-  const now = useLiveNow(open && counts.running > 0);
+  const now = useLiveNow(open && (counts.running > 0 || counts.throttled > 0));
 
   const changes = useMemo(() => {
     const paths = new Set<string>();
@@ -436,6 +440,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
 
   const summaryParts: string[] = [];
   if (counts.running > 0) summaryParts.push(t("ov.running_n", { n: counts.running }));
+  if (counts.throttled > 0) summaryParts.push(t("ov.throttled_n", { n: counts.throttled }));
   if (counts.failed > 0) summaryParts.push(t("ov.failed_n", { n: counts.failed }));
 
   const hasPendingPlan = Boolean(view?.plans.some((plan) => plan.status === "submitted"));
@@ -444,9 +449,11 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
       ? "bg-brand animate-pulse"
       : counts.failed > 0
         ? "bg-destructive"
-        : hasPendingPlan || wfBadges.approvals > 0
-          ? "bg-warn"
-          : null;
+        : counts.throttled > 0
+          ? "bg-warn animate-pulse"
+          : hasPendingPlan || wfBadges.approvals > 0
+            ? "bg-warn"
+            : null;
 
   const shortcutRow =
     "flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-ui text-foreground transition-colors hover:bg-surface-hover";
@@ -683,7 +690,6 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
           ) : (
             <ul className="space-y-px">
               {agents.map((agent) => {
-                const style = AGENT_STATUS_STYLE[agent.status];
                 const canStop = isSubagentStoppable(agent.status);
                 const canRetry = isSubagentRetryable(agent.status);
                 const selected = focusedAgentId === agent.id;
@@ -700,10 +706,17 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
                       )}
                     >
                       <span className="flex w-full min-w-0 items-center gap-2">
-                        <span className={cn("size-1.5 shrink-0 rounded-full", style.dot)} />
+                        <span
+                          className={cn("size-1.5 shrink-0 rounded-full", subagentStatusDot(agent))}
+                        />
                         <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
                           {agent.title || agent.id}
                         </span>
+                        {agent.status === "suspended" && (
+                          <span className="shrink-0 rounded-md bg-warn/10 px-1.5 py-0.5 text-2xs tabular-nums text-warn">
+                            {formatAgentStatusLabel(agent, t, now)}
+                          </span>
+                        )}
                         {agent.preset && (
                           <span className="shrink-0 rounded-md bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">
                             {agent.preset}

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::agent::{AgentInfo, ToolProgressRow};
+use super::agent::{AgentInfo, SuspendReasonKind, ToolProgressRow};
 use super::ask::{AskParams, AskResult};
 use super::btw::BtwResult;
 use super::initialize::ClientCapabilities;
@@ -375,6 +375,27 @@ pub struct SessionAttachParams {
     pub plan_page: Option<PlanPageParams>,
 }
 
+/// 会话挂起或中断后尚未完成的可恢复工作摘要（供前端提示一键继续）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverableWorkSummary {
+    /// 主会话当前回合是否处于挂起/未正常结束状态。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_suspended: bool,
+    /// 可恢复挂起或崩溃中断的子代理数量。
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub suspended_agents: u32,
+    /// 可恢复中断的 workflow run 数量。
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub interrupted_workflows: u32,
+    /// 是否存在处于活跃态但暂停续跑的会话目标。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active_goal: bool,
+    /// 主导挂起原因（用于向用户说明为何停在此处）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SuspendReasonKind>,
+}
+
 /// 同一一致性边界冻结的完整会话快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -403,6 +424,9 @@ pub struct SessionSnapshot {
     pub active_workflows: Vec<WorkflowRunSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_compact: Option<SkillsCompactSnapshot>,
+    /// 挂起/中断后的可恢复工作摘要；无可恢复项或当前仍在运行时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recoverable: Option<RecoverableWorkSummary>,
 }
 
 /// 冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。

@@ -29,6 +29,11 @@ pub struct Client {
     inner: Arc<ClientInner>,
 }
 
+/// 预处理完成的流式请求，可跨单次重试安全复用，避免重复压缩图片与编码 JSON。
+pub struct PreparedStream {
+    prepared: crate::images::PreparedRequest,
+}
+
 #[derive(Debug)]
 struct ClientInner {
     http: OnceLock<Result<reqwest::Client, LlmError>>,
@@ -124,6 +129,64 @@ impl Client {
             .await
     }
 
+    /// 预处理并编码一次流式请求，供 [`Self::stream_once`] 跨重试复用（避免重复压图与序列化）。
+    pub async fn prepare_stream(
+        &self,
+        cfg: &LlmConfig,
+        req: &ChatRequest,
+    ) -> Result<PreparedStream, LlmError> {
+        let prepared = self.prepare(cfg, req, true).await?;
+        Ok(PreparedStream { prepared })
+    }
+
+    /// 发起单次流式尝试（不做自动退避重试），以便调用方在释放并发许可后再按全局策略等待。
+    pub async fn stream_once(
+        &self,
+        cfg: &LlmConfig,
+        req: &ChatRequest,
+        prepared: &PreparedStream,
+    ) -> Result<ChatStream, LlmError> {
+        let started = Instant::now();
+        let deadline_secs = req.options.connect_deadline_secs;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
+        tokio::time::timeout_at(
+            deadline,
+            self.send_stream_attempt(cfg, req, &prepared.prepared),
+        )
+        .await
+        .map_err(|_| deadline_error("stream", deadline_secs))
+        .and_then(|result| result)
+        .map_err(|error| diagnose(error, prepared.prepared.diagnostics, started))
+    }
+
+    async fn send_stream_attempt(
+        &self,
+        cfg: &LlmConfig,
+        req: &ChatRequest,
+        prepared: &crate::images::PreparedRequest,
+    ) -> Result<ChatStream, LlmError> {
+        let response = self
+            .execute(cfg, &prepared.encoded, true, prepared.diagnostics)
+            .await?;
+        let headers = response.headers().clone();
+        if headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("application/json"))
+        {
+            let body = read_body(response).await?;
+            codec::decode_response(cfg, req, &body)
+                .map_err(|error| response_metadata(error, &headers))?;
+            return Err(LlmError::Stream(t!("llm.err.stream_json").into_owned()));
+        }
+        let body: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>> =
+            Box::pin(CountingStream::new(response.bytes_stream()));
+        let mut stream = ChatStream::new(body, cfg, req);
+        stream.set_response_headers(&headers);
+        stream.prime().await?;
+        Ok(stream)
+    }
+
     /// 每次首个有效内容前退避时通知调用方；参数为下次尝试序号、等待时长与失败原因。
     pub async fn stream_with_budget_notified<F, Fut>(
         &self,
@@ -137,7 +200,6 @@ impl Client {
         Fut: Future<Output = ()>,
     {
         let prepared = self.prepare(cfg, req, true).await?;
-        let encoded = &prepared.encoded;
         let started = Instant::now();
         let deadline_secs = req.options.connect_deadline_secs;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
@@ -146,28 +208,7 @@ impl Client {
             self.with_retry(
                 cfg,
                 budget,
-                || async {
-                    let response = self
-                        .execute(cfg, encoded, true, prepared.diagnostics)
-                        .await?;
-                    let headers = response.headers().clone();
-                    if headers
-                        .get(reqwest::header::CONTENT_TYPE)
-                        .and_then(|value| value.to_str().ok())
-                        .is_some_and(|value| value.contains("application/json"))
-                    {
-                        let body = read_body(response).await?;
-                        codec::decode_response(cfg, req, &body)
-                            .map_err(|error| response_metadata(error, &headers))?;
-                        return Err(LlmError::Stream(t!("llm.err.stream_json").into_owned()));
-                    }
-                    let body: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>> =
-                        Box::pin(CountingStream::new(response.bytes_stream()));
-                    let mut stream = ChatStream::new(body, cfg, req);
-                    stream.set_response_headers(&headers);
-                    stream.prime().await?;
-                    Ok(stream)
-                },
+                || self.send_stream_attempt(cfg, req, &prepared),
                 on_retry,
             ),
         )

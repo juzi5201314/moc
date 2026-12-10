@@ -770,6 +770,35 @@ pub(super) async fn attach_repl_session(
             plan_page: None,
         })
         .await?;
+    if let moc_protocol::SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot
+        && let Some(summary) = snapshot.recoverable
+    {
+        let mut parts: Vec<String> = Vec::new();
+        if summary.prompt_suspended {
+            parts.push(t!("cli.repl.recoverable_turn").into_owned());
+        }
+        if summary.suspended_agents > 0 {
+            parts.push(t!("cli.repl.recoverable_agents", n = summary.suspended_agents).into_owned());
+        }
+        if summary.interrupted_workflows > 0 {
+            parts.push(
+                t!(
+                    "cli.repl.recoverable_workflows",
+                    n = summary.interrupted_workflows
+                )
+                .into_owned(),
+            );
+        }
+        if summary.active_goal {
+            parts.push(t!("cli.repl.recoverable_goal").into_owned());
+        }
+        if !parts.is_empty() {
+            eprintln!(
+                "{}",
+                t!("cli.repl.recoverable_hint", items = parts.join(" · "))
+            );
+        }
+    }
     Ok(attached.subscription_id)
 }
 

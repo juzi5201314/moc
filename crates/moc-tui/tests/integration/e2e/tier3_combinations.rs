@@ -227,6 +227,9 @@ fn test_combo_13_subagent_failure_updates_status() {
     view.set_status(
         AgentStatus::Failed,
         Some("Process exited with code 1".into()),
+        None,
+        false,
+        None,
     );
     assert_eq!(view.info.status, AgentStatus::Failed);
     assert!(!view.running);
@@ -307,7 +310,13 @@ fn test_combo_19_todo_hud_completion_and_subagent_completion() {
     let mut phase = sample_todo_phase("All Done Phase", "Task 1");
     phase.items[0].status = moc_protocol::methods::TodoStatus::Completed;
     let mut agent = sample_subagent_view("ag-complete", "Worker", AgentStatus::Running);
-    agent.set_status(AgentStatus::Completed, Some("All tasks finished".into()));
+    agent.set_status(
+        AgentStatus::Completed,
+        Some("All tasks finished".into()),
+        None,
+        false,
+        None,
+    );
     assert_eq!(
         phase.items[0].status,
         moc_protocol::methods::TodoStatus::Completed

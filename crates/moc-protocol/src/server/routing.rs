@@ -361,6 +361,10 @@ impl<S: AgentService> ServerDispatch<S> {
                 let params = params_from_value::<SessionCancel>(params)?;
                 value_from(service.session_cancel(ctx, params).await?)
             }
+            <SessionPause as Method>::NAME => {
+                let params = params_from_value::<SessionPause>(params)?;
+                value_from(service.session_pause(ctx, params).await?)
+            }
             <AgentSpawn as Method>::NAME => {
                 let params = params_from_value::<AgentSpawn>(params)?;
                 value_from(service.agent_spawn(ctx, params).await?)

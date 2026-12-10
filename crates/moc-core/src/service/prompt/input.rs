@@ -88,6 +88,8 @@ pub(super) async fn prepare(
                     moc_i18n::t!("core.err.retry_no_context").into_owned(),
                 ));
             }
+            // 用户显式恢复或重试时解除当前供应商的配额/鉴权熔断，允许重新探测。
+            inner.provider_gate(&model.provider_id).clear_quota_block();
             match trim_failed_tail(inner, &params.session_id).await? {
                 RetryTrim::Nothing => {}
                 RetryTrim::Dropped => {
@@ -101,6 +103,30 @@ pub(super) async fn prepare(
                     });
                     replay_calls = Some(calls);
                 }
+            }
+            // 仅向本会话注入本会话在休眠/停机时被终止的后台 shell 任务提醒，不污染父会话。
+            let terminated_jobs = {
+                let mut state = record.state.lock().await;
+                state
+                    .last_suspend
+                    .as_mut()
+                    .map(|suspend| std::mem::take(&mut suspend.terminated_jobs))
+                    .unwrap_or_default()
+            };
+            if !terminated_jobs.is_empty() {
+                let cmds = terminated_jobs
+                    .iter()
+                    .map(|cmd| format!("`{cmd}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                record
+                    .state
+                    .lock()
+                    .await
+                    .notices
+                    .push(crate::session::state::SessionNotice::new(format!(
+                        "Session resumed after pause/restart. Previously running background shell job(s) were terminated: {cmds}. Restart them if still needed."
+                    )));
             }
             // 在重放等待或请求模型前唤醒挂起子代理；每个子代理在自己的提示入口继续恢复后代。
             let resumed = crate::agents::resume_suspended_descendants(
@@ -124,6 +150,22 @@ pub(super) async fn prepare(
                     .push(crate::session::state::SessionNotice::new(format!(
                         "Resumed suspended subagents (now running): {list}. Use wait_agent to collect their results instead of respawning."
                     )));
+            }
+            // 顶层会话同时拉起中断/上游挂起的 workflow 并恢复活跃目标的武装位。
+            if !state_snapshot.session.is_subagent() {
+                let _ = crate::service::workflow_api::resume_recoverable_workflows(
+                    inner,
+                    &params.session_id,
+                    record,
+                    &op.capabilities,
+                )
+                .await;
+                let has_active_goal = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
+                    goal.phase == moc_protocol::methods::GoalPhase::Active
+                });
+                if has_active_goal {
+                    inner.runtime(&params.session_id).await.goal_armed.set(true);
+                }
             }
             None
         }

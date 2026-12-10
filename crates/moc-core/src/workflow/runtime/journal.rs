@@ -175,9 +175,26 @@ impl WorkflowManager {
         else {
             return;
         };
+        if matches!(outcome, DriverOutcome::Suspended { .. }) {
+            let target_id = role_id_for(actor_site_id, *actor_ordinal);
+            let update = {
+                let mut view = handle.view.lock();
+                if let Some(role) = view.roles.iter_mut().find(|r| r.role_id == target_id) {
+                    role.asks_in_flight = role.asks_in_flight.saturating_sub(1);
+                    if role.asks_in_flight == 0 {
+                        role.status = "cancelled".into();
+                    }
+                }
+                node_update(&view)
+            };
+            if let Some(event) = update {
+                self.emit(handle, event);
+            }
+            return;
+        }
         let (failed, usage_delta) = match outcome {
             DriverOutcome::Completed(v) => (false, v.get("usage").cloned()),
-            DriverOutcome::Failed { .. } => (true, None),
+            DriverOutcome::Failed { .. } | DriverOutcome::Suspended { .. } => (true, None),
         };
         let tokens = usage_delta
             .as_ref()
@@ -422,7 +439,10 @@ impl WorkflowManager {
             }
             for role in &mut view.roles {
                 role.asks_in_flight = 0;
-                if role.status == "running" || (role.status == "pending" && role.asks_done > 0) {
+                if role.status == "running"
+                    || role.status == "throttled"
+                    || (role.status == "pending" && role.asks_done > 0)
+                {
                     role.status = final_node_status.into();
                 }
             }

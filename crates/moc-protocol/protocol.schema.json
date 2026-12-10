@@ -28,6 +28,10 @@
       "additionalProperties": false,
       "description": "子代理信息；`id` 直接使用持久化子会话 ID。",
       "properties": {
+        "auto_recovering": {
+          "description": "是否正在由内核 `AgentSupervisor` 自动探测恢复（仅面向人类前端展示，不对父模型暴露）。",
+          "type": "boolean"
+        },
         "created_at_ms": {
           "format": "uint64",
           "minimum": 0,
@@ -58,8 +62,28 @@
             "null"
           ]
         },
+        "retry_at_ms": {
+          "description": "自动探测恢复时的预计下次尝试 UNIX 毫秒时间戳。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "status": {
           "$ref": "#/$defs/AgentStatus"
+        },
+        "suspend_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SuspendReasonKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "处于 `Suspended` 状态时的结构化原因。"
         },
         "title": {
           "type": "string"
@@ -6268,6 +6292,44 @@
       },
       "type": "object"
     },
+    "RecoverableWorkSummary": {
+      "additionalProperties": false,
+      "description": "会话挂起或中断后尚未完成的可恢复工作摘要（供前端提示一键继续）。",
+      "properties": {
+        "active_goal": {
+          "description": "是否存在处于活跃态但暂停续跑的会话目标。",
+          "type": "boolean"
+        },
+        "interrupted_workflows": {
+          "description": "可恢复中断的 workflow run 数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "prompt_suspended": {
+          "description": "主会话当前回合是否处于挂起/未正常结束状态。",
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SuspendReasonKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "主导挂起原因（用于向用户说明为何停在此处）。"
+        },
+        "suspended_agents": {
+          "description": "可恢复挂起或崩溃中断的子代理数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "RedoPageParams": {
       "additionalProperties": false,
       "description": "前滚候选列表的独立分页；正文保持完整，超预算的单条候选独占一页。",
@@ -8215,6 +8277,55 @@
       ],
       "type": "object"
     },
+    "SessionPauseParams": {
+      "additionalProperties": false,
+      "description": "`session/pause` 的参数。",
+      "properties": {
+        "session_id": {
+          "description": "目标会话 ID。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionPauseResult": {
+      "additionalProperties": false,
+      "description": "`session/pause` 的结果。",
+      "properties": {
+        "paused_agents": {
+          "description": "被休眠挂起的子代理数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "paused_prompt": {
+          "description": "主会话是否有进行中的提示被休眠挂起。",
+          "type": "boolean"
+        },
+        "paused_workflows": {
+          "description": "被休眠挂起的 workflow run 数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminated_jobs": {
+          "description": "休眠前被终止的后台命令任务数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "paused_prompt",
+        "paused_agents",
+        "paused_workflows",
+        "terminated_jobs"
+      ],
+      "type": "object"
+    },
     "SessionPermission": {
       "description": "会话命令执行权限。",
       "oneOf": [
@@ -8901,6 +9012,17 @@
         "read_only": {
           "type": "boolean"
         },
+        "recoverable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecoverableWorkSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "挂起/中断后的可恢复工作摘要；无可恢复项或当前仍在运行时为 `None`。"
+        },
         "session": {
           "$ref": "#/$defs/SessionInfo"
         },
@@ -9189,14 +9311,35 @@
             "agent_id": {
               "type": "string"
             },
+            "auto_recovering": {
+              "type": "boolean"
+            },
             "last_message": {
               "type": [
                 "string",
                 "null"
               ]
             },
+            "retry_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "status": {
               "$ref": "#/$defs/AgentStatus"
+            },
+            "suspend_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SuspendReasonKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "type": {
               "const": "agent_status_changed",
@@ -11214,6 +11357,46 @@
       ],
       "type": "object"
     },
+    "SuspendReasonKind": {
+      "description": "子代理或会话进入可恢复挂起态的具体原因。",
+      "oneOf": [
+        {
+          "const": "rate_limited",
+          "description": "上游 429 / 并发或速率限制触发限流挂起。",
+          "type": "string"
+        },
+        {
+          "const": "transient_upstream",
+          "description": "上游 5xx / 网络瞬态故障触发挂起。",
+          "type": "string"
+        },
+        {
+          "const": "process_hibernate",
+          "description": "进程退出时整棵工作树自动休眠保存。",
+          "type": "string"
+        },
+        {
+          "const": "user_paused",
+          "description": "用户主动执行 `/pause` 休眠工作树。",
+          "type": "string"
+        },
+        {
+          "const": "waiting_on_children",
+          "description": "等待的子代理挂起导致父会话连带挂起。",
+          "type": "string"
+        },
+        {
+          "const": "crash_interrupted",
+          "description": "进程异常崩溃或强制断电导致回合中断。",
+          "type": "string"
+        },
+        {
+          "const": "escalated",
+          "description": "自动探测恢复窗口超时或触发配额/鉴权错误，升级为人工介入。",
+          "type": "string"
+        }
+      ]
+    },
     "TextSpan": {
       "additionalProperties": false,
       "description": "一段 assistant 正文从首个到末个流式增量的墙钟时间窗。",
@@ -11619,14 +11802,38 @@
         "agent_id": {
           "type": "string"
         },
+        "auto_recovering": {
+          "description": "是否正在由内核自动探测恢复。",
+          "type": "boolean"
+        },
         "elapsed_ms": {
           "description": "自进入当前运行起的毫秒数；非运行状态为 0（渲染时不显示）。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
+        "retry_at_ms": {
+          "description": "自动探测恢复时的预计下次尝试 UNIX 毫秒时间戳。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "status": {
           "$ref": "#/$defs/AgentStatus"
+        },
+        "suspend_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SuspendReasonKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "处于 `Suspended` 状态时的结构化原因。"
         },
         "title": {
           "type": "string"
@@ -13869,6 +14076,15 @@
           "$ref": "#/$defs/SessionInfo"
         },
         "type": "SessionNew"
+      },
+      "session/pause": {
+        "params": {
+          "$ref": "#/$defs/SessionPauseParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionPauseResult"
+        },
+        "type": "SessionPause"
       },
       "session/plan_approve": {
         "params": {

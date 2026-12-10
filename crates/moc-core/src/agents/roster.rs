@@ -29,33 +29,53 @@ pub(super) async fn current_info(
         .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")))
 }
 
-/// 无运行条目时，从落盘终态还原可恢复/手动停止状态；普通已完成会话仍显示 Idle。
-pub(super) fn persisted_status(reason: Option<&moc_llm::FinishReason>) -> AgentStatus {
+/// 无运行条目时，从落盘终态、挂起原因与消息标记还原可恢复/手动停止状态；
+/// 已落盘消息却无终态标记（强杀或断电）按 `Suspended(CrashInterrupted)` 还原。
+pub(super) fn persisted_status_with_reason(
+    reason: Option<&moc_llm::FinishReason>,
+    suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
+    has_message: bool,
+) -> (AgentStatus, Option<moc_protocol::methods::SuspendReasonKind>) {
     match reason {
-        Some(moc_llm::FinishReason::Other(kind)) if kind == "suspended" => AgentStatus::Suspended,
-        Some(moc_llm::FinishReason::Other(kind)) if kind == "error" => AgentStatus::Failed,
-        Some(moc_llm::FinishReason::Cancelled | moc_llm::FinishReason::Interrupted) => {
-            AgentStatus::Stopped
+        Some(moc_llm::FinishReason::Other(kind)) if kind == "suspended" => {
+            (AgentStatus::Suspended, suspend_reason)
         }
-        _ => AgentStatus::Idle,
+        Some(moc_llm::FinishReason::Other(kind)) if kind == "error" => (AgentStatus::Failed, None),
+        Some(moc_llm::FinishReason::Cancelled | moc_llm::FinishReason::Interrupted) => {
+            (AgentStatus::Stopped, None)
+        }
+        None if has_message => (
+            AgentStatus::Suspended,
+            suspend_reason.or(Some(
+                moc_protocol::methods::SuspendReasonKind::CrashInterrupted,
+            )),
+        ),
+        _ => (AgentStatus::Idle, None),
     }
 }
+
 /// 从会话表和注册表构建调用方看到的代理关系。
 ///
-/// 注册表里没有条目时，从落盘终态还原挂起、失败和手动停止状态。
+/// 注册表里没有条目时，从落盘终态还原挂起、崩溃中断、失败和手动停止状态。
 pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, CoreError> {
-    let sessions = inner.sessions.known_with_finish_reasons().await?;
+    let sessions = inner.sessions.known_summaries().await?;
     let registry = inner.agents.lock().await;
-    let status_of = |id: &str, last_finish_reason: Option<&moc_llm::FinishReason>| {
-        registry.items.get(id).map_or_else(
-            || persisted_status(last_finish_reason),
-            |runtime| runtime.info.status,
+    let status_of = |summary: &crate::session::store::PersistedSessionSummary| {
+        registry.items.get(&summary.info.id).map_or_else(
+            || {
+                persisted_status_with_reason(
+                    summary.last_finish_reason.as_ref(),
+                    summary.suspend_reason,
+                    summary.has_message,
+                )
+            },
+            |runtime| (runtime.info.status, runtime.info.suspend_reason),
         )
     };
     let me = sessions
         .iter()
-        .find(|(session, _)| session.id == session_id)
-        .map(|(session, _)| session.clone())
+        .find(|summary| summary.info.id == session_id)
+        .map(|summary| summary.info.clone())
         .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
     let parent_id = me.parent_session_id.clone();
     let mut children = Vec::new();
@@ -66,46 +86,58 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
     // 名册随之恢复。标记集合按首个命中的方向惰性取一次。
     let mut own_orphans: Option<std::collections::BTreeSet<String>> = None;
     let mut parent_orphans: Option<std::collections::BTreeSet<String>> = None;
-    for (session, last_finish_reason) in sessions {
-        if session.id == session_id {
+    for summary in sessions {
+        if summary.info.id == session_id {
             continue;
         }
-        if session.parent_session_id.as_deref() == Some(session_id) {
+        if summary.info.parent_session_id.as_deref() == Some(session_id) {
             if own_orphans.is_none() {
                 own_orphans = Some(inner.sessions.orphan_marks(session_id).await);
             }
             if own_orphans
                 .as_ref()
                 .expect("上一行刚填充")
-                .contains(&session.id)
+                .contains(&summary.info.id)
             {
                 continue;
             }
-            let status = status_of(&session.id, last_finish_reason.as_ref());
-            children.push(AgentEntry { session, status });
+            let (status, suspend_reason) = status_of(&summary);
+            children.push(AgentEntry {
+                session: summary.info,
+                status,
+                suspend_reason,
+            });
             continue;
         }
         let Some(parent_id) = parent_id.as_deref() else {
             continue;
         };
-        if session.id == parent_id {
-            let status = status_of(&session.id, last_finish_reason.as_ref());
-            parent = Some(AgentEntry { session, status });
+        if summary.info.id == parent_id {
+            let (status, suspend_reason) = status_of(&summary);
+            parent = Some(AgentEntry {
+                session: summary.info,
+                status,
+                suspend_reason,
+            });
             continue;
         }
-        if session.parent_session_id.as_deref() == Some(parent_id) {
+        if summary.info.parent_session_id.as_deref() == Some(parent_id) {
             if parent_orphans.is_none() {
                 parent_orphans = Some(inner.sessions.orphan_marks(parent_id).await);
             }
             if parent_orphans
                 .as_ref()
                 .expect("上一行刚填充")
-                .contains(&session.id)
+                .contains(&summary.info.id)
             {
                 continue;
             }
-            let status = status_of(&session.id, last_finish_reason.as_ref());
-            siblings.push(AgentEntry { session, status });
+            let (status, suspend_reason) = status_of(&summary);
+            siblings.push(AgentEntry {
+                session: summary.info,
+                status,
+                suspend_reason,
+            });
         }
     }
     Ok(Peers {
@@ -139,7 +171,7 @@ async fn list_with_peers(
     };
     let mut agents = Vec::with_capacity(related.len());
     for entry in related {
-        let mut info = info_from_session(&entry.session, entry.status);
+        let mut info = info_from_session(&entry.session, entry.status, entry.suspend_reason);
         if let Ok(loaded) = inner.sessions.load(&entry.session.id, Some(128)).await {
             info.last_message = loaded
                 .entries
@@ -205,10 +237,12 @@ pub(crate) async fn stop(
         .iter()
         .find(|entry| entry.session.id == agent_id)
         .ok_or_else(|| invalid("target is not a direct child of the caller"))?;
+    inner.supervisor.remove(&agent_id);
     let status = {
-        let registry = inner.agents.lock().await;
-        if let Some(runtime) = registry.items.get(&agent_id) {
+        let mut registry = inner.agents.lock().await;
+        if let Some(runtime) = registry.items.get_mut(&agent_id) {
             if live(runtime.info.status) {
+                runtime.user_cancelled = true;
                 runtime.cancel.cancel();
                 return Ok(AgentStopResult {
                     stopped: true,
@@ -244,6 +278,7 @@ async fn mark_suspended_stopped(
     parent_id: &str,
     agent_id: &str,
 ) -> Result<(), CoreError> {
+    inner.supervisor.remove(agent_id);
     inner
         .sessions
         .append_message(
@@ -259,8 +294,12 @@ async fn mark_suspended_stopped(
     {
         let mut registry = inner.agents.lock().await;
         if let Some(runtime) = registry.items.get_mut(agent_id) {
+            runtime.user_cancelled = true;
             runtime.cancel.cancel();
             runtime.info.status = AgentStatus::Stopped;
+            runtime.info.suspend_reason = None;
+            runtime.info.auto_recovering = false;
+            runtime.info.retry_at_ms = None;
             runtime.info.updated_at_ms = crate::session::store::now_ms();
             runtime.finish_reason = Some(moc_llm::FinishReason::Cancelled);
             runtime.notify.notify_waiters();
@@ -273,6 +312,9 @@ async fn mark_suspended_stopped(
             agent_id: agent_id.to_owned(),
             status: AgentStatus::Stopped,
             last_message: None,
+            suspend_reason: None,
+            auto_recovering: false,
+            retry_at_ms: None,
         },
     );
     Ok(())

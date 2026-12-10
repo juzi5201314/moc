@@ -242,10 +242,19 @@ pub(super) fn apply_update_and_refresh(
                 agent_id,
                 status,
                 last_message,
+                suspend_reason,
+                auto_recovering,
+                retry_at_ms,
             } = &update
                 && let Some(view) = app.subagents.get_mut(agent_id)
             {
-                view.set_status(*status, last_message.clone());
+                view.set_status(
+                    *status,
+                    last_message.clone(),
+                    *suspend_reason,
+                    *auto_recovering,
+                    *retry_at_ms,
+                );
                 app.subagent_generation = app.subagent_generation.wrapping_add(1);
                 app.sync_subagent_sidebar();
             }
@@ -277,10 +286,19 @@ pub(super) fn apply_update_and_refresh(
         agent_id,
         status,
         last_message,
+        suspend_reason,
+        auto_recovering,
+        retry_at_ms,
     } = &update
         && let Some(view) = app.subagents.get_mut(agent_id)
     {
-        view.set_status(*status, last_message.clone());
+        view.set_status(
+            *status,
+            last_message.clone(),
+            *suspend_reason,
+            *auto_recovering,
+            *retry_at_ms,
+        );
         app.subagent_generation = app.subagent_generation.wrapping_add(1);
         app.sync_subagent_sidebar();
     }

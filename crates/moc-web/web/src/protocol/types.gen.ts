@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 5bf88d1797fda898
+// schema sha256: 772349f0ed391e21
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -13,6 +13,20 @@
 export type AgentStatus =
   | ("queued" | "running" | "completed" | "stopped" | "failed" | "idle")
   | "suspended";
+/**
+ * 子代理或会话进入可恢复挂起态的具体原因。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SuspendReasonKind".
+ */
+export type SuspendReasonKind =
+  | "rate_limited"
+  | "transient_upstream"
+  | "process_hibernate"
+  | "user_paused"
+  | "waiting_on_children"
+  | "crash_interrupted"
+  | "escalated";
 /**
  * 一次代理间消息投递的结果。
  *
@@ -972,8 +986,11 @@ export type SessionUpdate =
     }
   | {
       agent_id: string;
+      auto_recovering?: boolean;
       last_message?: string | null;
+      retry_at_ms?: number | null;
       status: AgentStatus;
+      suspend_reason?: SuspendReasonKind | null;
       type: "agent_status_changed";
     }
   | {
@@ -1694,6 +1711,10 @@ export interface AgentActivitySnapshot {
  * via the `definition` "AgentInfo".
  */
 export interface AgentInfo {
+  /**
+   * 是否正在由内核 `AgentSupervisor` 自动探测恢复（仅面向人类前端展示，不对父模型暴露）。
+   */
+  auto_recovering?: boolean;
   created_at_ms: number;
   cwd: string;
   id: string;
@@ -1704,7 +1725,15 @@ export interface AgentInfo {
    * 创建时固定的角色名；workflow 动态 actor 不注册为全局角色。
    */
   preset?: string | null;
+  /**
+   * 自动探测恢复时的预计下次尝试 UNIX 毫秒时间戳。
+   */
+  retry_at_ms?: number | null;
   status: AgentStatus;
+  /**
+   * 处于 `Suspended` 状态时的结构化原因。
+   */
+  suspend_reason?: SuspendReasonKind | null;
   title: string;
   updated_at_ms: number;
 }
@@ -4157,10 +4186,22 @@ export interface ToolProgressRow {
   activity?: string | null;
   agent_id: string;
   /**
+   * 是否正在由内核自动探测恢复。
+   */
+  auto_recovering?: boolean;
+  /**
    * 自进入当前运行起的毫秒数；非运行状态为 0（渲染时不显示）。
    */
   elapsed_ms: number;
+  /**
+   * 自动探测恢复时的预计下次尝试 UNIX 毫秒时间戳。
+   */
+  retry_at_ms?: number | null;
   status: AgentStatus;
+  /**
+   * 处于 `Suspended` 状态时的结构化原因。
+   */
+  suspend_reason?: SuspendReasonKind | null;
   title: string;
 }
 /**
@@ -4694,6 +4735,34 @@ export interface Usage2 {
   total_tokens?: number | null;
 }
 /**
+ * 会话挂起或中断后尚未完成的可恢复工作摘要（供前端提示一键继续）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RecoverableWorkSummary".
+ */
+export interface RecoverableWorkSummary {
+  /**
+   * 是否存在处于活跃态但暂停续跑的会话目标。
+   */
+  active_goal?: boolean;
+  /**
+   * 可恢复中断的 workflow run 数量。
+   */
+  interrupted_workflows?: number;
+  /**
+   * 主会话当前回合是否处于挂起/未正常结束状态。
+   */
+  prompt_suspended?: boolean;
+  /**
+   * 主导挂起原因（用于向用户说明为何停在此处）。
+   */
+  reason?: SuspendReasonKind | null;
+  /**
+   * 可恢复挂起或崩溃中断的子代理数量。
+   */
+  suspended_agents?: number;
+}
+/**
  * 前滚候选列表的独立分页；正文保持完整，超预算的单条候选独占一页。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5083,6 +5152,10 @@ export interface SessionSnapshot {
   last_outcome?: OperationOutcomeSummary | null;
   pending_interactions?: PendingInteraction[];
   read_only: boolean;
+  /**
+   * 挂起/中断后的可恢复工作摘要；无可恢复项或当前仍在运行时为 `None`。
+   */
+  recoverable?: RecoverableWorkSummary | null;
   session: SessionInfo;
   skills_compact?: SkillsCompactSnapshot | null;
   workflow_runs?: WorkflowRunSummary[];
@@ -6088,6 +6161,42 @@ export interface SessionNewParams {
   title?: string | null;
 }
 /**
+ * `session/pause` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPauseParams".
+ */
+export interface SessionPauseParams {
+  /**
+   * 目标会话 ID。
+   */
+  session_id: string;
+}
+/**
+ * `session/pause` 的结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPauseResult".
+ */
+export interface SessionPauseResult {
+  /**
+   * 被休眠挂起的子代理数量。
+   */
+  paused_agents: number;
+  /**
+   * 主会话是否有进行中的提示被休眠挂起。
+   */
+  paused_prompt: boolean;
+  /**
+   * 被休眠挂起的 workflow run 数量。
+   */
+  paused_workflows: number;
+  /**
+   * 休眠前被终止的后台命令任务数量。
+   */
+  terminated_jobs: number;
+}
+/**
  * 计划批准参数。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -6950,8 +7059,11 @@ export interface SessionUpdateParams {
       }
     | {
         agent_id: string;
+        auto_recovering?: boolean;
         last_message?: string | null;
+        retry_at_ms?: number | null;
         status: AgentStatus;
+        suspend_reason?: SuspendReasonKind | null;
         type: "agent_status_changed";
       }
     | {

@@ -21,6 +21,7 @@ import type {
   OperationKind,
   PlanInfo,
   PluginInfo,
+  RecoverableWorkSummary,
   SessionDebugInfoResult,
   SessionInfo,
   SessionInspectResult,
@@ -299,6 +300,8 @@ export type SessionView = {
   jobs: Record<string, JobInfo>;
   /** 当前会话目标（`goal_changed` 最新快照）；无目标为 null。 */
   goal: GoalView | null;
+  /** 可恢复的休眠/中断工作摘要（会话重启或 `/pause` 后展示 Resume 入口）。 */
+  recoverable: RecoverableWorkSummary | null;
   seq: number;
 };
 
@@ -325,6 +328,7 @@ export function createView(info: SessionInfo): SessionView {
     compactingId: null,
     jobs: {},
     goal: null,
+    recoverable: null,
     seq: 0,
   };
 }
@@ -1528,6 +1532,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         batchOf: {},
       };
       view.rewindable = null;
+      view.recoverable = null;
       view.running = true;
       break;
     case "mcp_connecting":
@@ -2119,6 +2124,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       if (agent) {
         agent.status = update.status;
         if (update.last_message !== undefined) agent.last_message = update.last_message;
+        agent.suspend_reason =
+          update.status === "suspended" ? (update.suspend_reason ?? null) : null;
+        agent.auto_recovering = update.status === "suspended" && Boolean(update.auto_recovering);
+        agent.retry_at_ms = agent.auto_recovering ? (update.retry_at_ms ?? null) : null;
         agent.updated_at_ms = now;
       }
       break;

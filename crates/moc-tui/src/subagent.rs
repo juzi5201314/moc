@@ -6,18 +6,19 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use moc_protocol::methods::{AgentInfo, AgentStatus};
+use moc_protocol::methods::{AgentInfo, AgentStatus, SuspendReasonKind};
 
 /// 一个子代理的状态快照。
 #[derive(Debug, Clone)]
 pub struct SubagentView {
     pub info: AgentInfo,
-    /// 是否仍在运行（侧栏的 ● / ○ 与自动显隐的依据）。
+    /// 是否仍在运行或自动恢复中（侧栏的 ● / ○ 与自动显隐的依据）。
     pub running: bool,
 }
 
-fn live(status: AgentStatus) -> bool {
+fn live(status: AgentStatus, auto_recovering: bool) -> bool {
     matches!(status, AgentStatus::Queued | AgentStatus::Running)
+        || (status == AgentStatus::Suspended && auto_recovering)
 }
 
 /// 统一状态排序优先级：运行中 → 排队 → 挂起 → 失败 → 完成 → 空闲 → 已停止。
@@ -80,7 +81,7 @@ pub fn agent_elapsed_ms(info: &AgentInfo, now_ms: u64) -> Option<u64> {
     if info.created_at_ms == 0 {
         return None;
     }
-    if live(info.status) {
+    if live(info.status, info.auto_recovering) {
         Some(now_ms.saturating_sub(info.created_at_ms))
     } else if info.updated_at_ms >= info.created_at_ms {
         Some(info.updated_at_ms - info.created_at_ms)
@@ -89,17 +90,66 @@ pub fn agent_elapsed_ms(info: &AgentInfo, now_ms: u64) -> Option<u64> {
     }
 }
 
+/// 格式化带限流倒计时与挂起细分原因的子代理状态文案（侧栏与等待卡片共用）。
+pub fn format_agent_status(
+    status: AgentStatus,
+    suspend_reason: Option<SuspendReasonKind>,
+    auto_recovering: bool,
+    retry_at_ms: Option<u64>,
+    now_ms: u64,
+) -> String {
+    use crate::render::labels::status as s;
+    if status == AgentStatus::Suspended {
+        if auto_recovering {
+            if let Some(at) = retry_at_ms
+                && at > now_ms
+            {
+                let secs = (at - now_ms).div_ceil(1000);
+                return format!("{} {secs}s", s::THROTTLED);
+            }
+            return s::THROTTLED.to_owned();
+        }
+        return match suspend_reason {
+            Some(SuspendReasonKind::UserPaused | SuspendReasonKind::ProcessHibernate) => {
+                s::PAUSED.to_owned()
+            }
+            Some(SuspendReasonKind::CrashInterrupted) => s::INTERRUPTED.to_owned(),
+            Some(SuspendReasonKind::Escalated) => s::ESCALATED.to_owned(),
+            _ => s::SUSPENDED.to_owned(),
+        };
+    }
+    crate::render::scrollback::agent_status_label(status).to_owned()
+}
+
 impl SubagentView {
     pub fn new(info: AgentInfo) -> Self {
-        let running = live(info.status);
+        let running = live(info.status, info.auto_recovering);
         Self { info, running }
     }
 
     /// 状态更新：`last_message` 只在有值时覆盖（终态带回结果预览）。
-    pub fn set_status(&mut self, status: AgentStatus, last_message: Option<String>) {
+    pub fn set_status(
+        &mut self,
+        status: AgentStatus,
+        last_message: Option<String>,
+        suspend_reason: Option<SuspendReasonKind>,
+        auto_recovering: bool,
+        retry_at_ms: Option<u64>,
+    ) {
         self.info.status = status;
         self.info.updated_at_ms = crate::transcript::now_ms();
-        self.running = live(status);
+        self.info.suspend_reason = if status == AgentStatus::Suspended {
+            suspend_reason
+        } else {
+            None
+        };
+        self.info.auto_recovering = status == AgentStatus::Suspended && auto_recovering;
+        self.info.retry_at_ms = if self.info.auto_recovering {
+            retry_at_ms
+        } else {
+            None
+        };
+        self.running = live(status, self.info.auto_recovering);
         if last_message.is_some() {
             self.info.last_message = last_message;
         }
@@ -107,6 +157,17 @@ impl SubagentView {
 
     pub fn status_label(&self) -> &'static str {
         crate::render::scrollback::agent_status_label(self.info.status)
+    }
+
+    /// 带限流自动恢复倒计时与挂起原因的状态文案。
+    pub fn status_display(&self, now_ms: u64) -> String {
+        format_agent_status(
+            self.info.status,
+            self.info.suspend_reason,
+            self.info.auto_recovering,
+            self.info.retry_at_ms,
+            now_ms,
+        )
     }
 }
 
@@ -134,6 +195,9 @@ mod tests {
             created_at_ms: 1,
             updated_at_ms: 1,
             last_message: None,
+            suspend_reason: None,
+            auto_recovering: false,
+            retry_at_ms: None,
         }
     }
 
@@ -147,7 +211,7 @@ mod tests {
     #[test]
     fn status_update_changes_running_card() {
         let mut view = SubagentView::new(info());
-        view.set_status(AgentStatus::Completed, Some("done".into()));
+        view.set_status(AgentStatus::Completed, Some("done".into()), None, false, None);
         assert!(!view.running);
         assert_eq!(view.status_label(), crate::render::labels::status::DONE);
         assert_eq!(view.info.last_message.as_deref(), Some("done"));
@@ -156,8 +220,8 @@ mod tests {
     #[test]
     fn status_update_keeps_the_previous_preview_when_absent() {
         let mut view = SubagentView::new(info());
-        view.set_status(AgentStatus::Completed, Some("done".into()));
-        view.set_status(AgentStatus::Running, None);
+        view.set_status(AgentStatus::Completed, Some("done".into()), None, false, None);
+        view.set_status(AgentStatus::Running, None, None, false, None);
         assert!(view.running);
         assert_eq!(view.info.last_message.as_deref(), Some("done"));
     }

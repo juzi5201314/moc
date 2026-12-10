@@ -57,6 +57,9 @@ pub mod status {
     pub const QUEUED: &str = "queued";
     pub const RUNNING: &str = "running";
     pub const SUSPENDED: &str = "suspended";
+    pub const THROTTLED: &str = "throttled";
+    pub const INTERRUPTED: &str = "interrupted";
+    pub const ESCALATED: &str = "escalated";
     pub const DONE: &str = "done";
     pub const STOPPED: &str = "stopped";
     pub const FAILED: &str = "failed";

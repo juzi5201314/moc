@@ -387,6 +387,9 @@ type WaitRowItem = {
   status: AgentStatus;
   elapsedMs: number;
   activity?: string | null;
+  suspendReason?: import("@/protocol/types").SuspendReasonKind | null;
+  autoRecovering?: boolean;
+  retryAtMs?: number | null;
 };
 
 function agentStatusTone(status: AgentStatus | string): { dot: string; text: string } {
@@ -394,6 +397,8 @@ function agentStatusTone(status: AgentStatus | string): { dot: string; text: str
     case "running":
     case "queued":
       return { dot: "bg-brand", text: "text-brand" };
+    case "suspended":
+      return { dot: "bg-warn", text: "text-warn" };
     case "completed":
       return { dot: "bg-success", text: "text-success" };
     case "failed":
@@ -414,6 +419,17 @@ function AgentStatusRows({
   onExpand: () => void;
   onOpenAgent?: (agentId: string) => void;
 }) {
+  const hasCountdown = rows.some(
+    (row) => row.status === "suspended" && row.autoRecovering && row.retryAtMs,
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasCountdown) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasCountdown]);
+
   if (rows.length === 0) return null;
   const shown = level === "full" ? rows : rows.slice(0, BRIEF_BODY_ROWS);
   const hidden = rows.length - shown.length;
@@ -421,12 +437,33 @@ function AgentStatusRows({
     <div className={cn(CARD, "space-y-1 px-3 py-2 font-sans")}>
       {shown.map((row) => {
         const tone = agentStatusTone(row.status);
+        const statusWord =
+          row.status === "suspended"
+            ? row.autoRecovering
+              ? row.retryAtMs && row.retryAtMs > nowMs
+                ? `${t("ag.throttled")} ${Math.ceil((row.retryAtMs - nowMs) / 1000)}s`
+                : t("ag.throttled")
+              : row.suspendReason === "user_paused" || row.suspendReason === "process_hibernate"
+                ? t("ag.paused")
+                : row.suspendReason === "crash_interrupted"
+                  ? t("ag.interrupted")
+                  : row.suspendReason === "escalated"
+                    ? t("ag.escalated")
+                    : t("ag.suspended")
+            : row.status;
         return (
           <div key={row.id} className="flex items-center gap-2 text-xs">
             {row.status === "running" || row.status === "queued" ? (
               <Loader2Icon className="size-3 shrink-0 animate-spin text-brand" />
             ) : (
-              <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
+              <span
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  row.status === "suspended" && row.autoRecovering
+                    ? "bg-warn animate-pulse"
+                    : tone.dot,
+                )}
+              />
             )}
             {onOpenAgent && row.id ? (
               <button
@@ -440,7 +477,7 @@ function AgentStatusRows({
             ) : (
               <span className="min-w-0 truncate text-foreground">{row.title}</span>
             )}
-            <span className={cn("shrink-0 text-2xs", tone.text)}>{row.status}</span>
+            <span className={cn("shrink-0 tabular-nums text-2xs", tone.text)}>{statusWord}</span>
             {row.elapsedMs > 0 && (
               <span className="shrink-0 font-mono text-2xs tabular-nums text-text-tertiary">
                 {formatDuration(row.elapsedMs)}
@@ -971,6 +1008,9 @@ export function toolBody(
           status: row.status,
           elapsedMs: row.elapsed_ms,
           activity: row.activity,
+          suspendReason: row.suspend_reason,
+          autoRecovering: row.auto_recovering,
+          retryAtMs: row.retry_at_ms,
         }))
       : (parseWaitResult(result)?.agents ?? []).map((entry) => ({
           id: entry.id,
@@ -994,6 +1034,9 @@ export function toolBody(
           status: row.status,
           elapsedMs: row.elapsed_ms,
           activity: row.activity,
+          suspendReason: row.suspend_reason,
+          autoRecovering: row.auto_recovering,
+          retryAtMs: row.retry_at_ms,
         }));
         return (
           <AgentStatusRows

@@ -124,6 +124,23 @@ pub struct ContextAnchor {
     pub rewritten_tokens_removed: u64,
 }
 
+/// 已落盘的子代理 `yield` 交付物（跨重启恢复父会话 `wait_agent` 与 workflow 结果）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PersistedYield {
+    pub report: String,
+    pub result: Option<serde_json::Value>,
+    pub changes: Vec<String>,
+}
+
+/// 最近一次会话挂起或休眠的结构化记录（用于冷恢复摘要、UI 展示与仅对本会话注入被杀 job 提醒）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedSuspend {
+    pub reason: moc_protocol::methods::SuspendReasonKind,
+    pub detail: Option<String>,
+    pub terminated_jobs: Vec<String>,
+    pub at_ms: u64,
+}
+
 /// 一个会话的 transcript 和当前状态。
 #[derive(Debug, Clone)]
 pub struct SessionState {
@@ -192,8 +209,14 @@ pub struct SessionState {
     pub goal: Option<super::entries::GoalSnapshot>,
     /// 当前目标已落库的续跑轮数；只统计 `goal_id` 匹配当前目标的 Message.goal 条目。
     pub goal_rounds_started: u32,
-    /// 最近一条已落库对话轮次的结束原因（用于冷重启后在侧栏还原异常终态）；新用户消息写入时清零。
+    /// 最近一条已落库对话轮次的结束原因（用于冷重启后在侧栏还原异常终态）；新轮开始时清零。
     pub last_finish_reason: Option<FinishReason>,
+    /// 最近一次已落盘的子代理 `yield` 交付物；新一轮用户/代理输入写入时清零。
+    pub last_yield: Option<PersistedYield>,
+    /// 最近一次已落盘的挂起/休眠记录；新一轮输入或重置时清零。
+    pub last_suspend: Option<PersistedSuspend>,
+    /// 回放阶段收集的尚未送达父模型的 `AgentResult` 通知；仅在 `finalize_replay` 转入 `notices`。
+    pub(super) pending_agent_result_notices: Vec<SessionNotice>,
     pub last_entry_id: String,
 }
 
@@ -322,6 +345,9 @@ impl SessionState {
             goal: None,
             goal_rounds_started: 0,
             last_finish_reason: None,
+            last_yield: None,
+            last_suspend: None,
+            pending_agent_result_notices: Vec::new(),
             notices: Vec::new(),
             reminder_digests: BTreeMap::new(),
             last_entry_id: first.id().to_owned(),
@@ -331,7 +357,15 @@ impl SessionState {
         for entry in entries.into_iter().skip(1) {
             state.replay_entry(entry)?;
         }
+        state.finalize_replay();
         Ok(state)
+    }
+
+    /// 冷回放收尾：把尚未被父模型消费的子代理终态通知恢复进 `notices`，供下一轮续跑送达。
+    pub(super) fn finalize_replay(&mut self) {
+        if !self.pending_agent_result_notices.is_empty() {
+            self.notices.append(&mut self.pending_agent_result_notices);
+        }
     }
 
     pub(super) fn replay_entry(&mut self, entry: Entry) -> Result<(), CoreError> {
@@ -356,6 +390,7 @@ impl SessionState {
                 finish_reason,
                 bash,
                 agent,
+                agent_result,
                 goal,
                 reminder,
                 ..
@@ -364,18 +399,44 @@ impl SessionState {
                 // goal 续跑轮是一个完整提示（需要独立的 prompt_id），照常计数。
                 if message.role == Role::User
                     && bash.is_none()
-                    && agent.is_none()
                     && reminder.is_none()
                 {
-                    self.prompt_sequence = self.prompt_sequence.saturating_add(1);
-                    // 有了第一条用户提示，引擎随即锁定。
-                    self.session.engine_locked = true;
+                    if agent.is_none() {
+                        self.prompt_sequence = self.prompt_sequence.saturating_add(1);
+                        // 有了第一条用户提示，引擎随即锁定。
+                        self.session.engine_locked = true;
+                    }
                     self.last_finish_reason = None;
-                }
-                if let Some(reason) = finish_reason
-                    && *reason != FinishReason::ToolCalls
+                    self.last_suspend = None;
+                    self.last_yield = None;
+                } else if message.role == Role::Tool
+                    && *finish_reason != Some(FinishReason::Stop)
                 {
-                    self.last_finish_reason = Some(reason.clone());
+                    // 工具执行进行中或刚结束但尚未形成本轮终态：清空上一轮遗留终态，便于崩溃恢复准确判定。
+                    self.last_finish_reason = None;
+                    self.last_suspend = None;
+                }
+                if let Some(reason) = finish_reason {
+                    if *reason == FinishReason::ToolCalls {
+                        self.last_finish_reason = None;
+                        self.last_suspend = None;
+                    } else {
+                        self.last_finish_reason = Some(reason.clone());
+                    }
+                }
+                if let Some(meta) = agent_result {
+                    if let Some(notice) = replay_agent_result_notice(meta, &message.text()) {
+                        self.pending_agent_result_notices.push(notice);
+                    }
+                } else if message.role == Role::Assistant
+                    || reminder.as_ref().is_some_and(|stamp| {
+                        stamp
+                            .items
+                            .iter()
+                            .any(|item| item.key == crate::system_prompt::reminder::key::NOTICE)
+                    })
+                {
+                    self.pending_agent_result_notices.clear();
                 }
                 // 只统计已落库且属于当前目标的轮次；其它目标或编辑前的旧轮不计。
                 if let Some(meta) = goal
@@ -408,6 +469,7 @@ impl SessionState {
                 pruned_tokens,
                 ..
             } => {
+                self.pending_agent_result_notices.clear();
                 self.compact_end = self.transcript.len();
                 self.context_start = if method == "remote" {
                     self.reset_start
@@ -458,6 +520,9 @@ impl SessionState {
                 // 历史被重置，旧提醒不再生效。
                 self.reminder_digests.clear();
                 self.last_finish_reason = None;
+                self.last_suspend = None;
+                self.last_yield = None;
+                self.pending_agent_result_notices.clear();
             }
             Entry::ReasoningBoundary { .. } => {
                 self.reasoning_start = self.transcript.len();
@@ -701,6 +766,32 @@ impl SessionState {
                     });
                 }
             }
+            Entry::AgentYield {
+                report,
+                result,
+                changes,
+                ..
+            } => {
+                self.last_yield = Some(PersistedYield {
+                    report: report.clone(),
+                    result: result.clone(),
+                    changes: changes.clone(),
+                });
+            }
+            Entry::SessionSuspend {
+                reason,
+                detail,
+                terminated_jobs,
+                at_ms,
+                ..
+            } => {
+                self.last_suspend = Some(PersistedSuspend {
+                    reason: *reason,
+                    detail: detail.clone(),
+                    terminated_jobs: terminated_jobs.clone(),
+                    at_ms: *at_ms,
+                });
+            }
         }
         let persisted_anchor = match &entry {
             Entry::Message {
@@ -882,6 +973,34 @@ impl SessionState {
     pub fn session_info(&self) -> SessionInfo {
         self.session.clone()
     }
+}
+
+/// 从持久化的 `AgentResult` 条目重建尚未送达父模型的通知文本（严格英文，供冷重启恢复）。
+fn replay_agent_result_notice(
+    meta: &moc_protocol::methods::AgentResultMeta,
+    report: &str,
+) -> Option<SessionNotice> {
+    let label = match meta.status {
+        moc_protocol::methods::AgentStatus::Completed => "completed",
+        moc_protocol::methods::AgentStatus::Stopped => "stopped",
+        moc_protocol::methods::AgentStatus::Failed => "failed",
+        _ => return None,
+    };
+    let trimmed = report.trim();
+    let suffix = if trimmed.is_empty() {
+        String::new()
+    } else if let Some((idx, _)) = trimmed.char_indices().nth(500) {
+        format!(
+            ": {}… (truncated; inspect child session for full output)",
+            &trimmed[..idx]
+        )
+    } else {
+        format!(": {trimmed}")
+    };
+    Some(SessionNotice::new(format!(
+        "Subagent \"{}\" ({}) {label}{suffix}",
+        meta.title, meta.agent_id
+    )))
 }
 
 #[cfg(test)]

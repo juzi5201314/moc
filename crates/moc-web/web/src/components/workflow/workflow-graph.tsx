@@ -65,6 +65,14 @@ function phaseStatusMeta(status: string): PhaseStatusMeta {
         ring: "ring-brand/50",
         label: "todo.running",
       };
+    case "throttled":
+    case "suspended":
+      return {
+        icon: CircleDashedIcon,
+        iconBg: "bg-warn/15 text-warn",
+        ring: "ring-warn/50",
+        label: "ag.throttled",
+      };
     case "open":
       return {
         icon: CircleHelpIcon,

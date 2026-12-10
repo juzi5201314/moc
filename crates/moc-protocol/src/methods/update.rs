@@ -167,6 +167,12 @@ pub enum SessionUpdate {
         status: super::agent::AgentStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspend_reason: Option<super::agent::SuspendReasonKind>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_recovering: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_at_ms: Option<u64>,
     },
     /// 其它代理向本会话投递了一条消息（已写入 transcript）。
     AgentMessage {
@@ -695,6 +701,9 @@ mod tests {
             created_at_ms: 1,
             updated_at_ms: 1,
             last_message: None,
+            suspend_reason: None,
+            auto_recovering: false,
+            retry_at_ms: None,
         };
         let cases = [
             (
@@ -996,6 +1005,9 @@ mod tests {
                     agent_id: "ses_child".into(),
                     status: crate::methods::AgentStatus::Running,
                     last_message: None,
+                    suspend_reason: None,
+                    auto_recovering: false,
+                    retry_at_ms: None,
                 },
                 json!({"type":"agent_status_changed","agent_id":"ses_child","status":"running"}),
             ),
@@ -1028,6 +1040,9 @@ mod tests {
                         title: "子代理 A".into(),
                         status: crate::methods::AgentStatus::Running,
                         elapsed_ms: 1_200,
+                        suspend_reason: None,
+                        auto_recovering: false,
+                        retry_at_ms: None,
                     }],
                 },
                 json!({

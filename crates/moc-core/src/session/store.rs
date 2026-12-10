@@ -166,8 +166,17 @@ use listing::{CachedListing, read_session_info};
 use transcript::read_entries_sync;
 
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
-const LISTING_CACHE: &str = ".session-list-v5.json";
+const LISTING_CACHE: &str = ".session-list-v6.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 持久化会话列表摘要：包含基本元信息、最近终态、挂起原因及是否已写入消息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedSessionSummary {
+    pub info: moc_protocol::methods::SessionInfo,
+    pub last_finish_reason: Option<moc_llm::FinishReason>,
+    pub suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
+    pub has_message: bool,
+}
 
 /// 会话文件的发现、创建、读取和删除。
 pub struct SessionStore {
@@ -479,10 +488,14 @@ impl SessionStore {
         revision: crate::hashline::SnapshotId,
         info: Option<moc_protocol::SessionInfo>,
         last_finish_reason: Option<moc_llm::FinishReason>,
+        suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
+        has_message: bool,
     ) {
         let entry = info.map(|info| CachedListing {
             info,
             last_finish_reason,
+            suspend_reason,
+            has_message,
         });
         let mut listings = self.listings.write();
         if listings
@@ -503,10 +516,10 @@ impl SessionStore {
     /// 会话不会出现在列表里。
     pub async fn list(&self) -> Result<Vec<moc_protocol::methods::SessionInfo>, CoreError> {
         Ok(self
-            .list_with_finish_reasons()
+            .list_summaries()
             .await?
             .into_iter()
-            .map(|(info, _)| info)
+            .map(|summary| summary.info)
             .collect())
     }
 
@@ -520,17 +533,28 @@ impl SessionStore {
         )>,
         CoreError,
     > {
+        Ok(self
+            .list_summaries()
+            .await?
+            .into_iter()
+            .map(|summary| (summary.info, summary.last_finish_reason))
+            .collect())
+    }
+
+    /// 扫描会话列表，返回包含结束原因、挂起原因与消息标记的完整冷摘要。
+    pub async fn list_summaries(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
         let _listing = self.listing_gate.lock().await;
         if !self
             .listing_loaded
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因；旧投影作废。
+            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因，v5 未投影挂起原因与消息存在标记；旧投影作废。
             for obsolete in [
                 ".session-list-v1.json",
                 ".session-list-v2.json",
                 ".session-list-v3.json",
                 ".session-list-v4.json",
+                ".session-list-v5.json",
             ] {
                 let _ = tokio::fs::remove_file(self.root.join(obsolete)).await;
             }
@@ -578,11 +602,23 @@ impl SessionStore {
                     if fs::metadata(&path).await.is_ok_and(|metadata| {
                         crate::hashline::SnapshotId::from_metadata(&metadata) == revision
                     }) {
-                        let (info, reason) = match entry.clone() {
-                            Some(item) => (Some(item.info), item.last_finish_reason),
-                            None => (None, None),
+                        let (info, reason, suspend_reason, has_message) = match entry.clone() {
+                            Some(item) => (
+                                Some(item.info),
+                                item.last_finish_reason,
+                                item.suspend_reason,
+                                item.has_message,
+                            ),
+                            None => (None, None, None, false),
                         };
-                        self.cache_listing(&path, revision, info, reason);
+                        self.cache_listing(
+                            &path,
+                            revision,
+                            info,
+                            reason,
+                            suspend_reason,
+                            has_message,
+                        );
                     }
                     entry
                 }
@@ -600,7 +636,12 @@ impl SessionStore {
                     path.parent().unwrap_or(&self.root).join(&item.info.id),
                 ),
             );
-            result.push((item.info, item.last_finish_reason));
+            result.push(PersistedSessionSummary {
+                info: item.info,
+                last_finish_reason: item.last_finish_reason,
+                suspend_reason: item.suspend_reason,
+                has_message: item.has_message,
+            });
         }
         if self
             .listing_dirty
@@ -617,11 +658,12 @@ impl SessionStore {
                 tracing::debug!(%error, "会话列表缓存写回失败，下次仍可从日志重建");
             }
         }
-        result.sort_by(|(left, _), (right, _)| {
+        result.sort_by(|left, right| {
             right
+                .info
                 .updated_at_ms
-                .cmp(&left.updated_at_ms)
-                .then_with(|| left.id.cmp(&right.id))
+                .cmp(&left.info.updated_at_ms)
+                .then_with(|| left.info.id.cmp(&right.info.id))
         });
         Ok(result)
     }

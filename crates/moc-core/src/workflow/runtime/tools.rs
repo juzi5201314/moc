@@ -702,6 +702,13 @@ async fn eval_loop(
                         result: None,
                     })
                 }
+                crate::workflow::engine::DriverOutcome::Suspended { message, .. } => {
+                    Err(moc_ptc_protocol::wire::ScriptError {
+                        code: "E_SUSPENDED".into(),
+                        message,
+                        result: None,
+                    })
+                }
             };
             completions.push(HostCompletion { id: req.id, result });
         }

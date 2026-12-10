@@ -648,6 +648,7 @@ mod tests {
                     workflow_runs: Vec::new(),
                     active_workflows: Vec::new(),
                     skills_compact: None,
+                    recoverable: None,
                 }),
             },
         }

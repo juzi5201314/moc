@@ -110,7 +110,7 @@ pub fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 Span::raw("")
             },
             Span::styled(
-                format!("{symbol} {}", view.status_label()),
+                format!("{symbol} {}", view.status_display(now_ms)),
                 Style::new().fg(color),
             ),
         ];
@@ -223,6 +223,9 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
             last_message: last_message.map(str::to_owned),
+            suspend_reason: None,
+            auto_recovering: false,
+            retry_at_ms: None,
         }
     }
 
@@ -302,7 +305,7 @@ mod tests {
         app.subagents
             .get_mut("a2")
             .expect("存在")
-            .set_status(AgentStatus::Completed, None);
+            .set_status(AgentStatus::Completed, None, None, false, None);
         app.sync_subagent_sidebar();
         assert!(
             !app.subagent_sidebar_visible(),

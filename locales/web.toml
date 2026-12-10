@@ -9,6 +9,7 @@ export.param.path.default = { zh = "保存到默认路径并自动下载 Markdow
 session.desc = { zh = "查看当前 session 身份、文件路径与分类存储大小", en = "Show current session identity, file path, and per-category storage size" }
 new.desc = { zh = "新建 session", en = "Start a new session" }
 resume.desc = { zh = "搜索并切换到历史 session", en = "Search and switch to a previous session" }
+pause.desc = { zh = "暂停当前 session、子代理与 workflow，保留进度供 /retry 或 Resume 恢复", en = "Pause this session, its subagents, and workflows; preserve progress for /retry or Resume" }
 close.desc = { zh = "关闭当前 session 并释放编辑锁", en = "Close the current session and release the edit lock" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
 plan.desc = { zh = "进入或退出 plan 模式，可附带提示", en = "Enter or exit plan mode, optionally with a prompt" }

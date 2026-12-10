@@ -302,6 +302,8 @@ max_prompt_chars = 4000
 # 允许的最大子代理委托深度：1 = 顶层可 spawn，子代理不能再 spawn；
 # 每加 1 多允许一层嵌套委托。
 max_depth = 1
+# 子代理遭遇限流或瞬态故障后内核自动探测恢复的最大窗口（秒）；默认 900（15 分钟），0 表示关闭自动探测
+auto_resume_window_secs = 900
 
 [web_fetch]
 enabled = true

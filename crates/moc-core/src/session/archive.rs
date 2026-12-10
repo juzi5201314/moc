@@ -208,6 +208,7 @@ impl Replayer {
         let mut state = self
             .state
             .ok_or_else(|| CoreError::Session(t!("core.err.transcript_no_header").into_owned()))?;
+        state.finalize_replay();
         if self.archive_enabled {
             let end = cold_end(&state);
             freeze(&mut state, self.frontier.min(end)..end);

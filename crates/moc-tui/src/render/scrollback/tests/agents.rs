@@ -161,6 +161,9 @@ fn wait_agent_renders_progress_rows() {
                 status: AgentStatus::Running,
                 elapsed_ms: 3_200,
                 activity: Some("cargo test".into()),
+                suspend_reason: None,
+                auto_recovering: false,
+                retry_at_ms: None,
             },
             ToolProgressRow {
                 agent_id: "ses_b".into(),
@@ -168,6 +171,9 @@ fn wait_agent_renders_progress_rows() {
                 status: AgentStatus::Completed,
                 elapsed_ms: 0,
                 activity: None,
+                suspend_reason: None,
+                auto_recovering: false,
+                retry_at_ms: None,
             },
         ],
     );

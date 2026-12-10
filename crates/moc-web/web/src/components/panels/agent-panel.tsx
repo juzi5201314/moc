@@ -21,10 +21,13 @@ import { type MsgKey, useT } from "@/lib/i18n";
 import { modelName } from "@/lib/models";
 import {
   AGENT_STATUS_STYLE,
+  formatAgentStatusLabel,
   isSubagentActive,
+  isSubagentAutoRecovering,
   isSubagentRetryable,
   isSubagentStoppable,
   sortSubagents,
+  subagentStatusDot,
 } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
@@ -133,6 +136,14 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
   };
 
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
+  const autoRecovering = isSubagentAutoRecovering(agentInfo);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!autoRecovering) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [autoRecovering]);
   const canStop = isSubagentStoppable(agentInfo?.status, view?.running);
   const canRetry = isSubagentRetryable(agentInfo?.status, view?.running);
   const title = agentInfo?.title || view?.info.title || agentId;
@@ -152,7 +163,6 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
                   {t(group.label)}
                 </h3>
                 {group.items.map((item) => {
-                  const itemStatus = AGENT_STATUS_STYLE[item.status];
                   const selected = item.id === agentId;
                   return (
                     <div
@@ -180,7 +190,9 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
                         title={item.title || item.id}
                         className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-ui"
                       >
-                        <span className={cn("size-1.5 shrink-0 rounded-full", itemStatus.dot)} />
+                        <span
+                          className={cn("size-1.5 shrink-0 rounded-full", subagentStatusDot(item))}
+                        />
                         <span className={cn("min-w-0 flex-1 truncate", selected && "font-medium")}>
                           {item.title || item.id}
                         </span>
@@ -219,7 +231,9 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
           title={`${title} · ${t("ag.open_full_tip")}`}
           className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left text-ui font-medium text-foreground transition-colors hover:text-brand"
         >
-          {status && <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />}
+          {agentInfo && (
+            <span className={cn("size-1.5 shrink-0 rounded-full", subagentStatusDot(agentInfo))} />
+          )}
           <span className="min-w-0 truncate">{title}</span>
         </button>
         {model && (
@@ -227,7 +241,16 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
             {modelName(model)}
           </span>
         )}
-        {status && <span className="shrink-0 text-2xs text-text-tertiary">{t(status.label)}</span>}
+        {agentInfo && status && (
+          <span
+            className={cn(
+              "shrink-0 tabular-nums text-2xs",
+              agentInfo.status === "suspended" ? "text-warn" : "text-text-tertiary",
+            )}
+          >
+            {formatAgentStatusLabel(agentInfo, t, nowMs)}
+          </span>
+        )}
         <SessionSyncBadge sessionId={agentId} />
         <div className="flex shrink-0 items-center gap-0.5">
           {canRetry && !parentReadOnly && (

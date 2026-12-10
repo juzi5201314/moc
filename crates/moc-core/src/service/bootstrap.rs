@@ -70,8 +70,12 @@ impl Core {
                     && crate::agents::live(runtime.info.status)
                     && orphaned.contains(&runtime.info.id)
                 {
+                    runtime.user_cancelled = true;
                     runtime.cancel.cancel();
                     runtime.info.status = moc_protocol::methods::AgentStatus::Stopped;
+                    runtime.info.auto_recovering = false;
+                    runtime.info.retry_at_ms = None;
+                    runtime.info.suspend_reason = None;
                     stopped.push(runtime.info.clone());
                 }
             }
@@ -79,6 +83,7 @@ impl Core {
         };
         // 与 finish 的正常收尾同样推送状态变化，前端能立刻看到停杀结果。
         for info in stopped {
+            self.inner.supervisor.remove(&info.id);
             self.inner.publish_session_update(
                 session_id,
                 None,
@@ -86,6 +91,9 @@ impl Core {
                     agent_id: info.id,
                     status: info.status,
                     last_message: info.last_message,
+                    suspend_reason: None,
+                    auto_recovering: false,
+                    retry_at_ms: None,
                 },
             );
         }
@@ -269,10 +277,14 @@ impl Core {
             plugin_hosts: Mutex::new(HashMap::new()),
             ptc_host: Mutex::new(None),
             agents: Mutex::new(crate::agents::AgentRegistry::default()),
+            supervisor: Arc::new(crate::agents::AgentSupervisor::new()),
             agent_presets: crate::agents::PresetRegistry::with_builtins(),
             agent_tasks: Mutex::new(tokio::task::JoinSet::new()),
             prompts: Mutex::new(tokio::task::JoinSet::new()),
             shutdown: tokio_util::sync::CancellationToken::new(),
+            hibernating: std::sync::atomic::AtomicBool::new(false),
+            hibernating_sessions: RwLock::new(std::collections::HashSet::new()),
+            user_cancelled_sessions: RwLock::new(std::collections::HashSet::new()),
             sandbox_support,
             web_state_sinks: parking_lot::Mutex::new(HashMap::new()),
             git_switch_lock: Mutex::new(()),
@@ -352,8 +364,47 @@ impl Core {
         Ok(Arc::new(Self { inner }))
     }
 
-    /// 取消并等待所有提示与 workflow 结束，终止后台进程组和 MCP 连接，释放运行时状态。
+    /// 优雅休眠并等待所有提示、子代理与 workflow 落盘，终止后台进程组和 MCP 连接，释放运行时状态。
     pub async fn shutdown(&self) {
+        // 先置进程级休眠标志再发 shutdown 取消：所有在途提示、子代理和 workflow 将按可恢复 `Suspended` 保存。
+        self.inner
+            .hibernating
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.inner.supervisor.clear_all();
+        let loaded_ids: Vec<String> = self.inner.runtimes.lock().await.keys().cloned().collect();
+        let mut running_jobs = super::pause::snapshot_running_jobs(&self.inner, &loaded_ids).await;
+        // 正在自动恢复队列中的子代理也记录 ProcessHibernate，方便下次开机展示明确原因。
+        let auto_recovering_ids: Vec<String> = {
+            let mut registry = self.inner.agents.lock().await;
+            let mut ids = Vec::new();
+            for (id, runtime) in registry.items.iter_mut() {
+                if runtime.info.status == moc_protocol::methods::AgentStatus::Suspended
+                    && runtime.info.auto_recovering
+                {
+                    runtime.info.auto_recovering = false;
+                    runtime.info.retry_at_ms = None;
+                    runtime.info.suspend_reason =
+                        Some(moc_protocol::methods::SuspendReasonKind::ProcessHibernate);
+                    runtime.notify.notify_waiters();
+                    ids.push(id.clone());
+                }
+            }
+            ids
+        };
+        for id in auto_recovering_ids {
+            let _ = self
+                .inner
+                .sessions
+                .append(
+                    &id,
+                    crate::session::entries::EntryPayload::SessionSuspend {
+                        reason: moc_protocol::methods::SuspendReasonKind::ProcessHibernate,
+                        detail: None,
+                        terminated_jobs: Vec::new(),
+                    },
+                )
+                .await;
+        }
         self.inner.shutdown.cancel();
         let hubs: Vec<_> = self.inner.session_hubs.lock().keys().cloned().collect();
         for sid in &hubs {
@@ -391,12 +442,35 @@ impl Core {
                 tracing::error!(%error, "MCP 状态监听任务异常退出");
             }
         }
+        let extra_jobs = super::pause::snapshot_running_jobs(&self.inner, &loaded_ids).await;
+        for (sid, cmds) in extra_jobs {
+            let list = running_jobs.entry(sid).or_default();
+            for cmd in cmds {
+                if !list.contains(&cmd) {
+                    list.push(cmd);
+                }
+            }
+        }
         let runtimes: Vec<_> = self.inner.runtimes.lock().await.values().cloned().collect();
         for runtime in runtimes {
             if let Some(workflows) = runtime.workflows.get() {
                 workflows.shutdown().await;
             }
             runtime.jobs.kill_all().await;
+        }
+        for (sid, cmds) in running_jobs {
+            let _ = self
+                .inner
+                .sessions
+                .append(
+                    &sid,
+                    crate::session::entries::EntryPayload::SessionSuspend {
+                        reason: moc_protocol::methods::SuspendReasonKind::ProcessHibernate,
+                        detail: None,
+                        terminated_jobs: cmds,
+                    },
+                )
+                .await;
         }
         if let Some(host) = self.inner.ptc_host.lock().await.take() {
             host.shutdown().await;

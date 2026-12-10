@@ -64,7 +64,8 @@ pub struct RetryBudget {
 }
 
 impl RetryBudget {
-    pub(crate) fn begin_attempt(&mut self) {
+    /// 记录一次新的尝试开始（供外部调度循环复用共享重试预算）。
+    pub fn begin_attempt(&mut self) {
         self.attempts += 1;
     }
 
@@ -111,6 +112,121 @@ fn jitter_fraction() -> f64 {
 pub(crate) fn parse_retry_after(value: Option<&str>) -> Option<Duration> {
     let seconds = value?.trim().parse::<u64>().ok()?;
     Some(Duration::from_secs(seconds))
+}
+
+/// 从限流响应头提取回退等待时长，覆盖 `retry-after-ms`、小数 `retry-after`、
+/// OpenAI 风格 `x-ratelimit-reset-*` 时长与 Anthropic RFC3339 时间戳。
+pub(crate) fn parse_ratelimit_reset(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    if let Some(ms) = header("retry-after-ms").and_then(|v| v.parse::<u64>().ok()) {
+        return Some(Duration::from_millis(ms));
+    }
+    if let Some(secs) = header("retry-after").and_then(parse_positive_secs_f64) {
+        return Some(secs);
+    }
+    let mut best: Option<Duration> = None;
+    for name in ["x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"] {
+        if let Some(delay) = header(name).and_then(parse_duration_expr) {
+            best = Some(best.map_or(delay, |prev| prev.max(delay)));
+        }
+    }
+    for name in [
+        "anthropic-ratelimit-requests-reset",
+        "anthropic-ratelimit-tokens-reset",
+        "anthropic-ratelimit-input-tokens-reset",
+        "anthropic-ratelimit-output-tokens-reset",
+    ] {
+        if let Some(delay) = header(name).and_then(parse_rfc3339_remaining) {
+            best = Some(best.map_or(delay, |prev| prev.max(delay)));
+        }
+    }
+    best
+}
+
+fn parse_positive_secs_f64(raw: &str) -> Option<Duration> {
+    let secs: f64 = raw.parse().ok()?;
+    if !secs.is_finite() || secs < 0.0 || secs > 86_400.0 * 7.0 {
+        return None;
+    }
+    Duration::try_from_secs_f64(secs).ok()
+}
+
+/// 解析 Go/OpenAI 时长表达式，例如 `500ms`、`12s`、`1m30s`、`2m5.5s`、`1h2m`。
+fn parse_duration_expr(raw: &str) -> Option<Duration> {
+    if raw.is_empty() {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut index = 0;
+    let mut total_secs = 0.0f64;
+    let mut matched = false;
+    while index < bytes.len() {
+        let num_start = index;
+        while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'.') {
+            index += 1;
+        }
+        if index == num_start {
+            return None;
+        }
+        let value: f64 = raw[num_start..index].parse().ok()?;
+        if !value.is_finite() || value < 0.0 {
+            return None;
+        }
+        let unit_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_alphabetic() {
+            index += 1;
+        }
+        let factor = match &raw[unit_start..index] {
+            "ms" => 0.001,
+            "s" => 1.0,
+            "m" => 60.0,
+            "h" => 3600.0,
+            _ => return None,
+        };
+        total_secs += value * factor;
+        matched = true;
+    }
+    if !matched || !total_secs.is_finite() || total_secs > 86_400.0 * 7.0 {
+        return None;
+    }
+    Duration::try_from_secs_f64(total_secs).ok()
+}
+
+/// 解析简化 RFC3339 UTC 时间戳（`YYYY-MM-DDTHH:MM:SS[.fff]Z`）距当前的剩余时长。
+fn parse_rfc3339_remaining(raw: &str) -> Option<Duration> {
+    let s = raw.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut dp = date.split('-');
+    let year: i64 = dp.next()?.parse().ok()?;
+    let month: u32 = dp.next()?.parse().ok()?;
+    let day: u32 = dp.next()?.parse().ok()?;
+    if dp.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let time_whole = time.split('.').next()?;
+    let mut tp = time_whole.split(':');
+    let hour: u64 = tp.next()?.parse().ok()?;
+    let min: u64 = tp.next()?.parse().ok()?;
+    let sec: u64 = tp.next()?.parse().ok()?;
+    if tp.next().is_some() || hour >= 24 || min >= 60 || sec >= 60 {
+        return None;
+    }
+    // Howard Hinnant 公历转 UNIX 天数（零外部依赖）。
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    let target_secs = u64::try_from(days.checked_mul(86_400)?).ok()? + hour * 3600 + min * 60 + sec;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let diff = target_secs.saturating_sub(now_secs);
+    (diff <= 86_400 * 7).then(|| Duration::from_secs(diff))
 }
 
 #[cfg(test)]

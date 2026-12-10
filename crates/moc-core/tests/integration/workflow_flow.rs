@@ -2315,3 +2315,408 @@ return {first, second};
     assert!(child_requests.iter().all(|body| body["model"] == "gpt-alt"));
     harness.close().await;
 }
+
+/// Workflow 端到端韧性验收：
+/// 1. Actor 命中 429 后由 `AgentSupervisor` 自动恢复并推送 `throttled` 状态，不导致 run 失败；
+/// 2. Actor 第二步执行期间触发 `/pause`（`session/pause`）优雅休眠为 `Stopped(Interrupted)`，
+///    再由统一 `session/retry` 恢复并原地续跑该 actor 回合（不向 actor 重复发送 ask 指令）；
+/// 3. Actor 遭遇不可自动恢复的 402 配额错误时，run 干净收束为 `Stopped(Provider)` 且不污染 `journal.jsonl`。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_actor_auto_recovers_from_429_pauses_in_turn_and_stops_cleanly_on_escalation() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    assert!(require_moc_bin());
+
+    // Part A: 429 自动恢复 + /pause 回合内休眠 + 统一 session/retry 原地续跑
+    {
+        const TWO_STEP_SCRIPT: &str = r#"
+phase("step1");
+const worker = agent("worker", { system: "WORK_ACTOR" });
+const first = await worker.ask("STEP_ONE_ASK");
+phase("step2");
+const second = await worker.ask("STEP_TWO_ASK");
+return { first, second };
+"#;
+        let upstream = MockServer::builder().start().await;
+        let parent_steps = Arc::new(AtomicUsize::new(0));
+        let step1_429s = Arc::new(AtomicUsize::new(0));
+        let step2_arrived = Arc::new(AtomicBool::new(false));
+        let step2_allow_finish = Arc::new(AtomicBool::new(false));
+        let s1 = Arc::clone(&step1_429s);
+        let s2_arrived = Arc::clone(&step2_arrived);
+        let s2_finish = Arc::clone(&step2_allow_finish);
+
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(move |request: &Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let is_child = body["tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "yield"));
+                if is_child {
+                    let messages = body["messages"].to_string();
+                    if messages.contains("STEP_TWO_ASK") {
+                        s2_arrived.store(true, Ordering::SeqCst);
+                        if !s2_finish.load(Ordering::SeqCst) {
+                            return ResponseTemplate::new(200)
+                                .set_delay(std::time::Duration::from_secs(30))
+                                .set_body_raw(support::text_stream("slow"), "text/event-stream");
+                        }
+                        return ResponseTemplate::new(200).set_body_raw(
+                            support::tool_stream(vec![(
+                                "yield_2",
+                                "yield",
+                                json!({"report": "STEP_TWO_DONE"}),
+                            )]),
+                            "text/event-stream",
+                        );
+                    }
+                    // STEP_ONE_ASK 前 3 次返回 429，耗尽单次 retry(max_attempts=2) 进入监督器，
+                    // 随后监督器探针成功完成。
+                    if s1.fetch_add(1, Ordering::SeqCst) < 3 {
+                        return ResponseTemplate::new(429).set_body_string("rate limited");
+                    }
+                    return ResponseTemplate::new(200).set_body_raw(
+                        support::tool_stream(vec![(
+                            "yield_1",
+                            "yield",
+                            json!({"report": "STEP_ONE_DONE"}),
+                        )]),
+                        "text/event-stream",
+                    );
+                }
+                let stream = match parent_steps.fetch_add(1, Ordering::SeqCst) {
+                    0 => support::tool_stream(vec![(
+                        "skill",
+                        "skill",
+                        json!({"name": "workflow-authoring"}),
+                    )]),
+                    1 => support::tool_stream(vec![(
+                        "create",
+                        "create_workflow",
+                        json!({"script": TWO_STEP_SCRIPT}),
+                    )]),
+                    _ => support::text_stream("launched"),
+                };
+                ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+            })
+            .mount(&upstream)
+            .await;
+
+        let extra = format!(
+            "[providers.auto]\napi='openai_chat'\nbase_url='{}/v1'\napi_key=''\n\
+             retry={{max_attempts=2,max_backoff_secs=0.04}}\n\
+             [providers.auto.models.gpt-test]\ncontext_window=1000000\nmax_output_tokens=4096\n\
+             [agents]\nauto_resume_window_secs=30\n",
+            upstream.uri()
+        );
+        let harness = Harness::with_ask_support_roles(
+            &upstream.uri(),
+            "openai_chat",
+            "auto/gpt-test:off",
+            "auto/gpt-test:off",
+            &extra,
+        )
+        .await;
+        let session = harness.session(SessionEngine::Standard).await;
+        harness
+            .client
+            .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
+                session_id: session.clone(),
+            })
+            .await
+            .expect("激活 workflow");
+
+        let mut events = harness.events.subscribe();
+        let prompt_client = harness.client.clone();
+        let prompt_session = session.clone();
+        let prompt_task = tokio::spawn(async move {
+            prompt_client
+                .call::<SessionPrompt>(PromptParams {
+                    session_id: prompt_session,
+                    input: vec![InputPart::Text {
+                        text: "启动两步 workflow".into(),
+                    }],
+                    mode: None,
+                    agent_message: None,
+                    goal_round: None,
+                    max_turns: None,
+                })
+                .await
+                .expect("prompt 成功")
+        });
+
+        // 批准 workflow，并同时监听 actor 进入 throttled 状态。
+        let mut run_id = String::new();
+        let mut saw_throttled = false;
+        let run_id_out = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                if step2_arrived.load(Ordering::SeqCst) && !run_id.is_empty() {
+                    break run_id.clone();
+                }
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(50),
+                    events.recv(),
+                )
+                .await
+                {
+                    Ok(Ok(SessionUpdate::Workflow {
+                        run_id: rid,
+                        event: WorkflowEvent::ApprovalRequested { request },
+                    })) => {
+                        run_id = rid;
+                        harness
+                            .client
+                            .call::<SessionWorkflowApprove>(SessionWorkflowApproveParams {
+                                session_id: session.clone(),
+                                request_id: request.request_id,
+                                decision: WorkflowDecision::Approve {
+                                    role_models: None,
+                                    model_ref_map: None,
+                                },
+                            })
+                            .await
+                            .expect("批准成功");
+                    }
+                    Ok(Ok(SessionUpdate::Workflow {
+                        event: WorkflowEvent::NodeUpdated { roles, .. },
+                        ..
+                    })) if roles.iter().any(|r| r.status == "throttled") => {
+                        saw_throttled = true;
+                    }
+                    Ok(Ok(SessionUpdate::AgentStatusChanged {
+                        auto_recovering: true,
+                        ..
+                    })) => {
+                        saw_throttled = true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("STEP_ONE 必须经 429 自动恢复并推进到 STEP_TWO");
+        prompt_task.await.unwrap();
+        assert!(
+            saw_throttled,
+            "STEP_ONE 命中 429 时必须观测到自动恢复/限流状态信号"
+        );
+
+        // STEP_TWO 在途时调用 /pause（session/pause）休眠 workflow 与 actor。
+        let pause_res = harness
+            .client
+            .call::<SessionPause>(SessionPauseParams {
+                session_id: session.clone(),
+            })
+            .await
+            .expect("session/pause 成功");
+        assert!(pause_res.paused_workflows >= 1);
+
+        let paused_snapshot = harness
+            .client
+            .call::<SessionWorkflowRun>(SessionWorkflowRunParams {
+                session_id: session.clone(),
+                run_id: run_id_out.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            paused_snapshot.summary.status,
+            WorkflowRunStatus::Stopped {
+                reason: WorkflowStopReason::Interrupted
+            }
+        );
+
+        // 放开上游后通过统一 session/retry 恢复，等待 workflow 完成。
+        step2_allow_finish.store(true, Ordering::SeqCst);
+        let mut done_events = harness.events.subscribe();
+        let retry_res = harness
+            .client
+            .call::<SessionRetry>(SessionRetryParams {
+                session_id: session.clone(),
+            })
+            .await
+            .expect("统一 session/retry 成功");
+        assert_eq!(retry_res.finish_reason, moc_protocol::FinishReason::Stop);
+
+        let final_status = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let (rid, ev) = next_wf_event(&mut done_events).await;
+                if rid == run_id_out
+                    && let WorkflowEvent::RunStatus { status } = ev
+                    && !matches!(status, WorkflowRunStatus::Running | WorkflowRunStatus::Pending)
+                {
+                    break status;
+                }
+            }
+        })
+        .await
+        .expect("恢复后的 workflow 必须顺利完成");
+        assert_eq!(final_status, WorkflowRunStatus::Completed);
+
+        let done_snapshot = harness
+            .client
+            .call::<SessionWorkflowRun>(SessionWorkflowRunParams {
+                session_id: session.clone(),
+                run_id: run_id_out.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            done_snapshot.summary.result,
+            Some(json!({"first": "STEP_ONE_DONE", "second": "STEP_TWO_DONE"}))
+        );
+
+        // 校验 actor transcript 中 STEP_TWO_ASK 仅出现一次（回合内原地续跑，无重复 ask 指令）。
+        let listed = harness
+            .client
+            .call::<AgentList>(AgentListParams {
+                session_id: session.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed.agents.len(), 1);
+        let actor_loaded = harness.load(&listed.agents[0].id).await;
+        let step2_user_msgs = actor_loaded
+            .entries
+            .iter()
+            .filter(|e| {
+                e.message.role == moc_llm::Role::User && e.message.text().contains("STEP_TWO_ASK")
+            })
+            .count();
+        assert_eq!(
+            step2_user_msgs, 1,
+            "休眠后回合内续跑不得重复向 actor 写入 STEP_TWO_ASK"
+        );
+        harness.close().await;
+    }
+
+    // Part B: 不可自动恢复的 402 配额错误 → Stopped(Provider) 且不污染 journal.jsonl
+    {
+        const FAIL_SCRIPT: &str = r#"
+phase("work");
+const worker = agent("worker", { system: "FAIL_ACTOR" });
+const out = await worker.ask("DO_PAID_WORK");
+return { out };
+"#;
+        let upstream = MockServer::builder().start().await;
+        let parent_steps = Arc::new(AtomicUsize::new(0));
+        let billing_ok = Arc::new(AtomicBool::new(false));
+        let billing_ref = Arc::clone(&billing_ok);
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(move |request: &Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let is_child = body["tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "yield"));
+                if is_child {
+                    if !billing_ref.load(Ordering::SeqCst) {
+                        return ResponseTemplate::new(402).set_body_string("insufficient_quota");
+                    }
+                    return ResponseTemplate::new(200).set_body_raw(
+                        support::tool_stream(vec![(
+                            "yield_paid",
+                            "yield",
+                            json!({"report": "PAID_WORK_DONE"}),
+                        )]),
+                        "text/event-stream",
+                    );
+                }
+                let stream = match parent_steps.fetch_add(1, Ordering::SeqCst) {
+                    0 => support::tool_stream(vec![(
+                        "skill",
+                        "skill",
+                        json!({"name": "workflow-authoring"}),
+                    )]),
+                    1 => support::tool_stream(vec![(
+                        "create",
+                        "create_workflow",
+                        json!({"script": FAIL_SCRIPT}),
+                    )]),
+                    _ => support::text_stream("launched"),
+                };
+                ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+            })
+            .mount(&upstream)
+            .await;
+
+        let harness = Harness::with_ask_support(&upstream.uri(), "openai_chat", "").await;
+        let session = harness.session(SessionEngine::Standard).await;
+        let (run_id, status) = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            drive_run(&harness, &session, "触发配额熔断"),
+        )
+        .await
+        .expect("workflow 必须干净终止");
+        assert_eq!(
+            status,
+            WorkflowRunStatus::Stopped {
+                reason: WorkflowStopReason::Provider
+            }
+        );
+
+        // 校验 journal.jsonl 中没有提交任何失败的 ask 条目（asks_failed=0，run 仅记录 Stopped(Provider)）。
+        let sidecar = session_sidecar(&harness.root.path().join("sessions"), &session)
+            .expect("必须找到 workflow sidecar 目录");
+        let journal_path = sidecar
+            .join("workflows")
+            .join(&run_id)
+            .join("journal.jsonl");
+        let journal_raw = std::fs::read_to_string(&journal_path).unwrap_or_default();
+        let records: Vec<Value> = journal_raw
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("合法 journal 行"))
+            .collect();
+        assert!(
+            records.iter().all(|rec| rec["kind"] != "ask"),
+            "上游配额熔断不得向 journal.jsonl 写入失败 ask 条目：{journal_raw}"
+        );
+        let run_rec = records
+            .iter()
+            .find(|rec| rec["kind"] == "run")
+            .expect("必须存在 run 终态条目");
+        assert_eq!(run_rec["outcome"]["stop_reason"], "provider");
+        assert_eq!(run_rec["outcome"]["usage"]["asks_failed"], 0);
+
+        // 修复配额后通过统一 session/retry 恢复该 run：不重复派发 ask 且顺利完成。
+        billing_ok.store(true, Ordering::SeqCst);
+        let mut resumed_events = harness.events.subscribe();
+        harness
+            .client
+            .call::<SessionRetry>(SessionRetryParams {
+                session_id: session.clone(),
+            })
+            .await
+            .expect("修复配额后统一 session/retry 成功");
+        let recovered_status = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let (rid, ev) = next_wf_event(&mut resumed_events).await;
+                if rid == run_id
+                    && let WorkflowEvent::RunStatus { status } = ev
+                    && !matches!(status, WorkflowRunStatus::Running | WorkflowRunStatus::Pending)
+                {
+                    break status;
+                }
+            }
+        })
+        .await
+        .expect("修复配额后 workflow 必须恢复完成");
+        assert_eq!(recovered_status, WorkflowRunStatus::Completed);
+        let done_snapshot = harness
+            .client
+            .call::<SessionWorkflowRun>(SessionWorkflowRunParams {
+                session_id: session.clone(),
+                run_id,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            done_snapshot.summary.result,
+            Some(json!({"out": "PAID_WORK_DONE"}))
+        );
+        harness.close().await;
+    }
+}
+

@@ -32,17 +32,21 @@ use tokio_util::sync::CancellationToken;
 /// 交错，结果都会是「立即返回终态」或「等待者已就绪」。
 #[cfg(test)]
 pub(super) fn wait_snapshot(registry: &AgentRegistry, targets: &[SessionInfo]) -> WaitSnapshot {
-    let with_fallback: Vec<(SessionInfo, AgentStatus)> = targets
+    let with_fallback: Vec<(SessionInfo, AgentStatus, Option<moc_protocol::methods::SuspendReasonKind>)> = targets
         .iter()
         .cloned()
-        .map(|session| (session, AgentStatus::Idle))
+        .map(|session| (session, AgentStatus::Idle, None))
         .collect();
     wait_snapshot_with_fallback(registry, &with_fallback)
 }
 
 fn wait_snapshot_with_fallback(
     registry: &AgentRegistry,
-    targets: &[(SessionInfo, AgentStatus)],
+    targets: &[(
+        SessionInfo,
+        AgentStatus,
+        Option<moc_protocol::methods::SuspendReasonKind>,
+    )],
 ) -> WaitSnapshot {
     let mut rows = Vec::with_capacity(targets.len());
     let mut watched = Vec::with_capacity(targets.len());
@@ -50,7 +54,7 @@ fn wait_snapshot_with_fallback(
     let now = now_ms();
     let checkpoint_at = Instant::now();
     let elapsed_ms = |at| checkpoint_at.saturating_duration_since(at).as_millis() as u64;
-    for (session, fallback_status) in targets {
+    for (session, fallback_status, fallback_reason) in targets {
         let Some(runtime) = registry.items.get(&session.id) else {
             // 进程重启后沿用落盘终态，挂起仍不是已完成结果。
             let status = *fallback_status;
@@ -66,24 +70,45 @@ fn wait_snapshot_with_fallback(
                     current_activity: Vec::new(),
                     last_progress: None,
                 },
+                ui_status: status,
+                suspend_reason: *fallback_reason,
+                auto_recovering: false,
+                retry_at_ms: None,
                 elapsed_ms: 0,
                 activity: None,
+                from_disk_fallback: true,
             });
             continue;
         };
         let info = &runtime.info;
+        let auto_recovering = info.status == AgentStatus::Suspended && info.auto_recovering;
         if terminal(info.status) {
             settled = true;
-        } else if live(info.status) {
+        } else if live(info.status) || auto_recovering {
             watched.push(Box::pin(Arc::clone(&runtime.notify).notified_owned()));
         }
+        // 严格隔离：自动恢复期间父模型只看到 `Queued`，不暴露 `Suspended` 或 429 详情；
+        // 人类 UI 通过 `ui_status`、`suspend_reason`、`auto_recovering` 与 `retry_at_ms` 观察真实限流倒计时。
+        let llm_status = if auto_recovering {
+            AgentStatus::Queued
+        } else {
+            info.status
+        };
         rows.push(WaitRow {
             entry: AgentWaitEntry {
                 id: info.id.clone(),
                 title: info.title.clone(),
-                status: info.status,
-                message: runtime.message.clone(),
-                finish_reason: runtime.finish_reason.clone(),
+                status: llm_status,
+                message: if auto_recovering {
+                    None
+                } else {
+                    runtime.message.clone()
+                },
+                finish_reason: if auto_recovering {
+                    None
+                } else {
+                    runtime.finish_reason.clone()
+                },
                 structured_result: runtime.structured.clone(),
                 current_activity: runtime
                     .active_tools
@@ -102,7 +127,11 @@ fn wait_snapshot_with_fallback(
                     }
                 }),
             },
-            elapsed_ms: if live(info.status) {
+            ui_status: info.status,
+            suspend_reason: info.suspend_reason,
+            auto_recovering,
+            retry_at_ms: info.retry_at_ms,
+            elapsed_ms: if live(info.status) || auto_recovering {
                 now.saturating_sub(info.updated_at_ms)
             } else {
                 0
@@ -110,6 +139,7 @@ fn wait_snapshot_with_fallback(
             activity: live(info.status)
                 .then(|| runtime.activity.clone())
                 .flatten(),
+            from_disk_fallback: false,
         });
     }
     let all_suspended = !rows.is_empty()
@@ -117,12 +147,45 @@ fn wait_snapshot_with_fallback(
         && watched.is_empty()
         && rows
             .iter()
-            .all(|row| row.entry.status == AgentStatus::Suspended);
+            .all(|row| row.ui_status == AgentStatus::Suspended && !row.auto_recovering);
+    let all_auto_recovering = !rows.is_empty()
+        && !settled
+        && !all_suspended
+        && rows.iter().any(|row| row.auto_recovering)
+        && rows
+            .iter()
+            .all(|row| row.auto_recovering || row.ui_status == AgentStatus::Suspended);
     WaitSnapshot {
         rows,
         watched,
         settled,
         all_suspended,
+        all_auto_recovering,
+    }
+}
+
+/// 跨重启后当子代理仅存在于磁盘而非内存注册表时，从其 `SessionState` 补齐交付报告、结构化输出与终态原因。
+async fn hydrate_fallback_entries(inner: &CoreInner, rows: &mut [WaitRow]) {
+    for row in rows {
+        if !row.from_disk_fallback || !terminal(row.entry.status) || row.entry.message.is_some() {
+            continue;
+        }
+        let Ok(record) = inner.sessions.get(&row.entry.id).await else {
+            continue;
+        };
+        let state = record.state.lock().await;
+        if let Some(yielded) = &state.last_yield {
+            row.entry.message = Some(moc_llm::Message::assistant_text(yielded.report.clone()));
+            row.entry.structured_result = yielded.result.clone();
+        } else if let Some(assistant) = state
+            .transcript
+            .iter()
+            .rev()
+            .find(|entry| entry.message.role == moc_llm::Role::Assistant)
+        {
+            row.entry.message = Some(assistant.message.clone());
+        }
+        row.entry.finish_reason = state.last_finish_reason.clone();
     }
 }
 
@@ -150,9 +213,12 @@ pub(super) async fn push_progress(progress: Option<&WaitProgress>, rows: &[WaitR
         .map(|row| ToolProgressRow {
             agent_id: row.entry.id.clone(),
             title: row.entry.title.clone(),
-            status: row.entry.status,
+            status: row.ui_status,
             elapsed_ms: row.elapsed_ms,
             activity: row.activity.clone(),
+            suspend_reason: row.suspend_reason,
+            auto_recovering: row.auto_recovering,
+            retry_at_ms: row.retry_at_ms,
         })
         .collect();
     progress.op.emit(SessionUpdate::ToolProgress {
@@ -181,7 +247,14 @@ pub(super) async fn resolve_wait_targets(
     inner: &CoreInner,
     session_id: &str,
     agent_ids: Option<Vec<String>>,
-) -> Result<Vec<(SessionInfo, AgentStatus)>, CoreError> {
+) -> Result<
+    Vec<(
+        SessionInfo,
+        AgentStatus,
+        Option<moc_protocol::methods::SuspendReasonKind>,
+    )>,
+    CoreError,
+> {
     let peers = peers(inner, session_id).await?;
     match agent_ids.filter(|ids| !ids.is_empty()) {
         Some(ids) => ids
@@ -191,16 +264,16 @@ pub(super) async fn resolve_wait_targets(
                     .children
                     .iter()
                     .find(|entry| entry.session.id == *id)
-                    .map(|entry| (entry.session.clone(), entry.status))
+                    .map(|entry| (entry.session.clone(), entry.status, entry.suspend_reason))
                     .ok_or_else(|| invalid(format!("target `{id}` is not a direct child")))
             })
             .collect(),
         None => {
-            let active_targets: Vec<(SessionInfo, AgentStatus)> = peers
+            let active_targets: Vec<_> = peers
                 .children
                 .iter()
                 .filter(|entry| live(entry.status) || entry.status == AgentStatus::Suspended)
-                .map(|entry| (entry.session.clone(), entry.status))
+                .map(|entry| (entry.session.clone(), entry.status, entry.suspend_reason))
                 .collect();
             if !active_targets.is_empty() {
                 return Ok(active_targets);
@@ -213,13 +286,13 @@ pub(super) async fn resolve_wait_targets(
             Ok(peers
                 .children
                 .iter()
-                .map(|entry| (entry.session.clone(), entry.status))
+                .map(|entry| (entry.session.clone(), entry.status, entry.suspend_reason))
                 .collect())
         }
     }
 }
 
-/// `wait_checked` 的返回：区分常规就绪/超时与「全部等待目标已因上游挂起」。
+/// `wait_checked` 的返回：区分常规就绪/超时与「全部等待目标已因上游挂起或休眠」。
 pub(crate) enum WaitOutcome {
     Ready(AgentWaitResult),
     AllSuspended(AgentWaitResult),
@@ -250,18 +323,18 @@ pub(crate) async fn wait_checked(
 ) -> Result<WaitOutcome, CoreError> {
     let targets = resolve_wait_targets(inner, session_id, agent_ids).await?;
     let session_runtime = inner.runtime(session_id).await;
-    let window = Duration::from_secs(timeout_secs.unwrap_or(WAIT_DEFAULT_WINDOW_SECS));
-    let deadline = Instant::now() + window;
+    let mut remaining_budget = Duration::from_secs(timeout_secs.unwrap_or(WAIT_DEFAULT_WINDOW_SECS));
     // 首个 tick 立即就绪：先消费掉，进度节奏由下面的循环控制。
     let mut ticker = tokio::time::interval(WAIT_PROGRESS_INTERVAL);
     ticker.tick().await;
     let mut deadline_reached = false;
     loop {
         let WaitSnapshot {
-            rows,
+            mut rows,
             mut watched,
             settled,
             all_suspended,
+            all_auto_recovering,
         } = {
             let registry = inner.agents.lock().await;
             wait_snapshot_with_fallback(&registry, &targets)
@@ -285,7 +358,8 @@ pub(crate) async fn wait_checked(
         let messages_pending = inbox_pending || steering_pending;
         // 每轮都推一次：既是最新进度行，也是返回前的最终快照。
         push_progress(progress, &rows).await;
-        if settled || messages_pending || cancel.is_cancelled() {
+        if settled {
+            hydrate_fallback_entries(inner, &mut rows).await;
             return Ok(WaitOutcome::Ready(wait_result(
                 rows,
                 settled,
@@ -293,64 +367,121 @@ pub(crate) async fn wait_checked(
                 false,
             )));
         }
+        if cancel.is_cancelled() {
+            if inner.is_hibernating(session_id) {
+                return Ok(WaitOutcome::AllSuspended(wait_result(
+                    rows, false, false, false,
+                )));
+            }
+            return Ok(WaitOutcome::Ready(wait_result(
+                rows,
+                false,
+                messages_pending,
+                false,
+            )));
+        }
+        if messages_pending {
+            return Ok(WaitOutcome::Ready(wait_result(rows, false, true, false)));
+        }
         if all_suspended {
             return Ok(WaitOutcome::AllSuspended(wait_result(
                 rows, false, false, false,
             )));
         }
-        if deadline_reached {
+        if deadline_reached || (!all_auto_recovering && remaining_budget.is_zero()) {
             return Ok(WaitOutcome::Ready(wait_result(rows, false, false, true)));
         }
+        let step_started = Instant::now();
+        let step_deadline = step_started + remaining_budget;
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
+                if inner.is_hibernating(session_id) {
+                    return Ok(WaitOutcome::AllSuspended(wait_result(rows, false, false, false)));
+                }
                 return Ok(WaitOutcome::Ready(wait_result(rows, false, false, false)));
             }
-            _ = tokio::time::sleep_until(deadline) => {
-                // 重新读取快照，纳入窗口内发生的进展、终态和消息。
+            // 所有待决子代理都处于 429 自动恢复冷却期时，暂停 180s 超时时钟，防止误打断父模型。
+            _ = tokio::time::sleep_until(step_deadline), if !all_auto_recovering => {
+                remaining_budget = Duration::ZERO;
                 deadline_reached = true;
             }
-            _ = ticker.tick() => {}
-            _ = await_any(&mut watched) => {}
-            _ = inbox_notified.as_mut() => {}
-            _ = steering_notified.as_mut() => {}
+            _ = ticker.tick() => {
+                if !all_auto_recovering {
+                    remaining_budget = remaining_budget.saturating_sub(step_started.elapsed());
+                }
+            }
+            _ = await_any(&mut watched) => {
+                if !all_auto_recovering {
+                    remaining_budget = remaining_budget.saturating_sub(step_started.elapsed());
+                }
+            }
+            _ = inbox_notified.as_mut() => {
+                if !all_auto_recovering {
+                    remaining_budget = remaining_budget.saturating_sub(step_started.elapsed());
+                }
+            }
+            _ = steering_notified.as_mut() => {
+                if !all_auto_recovering {
+                    remaining_budget = remaining_budget.saturating_sub(step_started.elapsed());
+                }
+            }
         }
     }
 }
 
 /// workflow driver 等待单个子 actor 结束当前回合：不受父会话收件箱/steering 消息
-/// 或 `wait_agent` 180s 轮询窗口打断，只在目标进入终态、挂起或 run 取消时返回。
+/// 或 `wait_agent` 180s 轮询窗口打断，自动恢复期间持续等待并通过回调同步 `throttled` 展示状态，
+/// 只在目标进入终态、人工可介入挂起（升级/休眠）或 run 取消时返回。
 pub(crate) async fn wait_workflow_actor(
     inner: &CoreInner,
     session_id: &str,
     child_id: &str,
     cancel: &CancellationToken,
+    mut on_throttled: impl FnMut(bool),
 ) -> Result<AgentWaitEntry, CoreError> {
     let targets = resolve_wait_targets(inner, session_id, Some(vec![child_id.to_owned()])).await?;
+    let mut was_throttled = false;
     loop {
         let WaitSnapshot {
-            rows,
+            mut rows,
             mut watched,
             settled,
             all_suspended,
+            ..
         } = {
             let registry = inner.agents.lock().await;
             wait_snapshot_with_fallback(&registry, &targets)
         };
+        let is_throttled = rows.first().is_some_and(|row| row.auto_recovering);
+        if is_throttled != was_throttled {
+            was_throttled = is_throttled;
+            on_throttled(is_throttled);
+        }
         if settled || all_suspended || cancel.is_cancelled() {
+            if settled {
+                hydrate_fallback_entries(inner, &mut rows).await;
+            }
             return rows
                 .into_iter()
                 .next()
-                .map(|row| row.entry)
+                .map(|mut row| {
+                    if all_suspended {
+                        row.entry.status = AgentStatus::Suspended;
+                    }
+                    row.entry
+                })
                 .ok_or_else(|| invalid("actor session unreachable"));
         }
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
-                let registry = inner.agents.lock().await;
-                let snapshot = wait_snapshot_with_fallback(&registry, &targets);
-                return snapshot
-                    .rows
+                let mut rows = {
+                    let registry = inner.agents.lock().await;
+                    wait_snapshot_with_fallback(&registry, &targets).rows
+                };
+                hydrate_fallback_entries(inner, &mut rows).await;
+                return rows
                     .into_iter()
                     .next()
                     .map(|row| row.entry)

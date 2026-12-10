@@ -534,6 +534,9 @@ fn agent_view(session: &moc_protocol::methods::SessionInfo) -> crate::subagent::
         created_at_ms: session.created_at_ms,
         updated_at_ms: session.updated_at_ms,
         last_message: None,
+        suspend_reason: None,
+        auto_recovering: false,
+        retry_at_ms: None,
     })
 }
 

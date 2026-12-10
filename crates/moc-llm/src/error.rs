@@ -123,6 +123,21 @@ impl LlmError {
         }
     }
 
+    /// 是否为上游并发/速率限流或服务过载（429 / 529）。
+    pub fn is_rate_limit(&self) -> bool {
+        self.api_error().is_some_and(ApiError::is_rate_limit)
+    }
+
+    /// 是否为上游账户配额、计费或鉴权/权限拒绝（不可通过退避自愈）。
+    pub fn is_quota_or_auth(&self) -> bool {
+        self.api_error().is_some_and(ApiError::is_quota_or_auth)
+    }
+
+    /// 上游在响应头中建议的退避等待时长。
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.api_error().and_then(|api| api.retry_after)
+    }
+
     pub(crate) fn with_request_diagnostics(
         mut self,
         diagnostics: crate::RequestDiagnostics,
@@ -307,6 +322,22 @@ impl ApiError {
             self.status,
             Some(400..=407 | 410..=417 | 422..=426 | 428 | 431 | 451 | 501 | 505 | 511)
         ) && self.kind.is_retryable()
+    }
+
+    /// 是否为上游并发/速率限流或服务过载（429 / 529）。
+    pub fn is_rate_limit(&self) -> bool {
+        matches!(self.kind, ApiErrorKind::RateLimit | ApiErrorKind::Overloaded)
+    }
+
+    /// 是否为上游账户配额、计费或鉴权/权限拒绝（不可通过退避自愈）。
+    pub fn is_quota_or_auth(&self) -> bool {
+        matches!(
+            self.kind,
+            ApiErrorKind::QuotaExceeded
+                | ApiErrorKind::Auth
+                | ApiErrorKind::Permission
+                | ApiErrorKind::Billing
+        )
     }
 }
 

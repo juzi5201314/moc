@@ -27,6 +27,19 @@ pub(crate) struct CachedContextFiles {
     pub warning: Option<String>,
 }
 
+/// 单轮提示以 `FINISH_SUSPENDED` 结束时的结构化元信息，供子代理收尾与自动恢复监督器消费。
+#[derive(Debug, Clone)]
+pub(crate) struct SuspendExecutionMeta {
+    pub reason: moc_protocol::methods::SuspendReasonKind,
+    pub detail: Option<String>,
+    pub provider_id: String,
+    pub retry_after: Option<std::time::Duration>,
+    pub max_attempts: u32,
+    pub max_backoff_secs: f64,
+    pub max_concurrency: Option<usize>,
+    pub auto_resume_window_secs: u64,
+}
+
 /// 已加载会话的运行时状态，只在内存里，不写入 JSONL。
 pub(crate) struct SessionRuntime {
     pub anchors: Arc<crate::hashline::AnchorStore>,
@@ -61,11 +74,14 @@ pub(crate) struct SessionRuntime {
     pub workflows: tokio::sync::OnceCell<Arc<crate::workflow::runtime::WorkflowManager>>,
     /// 最近一次在线 `control` 连接的能力快照，供离线后台续跑参考。
     pub last_control_caps: parking_lot::Mutex<Option<operation::ClientCapabilitySnapshot>>,
+    /// 本轮以 `FINISH_SUSPENDED` 退出时的瞬态上下文，由 `agents::lifecycle::finish` 消费。
+    pub pending_suspend: parking_lot::Mutex<Option<SuspendExecutionMeta>>,
 }
 
 pub(crate) mod events;
 pub(crate) mod interactions;
 pub(crate) mod operation;
+pub(crate) mod pause;
 mod plugin_support;
 pub(crate) use plugin_support::emit_session_config_changed;
 pub(crate) use plugin_support::flush_plugin_notices;
@@ -84,7 +100,7 @@ pub(crate) struct CoreInner {
     pub boot: CoreConfig,
     pub config_write: Mutex<()>,
     pub config_epoch: tokio::sync::RwLock<()>,
-    pub provider_gates: RwLock<HashMap<String, Arc<crate::concurrency::Gate>>>,
+    pub provider_gates: RwLock<HashMap<String, Arc<crate::concurrency::ProviderGate>>>,
     pub client: Client,
     pub context_views: parking_lot::Mutex<context::Views>,
     pub history_transfers: parking_lot::Mutex<history::Transfers>,
@@ -122,11 +138,19 @@ pub(crate) struct CoreInner {
     pub ptc_host: Mutex<Option<Arc<crate::tools::ptc::PtcHost>>>,
     /// 本进程内子代理的运行状态。历史以持久化的 transcript 为准。
     pub agents: Mutex<crate::agents::AgentRegistry>,
+    /// 进程级子代理自动恢复监督器（处理上游 429 与瞬态故障）。
+    pub supervisor: Arc<crate::agents::AgentSupervisor>,
     /// 内置 agent preset 注册表；插件 preset 按工作区在 spawn 时并入。
     pub agent_presets: crate::agents::PresetRegistry,
     pub agent_tasks: Mutex<tokio::task::JoinSet<()>>,
     pub prompts: Mutex<tokio::task::JoinSet<()>>,
     pub shutdown: tokio_util::sync::CancellationToken,
+    /// 进程级优雅停机休眠标志：置位后取消信号按休眠保存（`Suspended`）而非人工终止（`Stopped`）落盘。
+    pub hibernating: AtomicBool,
+    /// 正在执行 `/pause` 休眠的会话树 ID 集合。
+    pub hibernating_sessions: RwLock<std::collections::HashSet<String>>,
+    /// 用户显式发起 `session/cancel` 正在收尾中的会话 ID 集合（优先于休眠，确保 Esc 必为 Cancelled）。
+    pub user_cancelled_sessions: RwLock<std::collections::HashSet<String>>,
     pub sandbox_support: crate::sandbox::SandboxSupport,
     /// 读过 `web/state` 的连接的 `web/state_updated` 扇出表；键为连接号。
     /// 连接断开没有回调，死连接在下次扇出发送失败时剔除。

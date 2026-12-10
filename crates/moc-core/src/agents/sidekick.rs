@@ -555,6 +555,13 @@ async fn await_handoff(
         )));
     }
     if cancel.is_cancelled() {
+        if inner.is_hibernating(session_id) {
+            let mut registry = inner.agents.lock().await;
+            if let Some(runtime) = registry.items.get_mut(&agent_id) {
+                runtime.awaited = false;
+            }
+            return Ok(Handoff::Suspended { agent_id });
+        }
         let _ = super::stop(inner, session_id.to_owned(), agent_id, None).await;
         return Ok(Handoff::Cancelled);
     }
@@ -580,12 +587,14 @@ async fn await_handoff(
 /// 留下继续跑的会话——lead 提示都没了，它的工作不应继续计费。
 /// 只针对 sidekick：普通 `spawn_agent` 子代理行为不变。
 pub(crate) async fn stop_running(inner: &CoreInner, lead_id: &str) {
-    let registry = inner.agents.lock().await;
-    for runtime in registry.items.values() {
+    let mut registry = inner.agents.lock().await;
+    for runtime in registry.items.values_mut() {
         if runtime.info.parent_id == lead_id
             && runtime.info.preset.as_deref() == Some(preset::SIDEKICK_PRESET)
             && live(runtime.info.status)
         {
+            runtime.user_cancelled = true;
+            inner.supervisor.remove(&runtime.info.id);
             runtime.cancel.cancel();
         }
     }

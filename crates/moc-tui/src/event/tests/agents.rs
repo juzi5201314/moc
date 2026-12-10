@@ -45,6 +45,9 @@ fn agent_message_update_reaches_current_transcript() {
                 status: AgentStatus::Running,
                 elapsed_ms: 500,
                 activity: None,
+                suspend_reason: None,
+                auto_recovering: false,
+                retry_at_ms: None,
             }],
         },
     );
@@ -235,6 +238,9 @@ async fn agents_action_opens_keyboard_picker_and_switches_siblings() {
             created_at_ms: 1000,
             updated_at_ms: updated,
             last_message: None,
+            suspend_reason: None,
+            auto_recovering: false,
+            retry_at_ms: None,
         })
     };
     app.subagents.insert(
@@ -399,6 +405,9 @@ async fn agent_status_updates_reach_the_roster_while_focused() {
             agent_id: child.id.clone(),
             status: moc_protocol::methods::AgentStatus::Completed,
             last_message: Some("done".into()),
+            suspend_reason: None,
+            auto_recovering: false,
+            retry_at_ms: None,
         },
     );
 

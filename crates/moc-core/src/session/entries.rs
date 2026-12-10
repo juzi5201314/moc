@@ -3,7 +3,7 @@
 use moc_llm::{FinishReason, Message};
 use moc_protocol::methods::{
     JobInfo, PlanAnnotation, PlanStatus, SessionAutonomy, SessionEngine, SessionPermission,
-    TodoPhase, ToolExecution,
+    SuspendReasonKind, TodoPhase, ToolExecution,
 };
 use serde::{Deserialize, Serialize};
 
@@ -348,6 +348,28 @@ pub enum Entry {
         parent_id: Option<String>,
         at_ms: u64,
     },
+    /// 子代理 `yield` 交付结果持久化快照；跨重启仍可为父会话提供完整报告、结构化输出与文件变更。
+    AgentYield {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        report: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<String>,
+    },
+    /// 会话挂起或休眠原因与被终止的后台命令清单；不进入模型对话，供前端展示与续跑提醒。
+    SessionSuspend {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        reason: SuspendReasonKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        terminated_jobs: Vec<String>,
+    },
 }
 
 /// 非 header entry 的载荷；公共 ID 和 parent 链由 store 分配。
@@ -489,6 +511,18 @@ pub enum EntryPayload {
     /// 目标变更；`None` 载荷是清除墓碑。
     GoalChange {
         goal: Option<GoalSnapshot>,
+    },
+    /// 子代理 `yield` 交付结果持久化快照。
+    AgentYield {
+        report: String,
+        result: Option<serde_json::Value>,
+        changes: Vec<String>,
+    },
+    /// 会话挂起或休眠原因与被终止的后台命令清单。
+    SessionSuspend {
+        reason: SuspendReasonKind,
+        detail: Option<String>,
+        terminated_jobs: Vec<String>,
     },
 }
 

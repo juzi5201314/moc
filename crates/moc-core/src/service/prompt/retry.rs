@@ -190,9 +190,11 @@ pub(super) async fn trim_failed_tail(
     let mut tail_start = entries.len();
     while tail_start > 0 {
         match &entries[tail_start - 1] {
-            Entry::Usage { .. } | Entry::ChildTool { .. } | Entry::PtcState { .. } => {
-                tail_start -= 1
-            }
+            Entry::Usage { .. }
+            | Entry::ChildTool { .. }
+            | Entry::PtcState { .. }
+            | Entry::SessionSuspend { .. }
+            | Entry::AgentYield { .. } => tail_start -= 1,
             Entry::Message {
                 agent_result: Some(_),
                 ..
@@ -235,7 +237,11 @@ pub(super) async fn trim_failed_tail(
         let mut assistant_idx = tail_start;
         while assistant_idx > 0 {
             match &entries[assistant_idx - 1] {
-                Entry::Usage { .. } | Entry::ChildTool { .. } | Entry::PtcState { .. } => {
+                Entry::Usage { .. }
+                | Entry::ChildTool { .. }
+                | Entry::PtcState { .. }
+                | Entry::SessionSuspend { .. }
+                | Entry::AgentYield { .. } => {
                     assistant_idx -= 1;
                 }
                 Entry::Message { message, .. } if message.role == Role::Tool => {

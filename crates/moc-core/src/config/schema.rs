@@ -101,17 +101,22 @@ impl Default for WorkflowConfig {
     }
 }
 
-/// `[agents]` 段：子代理委托约束。
+/// `[agents]` 段：子代理委托约束与自动恢复配置。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentsConfig {
     /// 允许的最大委托深度：`1` 表示子代理不能再 spawn（旧行为）。
     pub max_depth: u32,
+    /// 子代理遭遇限流或瞬态上游故障后，内核自动探测恢复的最大窗口（秒）；`0` 表示禁用自动探测。
+    pub auto_resume_window_secs: u64,
 }
 
 impl Default for AgentsConfig {
     fn default() -> Self {
-        Self { max_depth: 1 }
+        Self {
+            max_depth: 1,
+            auto_resume_window_secs: 900,
+        }
     }
 }
 
@@ -433,6 +438,11 @@ pub(super) fn validate_agents(config: &AgentsConfig) -> Result<(), CoreError> {
     if config.max_depth == 0 {
         return Err(CoreError::Config(
             t!("core.err.agents_max_depth").into_owned(),
+        ));
+    }
+    if config.auto_resume_window_secs > 86_400 {
+        return Err(CoreError::Config(
+            t!("core.err.agents_auto_resume_window").into_owned(),
         ));
     }
     Ok(())

@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use moc_llm::FinishReason;
-use moc_protocol::{PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission};
+use moc_protocol::{
+    PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission, SuspendReasonKind,
+};
 
 use super::super::entries::{Entry, PersistedEngine};
 use super::super::log::{self, LineVisitor, Policy};
@@ -16,6 +18,10 @@ pub(super) struct CachedListing {
     pub info: SessionInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_finish_reason: Option<FinishReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspend_reason: Option<SuspendReasonKind>,
+    #[serde(default)]
+    pub has_message: bool,
 }
 
 pub(super) async fn read_session_info(
@@ -35,6 +41,7 @@ fn read_session_info_sync(path: &Path) -> Result<Option<(CachedListing, bool)>, 
         skip: false,
         has_message: false,
         last_finish_reason: None,
+        suspend_reason: None,
         pending: Pending::default(),
         submitted_plans: HashSet::new(),
     };
@@ -44,6 +51,8 @@ fn read_session_info_sync(path: &Path) -> Result<Option<(CachedListing, bool)>, 
             CachedListing {
                 info,
                 last_finish_reason: listing.last_finish_reason,
+                suspend_reason: listing.suspend_reason,
+                has_message: listing.has_message,
             },
             listing.has_message,
         )
@@ -79,6 +88,8 @@ struct Metadata {
     #[serde(default)]
     finish_reason: Option<FinishReason>,
     #[serde(default)]
+    reason: Option<SuspendReasonKind>,
+    #[serde(default)]
     plan_id: Option<String>,
     #[serde(default)]
     status: Option<PlanStatus>,
@@ -105,8 +116,10 @@ struct Pending {
     permission: Option<SessionPermission>,
     engine_locked: bool,
     plan_submitted: HashMap<String, bool>,
-    /// 本帧内 `last_finish_reason` 的最后一次变化：`Some(None)` 表示新用户消息清空了旧终态。
+    /// 本帧内 `last_finish_reason` 的最后一次变化：`Some(None)` 表示新轮开始清空了旧终态。
     last_finish_reason: Option<Option<FinishReason>>,
+    /// 本帧内 `suspend_reason` 的最后一次变化：`Some(None)` 表示新轮开始或重置清空了旧挂起原因。
+    suspend_reason: Option<Option<SuspendReasonKind>>,
 }
 
 struct Listing<'path> {
@@ -116,6 +129,7 @@ struct Listing<'path> {
     skip: bool,
     has_message: bool,
     last_finish_reason: Option<FinishReason>,
+    suspend_reason: Option<SuspendReasonKind>,
     pending: Pending,
     submitted_plans: HashSet<String>,
 }
@@ -195,23 +209,40 @@ impl LineVisitor for Listing<'_> {
             }
             "message" => {
                 self.pending.has_message = true;
-                if let Some(message) = metadata.message
-                    && message.role == moc_llm::Role::User
-                    && metadata.bash.is_none()
-                    && metadata.agent.is_none()
-                    && metadata.reminder.is_none()
-                {
-                    self.pending.engine_locked = true;
-                    self.pending.last_finish_reason = Some(None);
+                if let Some(message) = metadata.message {
+                    if message.role == moc_llm::Role::User
+                        && metadata.bash.is_none()
+                        && metadata.reminder.is_none()
+                    {
+                        if metadata.agent.is_none() {
+                            self.pending.engine_locked = true;
+                        }
+                        self.pending.last_finish_reason = Some(None);
+                        self.pending.suspend_reason = Some(None);
+                    } else if message.role == moc_llm::Role::Tool
+                        && metadata.finish_reason != Some(FinishReason::Stop)
+                    {
+                        self.pending.last_finish_reason = Some(None);
+                        self.pending.suspend_reason = Some(None);
+                    }
                 }
-                if let Some(reason) = metadata.finish_reason
-                    && reason != FinishReason::ToolCalls
-                {
-                    self.pending.last_finish_reason = Some(Some(reason));
+                if let Some(reason) = metadata.finish_reason {
+                    if reason == FinishReason::ToolCalls {
+                        self.pending.last_finish_reason = Some(None);
+                        self.pending.suspend_reason = Some(None);
+                    } else {
+                        self.pending.last_finish_reason = Some(Some(reason));
+                    }
+                }
+            }
+            "session_suspend" => {
+                if let Some(reason) = metadata.reason {
+                    self.pending.suspend_reason = Some(Some(reason));
                 }
             }
             "reset_boundary" => {
                 self.pending.last_finish_reason = Some(None);
+                self.pending.suspend_reason = Some(None);
             }
             _ => {}
         }
@@ -267,6 +298,9 @@ impl LineVisitor for Listing<'_> {
         }
         if let Some(reason) = pending.last_finish_reason {
             self.last_finish_reason = reason;
+        }
+        if let Some(reason) = pending.suspend_reason {
+            self.suspend_reason = reason;
         }
     }
 }

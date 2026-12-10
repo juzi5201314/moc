@@ -130,6 +130,18 @@ impl Engine {
         }
         self.in_flight
             .remove(&(pending.site_id.clone(), pending.ordinal));
+        if let DriverOutcome::Suspended { reason, message } = outcome {
+            // 挂起（上游熔断或休眠中断）不写入 journal.jsonl，也不向 guest 回传失败，
+            // 直接以可恢复的 Stopped(reason) 终止 run，确保下次 Resume 从原断点无损续跑。
+            self.finish(
+                TerminalStatus::Stopped { reason },
+                None,
+                Some("E_SUSPENDED".into()),
+                Some(message),
+                &mut actions,
+            );
+            return actions;
+        }
         // 写 journal（ask 记录带 actor 身份供 amend 匹配）。
         let mut extra = Map::new();
         if let PendingReq::Ask {

@@ -281,6 +281,7 @@ pub(super) async fn run_prompt_locked(
     // 已发起过的模型请求轮数；`max_turns` 在发起下一轮前截断，默认 `None` 不限制。
     // 同一轮内的重试与溢出重发不算新一轮；重放 `/retry` 剪掉的批次不占轮次。
     let mut model_turns = 0u32;
+    let mut suspend_meta: Option<crate::service::SuspendExecutionMeta> = None;
     'turns: loop {
         if cancel.is_cancelled() {
             final_reason = FinishReason::Cancelled;
@@ -442,9 +443,72 @@ pub(super) async fn run_prompt_locked(
                 // 首 token 等待：从发出请求到收到第一个内容增量；每次重试都重新计时。
                 let mut first_token_ms: Option<u64>;
                 let mut attempt = 0u32;
-                let (mut stream, request_permit, request_started) = loop {
-                    attempt += 1;
-                    let mut permit = match inner.provider_permit(&model, &cancel).await {
+                let priority = if !subagent {
+                    crate::concurrency::RequestPriority::Interactive
+                } else if model_turns >= 4 {
+                    crate::concurrency::RequestPriority::Finishing
+                } else {
+                    crate::concurrency::RequestPriority::Subagent
+                };
+                let make_suspend_meta = |error: &moc_llm::LlmError| {
+                    let reason = if error.is_rate_limit() {
+                        moc_protocol::methods::SuspendReasonKind::RateLimited
+                    } else {
+                        moc_protocol::methods::SuspendReasonKind::TransientUpstream
+                    };
+                    crate::service::SuspendExecutionMeta {
+                        reason,
+                        detail: Some(error.summary()),
+                        provider_id: model.provider_id.clone(),
+                        retry_after: error.retry_after(),
+                        max_attempts: model.llm.retry.max_attempts,
+                        max_backoff_secs: model.llm.retry.max_backoff_secs,
+                        max_concurrency: (model.max_concurrency > 0)
+                            .then_some(model.max_concurrency),
+                        auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+                    }
+                };
+                let mut prepared = match tokio::select! {
+                    _ = cancel.cancelled() => {
+                        final_reason = FinishReason::Cancelled;
+                        break 'turns;
+                    }
+                    prepared = inner.client.prepare_stream(&model.llm, &request) => prepared,
+                } {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        emit_fatal(op, &prompt_id, &error.to_string());
+                        return Err(RpcError::new(
+                            RpcErrorCode::InternalError.code(),
+                            error.to_string(),
+                        ));
+                    }
+                };
+                let mut notified_before_call = false;
+                let (mut stream, mut request_permit, request_started) = loop {
+                    if !notified_before_call {
+                        attempt += 1;
+                        notified_before_call = true;
+                        crate::service::plugin_events::before_model_call(
+                            &plugins,
+                            &plugin_context,
+                            &prompt_id,
+                            attempt,
+                            &model.provider_id,
+                            &model.selector,
+                            Some(model.thinking_level.as_str()),
+                            request.messages.len(),
+                            request.tools.len(),
+                            context_tokens,
+                            model.max_output_tokens,
+                        )
+                        .await;
+                    }
+                    // 在申请供应商许可期间不消耗重试预算；退避等待前会释放许可，避免阻塞其它就绪请求。
+                    let mut permit = match inner
+                        .provider_permit_with(&model, priority, context_tokens, &cancel)
+                        .await
+                    {
                         Ok(permit) => Some(permit),
                         Err(crate::CoreError::Cancelled) => {
                             final_reason = FinishReason::Cancelled;
@@ -454,35 +518,29 @@ pub(super) async fn run_prompt_locked(
                     };
                     let request_started = Instant::now();
                     first_token_ms = None;
-                    crate::service::plugin_events::before_model_call(
-                        &plugins,
-                        &plugin_context,
-                        &prompt_id,
-                        attempt,
-                        &model.provider_id,
-                        &model.selector,
-                        Some(model.thinking_level.as_str()),
-                        request.messages.len(),
-                        request.tools.len(),
-                        context_tokens,
-                        model.max_output_tokens,
-                    )
-                    .await;
-                    let notify_retry = |attempt, delay, error: moc_llm::LlmError| {
-                        let op = op.clone();
-                        let prompt_id = prompt_id.clone();
-                        let max = model.llm.retry.max_attempts;
-                        async move {
-                            let summary = error.summary();
-                            emit_request_retry(&op, &prompt_id, attempt, max, delay, &summary);
-                        }
-                    };
+                    retry_budget.begin_attempt();
                     let streamed = tokio::select! {
-                        _ = cancel.cancelled() => { final_reason = FinishReason::Cancelled; break 'turns; }
-                        result = inner.client.stream_with_budget_notified(&model.llm, &request, &mut retry_budget, notify_retry) => result,
+                        _ = cancel.cancelled() => {
+                            final_reason = FinishReason::Cancelled;
+                            break 'turns;
+                        }
+                        result = inner.client.stream_once(&model.llm, &request, &prepared) => result,
                     };
-                    // 错误恢复可能再次请求同一个供应商，必须先归还失败请求占用的并发名额。
-                    if streamed.is_err() {
+                    if let Err(error) = &streamed {
+                        if error.is_rate_limit() {
+                            let fallback = std::time::Duration::from_secs_f64(
+                                model.llm.retry.initial_backoff_secs.max(0.05),
+                            );
+                            if let Some(p) = permit.as_mut() {
+                                p.report_rate_limit(error.retry_after(), fallback);
+                            }
+                        } else if error.is_quota_or_auth() {
+                            if let Some(p) = permit.as_mut() {
+                                p.report_quota_or_auth();
+                            }
+                        }
+                        // 错误恢复或退避等待可能耗时较长或再次请求同一供应商，必须先归还名额。
+                        permit.take();
                         crate::service::record_model_usage(
                             &inner,
                             &params.session_id,
@@ -493,7 +551,6 @@ pub(super) async fn run_prompt_locked(
                         )
                         .await
                         .map_err(to_rpc)?;
-                        permit.take();
                     }
                     match streamed {
                         Ok(stream) => break (stream, permit, request_started),
@@ -552,6 +609,7 @@ pub(super) async fn run_prompt_locked(
                                 {
                                     emit_fatal(op, &prompt_id, &error.to_string());
                                     last_message = Message::assistant_text(error.summary());
+                                    suspend_meta = Some(make_suspend_meta(&error));
                                     final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                     break 'turns;
                                 }
@@ -599,6 +657,24 @@ pub(super) async fn run_prompt_locked(
                                     trailing_reminders: 0,
                                 },
                             );
+                            prepared = match tokio::select! {
+                                _ = cancel.cancelled() => {
+                                    final_reason = FinishReason::Cancelled;
+                                    break 'turns;
+                                }
+                                prepared = inner.client.prepare_stream(&model.llm, &request) => prepared,
+                            } {
+                                Ok(prepared) => prepared,
+                                Err(error) => {
+                                    emit_fatal(op, &prompt_id, &error.to_string());
+                                    return Err(RpcError::new(
+                                        RpcErrorCode::InternalError.code(),
+                                        error.to_string(),
+                                    ));
+                                }
+                            };
+                            retry_budget = moc_llm::retry::RetryBudget::default();
+                            notified_before_call = false;
                         }
                         Err(error) => {
                             if signature_recoveries < 1
@@ -631,32 +707,85 @@ pub(super) async fn run_prompt_locked(
                                         trailing_reminders: 0,
                                     },
                                 );
+                                prepared = match tokio::select! {
+                                    _ = cancel.cancelled() => {
+                                        final_reason = FinishReason::Cancelled;
+                                        break 'turns;
+                                    }
+                                    prepared = inner.client.prepare_stream(&model.llm, &request) => prepared,
+                                } {
+                                    Ok(prepared) => prepared,
+                                    Err(error) => {
+                                        emit_fatal(op, &prompt_id, &error.to_string());
+                                        return Err(RpcError::new(
+                                            RpcErrorCode::InternalError.code(),
+                                            error.to_string(),
+                                        ));
+                                    }
+                                };
+                                retry_budget = moc_llm::retry::RetryBudget::default();
+                                notified_before_call = false;
                                 continue;
                             }
-                            crate::service::plugin_events::after_model_call(
-                                &plugins,
-                                &plugin_context,
-                                &prompt_id,
-                                attempt,
-                                None,
-                                None,
-                                first_token_ms,
-                                u64::try_from(request_started.elapsed().as_millis())
-                                    .unwrap_or(u64::MAX),
-                                &[],
-                                Some(&error.to_string()),
-                            )
-                            .await;
-                            emit_fatal(op, &prompt_id, &error.to_string());
-                            if subagent && error.is_transient_upstream() {
-                                last_message = Message::assistant_text(error.summary());
-                                final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
-                                break 'turns;
+                            let summary = error.summary();
+                            match retry_budget.next_delay(&model.llm.retry, error) {
+                                Ok(delay) => {
+                                    let next_attempt = retry_budget.attempts() + 1;
+                                    let max = model.llm.retry.max_attempts;
+                                    tracing::warn!(
+                                        attempt = retry_budget.attempts(),
+                                        delay_ms = delay.as_millis() as u64,
+                                        summary = %summary,
+                                        "模型请求失败，释放并发名额后按退避策略重试"
+                                    );
+                                    emit_request_retry(op, &prompt_id, next_attempt, max, delay, &summary);
+                                    tokio::select! {
+                                        _ = cancel.cancelled() => {
+                                            final_reason = FinishReason::Cancelled;
+                                            break 'turns;
+                                        }
+                                        _ = tokio::time::sleep(delay) => {}
+                                    }
+                                    continue;
+                                }
+                                Err(error) => {
+                                    crate::service::plugin_events::after_model_call(
+                                        &plugins,
+                                        &plugin_context,
+                                        &prompt_id,
+                                        attempt,
+                                        None,
+                                        None,
+                                        first_token_ms,
+                                        u64::try_from(request_started.elapsed().as_millis())
+                                            .unwrap_or(u64::MAX),
+                                        &[],
+                                        Some(&error.to_string()),
+                                    )
+                                    .await;
+                                    emit_fatal(op, &prompt_id, &error.to_string());
+                                    if subagent && error.is_transient_upstream() {
+                                        last_message = Message::assistant_text(error.summary());
+                                        suspend_meta = Some(make_suspend_meta(&error));
+                                        final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                                        break 'turns;
+                                    }
+                                    if subagent && error.is_quota_or_auth() {
+                                        let mut meta = make_suspend_meta(&error);
+                                        meta.reason =
+                                            moc_protocol::methods::SuspendReasonKind::Escalated;
+                                        *inner
+                                            .runtime(&params.session_id)
+                                            .await
+                                            .pending_suspend
+                                            .lock() = Some(meta);
+                                    }
+                                    return Err(RpcError::new(
+                                        RpcErrorCode::InternalError.code(),
+                                        error.to_string(),
+                                    ));
+                                }
                             }
-                            return Err(RpcError::new(
-                                RpcErrorCode::InternalError.code(),
-                                error.to_string(),
-                            ));
                         }
                     }
                 };
@@ -695,6 +824,9 @@ pub(super) async fn run_prompt_locked(
                                             request_started.elapsed().as_millis().min(u64::MAX as u128)
                                                 as u64,
                                         );
+                                        if let Some(p) = request_permit.as_mut() {
+                                            p.report_success();
+                                        }
                                     }
                                     let now = crate::session::store::now_ms();
                                     text_spans.observe(&event, now);
@@ -751,6 +883,9 @@ pub(super) async fn run_prompt_locked(
                                         ) {
                                             break Err(StreamRecovery::Retry(error, response.usage));
                                         }
+                                        if let Some(p) = request_permit.as_mut() {
+                                            p.report_success();
+                                        }
                                         break Ok(response);
                                     }
                                     Err(error) if error.api_error().is_some_and(|api|api.kind==moc_llm::ApiErrorKind::ContextLength) && project_config.compaction.enabled && stream_overflows < 2 => break Err(StreamRecovery::Overflow),
@@ -771,6 +906,20 @@ pub(super) async fn run_prompt_locked(
                 };
                 if response.is_err() || interrupted || guard.violation().is_some() {
                     previews.resolve(op, &prompt_id, &[]);
+                }
+                if let Err(StreamRecovery::Retry(error, _)) = &response {
+                    if error.is_rate_limit() {
+                        let fallback = std::time::Duration::from_secs_f64(
+                            model.llm.retry.initial_backoff_secs.max(0.05),
+                        );
+                        if let Some(p) = request_permit.as_mut() {
+                            p.report_rate_limit(error.retry_after(), fallback);
+                        }
+                    } else if error.is_quota_or_auth()
+                        && let Some(p) = request_permit.as_mut()
+                    {
+                        p.report_quota_or_auth();
+                    }
                 }
                 drop(request_warning);
                 drop(request_permit);
@@ -816,8 +965,19 @@ pub(super) async fn run_prompt_locked(
                                 emit_fatal(op, &prompt_id, &error.to_string());
                                 if subagent && error.is_transient_upstream() {
                                     last_message = Message::assistant_text(error.summary());
+                                    suspend_meta = Some(make_suspend_meta(&error));
                                     final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                     break 'turns;
+                                }
+                                if subagent && error.is_quota_or_auth() {
+                                    let mut meta = make_suspend_meta(&error);
+                                    meta.reason =
+                                        moc_protocol::methods::SuspendReasonKind::Escalated;
+                                    *inner
+                                        .runtime(&params.session_id)
+                                        .await
+                                        .pending_suspend
+                                        .lock() = Some(meta);
                                 }
                                 return Err(RpcError::new(
                                     RpcErrorCode::InternalError.code(),
@@ -875,6 +1035,7 @@ pub(super) async fn run_prompt_locked(
                             {
                                 emit_fatal(op, &prompt_id, &error.to_string());
                                 last_message = Message::assistant_text(error.summary());
+                                suspend_meta = Some(make_suspend_meta(&error));
                                 final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                 break 'turns;
                             }
@@ -1200,16 +1361,29 @@ pub(super) async fn run_prompt_locked(
         };
         let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls).await?;
         if batch.suspend_turn {
-            if !subagent {
+            let reason = inner
+                .hibernate_reason(&params.session_id)
+                .unwrap_or(moc_protocol::methods::SuspendReasonKind::WaitingOnChildren);
+            if !subagent && reason == moc_protocol::methods::SuspendReasonKind::WaitingOnChildren {
                 op.emit(SessionUpdate::GuardNotice {
                     prompt_id: prompt_id.clone(),
                     message: t!("core.err.suspended_wait_notice").into_owned(),
                     terminal: true,
                     transient: false,
                 });
-            } else {
+            } else if subagent {
                 last_message = Message::assistant_text("Waiting for suspended child subagents");
             }
+            suspend_meta = Some(crate::service::SuspendExecutionMeta {
+                reason,
+                detail: None,
+                provider_id: model.provider_id.clone(),
+                retry_after: None,
+                max_attempts: model.llm.retry.max_attempts,
+                max_backoff_secs: model.llm.retry.max_backoff_secs,
+                max_concurrency: (model.max_concurrency > 0).then_some(model.max_concurrency),
+                auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+            });
             final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
             break 'turns;
         }
@@ -1250,6 +1424,51 @@ pub(super) async fn run_prompt_locked(
             };
             break;
         }
+    }
+
+    // 休眠（进程级关闭或 `/pause`）触发的取消按可恢复挂起落盘，不污染为人工终止。
+    if final_reason == FinishReason::Cancelled
+        && guard.violation().is_none()
+        && let Some(hibernate_reason) = inner.hibernate_reason(&params.session_id)
+    {
+        final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+        suspend_meta = Some(crate::service::SuspendExecutionMeta {
+            reason: hibernate_reason,
+            detail: None,
+            provider_id: model.provider_id.clone(),
+            retry_after: None,
+            max_attempts: model.llm.retry.max_attempts,
+            max_backoff_secs: model.llm.retry.max_backoff_secs,
+            max_concurrency: (model.max_concurrency > 0).then_some(model.max_concurrency),
+            auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+        });
+    }
+
+    if super::is_suspended_reason(Some(&final_reason)) {
+        let meta = suspend_meta.unwrap_or_else(|| crate::service::SuspendExecutionMeta {
+            reason: inner
+                .hibernate_reason(&params.session_id)
+                .unwrap_or(moc_protocol::methods::SuspendReasonKind::TransientUpstream),
+            detail: None,
+            provider_id: model.provider_id.clone(),
+            retry_after: None,
+            max_attempts: model.llm.retry.max_attempts,
+            max_backoff_secs: model.llm.retry.max_backoff_secs,
+            max_concurrency: (model.max_concurrency > 0).then_some(model.max_concurrency),
+            auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+        });
+        *runtime.pending_suspend.lock() = Some(meta.clone());
+        let _ = inner
+            .sessions
+            .append(
+                &params.session_id,
+                crate::session::entries::EntryPayload::SessionSuspend {
+                    reason: meta.reason,
+                    detail: meta.detail,
+                    terminated_jobs: Vec::new(),
+                },
+            )
+            .await;
     }
 
     Ok(PromptResult {

@@ -88,6 +88,9 @@ function roleDotTone(status: string): string {
   switch (status) {
     case "running":
       return "bg-brand";
+    case "throttled":
+    case "suspended":
+      return "bg-warn animate-pulse";
     case "done":
     case "completed":
       return "bg-success";

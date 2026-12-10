@@ -271,11 +271,12 @@ impl DriverRequest {
     }
 }
 
-/// 驱动结果；engine 不定义错误码全集，透传 code/message。
+/// 驱动结果；engine 不定义错误码全集，透传 code/message；`Suspended` 表示瞬态挂起或休眠，不落 journal。
 #[derive(Debug, Clone, PartialEq)]
 pub enum DriverOutcome {
     Completed(Value),
     Failed { code: String, message: String },
+    Suspended { reason: StopReason, message: String },
 }
 
 impl DriverOutcome {
@@ -284,6 +285,9 @@ impl DriverOutcome {
             Self::Completed(v) => json!({"status": "completed", "result": v}),
             Self::Failed { code, message } => {
                 json!({"status": "failed", "code": code, "message": message})
+            }
+            Self::Suspended { reason, message } => {
+                json!({"status": "suspended", "reason": reason, "message": message})
             }
         }
     }

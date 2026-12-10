@@ -35,7 +35,7 @@ fn test_scenario_01_multi_agent_collaborative_workflow() {
     app.subagents
         .get_mut("ag-arch")
         .unwrap()
-        .set_status(AgentStatus::Running, None);
+        .set_status(AgentStatus::Running, None, None, false, None);
     assert!(app.subagents.get("ag-arch").unwrap().running);
     assert_eq!(
         app.subagents.get("ag-arch").unwrap().status_label(),
@@ -46,7 +46,7 @@ fn test_scenario_01_multi_agent_collaborative_workflow() {
     app.subagents
         .get_mut("ag-impl")
         .unwrap()
-        .set_status(AgentStatus::Running, None);
+        .set_status(AgentStatus::Running, None, None, false, None);
     assert!(app.subagents.get("ag-impl").unwrap().running);
 
     // Step 4: User selects Agent A to inspect progress
@@ -54,10 +54,13 @@ fn test_scenario_01_multi_agent_collaborative_workflow() {
     assert_eq!(app.subagent_selected.as_deref(), Some("ag-arch"));
 
     // Step 5: Agent A completes with deliverable notice
-    app.subagents
-        .get_mut("ag-arch")
-        .unwrap()
-        .set_status(AgentStatus::Completed, Some("架构设计文档已就绪".into()));
+    app.subagents.get_mut("ag-arch").unwrap().set_status(
+        AgentStatus::Completed,
+        Some("架构设计文档已就绪".into()),
+        None,
+        false,
+        None,
+    );
     assert!(!app.subagents.get("ag-arch").unwrap().running);
     assert_eq!(
         app.subagents.get("ag-arch").unwrap().status_label(),
@@ -69,10 +72,13 @@ fn test_scenario_01_multi_agent_collaborative_workflow() {
     assert_eq!(app.subagent_selected.as_deref(), Some("ag-impl"));
 
     // Step 7: Agent B completes implementation
-    app.subagents
-        .get_mut("ag-impl")
-        .unwrap()
-        .set_status(AgentStatus::Completed, Some("模块测试 100% 通过".into()));
+    app.subagents.get_mut("ag-impl").unwrap().set_status(
+        AgentStatus::Completed,
+        Some("模块测试 100% 通过".into()),
+        None,
+        false,
+        None,
+    );
     assert_eq!(
         app.subagents.get("ag-impl").unwrap().status_label(),
         status::DONE
@@ -231,6 +237,9 @@ fn test_scenario_04_error_recovery_and_session_switch_flow() {
     faulty_agent.set_status(
         AgentStatus::Failed,
         Some("远程服务超时 (timeout 30s)".into()),
+        None,
+        false,
+        None,
     );
     app.subagents.insert("ag-err".into(), faulty_agent);
     assert_eq!(

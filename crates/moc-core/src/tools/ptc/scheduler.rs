@@ -95,7 +95,11 @@ async fn perform_recorded(
     };
     let operation = serde_json::to_value(&request.operation).expect("操作可序列化");
     let (id, result, tool) = perform(ctx, request, None, resume_sidekick.as_deref()).await;
-    if let Err(err) = journal.save(id, operation, &result, tool.as_ref()).await {
+    let hibernating = ctx.core.is_hibernating(&ctx.session_id);
+    if let Err(err) = journal
+        .save(id, operation, &result, tool.as_ref(), hibernating)
+        .await
+    {
         let outcome = ToolOutcome::failure(&err.code, &err.message);
         return (id, Err(err), Some(outcome));
     }
@@ -434,8 +438,9 @@ pub(super) async fn run(
         }
     }
     guest.shutdown().await;
-    if matches!(outcome.control, ToolControl::SuspendTurn { .. }) {
-        // 外层重放 execute；内部 sidekick 目标已写入恢复记录，不可让提示层跳过脚本后半段。
+    let hibernating = ctx.cancel.is_cancelled() && ctx.core.is_hibernating(&ctx.session_id);
+    if matches!(outcome.control, ToolControl::SuspendTurn { .. }) || hibernating {
+        // 外层重放 execute；内部 sidekick 目标与已完成子调用已写入恢复记录，不可让提示层跳过脚本后半段。
         outcome = ToolOutcome::suspend_wait(crate::service::prompt::tools::SUSPENDED_WAIT);
     } else {
         journal.clear().await;

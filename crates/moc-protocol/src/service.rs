@@ -189,6 +189,15 @@ pub trait AgentService: Send + Sync + 'static {
         async { Ok(SessionCancelResult { cancelled: false }) }
     }
 
+    /// 温和休眠整棵会话工作树（主提示、子代理、workflow 与目标续跑）以便后续恢复。
+    fn session_pause(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::methods::SessionPauseParams,
+    ) -> impl Future<Output = Result<crate::methods::SessionPauseResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
     /// 定向取消一条运行中的旁路问答。
     fn session_btw_cancel(
         &self,

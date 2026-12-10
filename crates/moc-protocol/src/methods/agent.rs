@@ -19,6 +19,26 @@ pub enum AgentStatus {
     Idle,
 }
 
+/// 子代理或会话进入可恢复挂起态的具体原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SuspendReasonKind {
+    /// 上游 429 / 并发或速率限制触发限流挂起。
+    RateLimited,
+    /// 上游 5xx / 网络瞬态故障触发挂起。
+    TransientUpstream,
+    /// 进程退出时整棵工作树自动休眠保存。
+    ProcessHibernate,
+    /// 用户主动执行 `/pause` 休眠工作树。
+    UserPaused,
+    /// 等待的子代理挂起导致父会话连带挂起。
+    WaitingOnChildren,
+    /// 进程异常崩溃或强制断电导致回合中断。
+    CrashInterrupted,
+    /// 自动探测恢复窗口超时或触发配额/鉴权错误，升级为人工介入。
+    Escalated,
+}
+
 /// 子代理信息；`id` 直接使用持久化子会话 ID。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +56,15 @@ pub struct AgentInfo {
     /// 创建时固定的角色名；workflow 动态 actor 不注册为全局角色。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// 处于 `Suspended` 状态时的结构化原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspend_reason: Option<SuspendReasonKind>,
+    /// 是否正在由内核 `AgentSupervisor` 自动探测恢复（仅面向人类前端展示，不对父模型暴露）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_recovering: bool,
+    /// 自动探测恢复时的预计下次尝试 UNIX 毫秒时间戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<u64>,
 }
 
 /// 一次代理间消息投递的结果。
@@ -116,6 +145,15 @@ pub struct ToolProgressRow {
     /// 最近一次工具调用的一行摘要（工具名 + 关键参数首行）；仅在代理运行期间提供。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// 处于 `Suspended` 状态时的结构化原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspend_reason: Option<SuspendReasonKind>,
+    /// 是否正在由内核自动探测恢复。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_recovering: bool,
+    /// 自动探测恢复时的预计下次尝试 UNIX 毫秒时间戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<u64>,
 }
 
 /// `agent/spawn`：创建并异步启动一个直接子代理。

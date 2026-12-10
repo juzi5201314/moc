@@ -255,7 +255,13 @@ pub(crate) fn error_metadata(error: &mut ApiError, headers: &HeaderMap) {
         headers
             .get("retry-after")
             .and_then(|value| value.to_str().ok()),
-    );
+    )
+    .or_else(|| {
+        error
+            .is_rate_limit()
+            .then(|| crate::retry::parse_ratelimit_reset(headers))
+            .flatten()
+    });
     error.gateway_id = headers
         .get("cf-ray")
         .and_then(|value| value.to_str().ok())

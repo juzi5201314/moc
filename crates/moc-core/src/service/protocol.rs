@@ -247,11 +247,48 @@ impl AgentService for Core {
     ) -> Result<SessionCancelResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        self.inner
+            .user_cancelled_sessions
+            .write()
+            .insert(params.session_id.clone());
         let cancelled = self
             .inner
             .operations
             .cancel_main(&params.session_id, params.operation_id.as_deref());
+        if !cancelled {
+            self.inner
+                .user_cancelled_sessions
+                .write()
+                .remove(&params.session_id);
+        }
         Ok(SessionCancelResult { cancelled })
+    }
+
+    async fn session_pause(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::methods::SessionPauseParams,
+    ) -> Result<moc_protocol::methods::SessionPauseResult, RpcError> {
+        self.inner
+            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        let record = self
+            .inner
+            .sessions
+            .get(&params.session_id)
+            .await
+            .map_err(to_rpc)?;
+        self.inner
+            .sessions
+            .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+            .await
+            .map_err(|error| write_lease_error(self, &params.session_id, &record, error))?;
+        super::pause::pause_session_tree(
+            &self.inner,
+            &params.session_id,
+            moc_protocol::methods::SuspendReasonKind::UserPaused,
+        )
+        .await
+        .map_err(to_rpc)
     }
 
     async fn session_btw_cancel(

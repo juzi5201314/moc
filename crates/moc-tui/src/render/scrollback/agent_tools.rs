@@ -125,8 +125,16 @@ pub(super) fn wait_agent_tool_rows(
     theme: &Theme,
     limit: usize,
 ) -> (Vec<Line<'static>>, usize) {
-    use moc_protocol::methods::AgentStatus;
-    let rows: Vec<(String, AgentStatus, u64, Option<String>)> = match &tool.progress {
+    use moc_protocol::methods::{AgentStatus, SuspendReasonKind};
+    let rows: Vec<(
+        String,
+        AgentStatus,
+        u64,
+        Option<String>,
+        Option<SuspendReasonKind>,
+        bool,
+        Option<u64>,
+    )> = match &tool.progress {
         Some(progress) => progress
             .iter()
             .map(|row| {
@@ -135,6 +143,9 @@ pub(super) fn wait_agent_tool_rows(
                     row.status,
                     row.elapsed_ms,
                     row.activity.clone(),
+                    row.suspend_reason,
+                    row.auto_recovering,
+                    row.retry_at_ms,
                 )
             })
             .collect(),
@@ -142,16 +153,19 @@ pub(super) fn wait_agent_tool_rows(
             result
                 .agents
                 .into_iter()
-                .map(|entry| (entry.title, entry.status, 0, None))
+                .map(|entry| (entry.title, entry.status, 0, None, None, false, None))
                 .collect()
         }),
     };
     if rows.is_empty() {
         return (Vec::new(), 0);
     }
+    let now_ms = crate::transcript::now_ms();
     let dropped = rows.len().saturating_sub(limit);
     let mut lines = Vec::with_capacity(rows.len().min(limit));
-    for (title, status, elapsed_ms, activity) in rows.into_iter().take(limit) {
+    for (title, status, elapsed_ms, activity, suspend_reason, auto_recovering, retry_at_ms) in
+        rows.into_iter().take(limit)
+    {
         let (glyph, color) = match status {
             AgentStatus::Queued | AgentStatus::Running => ("▸", theme.accent_running),
             AgentStatus::Suspended => ("⏸", theme.accent_warning),
@@ -160,13 +174,21 @@ pub(super) fn wait_agent_tool_rows(
             AgentStatus::Failed => ("✘", theme.accent_error),
             AgentStatus::Idle => ("○", theme.gray_dim),
         };
+        let label = if status == AgentStatus::Suspended {
+            crate::subagent::format_agent_status(
+                status,
+                suspend_reason,
+                auto_recovering,
+                retry_at_ms,
+                now_ms,
+            )
+        } else {
+            agent_status_label(status).to_owned()
+        };
         let mut spans = vec![
             Span::styled(format!("{glyph} "), Style::new().fg(color)),
             Span::styled(title, Style::new().fg(theme.text_primary)),
-            Span::styled(
-                format!("{}{}", labels::SEP, agent_status_label(status)),
-                Style::new().fg(color),
-            ),
+            Span::styled(format!("{}{label}", labels::SEP), Style::new().fg(color)),
         ];
         if elapsed_ms > 0 {
             spans.push(Span::styled(

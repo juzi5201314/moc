@@ -362,6 +362,13 @@ impl WorkflowManager {
                                 result: None,
                             })
                         }
+                        DriverOutcome::Suspended { message, .. } => {
+                            Err(moc_ptc_protocol::wire::ScriptError {
+                                code: "E_SUSPENDED".into(),
+                                message: message.clone(),
+                                result: None,
+                            })
+                        }
                     };
                     let _ = handle.to_worker.send(WorkflowHostMessage::Complete {
                         completions: vec![HostCompletion {

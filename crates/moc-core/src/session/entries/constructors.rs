@@ -366,6 +366,30 @@ impl Entry {
                 at_ms,
                 goal,
             },
+            EntryPayload::AgentYield {
+                report,
+                result,
+                changes,
+            } => Self::AgentYield {
+                id,
+                parent_id,
+                at_ms,
+                report,
+                result,
+                changes,
+            },
+            EntryPayload::SessionSuspend {
+                reason,
+                detail,
+                terminated_jobs,
+            } => Self::SessionSuspend {
+                id,
+                parent_id,
+                at_ms,
+                reason,
+                detail,
+                terminated_jobs,
+            },
         }
     }
     pub fn id(&self) -> &str {
@@ -390,7 +414,9 @@ impl Entry {
             | Self::ClmContext { id, .. }
             | Self::ResetBoundary { id, .. }
             | Self::ReasoningBoundary { id, .. }
-            | Self::GoalChange { id, .. } => id,
+            | Self::GoalChange { id, .. }
+            | Self::AgentYield { id, .. }
+            | Self::SessionSuspend { id, .. } => id,
         }
     }
 
@@ -416,7 +442,9 @@ impl Entry {
             | Self::ClmContext { parent_id, .. }
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
-            | Self::GoalChange { parent_id, .. } => parent_id.as_deref(),
+            | Self::GoalChange { parent_id, .. }
+            | Self::AgentYield { parent_id, .. }
+            | Self::SessionSuspend { parent_id, .. } => parent_id.as_deref(),
         }
     }
 
@@ -443,7 +471,9 @@ impl Entry {
             | Self::ClmContext { parent_id, .. }
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
-            | Self::GoalChange { parent_id, .. } => *parent_id = Some(parent),
+            | Self::GoalChange { parent_id, .. }
+            | Self::AgentYield { parent_id, .. }
+            | Self::SessionSuspend { parent_id, .. } => *parent_id = Some(parent),
         }
     }
     pub fn at_ms(&self) -> u64 {
@@ -468,7 +498,9 @@ impl Entry {
             | Self::ClmContext { at_ms, .. }
             | Self::ResetBoundary { at_ms, .. }
             | Self::ReasoningBoundary { at_ms, .. }
-            | Self::GoalChange { at_ms, .. } => *at_ms,
+            | Self::GoalChange { at_ms, .. }
+            | Self::AgentYield { at_ms, .. }
+            | Self::SessionSuspend { at_ms, .. } => *at_ms,
         }
     }
 

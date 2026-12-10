@@ -277,6 +277,7 @@ function applySnapshotToStores(
       nextAgents[agent.id] = agent;
     }
     view.agents = nextAgents;
+    view.recoverable = snapshot.active_operation ? null : (snapshot.recoverable ?? null);
     hydrateLiveOperation(view, snapshot.active_operation);
     if (previous) view.blocks = mergeLocalNotes(previous, view.blocks);
   });

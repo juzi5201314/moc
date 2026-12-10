@@ -96,6 +96,27 @@ pub(super) async fn run_command(
     }
     match spec.id {
         CommandId::Quit => return Ok(CommandResult::Quit),
+        CommandId::Pause => {
+            let result = client
+                .call::<moc_protocol::SessionPause>(moc_protocol::SessionPauseParams {
+                    session_id: session.id.clone(),
+                })
+                .await?;
+            let any =
+                result.paused_prompt || result.paused_agents > 0 || result.paused_workflows > 0;
+            println!(
+                "{}",
+                if any {
+                    t!(
+                        "cli.cmd.paused",
+                        agents = result.paused_agents,
+                        workflows = result.paused_workflows
+                    )
+                } else {
+                    t!("cli.cmd.nothing_to_pause")
+                }
+            );
+        }
         CommandId::Cancel => {
             let result = client
                 .call::<SessionCancel>(SessionCancelParams {

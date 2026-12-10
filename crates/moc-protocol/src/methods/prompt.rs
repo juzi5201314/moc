@@ -65,6 +65,10 @@ pub struct SessionRetry;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionCancel;
 
+/// `session/pause`：温和休眠整棵会话工作树（主提示、子代理、workflow 与目标续跑）以便后续恢复。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionPause;
+
 /// `session/prompt` 的参数。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +167,28 @@ pub struct SessionCancelResult {
     pub cancelled: bool,
 }
 
+/// `session/pause` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPauseParams {
+    /// 目标会话 ID。
+    pub session_id: String,
+}
+
+/// `session/pause` 的结果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPauseResult {
+    /// 主会话是否有进行中的提示被休眠挂起。
+    pub paused_prompt: bool,
+    /// 被休眠挂起的子代理数量。
+    pub paused_agents: u32,
+    /// 被休眠挂起的 workflow run 数量。
+    pub paused_workflows: u32,
+    /// 休眠前被终止的后台命令任务数量。
+    pub terminated_jobs: u32,
+}
+
 impl Method for SessionPrompt {
     const NAME: &'static str = "session/prompt";
     type Params = PromptParams;
@@ -189,6 +215,15 @@ impl Method for SessionCancel {
 }
 
 impl ClientRequest for SessionCancel {}
+
+impl Method for SessionPause {
+    const NAME: &'static str = "session/pause";
+    type Params = SessionPauseParams;
+    type Result = SessionPauseResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionPause {}
 
 #[cfg(test)]
 mod tests {

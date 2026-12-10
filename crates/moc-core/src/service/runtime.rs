@@ -51,6 +51,7 @@ impl SessionRuntime {
             sandbox_scratch: scratch,
             workflows: tokio::sync::OnceCell::new(),
             last_control_caps: parking_lot::Mutex::new(None),
+            pending_suspend: parking_lot::Mutex::new(None),
         }
     }
 
@@ -306,18 +307,79 @@ impl CoreInner {
         Ok(())
     }
 
+    /// 获取或创建指定供应商的自适应并发门控器。
+    pub(crate) fn provider_gate(
+        &self,
+        provider_id: &str,
+    ) -> Arc<crate::concurrency::ProviderGate> {
+        if let Some(gate) = self.provider_gates.read().get(provider_id).cloned() {
+            return gate;
+        }
+        let mut gates = self.provider_gates.write();
+        Arc::clone(gates.entry(provider_id.to_owned()).or_default())
+    }
+
+    /// 按优先级与估算输入 token 向供应商门控器申请发射许可。
+    pub(crate) async fn provider_permit_with(
+        &self,
+        model: &crate::ResolvedModel,
+        priority: crate::concurrency::RequestPriority,
+        estimated_tokens: u64,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<crate::concurrency::ProviderPermit, CoreError> {
+        let gate = self.provider_gate(&model.provider_id);
+        let pacing_cap = std::time::Duration::from_millis(250).min(
+            std::time::Duration::from_secs_f64(model.llm.retry.max_backoff_secs.max(0.001)),
+        );
+        gate.acquire(
+            model.max_concurrency,
+            priority,
+            estimated_tokens,
+            pacing_cap,
+            cancel,
+        )
+        .await
+        .ok_or(CoreError::Cancelled)
+    }
+
     pub(crate) async fn provider_permit(
         &self,
         model: &crate::ResolvedModel,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<crate::concurrency::Permit, CoreError> {
-        let gate = {
-            let mut gates = self.provider_gates.write();
-            Arc::clone(gates.entry(model.provider_id.clone()).or_default())
-        };
-        gate.acquire(model.max_concurrency, cancel)
-            .await
-            .ok_or(CoreError::Cancelled)
+    ) -> Result<crate::concurrency::ProviderPermit, CoreError> {
+        self.provider_permit_with(
+            model,
+            crate::concurrency::RequestPriority::Interactive,
+            0,
+            cancel,
+        )
+        .await
+    }
+
+    /// 该会话当前是否处于休眠流程（进程级优雅停机或 `/pause`），且未被用户显式取消。
+    pub(crate) fn is_hibernating(&self, session_id: &str) -> bool {
+        if self.user_cancelled_sessions.read().contains(session_id) {
+            return false;
+        }
+        self.hibernating.load(Ordering::Acquire)
+            || self.hibernating_sessions.read().contains(session_id)
+    }
+
+    /// 返回当前休眠原因（进程级关闭返回 `ProcessHibernate`，会话级暂停返回 `UserPaused`）。
+    pub(crate) fn hibernate_reason(
+        &self,
+        session_id: &str,
+    ) -> Option<moc_protocol::methods::SuspendReasonKind> {
+        if self.user_cancelled_sessions.read().contains(session_id) {
+            return None;
+        }
+        if self.hibernating.load(Ordering::Acquire) {
+            Some(moc_protocol::methods::SuspendReasonKind::ProcessHibernate)
+        } else if self.hibernating_sessions.read().contains(session_id) {
+            Some(moc_protocol::methods::SuspendReasonKind::UserPaused)
+        } else {
+            None
+        }
     }
     pub(crate) fn project_config(&self, cwd: &Path) -> Result<Arc<ResolvedConfig>, CoreError> {
         let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());

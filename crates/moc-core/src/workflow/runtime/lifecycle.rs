@@ -198,6 +198,11 @@ impl WorkflowManager {
         self.runs.lock().get(run_id).cloned()
     }
 
+    /// 本进程当前活跃运行中的 workflow run 数量。
+    pub fn running_count(&self) -> u32 {
+        self.runs.lock().len() as u32
+    }
+
     /// 只读查询元数据（优先本进程，否则读磁盘），避免改写其它持租约进程的 run。
     pub fn meta(&self, run_id: &str) -> Result<RunMeta, CoreError> {
         if let Some(handle) = self.runs.lock().get(run_id) {

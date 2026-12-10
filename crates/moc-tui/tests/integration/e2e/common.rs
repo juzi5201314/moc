@@ -245,6 +245,9 @@ pub fn sample_agent_info(id: &str, title: &str, status: AgentStatus) -> AgentInf
         created_at_ms: 1000,
         updated_at_ms: 2000,
         last_message: None,
+        suspend_reason: None,
+        auto_recovering: false,
+        retry_at_ms: None,
     }
 }
 

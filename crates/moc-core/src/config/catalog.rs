@@ -150,6 +150,7 @@ fn rank(key: &str) -> usize {
         "title" => 1,
         "browser" => 2,
         "max_depth" => 1,
+        "auto_resume_window_secs" => 2,
         // 浏览器工具
         "executable" => 1,
         "cdp_url" => 2,

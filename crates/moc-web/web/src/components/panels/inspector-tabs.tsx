@@ -28,10 +28,11 @@ import { formatDuration, relativeTime } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { compactTokens, modelCost, modelName, sessionCost } from "@/lib/models";
 import {
-  AGENT_STATUS_STYLE,
+  formatAgentStatusLabel,
   isSubagentRetryable,
   isSubagentStoppable,
   sortSubagents,
+  subagentStatusDot,
 } from "@/lib/subagents";
 import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage";
 import { type FetchState, useFetch } from "@/lib/use-fetch";
@@ -267,7 +268,6 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
       ) : (
         <ul className="space-y-px px-2 pb-3">
           {agents.map((agent) => {
-            const status = AGENT_STATUS_STYLE[agent.status];
             const canStop = isSubagentStoppable(agent.status);
             const canRetry = isSubagentRetryable(agent.status);
             return (
@@ -281,11 +281,20 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
                   className="flex w-full flex-col gap-1 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover"
                 >
                   <span className="flex w-full min-w-0 items-center gap-2 pr-7">
-                    <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />
+                    <span
+                      className={cn("size-1.5 shrink-0 rounded-full", subagentStatusDot(agent))}
+                    />
                     <span className="min-w-0 flex-1 truncate text-ui text-foreground">
                       {agent.title || agent.id}
                     </span>
-                    <span className="shrink-0 text-2xs text-text-tertiary">{t(status.label)}</span>
+                    <span
+                      className={cn(
+                        "shrink-0 tabular-nums text-2xs",
+                        agent.status === "suspended" ? "text-warn" : "text-text-tertiary",
+                      )}
+                    >
+                      {formatAgentStatusLabel(agent, t)}
+                    </span>
                   </span>
                   {agent.last_message && (
                     <span className="line-clamp-2 pl-3.5 text-xs leading-5 text-muted-foreground">

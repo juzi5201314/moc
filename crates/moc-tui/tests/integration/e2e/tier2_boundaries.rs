@@ -951,7 +951,13 @@ fn test_f17_b1_subagent_empty_last_message() {
 #[test]
 fn test_f17_b2_subagent_status_update_with_message() {
     let mut view = sample_subagent_view("l2", "Log Agent", AgentStatus::Running);
-    view.set_status(AgentStatus::Running, Some("Progress update 1".into()));
+    view.set_status(
+        AgentStatus::Running,
+        Some("Progress update 1".into()),
+        None,
+        false,
+        None,
+    );
     assert_eq!(view.info.last_message.as_deref(), Some("Progress update 1"));
 }
 
@@ -964,7 +970,13 @@ fn test_f17_b3_subagent_status_label_helper() {
 #[test]
 fn test_f17_b4_subagent_status_completed_label() {
     let mut view = sample_subagent_view("l4", "Done Agent", AgentStatus::Running);
-    view.set_status(AgentStatus::Completed, Some("Task finished".into()));
+    view.set_status(
+        AgentStatus::Completed,
+        Some("Task finished".into()),
+        None,
+        false,
+        None,
+    );
     assert_eq!(view.status_label(), status::DONE);
 }
 

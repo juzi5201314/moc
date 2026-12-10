@@ -160,6 +160,7 @@ impl WorkflowDriver {
         let DriverRequest::Ask {
             actor_site_id,
             actor_ordinal,
+            actor_seq,
             instructions,
             schema,
             context,
@@ -170,14 +171,19 @@ impl WorkflowDriver {
             unreachable!()
         };
         let actor_key = (actor_site_id.clone(), *actor_ordinal);
+        let role_id = if *actor_ordinal == 0 {
+            actor_site_id.clone()
+        } else {
+            format!("{actor_site_id}#{actor_ordinal}")
+        };
         let existing = self.run.view.lock().actor_sessions.get(&actor_key).cloned();
         let model = {
             let meta = self.run.meta.lock();
             resolve_actor_model(&meta, actor_site_id, *actor_ordinal, persona)
         };
         let effective_schema = structured_schema(schema);
-        let (child_id, spawned_now) = match existing {
-            Some(id) => (id, false),
+        let (child_id, spawned_now, reused_from_journal) = match existing {
+            Some(id) => (id, false, false),
             None => match context {
                 // Resume 时复用 journal 已记录的子会话，不重复 spawn 孤儿会话。
                 ActorContext::Existing { child_session_id }
@@ -188,7 +194,7 @@ impl WorkflowDriver {
                         .lock()
                         .actor_sessions
                         .insert(actor_key.clone(), child_session_id.clone());
-                    (child_session_id.clone(), false)
+                    (child_session_id.clone(), false, true)
                 }
                 _ => {
                     let spawn_ctx = match context {
@@ -210,7 +216,7 @@ impl WorkflowDriver {
                                 .lock()
                                 .actor_sessions
                                 .insert(actor_key.clone(), id.clone());
-                            (id, true)
+                            (id, true, false)
                         }
                         Err(outcome) => return outcome,
                     }
@@ -225,66 +231,183 @@ impl WorkflowDriver {
             .await
             .and_then(|m| m.pricing);
         let usage_before = self.child_usage(&child_id).await;
-        let mut text = if spawned_now {
+
+        // Resume 时检查已有 actor 会话是否正处于未完成回合或刚完成首个 yield 但尚未写入 journal：
+        // - 未完成回合：直接走回合内 `retry_wakeup_with_cancel`，保留工具进展且不重复投递指令；
+        // - 首个 ask 已 yield 落盘：直接消费持久化的 `last_yield`，避免重复消耗模型调用。
+        let mut resume_in_turn = false;
+        let mut precomputed_entry: Option<moc_protocol::methods::AgentWaitEntry> = None;
+        if reused_from_journal
+            && let Ok(entries) = self.inner.sessions.read_entries(&child_id).await
+        {
+            if !crate::service::prompt::turn_completed(&entries) {
+                resume_in_turn = true;
+            } else if *actor_seq == 0
+                && let Ok(record) = self.inner.sessions.get(&child_id).await
+            {
+                let state = record.state.lock().await;
+                if let Some(yielded) = state.last_yield.clone() {
+                    precomputed_entry = Some(moc_protocol::methods::AgentWaitEntry {
+                        id: child_id.clone(),
+                        title: state.session.title.clone(),
+                        status: moc_protocol::methods::AgentStatus::Completed,
+                        message: Some(moc_llm::Message::assistant_text(yielded.report)),
+                        finish_reason: state.last_finish_reason.clone(),
+                        structured_result: yielded.result,
+                        current_activity: Vec::new(),
+                        last_progress: None,
+                    });
+                }
+            }
+        }
+
+        let mut text = if spawned_now || resume_in_turn || precomputed_entry.is_some() {
             None
         } else {
             Some(instructions.clone())
         };
         for attempt in 0..=max_repairs {
-            let send_text = text
-                .take()
-                .or_else(|| (attempt > 0 || !spawned_now).then(|| instructions.clone()));
-            if let Some(msg) = send_text {
-                let latest_model = {
-                    let meta = self.run.meta.lock();
-                    resolve_actor_model(&meta, actor_site_id, *actor_ordinal, persona)
-                };
-                self.sync_actor_before_message(&child_id, &latest_model, &effective_schema)
-                    .await;
-                if let Err(outcome) = self.deliver_workflow_message(&child_id, msg).await {
-                    return outcome;
-                }
-            }
-            let entry = match crate::agents::wait_workflow_actor(
-                &self.inner,
-                &self.session_id,
-                &child_id,
-                &self.run.cancel,
-            )
-            .await
-            {
-                Ok(entry) => entry,
-                Err(e) => {
-                    return DriverOutcome::Failed {
-                        code: "E_ACTOR".into(),
-                        message: format!("failed while waiting for actor: {e}"),
+            let entry = if let Some(entry) = precomputed_entry.take() {
+                entry
+            } else {
+                if attempt == 0 && resume_in_turn {
+                    let latest_model = {
+                        let meta = self.run.meta.lock();
+                        resolve_actor_model(&meta, actor_site_id, *actor_ordinal, persona)
                     };
+                    self.sync_actor_before_message(&child_id, &latest_model, &effective_schema)
+                        .await;
+                    if let Err(outcome) = self.resume_actor_in_turn(&child_id).await {
+                        return outcome;
+                    }
+                } else {
+                    let send_text = text.take().or_else(|| {
+                        (attempt > 0 || (!spawned_now && !resume_in_turn))
+                            .then(|| instructions.clone())
+                    });
+                    if let Some(msg) = send_text {
+                        let latest_model = {
+                            let meta = self.run.meta.lock();
+                            resolve_actor_model(&meta, actor_site_id, *actor_ordinal, persona)
+                        };
+                        self.sync_actor_before_message(
+                            &child_id,
+                            &latest_model,
+                            &effective_schema,
+                        )
+                        .await;
+                        if let Err(outcome) = self.deliver_workflow_message(&child_id, msg).await {
+                            return outcome;
+                        }
+                    }
+                }
+                let run_for_status = Arc::clone(&self.run);
+                let role_for_status = role_id.clone();
+                match crate::agents::wait_workflow_actor(
+                    &self.inner,
+                    &self.session_id,
+                    &child_id,
+                    &self.run.cancel,
+                    move |throttled| {
+                        let update = {
+                            let mut view = run_for_status.view.lock();
+                            if let Some(role) = view
+                                .roles
+                                .iter_mut()
+                                .find(|r| r.role_id == role_for_status)
+                            {
+                                let next = if throttled { "throttled" } else { "running" };
+                                if role.status != next {
+                                    role.status = next.into();
+                                    super::node_update(&view)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(event) = update
+                            && let Some(sender) = run_for_status.workflow_events.lock().as_ref()
+                        {
+                            let _ = sender.send(event);
+                        }
+                    },
+                )
+                .await
+                {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        return DriverOutcome::Failed {
+                            code: "E_ACTOR".into(),
+                            message: format!("failed while waiting for actor: {e}"),
+                        };
+                    }
                 }
             };
-            if self.run.cancel.is_cancelled()
-                || entry.status == moc_protocol::methods::AgentStatus::Stopped
-            {
+            if self.run.cancel.is_cancelled() {
+                if self.inner.is_hibernating(&self.session_id)
+                    || self.inner.is_hibernating(&child_id)
+                {
+                    return DriverOutcome::Suspended {
+                        reason: crate::workflow::engine::StopReason::Interrupted,
+                        message: "workflow actor hibernated".into(),
+                    };
+                }
                 return DriverOutcome::Failed {
                     code: "E_CANCELLED".into(),
                     message: "workflow actor cancelled".into(),
                 };
             }
-            if entry.status == moc_protocol::methods::AgentStatus::Failed
-                || entry.status == moc_protocol::methods::AgentStatus::Suspended
-            {
+            if entry.status == moc_protocol::methods::AgentStatus::Stopped {
+                return DriverOutcome::Failed {
+                    code: "E_CANCELLED".into(),
+                    message: "workflow actor cancelled".into(),
+                };
+            }
+            if entry.status == moc_protocol::methods::AgentStatus::Suspended {
+                let detail = entry
+                    .message
+                    .as_ref()
+                    .map(|m| m.text())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        "actor suspended after transient upstream failures".into()
+                    });
+                let reason = if self.inner.is_hibernating(&self.session_id)
+                    || self.inner.is_hibernating(&child_id)
+                {
+                    crate::workflow::engine::StopReason::Interrupted
+                } else {
+                    crate::workflow::engine::StopReason::Provider
+                };
+                return DriverOutcome::Suspended {
+                    reason,
+                    message: detail,
+                };
+            }
+            if entry.status == moc_protocol::methods::AgentStatus::Failed {
                 let detail = entry
                     .message
                     .as_ref()
                     .map(|m| m.text())
                     .filter(|t| !t.trim().is_empty())
                     .or_else(|| entry.finish_reason.map(|r| format!("{r:?}")))
-                    .unwrap_or_else(|| {
-                        if entry.status == moc_protocol::methods::AgentStatus::Suspended {
-                            "actor suspended after transient upstream failures".into()
-                        } else {
-                            "actor turn failed".into()
-                        }
-                    });
+                    .unwrap_or_else(|| "actor turn failed".into());
+                let provider_failure = self
+                    .inner
+                    .agents
+                    .lock()
+                    .await
+                    .items
+                    .get(&child_id)
+                    .is_some_and(|rt| rt.provider_failure);
+                if provider_failure {
+                    return DriverOutcome::Suspended {
+                        reason: crate::workflow::engine::StopReason::Provider,
+                        message: detail,
+                    };
+                }
                 return DriverOutcome::Failed {
                     code: "E_ACTOR".into(),
                     message: detail,
@@ -399,6 +522,42 @@ impl WorkflowDriver {
         }
     }
 
+    /// 对中断于回合内的既有 actor 执行回合内续跑（剪尾重放未完成调用，不重复发送用户指令）。
+    async fn resume_actor_in_turn(&self, child_id: &str) -> Result<(), DriverOutcome> {
+        self.inner.runtime(child_id).await.wait_agent_finish().await;
+        self.inner.supervisor.remove(child_id);
+        let record = self
+            .inner
+            .sessions
+            .get(child_id)
+            .await
+            .map_err(|e| DriverOutcome::Failed {
+                code: "E_ACTOR".into(),
+                message: format!("failed to load actor session: {e}"),
+            })?;
+        let session = record.state.lock().await.session.clone();
+        if let Some((provider_id, _)) = session.model.split_once('/') {
+            self.inner.provider_gate(provider_id).clear_quota_block();
+        }
+        let prompt_lock = record.try_prompt_lock().map_err(|e| DriverOutcome::Failed {
+            code: "E_ACTOR".into(),
+            message: format!("actor session is busy: {e}"),
+        })?;
+        crate::agents::retry_wakeup_with_cancel(
+            Arc::clone(&self.inner),
+            self.run.capabilities.clone(),
+            self.session_id.clone(),
+            &session,
+            prompt_lock,
+            self.run.cancel.child_token(),
+        )
+        .await
+        .map_err(|e| DriverOutcome::Failed {
+            code: "E_ACTOR".into(),
+            message: format!("failed to resume actor in-turn: {e}"),
+        })
+    }
+
     /// 向已有子 actor 投递消息并检查回执；若命中上一轮「正在收尾」窗口则待落定后重试一次。
     async fn deliver_workflow_message(
         &self,
@@ -443,6 +602,7 @@ impl WorkflowDriver {
                     &self.session_id,
                     child_id,
                     &self.run.cancel,
+                    |_| {},
                 )
                 .await;
                 self.inner.runtime(child_id).await.wait_agent_finish().await;

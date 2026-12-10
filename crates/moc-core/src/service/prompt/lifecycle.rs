@@ -173,6 +173,8 @@ pub(crate) async fn run_prompt_with_lock(
         return Err(error);
     }
     let runtime = inner.runtime(&session_id).await;
+    *runtime.pending_suspend.lock() = None;
+    inner.user_cancelled_sessions.write().remove(&session_id);
     runtime.steering.lock().await.accepting = true;
     runtime.agent_inbox.lock().await.accepting = true;
     let parent_id = record.state.lock().await.session.parent_session_id.clone();
@@ -198,9 +200,8 @@ pub(crate) async fn run_prompt_with_lock(
     )
     .await;
     // 用户取消 lead 的提示时，后台（block=false）仍在跑的 sidekick 一并停掉；
-    // 这里必须用外层 op_ctx 的取消令牌（guard/scoped 令牌不代表用户取消）。
-    // 普通 spawn_agent 子代理行为不变。
-    if op_ctx.cancel.is_cancelled() {
+    // 休眠（停机或 `/pause`）期间不主动停杀，让 sidekick 按 `Suspended` 保留进度。
+    if op_ctx.cancel.is_cancelled() && !inner.is_hibernating(&session_id) {
         crate::agents::sidekick::stop_running(&inner, &session_id).await;
     }
     let result = if let Some(violation) = guard.violation() {
@@ -375,6 +376,7 @@ pub(crate) async fn run_prompt_with_lock(
         error_text,
     );
 
+    inner.user_cancelled_sessions.write().remove(&session_id);
     // 提示成功结束：决定是否抑制唤醒以及是否原子交接给下一个 Core 内建续跑。
     if result.is_ok() && op_ctx.cancel.is_cancelled() {
         runtime.jobs.suppress_wake(true);
@@ -383,6 +385,7 @@ pub(crate) async fn run_prompt_with_lock(
     }
     let finished_normally = result.as_ref().is_ok_and(|outcome| {
         !op_ctx.cancel.is_cancelled()
+            && !super::is_suspended_reason(Some(&outcome.finish_reason))
             && !matches!(
                 outcome.finish_reason,
                 FinishReason::Cancelled | FinishReason::LoopDetected | FinishReason::Length

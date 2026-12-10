@@ -12,10 +12,13 @@ import {
   ListPlusIcon,
   Loader2Icon,
   LockIcon,
+  PauseIcon,
   PenToolIcon,
+  PlayIcon,
   SquareIcon,
   Trash2Icon,
   TriangleAlertIcon,
+  XIcon,
 } from "lucide-react";
 import { nanoid } from "nanoid";
 import { type DragEvent, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -78,7 +81,7 @@ import type {
   ResourceCandidate,
   SteerResult,
 } from "@/protocol/types";
-import { dispatchNext, runBash, sendPrompt } from "@/store/actions";
+import { dispatchNext, retrySession, runBash, sendPrompt } from "@/store/actions";
 import {
   buildAskResult,
   cleanupAskSession,
@@ -315,6 +318,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const skillsWorking = useUi((state) => state.skillsWorking !== null);
   const running = promptRunning || skillsWorking;
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
+  const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
   const phases = useTranscript((state) => state.bySession[sessionId]?.todos);
   const context = useTranscript((state) => state.bySession[sessionId]?.context);
   const holder = useTranscript((state) => state.bySession[sessionId]?.holder);
@@ -1792,6 +1796,54 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           )}
         >
           {!inline && !askExpanded && <ComposerStatus sessionId={sessionId} todos={todos} />}
+          <FoldPanel open={!inline && !askExpanded && !running && Boolean(recoverable)}>
+            {recoverable && (
+              <div className="px-1 pb-1.5">
+                <div className="flex items-center gap-2.5 rounded-xl bg-code px-3 py-2 text-xs ring-1 ring-inset ring-border-subtle">
+                  <PauseIcon className="size-3.5 shrink-0 text-warn" />
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    <span className="font-medium text-foreground">{t("cb.recoverable_title")}</span>
+                    {(() => {
+                      const parts: string[] = [];
+                      const suspendedAgents = recoverable.suspended_agents ?? 0;
+                      const interruptedWorkflows = recoverable.interrupted_workflows ?? 0;
+                      if (recoverable.prompt_suspended) parts.push(t("cb.recoverable_turn"));
+                      if (suspendedAgents > 0) {
+                        parts.push(t("cb.recoverable_agents", { n: suspendedAgents }));
+                      }
+                      if (interruptedWorkflows > 0) {
+                        parts.push(t("cb.recoverable_workflows", { n: interruptedWorkflows }));
+                      }
+                      if (recoverable.active_goal) parts.push(t("cb.recoverable_goal"));
+                      return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
+                    })()}
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="success"
+                    disabled={blockedBySync}
+                    onClick={() => void retrySession(sessionId)}
+                  >
+                    <PlayIcon className="size-3 fill-current" />
+                    {t("cb.resume_work")}
+                  </Button>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={t("cb.dismiss_recoverable")}
+                    onClick={() =>
+                      useTranscript.getState().mutate(sessionId, (view) => {
+                        view.recoverable = null;
+                      })
+                    }
+                    className="text-text-tertiary hover:text-foreground"
+                  >
+                    <XIcon className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+            )}
+          </FoldPanel>
           <FoldPanel open={!inline && !askExpanded && pending.length > 0}>
             {displayPending && (
               <div className="pb-1.5">

@@ -259,6 +259,10 @@ impl SessionTable {
                     has_message
                         .then(|| state.last_finish_reason.clone())
                         .flatten(),
+                    has_message
+                        .then(|| state.last_suspend.as_ref().map(|s| s.reason))
+                        .flatten(),
+                    has_message,
                 );
             }
         }
@@ -289,27 +293,51 @@ impl SessionTable {
     pub async fn known_with_finish_reasons(
         &self,
     ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
-        let mut sessions: HashMap<String, (SessionInfo, Option<moc_llm::FinishReason>)> = self
-            .store
-            .list_with_finish_reasons()
+        Ok(self
+            .known_summaries()
             .await?
             .into_iter()
-            .map(|(info, reason)| (info.id.clone(), (info, reason)))
+            .map(|summary| (summary.info, summary.last_finish_reason))
+            .collect())
+    }
+
+    /// 已知会话完整摘要（含最近终态、挂起原因及是否已落盘消息）；合并磁盘与内存，内存记录优先。
+    pub async fn known_summaries(
+        &self,
+    ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
+        let mut sessions: HashMap<String, super::store::PersistedSessionSummary> = self
+            .store
+            .list_summaries()
+            .await?
+            .into_iter()
+            .map(|summary| (summary.info.id.clone(), summary))
             .collect();
         let records: Vec<Arc<SessionRecord>> = self.records.read().values().cloned().collect();
         for record in records {
             let state = record.state.lock().await;
             let info = state.session_info();
-            let reason = state.last_finish_reason.clone();
-            sessions.insert(info.id.clone(), (info, reason));
+            let has_message = state
+                .entries
+                .iter()
+                .any(|stored| stored.message_entry().is_some());
+            sessions.insert(
+                info.id.clone(),
+                super::store::PersistedSessionSummary {
+                    info,
+                    last_finish_reason: state.last_finish_reason.clone(),
+                    suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
+                    has_message,
+                },
+            );
         }
-        let mut sessions: Vec<(SessionInfo, Option<moc_llm::FinishReason>)> =
+        let mut sessions: Vec<super::store::PersistedSessionSummary> =
             sessions.into_values().collect();
         // 固定顺序：按创建时间排列，子代理的解析顺序因此稳定，等待快照不会随哈希顺序抖动。
-        sessions.sort_by(|(left, _), (right, _)| {
-            left.created_at_ms
-                .cmp(&right.created_at_ms)
-                .then_with(|| left.id.cmp(&right.id))
+        sessions.sort_by(|left, right| {
+            left.info
+                .created_at_ms
+                .cmp(&right.info.created_at_ms)
+                .then_with(|| left.info.id.cmp(&right.info.id))
         });
         Ok(sessions)
     }
@@ -317,10 +345,10 @@ impl SessionTable {
     /// 已知会话：合并磁盘上的会话和内存里已加载的会话，内存记录优先。
     pub async fn known(&self) -> Result<Vec<SessionInfo>, CoreError> {
         Ok(self
-            .known_with_finish_reasons()
+            .known_summaries()
             .await?
             .into_iter()
-            .map(|(info, _)| info)
+            .map(|summary| summary.info)
             .collect())
     }
 

@@ -1,5 +1,7 @@
 //! 工作流协议操作。
 
+use std::sync::Arc;
+
 use super::Core;
 use super::errors::write_lease_error;
 use super::workflow_manager;
@@ -205,6 +207,78 @@ pub(super) async fn session_workflow_resume(
         .map_err(to_rpc)?;
     let summary = manager.meta(&params.run_id).map_err(to_rpc)?;
     Ok(crate::workflow::runtime::workflow_summary(&summary))
+}
+
+/// 恢复会话中所有因休眠/中断或上游故障暂停（`Stopped(Interrupted | Provider)`）的 workflow run；
+/// 跳过用户手动停止（`Stopped(User)`）的 run，返回成功拉起的 run 数量。
+pub(crate) async fn resume_recoverable_workflows(
+    inner: &Arc<super::CoreInner>,
+    session_id: &str,
+    record: &crate::session::SessionRecord,
+    capabilities: &super::operation::ClientCapabilitySnapshot,
+) -> u32 {
+    let cwd = record.state.lock().await.session.cwd.clone();
+    let Ok(config) = inner.project_config(std::path::Path::new(&cwd)) else {
+        return 0;
+    };
+    if !config.workflow.enabled {
+        return 0;
+    }
+    let manager = workflow_manager(inner, record).await;
+    let recoverable: Vec<String> = manager
+        .list()
+        .into_iter()
+        .filter(|run| {
+            matches!(
+                run.status,
+                moc_protocol::WorkflowRunStatus::Stopped {
+                    reason: moc_protocol::WorkflowStopReason::Interrupted
+                        | moc_protocol::WorkflowStopReason::Provider,
+                }
+            )
+        })
+        .map(|run| run.run_id)
+        .collect();
+    if recoverable.is_empty() {
+        return 0;
+    }
+    let cwd_path = std::path::PathBuf::from(&cwd);
+    let policy = {
+        let state = record.state.lock().await;
+        let runtime = inner.runtime(session_id).await;
+        let grants = runtime.sandbox_grants.read().clone();
+        let permission = inner.effective_permission(state.permission);
+        crate::sandbox::SandboxPolicy::new(
+            permission,
+            cwd_path.clone(),
+            &config.sandbox,
+            &grants,
+            &crate::sandbox::SandboxGrants::default(),
+            runtime.sandbox_scratch.clone(),
+        )
+    };
+    let mut resumed = 0u32;
+    for run_id in recoverable {
+        let Ok((meta, compiled)) = manager.prepare_resume(&run_id) else {
+            continue;
+        };
+        if let Err(error) = manager
+            .launch(
+                meta,
+                compiled,
+                capabilities.clone(),
+                cwd_path.clone(),
+                policy.clone(),
+                inner.shutdown.child_token(),
+            )
+            .await
+        {
+            tracing::warn!(session_id = %session_id, run_id = %run_id, %error, "统一恢复 workflow 失败");
+            continue;
+        }
+        resumed = resumed.saturating_add(1);
+    }
+    resumed
 }
 
 pub(super) async fn session_workflow_set_role_model(

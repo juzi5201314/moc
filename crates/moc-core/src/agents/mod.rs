@@ -3,9 +3,11 @@
 pub mod preset;
 pub(crate) mod roles;
 pub(crate) mod sidekick;
+pub(crate) mod supervisor;
 mod workflow_scope;
 
 pub use preset::{AgentPreset, PresetRegistry, ToolPolicy};
+pub(crate) use supervisor::AgentSupervisor;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use moc_llm::{FinishReason, Message};
 
 use moc_protocol::methods::{
     AgentInfo, AgentMessageMeta, AgentProgressEvent, AgentStatus, AgentWaitEntry, SessionInfo,
+    SuspendReasonKind,
 };
 use tokio::sync::Notify;
 use tokio::sync::futures::OwnedNotified;
@@ -34,6 +37,10 @@ pub(crate) struct Yielded {
 pub(crate) struct AgentRuntime {
     pub info: AgentInfo,
     pub cancel: CancellationToken,
+    /// 由 `stop_agent`、孤儿清理或显式取消置位；优先于休眠逻辑，确保人工停止必落盘为 `Stopped`。
+    pub user_cancelled: bool,
+    /// 本轮是否因上游配额耗尽/鉴权失败（402/401/403）终止；供 workflow 收束为 `Stopped(Provider)` 而非污染 journal。
+    pub provider_failure: bool,
     pub notify: Arc<Notify>,
     pub message: Option<Message>,
     pub finish_reason: Option<FinishReason>,
@@ -177,11 +184,13 @@ pub(crate) use spawn::spawn;
 mod lifecycle;
 mod result;
 pub(crate) use lifecycle::child_cancel;
+pub(crate) use lifecycle::count_recoverable_descendants;
 pub(crate) use lifecycle::note_activity;
 pub(crate) use lifecycle::note_activity_finished;
 pub(crate) use lifecycle::resume_suspended_descendants;
 pub(crate) use lifecycle::retry_agent;
 pub(crate) use lifecycle::retry_wakeup;
+pub(crate) use lifecycle::retry_wakeup_with_cancel;
 mod messaging;
 pub(crate) use messaging::close_inbox_if_empty;
 use messaging::deliver;
@@ -203,7 +212,11 @@ pub(crate) use roster::status_word;
 pub(crate) use roster::stop;
 pub(crate) use roster::subagent_prompt;
 
-fn info_from_session(session: &SessionInfo, status: AgentStatus) -> AgentInfo {
+fn info_from_session(
+    session: &SessionInfo,
+    status: AgentStatus,
+    suspend_reason: Option<SuspendReasonKind>,
+) -> AgentInfo {
     AgentInfo {
         id: session.id.clone(),
         parent_id: session.parent_session_id.clone().unwrap_or_default(),
@@ -215,6 +228,9 @@ fn info_from_session(session: &SessionInfo, status: AgentStatus) -> AgentInfo {
         created_at_ms: session.created_at_ms,
         updated_at_ms: session.updated_at_ms,
         last_message: None,
+        suspend_reason,
+        auto_recovering: false,
+        retry_at_ms: None,
     }
 }
 
@@ -263,6 +279,7 @@ struct Wakeup {
 struct AgentEntry {
     session: SessionInfo,
     status: AgentStatus,
+    suspend_reason: Option<SuspendReasonKind>,
 }
 
 /// 调用方可见的代理关系。
@@ -300,12 +317,19 @@ struct MessageTarget {
 const BROADCAST_TARGET: &str = "all";
 const PARENT_TARGET: &str = "parent";
 
-/// 一张等待快照行：协议条目 + 运行时长。
+/// 一张等待快照行：模型可见协议条目 + 人类 UI 真实状态与运行时长。
 struct WaitRow {
     entry: AgentWaitEntry,
+    /// 人类前端展示的真实状态（自动恢复期间模型看到 `Queued`，人类 UI 看到 `Suspended` + 倒计时）。
+    ui_status: AgentStatus,
+    suspend_reason: Option<SuspendReasonKind>,
+    auto_recovering: bool,
+    retry_at_ms: Option<u64>,
     elapsed_ms: u64,
     /// 最近一次工具调用摘要；仅运行中的代理有值。
     activity: Option<String>,
+    /// 是否来自内存注册表缺失时的磁盘回退（用于跨重启后按需补全交付报告与结构化结果）。
+    from_disk_fallback: bool,
 }
 
 /// 在注册表锁内取等待快照：必须先建好等待者，再读状态。
@@ -313,8 +337,10 @@ struct WaitSnapshot {
     rows: Vec<WaitRow>,
     watched: Vec<std::pin::Pin<Box<OwnedNotified>>>,
     settled: bool,
-    /// 没有运行中或已落定的目标，且所有等待目标都处于 `Suspended`（上游瞬态挂起）。
+    /// 没有运行中或已落定的目标，且所有等待目标都处于人工可介入的 `Suspended`（非自动恢复）。
     all_suspended: bool,
+    /// 所有未终态的目标当前均处于自动恢复冷却中：暂停 `wait_agent` 180s 超时时钟。
+    all_auto_recovering: bool,
 }
 
 /// 运行中 `wait_agent` 的进度推送目标。

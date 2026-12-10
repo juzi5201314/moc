@@ -353,7 +353,7 @@ pub(super) async fn session_attach(
 
     // 原子冻结边界（严格遵守锁序 `record.state -> hub.state`）：
     // 只在锁内 O(1) 克隆 Arc 引用并注册新订阅，所有展开与 JSON 冻结全在锁外执行。
-    let (mut session_info, lock_file_path, frozen_page_refs, frozen_hub) = {
+    let (mut session_info, lock_file_path, frozen_page_refs, frozen_hub, prompt_state_for_recovery) = {
         let state = record.state.lock().await;
         let pending_plans = state
             .plans
@@ -379,11 +379,31 @@ pub(super) async fn session_attach(
             pending_plans,
             state.last_finish_reason.clone(),
         );
+        let has_message = state
+            .entries
+            .iter()
+            .any(|stored| stored.message_entry().is_some());
+        let prompt_suspended = has_message
+            && (crate::service::prompt::is_suspended_reason(state.last_finish_reason.as_ref())
+                || state.last_finish_reason.is_none());
+        let goal_paused = state
+            .goal
+            .as_ref()
+            .is_some_and(|goal| goal.phase == moc_protocol::methods::GoalPhase::Active)
+            && !runtime.goal_armed.is_armed();
+        let last_suspend_reason = state.last_suspend.as_ref().map(|s| s.reason);
+        let crash_prompt = has_message && state.last_finish_reason.is_none();
         (
             info,
             record.paths.lock_file(&params.session_id),
             page_refs,
             frozen_hub,
+            (
+                prompt_suspended,
+                goal_paused,
+                last_suspend_reason,
+                crash_prompt,
+            ),
         )
     };
 
@@ -431,6 +451,56 @@ pub(super) async fn session_attach(
         None
     };
 
+    let recoverable = if frozen_hub.active_operation.is_none()
+        && active_workflows.is_empty()
+        && !session_info.is_subagent()
+    {
+        let (prompt_suspended, goal_paused, last_suspend_reason, crash_prompt) =
+            prompt_state_for_recovery;
+        let (suspended_agents, first_agent_reason) =
+            crate::agents::count_recoverable_descendants(&core.inner, &params.session_id).await;
+        let mut interrupted_workflows = 0u32;
+        let mut workflow_reason = None;
+        for run in &workflow_runs {
+            match run.status {
+                moc_protocol::WorkflowRunStatus::Stopped {
+                    reason: moc_protocol::WorkflowStopReason::Provider,
+                } => {
+                    interrupted_workflows = interrupted_workflows.saturating_add(1);
+                    workflow_reason = Some(moc_protocol::methods::SuspendReasonKind::Escalated);
+                }
+                moc_protocol::WorkflowRunStatus::Stopped {
+                    reason: moc_protocol::WorkflowStopReason::Interrupted,
+                } => {
+                    interrupted_workflows = interrupted_workflows.saturating_add(1);
+                    workflow_reason
+                        .get_or_insert(moc_protocol::methods::SuspendReasonKind::ProcessHibernate);
+                }
+                _ => {}
+            }
+        }
+        if prompt_suspended || suspended_agents > 0 || interrupted_workflows > 0 || goal_paused {
+            let reason = last_suspend_reason
+                .or_else(|| {
+                    crash_prompt
+                        .then_some(moc_protocol::methods::SuspendReasonKind::CrashInterrupted)
+                })
+                .or(first_agent_reason)
+                .or(workflow_reason);
+            Some(moc_protocol::methods::RecoverableWorkSummary {
+                prompt_suspended,
+                suspended_agents,
+                interrupted_workflows,
+                active_goal: goal_paused,
+                reason,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let snapshot = SessionSnapshot {
         session: session_info,
         read_only,
@@ -445,6 +515,7 @@ pub(super) async fn session_attach(
         workflow_runs,
         active_workflows,
         skills_compact,
+        recoverable,
     };
     let payload = match history::freeze_snapshot(core, &ctx, snapshot).await {
         Ok(payload) => payload,

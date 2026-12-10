@@ -21,7 +21,7 @@ import type {
   SessionPermission,
   SkillsCompactAction,
 } from "@/protocol/types";
-import { retrySession, sendPrompt } from "@/store/actions";
+import { pauseSession, retrySession, sendPrompt } from "@/store/actions";
 import { useBtw } from "@/store/btw";
 import { toInput, useComposer } from "@/store/composer";
 import { openFile } from "@/store/files";
@@ -417,6 +417,33 @@ export function runSlash(
       } else {
         void sendPrompt(sessionId, toInput(args, [], []), { mode: "ask" });
       }
+      break;
+    case "pause":
+      void pauseSession(sessionId)
+        .then((result) => {
+          const any =
+            result.paused_prompt || result.paused_agents > 0 || result.paused_workflows > 0;
+          if (!any) {
+            toast(t("slash.nothing_to_pause"));
+            return;
+          }
+          useTranscript.getState().mutate(sessionId, (current) => {
+            current.recoverable = {
+              prompt_suspended: result.paused_prompt,
+              suspended_agents: result.paused_agents,
+              interrupted_workflows: result.paused_workflows,
+              active_goal: false,
+              reason: "user_paused",
+            };
+          });
+          toast.success(
+            t("slash.paused", {
+              agents: result.paused_agents,
+              workflows: result.paused_workflows,
+            }),
+          );
+        })
+        .catch((error) => toast.error(t("slash.pause_failed", { error: errorText(error) })));
       break;
     case "retry":
       void retrySession(sessionId);

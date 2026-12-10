@@ -542,6 +542,7 @@ async fn event_loop(
                         subscription_id,
                         pending_interactions,
                         active_workflows,
+                        recoverable,
                     }) => {
                         if let Some(old_sub) = app
                             .attached_sessions
@@ -584,6 +585,42 @@ async fn event_loop(
                         }
                         for interaction in pending_interactions {
                             updates::enqueue_interaction(app, connection, interaction);
+                        }
+                        if let Some(summary) = recoverable
+                            && !app.read_only
+                            && app.focused.is_none()
+                        {
+                            let mut parts: Vec<String> = Vec::new();
+                            if summary.prompt_suspended {
+                                parts.push(t!("tui.event.recoverable_turn").into_owned());
+                            }
+                            if summary.suspended_agents > 0 {
+                                parts.push(
+                                    t!(
+                                        "tui.event.recoverable_agents_fmt",
+                                        n = summary.suspended_agents
+                                    )
+                                    .into_owned(),
+                                );
+                            }
+                            if summary.interrupted_workflows > 0 {
+                                parts.push(
+                                    t!(
+                                        "tui.event.recoverable_workflows_fmt",
+                                        n = summary.interrupted_workflows
+                                    )
+                                    .into_owned(),
+                                );
+                            }
+                            if summary.active_goal {
+                                parts.push(t!("tui.event.recoverable_goal").into_owned());
+                            }
+                            if !parts.is_empty() {
+                                app.set_notice(
+                                    t!("tui.event.recoverable_hint_fmt", items = parts.join(" · "))
+                                        .into_owned(),
+                                );
+                            }
                         }
                     }
                     Some(AppEvent::SkillsCompacted(result)) => {

@@ -54,17 +54,28 @@ pub(super) async fn prepare_agent(inner: &CoreInner, info: &AgentInfo, cancel: C
         .lock()
         .await
         .accepting = true;
-    inner.agents.lock().await.items.insert(
+    let mut registry = inner.agents.lock().await;
+    // 复用既有 Notify 句柄（自动恢复重唤醒时，外层 `wait_agent` / `wait_workflow_actor` 持有的等待者不会断链）；
+    // 同时在 sidekick 自动恢复期间保持 `awaited = true`，避免完成后重复投递 AgentResult。
+    let (notify, awaited) = match registry.items.get(&info.id) {
+        Some(existing) if existing.info.auto_recovering => {
+            (Arc::clone(&existing.notify), existing.awaited)
+        }
+        _ => (Arc::new(Notify::new()), false),
+    };
+    registry.items.insert(
         info.id.clone(),
         AgentRuntime {
             info: info.clone(),
             cancel,
-            notify: Arc::new(Notify::new()),
+            user_cancelled: false,
+            provider_failure: false,
+            notify,
             message: None,
             finish_reason: None,
             yielded: None,
             structured: None,
-            awaited: false,
+            awaited,
             activity: None,
             active_tools: std::collections::BTreeMap::new(),
             last_progress: None,
@@ -241,7 +252,7 @@ pub(crate) async fn spawn(
         combined.extend(seed_entries);
         inner.sessions.rewrite(&session.id, combined).await?;
     }
-    let info = info_from_session(&session, AgentStatus::Queued);
+    let info = info_from_session(&session, AgentStatus::Queued, None);
     let cancel = match workflow_scope::actor_run(&inner, &session).await? {
         Some(run) => run.cancel.child_token(),
         None => child_cancel(&inner, &session_id).await,

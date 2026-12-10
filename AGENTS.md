@@ -11,6 +11,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 - 发布验证：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。产品版本共用 `moc_core::VERSION`，发布构建通过 `MOC_RELEASE_VERSION` 注入已校验的 tag 版本。
 - 用户信息（TUI / Web / 行式 CLI）：`/debuginfo` 查看工具统计与压缩次数；`/session` 查看会话身份与存储；`/mcp [reconnect [server]]` 共用 `mcp/list` / `mcp/reconnect` 与 `mcp/status_updated` 查看当前工作区 MCP 连接状态、stderr 尾部与手动重连。均不写模型上下文。
 - 用户导出（TUI / Web / 行式 CLI）：`/export [path]` 共用 `session/export`，将历史脱敏写为 Markdown，不覆盖已有文件；Web 在正文的 JSON 编码不超过 8 MiB 时同时下载，超限仅提示文件路径。不调用模型或改变会话。
+- 休眠暂停与统一恢复（TUI / Web / 行式 CLI）：`/pause` 共用 `session/pause` 将当前会话工作树（主提示、子代理与 workflow）按可恢复挂起落盘，进程退出（`Core::shutdown`）默认同样执行休眠保存；重新打开会话时不自动发起后台付费调用，通过 `SessionSnapshot.recoverable` 展示可恢复摘要，由用户触发 `/retry`（或 Web `Resume`）按供应商自适应并发门禁错峰拉起整棵工作树。
 - Web 工具报告：`Settings → Tools → Report → View reports` 打开 `/reports`，按 UTC 月份查看本地去重报告和累计上报次数。读取历史与 `tools.report.enabled` 采集开关独立。
 
 ## 环境要求
@@ -22,7 +23,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 
 ## Workspace 结构
 
-- `crates/moc-core` — Agent 内核：会话、提示调度、工具执行、循环保护
+- `crates/moc-core` — Agent 内核：会话、提示调度、供应商自适应并发门禁与子代理自动恢复监督、工具执行、循环保护
 - `crates/moc-browser` — 浏览器引擎：跨平台 Chromium 探测、CDP 1.3 双模传输（Pipe/WS）、Isolated World 跨帧 ARIA 感知与增量快照、QuickJS Playwright Facade（含 frameLocator）与 Screencast 实时推流；使用与验证见 `docs/browser.md`
 - `crates/moc-i18n` — 全工作区共享本地化目录（构建期线性解析 `locales/*.toml`，零运行时依赖）
 - `crates/moc-tok` — 多家族离线精确分词计数引擎（内嵌 zstd 压缩词表：OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）

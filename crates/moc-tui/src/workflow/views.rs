@@ -161,6 +161,7 @@ pub(super) fn phase_index(plan: &Value) -> BTreeMap<String, (String, String)> {
 pub(super) fn phase_style(status: &str, theme: &crate::theme::Theme) -> Style {
     match status {
         "running" => Style::new().fg(theme.accent_running),
+        "throttled" | "suspended" => Style::new().fg(theme.accent_warning),
         "done" | "completed" => Style::new().fg(theme.accent_success),
         "failed" | "errored" => Style::new().fg(theme.accent_error),
         "cancelled" | "stopped" => Style::new().fg(theme.gray),
@@ -456,13 +457,19 @@ pub fn run_lines(
         } else {
             role_style(&role.status, theme)
         };
+        let throttle_tag = if role.status == "throttled" {
+            " [throttled]"
+        } else {
+            ""
+        };
         lines.push(Line::from(Span::styled(
             format!(
-                " {} [{}/{} asks, {} tok] → {}",
+                " {} [{}/{} asks, {} tok]{} → {}",
                 role.name.as_deref().unwrap_or(role.role_id.as_str()),
                 role.asks_done,
                 role.asks_in_flight + role.asks_done,
                 role.spent_tokens,
+                throttle_tag,
                 model
             ),
             style,

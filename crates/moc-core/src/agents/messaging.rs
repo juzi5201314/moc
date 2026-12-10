@@ -225,7 +225,8 @@ pub(super) async fn deliver(
             // 提示锁可能先于旧 finish 释放；等收尾结束后才能重建条目，
             // 否则旧结果、终态和通知会落到新一轮上。
             session_runtime.wait_agent_finish().await;
-            let info = info_from_session(&target.session, AgentStatus::Queued);
+            inner.supervisor.remove(&target.session.id);
+            let info = info_from_session(&target.session, AgentStatus::Queued, None);
             let cancel = match workflow_scope::actor_run(inner, &target.session).await {
                 Ok(Some(run)) => run.cancel.child_token(),
                 Ok(None) => child_cancel(inner, parent_id).await,

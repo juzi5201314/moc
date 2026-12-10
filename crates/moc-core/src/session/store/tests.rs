@@ -277,6 +277,8 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
             Some(CachedListing {
                 info: poisoned,
                 last_finish_reason: None,
+                has_message: true,
+                suspend_reason: None,
             }),
         ),
     )]);

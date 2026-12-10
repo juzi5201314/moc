@@ -83,19 +83,27 @@ impl Journal {
         operation: Value,
         result: &Result<Value, ScriptError>,
         outcome: Option<&ToolOutcome>,
+        hibernating: bool,
     ) -> Result<(), ScriptError> {
         let sidekick = outcome.and_then(|outcome| match &outcome.control {
             ToolControl::SuspendTurn { sidekick_agent_id } => sidekick_agent_id.clone(),
             _ => None,
         });
+        let cancelled_by_hibernate = hibernating
+            && outcome.is_some_and(|outcome| {
+                outcome.status == Some(moc_protocol::ToolStatus::Cancelled)
+                    || outcome.error_code.as_deref() == Some("E_CANCELLED")
+            });
         let record = Record {
             operation,
             result: result.clone(),
             images: outcome
                 .map(|outcome| outcome.images.clone())
                 .unwrap_or_default(),
-            suspended: outcome
-                .is_some_and(|outcome| matches!(outcome.control, ToolControl::SuspendTurn { .. })),
+            suspended: cancelled_by_hibernate
+                || outcome.is_some_and(|outcome| {
+                    matches!(outcome.control, ToolControl::SuspendTurn { .. })
+                }),
             sidekick,
         };
         tokio::fs::create_dir_all(&self.dir)

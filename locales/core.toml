@@ -98,6 +98,10 @@ desc = { zh = "启用 PTC（Programmatic Tool Calling）模式：model 通过 ex
 label = { zh = "Max Nesting Depth", en = "Max Nesting Depth" }
 desc = { zh = "允许 subagent 嵌套委托的最大层数；1 表示仅主 session 可派发 subagent。", en = "Maximum subagent delegation depth; 1 means only the main session may spawn subagents." }
 
+[core.config.fields.agents_auto_resume_window_secs]
+label = { zh = "Auto-Resume Window (s)", en = "Auto-Resume Window (s)" }
+desc = { zh = "subagent 遭遇限流或瞬态故障后由内核自动探测恢复的最长窗口（秒，默认 900，0 表示禁用自动恢复）。", en = "Maximum window (seconds) for automatic subagent recovery after rate-limit or transient upstream failures (default 900; 0 disables)." }
+
 [core.config.fields.models_recent]
 label = { zh = "Recent Models", en = "Recent Models" }
 desc = { zh = "model 选择器顶部列出的最近使用条数；0 表示不记录也不显示。", en = "Number of recently used models pinned at the top of the model picker; 0 disables recording and display." }
@@ -1377,6 +1381,7 @@ webfetch_timeout = { zh = "web_fetch.timeout_secs 必须大于 0", en = "web_fet
 webfetch_max_bytes = { zh = "web_fetch.max_bytes 必须大于 0", en = "web_fetch.max_bytes must be greater than 0" }
 webfetch_max_chars = { zh = "web_fetch.max_chars 必须大于 0", en = "web_fetch.max_chars must be greater than 0" }
 agents_max_depth = { zh = "agents.max_depth 必须大于 0", en = "agents.max_depth must be greater than 0" }
+agents_auto_resume_window = { zh = "agents.auto_resume_window_secs 不能超过 86400 秒（24 小时）", en = "agents.auto_resume_window_secs must not exceed 86400 seconds (24 hours)" }
 
 plugin_name_invalid = { zh = "plugin 名 `%{name}` 不合法", en = "Plugin name `%{name}` is invalid" }
 plugin_key_len = { zh = "plugin 配置键长度必须为 1..256 字节", en = "Plugin config keys must be 1..256 bytes long" }
@@ -1464,6 +1469,9 @@ title_no_manual_input = { zh = "当前会话没有可用于生成标题的手动
 title_history_too_long = { zh = "手动消息太多，超出标题模型的输入预算", en = "There are too many manual messages for the title model input budget" }
 retry_turn_completed = { zh = "上一轮已正常结束，没有可重试的内容；请直接发送新消息", en = "The previous turn completed normally with nothing to retry; send a new message instead" }
 suspended_wait_notice = { zh = "等待中的子代理因上游故障已挂起并保留全部进度；上游恢复后使用 `/retry` 将自动唤醒子代理并继续等待", en = "Waiting subagents suspended after upstream failures with all progress preserved; once upstream recovers, `/retry` will automatically resume them and continue waiting" }
+paused_notice = { zh = "会话及活跃后台任务已休眠保存进度；随时使用 `/retry` 接续执行", en = "Session and active background work hibernated with progress preserved; use `/retry` anytime to continue" }
+escalated_suspend_notice = { zh = "上游限流或故障持续超过自动恢复窗口，子代理已暂停并保留全部进度；排查上游或额度后使用 `/retry` 恢复", en = "Upstream rate limiting or failure exceeded the automatic recovery window; subagents paused with all progress preserved — use `/retry` once upstream is healthy" }
+resumed_background_summary = { zh = "已恢复挂起任务（子代理 %{agents}，workflow %{workflows}）", en = "Resumed suspended work (subagents: %{agents}, workflows: %{workflows})" }
 workflow_actor_no_prompt = { zh = "workflow actor 不能通过 session/prompt 或 session/retry 单独执行；请继续所属 workflow run", en = "A workflow actor cannot run directly via session/prompt or session/retry; continue its workflow run instead" }
 workflow_disabled = { zh = "workflow 已禁用（[workflow] enabled = false）", en = "Workflow is disabled ([workflow] enabled = false)" }
 workflow_no_approval_cap = { zh = "workflow 需要审批能力，当前连接不支持审批交互", en = "Workflows require approval capability; this connection cannot answer approvals" }

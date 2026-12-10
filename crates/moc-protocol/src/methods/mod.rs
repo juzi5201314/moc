@@ -79,7 +79,7 @@ pub use agent::{
     AgentMessageResult, AgentProgressEvent, AgentProgressSnapshot, AgentResultMeta, AgentRetry,
     AgentRetryParams, AgentRetryResult, AgentRole, AgentSpawn, AgentSpawnParams, AgentSpawnResult,
     AgentStatus, AgentStop, AgentStopParams, AgentStopResult, AgentWait, AgentWaitEntry,
-    AgentWaitParams, AgentWaitResult, ToolProgressRow,
+    AgentWaitParams, AgentWaitResult, SuspendReasonKind, ToolProgressRow,
 };
 pub use ask::{AskAnswer, AskOption, AskParams, AskQuestion, AskResult};
 pub use bash::{BashCommand, BashParams, BashResult, SessionBash};
@@ -124,12 +124,13 @@ pub use lifecycle::{
     HistoryResetReason, InteractionAnswer, InteractionPayload, InteractionResolution,
     LiveAssistantBlock, LiveGuardNotice, LiveOperationSnapshot, LiveRetryNotice, LiveToolSnapshot,
     LiveToolStatus, OperationKind, OperationOutcomeSummary, OperationPhase, PendingInteraction,
-    SessionActivityKind, SessionAttach, SessionAttachMode, SessionAttachParams,
-    SessionAttachResult, SessionAttachSnapshotPayload, SessionDetach, SessionDetachParams,
-    SessionInteractionReply, SessionInteractionReplyParams, SessionInteractionReplyResult,
-    SessionOutcomeStatus, SessionRunState, SessionSnapshot, SessionStatusSummary,
-    SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
-    SessionWaitingKind, SkillsCompactSnapshot, SkillsCompactStatePhase,
+    RecoverableWorkSummary, SessionActivityKind, SessionAttach, SessionAttachMode,
+    SessionAttachParams, SessionAttachResult, SessionAttachSnapshotPayload, SessionDetach,
+    SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
+    SessionInteractionReplyResult, SessionOutcomeStatus, SessionRunState, SessionSnapshot,
+    SessionStatusSummary, SessionStatusUpdated, SessionSubscriptionLagged,
+    SessionSubscriptionLaggedParams, SessionWaitingKind, SkillsCompactSnapshot,
+    SkillsCompactStatePhase,
 };
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
@@ -157,7 +158,8 @@ pub use plugin::{
 };
 pub use prompt::{
     InputPart, PromptMode, PromptParams, PromptResult, SessionCancel, SessionCancelParams,
-    SessionCancelResult, SessionPrompt, SessionRetry, SessionRetryParams,
+    SessionCancelResult, SessionPause, SessionPauseParams, SessionPauseResult, SessionPrompt,
+    SessionRetry, SessionRetryParams,
 };
 pub use resources::{
     ResourceCandidate, ResourceComplete, ResourceCompleteParams, ResourceCompleteResult,
@@ -304,6 +306,7 @@ mod tests {
             (<SessionBtwCancel as Method>::NAME, "session/btw_cancel"),
             (<SessionBash as Method>::NAME, "session/bash"),
             (<SessionCancel as Method>::NAME, "session/cancel"),
+            (<SessionPause as Method>::NAME, "session/pause"),
             (<PluginList as Method>::NAME, "plugin/list"),
             (<PluginReload as Method>::NAME, "plugin/reload"),
             (<PluginRunCommand as Method>::NAME, "plugin/run_command"),
@@ -386,6 +389,7 @@ mod tests {
         client::<SessionInteractionReply>();
         client::<SessionPrompt>();
         client::<SessionRetry>();
+        client::<SessionPause>();
         client::<SessionBtw>();
         client::<SessionBtwCancel>();
         client::<SessionRewind>();
