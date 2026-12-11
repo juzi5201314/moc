@@ -829,10 +829,13 @@ async fn launch_flow(
     };
     let defaults = approval.defaults.clone();
     let op = ctx.op.with_cancel(ctx.cancel.clone());
-    let decision = manager
-        .request_approval(&op, approval)
-        .await
-        .map_err(approval_err)?;
+    let decision = match manager.request_approval(&op, approval).await {
+        Ok(decision) => decision,
+        Err(error) => {
+            discard_unlaunched(manager, &run_id);
+            return Err(approval_err(error));
+        }
+    };
     // 决策落地：TUI 回传完整 defaults、Web 只回传改动项——服务端统一只保留
     // 与 defaults 不同的条目（未改动的 role 不能被钉死，否则 persona.model /
     // subagent_model / ref 重映射全部失效）；空串或 "inherit" 视为无覆盖。
@@ -857,7 +860,7 @@ async fn launch_flow(
                 .collect(),
         ),
         moc_protocol::WorkflowDecision::Reject { feedback } => {
-            manager.drop_pending_role_models(&run_id);
+            discard_unlaunched(manager, &run_id);
             return Err(ToolError::new(
                 "E_REJECTED",
                 feedback.unwrap_or_else(|| "workflow rejected".into()),
@@ -1042,6 +1045,19 @@ fn apply_saved_args(name: &str, specs: &[Value], tool_args: &mut Value) -> Resul
         }
     }
     Ok(())
+}
+
+/// 审批被拒或取消：该 run_id 刚分配、从未启动，目录里只有编译时写下的 script.ts，整体删除
+/// （连同审批窗内记下的模型覆盖），不留没有 run.json 的残留目录。
+fn discard_unlaunched(manager: &super::WorkflowManager, run_id: &str) {
+    manager.drop_pending_role_models(run_id);
+    if let Ok(dir) = manager.run_dir(run_id)
+        && !dir.join("run.json").exists()
+        && let Err(error) = std::fs::remove_dir_all(&dir)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(run_id, %error, "清理未启动的 workflow 目录失败");
+    }
 }
 
 fn approval_err(e: CoreError) -> ToolError {

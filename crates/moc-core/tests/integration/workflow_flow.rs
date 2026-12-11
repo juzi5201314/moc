@@ -389,9 +389,11 @@ async fn workflow_reject_returns_feedback() {
             .await
             .expect("prompt")
     });
+    let mut rejected_run = None;
     for _ in 0..64 {
         let (_run_id, event) = next_wf_event(&mut events).await;
         if let WorkflowEvent::ApprovalRequested { request } = event {
+            rejected_run = Some(request.run_id.clone());
             harness
                 .client
                 .call::<SessionWorkflowApprove>(SessionWorkflowApproveParams {
@@ -411,6 +413,12 @@ async fn workflow_reject_returns_feedback() {
     let loaded = harness.load(&session).await;
     let dump = serde_json::to_string(&loaded).unwrap_or_default();
     assert!(dump.contains("needs a smaller scope"), "拒绝反馈应回给模型");
+    // 被拒的提交不留残留目录（编译时写下的 script.ts 随之清理）。
+    let rejected_run = rejected_run.expect("应有审批请求");
+    assert!(
+        !run_dir_of(&harness, &session, &rejected_run).exists(),
+        "被拒 run 的目录应被清理"
+    );
     harness.close().await;
 }
 
