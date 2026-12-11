@@ -325,6 +325,8 @@ pub enum SessionEvent {
         schema: Option<Value>,
     },
     HoleCancelled {
+        site_id: String,
+        ordinal: u32,
         name: String,
     },
     ActorDiverged {
@@ -507,6 +509,9 @@ pub struct Engine {
     actors: HashMap<(String, u32), ActorInfo>,
     /// (site_id, ordinal) → hole 名；fill 时取名发 HoleCancelled。
     open_holes: HashMap<(String, u32), String>,
+    /// 本步 HoleOpened 事件携带的 (名, 提示, schema)，按 site FIFO 等同次 HoleResolve 请求认领：
+    /// 请求侧才分配序号并知道是否重放命中，只有真正挂起的 hole 才对外宣告打开。
+    hole_announcements: HashMap<String, VecDeque<(String, String, Option<Value>)>>,
     /// 已用过名字 → (site_id, ordinal)；具名 actor 去重。
     actor_names: HashMap<String, (String, u32)>,
     /// prior journal 中按 actor 名分桶的 ask 记录（amend 源）。
@@ -584,6 +589,7 @@ impl Engine {
             mismatches: Vec::new(),
             actors: HashMap::new(),
             open_holes: HashMap::new(),
+            hole_announcements: HashMap::new(),
             actor_names: HashMap::new(),
             prior_actor_asks,
             actor_sessions,
@@ -595,12 +601,6 @@ impl Engine {
         let n = self.ordinals.entry(site_id.to_string()).or_default();
         *n += 1;
         *n - 1
-    }
-
-    /// 下一序号的预读：HoleOpened 与 HoleResolve 是同一次 hole 调用的事件与
-    /// 请求两面，必须共享序号——事件先处理，只能 peek，消耗留给请求。
-    fn peek_ordinal(&self, site_id: &str) -> u32 {
-        *self.ordinals.get(site_id).unwrap_or(&0)
     }
 }
 

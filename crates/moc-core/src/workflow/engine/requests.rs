@@ -30,6 +30,14 @@ impl Engine {
         let ordinal = self.ordinal_of(&site_id);
         let kind = request.kind();
         let hash = self.request_hash(&request);
+        // 同步 HoleOpened 事件登记的展示信息由本次 HoleResolve 认领（重放命中则直接丢弃）。
+        let hole_announcement = if matches!(request, EngineRequest::HoleResolve { .. }) {
+            self.hole_announcements
+                .get_mut(&site_id)
+                .and_then(|queue| queue.pop_front())
+        } else {
+            None
+        };
 
         // —— artifact 发布侧运行期门禁（facade：content 类 catchable reject）——
         // 位于重放/导入查找之前：重放命中的 publish 同样登记 id/member，
@@ -184,11 +192,6 @@ impl Engine {
         if let Some(record) = record {
             if record.input_hash == hash {
                 self.consumed.insert(record.key());
-                if kind == RecordKind::Hole
-                    && let Some(name) = self.open_holes.remove(&(site_id.clone(), ordinal))
-                {
-                    actions.push(EngineAction::Session(SessionEvent::HoleCancelled { name }));
-                }
                 let outcome = guest_outcome(kind, outcome_of(&record.outcome));
                 self.account(&record.outcome);
                 actions.push(EngineAction::Complete {
@@ -251,7 +254,20 @@ impl Engine {
                 member: member.clone(),
                 spec: spec.clone(),
             },
-            EngineRequest::HoleResolve { .. } => PendingReq::HoleResolve,
+            EngineRequest::HoleResolve { .. } => {
+                if let Some((name, prompt, schema)) = hole_announcement {
+                    self.open_holes
+                        .insert((site_id.clone(), ordinal), name.clone());
+                    actions.push(EngineAction::Session(SessionEvent::HoleOpened {
+                        site_id: site_id.clone(),
+                        ordinal,
+                        name,
+                        prompt,
+                        schema,
+                    }));
+                }
+                PendingReq::HoleResolve
+            }
             EngineRequest::CancelAsk {
                 actor_site_id,
                 actor_ordinal,
@@ -407,8 +423,15 @@ impl Engine {
             };
             self.settle += 1;
             let _ = self.store.append(&record);
-            if let Some(name) = self.open_holes.remove(&(pending.site_id, pending.ordinal)) {
-                actions.push(EngineAction::Session(SessionEvent::HoleCancelled { name }));
+            if let Some(name) = self
+                .open_holes
+                .remove(&(pending.site_id.clone(), pending.ordinal))
+            {
+                actions.push(EngineAction::Session(SessionEvent::HoleCancelled {
+                    site_id: pending.site_id,
+                    ordinal: pending.ordinal,
+                    name,
+                }));
             }
             actions.push(EngineAction::Complete {
                 request_id,

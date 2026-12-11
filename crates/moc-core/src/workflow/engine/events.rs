@@ -310,20 +310,29 @@ impl Engine {
                 prompt,
                 schema,
             } => {
-                // 与同次 HoleResolve 请求共享序号：事件侧 peek，请求侧消耗。
-                let ordinal = self.peek_ordinal(&site_id);
-                self.open_holes
-                    .insert((site_id.clone(), ordinal), name.clone());
-                actions.push(EngineAction::Session(SessionEvent::HoleOpened {
-                    site_id,
-                    ordinal,
-                    name,
-                    prompt,
-                    schema,
-                }));
+                // 同一步里同一 site 可能有多次 hole 调用（并发调用同一函数），序号只在请求侧分配；
+                // 这里只登记展示信息，由 HoleResolve 请求按到达顺序认领。
+                self.hole_announcements
+                    .entry(site_id)
+                    .or_default()
+                    .push_back((name, prompt, schema));
             }
-            EngineEvent::HoleCancelled { name, .. } => {
-                actions.push(EngineAction::Session(SessionEvent::HoleCancelled { name }));
+            EngineEvent::HoleCancelled { site_id, name } => {
+                let mut keys: Vec<(String, u32)> = self
+                    .open_holes
+                    .iter()
+                    .filter(|((site, _), open)| *site == site_id && **open == name)
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                keys.sort();
+                for (site_id, ordinal) in keys {
+                    self.open_holes.remove(&(site_id.clone(), ordinal));
+                    actions.push(EngineAction::Session(SessionEvent::HoleCancelled {
+                        site_id,
+                        ordinal,
+                        name: name.clone(),
+                    }));
+                }
             }
         }
     }

@@ -1001,3 +1001,74 @@ fn hole_fill_resume_and_amend_import_regressions() {
     });
     assert_eq!(ctx, Some(&ActorContext::Fresh));
 }
+
+#[test]
+fn concurrent_same_site_holes_get_distinct_ordinals_and_replay_quietly() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = |mode| EngineConfig {
+        max_concurrency: 4,
+        label: "holes".into(),
+        mode,
+        resumed_from: None,
+    };
+    let opened = |name: &str| EngineEvent::HoleOpened {
+        site_id: "hole#1".into(),
+        name: name.into(),
+        prompt: String::new(),
+        schema: None,
+    };
+    let resolve = |id| EngineRequest::HoleResolve {
+        request_id: id,
+        site_id: "hole#1".into(),
+    };
+    let opened_ordinals = |actions: &[EngineAction]| {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                EngineAction::Session(SessionEvent::HoleOpened { ordinal, .. }) => Some(*ordinal),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // 同一步里同一站点并发打开两次：序号各自独立，两个都能被填。
+    let mut e = Engine::new(
+        Box::new(FileJournal::open(dir.path()).unwrap()),
+        config(RunMode::Fresh),
+    );
+    let actions = e.handle_step(step(
+        vec![opened("h"), opened("h")],
+        vec![resolve(1), resolve(2)],
+        ScriptState::Running,
+    ));
+    assert_eq!(opened_ordinals(&actions), vec![0, 1]);
+    for (ordinal, request_id) in [(0, 1), (1, 2)] {
+        let filled = e.fill_hole("hole#1", ordinal, "(async()=>1)".into());
+        assert!(
+            filled
+                .iter()
+                .any(|a| matches!(a, EngineAction::Complete { request_id: id, .. } if *id == request_id)),
+            "hole#1#{ordinal} 应可填充：{filled:?}"
+        );
+    }
+    drop(e);
+
+    // resume 重放已填的 hole：不再宣告打开（否则会把主会话白白唤醒）。
+    let mut resumed = Engine::new(
+        Box::new(FileJournal::open(dir.path()).unwrap()),
+        config(RunMode::Resume),
+    );
+    let actions = resumed.handle_step(step(
+        vec![opened("h"), opened("h")],
+        vec![resolve(1), resolve(2)],
+        ScriptState::Running,
+    ));
+    assert!(opened_ordinals(&actions).is_empty(), "{actions:?}");
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| matches!(a, EngineAction::Complete { .. }))
+            .count(),
+        2
+    );
+}

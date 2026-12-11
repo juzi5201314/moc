@@ -504,6 +504,8 @@ impl WorkflowManager {
         meta.finished_at_ms = None;
         meta.error = None;
         meta.mode = "resume".into();
+        // 停止时仍开着的 hole 由重跑重新打开（已填的从 journal 重放），旧条目会挡住重新宣告。
+        meta.holes.clear();
         Ok((meta, compiled))
     }
 
@@ -519,23 +521,30 @@ impl WorkflowManager {
                 "workflow run {run_id} is not running"
             )));
         };
-        // 引擎按 hole 名找待决 HoleResolve。
+        // 同名 hole 的全部开放实例（并发调用同一函数）用同一体填充，与 guest 侧
+        // “同站点填过即复用”的语义一致。
         let actions = {
             let mut engine = handle.engine.lock();
-            let (site_id, ordinal) = {
+            let targets: Vec<(String, u32)> = {
                 let meta = handle.meta.lock();
                 meta.holes
                     .iter()
-                    .find(|h| h["name"].as_str() == Some(name))
-                    .and_then(|h| {
+                    .filter(|h| h["name"].as_str() == Some(name))
+                    .filter_map(|h| {
                         Some((
                             h["site_id"].as_str()?.to_string(),
                             h["ordinal"].as_u64()? as u32,
                         ))
                     })
-                    .ok_or_else(|| CoreError::Session(format!("hole '{name}' is not open")))?
+                    .collect()
             };
-            engine.fill_hole(&site_id, ordinal, code)
+            if targets.is_empty() {
+                return Err(CoreError::Session(format!("hole '{name}' is not open")));
+            }
+            targets
+                .into_iter()
+                .flat_map(|(site_id, ordinal)| engine.fill_hole(&site_id, ordinal, code.clone()))
+                .collect::<Vec<_>>()
         };
         self.apply_actions(&handle, actions);
         Ok(())

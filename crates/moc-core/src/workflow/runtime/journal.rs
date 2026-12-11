@@ -367,13 +367,19 @@ impl WorkflowManager {
                 prompt,
                 schema,
             } => {
-                let fresh = {
+                // 按 (site, ordinal) 跟踪：同名 hole 可能并发打开多次（并发调用同一函数），
+                // 每次都要能被填充；对外（通知与 UI）按名字只宣告一次。
+                let first_of_name = {
                     let mut meta = handle.meta.lock();
-                    let fresh = !meta
+                    let first = !meta
                         .holes
                         .iter()
                         .any(|h| h["name"].as_str() == Some(name.as_str()));
-                    if fresh {
+                    let tracked = meta.holes.iter().any(|h| {
+                        h["site_id"].as_str() == Some(site_id.as_str())
+                            && h["ordinal"].as_u64() == Some(u64::from(ordinal))
+                    });
+                    if !tracked {
                         meta.holes.push(json!({
                             "site_id": site_id,
                             "ordinal": ordinal,
@@ -382,10 +388,10 @@ impl WorkflowManager {
                             "schema": schema,
                         }));
                     }
-                    fresh
+                    first && !tracked
                 };
                 // hole 只能由主模型填：投递通知并唤醒空闲的主会话，否则 run 无限期挂起。
-                if fresh {
+                if first_of_name {
                     let mut text = format!(
                         "Workflow run {} paused at hole \"{name}\". Call `fill_workflow_hole` with run_id \"{}\", hole \"{name}\" and a TypeScript function body.",
                         handle.id, handle.id
@@ -397,25 +403,37 @@ impl WorkflowManager {
                         text.push_str(&format!("\nThe body must return a value matching: {schema}"));
                     }
                     self.notify_main(handle, text, true);
+                    self.emit(
+                        handle,
+                        WorkflowEvent::HoleOpened {
+                            site_id,
+                            ordinal,
+                            name,
+                            prompt,
+                            schema,
+                        },
+                    );
                 }
-                self.emit(
-                    handle,
-                    WorkflowEvent::HoleOpened {
-                        site_id,
-                        ordinal,
-                        name,
-                        prompt,
-                        schema,
-                    },
-                );
             }
-            SessionEvent::HoleCancelled { name } => {
-                handle
-                    .meta
-                    .lock()
-                    .holes
-                    .retain(|h| h["name"].as_str() != Some(name.as_str()));
-                self.emit(handle, WorkflowEvent::HoleFilled { name });
+            SessionEvent::HoleCancelled {
+                site_id,
+                ordinal,
+                name,
+            } => {
+                let last_of_name = {
+                    let mut meta = handle.meta.lock();
+                    meta.holes.retain(|h| {
+                        !(h["site_id"].as_str() == Some(site_id.as_str())
+                            && h["ordinal"].as_u64() == Some(u64::from(ordinal)))
+                    });
+                    !meta
+                        .holes
+                        .iter()
+                        .any(|h| h["name"].as_str() == Some(name.as_str()))
+                };
+                if last_of_name {
+                    self.emit(handle, WorkflowEvent::HoleFilled { name });
+                }
             }
             SessionEvent::ActorDiverged { name } => {
                 self.emit(
