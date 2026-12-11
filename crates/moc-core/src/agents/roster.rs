@@ -54,13 +54,23 @@ pub(super) fn persisted_status_with_reason(
     }
 }
 
-/// 从会话表和注册表构建调用方看到的代理关系。
-///
-/// 注册表里没有条目时，从落盘终态还原挂起、崩溃中断、失败和手动停止状态。
+/// 供通信、等待和控制使用的代理关系，不包含已归档角色。
 pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, CoreError> {
+    load_peers(inner, session_id, false).await
+}
+
+/// 名册与可执行目标共用父子和孤儿关系；仅只读名册投影包含归档角色。
+async fn load_peers(
+    inner: &CoreInner,
+    session_id: &str,
+    include_archived: bool,
+) -> Result<Peers, CoreError> {
     let sessions = inner.sessions.known_summaries().await?;
     let registry = inner.agents.lock().await;
     let status_of = |summary: &crate::session::store::PersistedSessionSummary| {
+        if summary.retired_actor {
+            return (AgentStatus::Archived, None);
+        }
         registry.items.get(&summary.info.id).map_or_else(
             || {
                 persisted_status_with_reason(
@@ -72,11 +82,14 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
             |runtime| (runtime.info.status, runtime.info.suspend_reason),
         )
     };
-    let me = sessions
+    let caller = sessions
         .iter()
         .find(|summary| summary.info.id == session_id)
-        .map(|summary| summary.info.clone())
         .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
+    if !include_archived && caller.retired_actor {
+        return Err(CoreError::ArchivedActor);
+    }
+    let me = caller.info.clone();
     let parent_id = me.parent_session_id.clone();
     let mut children = Vec::new();
     let mut siblings = Vec::new();
@@ -87,7 +100,7 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
     let mut own_orphans: Option<std::collections::BTreeSet<String>> = None;
     let mut parent_orphans: Option<std::collections::BTreeSet<String>> = None;
     for summary in sessions {
-        if summary.retired_actor || summary.info.id == session_id {
+        if summary.info.id == session_id || (summary.retired_actor && !include_archived) {
             continue;
         }
         if summary.info.parent_session_id.as_deref() == Some(session_id) {
@@ -162,8 +175,8 @@ async fn list_with_peers(
     inner: &CoreInner,
     session_id: &str,
 ) -> Result<(Peers, Vec<AgentInfo>), CoreError> {
-    let peers = peers(inner, session_id).await?;
-    // 子代理的可通信面是兄弟；能再委托的子代理还要能看到自己的直接子代理。
+    let peers = load_peers(inner, session_id, true).await?;
+    // 子会话能浏览兄弟和直接子代理的历史，主会话只列直接子代理。
     let related: Vec<&AgentEntry> = if peers.is_subagent() {
         peers.siblings.iter().chain(peers.children.iter()).collect()
     } else {
@@ -199,9 +212,15 @@ pub(crate) async fn list(
     session_id: String,
 ) -> Result<AgentListResult, CoreError> {
     let (peers, agents) = list_with_peers(inner, &session_id).await?;
+    let record = inner.sessions.get(&session_id).await?;
+    if record.retired_actor() {
+        return Ok(AgentListResult {
+            agents,
+            roles: Vec::new(),
+        });
+    }
     let config = inner.project_config(Path::new(&peers.me.cwd))?;
     let plugins = inner.project_plugins(Path::new(&peers.me.cwd)).await?;
-    let record = inner.sessions.get(&session_id).await?;
     let state = record.state.lock().await.metadata();
     let scope = crate::tools::ToolScope::for_metadata(
         &state,
@@ -394,5 +413,6 @@ pub(crate) fn status_word(status: AgentStatus) -> &'static str {
         AgentStatus::Stopped => "stopped",
         AgentStatus::Failed => "failed",
         AgentStatus::Idle => "idle",
+        AgentStatus::Archived => "archived",
     }
 }

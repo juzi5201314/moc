@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c973f9d562559940
+// schema sha256: ed1bb5eec5691b02
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -12,7 +12,8 @@
  */
 export type AgentStatus =
   | ("queued" | "running" | "completed" | "stopped" | "failed" | "idle")
-  | "suspended";
+  | "suspended"
+  | "archived";
 /**
  * 子代理或会话进入可恢复挂起态的具体原因。
  *
@@ -4903,7 +4904,7 @@ export interface ServerInfo1 {
  */
 export interface SessionAttachParams {
   /**
-   * 请求 `Control` 但写租约被其他进程持有时，自动降级为只读 `Observe` 订阅而非报错。
+   * 请求 `Control` 但无法取得写租约时，自动降级为只读 `Observe` 订阅而非报错。
    */
   fallback_observe?: boolean;
   full_messages?: boolean;

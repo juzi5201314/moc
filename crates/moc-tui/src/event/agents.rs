@@ -11,6 +11,7 @@ use crate::protocol::AppEvent;
 use crate::protocol::EmbeddedConnection;
 use moc_protocol::ClientHandle;
 use moc_protocol::SessionLoadPageParams;
+use moc_protocol::methods::AgentStatus;
 
 /// 刷新代理面：名册与侧栏始终挂靠 [`App::agents_root_id`]（聚焦时是主会话）。
 pub(super) fn load_subagents(app: &App, connection: &EmbeddedConnection) {
@@ -136,6 +137,12 @@ pub(super) fn retry_agent_operation(app: &App, connection: &EmbeddedConnection, 
     });
 }
 
+fn archived_subagent(app: &App, session_id: &str) -> bool {
+    app.subagents
+        .get(session_id)
+        .is_some_and(|view| view.info.status == AgentStatus::Archived)
+}
+
 /// 聚焦进入或返回：按 `/resume` 同路加载目标会话。
 ///
 /// 聚焦期间另一侧的更新被忽略（见 `apply_update_and_refresh` 的代理面分支），
@@ -146,10 +153,11 @@ pub(super) fn load_focus(
     session_id: String,
     returning: bool,
 ) {
+    let read_only = archived_subagent(app, &session_id);
     let client = connection.client.clone();
     let events = app.events.clone();
     tokio::spawn(async move {
-        let _ = super::bootstrap::attach_and_notify(&client, &events, &session_id, false).await;
+        let _ = super::bootstrap::attach_and_notify(&client, &events, &session_id, read_only).await;
         let result = client
             .history_page(SessionLoadPageParams {
                 full_messages: true,
@@ -258,7 +266,9 @@ pub(super) fn apply_focus_loaded(
     let before_entry_id = page.entries.first().map(|entry| entry.id.clone());
     let cwd = page.session.cwd.clone();
     let todos = page.todos;
+    let read_only = archived_subagent(app, &page.session.id);
     app.switch_session(page.session, blocks);
+    app.read_only = read_only;
     super::bootstrap::detach_unused_subscriptions(app, connection);
     app.todos = todos;
     app.goal = page.goal;

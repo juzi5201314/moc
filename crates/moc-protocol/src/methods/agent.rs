@@ -17,6 +17,8 @@ pub enum AgentStatus {
     Stopped,
     Failed,
     Idle,
+    /// 仅能查看历史，不能唤醒、重试或重新作答。
+    Archived,
 }
 
 /// 子代理或会话进入可恢复挂起态的具体原因。

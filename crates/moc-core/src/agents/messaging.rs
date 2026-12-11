@@ -98,9 +98,6 @@ pub(crate) async fn message(
         return Err(invalid("from_user requires a specific subagent target"));
     }
     let peers = peers(&inner, &session_id).await?;
-    if peers.is_subagent() {
-        super::ensure_agent_not_retired(&inner, &peers.me.id).await?;
-    }
     // 调用方自己已被父会话回退孤立：它发出的一切消息都属于死时间线。
     if let Some(parent_id) = peers.me.parent_session_id.as_deref()
         && inner

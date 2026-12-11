@@ -21,7 +21,7 @@ fn live(status: AgentStatus, auto_recovering: bool) -> bool {
         || (status == AgentStatus::Suspended && auto_recovering)
 }
 
-/// 统一状态排序优先级：运行中 → 排队 → 挂起 → 失败 → 完成 → 空闲 → 已停止。
+/// 统一状态排序优先级：运行中 → 排队 → 挂起 → 失败 → 完成 → 空闲 → 已停止 → 已归档。
 pub fn status_rank(status: AgentStatus) -> u8 {
     match status {
         AgentStatus::Running => 0,
@@ -31,6 +31,7 @@ pub fn status_rank(status: AgentStatus) -> u8 {
         AgentStatus::Completed => 4,
         AgentStatus::Idle => 5,
         AgentStatus::Stopped => 6,
+        AgentStatus::Archived => 7,
     }
 }
 

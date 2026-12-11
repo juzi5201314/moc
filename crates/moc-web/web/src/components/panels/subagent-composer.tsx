@@ -1,5 +1,5 @@
 // 子代理消息输入框：侧面板与 Full View 共用，走 `agent/message`（`from_user: true`）
-// 实现运行中注入收件箱、空闲态唤醒新一轮，同时自动遵守父只读与 sidekick 门控。
+// 实现运行中注入收件箱、空闲态唤醒新一轮，并遵守只读、归档及 sidekick 门控。
 
 import { ArrowUpIcon, Loader2Icon, LockIcon, SquareIcon } from "lucide-react";
 import { useRef, useState } from "react";
@@ -44,12 +44,14 @@ export function SubagentComposer({
   const active = isSubagentActive(agentInfo?.status, childRunning);
   const statusStyle = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const actionLabel = active ? t("ag.inject") : t("ag.wake");
-  const isSidekick = agentInfo?.preset === "sidekick";
-  const blockedReason = parentReadOnly
-    ? t("ag.msg_readonly")
-    : isSidekick
-      ? t("ag.msg_sidekick")
-      : null;
+  let blockedReason: string | null = null;
+  if (agentInfo?.status === "archived") {
+    blockedReason = t("ag.msg_archived");
+  } else if (parentReadOnly) {
+    blockedReason = t("ag.msg_readonly");
+  } else if (agentInfo?.preset === "sidekick") {
+    blockedReason = t("ag.msg_sidekick");
+  }
 
   const stop = async () => {
     if (stopping) return;

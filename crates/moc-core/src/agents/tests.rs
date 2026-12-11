@@ -100,6 +100,135 @@ fn target(id: &str) -> SessionInfo {
 }
 
 #[tokio::test]
+async fn retired_actor_history_is_visible_but_not_replayed() {
+    use crate::session::entries::{AgentSessionMeta, SessionOrigin};
+    use moc_llm::{ContentPart, Message, Role, ToolCall, message_content};
+    use moc_protocol::methods::{
+        AgentList, AgentListParams, AgentMessage, AgentMessageParams, SessionAttach,
+        SessionAttachMode, SessionAttachParams, SessionAttachSnapshotPayload, SessionEngine,
+        SessionPermission, SessionReask, SessionReaskParams,
+    };
+    use moc_protocol::{RpcCallError, RpcErrorCode};
+
+    let h = support::Harness::new("http://127.0.0.1:1", "openai_chat", "").await;
+    let parent_id = h.session(SessionEngine::Standard).await;
+    let sessions = &h.core.inner.sessions;
+    sessions
+        .append_message(&parent_id, Message::user_text("旧版工作流会话"), None, None)
+        .await
+        .unwrap();
+    let actor_id = sessions
+        .create(
+            h.root.path().join("work"),
+            "test/gpt-test:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            Some("已归档角色"),
+            SessionOrigin::spawned(
+                &parent_id,
+                1,
+                Some(AgentSessionMeta {
+                    workflow_run: Some("run_old".into()),
+                    ..Default::default()
+                }),
+            ),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    for message in [
+        Message {
+            role: Role::Assistant,
+            content: message_content![ContentPart::ToolCall(ToolCall::new(
+                "call_ask",
+                "ask",
+                r#"{"questions":[{"id":"q","question":"选哪个？","options":[{"label":"A"},{"label":"B"}]}]}"#,
+            ))],
+        },
+        Message::tool_result("call_ask", "A", false),
+        Message::assistant_text("保留的后续回复"),
+    ] {
+        sessions
+            .append_message(&actor_id, message, None, None)
+            .await
+            .unwrap();
+    }
+    let transcript = sessions.get(&actor_id).await.unwrap().paths.transcript.clone();
+    let original = tokio::fs::read(&transcript).await.unwrap();
+    sessions.unload(&actor_id).await.unwrap();
+
+    let listed = h
+        .client
+        .call::<AgentList>(AgentListParams {
+            session_id: parent_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        listed.agents.as_slice(),
+        [agent] if agent.id == actor_id && agent.status == AgentStatus::Archived
+    ));
+
+    // 不先附着为观察者，直接请求重答也不能修改历史。
+    let reask = h
+        .client
+        .call::<SessionReask>(SessionReaskParams {
+            session_id: actor_id.clone(),
+            tool_call_id: "call_ask".into(),
+            max_entries: None,
+            omit_auxiliary: false,
+            auto_retry: true,
+        })
+        .await;
+    assert!(
+        tokio::fs::read(&transcript).await.unwrap() == original,
+        "重答不能改写归档转写"
+    );
+    assert!(matches!(
+        reask,
+        Err(RpcCallError::Rpc(error)) if error.code == RpcErrorCode::NotSupported.code()
+    ));
+    assert!(
+        h.client
+            .call::<AgentMessage>(AgentMessageParams {
+                session_id: parent_id,
+                target: actor_id.clone(),
+                message: "不能重新唤醒".into(),
+                from_user: true,
+            })
+            .await
+            .is_err()
+    );
+
+    let attached = h
+        .client
+        .call::<SessionAttach>(SessionAttachParams {
+            session_id: actor_id.clone(),
+            mode: SessionAttachMode::Control,
+            fallback_observe: true,
+            include_history: true,
+            max_entries: None,
+            max_message_bytes: None,
+            full_messages: false,
+            redo_page: None,
+            plan_page: None,
+        })
+        .await
+        .unwrap();
+    assert!(attached.read_only);
+    assert!(!sessions.holds_write_lease(&actor_id));
+    let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("应内联返回归档历史");
+    };
+    assert_eq!(
+        snapshot.history.unwrap().entries.last().unwrap().message.text(),
+        "保留的后续回复"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
 async fn completion_between_status_check_and_wait_is_not_lost() {
     let notify = Arc::new(Notify::new());
     let mut registry = AgentRegistry::default();

@@ -370,7 +370,7 @@ impl SessionTable {
     pub async fn delete(&self, session_id: &str) -> Result<(), CoreError> {
         let record = self.get(session_id).await?;
         let _prompt = record.try_prompt_lock()?;
-        self.ensure_write_lease(session_id, &record, "moc-core")
+        self.ensure_storage_lease(session_id, &record, "moc-core")
             .await?;
         self.delete_locked(session_id, &record).await
     }

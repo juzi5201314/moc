@@ -17,6 +17,19 @@ impl SessionTable {
         record: &Arc<SessionRecord>,
         frontend: &str,
     ) -> Result<(), CoreError> {
+        if record.retired_actor() {
+            return Err(CoreError::ArchivedActor);
+        }
+        self.ensure_storage_lease(session_id, record, frontend).await
+    }
+
+    /// 删除会话仍需持有磁盘租约，但不需要启用该会话的执行或编辑权限。
+    pub(crate) async fn ensure_storage_lease(
+        &self,
+        session_id: &str,
+        record: &Arc<SessionRecord>,
+        frontend: &str,
+    ) -> Result<(), CoreError> {
         if !self.locking {
             record.pinned.store(true, Ordering::Release);
             return Ok(());

@@ -847,7 +847,7 @@ pub(super) async fn session_delete(
     let runtime = core.inner.runtime(&params.session_id).await;
     core.inner
         .sessions
-        .ensure_write_lease(&params.session_id, &record, "moc-core")
+        .ensure_storage_lease(&params.session_id, &record, "moc-core")
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     let state = record.state.lock().await.metadata();

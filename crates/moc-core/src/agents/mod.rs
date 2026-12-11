@@ -150,17 +150,6 @@ fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::Config(format!("INVALID_PARAMS: {}", message.into()))
 }
 
-/// 旧版编排角色只能查看历史，不得当作普通子代理重新执行。
-async fn ensure_agent_not_retired(inner: &CoreInner, id: &str) -> Result<(), CoreError> {
-    let record = inner.sessions.get(id).await?;
-    if record.state.lock().await.retired_actor() {
-        return Err(CoreError::Session(
-            moc_i18n::t!("core.err.archived_actor_no_prompt").into_owned(),
-        ));
-    }
-    Ok(())
-}
-
 fn validate_text(value: &str, label: &str) -> Result<String, CoreError> {
     let value = value.trim();
     if value.is_empty() {
@@ -184,13 +173,10 @@ async fn parent_snapshot(
     parent_id: &str,
 ) -> Result<crate::session::state::SessionState, CoreError> {
     let record = inner.sessions.get(parent_id).await?;
-    let state = record.state.lock().await;
-    if state.retired_actor() {
-        return Err(CoreError::Session(
-            moc_i18n::t!("core.err.archived_actor_no_prompt").into_owned(),
-        ));
+    if record.retired_actor() {
+        return Err(CoreError::ArchivedActor);
     }
-    Ok(state.clone())
+    Ok(record.state.lock().await.clone())
 }
 
 mod spawn;

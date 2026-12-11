@@ -64,6 +64,7 @@ pub mod status {
     pub const STOPPED: &str = "stopped";
     pub const FAILED: &str = "failed";
     pub const IDLE: &str = "idle";
+    pub const ARCHIVED: &str = "archived";
     pub const CANCELLED: &str = "cancelled";
     pub const DENIED: &str = "denied";
     pub const NOT_RUN: &str = "not run";

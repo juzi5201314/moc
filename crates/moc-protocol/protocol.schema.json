@@ -436,6 +436,11 @@
           "const": "suspended",
           "description": "上游瞬态故障重试耗尽（或等待的子代理全部挂起）后的可恢复挂起态。",
           "type": "string"
+        },
+        {
+          "const": "archived",
+          "description": "仅能查看历史，不能唤醒、重试或重新作答。",
+          "type": "string"
         }
       ]
     },
@@ -6885,7 +6890,7 @@
       "properties": {
         "fallback_observe": {
           "default": false,
-          "description": "请求 `Control` 但写租约被其他进程持有时，自动降级为只读 `Observe` 订阅而非报错。",
+          "description": "请求 `Control` 但无法取得写租约时，自动降级为只读 `Observe` 订阅而非报错。",
           "type": "boolean"
         },
         "full_messages": {

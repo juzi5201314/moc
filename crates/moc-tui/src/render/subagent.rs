@@ -21,6 +21,7 @@ pub(crate) fn status_glyph(
         AgentStatus::Completed | AgentStatus::Idle => ("✓", theme.accent_success),
         AgentStatus::Failed => ("✘", theme.accent_error),
         AgentStatus::Stopped => ("■", theme.gray),
+        AgentStatus::Archived => ("○", theme.gray),
     }
 }
 

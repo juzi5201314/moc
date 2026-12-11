@@ -724,6 +724,31 @@ function ToolArtifactIcon({ kind, uri }: { kind: VisualArtifactKind; uri: string
   }
 }
 
+function ReaskAction({ sessionId, toolCallId }: { sessionId: string; toolCallId: string }) {
+  const t = useT();
+  const readOnly = useTranscript((state) => state.bySession[sessionId]?.readOnly === true);
+  const [reasking, setReasking] = useState(false);
+  if (readOnly) return null;
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      disabled={reasking}
+      className="h-auto rounded px-1 text-2xs text-brand hover:bg-brand/10 hover:text-brand"
+      onClick={(event) => {
+        event.stopPropagation();
+        if (reasking) return;
+        setReasking(true);
+        void reanswerAsk(sessionId, toolCallId).finally(() => setReasking(false));
+      }}
+    >
+      {t("act.reask")}
+    </Button>
+  );
+}
+
 function ToolRow({
   tool,
   axis,
@@ -878,12 +903,6 @@ function ToolRow({
   };
   // 已收场的提问可以重答：core 截回未回答状态后按原参数重放提问卡片。
   const canReask = tool.name === "ask" && !tool.preview && tool.status !== "running";
-  const [reasking, setReasking] = useState(false);
-  const reask = () => {
-    if (reasking) return;
-    setReasking(true);
-    void reanswerAsk(sessionId, tool.toolCallId).finally(() => setReasking(false));
-  };
   const headerAction = canBackground ? (
     <Button
       type="button"
@@ -898,19 +917,7 @@ function ToolRow({
       {t("act.to_bg")}
     </Button>
   ) : canReask ? (
-    <Button
-      type="button"
-      variant="ghost"
-      size="xs"
-      disabled={reasking}
-      className="h-auto rounded px-1 text-2xs text-brand hover:bg-brand/10 hover:text-brand"
-      onClick={(event) => {
-        event.stopPropagation();
-        reask();
-      }}
-    >
-      {t("act.reask")}
-    </Button>
+    <ReaskAction sessionId={sessionId} toolCallId={tool.toolCallId} />
   ) : undefined;
   const isFileTool = tool.name === "read" || tool.name === "edit" || tool.name === "write";
   const isToolActive =

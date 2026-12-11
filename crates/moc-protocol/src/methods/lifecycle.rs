@@ -373,7 +373,7 @@ pub struct SessionAttachParams {
     pub session_id: String,
     #[serde(default)]
     pub mode: SessionAttachMode,
-    /// 请求 `Control` 但写租约被其他进程持有时，自动降级为只读 `Observe` 订阅而非报错。
+    /// 请求 `Control` 但无法取得写租约时，自动降级为只读 `Observe` 订阅而非报错。
     #[serde(default)]
     pub fallback_observe: bool,
     /// 是否包含同一时点的历史页；`false` 仅获取运行态投影并建立订阅。

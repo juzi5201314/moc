@@ -172,7 +172,7 @@ pub(super) fn wait_agent_tool_rows(
             AgentStatus::Completed => ("◆", theme.accent_tool),
             AgentStatus::Stopped => ("◼", theme.gray_dim),
             AgentStatus::Failed => ("✘", theme.accent_error),
-            AgentStatus::Idle => ("○", theme.gray_dim),
+            AgentStatus::Idle | AgentStatus::Archived => ("○", theme.gray_dim),
         };
         let label = if status == AgentStatus::Suspended {
             crate::subagent::format_agent_status(

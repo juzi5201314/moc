@@ -35,7 +35,7 @@ pub(crate) fn to_rpc(error: CoreError) -> RpcError {
     ) || message.contains("INVALID_PARAMS")
     {
         RpcErrorCode::InvalidParams
-    } else if message.contains("NotSupported") {
+    } else if matches!(error, CoreError::ArchivedActor) || message.contains("NotSupported") {
         RpcErrorCode::NotSupported
     } else if matches!(error, CoreError::Cancelled) {
         RpcErrorCode::RequestCancelled

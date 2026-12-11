@@ -111,10 +111,8 @@ pub(crate) async fn run_prompt_with_lock(
     prompt_lock: tokio::sync::OwnedMutexGuard<()>,
     run: PromptRun,
 ) -> Result<PromptResult, RpcError> {
-    if record.state.lock().await.retired_actor() {
-        return Err(to_rpc(crate::CoreError::Session(
-            moc_i18n::t!("core.err.archived_actor_no_prompt").into_owned(),
-        )));
+    if record.retired_actor() {
+        return Err(to_rpc(crate::CoreError::ArchivedActor));
     }
     let session_id = params.session_id.clone();
     let op_kind = if run == PromptRun::Retry {

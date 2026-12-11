@@ -889,6 +889,7 @@ pub(crate) fn agent_status_label(status: moc_protocol::methods::AgentStatus) -> 
         AgentStatus::Stopped => labels::status::STOPPED,
         AgentStatus::Failed => labels::status::FAILED,
         AgentStatus::Idle => labels::status::IDLE,
+        AgentStatus::Archived => labels::status::ARCHIVED,
     }
 }
 

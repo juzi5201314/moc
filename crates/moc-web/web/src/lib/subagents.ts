@@ -12,6 +12,7 @@ export const AGENT_STATUS_STYLE: Record<AgentStatus, { label: MsgKey; dot: strin
     completed: { label: "ag.completed", dot: "bg-success", tone: "text-success" },
     stopped: { label: "ag.stopped", dot: "bg-text-tertiary", tone: "text-text-tertiary" },
     failed: { label: "ag.failed", dot: "bg-destructive", tone: "text-destructive" },
+    archived: { label: "ag.archived", dot: "bg-text-tertiary", tone: "text-text-tertiary" },
   };
 
 const STATUS_RANK: Record<AgentStatus, number> = {
@@ -22,6 +23,7 @@ const STATUS_RANK: Record<AgentStatus, number> = {
   completed: 4,
   idle: 5,
   stopped: 6,
+  archived: 7,
 };
 
 export function isSubagentActive(status?: AgentStatus, running?: boolean): boolean {
@@ -86,7 +88,7 @@ export function formatAgentStatusLabel(
   return translate(AGENT_STATUS_STYLE[info.status].label);
 }
 
-/** 按运行态优先（Running → Queued → Suspended → Failed → Completed → Idle → Stopped），同态按更新时间倒序。 */
+/** 按运行态优先，归档项排在最后，同态按更新时间倒序。 */
 export function sortSubagents(agents: Iterable<AgentInfo>): AgentInfo[] {
   return [...agents].sort(
     (left, right) =>

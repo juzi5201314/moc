@@ -12,6 +12,8 @@ pub enum CoreError {
     Config(String),
     /// 会话状态或持久化操作失败。
     Session(String),
+    /// 已归档的编排子会话只能读取历史。
+    ArchivedActor,
     /// 本地 I/O 失败。
     Io(io::Error),
     /// 上游模型调用失败。
@@ -33,6 +35,7 @@ impl std::fmt::Display for CoreError {
         match self {
             Self::Config(text) => write!(f, "{}{text}", t!("core.err.prefix_config")),
             Self::Session(text) => write!(f, "{}{text}", t!("core.err.prefix_session")),
+            Self::ArchivedActor => f.write_str(t!("core.err.archived_actor_no_prompt").as_ref()),
             Self::Io(error) => error.fmt(f),
             Self::Llm(error) => error.fmt(f),
             Self::Tool(text) => write!(f, "{}{text}", t!("core.err.prefix_tool")),

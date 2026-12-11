@@ -130,6 +130,11 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
+    /// 编排角色身份在会话头中冻结，取写租约前无需读取可变状态。
+    pub(crate) fn retired_actor(&self) -> bool {
+        matches!(&self.header, Entry::Header { agent: Some(agent), .. } if agent.retired_actor())
+    }
+
     #[cfg(test)]
     pub(crate) fn write_lease(&self) -> Option<Arc<lock::SessionLockGuard>> {
         self.lease.lock().clone()
