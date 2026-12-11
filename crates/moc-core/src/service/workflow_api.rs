@@ -57,10 +57,21 @@ pub(super) async fn session_workflow_activate(
             .await
             .map_err(to_rpc)?;
     }
+    // 激活位只控制可见性，模型看不到；`/workflow <任务>` 只发任务原文时，工具描述
+    // “仅当用户要求 workflow 时调用”会让模型直接自己做。每次激活都把用户意图写进通知。
+    record
+        .state
+        .lock()
+        .await
+        .notices
+        .push(crate::session::state::SessionNotice::new(WORKFLOW_INTENT_NOTICE.into()));
     // 预热 run 目录的 interrupted 标记（首次激活即建管理器）。
     let _ = workflow_manager(&core.inner, &record).await;
     Ok(record.state.lock().await.session.clone())
 }
+
+/// 用户执行 `/workflow` 后送达模型的意图说明。
+pub(crate) const WORKFLOW_INTENT_NOTICE: &str = "The user ran /workflow: workflows are now active in this session and the user wants their next request carried out as a workflow. Load the `workflow-authoring` skill, then author the script and submit it with `create_workflow` (it asks the user for approval and runs in the background).";
 
 pub(super) async fn session_workflow_approve(
     core: &Core,

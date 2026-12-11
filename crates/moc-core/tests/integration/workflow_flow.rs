@@ -501,6 +501,44 @@ async fn zero_leak_first_request_byte_identical() {
     );
 }
 
+/// `/workflow <任务>` 只发送任务原文：激活必须把“用户要用 workflow”的意图送到模型上下文。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn activation_tells_model_the_user_wants_a_workflow() {
+    if !require_moc_bin() {
+        return;
+    }
+    let upstream = MockServer::builder().start().await;
+    let captured: Captures = Default::default();
+    let cap = Arc::clone(&captured);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).expect("JSON");
+            cap.lock().push(body);
+            ResponseTemplate::new(200)
+                .set_body_raw(support::text_stream("hi"), "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let harness = Harness::with_ask_support(&upstream.uri(), "openai_chat", "").await;
+    let session = harness.session(SessionEngine::Standard).await;
+    harness
+        .client
+        .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
+            session_id: session.clone(),
+        })
+        .await
+        .expect("激活");
+    harness.prompt(&session, "重构 auth 模块").await;
+    let first = serde_json::to_string(&captured.lock()[0]["messages"]).unwrap();
+    assert!(first.contains("The user ran /workflow"), "{first}");
+    // 通知一次性：后续普通提示不再重复注入。
+    harness.prompt(&session, "另一个问题").await;
+    let second = serde_json::to_string(&captured.lock()[1]["messages"]).unwrap();
+    assert_eq!(second.matches("The user ran /workflow").count(), 1);
+    harness.close().await;
+}
+
 /// 激活会话的 spawn_agent 子代理：其请求不含任何 workflow 工具。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn subagent_requests_carry_no_workflow_tools() {
