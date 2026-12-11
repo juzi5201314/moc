@@ -256,10 +256,13 @@ impl AmendWorkflowTool {
         ) {
             (Some(script), _) => script.to_string(),
             (None, Some(path)) => read_script(ctx, path)?,
-            // 无 script/path：复用前驱草稿（豁免 skill gate——脚本已定稿）。
-            (None, None) => std::fs::read_to_string(prior_dir.join("script.ts")).map_err(|e| {
-                ToolError::new("E_ARGS", format!("predecessor draft unreadable: {e}"))
-            })?,
+            // 无 script/path：复用前驱草稿（无草稿的旧 run 退回已批准脚本）；豁免 skill gate——
+            // 提交仍要经过审批。
+            (None, None) => std::fs::read_to_string(prior_dir.join("draft.ts"))
+                .or_else(|_| std::fs::read_to_string(prior_dir.join("script.ts")))
+                .map_err(|e| {
+                    ToolError::new("E_ARGS", format!("predecessor draft unreadable: {e}"))
+                })?,
         };
         if args.get("script").is_some() || args.get("path").is_some() {
             skill_gate(ctx)?;
@@ -884,6 +887,7 @@ async fn launch_flow(
             .map(str::to_string),
         session_model: Some(session_model),
         resumed_from: resumed_from.clone(),
+        script_hash: Some(super::script_digest(&source)),
         mode: mode.into(),
         created_at_ms: crate::session::store::now_ms(),
         finished_at_ms: None,
@@ -910,11 +914,17 @@ async fn launch_flow(
         .launch(meta, compiled, capabilities, cwd, policy, cancel)
         .await
         .map_err(tool_err)?;
+    // script.ts 是已批准脚本（resume 依据，哈希校验）；修改只在 draft.ts 上进行。
+    let run_dir = manager.run_dir(&run_id).map_err(tool_err)?;
+    let draft = run_dir.join("draft.ts");
+    if let Err(error) = std::fs::write(&draft, &source) {
+        tracing::warn!(run_id = %run_id, %error, "workflow 草稿写入失败");
+    }
     wf_outcome(json!({
         "run_id": run_id,
-        "draft": manager.run_dir(&run_id).map_err(tool_err)?.join("script.ts").display().to_string(),
+        "draft": draft.display().to_string(),
         "status": "running",
-        "note": "edit the draft and resubmit with `path` to revise",
+        "note": "to revise, edit the draft and submit it with amend_workflow(run_id, path=draft); the approved script.ts is read-only and is what resume replays",
     }))
 }
 

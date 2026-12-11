@@ -2,7 +2,8 @@
 //!
 //! 一个 run = 一个 `moc --workflow-worker` 子进程（NDJSON 帧）+ 内存中的确定性
 //! [`Engine`] + 一组 driver 副作用。run 目录 `<sidecar>/workflows/<run_id>/`：
-//! `run.json` 元数据、`journal.jsonl`（每条 fsync）、`script.ts` 草稿、`artifacts/`。
+//! `run.json` 元数据、`journal.jsonl`（每条 fsync）、`script.ts` 已批准脚本（resume 依据，
+//! 哈希记在 run.json）、`draft.ts` 供修改后经 amend 重新提交的草稿、`artifacts/`。
 //! 取得会话写租约后首次访问时，将残留的 `running` run 标为 `stopped(interrupted)`。
 
 mod driver;
@@ -107,6 +108,9 @@ pub(crate) struct RunMeta {
     pub session_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    /// 已批准 `script.ts` 的 SHA-256；resume 拒绝与之不符的脚本（旧 run 无此字段则不校验）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_hash: Option<String>,
     #[serde(default)]
     pub mode: String,
     #[serde(default)]
@@ -283,6 +287,15 @@ fn valid_run_id(run_id: &str) -> bool {
         && run_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// 已批准脚本的 SHA-256（十六进制）。
+pub(crate) fn script_digest(source: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(source.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// 终态 → meta 字段投影（status/stop_reason/result/error/finished_at_ms）；

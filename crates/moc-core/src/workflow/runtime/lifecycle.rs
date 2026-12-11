@@ -429,8 +429,8 @@ impl WorkflowManager {
         );
     }
 
-    /// resume 准备：只允许 stopped run；读草稿编译；改过的草稿不得引入
-    /// 审批命令集之外的 world.run（否则绕过命令集审批）。
+    /// resume 准备：只允许 stopped run；重放的必须是当初批准的 `script.ts`（哈希校验）。
+    /// 改脚本走 amend（重新审批）；无哈希的旧 run 至少不得引入审批命令集之外的 world.run。
     pub fn prepare_resume(&self, run_id: &str) -> Result<(RunMeta, CompiledWorkflow), CoreError> {
         let dir = self.run_dir(run_id)?;
         let mut meta = read_run_meta(&dir)?;
@@ -441,7 +441,14 @@ impl WorkflowManager {
             )));
         }
         let source = std::fs::read_to_string(dir.join("script.ts"))
-            .map_err(|e| CoreError::Session(format!("draft unreadable: {e}")))?;
+            .map_err(|e| CoreError::Session(format!("approved script unreadable: {e}")))?;
+        if let Some(expected) = &meta.script_hash
+            && *expected != super::script_digest(&source)
+        {
+            return Err(CoreError::Session(format!(
+                "script.ts of run {run_id} no longer matches the approved script; resume only replays the approved script (submit changes with amend_workflow)"
+            )));
+        }
         let compiled = crate::workflow::compile::compile(
             &source,
             &crate::workflow::compile::CompileOptions::default(),

@@ -381,6 +381,7 @@ fn resolve_actor_model_ordering() {
         created_at_ms: 0,
         finished_at_ms: None,
         resumed_from: None,
+        script_hash: None,
         args: Value::Null,
         commands: vec![],
         role_models: role_models

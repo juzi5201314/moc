@@ -1446,7 +1446,7 @@ async fn resume_replays_completed_ask_without_requests() {
     harness.close().await;
 }
 
-/// resume 前篡改 script.ts 的 ask 指令 → errored(InputHashMismatch)。
+/// resume 只重放已批准脚本：改 draft.ts 不影响 resume；篡改 script.ts 则 resume 被拒。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn resume_tampered_script_errors_hash_mismatch() {
     if !require_moc_bin() {
@@ -1459,41 +1459,37 @@ async fn resume_tampered_script_errors_hash_mismatch() {
     let session = harness.session(SessionEngine::Standard).await;
     let (run_id, status) = drive_run(&harness, &session, "go").await;
     assert_eq!(status, WorkflowRunStatus::Completed);
+    let run_dir = run_dir_of(&harness, &session, &run_id);
+    let resume = || async {
+        harness
+            .client
+            .call::<SessionWorkflowResume>(SessionWorkflowRunParams {
+                session_id: session.clone(),
+                run_id: run_id.clone(),
+            })
+            .await
+    };
 
-    // 篡改：ask 指令 "step one" → "step CHANGED"（同一 site 不同输入）。
-    let script_path = run_dir_of(&harness, &session, &run_id).join("script.ts");
+    // 改草稿（工具提示模型编辑的文件）：resume 仍重放已批准脚本并正常完成。
+    let draft_path = run_dir.join("draft.ts");
+    let draft = std::fs::read_to_string(&draft_path).expect("draft.ts 存在");
+    std::fs::write(&draft_path, draft.replace("step one", "step CHANGED")).unwrap();
+    mark_run_stopped(&run_dir);
+    let mut events = harness.events.subscribe();
+    resume().await.expect("改草稿后 resume 仍可发出");
+    let (_id, status2) = wait_terminal(&mut events).await;
+    assert_eq!(status2, WorkflowRunStatus::Completed, "resume 不读草稿");
+
+    // 篡改已批准脚本：resume 直接拒绝，未经审批的代码不会运行。
+    let script_path = run_dir.join("script.ts");
     let script = std::fs::read_to_string(&script_path).expect("script.ts 存在");
     assert!(script.contains("step one"));
     std::fs::write(&script_path, script.replace("step one", "step CHANGED")).unwrap();
-    mark_run_stopped(&run_dir_of(&harness, &session, &run_id));
-
-    harness
-        .client
-        .call::<SessionWorkflowResume>(SessionWorkflowRunParams {
-            session_id: session.clone(),
-            run_id: run_id.clone(),
-        })
-        .await
-        .expect("resume 发出");
-    let mut events = harness.events.subscribe();
-    let (_id, status2) = wait_terminal(&mut events).await;
-    assert_eq!(
-        status2,
-        WorkflowRunStatus::Errored,
-        "篡改脚本 resume 应 errored"
-    );
-    let meta = harness
-        .client
-        .call::<SessionWorkflowRun>(SessionWorkflowRunParams {
-            session_id: session.clone(),
-            run_id: run_id.clone(),
-        })
-        .await
-        .expect("snapshot");
-    let dump = serde_json::to_string(&meta).unwrap_or_default();
+    mark_run_stopped(&run_dir);
+    let error = resume().await.expect_err("篡改后的脚本不得 resume");
     assert!(
-        dump.contains("different input than recorded"),
-        "应报 InputHashMismatch 语义：{dump}"
+        error.to_string().contains("no longer matches the approved script"),
+        "{error}"
     );
     harness.close().await;
 }
