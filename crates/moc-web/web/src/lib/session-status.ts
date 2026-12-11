@@ -57,7 +57,7 @@ export type ResolvedSessionStatus = {
   label: string;
   /** 悬停 Tooltip 补充信息（如报错首行、多待办数量、持锁进程等）。 */
   detail?: string;
-  /** 当前终态指纹；供「标为已完成 / 标为 Todo」精确消隐旧异常，新失败自动重新显现。 */
+  /** 当前终态指纹；已读或手动消隐只作用于当次异常。 */
   outcomeKey?: string;
   /** 用户是否手动标记了蓝色 Todo。 */
   isTodo: boolean;
@@ -98,7 +98,7 @@ export type ResolveSessionStatusInput = {
   translate?: typeof defaultTranslate;
 };
 
-/** 为终态异常/工作流报错生成稳定指纹；同一次错误被「标为已完成」后不再重复打扰。 */
+/** 为终态异常/工作流报错生成指纹，区分同一次异常与新失败。 */
 export function outcomeKeyOf(summary?: SessionStatusSummary | null): string | undefined {
   if (!summary) return undefined;
   const outcome = summary.last_outcome;

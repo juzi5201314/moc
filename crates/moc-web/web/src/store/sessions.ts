@@ -154,7 +154,8 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     });
     const listed = list.find((session) => session.id === summary.session_id);
     const known = listed ?? extra[summary.session_id];
-    if (summary.state === "running") {
+    // 旁路活动可能保留原终态，不应因此重新提醒已经看过的失败。
+    if (summary.state === "running" && !summary.last_outcome && !summary.workflow_errored) {
       useSessionMeta.getState().clearDismissedOutcome(summary.session_id);
     }
     recordWorkFinished(known, existing, summary);

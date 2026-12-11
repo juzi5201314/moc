@@ -233,7 +233,7 @@ export type SessionMetaState = {
   unread: UnreadMap;
   /** 用户手动标记为蓝色 Todo（后续待跟进）的会话 ID 集合。 */
   todos: TodoMap;
-  /** 用户通过「标为已完成」或「标为 Todo」手动确认消隐的异常终态指纹（sessionId -> outcomeKey）。 */
+  /** 已读或通过「标为已完成 / Todo」消隐的终态指纹（sessionId -> outcomeKey）。 */
   dismissedOutcomes: DismissedOutcomeMap;
   /** 用户手动排过序的工作区 cwd 顺序；未记录的工作区追加到末尾。 */
   workspaceOrder: string[];
@@ -255,12 +255,13 @@ export type SessionMetaState = {
   ) => void;
   resetWorkspaceOrder: () => void;
   markUnread: (sessionId: string) => void;
-  markRead: (sessionId: string) => void;
+  /** 清除未读，并消隐已查看的这一次异常终态，不改变手动 Todo。 */
+  markRead: (sessionId: string, outcomeKey?: string) => void;
   /** 将会话手动设为蓝色 Todo 状态；若传入当前终态指纹则同时消隐旧异常提示。 */
   markTodo: (sessionId: string, outcomeKey?: string | null) => void;
   /** 将会话手动标为已完成：清除 Todo、未读，并消隐当前终态指纹（新一轮出错会重新显现）。 */
   markDone: (sessionId: string, outcomeKey?: string | null) => void;
-  /** 会话发起新一轮操作时清理旧的已消隐终态指纹。 */
+  /** 新一轮运行已替换旧终态时，清理旧的已消隐指纹。 */
   clearDismissedOutcome: (sessionId: string) => void;
   removeSession: (sessionId: string) => void;
   /** 按传入顺序纳入新发现的顶层会话及其目录，保持已记录条目的相对顺序。 */
@@ -272,6 +273,25 @@ export type SessionMetaState = {
   /** 用服务端权威存活会话集做 GC 裁剪，清理已删除或迁移目录的陈旧记录。 */
   prune: (liveCwdById: ReadonlyMap<string, string>) => void;
 };
+
+function persistReadPatch(
+  { unread, dismissedOutcomes }: SessionMetaState,
+  sessionId: string,
+  outcomeKey?: string | null,
+): Partial<SessionMetaState> {
+  const patch: Partial<SessionMetaState> = {};
+  if (unread[sessionId]) {
+    const { [sessionId]: _removed, ...nextUnread } = unread;
+    persistUnread(nextUnread);
+    patch.unread = nextUnread;
+  }
+  if (outcomeKey && dismissedOutcomes[sessionId] !== outcomeKey) {
+    const nextDismissed = { ...dismissedOutcomes, [sessionId]: outcomeKey };
+    persistDismissedOutcomes(nextDismissed);
+    patch.dismissedOutcomes = nextDismissed;
+  }
+  return patch;
+}
 
 export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   orderByCwd: loadOrder(),
@@ -363,61 +383,34 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     set({ unread });
   },
 
-  markRead: (sessionId) => {
-    if (!sessionId) return;
-    const current = get().unread;
-    if (!current[sessionId]) return;
-    const { [sessionId]: _removed, ...unread } = current;
-    persistUnread(unread);
-    set({ unread });
+  markRead: (sessionId, outcomeKey) => {
+    if (!sessionId || sessionId === "draft-session") return;
+    const patch = persistReadPatch(get(), sessionId, outcomeKey);
+    if (patch.unread || patch.dismissedOutcomes) set(patch);
   },
 
   markTodo: (sessionId, outcomeKey) => {
     if (!sessionId || sessionId === "draft-session") return;
-    const { todos, unread, dismissedOutcomes } = get();
-    const patch: Partial<SessionMetaState> = {};
+    const state = get();
+    const patch = persistReadPatch(state, sessionId, outcomeKey);
+    const { todos } = state;
     if (!todos[sessionId]) {
       const nextTodos: TodoMap = { ...todos, [sessionId]: true };
       persistTodos(nextTodos);
       patch.todos = nextTodos;
-    }
-    if (unread[sessionId]) {
-      const { [sessionId]: _removed, ...nextUnread } = unread;
-      persistUnread(nextUnread);
-      patch.unread = nextUnread;
-    }
-    if (outcomeKey && dismissedOutcomes[sessionId] !== outcomeKey) {
-      const nextDismissed: DismissedOutcomeMap = {
-        ...dismissedOutcomes,
-        [sessionId]: outcomeKey,
-      };
-      persistDismissedOutcomes(nextDismissed);
-      patch.dismissedOutcomes = nextDismissed;
     }
     if (patch.todos || patch.unread || patch.dismissedOutcomes) set(patch);
   },
 
   markDone: (sessionId, outcomeKey) => {
     if (!sessionId || sessionId === "draft-session") return;
-    const { todos, unread, dismissedOutcomes } = get();
-    const patch: Partial<SessionMetaState> = {};
+    const state = get();
+    const patch = persistReadPatch(state, sessionId, outcomeKey);
+    const { todos } = state;
     if (todos[sessionId]) {
       const { [sessionId]: _removed, ...nextTodos } = todos;
       persistTodos(nextTodos);
       patch.todos = nextTodos;
-    }
-    if (unread[sessionId]) {
-      const { [sessionId]: _removed, ...nextUnread } = unread;
-      persistUnread(nextUnread);
-      patch.unread = nextUnread;
-    }
-    if (outcomeKey && dismissedOutcomes[sessionId] !== outcomeKey) {
-      const nextDismissed: DismissedOutcomeMap = {
-        ...dismissedOutcomes,
-        [sessionId]: outcomeKey,
-      };
-      persistDismissedOutcomes(nextDismissed);
-      patch.dismissedOutcomes = nextDismissed;
     }
     if (patch.todos || patch.unread || patch.dismissedOutcomes) set(patch);
   },
@@ -530,7 +523,7 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   },
 }));
 
-// 同浏览器多标签页同步：其他标签改动排序、未读或手动 Todo/Done 标记时立即跟进。
+// 同浏览器多标签页同步：跟进其他标签中的排序、已读与手动 Todo/Done 标记。
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key === SESSION_ORDER_KEY) {

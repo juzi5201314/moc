@@ -27,13 +27,12 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkflowApprovalDialog } from "@/components/workflow/workflow-approval-dialog";
 import { useRoute } from "@/lib/route";
-import { useDocumentStatusSync } from "@/lib/session-alerts";
+import { useSessionAlertSync } from "@/lib/session-alerts";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import { useThemeSync } from "@/lib/theme";
 import { rpc } from "@/protocol/client";
 import { createQuickSession, loadReadOnlySession } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
-import { useSessionMeta } from "@/store/session-meta";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
@@ -50,7 +49,7 @@ const EMPTY_FOCUS_STACK: readonly string[] = [];
 export function App() {
   useThemeSync();
   useGlobalShortcuts();
-  useDocumentStatusSync();
+  useSessionAlertSync();
   // files store 只读 cwd，避免 store 间循环依赖。
 
   const route = useRoute();
@@ -89,12 +88,6 @@ export function App() {
   useEffect(() => {
     if (!active && needsDraft) createQuickSession();
   }, [active, needsDraft]);
-
-  useEffect(() => {
-    if (route === "agent" && active && active !== "draft-session") {
-      useSessionMeta.getState().markRead(active);
-    }
-  }, [route, active]);
 
   useEffect(() => {
     if (focusedAgentId) {

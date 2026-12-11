@@ -43,6 +43,7 @@ export function useGlobalSessionSummary(): {
   summary: StatusBucketSummary;
   backgroundSummary: StatusBucketSummary;
   activeSession: SessionInfo | undefined;
+  activeAbnormalOutcomeKey: string | undefined;
 } {
   const translate = useT();
   const list = useSessions((state) => state.list);
@@ -94,10 +95,10 @@ export function useGlobalSessionSummary(): {
     const allResolved: ResolvedSessionStatus[] = [];
     const bgResolved: ResolvedSessionStatus[] = [];
     let activeSession: SessionInfo | undefined;
+    let activeAbnormalOutcomeKey: string | undefined;
 
     for (const session of sessions) {
       const isActive = session.id === active;
-      if (isActive) activeSession = session;
       const resolved = resolveSessionStatus({
         session,
         summary: statuses[session.id],
@@ -120,13 +121,19 @@ export function useGlobalSessionSummary(): {
         translate,
       });
       allResolved.push(resolved);
-      if (!isActive) bgResolved.push(resolved);
+      if (isActive) {
+        activeSession = session;
+        if (resolved.isAbnormal) activeAbnormalOutcomeKey = resolved.outcomeKey;
+      } else {
+        bgResolved.push(resolved);
+      }
     }
 
     return {
       summary: summarizeStatuses(allResolved, translate),
       backgroundSummary: summarizeStatuses(bgResolved, translate),
       activeSession,
+      activeAbnormalOutcomeKey,
     };
   }, [
     list,
@@ -148,11 +155,24 @@ export function useGlobalSessionSummary(): {
   ]);
 }
 
-/** 同步浏览器标签页标题与动态 SVG Favicon 状态角标（挂载于根 App）。 */
-export function useDocumentStatusSync(): void {
+/** 在根 App 同步前台会话已读状态，以及浏览器标题与 Favicon 提醒。 */
+export function useSessionAlertSync(): void {
   const translate = useT();
   const route = useRoute();
-  const { summary, activeSession } = useGlobalSessionSummary();
+  const { summary, activeSession, activeAbnormalOutcomeKey } = useGlobalSessionSummary();
+  const viewedSessionId = route === "agent" ? activeSession?.id : undefined;
+
+  useEffect(() => {
+    if (!viewedSessionId) return;
+    const markViewed = () => {
+      if (!document.hidden) {
+        useSessionMeta.getState().markRead(viewedSessionId, activeAbnormalOutcomeKey);
+      }
+    };
+    markViewed();
+    document.addEventListener("visibilitychange", markViewed);
+    return () => document.removeEventListener("visibilitychange", markViewed);
+  }, [viewedSessionId, activeAbnormalOutcomeKey]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;

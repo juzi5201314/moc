@@ -1,20 +1,39 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AppRail } from "@/components/layout/app-rail";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
-import { useDocumentStatusSync } from "@/lib/session-alerts";
+import { useSessionAlertSync } from "@/lib/session-alerts";
 import {
   notifyStatusTransition,
   resetAlertDedupeForTest,
   setAlertOpenSessionHandler,
 } from "@/lib/session-notify";
-import type { SessionInfo } from "@/protocol/types";
+import type { SessionInfo, SessionStatusSummary } from "@/protocol/types";
 import { usePrefs } from "@/store/prefs";
-import { useSessionMeta } from "@/store/session-meta";
+import { SESSION_DISMISSED_OUTCOME_KEY, useSessionMeta } from "@/store/session-meta";
 import { useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 
+vi.mock("@/lib/use-narrow", () => ({ useNarrow: () => false }));
+
+const alertSession: SessionInfo = {
+  id: "s-alert",
+  title: "部署任务",
+  cwd: "/repo/moc",
+  model: "p/m",
+  engine: "standard",
+  autonomy: "default",
+  permission: "workspace",
+  plan_active: false,
+  fast_mode: false,
+  engine_locked: false,
+  created_at_ms: 1,
+  updated_at_ms: 1,
+};
+
 function SyncHarness() {
-  useDocumentStatusSync();
+  useSessionAlertSync();
   return null;
 }
 
@@ -31,6 +50,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  localStorage.removeItem(SESSION_DISMISSED_OUTCOME_KEY);
   document.title = originalTitle;
   for (const el of document.querySelectorAll('link[rel="icon"]')) {
     el.remove();
@@ -59,21 +80,7 @@ it("根据全局会话状态同步浏览器标题前缀与动态 Favicon 角标"
   link.setAttribute("href", "/favicon.svg");
   document.head.appendChild(link);
 
-  const session: SessionInfo = {
-    id: "s-alert",
-    title: "部署任务",
-    cwd: "/repo/moc",
-    model: "p/m",
-    engine: "standard",
-    autonomy: "default",
-    permission: "workspace",
-    plan_active: false,
-    fast_mode: false,
-    engine_locked: false,
-    created_at_ms: 1,
-    updated_at_ms: 1,
-  };
-  useSessions.setState({ list: [session] });
+  useSessions.setState({ list: [alertSession] });
 
   render(<SyncHarness />);
   expect(document.title).toBe("moc");
@@ -92,6 +99,8 @@ it("根据全局会话状态同步浏览器标题前缀与动态 Favicon 角标"
   expect(document.title).toBe("[Action · 1] moc");
   expect(link.getAttribute("href")).toContain("data:image/svg+xml");
   expect(link.getAttribute("href")).toContain("%23d97706");
+  act(() => useTabs.setState({ open: [alertSession.id], active: alertSession.id }));
+  expect(document.title).toBe("[Action · 1] 部署任务 — moc");
 
   // 恢复空闲后还原标题和原始图标
   act(() => {
@@ -101,8 +110,68 @@ it("根据全局会话状态同步浏览器标题前缀与动态 Favicon 角标"
       state: "idle",
     });
   });
-  expect(document.title).toBe("moc");
+  expect(document.title).toBe("部署任务 — moc");
   expect(link.getAttribute("href")).toBe("/favicon.svg");
+});
+
+it("失败提醒在前台查看后消失，同一终态不重现，新失败仍提示", () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const link = document.createElement("link");
+  link.rel = "icon";
+  link.href = "/favicon.svg";
+  document.head.appendChild(link);
+  useSessions.setState({ list: [alertSession] });
+  useTabs.setState({ open: [alertSession.id, "other"], active: "other" });
+  const { container } = render(
+    <TooltipProvider>
+      <SyncHarness />
+      <AppRail hasSidebar />
+    </TooltipProvider>,
+  );
+  const errorBadge = () => container.querySelector('[data-rail-badge="error"]');
+  const failure = {
+    session_id: alertSession.id,
+    version: 1,
+    state: "idle",
+    last_outcome: { operation_id: "op-1", phase: "failed", error: "rate limited" },
+  } satisfies SessionStatusSummary;
+  const applyStatus = useSessions.getState().applyStatus;
+
+  act(() => applyStatus(failure));
+  expect(document.title).toBe("[Failed · 1] moc");
+  expect(link.getAttribute("href")).toContain("%23dc2626");
+  expect(errorBadge()).toBeTruthy();
+
+  // 后台标签页即使已选中目标会话，也要等浏览器将其切到前台才算已读。
+  act(() => useTabs.setState({ active: alertSession.id }));
+  expect(document.title).toBe("[Failed · 1] 部署任务 — moc");
+  hidden.mockReturnValue(false);
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect(document.title).toBe("部署任务 — moc");
+  expect(link.getAttribute("href")).toBe("/favicon.svg");
+  expect(localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY)).toContain("op-1");
+  expect(useSessions.getState().statuses[alertSession.id]?.last_outcome).toEqual(
+    failure.last_outcome,
+  );
+
+  act(() => useTabs.setState({ active: "other" }));
+  // 旁路任务运行时不会清除主操作的终态；结束后仍是同一次失败。
+  act(() => applyStatus({ ...failure, version: 2, state: "running" }));
+  act(() => applyStatus({ ...failure, version: 3 }));
+  expect(document.title).toBe("moc");
+  expect(errorBadge()).toBeNull();
+
+  act(() =>
+    applyStatus({
+      ...failure,
+      version: 4,
+      last_outcome: { ...failure.last_outcome, operation_id: "op-2" },
+    }),
+  );
+  expect(document.title).toBe("[Failed · 1] moc");
+  expect(errorBadge()).toBeTruthy();
+  act(() => useTabs.setState({ active: alertSession.id }));
+  expect(document.title).toBe("部署任务 — moc");
 });
 
 it("后台会话进入等待或失败状态时发送去重桌面通知，点击可打开目标会话", () => {
