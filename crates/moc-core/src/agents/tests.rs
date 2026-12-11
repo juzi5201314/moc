@@ -154,7 +154,13 @@ async fn retired_actor_history_is_visible_but_not_replayed() {
             .await
             .unwrap();
     }
-    let transcript = sessions.get(&actor_id).await.unwrap().paths.transcript.clone();
+    let transcript = sessions
+        .get(&actor_id)
+        .await
+        .unwrap()
+        .paths
+        .transcript
+        .clone();
     let original = tokio::fs::read(&transcript).await.unwrap();
     sessions.unload(&actor_id).await.unwrap();
 
@@ -211,6 +217,7 @@ async fn retired_actor_history_is_visible_but_not_replayed() {
             max_entries: None,
             max_message_bytes: None,
             full_messages: false,
+            chat_preview: false,
             redo_page: None,
             plan_page: None,
         })
@@ -222,7 +229,14 @@ async fn retired_actor_history_is_visible_but_not_replayed() {
         panic!("应内联返回归档历史");
     };
     assert_eq!(
-        snapshot.history.unwrap().entries.last().unwrap().message.text(),
+        snapshot
+            .history
+            .unwrap()
+            .entries
+            .last()
+            .unwrap()
+            .message
+            .text(),
         "保留的后续回复"
     );
     h.close().await;

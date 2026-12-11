@@ -3,10 +3,12 @@
 import { ChevronRightIcon, FileCodeIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { FoldPanel } from "@/components/common/motion";
+import type { TranscriptFileDiff } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
 import type { DiffLine, ToolFileDiff } from "@/protocol/types";
 
-export function diffStats(file: ToolFileDiff): { added: number; removed: number } {
+export function diffStats(file: TranscriptFileDiff): { added: number; removed: number } {
+  if (file.historyStat) return file.historyStat;
   let added = 0;
   let removed = 0;
   for (const hunk of file.hunks) {
@@ -150,18 +152,22 @@ export function DiffFile({
   defaultOpen = true,
   maxHeight,
   actions,
+  renderBody,
 }: {
-  file: ToolFileDiff;
+  file: TranscriptFileDiff;
   /** 会话目录：其下的文件显示相对路径，完整路径留在悬停提示。 */
   cwd?: string;
   defaultOpen?: boolean;
   maxHeight?: number;
   /** 头部右侧附加操作按钮（不触发展开/收起）。 */
   actions?: ReactNode;
+  renderBody?: () => ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const stats = diffStats(file);
-  const totalLines = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
+  const totalLines = file.historyStat
+    ? stats.added + stats.removed
+    : file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
   const path = relativeToCwd(file.path, cwd);
   const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
@@ -194,7 +200,7 @@ export function DiffFile({
       </div>
       <FoldPanel open={open} longList={totalLines > 200}>
         <div className="border-t border-border-subtle">
-          <DiffBody file={file} maxHeight={maxHeight} />
+          {renderBody ? open && renderBody() : <DiffBody file={file} maxHeight={maxHeight} />}
         </div>
       </FoldPanel>
     </section>

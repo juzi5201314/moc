@@ -17,7 +17,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_client_protocol::schema::v1::{self as acp, ClientCapabilities, SessionNotification};
 use agent_client_protocol::{Client, ConnectionTo};
-use moc_shared::host::AcpHost;
 use moc_protocol::error::RpcCallError;
 use moc_protocol::methods::{
     ConfigGet, ConfigGetParams, ConfigGetResult, SessionAttach, SessionAttachMode,
@@ -25,6 +24,7 @@ use moc_protocol::methods::{
     SessionUpdate as MocUpdate,
 };
 use moc_protocol::{ClientRequest, ServerOptions};
+use moc_shared::host::AcpHost;
 
 use backend::Backend;
 use translate::SessionProjection;
@@ -175,6 +175,7 @@ impl<B: Backend> Bridge<B> {
                 max_entries: None,
                 max_message_bytes: None,
                 full_messages: false,
+                chat_preview: false,
                 redo_page: None,
                 plan_page: None,
             })

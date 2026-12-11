@@ -874,6 +874,7 @@ pub(super) fn confirm_plan(app: &mut App, connection: &EmbeddedConnection) {
                         let page = client
                             .history_page(SessionLoadPageParams {
                                 full_messages: true,
+                                chat_preview: false,
                                 session_id: session_id.clone(),
                                 before_entry_id: None,
                                 max_entries: 0,

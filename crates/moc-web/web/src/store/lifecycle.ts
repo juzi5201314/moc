@@ -13,7 +13,9 @@ import {
   entriesToBlocks,
   historyDiffs,
   hydrateLiveOperation,
+  joinHistoryPages,
   mergeLocalNotes,
+  messageImages,
   reconcileJobBlocks,
   type SkillsCompactNoteData,
   syncJobsSnapshot,
@@ -46,6 +48,7 @@ import type {
 import { useBtw } from "./btw";
 import { useComposer } from "./composer";
 import { useConnection } from "./connection";
+import { readHistoryView } from "./history-view";
 import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
 import { dropSessionPlanDrafts } from "./plan-review";
@@ -203,6 +206,7 @@ export function resyncSession(sessionId: string): Promise<void> {
   const known = useSessions.getState().list.find((item) => item.id === sessionId);
   const isChild = Boolean(view?.info.parent_session_id || known?.parent_session_id);
   const requestedReadOnly = isChild || (getSubscription(sessionId)?.mode === "observe" && !view);
+  cancelViewReads(sessionId);
   const signal = startViewReads(sessionId);
   const task = loadSession(sessionId, requestedReadOnly, false, signal, true).finally(() =>
     opening.delete(sessionId),
@@ -255,8 +259,14 @@ function applySnapshotToStores(
     view.readOnly = snapshot.read_only;
     view.holder = snapshot.read_only ? (snapshot.session.lock ?? null) : null;
     if (page) {
-      view.blocks = entriesToBlocks(page.entries, page.child_calls ?? [], "p0-");
+      view.blocks = entriesToBlocks(
+        page.entries,
+        page.child_calls ?? [],
+        "p0-",
+        page.chat ?? undefined,
+      );
       view.diffs = historyDiffs(view.blocks);
+      view.loadingOlder = false;
       view.hasMore = page.has_more;
       view.beforeEntryId = page.entries[0]?.id;
       view.todos = page.todos ?? [];
@@ -340,7 +350,7 @@ async function loadSession(
         include_history: true,
         max_entries: PAGE_SIZE,
         max_message_bytes: MAX_MESSAGE_BYTES,
-        full_messages: true,
+        chat_preview: true,
         redo_page: { max_entries: 0 },
         plan_page: { max_entries: 32 },
       },
@@ -466,7 +476,7 @@ export async function loadOlder(sessionId: string): Promise<void> {
       before_entry_id: beforeEntryId,
       max_entries: PAGE_SIZE,
       max_message_bytes: MAX_MESSAGE_BYTES,
-      full_messages: true,
+      chat_preview: true,
       redo_page: { max_entries: 0 },
       plan_page: { max_entries: 0 },
     });
@@ -474,9 +484,22 @@ export async function loadOlder(sessionId: string): Promise<void> {
     const { page } = result;
     mutate(sessionId, (draft) => {
       const prefix = `p${page.entries[0]?.id ?? draft.seq}-`;
-      const older = entriesToBlocks(page.entries, page.child_calls ?? [], prefix);
-      draft.blocks = reconcileJobBlocks([...older, ...draft.blocks], Object.values(draft.jobs));
-      draft.diffs = [...historyDiffs(older), ...draft.diffs];
+      const older = entriesToBlocks(
+        page.entries,
+        page.child_calls ?? [],
+        prefix,
+        page.chat ?? undefined,
+      );
+      draft.blocks = reconcileJobBlocks(
+        joinHistoryPages(older, draft.blocks),
+        Object.values(draft.jobs),
+      );
+      const olderDiffs = historyDiffs(older);
+      const olderDiffIds = new Set(olderDiffs.map((record) => record.toolCallId));
+      draft.diffs = [
+        ...olderDiffs,
+        ...draft.diffs.filter((record) => !olderDiffIds.has(record.toolCallId)),
+      ];
       draft.hasMore = page.has_more;
       draft.beforeEntryId = page.entries[0]?.id;
     });
@@ -1178,6 +1201,10 @@ export async function rewind(
     .bySession[sessionId]?.blocks.find(
       (block) => block.kind === "user" && block.entryId === entryId,
     );
+  const full =
+    restoreText !== undefined && original?.kind === "user" && original.history
+      ? await readHistoryView(sessionId, { kind: "entry", id: original.history.id })
+      : undefined;
   await rpc.call<SessionLoadResult>("session/rewind", {
     session_id: sessionId,
     entry_id: entryId,
@@ -1190,11 +1217,13 @@ export async function rewind(
       text: restoreText,
       images:
         original?.kind === "user"
-          ? original.images.map((source, index) => ({
-              id: `${original.id}:image:${index}`,
-              name: `Image ${index + 1}`,
-              source,
-            }))
+          ? (full?.kind === "entry" ? messageImages(full.entry.message) : original.images).map(
+              (source, index) => ({
+                id: `${original.id}:image:${index}`,
+                name: `Image ${index + 1}`,
+                source,
+              }),
+            )
           : [],
       files:
         original?.kind === "user"

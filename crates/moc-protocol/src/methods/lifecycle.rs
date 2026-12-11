@@ -385,6 +385,9 @@ pub struct SessionAttachParams {
     pub max_message_bytes: Option<u32>,
     #[serde(default)]
     pub full_messages: bool,
+    /// Web 对话历史的按需工具投影；不改变订阅或快照游标。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat_preview: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redo_page: Option<RedoPageParams>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -548,6 +548,7 @@ async fn load_page(
         .client
         .history_page(SessionLoadPageParams {
             full_messages: true,
+            chat_preview: false,
             plan_page: Some(Default::default()),
             session_id: session_id.to_owned(),
             before_entry_id: None,

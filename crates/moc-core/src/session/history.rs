@@ -24,6 +24,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod preview;
+
+use moc_protocol::methods::{ChatHistoryPreview, HistoryView, HistoryViewTarget};
+
 /// 锁内 O(1) 冻结的分页引用快照：只克隆 `Arc` 句柄与小元数据，展开、截断与序列化全在锁外执行。
 pub(crate) struct FrozenPageRefs {
     session: SessionInfo,
@@ -74,6 +78,7 @@ pub(crate) struct LoadPageOptions {
     pub redo_page: Option<moc_protocol::methods::session::RedoPageParams>,
     pub plan_page: Option<moc_protocol::methods::session::PlanPageParams>,
     pub full_messages: bool,
+    pub chat_preview: bool,
 }
 
 /// 在已持有 `record.state` 锁时 O(1) 冻结分页所需引用，供锁外展开投影。
@@ -148,11 +153,21 @@ pub(crate) fn build_load_page_result(
     let mut content_truncated = false;
     // 预算计入 JSON 转义和条目元数据；单个超大旧条目保持完整附加信息。
     let mut full_children = Vec::new();
+    let mut chat = options.chat_preview.then(ChatHistoryPreview::default);
+    let mut seen_parents = HashSet::new();
     let mut page_bytes = if full_messages { 4usize } else { 2usize };
     let history_budget = if redo_page.is_some_and(|page| page.max_entries > 0) {
-        MAX_PAGE_BYTES / 2
+        if options.chat_preview {
+            preview::PAGE_BYTES / 2
+        } else {
+            MAX_PAGE_BYTES / 2
+        }
     } else {
-        MAX_PAGE_BYTES
+        if options.chat_preview {
+            preview::PAGE_BYTES
+        } else {
+            MAX_PAGE_BYTES
+        }
     };
     for entry in frozen.transcript[start..end].iter().rev() {
         let remaining = history_budget.saturating_sub(page_bytes);
@@ -160,28 +175,35 @@ pub(crate) fn build_load_page_result(
             break;
         }
         let entry_budget = budget.min(remaining);
-        let (message, truncated) = if full_messages {
-            (entry.message.clone(), false)
+        let mut projected = (**entry).clone();
+        let mut groups = Vec::new();
+        let mut deferred = Vec::new();
+        let mut changes = Vec::new();
+        let truncated = if options.chat_preview {
+            deferred = preview::project_entry(&mut projected);
+            changes = preview::project_diff(&mut projected);
+            groups = preview::child_groups(&frozen, entry, &seen_parents);
+            false
+        } else if full_messages {
+            false
         } else {
-            project_message(&entry.message, entry_budget)
-        };
-        let projected = TranscriptEntry {
-            id: entry.id.clone(),
-            at_ms: entry.at_ms,
-            message,
-            tool: entry.tool.clone(),
-            bash: entry.bash.clone(),
-            agent: entry.agent.clone(),
-            agent_result: entry.agent_result.clone(),
-            goal_round: entry.goal_round.clone(),
-            reminder: entry.reminder.clone(),
-            job_notice: entry.job_notice.clone(),
-            response: entry.response.clone(),
-            compaction: entry.compaction.clone(),
-            finish_reason: entry.finish_reason.clone(),
+            let (message, truncated) = project_message(&entry.message, entry_budget);
+            projected.message = message;
+            truncated
         };
         let mut size = serialized_bytes(&projected).saturating_add(1);
-        let children = if full_messages {
+        if options.chat_preview {
+            size = size.saturating_add(serialized_bytes(&groups));
+            if !deferred.is_empty() {
+                size = size
+                    .saturating_add(serialized_bytes(&entry.id) + serialized_bytes(&deferred) + 2);
+            }
+            if !changes.is_empty() {
+                size = size
+                    .saturating_add(serialized_bytes(&entry.id) + serialized_bytes(&changes) + 2);
+            }
+        }
+        let children = if full_messages && !options.chat_preview {
             let ids = entry.message.content.tool_call_ids().collect();
             frozen.child_call_indices(&ids, usize::MAX)
         } else {
@@ -196,12 +218,24 @@ pub(crate) fn build_load_page_result(
             break;
         }
         content_truncated |= truncated;
+        if let Some(chat) = &mut chat {
+            if !deferred.is_empty() {
+                chat.deferred_entries.insert(entry.id.clone(), deferred);
+            }
+            if !changes.is_empty() {
+                chat.entry_changes.insert(entry.id.clone(), changes);
+            }
+            seen_parents.extend(groups.iter().map(|group| group.parent_tool_call_id.clone()));
+            chat.child_groups.extend(groups);
+        }
         page_bytes = page_bytes.saturating_add(size);
         full_children.extend(children);
         entries.push(projected);
     }
     entries.reverse();
-    let child_calls = if full_messages {
+    let child_calls = if options.chat_preview {
+        Vec::new()
+    } else if full_messages {
         // 一个旧日志可重复引用父调用 ID；输出仍按子调用原顺序去重。
         full_children.sort_unstable();
         full_children.dedup();
@@ -292,6 +326,7 @@ pub(crate) fn build_load_page_result(
         plans,
         plans_before,
         child_calls,
+        chat,
         content_truncated,
         redo_entries,
         redo_has_more,
@@ -397,11 +432,6 @@ impl SessionTable {
         plan_page: Option<&moc_protocol::methods::session::PlanPageParams>,
         full_messages: bool,
     ) -> Result<SessionLoadPageResult, CoreError> {
-        let record = self.get(session_id).await?;
-        let frozen = {
-            let state = record.state.lock().await;
-            freeze_page_refs(&record, &state, session_id, false)
-        };
         let options = LoadPageOptions {
             before_entry_id: before_entry_id.map(str::to_owned),
             max_entries,
@@ -409,12 +439,40 @@ impl SessionTable {
             redo_page: redo_page.cloned(),
             plan_page: plan_page.cloned(),
             full_messages,
+            chat_preview: false,
+        };
+        self.load_pages_with_options(session_id, options).await
+    }
+
+    pub(crate) async fn load_pages_with_options(
+        &self,
+        session_id: &str,
+        options: LoadPageOptions,
+    ) -> Result<SessionLoadPageResult, CoreError> {
+        let record = self.get(session_id).await?;
+        let frozen = {
+            let state = record.state.lock().await;
+            freeze_page_refs(&record, &state, session_id, false)
         };
         tokio::task::spawn_blocking(move || build_load_page_result(frozen, options))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))?
     }
 
+    pub(crate) async fn history_view(
+        &self,
+        session_id: &str,
+        target: HistoryViewTarget,
+    ) -> Result<HistoryView, CoreError> {
+        let record = self.get(session_id).await?;
+        let frozen = {
+            let state = record.state.lock().await;
+            freeze_page_refs(&record, &state, session_id, false)
+        };
+        tokio::task::spawn_blocking(move || preview::view(&frozen, target))
+            .await
+            .map_err(|error| CoreError::Session(error.to_string()))?
+    }
     pub(crate) fn freeze_page_refs(
         record: &SessionRecord,
         state: &SessionState,

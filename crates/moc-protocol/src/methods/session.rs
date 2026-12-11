@@ -588,6 +588,9 @@ pub struct SessionLoadPageParams {
     /// 单个超大条目独占一页；需要跨帧读取时使用 `session/history`。
     #[serde(default, skip_serializing_if = "is_false")]
     pub full_messages: bool,
+    /// Web 对话页只预取正文和工具预览，完整工具载荷另行读取。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chat_preview: bool,
     /// 显式指定时前滚候选受分页预算限制；省略保持旧返回形状。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redo_page: Option<RedoPageParams>,
@@ -609,6 +612,8 @@ pub struct SessionLoadPageResult {
     pub plans: Vec<PlanInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_calls: Vec<TranscriptChildCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<super::ChatHistoryPreview>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub content_truncated: bool,
     /// 最近一次回退截掉、仍可前滚接回的 transcript 条目；栈顶以外的更早回退不提供。

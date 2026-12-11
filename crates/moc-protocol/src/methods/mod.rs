@@ -108,7 +108,11 @@ pub use fs::{
     FsListDirResult, FsReadFile, FsReadFileParams, FsReadFileResult, FsRename, FsRenameParams,
     FsRenameResult, FsWriteFile, FsWriteFileParams, FsWriteFileResult,
 };
-pub use history::{SessionHistory, SessionHistoryParams, SessionHistoryResult};
+pub use history::{
+    ChatHistoryPreview, HistoryChildChange, HistoryChildGroup, HistoryChildPreview,
+    HistoryFileStat, HistoryView, HistoryViewTarget, SessionHistory, SessionHistoryParams,
+    SessionHistoryResult,
+};
 pub use initialize::{
     ClientCapabilities, ClientInfo, EmptyParams, Initialize, InitializeParams, InitializeResult,
     Ping, PingResult, ServerCapabilities, ServerInfo,

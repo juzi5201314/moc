@@ -523,7 +523,7 @@ it("虚拟轮次以布局偏移定位，展开过程中的工具标题在正文�
   );
   usePrefs.setState({ toolDetail: "brief" });
   for (const rows of [0, 2, 80]) {
-    const view = createView(info);
+    const view = createView({ ...info, id: `${info.id}-tool-body-${rows}` });
     view.blocks = [
       {
         kind: "tool",
@@ -541,10 +541,10 @@ it("虚拟轮次以布局偏移定位，展开过程中的工具标题在正文�
       { kind: "text", id: "answer", text: "最终回复" },
       { kind: "footer", id: "footer", atMs: 2, finishReason: "Stop" },
     ];
-    useTranscript.setState({ bySession: { [info.id]: view } });
+    useTranscript.setState({ bySession: { [view.info.id]: view } });
     const thread = render(
       <TooltipProvider>
-        <ChatThread sessionId={info.id} />
+        <ChatThread sessionId={view.info.id} />
       </TooltipProvider>,
     );
     await act(async () => {});
@@ -563,6 +563,61 @@ it("虚拟轮次以布局偏移定位，展开过程中的工具标题在正文�
       expect(header.parentElement?.firstElementChild).toBe(header);
     }
     thread.unmount();
+  }
+});
+
+it("短历史页仍在视口时只自动加载一次，手动加载不受限", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  let intersect: () => void = () => {};
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersect = () =>
+          callback([{ isIntersecting: true } as IntersectionObserverEntry], this as never);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const history = { ...info, id: "prefetch-budget" };
+  const view = createView(history);
+  view.hasMore = true;
+  view.beforeEntryId = "older";
+  view.blocks = [{ kind: "text", id: "short", text: "同一轮的内容" }];
+  useTranscript.setState({ bySession: { [history.id]: view } });
+  const load = vi.spyOn(lifecycle, "loadOlder").mockResolvedValue(undefined);
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={history.id} />
+    </TooltipProvider>,
+  );
+  try {
+    await act(async () => intersect());
+    await act(async () => {
+      useTranscript.getState().mutate(history.id, (draft) => {
+        draft.loadingOlder = true;
+      });
+    });
+    await act(async () => {
+      useTranscript.getState().mutate(history.id, (draft) => {
+        draft.loadingOlder = false;
+      });
+    });
+    await act(async () => intersect());
+    expect(load).toHaveBeenCalledTimes(1);
+    fireEvent.click(thread.getByRole("button", { name: /load earlier|load older/i }));
+    expect(load).toHaveBeenCalledTimes(2);
+  } finally {
+    thread.unmount();
+    load.mockRestore();
   }
 });
 

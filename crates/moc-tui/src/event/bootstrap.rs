@@ -112,6 +112,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                 let loaded = client
                     .history_page(SessionLoadPageParams {
                         full_messages: true,
+                        chat_preview: false,
                         plan_page: Some(Default::default()),
                         session_id,
                         before_entry_id: None,
@@ -135,10 +136,9 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
                 let (pending, recoverable) = match attached.snapshot {
-                    SessionAttachSnapshotPayload::Inline { snapshot } => (
-                        snapshot.pending_interactions,
-                        snapshot.recoverable,
-                    ),
+                    SessionAttachSnapshotPayload::Inline { snapshot } => {
+                        (snapshot.pending_interactions, snapshot.recoverable)
+                    }
                     SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None),
                 };
                 let _ = app.events.send(AppEvent::SessionAttached {
@@ -185,6 +185,7 @@ pub(crate) async fn attach_session(
             max_entries: None,
             max_message_bytes: None,
             full_messages: false,
+            chat_preview: false,
             redo_page: None,
             plan_page: None,
         })
@@ -200,10 +201,9 @@ pub(crate) async fn attach_and_notify(
 ) -> Result<(), moc_protocol::RpcCallError> {
     let attached = attach_session(client, session_id, read_only).await?;
     let (pending_interactions, recoverable) = match attached.snapshot {
-        SessionAttachSnapshotPayload::Inline { snapshot } => (
-            snapshot.pending_interactions,
-            snapshot.recoverable,
-        ),
+        SessionAttachSnapshotPayload::Inline { snapshot } => {
+            (snapshot.pending_interactions, snapshot.recoverable)
+        }
         SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None),
     };
     let _ = events.send(AppEvent::SessionAttached {
@@ -282,6 +282,7 @@ pub(super) async fn load_display_page(
     let mut page = client
         .history_page(SessionLoadPageParams {
             full_messages: true,
+            chat_preview: false,
             plan_page: Some(PlanPageParams {
                 before: None,
                 max_entries: 32,
@@ -299,6 +300,7 @@ pub(super) async fn load_display_page(
         let older = client
             .history_page(SessionLoadPageParams {
                 full_messages: true,
+                chat_preview: false,
                 session_id: session_id.clone(),
                 before_entry_id: None,
                 max_entries: 0,

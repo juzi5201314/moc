@@ -1751,6 +1751,40 @@
       },
       "type": "object"
     },
+    "ChatHistoryPreview": {
+      "additionalProperties": false,
+      "properties": {
+        "child_groups": {
+          "items": {
+            "$ref": "#/$defs/HistoryChildGroup"
+          },
+          "type": "array"
+        },
+        "deferred_entries": {
+          "additionalProperties": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "description": "条目 ID → 保留位置但省略了全文的内容块下标。",
+          "type": "object"
+        },
+        "entry_changes": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/HistoryFileStat"
+            },
+            "type": "array"
+          },
+          "description": "条目 ID → 只预取统计的顶层工具补丁。",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "ChoiceOption": {
       "description": "枚举候选：`value` 是写入配置的原文，`label` 是界面展示的说明。",
       "properties": {
@@ -3904,6 +3938,91 @@
       ],
       "type": "object"
     },
+    "HistoryChildChange": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/HistoryFileStat"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "files"
+      ],
+      "type": "object"
+    },
+    "HistoryChildGroup": {
+      "additionalProperties": false,
+      "properties": {
+        "changes": {
+          "description": "Changes 与工作段计数使用统计，不需预取每个子调用的补丁。",
+          "items": {
+            "$ref": "#/$defs/HistoryChildChange"
+          },
+          "type": "array"
+        },
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parent_tool_call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent_tool_call_id",
+        "count"
+      ],
+      "type": "object"
+    },
+    "HistoryChildPreview": {
+      "additionalProperties": false,
+      "properties": {
+        "deferred": {
+          "type": "boolean"
+        },
+        "preview": {
+          "$ref": "#/$defs/TranscriptChildCall",
+          "description": "轻量展示用参数、结果和补丁，不应作为全文复制。"
+        }
+      },
+      "required": [
+        "preview",
+        "deferred"
+      ],
+      "type": "object"
+    },
+    "HistoryFileStat": {
+      "additionalProperties": false,
+      "properties": {
+        "added": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "removed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "added",
+        "removed"
+      ],
+      "type": "object"
+    },
     "HistoryResetReason": {
       "description": "历史重写原因；在线观察者收到 `HistoryReset` 后按需重同步快照。",
       "enum": [
@@ -3913,6 +4032,138 @@
         "compacted"
       ],
       "type": "string"
+    },
+    "HistoryView": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/HistoryChildPreview"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "children",
+              "type": "string"
+            },
+            "next_offset": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "call": {
+              "$ref": "#/$defs/TranscriptChildCall"
+            },
+            "kind": {
+              "const": "child",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "call"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry": {
+              "$ref": "#/$defs/TranscriptEntry"
+            },
+            "kind": {
+              "const": "entry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entry"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HistoryViewTarget": {
+      "description": "只读转写定位符。子调用必须在指定父调用的范围内查找。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "children",
+              "type": "string"
+            },
+            "offset": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "parent_tool_call_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "parent_tool_call_id",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "child",
+              "type": "string"
+            },
+            "parent_tool_call_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "parent_tool_call_id",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "entry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ImageDetail": {
       "description": "图片精度提示。",
@@ -6888,6 +7139,10 @@
     "SessionAttachParams": {
       "additionalProperties": false,
       "properties": {
+        "chat_preview": {
+          "description": "Web 对话历史的按需工具投影；不改变订阅或快照游标。",
+          "type": "boolean"
+        },
         "fallback_observe": {
           "default": false,
           "description": "请求 `Control` 但无法取得写租约时，自动降级为只读 `Observe` 订阅而非报错。",
@@ -7422,6 +7677,27 @@
           "additionalProperties": false,
           "properties": {
             "action": {
+              "const": "view",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/HistoryViewTarget"
+            }
+          },
+          "required": [
+            "action",
+            "session_id",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
               "const": "read",
               "type": "string"
             },
@@ -7481,7 +7757,24 @@
         },
         {
           "additionalProperties": false,
-          "description": "data 按序拼接后反序列化为完整 SessionLoadPageResult；末块 next_offset 为 None。",
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/HistoryView"
+            },
+            "type": {
+              "const": "view",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "data 按序拼接后反序列化为请求对应的完整页或详情；末块 next_offset 为 None。",
           "properties": {
             "data": {
               "type": "string"
@@ -7870,6 +8163,10 @@
             "null"
           ]
         },
+        "chat_preview": {
+          "description": "Web 对话页只预取正文和工具预览，完整工具载荷另行读取。",
+          "type": "boolean"
+        },
         "full_messages": {
           "description": "保留完整正文、图片和关联子工具结果，忽略单条投影预算；页预算按父调用组计量。\n单个超大条目独占一页；需要跨帧读取时使用 `session/history`。",
           "type": "boolean"
@@ -7924,6 +8221,16 @@
       "additionalProperties": false,
       "description": "`session/load_page` 的结果。",
       "properties": {
+        "chat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatHistoryPreview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "child_calls": {
           "items": {
             "$ref": "#/$defs/TranscriptChildCall"

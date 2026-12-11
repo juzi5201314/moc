@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: ed1bb5eec5691b02
+// schema sha256: 75e02b853c2fc6fd
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -592,6 +592,66 @@ export type GoalPhase = "active" | "paused" | "blocked" | "complete";
  */
 export type HistoryResetReason = "rewind" | "redo" | "reask" | "compacted";
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryView".
+ */
+export type HistoryView =
+  | {
+      items: HistoryChildPreview[];
+      kind: "children";
+      next_offset?: number | null;
+    }
+  | {
+      call: TranscriptChildCall1;
+      kind: "child";
+    }
+  | {
+      entry: TranscriptEntry;
+      kind: "entry";
+    };
+/**
+ * 任务生命周期：monitored 会自然结束并回报；persistent 是常驻服务，只能被终止。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobLifecycle".
+ */
+export type JobLifecycle = "monitored" | "persistent";
+/**
+ * 任务从哪条路径进入（或尚未进入）后台。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobOrigin".
+ */
+export type JobOrigin = "foreground" | "explicit" | "auto_background" | "user_background";
+/**
+ * 任务运行状态。`exited` 时退出码见 [`JobInfo::exit_code`]。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobStatus".
+ */
+export type JobStatus = ("running" | "exited" | "killed" | "timed_out") | "killing";
+/**
+ * 只读转写定位符。子调用必须在指定父调用的范围内查找。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryViewTarget".
+ */
+export type HistoryViewTarget =
+  | {
+      kind: "children";
+      offset: number;
+      parent_tool_call_id: string;
+    }
+  | {
+      id: string;
+      kind: "child";
+      parent_tool_call_id: string;
+    }
+  | {
+      id: string;
+      kind: "entry";
+    };
+/**
  * 正常作答的结构化答案载荷。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -642,27 +702,6 @@ export type InteractionResolution =
       reason?: string | null;
       status: "unavailable";
     };
-/**
- * 任务生命周期：monitored 会自然结束并回报；persistent 是常驻服务，只能被终止。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "JobLifecycle".
- */
-export type JobLifecycle = "monitored" | "persistent";
-/**
- * 任务从哪条路径进入（或尚未进入）后台。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "JobOrigin".
- */
-export type JobOrigin = "foreground" | "explicit" | "auto_background" | "user_background";
-/**
- * 任务运行状态。`exited` 时退出码见 [`JobInfo::exit_code`]。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "JobStatus".
- */
-export type JobStatus = ("running" | "exited" | "killed" | "timed_out") | "killing";
 /**
  * Todo 任务状态。
  *
@@ -849,6 +888,11 @@ export type SessionHistoryParams =
       page: SessionLoadPageParams;
     }
   | {
+      action: "view";
+      session_id: string;
+      target: HistoryViewTarget;
+    }
+  | {
       action: "read";
       offset: number;
       transfer_id: string;
@@ -865,6 +909,10 @@ export type SessionHistoryResult =
   | {
       page: SessionLoadPageResult;
       type: "page";
+    }
+  | {
+      payload: HistoryView;
+      type: "view";
     }
   | {
       data: string;
@@ -2477,6 +2525,54 @@ export interface ChartAnalyzeResult {
   spec?: unknown;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ChatHistoryPreview".
+ */
+export interface ChatHistoryPreview {
+  child_groups?: HistoryChildGroup[];
+  /**
+   * 条目 ID → 保留位置但省略了全文的内容块下标。
+   */
+  deferred_entries?: {
+    [k: string]: number[];
+  };
+  /**
+   * 条目 ID → 只预取统计的顶层工具补丁。
+   */
+  entry_changes?: {
+    [k: string]: HistoryFileStat[];
+  };
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryChildGroup".
+ */
+export interface HistoryChildGroup {
+  /**
+   * Changes 与工作段计数使用统计，不需预取每个子调用的补丁。
+   */
+  changes?: HistoryChildChange[];
+  count: number;
+  parent_tool_call_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryChildChange".
+ */
+export interface HistoryChildChange {
+  files: HistoryFileStat[];
+  id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryFileStat".
+ */
+export interface HistoryFileStat {
+  added: number;
+  path: string;
+  removed: number;
+}
+/**
  * 枚举候选：`value` 是写入配置的原文，`label` 是界面展示的说明。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3423,6 +3519,311 @@ export interface GoalView {
   updated_at_ms: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryChildPreview".
+ */
+export interface HistoryChildPreview {
+  deferred: boolean;
+  preview: TranscriptChildCall;
+}
+/**
+ * 轻量展示用参数、结果和补丁，不应作为全文复制。
+ */
+export interface TranscriptChildCall {
+  arguments: string;
+  /**
+   * edit/write 的结构化 diff；旧会话日志没有此字段。
+   */
+  diff?: ToolDiff | null;
+  duration_ms?: number | null;
+  id: string;
+  name: string;
+  parent_tool_call_id: string;
+  result: string;
+  status: ToolStatus;
+}
+/**
+ * 一次文件变更的结构化 diff。
+ *
+ * 通常只含一个文件；`edit` 同时携带 `move` 时是两个（源 + 目标）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolDiff".
+ */
+export interface ToolDiff {
+  /**
+   * 涉及的文件，按变更顺序排列。
+   */
+  files: ToolFileDiff[];
+  /**
+   * 变更超出上限被截断时为 `true`；此时 hunks 只覆盖前缀。
+   */
+  truncated: boolean;
+}
+/**
+ * 单个文件的 diff。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolFileDiff".
+ */
+export interface ToolFileDiff {
+  /**
+   * 连续变更段（含上下文行），按文件顺序排列。
+   */
+  hunks: DiffHunk[];
+  /**
+   * 目标文件路径（绝对路径）。
+   */
+  path: string;
+}
+/**
+ * PTC 中由 JavaScript 发起的嵌套工具调用。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TranscriptChildCall".
+ */
+export interface TranscriptChildCall1 {
+  arguments: string;
+  /**
+   * edit/write 的结构化 diff；旧会话日志没有此字段。
+   */
+  diff?: ToolDiff | null;
+  duration_ms?: number | null;
+  id: string;
+  name: string;
+  parent_tool_call_id: string;
+  result: string;
+  status: ToolStatus;
+}
+/**
+ * 一条 transcript 条目。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TranscriptEntry".
+ */
+export interface TranscriptEntry {
+  /**
+   * 代理间消息的来源元信息；`None` 表示本地输入。
+   */
+  agent?: AgentMessageMeta | null;
+  /**
+   * 子代理交付的完整结果；仅供展示，不重复进入模型上下文。
+   */
+  agent_result?: AgentResultMeta | null;
+  /**
+   * 记录时间的 UNIX 毫秒时间戳。
+   */
+  at_ms: number;
+  /**
+   * 用户手动执行的命令；与 agent 工具调用区分，并控制模型可见性。
+   */
+  bash?: BashCommand | null;
+  /**
+   * 压缩 checkpoint 的展示投影，message 为空 Custom 消息。
+   */
+  compaction?: CompactionInfo | null;
+  /**
+   * 该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。
+   * 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
+   */
+  finish_reason?: FinishReason | null;
+  /**
+   * goal 续跑轮的来源元信息；`None` 表示非续跑消息。
+   */
+  goal_round?: GoalRoundMeta | null;
+  /**
+   * 条目 ID，由 core 生成。
+   */
+  id: string;
+  /**
+   * 已送达模型的任务通知的任务快照；`None` 表示非任务通知消息。
+   *
+   * 消息本身是 `Role::Custom` 的送达原文，参与模型上下文；这个字段只给
+   * 前端把投递渲染成卡片用。
+   */
+  job_notice?: JobInfo | null;
+  message: Message1;
+  /**
+   * 运行时提醒的来源标记；`None` 表示普通对话消息。
+   */
+  reminder?: ReminderStamp | null;
+  /**
+   * 模型响应的展示元信息；其它消息与旧会话日志没有此字段。
+   */
+  response?: ResponseMeta | null;
+  /**
+   * 该消息对应的工具执行状态；`None` 表示与工具无关。
+   */
+  tool?: ToolExecution | null;
+}
+/**
+ * 一个任务的快照。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobInfo".
+ */
+export interface JobInfo {
+  command: string;
+  /**
+   * 模型给 bash 调用写的一句话说明。
+   */
+  description?: string | null;
+  /**
+   * 结束时的总耗时；运行中为 `None`。
+   */
+  duration_ms?: number | null;
+  /**
+   * 仅 `exited` 时可能有值；被信号杀死时为 `None`。
+   */
+  exit_code?: number | null;
+  job_id: string;
+  lifecycle: JobLifecycle;
+  /**
+   * 完整日志的 `artifact://jobs/...` URI。
+   */
+  log_uri: string;
+  origin: JobOrigin;
+  /**
+   * 输出超过日志上限，中段被丢弃（保留开头与结尾）。
+   */
+  output_elided: boolean;
+  /**
+   * 仅非主动停止且非超时的信号终止时有值（规范信号名如 `"SIGTERM"`、`"SIGKILL"`）。
+   */
+  signal?: string | null;
+  /**
+   * monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。
+   */
+  stalled: boolean;
+  started_at_ms: number;
+  status: JobStatus;
+  /**
+   * 发起它的 bash 工具调用；前端用它把任务挂到对应的工具卡片上。
+   */
+  tool_call_id: string;
+}
+/**
+ * 一条对话消息。
+ *
+ * 角色与内容块合法组合（编码器在历史完整性校验中强制执行）：
+ *
+ * | 角色 | 允许的内容块 |
+ * |---|---|
+ * | `System` / `Developer` | `Text` |
+ * | `User` | `Text`、`Image` |
+ * | `Assistant` | `Text`、`Reasoning`、`ToolCall` |
+ * | `Tool` | 恰好一个 `ToolResult` |
+ * | `Custom` | `Text` |
+ */
+export interface Message1 {
+  /**
+   * 内容块，顺序即线上顺序（Anthropic 下与线上块顺序一致）。
+   */
+  content: ContentPart[];
+  /**
+   * 消息角色。
+   */
+  role: "System" | "Developer" | "User" | "Assistant" | "Tool" | "Custom";
+}
+/**
+ * 挂在一条 `Custom` 消息上的提醒标记。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ReminderStamp".
+ */
+export interface ReminderStamp {
+  /**
+   * 本条消息合并了哪些条目。
+   */
+  items: ReminderItem[];
+}
+/**
+ * 一条运行时提醒里的一条目。
+ *
+ * 只记摘要不记正文：正文就是消息本身，摘要只用来判断「这个条目是否已经在历史里」。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ReminderItem".
+ */
+export interface ReminderItem {
+  /**
+   * 该条目正文的摘要；正文变了才重新注入。
+   */
+  digest: string;
+  /**
+   * 稳定条目键，例如 `sandbox`、`mode`、`mcp-index`。
+   */
+  key: string;
+}
+/**
+ * 一次模型响应的展示元信息。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResponseMeta".
+ */
+export interface ResponseMeta {
+  /**
+   * 与 message.content 对齐的稳定展示 ID，覆盖正文、思考和工具预览；其他部分为空，旧日志无此字段。
+   */
+  block_ids?: (string | null)[];
+  /**
+   * 生成该响应的模型选择器（`provider/model[:level]`）。
+   */
+  model: string;
+  /**
+   * 本次响应思考阶段总耗时（毫秒）；无思考内容或旧会话日志为 `None`。
+   */
+  reasoning_duration_ms?: number | null;
+  /**
+   * 本次响应上游报告的思考 token 数（存在思考内容且非零时记录）；无思考或旧会话日志为 `None`。
+   */
+  reasoning_tokens?: number | null;
+  /**
+   * 各正文段的流式时间窗，与 `message` 中的 Text 部分按序一一对应。
+   */
+  text_spans?: TextSpan[];
+}
+/**
+ * 一段 assistant 正文从首个到末个流式增量的墙钟时间窗。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TextSpan".
+ */
+export interface TextSpan {
+  /**
+   * 末个增量到达的 UNIX 毫秒时间戳。
+   */
+  end_ms: number;
+  /**
+   * 首个增量到达的 UNIX 毫秒时间戳。
+   */
+  start_ms: number;
+}
+/**
+ * 一次工具执行的终态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolExecution".
+ */
+export interface ToolExecution {
+  /**
+   * 工具产出的结构化 diff；随 transcript 持久化，历史回放据此显示改动。
+   */
+  diff?: ToolDiff | null;
+  /**
+   * 执行耗时毫秒；`None` 表示不计时（拒绝、取消等）。
+   */
+  duration_ms?: number | null;
+  /**
+   * 工具执行终态。
+   */
+  status: "completed" | "error" | "denied" | "cancelled";
+  /**
+   * 对应的 [`crate::ToolCall::id`]。
+   */
+  tool_call_id: string;
+}
+/**
  * `initialize` 的参数。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3632,40 +4033,6 @@ export interface PermissionDetails {
   summary?: string | null;
 }
 /**
- * 一次文件变更的结构化 diff。
- *
- * 通常只含一个文件；`edit` 同时携带 `move` 时是两个（源 + 目标）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolDiff".
- */
-export interface ToolDiff {
-  /**
-   * 涉及的文件，按变更顺序排列。
-   */
-  files: ToolFileDiff[];
-  /**
-   * 变更超出上限被截断时为 `true`；此时 hunks 只覆盖前缀。
-   */
-  truncated: boolean;
-}
-/**
- * 单个文件的 diff。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolFileDiff".
- */
-export interface ToolFileDiff {
-  /**
-   * 连续变更段（含上下文行），按文件顺序排列。
-   */
-  hunks: DiffHunk[];
-  /**
-   * 目标文件路径（绝对路径）。
-   */
-  path: string;
-}
-/**
  * 一个可选答案。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3684,52 +4051,6 @@ export interface PermissionOption {
    * 展示文案。
    */
   label: string;
-}
-/**
- * 一个任务的快照。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "JobInfo".
- */
-export interface JobInfo {
-  command: string;
-  /**
-   * 模型给 bash 调用写的一句话说明。
-   */
-  description?: string | null;
-  /**
-   * 结束时的总耗时；运行中为 `None`。
-   */
-  duration_ms?: number | null;
-  /**
-   * 仅 `exited` 时可能有值；被信号杀死时为 `None`。
-   */
-  exit_code?: number | null;
-  job_id: string;
-  lifecycle: JobLifecycle;
-  /**
-   * 完整日志的 `artifact://jobs/...` URI。
-   */
-  log_uri: string;
-  origin: JobOrigin;
-  /**
-   * 输出超过日志上限，中段被丢弃（保留开头与结尾）。
-   */
-  output_elided: boolean;
-  /**
-   * 仅非主动停止且非超时的信号终止时有值（规范信号名如 `"SIGTERM"`、`"SIGKILL"`）。
-   */
-  signal?: string | null;
-  /**
-   * monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。
-   */
-  stalled: boolean;
-  started_at_ms: number;
-  status: JobStatus;
-  /**
-   * 发起它的 bash 工具调用；前端用它把任务挂到对应的工具卡片上。
-   */
-  tool_call_id: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4475,7 +4796,7 @@ export interface PromptResult {
     | {
         Other: string;
       };
-  message: Message1;
+  message: Message2;
   /**
    * 提示 ID；由 core 生成，对协议层不透明。
    */
@@ -4499,7 +4820,7 @@ export interface PromptResult {
  * | `Tool` | 恰好一个 `ToolResult` |
  * | `Custom` | `Text` |
  */
-export interface Message1 {
+export interface Message2 {
   /**
    * 内容块，顺序即线上顺序（Anthropic 下与线上块顺序一致）。
    */
@@ -4571,36 +4892,6 @@ export interface RecoverableWorkSummary {
 export interface RedoPageParams {
   before_entry_id?: string | null;
   max_entries: number;
-}
-/**
- * 一条运行时提醒里的一条目。
- *
- * 只记摘要不记正文：正文就是消息本身，摘要只用来判断「这个条目是否已经在历史里」。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ReminderItem".
- */
-export interface ReminderItem {
-  /**
-   * 该条目正文的摘要；正文变了才重新注入。
-   */
-  digest: string;
-  /**
-   * 稳定条目键，例如 `sandbox`、`mode`、`mcp-index`。
-   */
-  key: string;
-}
-/**
- * 挂在一条 `Custom` 消息上的提醒标记。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ReminderStamp".
- */
-export interface ReminderStamp {
-  /**
-   * 本条消息合并了哪些条目。
-   */
-  items: ReminderItem[];
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4816,50 +5107,6 @@ export interface ResourceWriteResult {
   uri: string;
 }
 /**
- * 一次模型响应的展示元信息。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ResponseMeta".
- */
-export interface ResponseMeta {
-  /**
-   * 与 message.content 对齐的稳定展示 ID，覆盖正文、思考和工具预览；其他部分为空，旧日志无此字段。
-   */
-  block_ids?: (string | null)[];
-  /**
-   * 生成该响应的模型选择器（`provider/model[:level]`）。
-   */
-  model: string;
-  /**
-   * 本次响应思考阶段总耗时（毫秒）；无思考内容或旧会话日志为 `None`。
-   */
-  reasoning_duration_ms?: number | null;
-  /**
-   * 本次响应上游报告的思考 token 数（存在思考内容且非零时记录）；无思考或旧会话日志为 `None`。
-   */
-  reasoning_tokens?: number | null;
-  /**
-   * 各正文段的流式时间窗，与 `message` 中的 Text 部分按序一一对应。
-   */
-  text_spans?: TextSpan[];
-}
-/**
- * 一段 assistant 正文从首个到末个流式增量的墙钟时间窗。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TextSpan".
- */
-export interface TextSpan {
-  /**
-   * 末个增量到达的 UNIX 毫秒时间戳。
-   */
-  end_ms: number;
-  /**
-   * 首个增量到达的 UNIX 毫秒时间戳。
-   */
-  start_ms: number;
-}
-/**
  * 服务端能力。
  *
  * `session_locking = false` 的 core：`SessionInfo.lock` 恒为 `None`，
@@ -4903,6 +5150,10 @@ export interface ServerInfo1 {
  * via the `definition` "SessionAttachParams".
  */
 export interface SessionAttachParams {
+  /**
+   * Web 对话历史的按需工具投影；不改变订阅或快照游标。
+   */
+  chat_preview?: boolean;
   /**
    * 请求 `Control` 但无法取得写租约时，自动降级为只读 `Observe` 订阅而非报错。
    */
@@ -4965,7 +5216,8 @@ export interface SessionSnapshot {
  * via the `definition` "SessionLoadPageResult".
  */
 export interface SessionLoadPageResult {
-  child_calls?: TranscriptChildCall[];
+  chat?: ChatHistoryPreview | null;
+  child_calls?: TranscriptChildCall1[];
   content_truncated?: boolean;
   entries: TranscriptEntry[];
   /**
@@ -4986,133 +5238,6 @@ export interface SessionLoadPageResult {
   redo_tip_entry_id?: string | null;
   session: SessionInfo;
   todos?: TodoPhase[];
-}
-/**
- * PTC 中由 JavaScript 发起的嵌套工具调用。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TranscriptChildCall".
- */
-export interface TranscriptChildCall {
-  arguments: string;
-  /**
-   * edit/write 的结构化 diff；旧会话日志没有此字段。
-   */
-  diff?: ToolDiff | null;
-  duration_ms?: number | null;
-  id: string;
-  name: string;
-  parent_tool_call_id: string;
-  result: string;
-  status: ToolStatus;
-}
-/**
- * 一条 transcript 条目。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TranscriptEntry".
- */
-export interface TranscriptEntry {
-  /**
-   * 代理间消息的来源元信息；`None` 表示本地输入。
-   */
-  agent?: AgentMessageMeta | null;
-  /**
-   * 子代理交付的完整结果；仅供展示，不重复进入模型上下文。
-   */
-  agent_result?: AgentResultMeta | null;
-  /**
-   * 记录时间的 UNIX 毫秒时间戳。
-   */
-  at_ms: number;
-  /**
-   * 用户手动执行的命令；与 agent 工具调用区分，并控制模型可见性。
-   */
-  bash?: BashCommand | null;
-  /**
-   * 压缩 checkpoint 的展示投影，message 为空 Custom 消息。
-   */
-  compaction?: CompactionInfo | null;
-  /**
-   * 该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。
-   * 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
-   */
-  finish_reason?: FinishReason | null;
-  /**
-   * goal 续跑轮的来源元信息；`None` 表示非续跑消息。
-   */
-  goal_round?: GoalRoundMeta | null;
-  /**
-   * 条目 ID，由 core 生成。
-   */
-  id: string;
-  /**
-   * 已送达模型的任务通知的任务快照；`None` 表示非任务通知消息。
-   *
-   * 消息本身是 `Role::Custom` 的送达原文，参与模型上下文；这个字段只给
-   * 前端把投递渲染成卡片用。
-   */
-  job_notice?: JobInfo | null;
-  message: Message2;
-  /**
-   * 运行时提醒的来源标记；`None` 表示普通对话消息。
-   */
-  reminder?: ReminderStamp | null;
-  /**
-   * 模型响应的展示元信息；其它消息与旧会话日志没有此字段。
-   */
-  response?: ResponseMeta | null;
-  /**
-   * 该消息对应的工具执行状态；`None` 表示与工具无关。
-   */
-  tool?: ToolExecution | null;
-}
-/**
- * 一条对话消息。
- *
- * 角色与内容块合法组合（编码器在历史完整性校验中强制执行）：
- *
- * | 角色 | 允许的内容块 |
- * |---|---|
- * | `System` / `Developer` | `Text` |
- * | `User` | `Text`、`Image` |
- * | `Assistant` | `Text`、`Reasoning`、`ToolCall` |
- * | `Tool` | 恰好一个 `ToolResult` |
- * | `Custom` | `Text` |
- */
-export interface Message2 {
-  /**
-   * 内容块，顺序即线上顺序（Anthropic 下与线上块顺序一致）。
-   */
-  content: ContentPart[];
-  /**
-   * 消息角色。
-   */
-  role: "System" | "Developer" | "User" | "Assistant" | "Tool" | "Custom";
-}
-/**
- * 一次工具执行的终态。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolExecution".
- */
-export interface ToolExecution {
-  /**
-   * 工具产出的结构化 diff；随 transcript 持久化，历史回放据此显示改动。
-   */
-  diff?: ToolDiff | null;
-  /**
-   * 执行耗时毫秒；`None` 表示不计时（拒绝、取消等）。
-   */
-  duration_ms?: number | null;
-  /**
-   * 工具执行终态。
-   */
-  status: "completed" | "error" | "denied" | "cancelled";
-  /**
-   * 对应的 [`crate::ToolCall::id`]。
-   */
-  tool_call_id: string;
 }
 /**
  * 一条会话的元信息。
@@ -5483,6 +5608,10 @@ export interface SessionLoadPageParams {
    */
   before_entry_id?: string | null;
   /**
+   * Web 对话页只预取正文和工具预览，完整工具载荷另行读取。
+   */
+  chat_preview?: boolean;
+  /**
    * 保留完整正文、图片和关联子工具结果，忽略单条投影预算；页预算按父调用组计量。
    * 单个超大条目独占一页；需要跨帧读取时使用 `session/history`。
    */
@@ -5714,7 +5843,7 @@ export interface SessionLoadResult {
   /**
    * PTC 子工具调用；不进入模型 transcript。
    */
-  child_calls?: TranscriptChildCall[];
+  child_calls?: TranscriptChildCall1[];
   /**
    * transcript 条目；`truncated` 为真时只含最新的 `max_entries` 条。
    */

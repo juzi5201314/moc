@@ -100,6 +100,7 @@ async fn attach_snapshot(
             max_entries: Some(64),
             max_message_bytes: None,
             full_messages: true,
+            chat_preview: false,
             redo_page: None,
             plan_page: None,
         })

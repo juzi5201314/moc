@@ -18,7 +18,9 @@ import { useReducedMotion } from "motion/react";
 import {
   type MouseEvent,
   memo,
+  type ReactElement,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -49,11 +51,20 @@ import {
   toggleKeepingHeader,
   turnDiffTotal,
 } from "@/components/chat/activity";
+import {
+  FullHistoryText,
+  FullHistoryTool,
+  HistoryReadStatus,
+  hasDeferredTool,
+  readBodyText,
+  useHistoryEntry,
+} from "@/components/chat/history-content";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, LiveFocusLabel } from "@/components/chat/live-focus-label";
 import { CompactionDivider, NoteBlockCard } from "@/components/chat/note-block";
 import { RefText } from "@/components/chat/ref-text";
 import { PermissionCard } from "@/components/chat/requests";
+import { ThreadViewport, ThreadWindow, useThreadRowState } from "@/components/chat/thread-window";
 import { CopyButton } from "@/components/chat/tool-views";
 import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
@@ -77,7 +88,13 @@ import { modelName } from "@/lib/models";
 import { PLAN_STATUS_META } from "@/lib/plan-annotation";
 import { openSessionSketch } from "@/lib/sketch-actions";
 import { isSubagentActive, subagentDurationMs } from "@/lib/subagents";
-import { type Block, finishLabel, incompleteNoticeInfo } from "@/lib/transcript-model";
+import {
+  type Block,
+  finishLabel,
+  incompleteNoticeInfo,
+  messageImages,
+  messageText,
+} from "@/lib/transcript-model";
 import {
   formatDuration,
   pinnedSegment,
@@ -101,6 +118,7 @@ import {
   resolveInitialScrollOffset,
   saveThreadScroll,
   type ThreadScrollSnapshot,
+  threadWindowMemory,
 } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
 import { getTurn, useLastDialogueTurnId, useTurn, useTurnIds } from "@/store/turns";
@@ -109,6 +127,7 @@ const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
 /** 用户消息超过这么多字符或行数时默认折叠。 */
 const CLAMP_CHARS = 700;
 const CLAMP_LINES = 14;
+const HISTORY_PREFETCH_MARGIN = 200;
 /** 贴底进入会话后的首屏沉降窗口：期间以 instant 吸收末尾行初测与图片解码撑高，避免二次平滑滚动。 */
 const INITIAL_SCROLL_SETTLE_MS = 350;
 /** 离开会话时距底部不超过该像素即视为贴底，切回时直接贴底。 */
@@ -185,6 +204,66 @@ function copy(text: string, message: string) {
   toast.success(message);
 }
 
+function copyMessage(
+  sessionId: string,
+  blocks: readonly Extract<Block, { kind: "user" | "text" }>[],
+  message: string,
+) {
+  if (blocks.every((block) => !block.history)) {
+    copy(blocks.map((block) => block.text).join("\n\n"), message);
+    return;
+  }
+  void Promise.all(blocks.map((block) => readBodyText(sessionId, block)))
+    .then((texts) => copy(texts.join("\n\n"), message))
+    .catch(showHistoryError);
+}
+
+function showHistoryError(error: unknown) {
+  toast.error(t("th.history_failed", { error: errorText(error) }));
+}
+
+function useBodyExpansion(block: Extract<Block, { kind: "user" }>, sessionId: string) {
+  const [expanded, setExpanded] = useThreadRowState<boolean>(`body:${block.id}`, false);
+  const reader = useHistoryEntry(sessionId, expanded ? block.history?.id : undefined);
+  return {
+    expanded,
+    toggle: () => setExpanded(!expanded),
+    text: reader.entry ? messageText(reader.entry.message) : block.text,
+    images: reader.entry ? messageImages(reader.entry.message) : block.images,
+    loading: expanded && Boolean(block.history) && !reader.entry,
+    reader,
+  };
+}
+
+function HistoricalText({
+  block,
+  sessionId,
+  render,
+}: {
+  block: Extract<Block, { kind: "text" }>;
+  sessionId: string;
+  render: (text: string) => ReactNode;
+}) {
+  const t = useT();
+  const [expanded, setExpanded] = useThreadRowState<boolean>(`body:${block.id}`, false);
+  return (
+    <div>
+      {expanded && block.history ? (
+        <FullHistoryText source={block.history} sessionId={sessionId} render={render} />
+      ) : (
+        render(block.text)
+      )}
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        className="mt-1 text-xs text-text-tertiary hover:text-foreground"
+      >
+        {t(expanded ? "th.collapse" : "th.expand")}
+      </button>
+    </div>
+  );
+}
 export function ChatThread({
   sessionId,
   compact = false,
@@ -463,7 +542,25 @@ function TranscriptRows({
   settled: boolean;
   smoothResize: boolean;
 }) {
-  const { scrollRef, stopScroll, state: stickState, isAtBottom } = useStickToBottomContext();
+  const {
+    contentRef,
+    scrollRef,
+    stopScroll,
+    state: stickState,
+    isAtBottom,
+  } = useStickToBottomContext();
+  const viewport = useMemo(
+    () => ({
+      scroller: () => scrollRef.current,
+      content: () => contentRef.current,
+      atBottom: () => stickState.isAtBottom && !stickState.escapedFromLock,
+      adjust: (top: number) => {
+        stickState.scrollTop = top;
+      },
+      memory: threadWindowMemory(sessionId, compact),
+    }),
+    [scrollRef, contentRef, stickState, sessionId, compact],
+  );
   // 点开折叠的那一刻暂停虚拟器的末尾锚定，见 keepViewOnExpand。
   const [anchorEnd, setAnchorEnd] = useState(true);
   const firstTurnId = turnIds[0];
@@ -700,6 +797,11 @@ function TranscriptRows({
     }
     holdViewOnGrow();
   };
+  const autoHistory = useRef(true);
+  const rearmHistory = () => {
+    const el = scrollRef.current;
+    if (el && el.scrollTop > paddingStart + HISTORY_PREFETCH_MARGIN) autoHistory.current = true;
+  };
   // Widget 的 iframe 在光标停留期间变高前派发该事件，点击捕获拿不到 iframe 内的交互。
   useEffect(() => {
     const el = scrollRef.current;
@@ -715,53 +817,73 @@ function TranscriptRows({
       className="moc-chat-column gap-0 p-0"
       scrollClassName="[overflow-anchor:none]"
       onClickCapture={keepViewOnExpand}
+      onWheelCapture={rearmHistory}
+      onTouchMoveCapture={rearmHistory}
+      onKeyDownCapture={(event) => {
+        if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))
+          rearmHistory();
+      }}
     >
-      <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-        {/* 加载入口不参与虚拟行锚定，否则触顶分页会一直锚定它并连续加载所有旧页。 */}
-        {view.hasMore && (rows.length === 0 || virtualItems[0]?.index === 0) && (
-          <div
-            className="absolute left-0 w-full"
-            style={{ top: paddingStart - historyHeaderHeight }}
-          >
-            <LoadOlder sessionId={sessionId} loading={view.loadingOlder} />
-          </div>
-        )}
-        {virtualItems.map((item) => (
-          <div
-            key={item.key}
-            data-index={item.index}
-            ref={virtualizer.measureElement}
-            className="absolute left-0 w-full"
-            style={{ top: item.start }}
-          >
-            {renderRow(rows[item.index])}
-          </div>
-        ))}
-      </div>
+      <ThreadViewport.Provider value={viewport}>
+        <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+          {/* 加载入口不参与虚拟行锚定，否则触顶分页会一直锚定它并连续加载所有旧页。 */}
+          {view.hasMore && (rows.length === 0 || virtualItems[0]?.index === 0) && (
+            <div
+              className="absolute left-0 w-full"
+              style={{ top: paddingStart - historyHeaderHeight }}
+            >
+              <LoadOlder sessionId={sessionId} loading={view.loadingOlder} auto={autoHistory} />
+            </div>
+          )}
+          {virtualItems.map((item) => (
+            <div
+              key={item.key}
+              data-index={item.index}
+              ref={virtualizer.measureElement}
+              className="absolute left-0 w-full"
+              style={{ top: item.start }}
+            >
+              {renderRow(rows[item.index])}
+            </div>
+          ))}
+        </div>
+      </ThreadViewport.Provider>
     </ConversationContent>
   );
 }
 
 /** 滚到顶部附近时自动翻页；prepend 的滚动锚定由虚拟器负责。 */
-function LoadOlder({ sessionId, loading }: { sessionId: string; loading: boolean }) {
+function LoadOlder({
+  sessionId,
+  loading,
+  auto,
+}: {
+  sessionId: string;
+  loading: boolean;
+  auto: RefObject<boolean>;
+}) {
   const t = useT();
   const { scrollRef } = useStickToBottomContext();
   const sentinel = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(() => {
-    if (loading) return;
-    void loadOlder(sessionId).catch((error) =>
-      toast.error(t("th.history_failed", { error: errorText(error) })),
-    );
-  }, [loading, sessionId, t]);
+  const load = useCallback(
+    (automatic: boolean) => {
+      if (loading || (automatic && !auto.current)) return;
+      auto.current = false;
+      void loadOlder(sessionId).catch((error) =>
+        toast.error(t("th.history_failed", { error: errorText(error) })),
+      );
+    },
+    [loading, sessionId, t, auto],
+  );
 
   useEffect(() => {
     const node = sentinel.current;
     const root = scrollRef.current;
     if (!node || !root) return;
     const observer = new IntersectionObserver(
-      (entries) => entries.some((entry) => entry.isIntersecting) && load(),
-      { root, rootMargin: "200px 0px 0px 0px" },
+      (entries) => entries.some((entry) => entry.isIntersecting) && load(true),
+      { root, rootMargin: `${HISTORY_PREFETCH_MARGIN}px 0px 0px 0px` },
     );
     observer.observe(node);
     return () => observer.disconnect();
@@ -773,7 +895,7 @@ function LoadOlder({ sessionId, loading }: { sessionId: string; loading: boolean
         variant="ghost"
         size="sm"
         className="h-7 text-xs text-text-tertiary"
-        onClick={load}
+        onClick={() => load(false)}
         disabled={loading}
       >
         {loading && <Loader2Icon className="size-3.5 animate-spin" />}
@@ -851,7 +973,8 @@ function InitialParentTask({
   context: TurnContext;
 }) {
   const t = useT();
-  const [expanded, setExpanded] = useState(false);
+  const body = useBodyExpansion(block, context.sessionId);
+  const { expanded } = body;
   const [overflows, setOverflows] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -897,7 +1020,7 @@ function InitialParentTask({
     const observer = new ResizeObserver(measure);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [block.text, collapsedEm]);
+  }, [body.text, collapsedEm]);
 
   const durationMs = agentInfo ? subagentDurationMs(agentInfo, now) : null;
 
@@ -921,12 +1044,12 @@ function InitialParentTask({
             />
           </>
         )}
-        {block.text && (
+        {(block.text || block.history) && (
           <div className="ml-auto opacity-0 transition-opacity group-hover/task:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
             <IconButton
               label={t("th.copy")}
               size="xs"
-              onClick={() => copy(block.text, t("th.copied"))}
+              onClick={() => copyMessage(context.sessionId, [block], t("th.copied"))}
             >
               <CopyIcon />
             </IconButton>
@@ -934,7 +1057,7 @@ function InitialParentTask({
         )}
       </div>
 
-      <ImageThumbs sessionId={context.sessionId} images={block.images} className="mb-2" />
+      <ImageThumbs sessionId={context.sessionId} images={body.images} className="mb-2" />
       {block.attachments && block.attachments.length > 0 && (
         <Attachments variant="inline" className="mb-2">
           {block.attachments.map((attachment) => (
@@ -969,7 +1092,7 @@ function InitialParentTask({
         </Attachments>
       )}
 
-      {block.text && (
+      {body.text && (
         <div
           ref={wrapRef}
           className={cn(
@@ -982,17 +1105,18 @@ function InitialParentTask({
         >
           <div ref={contentRef}>
             <MessageResponse sessionId={context.sessionId} mode="static">
-              {block.text}
+              {body.text}
             </MessageResponse>
           </div>
         </div>
       )}
 
-      {overflows && (
+      {body.loading && <HistoryReadStatus {...body.reader} />}
+      {(overflows || block.history) && (
         <button
           type="button"
           aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={body.toggle}
           className="mt-1.5 text-xs font-medium text-text-tertiary transition-colors hover:text-foreground"
         >
           {expanded ? t("th.collapse") : t("th.expand")}
@@ -1069,13 +1193,17 @@ function UserMessage({
   context: TurnContext;
 }) {
   const t = useT();
-  const long = block.text.length > CLAMP_CHARS || block.text.split("\n").length > CLAMP_LINES;
-  const [expanded, setExpanded] = useState(false);
+  const body = useBodyExpansion(block, context.sessionId);
+  const { expanded } = body;
+  const long =
+    Boolean(block.history) ||
+    block.text.length > CLAMP_CHARS ||
+    block.text.split("\n").length > CLAMP_LINES;
   const canEdit = Boolean(block.entryId) && !context.readOnly && !context.running;
 
   return (
     <div className="group/user flex flex-col items-end gap-1">
-      <ImageThumbs sessionId={context.sessionId} images={block.images} className="justify-end" />
+      <ImageThumbs sessionId={context.sessionId} images={body.images} className="justify-end" />
       {block.attachments && block.attachments.length > 0 && (
         <Attachments variant="inline" className="justify-end">
           {block.attachments.map((attachment) => (
@@ -1111,7 +1239,7 @@ function UserMessage({
           ))}
         </Attachments>
       )}
-      {block.text && (
+      {body.text && (
         <div className="relative max-w-[92%] rounded-2xl bg-bubble px-3.5 py-2 text-chat text-foreground sm:max-w-[80%]">
           <RefText
             className={cn(
@@ -1120,14 +1248,16 @@ function UserMessage({
                 "max-h-[280px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]",
             )}
             sessionId={context.sessionId}
-            text={block.text}
-            images={block.images}
+            text={body.text}
+            images={body.images}
             attachments={block.attachments ?? []}
           />
+          {body.loading && <HistoryReadStatus {...body.reader} />}
           {long && (
             <button
               type="button"
-              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+              onClick={body.toggle}
               className="mt-1 text-xs font-medium text-muted-foreground hover:text-foreground"
             >
               {expanded ? t("th.collapse") : t("th.expand")}
@@ -1135,25 +1265,46 @@ function UserMessage({
           )}
         </div>
       )}
+      {!block.text && block.history && (
+        <div>
+          {body.loading && <HistoryReadStatus {...body.reader} />}
+          <button
+            type="button"
+            aria-expanded={body.expanded}
+            onClick={body.toggle}
+            className="text-xs text-text-tertiary hover:text-foreground"
+          >
+            {t(body.expanded ? "th.collapse" : "th.expand")}
+          </button>
+        </div>
+      )}
       <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/user:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
         <span className="mr-1 text-2xs tabular-nums text-text-tertiary">
           {clockTime(block.atMs)}
         </span>
-        <IconButton label={t("th.copy")} size="xs" onClick={() => copy(block.text, t("th.copied"))}>
+        <IconButton
+          label={t("th.copy")}
+          size="xs"
+          onClick={() => copyMessage(context.sessionId, [block], t("th.copied"))}
+        >
           <CopyIcon />
         </IconButton>
         {canEdit && block.entryId && (
           <IconButton
             label={t("th.rewind_edit")}
             size="xs"
-            onClick={() =>
-              context.onRewind({
-                sessionId: context.sessionId,
-                entryId: block.entryId as string,
-                text: block.text,
-                confirm: requireConfirm,
-              })
-            }
+            onClick={() => {
+              const edit = (text: string) =>
+                context.onRewind({
+                  sessionId: context.sessionId,
+                  entryId: block.entryId as string,
+                  text,
+                  confirm: requireConfirm,
+                });
+              if (block.history)
+                void readBodyText(context.sessionId, block).then(edit).catch(showHistoryError);
+              else edit(block.text);
+            }}
           >
             <PencilIcon />
           </IconButton>
@@ -1200,6 +1351,9 @@ function LiveWorkTitle({
   );
 }
 
+const elementKey = (element: ReactElement) => String(element.key);
+const identityElement = (element: ReactElement) => element;
+
 /**
  * 统一的工作过程折叠组（合并进行中与已完成形态）：
  * - 进行中活跃段默认展开并显示动态 Shimmer 标题；当正文收尾或整轮结束切离活跃态时，
@@ -1207,6 +1361,7 @@ function LiveWorkTitle({
  * - 多段混合轮次刚收尾切入外层总折叠时通过 `autoCollapse` 首帧展开、下一帧平滑收起。
  */
 function WorkFold({
+  id,
   durationMs,
   blocks,
   nested = false,
@@ -1217,6 +1372,7 @@ function WorkFold({
   startedAt,
   children,
 }: {
+  id: string;
   durationMs?: number;
   blocks: readonly Block[];
   nested?: boolean;
@@ -1225,12 +1381,12 @@ function WorkFold({
   sessionId?: string;
   run?: WorkRun;
   startedAt?: number;
-  children: ReactNode;
+  children: ReactElement[];
 }) {
   const t = useT();
   const reducedMotion = useReducedMotion();
   const [pendingAutoCollapse] = useState(() => autoCollapse && !reducedMotion);
-  const [open, setOpen] = useState(active || pendingAutoCollapse);
+  const [open, setOpen] = useThreadRowState(`work:${id}:${active}`, active || pendingAutoCollapse);
   const [prevActive, setPrevActive] = useState(active);
   const header = useRef<HTMLDivElement>(null);
   const changes = useMemo(() => turnDiffTotal(blocks), [blocks]);
@@ -1246,7 +1402,7 @@ function WorkFold({
     if (!pendingAutoCollapse) return;
     const frame = requestAnimationFrame(() => setOpen(false));
     return () => cancelAnimationFrame(frame);
-  }, [pendingAutoCollapse]);
+  }, [pendingAutoCollapse, setOpen]);
 
   return (
     <div>
@@ -1257,9 +1413,7 @@ function WorkFold({
       >
         <button
           type="button"
-          onClick={() =>
-            toggleKeepingHeader(header.current, open, () => setOpen((value) => !value))
-          }
+          onClick={() => toggleKeepingHeader(header.current, open, () => setOpen(!open))}
           aria-expanded={open}
           className="group/proc flex h-7 max-w-full items-center gap-1.5 rounded-md text-ui text-muted-foreground transition-colors hover:text-foreground"
         >
@@ -1293,7 +1447,15 @@ function WorkFold({
       </div>
       <FoldPanel
         open={open}
-        longList={blocks.length > FOLD_HEIGHT_LIMIT}
+        longList={
+          children.length > FOLD_HEIGHT_LIMIT ||
+          blocks.length > FOLD_HEIGHT_LIMIT ||
+          blocks.some(
+            (block) =>
+              block.kind === "tool" &&
+              (block.historyChildren?.count ?? block.children.length) > FOLD_HEIGHT_LIMIT,
+          )
+        }
         className={cn(
           "mt-1 ml-[7px] flex flex-col gap-2 border-l border-border-subtle pl-3",
           nested
@@ -1301,7 +1463,13 @@ function WorkFold({
             : "[--moc-row-indent:1.25rem] [--moc-sticky-top:1.75rem]",
         )}
       >
-        {children}
+        <ThreadWindow
+          scope={`work:${id}`}
+          items={children}
+          rowKey={elementKey}
+          render={identityElement}
+          gap={8}
+        />
       </FoldPanel>
     </div>
   );
@@ -1432,7 +1600,7 @@ function AssistantTurn({
     turnMountedRef.current = true;
   }, []);
 
-  const renderSegment = (segment: Segment, animateInitial = false): ReactNode => {
+  const renderSegment = (segment: Segment, animateInitial = false): ReactElement => {
     switch (segment.kind) {
       case "activity":
         return (
@@ -1446,7 +1614,7 @@ function AssistantTurn({
         );
       case "text": {
         const isAnimating = live && segment === segments.at(-1);
-        return (
+        const render = (text: string) => (
           <MessageResponse
             key={segment.id}
             allowWidgets={context.widgets}
@@ -1455,12 +1623,31 @@ function AssistantTurn({
             isAnimating={isAnimating}
             mode={isAnimating ? "streaming" : "static"}
           >
-            {segment.block.text}
+            {text}
           </MessageResponse>
+        );
+        return segment.block.history ? (
+          <HistoricalText
+            key={segment.id}
+            block={segment.block}
+            sessionId={context.sessionId}
+            render={render}
+          />
+        ) : (
+          render(segment.block.text)
         );
       }
       case "yield":
-        return <YieldCard key={segment.id} sessionId={context.sessionId} block={segment.block} />;
+        return hasDeferredTool(segment.block) ? (
+          <FullHistoryTool
+            key={segment.id}
+            sessionId={context.sessionId}
+            tool={segment.block}
+            render={(full) => <YieldCard sessionId={context.sessionId} block={full} />}
+          />
+        ) : (
+          <YieldCard key={segment.id} sessionId={context.sessionId} block={segment.block} />
+        );
       case "plan":
         return <PlanCard key={segment.id} sessionId={context.sessionId} block={segment.block} />;
       case "job-notice":
@@ -1488,12 +1675,18 @@ function AssistantTurn({
     }
   };
 
-  const activityOf = (run: WorkRun, animateInitial = false): ReactNode[] =>
+  const activityOf = (run: WorkRun, animateInitial = false): ReactElement[] =>
     run.segments
       .filter((segment) => !pinnedSegment(segment))
       .map((segment) => renderSegment(segment, animateInitial));
-  const foldRun = (run: WorkRun, nested: boolean): ReactNode => (
-    <WorkFold key={run.id} durationMs={run.durationMs} blocks={run.blocks} nested={nested}>
+  const foldRun = (run: WorkRun, nested: boolean): ReactElement => (
+    <WorkFold
+      key={run.id}
+      id={run.id}
+      durationMs={run.durationMs}
+      blocks={run.blocks}
+      nested={nested}
+    >
       {activityOf(run)}
     </WorkFold>
   );
@@ -1512,7 +1705,7 @@ function AssistantTurn({
   // live 与完成态统一产出扁平数组：单工作段（innerFlat）在流式结束时保持同一 WorkFold key 与树位，
   // 原位触发 FoldPanel 收拢动画而不销毁重建；多段轮次则由外层 WorkFold 接管并平滑收拢。
   // 便签所在轮次始终保持片段顺序，完成时只原位收起各工作段。
-  const bodyNodes: ReactNode[] =
+  const bodyNodes: ReactElement[] =
     live || parts.some((part) => part.kind === "note")
       ? parts.flatMap((part, index) => {
           if (part.kind !== "work") return [renderSegment(part)];
@@ -1521,6 +1714,7 @@ function AssistantTurn({
           const isCurrent = live && index === parts.length - 1;
           return [
             <WorkFold
+              id={part.id}
               key={part.id}
               active={isCurrent}
               durationMs={part.durationMs}
@@ -1539,6 +1733,7 @@ function AssistantTurn({
             ? innerFlat
               ? [
                   <WorkFold
+                    id={(inner[0] as WorkRun).id}
                     key={(inner[0] as WorkRun).id}
                     durationMs={durationMs}
                     blocks={turn.activity}
@@ -1549,6 +1744,7 @@ function AssistantTurn({
               : [
                   <WorkFold
                     key={`turn-fold:${turn.id}`}
+                    id={`turn-fold:${turn.id}`}
                     autoCollapse={justFinished}
                     durationMs={durationMs}
                     blocks={turn.activity}
@@ -1568,7 +1764,13 @@ function AssistantTurn({
 
   return (
     <div className="group/assistant flex flex-col gap-4">
-      {bodyNodes}
+      <ThreadWindow
+        scope={`assistant:${turn.id}`}
+        items={bodyNodes}
+        rowKey={elementKey}
+        render={identityElement}
+        gap={16}
+      />
 
       {live && !hasLiveWorkFold && (
         <LiveStatusLine
@@ -1610,9 +1812,7 @@ function AssistantTurn({
             <IconButton
               label={t("th.copy_reply")}
               size="xs"
-              onClick={() =>
-                copy(turn.texts.map((block) => block.text).join("\n\n"), t("th.copied_reply"))
-              }
+              onClick={() => copyMessage(context.sessionId, turn.texts, t("th.copied_reply"))}
             >
               <CopyIcon />
             </IconButton>

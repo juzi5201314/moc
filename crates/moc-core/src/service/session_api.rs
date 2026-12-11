@@ -216,14 +216,17 @@ pub(super) async fn session_load_page(
     let mut result = core
         .inner
         .sessions
-        .load_pages(
+        .load_pages_with_options(
             &params.session_id,
-            params.before_entry_id.as_deref(),
-            params.max_entries,
-            params.max_message_bytes,
-            params.redo_page.as_ref(),
-            params.plan_page.as_ref(),
-            params.full_messages,
+            crate::session::LoadPageOptions {
+                before_entry_id: params.before_entry_id,
+                max_entries: params.max_entries,
+                max_message_bytes: params.max_message_bytes,
+                redo_page: params.redo_page,
+                plan_page: params.plan_page,
+                full_messages: params.full_messages,
+                chat_preview: params.chat_preview,
+            },
         )
         .await
         .map_err(to_rpc)?;
@@ -404,6 +407,7 @@ pub(super) async fn session_attach(
             redo_page: params.redo_page,
             plan_page: params.plan_page,
             full_messages: params.full_messages,
+            chat_preview: params.chat_preview,
         };
         match tokio::task::spawn_blocking(move || {
             crate::session::build_load_page_result(refs, options)

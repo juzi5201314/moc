@@ -1,0 +1,207 @@
+import {
+  defaultRangeExtractor,
+  observeElementOffset,
+  useVirtualizer,
+  type VirtualizerOptions,
+} from "@tanstack/react-virtual";
+import {
+  createContext,
+  Fragment,
+  type Key,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { ThreadWindowMemory } from "@/store/thread-scroll";
+
+// 小组保留原生布局和短动效；长组的所有窗口共用对话区滚动容器。
+const WINDOW_THRESHOLD = 16;
+const OVERSCAN = 3;
+const NEARBY_PX = 100;
+
+export const ThreadViewport = createContext<{
+  scroller: () => HTMLElement | null;
+  content: () => HTMLElement | null;
+  atBottom: () => boolean;
+  adjust: (top: number) => void;
+  memory: ThreadWindowMemory;
+} | null>(null);
+
+export function useThreadRowState<T extends string | boolean>(key: string, initial: T) {
+  const values = useContext(ThreadViewport)?.memory.values;
+  const [value, setValue] = useState(() => (values?.get(key) as T | undefined) ?? initial);
+  const set = useCallback(
+    (next: T) => {
+      values?.set(key, next);
+      setValue(next);
+    },
+    [key, values],
+  );
+  return [value, set] as const;
+}
+
+type RowsProps<T> = {
+  scope: string;
+  items: readonly T[];
+  rowKey: (item: T) => string;
+  estimate?: (item: T) => number;
+  gap?: number;
+  render: (item: T, index: number) => ReactNode;
+};
+
+/** 只给长列表建立窗口，保留组的完整布局高度和原生 sticky 包含块。 */
+export function ThreadWindow<T>(props: RowsProps<T>) {
+  const viewport = useContext(ThreadViewport);
+  if (viewport && props.items.length > WINDOW_THRESHOLD) {
+    return <WindowRows {...props} viewport={viewport} />;
+  }
+  return props.items.map((item, index) => (
+    <Fragment key={props.rowKey(item)}>{props.render(item, index)}</Fragment>
+  ));
+}
+
+function WindowRows<T>({
+  scope,
+  items,
+  rowKey,
+  estimate,
+  gap = 0,
+  render,
+  viewport,
+}: RowsProps<T> & { viewport: NonNullable<React.ContextType<typeof ThreadViewport>> }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [origin, setOrigin] = useState(0);
+  const [near, setNear] = useState(false);
+  const [focusKey, setFocusKey] = useState<Key | null>(null);
+  const [measurements] = useState(() =>
+    items.flatMap((item) => {
+      const key = rowKey(item);
+      const size = viewport.memory.sizes.get(`${scope}:${key}`);
+      return size === undefined ? [] : [{ key, size, index: 0, start: 0, end: size, lane: 0 }];
+    }),
+  );
+  const observeOffset = useCallback<
+    VirtualizerOptions<HTMLElement, HTMLDivElement>["observeElementOffset"]
+  >(
+    (instance, notify) => {
+      const scroller = instance.scrollElement;
+      const list = listRef.current;
+      if (!scroller || !list) return;
+      const update = (top: number, scrolling: boolean) => {
+        const local =
+          scroller.getBoundingClientRect().top +
+          scroller.clientTop -
+          list.getBoundingClientRect().top;
+        setOrigin(Math.round(top - local));
+        setNear(
+          local + scroller.clientHeight >= -NEARBY_PX && local <= list.offsetHeight + NEARBY_PX,
+        );
+        notify(top, scrolling);
+      };
+      const unobserve = observeElementOffset(instance, update);
+      const resize = new ResizeObserver(() => update(scroller.scrollTop, instance.isScrolling));
+      resize.observe(list);
+      resize.observe(scroller);
+      const content = viewport.content();
+      if (content) resize.observe(content);
+      update(scroller.scrollTop, false);
+      return () => {
+        unobserve?.();
+        resize.disconnect();
+      };
+    },
+    [viewport],
+  );
+  const focusIndex = useMemo(
+    () => (focusKey === null ? -1 : items.findIndex((item) => rowKey(item) === focusKey)),
+    [focusKey, items, rowKey],
+  );
+  const rangeExtractor = useCallback<
+    NonNullable<VirtualizerOptions<HTMLElement, HTMLDivElement>["rangeExtractor"]>
+  >(
+    (range) => {
+      const indexes = defaultRangeExtractor(range);
+      return focusIndex < 0 || indexes.includes(focusIndex)
+        ? indexes
+        : [...indexes, focusIndex].sort((a, b) => a - b);
+    },
+    [focusIndex],
+  );
+  const getItemKey = useCallback((index: number) => rowKey(items[index]), [items, rowKey]);
+  const estimateSize = useCallback(
+    (index: number) => estimate?.(items[index]) ?? 28,
+    [estimate, items],
+  );
+
+  const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
+    count: items.length,
+    getScrollElement: viewport.scroller,
+    getItemKey,
+    estimateSize,
+    initialMeasurementsCache: measurements,
+    overscan: OVERSCAN,
+    scrollMargin: origin,
+    gap,
+    indexAttribute: "data-activity-index",
+    observeElementOffset: observeOffset,
+    // 初始化、销毁和尺寸补偿共用同一个 API；只有实际补偿可以改变主滚动区的位置。
+    scrollToFn: (offset, { adjustments }) => {
+      if (adjustments) viewport.adjust(offset + adjustments);
+    },
+    rangeExtractor,
+  });
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    const offset = instance.scrollOffset ?? 0;
+    // 视口顶缘在哪一组，就由该组补偿组内变化；整个组在上方时交给外层虚拟行。
+    return offset < origin + instance.getTotalSize() && item.end <= offset && !viewport.atBottom();
+  };
+  useLayoutEffect(
+    () => () => {
+      for (const { key, size } of virtualizer.takeSnapshot()) {
+        viewport.memory.sizes.set(`${scope}:${key}`, size);
+      }
+    },
+    [virtualizer, scope, viewport.memory],
+  );
+
+  // 聚焦工具行时保留该行；事件委托不让布局容器本身成为焦点。
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const enter = (event: FocusEvent) => {
+      let row = event.target as HTMLElement | null;
+      while (row && row.parentElement !== list) row = row.parentElement;
+      if (row) setFocusKey(getItemKey(Number(row.dataset.activityIndex)));
+    };
+    const leave = (event: FocusEvent) => {
+      if (!list.contains(event.relatedTarget as Node | null)) setFocusKey(null);
+    };
+    list.addEventListener("focusin", enter);
+    list.addEventListener("focusout", leave);
+    return () => {
+      list.removeEventListener("focusin", enter);
+      list.removeEventListener("focusout", leave);
+    };
+  }, [getItemKey]);
+
+  return (
+    <div ref={listRef} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+      {(near || focusKey !== null) &&
+        virtualizer.getVirtualItems().map((row) => (
+          <div
+            key={row.key}
+            ref={virtualizer.measureElement}
+            data-activity-index={row.index}
+            className="absolute left-0 w-full"
+            style={{ top: row.start - origin }}
+          >
+            {render(items[row.index], row.index)}
+          </div>
+        ))}
+    </div>
+  );
+}

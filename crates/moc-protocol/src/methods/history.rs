@@ -1,7 +1,8 @@
 //! 历史页的大结果传输：冻结一次结果，逐块读取，原 `session/load_page` 契约不变。
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-use super::{SessionLoadPageParams, SessionLoadPageResult};
+use super::{SessionLoadPageParams, SessionLoadPageResult, TranscriptChildCall, TranscriptEntry};
 use crate::{ClientRequest, Method};
 
 #[derive(Debug, Clone, Copy)]
@@ -20,9 +21,20 @@ impl ClientRequest for SessionHistory {}
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionHistoryParams {
-    Open { page: SessionLoadPageParams },
-    Read { transfer_id: String, offset: u64 },
-    Close { transfer_id: String },
+    Open {
+        page: SessionLoadPageParams,
+    },
+    View {
+        session_id: String,
+        target: HistoryViewTarget,
+    },
+    Read {
+        transfer_id: String,
+        offset: u64,
+    },
+    Close {
+        transfer_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,7 +44,10 @@ pub enum SessionHistoryResult {
     Page {
         page: Box<SessionLoadPageResult>,
     },
-    /// data 按序拼接后反序列化为完整 SessionLoadPageResult；末块 next_offset 为 None。
+    View {
+        payload: Box<HistoryView>,
+    },
+    /// data 按序拼接后反序列化为请求对应的完整页或详情；末块 next_offset 为 None。
     Chunk {
         transfer_id: String,
         offset: u64,
@@ -40,4 +55,89 @@ pub enum SessionHistoryResult {
         next_offset: Option<u64>,
     },
     Closed,
+}
+
+/// 只读转写定位符。子调用必须在指定父调用的范围内查找。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HistoryViewTarget {
+    Children {
+        parent_tool_call_id: String,
+        offset: u32,
+    },
+    Child {
+        parent_tool_call_id: String,
+        id: String,
+    },
+    Entry {
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HistoryView {
+    Children {
+        items: Vec<HistoryChildPreview>,
+        next_offset: Option<u32>,
+    },
+    Child {
+        call: TranscriptChildCall,
+    },
+    Entry {
+        entry: TranscriptEntry,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HistoryChildPreview {
+    /// 轻量展示用参数、结果和补丁，不应作为全文复制。
+    pub preview: TranscriptChildCall,
+    pub deferred: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistoryPreview {
+    /// 条目 ID → 保留位置但省略了全文的内容块下标。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deferred_entries: BTreeMap<String, Vec<u32>>,
+    /// 条目 ID → 只预取统计的顶层工具补丁。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub entry_changes: BTreeMap<String, Vec<HistoryFileStat>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_groups: Vec<HistoryChildGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HistoryChildGroup {
+    pub parent_tool_call_id: String,
+    pub count: u32,
+    /// Changes 与工作段计数使用统计，不需预取每个子调用的补丁。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<HistoryChildChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HistoryChildChange {
+    pub id: String,
+    pub files: Vec<HistoryFileStat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HistoryFileStat {
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
 }

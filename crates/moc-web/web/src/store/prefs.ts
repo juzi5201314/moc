@@ -21,6 +21,7 @@ import type {
   WebStateDocument,
 } from "@/protocol/types";
 import { useSessionMeta } from "./session-meta";
+import { resetThreadDetail } from "./thread-scroll";
 
 export type Theme = "system" | "light" | "dark";
 export type ChatWidth = WebChatWidth;
@@ -421,9 +422,11 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   },
 }));
 
-usePrefs.subscribe(({ workspaces }, previous) => {
-  if (workspaces === previous.workspaces) return;
-  useSessionMeta.getState().trackEmptyWorkspaces(workspaces);
+usePrefs.subscribe(({ workspaces, toolDetail, thinkingDetail }, previous) => {
+  if (toolDetail !== previous.toolDetail) resetThreadDetail("tools");
+  if (thinkingDetail !== previous.thinkingDetail) resetThreadDetail("thinking");
+  if (workspaces !== previous.workspaces)
+    useSessionMeta.getState().trackEmptyWorkspaces(workspaces);
 });
 
 // 每次握手（含重连）后重读：覆盖掉线期间别处的改动。

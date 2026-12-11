@@ -222,6 +222,7 @@ pub(super) fn request_history_page(app: &mut App, connection: &EmbeddedConnectio
         let result = client
             .history_page(SessionLoadPageParams {
                 full_messages: true,
+                chat_preview: false,
                 plan_page: Some(Default::default()),
                 session_id,
                 before_entry_id: Some(before_entry_id),

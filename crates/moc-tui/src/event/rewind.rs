@@ -189,6 +189,7 @@ pub(super) async fn load_rewind_pages(
     let mut result = client
         .history_page(SessionLoadPageParams {
             full_messages: true,
+            chat_preview: false,
             plan_page: Some(Default::default()),
             session_id: session_id.clone(),
             before_entry_id: None,
@@ -204,6 +205,7 @@ pub(super) async fn load_rewind_pages(
         let page = client
             .history_page(SessionLoadPageParams {
                 full_messages: true,
+                chat_preview: false,
                 plan_page: Some(Default::default()),
                 session_id: session_id.clone(),
                 before_entry_id: None,

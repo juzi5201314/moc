@@ -2,8 +2,9 @@
 // 聚合逻辑供 DiffTabView、ChangesTabView、Explorer Changes 列表共用。
 
 import { ChevronRightIcon, CopyIcon, ExternalLinkIcon, FileCodeIcon } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { HistoryReadStatus } from "@/components/chat/history-content";
 import { IconButton } from "@/components/common/icon-button";
 import {
   DiffBody,
@@ -14,26 +15,105 @@ import {
 } from "@/components/panels/diff-file";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { isSessionArtifactPath } from "@/lib/artifacts";
-import { useT } from "@/lib/i18n";
-import type { SessionView } from "@/lib/transcript-model";
+import { t, useT } from "@/lib/i18n";
+import type { SessionView, TranscriptFileDiff } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
 import type { ToolFileDiff } from "@/protocol/types";
 import { openFile } from "@/store/files";
+import { readHistoryView } from "@/store/history-view";
 import { usePanel } from "@/store/panel";
 import { useTranscript } from "@/store/transcript";
+import { viewReadSignal } from "@/store/view-reads";
 
 /** 将会话内同一路径的多次编辑按先后顺序合并为单文件 diff（排除会话私有资源 URI）。 */
-export function aggregateSessionDiffs(diffs: SessionView["diffs"] | undefined): ToolFileDiff[] {
-  const byPath = new Map<string, ToolFileDiff>();
+export function aggregateSessionDiffs(
+  diffs: SessionView["diffs"] | undefined,
+): TranscriptFileDiff[] {
+  const byPath = new Map<string, TranscriptFileDiff>();
   for (const record of diffs ?? []) {
     for (const file of record.diff.files) {
       if (isSessionArtifactPath(file.path)) continue;
       const existing = byPath.get(file.path);
-      if (existing) existing.hunks = [...existing.hunks, ...file.hunks];
-      else byPath.set(file.path, { path: file.path, hunks: [...file.hunks] });
+      if (!existing) {
+        byPath.set(file.path, { ...file, hunks: [...file.hunks] });
+        continue;
+      }
+      if (existing.historyStat || file.historyStat) {
+        const left = diffStats(existing);
+        const right = diffStats(file);
+        existing.historyStat = {
+          path: file.path,
+          added: left.added + right.added,
+          removed: left.removed + right.removed,
+        };
+      }
+      existing.hunks.push(...file.hunks);
     }
   }
   return [...byPath.values()];
+}
+
+function DeferredDiffBody({
+  sessionId,
+  file,
+  records,
+  maxHeight,
+}: {
+  sessionId: string;
+  file: TranscriptFileDiff;
+  records: SessionView["diffs"];
+  maxHeight?: number;
+}) {
+  const signal = viewReadSignal(sessionId);
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<{
+    file: TranscriptFileDiff;
+    signal: AbortSignal | undefined;
+    hunks?: ToolFileDiff["hunks"];
+    error?: unknown;
+  }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 重试相同文件
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const hunks: ToolFileDiff["hunks"] = [];
+      for (const record of records) {
+        if (cancelled || signal?.aborted) return;
+        const part = record.diff.files.find(({ path }) => path === file.path);
+        if (!part) continue;
+        if (record.historyDetail) {
+          const payload = await readHistoryView(sessionId, record.historyDetail);
+          if (payload.kind === "children") throw new Error(t("hist.no_page"));
+          const patch = payload.kind === "child" ? payload.call.diff : payload.entry.tool?.diff;
+          const original = patch?.files.find(({ path }) => path === file.path);
+          if (original) hunks.push(...original.hunks);
+        } else {
+          hunks.push(...part.hunks);
+        }
+      }
+      if (!cancelled && !signal?.aborted) setLoaded({ file, signal, hunks });
+    };
+    void load().catch((error) => {
+      if (!cancelled && !signal?.aborted) setLoaded({ file, signal, error });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, file, records, signal, attempt]);
+  const current = loaded?.file === file && loaded.signal === signal ? loaded : undefined;
+  return current?.hunks ? (
+    <DiffBody file={{ path: file.path, hunks: current.hunks }} maxHeight={maxHeight} />
+  ) : (
+    <div className="px-3">
+      <HistoryReadStatus
+        error={current?.error}
+        retry={() => {
+          setLoaded(undefined);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    </div>
+  );
 }
 
 function PathBreadcrumb({ path }: { path: string }) {
@@ -104,7 +184,11 @@ export function DiffTabView({ sessionId, path }: { sessionId: string; path: stri
         </IconButton>
       </div>
       <div className="min-h-0 flex-1 overflow-auto bg-code">
-        <DiffBody file={file} />
+        {file.historyStat && diffs ? (
+          <DeferredDiffBody sessionId={sessionId} file={file} records={diffs} />
+        ) : (
+          <DiffBody file={file} />
+        )}
       </div>
     </div>
   );
@@ -147,7 +231,19 @@ export function ChangesTabView({ sessionId }: { sessionId: string }) {
               key={file.path}
               file={file}
               cwd={cwd}
-              defaultOpen={files.length <= 3}
+              defaultOpen={files.length <= 3 && !file.historyStat}
+              renderBody={
+                file.historyStat && diffs
+                  ? () => (
+                      <DeferredDiffBody
+                        sessionId={sessionId}
+                        file={file}
+                        records={diffs}
+                        maxHeight={480}
+                      />
+                    )
+                  : undefined
+              }
               maxHeight={480}
               actions={
                 <>

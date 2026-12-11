@@ -881,7 +881,10 @@ async fn pause_shutdown_and_crash_preserve_deliverables_notices_and_resume_via_s
     )
     .await;
     let parent = h.session(moc_protocol::SessionEngine::Standard).await;
-    assert_eq!(h.prompt(&parent, "初始化会话").await.message.text(), "PARENT_ACK");
+    assert_eq!(
+        h.prompt(&parent, "初始化会话").await.message.text(),
+        "PARENT_ACK"
+    );
 
     // 1. 已完成子代理：写入持久化 AgentYield 与未消费 AgentResult 通知。
     let done_child = spawn_child(&h, &parent, "DONE_TASK").await;
@@ -911,7 +914,10 @@ async fn pause_shutdown_and_crash_preserve_deliverables_notices_and_resume_via_s
         .find(|a| a.id == paused_child)
         .unwrap();
     assert_eq!(paused_info.status, AgentStatus::Suspended);
-    assert_eq!(paused_info.suspend_reason, Some(SuspendReasonKind::UserPaused));
+    assert_eq!(
+        paused_info.suspend_reason,
+        Some(SuspendReasonKind::UserPaused)
+    );
 
     // 3. 进程退出默认休眠（Core::shutdown）：同时运行 SHUTDOWN_TASK 与 CRASH_TASK 后重启。
     let shutdown_child = spawn_child(&h, &parent, "SHUTDOWN_TASK").await;
@@ -950,6 +956,7 @@ async fn pause_shutdown_and_crash_preserve_deliverables_notices_and_resume_via_s
             max_entries: None,
             max_message_bytes: None,
             full_messages: false,
+            chat_preview: false,
             redo_page: None,
             plan_page: None,
         })
@@ -1030,4 +1037,3 @@ async fn pause_shutdown_and_crash_preserve_deliverables_notices_and_resume_via_s
     );
     h.close().await;
 }
-

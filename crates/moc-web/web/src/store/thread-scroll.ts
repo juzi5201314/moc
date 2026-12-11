@@ -30,6 +30,30 @@ export const FALLBACK_VIEWPORT_HEIGHT = 640;
 
 const snapshots = new Map<string, ThreadScrollSnapshot>();
 
+/** 展开态和已测活动行高度按同一个线程槽保存，滚出视口不视为收起。 */
+export type ThreadWindowMemory = {
+  values: Map<string, boolean | string>;
+  sizes: Map<string, number>;
+};
+const windows = new Map<string, ThreadWindowMemory>();
+
+export function threadWindowMemory(sessionId: string, compact: boolean): ThreadWindowMemory {
+  const key = slotKey(sessionId, compact);
+  let memory = windows.get(key);
+  if (!memory) {
+    memory = { values: new Map(), sizes: new Map() };
+    windows.set(key, memory);
+  }
+  return memory;
+}
+
+export function resetThreadDetail(kind: "tools" | "thinking") {
+  for (const { values, sizes } of windows.values()) {
+    for (const key of values.keys()) if (key.startsWith(`${kind}:`)) values.delete(key);
+    sizes.clear();
+  }
+}
+
 function slotKey(sessionId: string, compact: boolean): string {
   return `${sessionId}:${compact ? "compact" : "full"}`;
 }
@@ -52,6 +76,8 @@ export function saveThreadScroll(
 export function clearThreadScroll(sessionId: string): void {
   snapshots.delete(slotKey(sessionId, false));
   snapshots.delete(slotKey(sessionId, true));
+  windows.delete(slotKey(sessionId, false));
+  windows.delete(slotKey(sessionId, true));
 }
 
 /**

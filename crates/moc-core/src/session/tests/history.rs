@@ -552,6 +552,80 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         .unwrap();
     assert_eq!(full.child_calls, children);
     assert!(!full.content_truncated);
+    use moc_protocol::methods::{HistoryView, HistoryViewTarget};
+    let light = table
+        .load_pages_with_options(
+            &info.id,
+            LoadPageOptions {
+                before_entry_id: None,
+                max_entries: 2,
+                max_message_bytes: None,
+                redo_page: None,
+                plan_page: None,
+                full_messages: false,
+                chat_preview: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(light.child_calls.is_empty(), "展开工作段前不传子调用结果");
+    let chat = light.chat.unwrap();
+    assert_eq!(chat.child_groups[0].count, 65);
+    let image_entry = &light.entries[0];
+    assert!(chat.deferred_entries.contains_key(&image_entry.id));
+    let HistoryView::Entry { entry } = table
+        .history_view(
+            &info.id,
+            HistoryViewTarget::Entry {
+                id: image_entry.id.clone(),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("预期原始正文")
+    };
+    assert_eq!(entry.message, image_message);
+    let mut offset = Some(0);
+    let mut seen = Vec::new();
+    while let Some(start) = offset {
+        let HistoryView::Children { items, next_offset } = table
+            .history_view(
+                &info.id,
+                HistoryViewTarget::Children {
+                    parent_tool_call_id: "parent-full".into(),
+                    offset: start,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("预期子调用分页")
+        };
+        assert!(!items.is_empty() && items.len() <= 24);
+        seen.extend(items);
+        offset = next_offset;
+    }
+    assert_eq!(
+        seen.iter().map(|item| &item.preview.id).collect::<Vec<_>>(),
+        children.iter().map(|call| &call.id).collect::<Vec<_>>()
+    );
+    assert!(seen[64].deferred);
+    assert!(seen[64].preview.result.len() < children[64].result.len());
+    let HistoryView::Child { call } = table
+        .history_view(
+            &info.id,
+            HistoryViewTarget::Child {
+                parent_tool_call_id: "parent-full".into(),
+                id: children[64].id.clone(),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("预期完整子调用")
+    };
+    assert_eq!(call, children[64]);
     table
         .append_message(
             &info.id,

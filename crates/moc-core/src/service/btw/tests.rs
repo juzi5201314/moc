@@ -104,6 +104,7 @@ impl Harness {
                 redo_page: None,
                 plan_page: None,
                 full_messages: false,
+                chat_preview: false,
             })
             .await
             .unwrap();

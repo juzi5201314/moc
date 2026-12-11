@@ -1,7 +1,13 @@
 // 大历史页与 session/attach 快照按字节块重组；与普通 RPC 一样只在完整结果就绪后交给 store。
 import { t } from "@/lib/i18n";
 import type { RpcClient } from "./rpc";
-import type { SessionAttachSnapshotPayload, SessionLoadPageResult, SessionSnapshot } from "./types";
+import type {
+  HistoryView,
+  HistoryViewTarget,
+  SessionAttachSnapshotPayload,
+  SessionLoadPageResult,
+  SessionSnapshot,
+} from "./types";
 
 export type HistoryPageParams = {
   session_id: string;
@@ -9,6 +15,7 @@ export type HistoryPageParams = {
   max_entries: number;
   max_message_bytes?: number;
   full_messages?: boolean;
+  chat_preview?: boolean;
   redo_page?: { before_entry_id?: string; max_entries: number };
   plan_page?: { before?: number; max_entries: number };
 };
@@ -19,7 +26,11 @@ type ChunkResult = {
   data: string;
   next_offset: number | null;
 };
-type Result = { type: "page"; page: SessionLoadPageResult } | ChunkResult | { type: "closed" };
+type Result =
+  | { type: "page"; page: SessionLoadPageResult }
+  | { type: "view"; payload: HistoryView }
+  | ChunkResult
+  | { type: "closed" };
 
 async function readChunkedJson<T>(
   client: Pick<RpcClient, "call">,
@@ -77,6 +88,25 @@ export async function loadHistoryPage(
   }
   if (result.type !== "chunk") throw new Error(t("hist.no_page"));
   return readChunkedJson<SessionLoadPageResult>(client, result, signal);
+}
+
+/** 工作段、错误详情及大正文共用历史传输；没有模型调用或写入。 */
+export async function loadHistoryView(
+  client: Pick<RpcClient, "call">,
+  sessionId: string,
+  target: HistoryViewTarget,
+  signal: AbortSignal,
+): Promise<HistoryView> {
+  signal.throwIfAborted();
+  const result = await client.call<Result>("session/history", {
+    action: "view",
+    session_id: sessionId,
+    target,
+  });
+  if (result.type === "chunk") return readChunkedJson<HistoryView>(client, result, signal);
+  signal.throwIfAborted();
+  if (result.type !== "view") throw new Error(t("hist.no_page"));
+  return result.payload;
 }
 
 /** 展开 `session/attach` 返回的内联或分块快照。 */

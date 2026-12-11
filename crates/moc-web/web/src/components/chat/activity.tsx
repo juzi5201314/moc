@@ -19,8 +19,15 @@ import {
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
+import {
+  FullHistoryText,
+  FullHistoryTool,
+  HistoryReadStatus,
+  hasDeferredTool,
+} from "@/components/chat/history-content";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, StreamRow } from "@/components/chat/live-focus-label";
+import { ThreadWindow, useThreadRowState } from "@/components/chat/thread-window";
 import { NoticeScope, toolBody, useAncestorNotices } from "@/components/chat/tool-views";
 import { PlainLines } from "@/components/common/plain-lines";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
@@ -58,6 +65,7 @@ import {
 } from "@/lib/job-view";
 import { openSessionSketch } from "@/lib/sketch-actions";
 import {
+  type ActivityItem,
   BRIEF_BODY_ROWS,
   BRIEF_THINKING_ROWS,
   bodyPolicy,
@@ -81,18 +89,22 @@ import {
   toolWarnings,
 } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
+import { historyChildBlock } from "@/lib/transcript-model";
 import { activitySnippet, isStreamingReasoning } from "@/lib/turn";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { ImageSource, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
 import { openFile, targetKey, useFiles } from "@/store/files";
+import { HISTORY_CHILD_ROWS, useHistoryView } from "@/store/history-view";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { sketchArtifactKey, useSketchArtifacts } from "@/store/sketch-artifacts";
 import { useTranscript } from "@/store/transcript";
 import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts";
 
+const keyedActivity = (item: { id: string }) => item.id;
+const toolRowEstimate = (tool: ToolBlock) => 28 * (1 + childCount(tool));
 export function imageSrc(source: ImageSource): string {
   return "Url" in source
     ? source.Url
@@ -336,17 +348,24 @@ function ThinkingProse({ text, animating }: { text: string; animating?: boolean 
   );
 }
 
+const childCount = (tool: ToolBlock) => tool.children.length || tool.historyChildren?.count || 0;
+const activityKey = (item: ActivityItem) => (item.kind === "group" ? item.id : item.block.id);
+const activityEstimate = (item: ActivityItem) =>
+  item.kind === "block" && item.block.kind === "tool" ? toolRowEstimate(item.block) : 28;
+
 function ReasoningRow({
   block,
   axis,
   live,
+  sessionId,
 }: {
   block: Extract<Block, { kind: "reasoning" }>;
   axis: DetailLevel;
   live: boolean;
+  sessionId: string;
 }) {
   const t = useT();
-  const [level, setLevel] = useState(axis);
+  const [level, setLevel] = useThreadRowState(`thinking:${block.id}`, axis);
   const streaming = live && isStreamingReasoning(block);
   const now = useNow(streaming);
   const hasText = block.text.trim().length > 0;
@@ -364,7 +383,15 @@ function ReasoningRow({
       : undefined;
   // 完整档展开全文；简略档只在流式中露出末尾，结束后收成标题行；隐藏档只有标题。
   const body = !hasText ? null : level === "full" ? (
-    <ThinkingProse text={block.text} animating={streaming} />
+    block.history ? (
+      <FullHistoryText
+        sessionId={sessionId}
+        source={block.history}
+        render={(text) => <ThinkingProse text={text} animating={false} />}
+      />
+    ) : (
+      <ThinkingProse text={block.text} animating={streaming} />
+    )
   ) : level === "brief" && streaming ? (
     <ThinkingTail text={block.text} />
   ) : null;
@@ -381,7 +408,7 @@ function ReasoningRow({
         open={level === "full"}
         sticky={hasText}
         inlineSuffix
-        onToggle={() => setLevel((current) => (current === "full" ? "hidden" : "full"))}
+        onToggle={() => setLevel(level === "full" ? "hidden" : "full")}
         suffix={
           streaming ? (
             <Duration ms={elapsedMs} />
@@ -407,6 +434,15 @@ type DiffTotal = { added: number; removed: number };
 /** 把工具块自身真实工作区文件 diff（不含子调用与会话私有工件）的行数累加进 total。 */
 function addDiffTotals(tools: readonly ToolBlock[], total: DiffTotal): DiffTotal {
   for (const tool of tools) {
+    if (!tool.children.length) {
+      for (const change of tool.historyChildren?.changes ?? []) {
+        for (const stat of change.files) {
+          if (isSessionArtifactPath(stat.path)) continue;
+          total.added += stat.added;
+          total.removed += stat.removed;
+        }
+      }
+    }
     for (const file of tool.diff?.files ?? []) {
       if (isSessionArtifactPath(file.path)) continue;
       const stats = diffStats(file);
@@ -592,12 +628,31 @@ function ToolWarnBadge({ items }: { items: readonly ToolWarningItem[] }) {
 }
 
 /** 失败徽标；浮层直接展示原始错误内容，不摘要、不改写。 */
-function ToolErrorBadge({ text }: { text: string }) {
+function ToolErrorBadge({
+  text,
+  tool,
+  sessionId,
+}: {
+  text: string;
+  tool: ToolBlock;
+  sessionId: string;
+}) {
+  const render = (body: string) => (
+    <pre className="max-h-80 overflow-auto px-3 py-2 font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">
+      {body}
+    </pre>
+  );
   return (
     <HintBadge tone="error" icon={CircleAlertIcon} ariaLabel={text.split("\n", 1)[0] ?? ""}>
-      <pre className="max-h-80 overflow-auto px-3 py-2 font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">
-        {text}
-      </pre>
+      {hasDeferredTool(tool) ? (
+        <FullHistoryTool
+          tool={tool}
+          sessionId={sessionId}
+          render={(full) => render(toolFailureText(full) ?? text)}
+        />
+      ) : (
+        render(text)
+      )}
     </HintBadge>
   );
 }
@@ -763,7 +818,7 @@ function ToolRow({
 }) {
   const t = useT();
   const inheritedNotices = useAncestorNotices();
-  const [level, setLevel] = useState(axis);
+  const [level, setLevel] = useThreadRowState(`tools:row:${tool.id}`, axis);
   const childrenReadyRef = useRef(false);
   useEffect(() => {
     childrenReadyRef.current = true;
@@ -824,7 +879,7 @@ function ToolRow({
   const failureText = failed ? toolFailureText(tool) : undefined;
   const warnings = toolWarnings(tool, inheritedNotices);
   const interactive =
-    toolExpandable(tool) &&
+    ((hasDeferredTool(tool) && !artifactUri) || toolExpandable(tool)) &&
     Boolean(
       tool.preview ||
         tool.result ||
@@ -837,7 +892,23 @@ function ToolRow({
   const openAgent = (agentId: string) => {
     navigateToSubagent(sessionId, agentId);
   };
-  const body = toolBody(tool, level, () => setLevel("full"), openAgent);
+  const body =
+    level === "full" && hasDeferredTool(tool) ? (
+      <FullHistoryTool
+        sessionId={sessionId}
+        tool={tool}
+        render={(full) => (
+          <>
+            {toolBody(full, level, () => {}, openAgent)}
+            {full.images !== tool.images && full.images.length > 0 && (
+              <ToolExtras tool={full} sessionId={sessionId} showProgress={false} />
+            )}
+          </>
+        )}
+      />
+    ) : (
+      toolBody(tool, level, () => setLevel("full"), openAgent)
+    );
   // 单目标子代理工具：点击标题直接进入 Full View，不再追加行尾 Open 按钮。
   const targetAgentId = (() => {
     if (tool.preview) return null;
@@ -980,7 +1051,9 @@ function ToolRow({
         indicator={
           failureText || warnings.length > 0 ? (
             <>
-              {failureText && <ToolErrorBadge text={failureText} />}
+              {failureText && (
+                <ToolErrorBadge text={failureText} tool={tool} sessionId={sessionId} />
+              )}
               {warnings.length > 0 ? <ToolWarnBadge items={warnings} /> : null}
             </>
           ) : undefined
@@ -997,23 +1070,33 @@ function ToolRow({
           <ToolExtras tool={tool} sessionId={sessionId} showProgress={showExtraProgress} />
         )}
       </FoldPanel>
+      {!tool.children.length && tool.historyChildren && (
+        <NoticeScope result={tool.result}>
+          <HistoryChildRows parent={tool} axis={axis} sessionId={sessionId} />
+        </NoticeScope>
+      )}
       {tool.children.length > 0 && (
         <NoticeScope result={tool.result}>
           <TreeBranchList>
-            {tool.children.map((child, index) => (
-              <StreamRow
-                key={child.id}
-                animate={
-                  (tool.status === "running" || tool.status === "generating") &&
-                  childrenReadyRef.current
-                }
-                longList={tool.children.length > FOLD_HEIGHT_LIMIT}
-              >
-                <TreeBranchItem isLast={index === tool.children.length - 1}>
-                  <ToolRow key={axis} tool={child} axis={axis} sessionId={sessionId} />
-                </TreeBranchItem>
-              </StreamRow>
-            ))}
+            <ThreadWindow
+              scope={`child:${tool.id}`}
+              items={tool.children}
+              rowKey={keyedActivity}
+              estimate={toolRowEstimate}
+              render={(child, index) => (
+                <StreamRow
+                  animate={
+                    tool.children.length <= FOLD_HEIGHT_LIMIT &&
+                    (tool.status === "running" || tool.status === "generating") &&
+                    childrenReadyRef.current
+                  }
+                >
+                  <TreeBranchItem isLast={index === tool.children.length - 1}>
+                    <ToolRow key={axis} tool={child} axis={axis} sessionId={sessionId} />
+                  </TreeBranchItem>
+                </StreamRow>
+              )}
+            />
           </TreeBranchList>
         </NoticeScope>
       )}
@@ -1145,6 +1228,62 @@ function TreeBranchItem({ isLast, children }: { isLast: boolean; children: React
   );
 }
 
+const childIndexKey = (index: number) => String(index);
+
+function HistoryChildRows({
+  parent,
+  axis,
+  sessionId,
+}: {
+  parent: ToolBlock;
+  axis: DetailLevel;
+  sessionId: string;
+}) {
+  const count = parent.historyChildren?.count ?? 0;
+  const indexes = useMemo(() => Array.from({ length: count }, (_, index) => index), [count]);
+  return (
+    <TreeBranchList>
+      <ThreadWindow
+        scope={`history-child:${parent.id}`}
+        items={indexes}
+        rowKey={childIndexKey}
+        render={(index) => (
+          <TreeBranchItem isLast={index === count - 1}>
+            <HistoryChildRow parent={parent} index={index} axis={axis} sessionId={sessionId} />
+          </TreeBranchItem>
+        )}
+      />
+    </TreeBranchList>
+  );
+}
+
+function HistoryChildRow({
+  parent,
+  index,
+  axis,
+  sessionId,
+}: {
+  parent: ToolBlock;
+  index: number;
+  axis: DetailLevel;
+  sessionId: string;
+}) {
+  const offset = index - (index % HISTORY_CHILD_ROWS);
+  const reader = useHistoryView(sessionId, {
+    kind: "children",
+    parent_tool_call_id: parent.toolCallId,
+    offset,
+  });
+  const preview =
+    reader.payload?.kind === "children" ? reader.payload.items[index - offset] : undefined;
+  const tool = useMemo(() => preview && historyChildBlock(parent, preview), [parent, preview]);
+  return tool ? (
+    <ToolRow key={axis} tool={tool} axis={axis} sessionId={sessionId} />
+  ) : (
+    <HistoryReadStatus {...reader} />
+  );
+}
+
 function ToolGroupRow({
   name,
   tools,
@@ -1160,7 +1299,10 @@ function ToolGroupRow({
   const inheritedNotices = useAncestorNotices();
   const failedCount = tools.filter(toolFailed).length;
   const groupWarnings = toolGroupWarnings(tools, inheritedNotices);
-  const [open, setOpen] = useState(axis === "full" || failedCount > 0);
+  const [open, setOpen] = useThreadRowState(
+    `tools:group:${tools[0].id}`,
+    axis === "full" || failedCount > 0,
+  );
   const allPreview = tools.every((tool) => Boolean(tool.preview));
   const running = tools.some((tool) => tool.status === "running" || Boolean(tool.preview));
   const summary = toolGroupSummary(name, tools);
@@ -1207,11 +1349,17 @@ function ToolGroupRow({
       />
       <FoldPanel open={open} longList={tools.length > FOLD_HEIGHT_LIMIT}>
         <TreeBranchList>
-          {tools.map((tool, index) => (
-            <TreeBranchItem key={`${tool.id}:${axis}`} isLast={index === tools.length - 1}>
-              <ToolRow tool={tool} axis={axis} sessionId={sessionId} />
-            </TreeBranchItem>
-          ))}
+          <ThreadWindow
+            scope={`tool-group:${tools[0].id}`}
+            items={tools}
+            rowKey={keyedActivity}
+            estimate={toolRowEstimate}
+            render={(tool, index) => (
+              <TreeBranchItem isLast={index === tools.length - 1}>
+                <ToolRow key={axis} tool={tool} axis={axis} sessionId={sessionId} />
+              </TreeBranchItem>
+            )}
+          />
         </TreeBranchList>
       </FoldPanel>
     </div>
@@ -1244,6 +1392,7 @@ function bashAsTool(block: Extract<Block, { kind: "bash" }>): ToolBlock {
     liveOutput: block.liveOutput,
     durationMs: block.durationMs,
     atMs: block.atMs,
+    historyResult: block.history?.id,
   };
 }
 
@@ -1256,7 +1405,7 @@ export function JobNoticeGroup({
   sessionId: string;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useThreadRowState<boolean>(`jobs:${blocks[0].id}`, false);
   const renderRow = ({ id, job }: Extract<Block, { kind: "job-notice" }>, standalone: boolean) => {
     const label = jobLabel(job);
     const failed = jobFailed(job);
@@ -1304,7 +1453,7 @@ export function JobNoticeGroup({
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => setOpen(!open)}
           className="flex h-7 max-w-full items-center gap-1.5 rounded-md text-left text-ui text-muted-foreground transition-colors hover:text-foreground"
         >
           <ChevronRightIcon
@@ -1324,7 +1473,13 @@ export function JobNoticeGroup({
         longList={blocks.length > FOLD_HEIGHT_LIMIT}
         className="mt-1 ml-[7px] flex flex-col gap-0.5 border-l border-border-subtle pl-3"
       >
-        {blocks.map((block) => renderRow(block, false))}
+        <ThreadWindow
+          scope={`jobs:${blocks[0].id}`}
+          items={blocks}
+          rowKey={keyedActivity}
+          gap={2}
+          render={(block) => renderRow(block, false)}
+        />
       </FoldPanel>
     </div>
   );
@@ -1346,7 +1501,10 @@ function AgentReportRow({
   const result = block.kind === "agent-result";
   const fromParent =
     !result && Boolean(parentSessionId && block.fromId && block.fromId === parentSessionId);
-  const [level, setLevel] = useState<DetailLevel>(fromParent ? "hidden" : axis);
+  const [level, setLevel] = useThreadRowState(
+    `tools:agent:${block.id}`,
+    fromParent ? "hidden" : axis,
+  );
   const head = headLines(block.body, BRIEF_BODY_ROWS);
   const lines = level === "full" ? block.body : head.lines.join("\n");
   const delivery = result ? undefined : block.delivery;
@@ -1404,7 +1562,19 @@ function AgentReportRow({
             result || fromParent ? "text-foreground" : "text-muted-foreground",
           )}
         >
-          {result ? (
+          {level === "full" && block.history && sessionId ? (
+            <FullHistoryText
+              sessionId={sessionId}
+              source={block.history}
+              render={(text) =>
+                result ? (
+                  <MessageResponse mode="static">{text}</MessageResponse>
+                ) : (
+                  <PlainLines text={text} />
+                )
+              }
+            />
+          ) : result ? (
             <MessageResponse mode="static">{lines}</MessageResponse>
           ) : (
             <PlainLines text={lines} />
@@ -1427,12 +1597,14 @@ function AgentReportRow({
 function GoalRoundRow({
   block,
   axis,
+  sessionId,
 }: {
   block: Extract<Block, { kind: "goal-round" }>;
   axis: DetailLevel;
+  sessionId: string;
 }) {
   const t = useT();
-  const [level, setLevel] = useState(axis);
+  const [level, setLevel] = useThreadRowState(`tools:goal:${block.id}`, axis);
   const head = headLines(block.body, BRIEF_BODY_ROWS);
   const lines = level === "full" ? block.body : head.lines.join("\n");
   return (
@@ -1449,7 +1621,15 @@ function GoalRoundRow({
       />
       <FoldPanel open={level !== "hidden"} className="space-y-1.5 pt-0.5 pb-2">
         <div className="rounded-lg bg-code px-3.5 py-2.5 text-sm text-muted-foreground">
-          <PlainLines text={lines} />
+          {level === "full" && block.history ? (
+            <FullHistoryText
+              sessionId={sessionId}
+              source={block.history}
+              render={(text) => <PlainLines text={text} />}
+            />
+          ) : (
+            <PlainLines text={lines} />
+          )}
           {level === "brief" && head.hidden > 0 && (
             <button
               type="button"
@@ -1493,67 +1673,81 @@ export function ActivityGroup({
   const longList = items.length > FOLD_HEIGHT_LIMIT;
   return (
     <div>
-      {items.map((item) => {
-        if (item.kind === "group") {
+      <ThreadWindow
+        scope="activity"
+        items={items}
+        rowKey={activityKey}
+        estimate={activityEstimate}
+        render={(item) => {
+          if (item.kind === "group") {
+            return (
+              <StreamRow animate={animateNew && !longList} longList={longList}>
+                <ToolGroupRow
+                  key={tools}
+                  name={item.name}
+                  tools={item.tools}
+                  axis={tools}
+                  sessionId={sessionId}
+                />
+              </StreamRow>
+            );
+          }
+          const block = item.block;
+          let row: ReactNode = null;
+          switch (block.kind) {
+            case "reasoning":
+              row = (
+                <ReasoningRow
+                  key={thinking}
+                  block={block}
+                  axis={thinking}
+                  live={live}
+                  sessionId={sessionId}
+                />
+              );
+              break;
+            case "tool":
+              row = <ToolRow key={tools} tool={block} axis={tools} sessionId={sessionId} sticky />;
+              break;
+            case "bash":
+              row = (
+                <ToolRow
+                  key={tools}
+                  tool={bashAsTool(block)}
+                  axis={tools}
+                  sessionId={sessionId}
+                  sticky
+                />
+              );
+              break;
+            case "agent-message":
+            case "agent-result":
+              row = <AgentReportRow key={tools} sessionId={sessionId} block={block} axis={tools} />;
+              break;
+            case "goal-round":
+              row = <GoalRoundRow key={tools} block={block} axis={tools} sessionId={sessionId} />;
+              break;
+            case "status":
+              row = (
+                <RowHeader
+                  verb={block.label ?? t("verb.status")}
+                  target={block.text}
+                  interactive={false}
+                  open={false}
+                  onToggle={() => {}}
+                />
+              );
+              break;
+            default:
+              return null;
+          }
           return (
-            <StreamRow key={item.id} animate={animateNew} longList={longList}>
-              <ToolGroupRow
-                key={tools}
-                name={item.name}
-                tools={item.tools}
-                axis={tools}
-                sessionId={sessionId}
-              />
+            <StreamRow animate={animateNew && !longList} longList={longList}>
+              {row}
             </StreamRow>
           );
-        }
-        const block = item.block;
-        let row: ReactNode = null;
-        switch (block.kind) {
-          case "reasoning":
-            row = <ReasoningRow key={thinking} block={block} axis={thinking} live={live} />;
-            break;
-          case "tool":
-            row = <ToolRow key={tools} tool={block} axis={tools} sessionId={sessionId} sticky />;
-            break;
-          case "bash":
-            row = (
-              <ToolRow
-                key={tools}
-                tool={bashAsTool(block)}
-                axis={tools}
-                sessionId={sessionId}
-                sticky
-              />
-            );
-            break;
-          case "agent-message":
-          case "agent-result":
-            row = <AgentReportRow key={tools} sessionId={sessionId} block={block} axis={tools} />;
-            break;
-          case "goal-round":
-            row = <GoalRoundRow key={tools} block={block} axis={tools} />;
-            break;
-          case "status":
-            row = (
-              <RowHeader
-                verb={block.label ?? t("verb.status")}
-                target={block.text}
-                interactive={false}
-                open={false}
-                onToggle={() => {}}
-              />
-            );
-            break;
-          default:
-            return null;
-        }
-        return (
-          <StreamRow key={block.id} animate={animateNew} longList={longList}>
-            {row}
-          </StreamRow>
-        );
-      })}
+        }}
+      />
     </div>
   );
 }

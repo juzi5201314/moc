@@ -203,50 +203,27 @@ pub(super) async fn handle(
     let connection = ctx.connection_id();
     match params {
         SessionHistoryParams::Open { page } => {
-            let slot = Arc::clone(&core.inner.history_transfers.lock().slots)
-                .try_acquire_owned()
-                .map_err(|_| {
-                    RpcError::new(RpcErrorCode::SessionBusy.code(), t!("core.history.busy"))
-                })?;
+            let slot = acquire_slot(core)?;
             let page = core.session_load_page(ctx.clone(), page).await?;
-            let prepared = tokio::task::spawn_blocking(move || {
-                let Some(mut transfer) = freeze(&page)? else {
-                    return Ok::<_, RpcError>((
-                        SessionHistoryResult::Page {
-                            page: Box::new(page),
-                        },
-                        None,
-                    ));
-                };
-                // 在后台丢弃完整DTO，文件持有许可直到close/过期/断线。
-                drop(page);
-                transfer.slot = Some(slot);
-                let id = uuid::Uuid::now_v7().to_string();
-                let chunk = transfer.read(id.clone(), 0)?;
-                Ok((chunk, Some((id, transfer))))
+            send(core, &ctx, slot, page, |page| SessionHistoryResult::Page {
+                page: Box::new(page),
             })
             .await
-            .map_err(io_error)??;
-            let (chunk, transfer) = prepared;
-            if ctx.cancel().is_cancelled() {
-                return Err(invalid(&t!("core.history.cancelled")));
-            }
-            let Some((id, transfer)) = transfer else {
-                return Ok(chunk);
-            };
-            let fresh = {
-                let mut transfers = core.inner.history_transfers.lock();
-                transfers.entries.insert(
-                    (connection, id),
-                    Arc::new(parking_lot::Mutex::new(transfer)),
-                );
-                debug_assert!(transfers.entries.len() <= MAX_TRANSFERS);
-                transfers.connections.insert(connection)
-            };
-            if fresh {
-                watch(&core.inner, &ctx);
-            }
-            Ok(chunk)
+        }
+        SessionHistoryParams::View { session_id, target } => {
+            let slot = acquire_slot(core)?;
+            let part = core
+                .inner
+                .sessions
+                .history_view(&session_id, target)
+                .await
+                .map_err(super::errors::to_rpc)?;
+            send(core, &ctx, slot, part, |payload| {
+                SessionHistoryResult::View {
+                    payload: Box::new(payload),
+                }
+            })
+            .await
         }
         SessionHistoryParams::Read {
             transfer_id,
@@ -269,6 +246,52 @@ pub(super) async fn handle(
             Ok(SessionHistoryResult::Closed)
         }
     }
+}
+
+fn acquire_slot(core: &Core) -> Result<tokio::sync::OwnedSemaphorePermit, RpcError> {
+    Arc::clone(&core.inner.history_transfers.lock().slots)
+        .try_acquire_owned()
+        .map_err(|_| RpcError::new(RpcErrorCode::SessionBusy.code(), t!("core.history.busy")))
+}
+
+async fn send<T: serde::Serialize + Send + 'static>(
+    core: &Core,
+    ctx: &RequestContext,
+    slot: tokio::sync::OwnedSemaphorePermit,
+    payload: T,
+    inline: fn(T) -> SessionHistoryResult,
+) -> Result<SessionHistoryResult, RpcError> {
+    let (reply, transfer) = tokio::task::spawn_blocking(move || {
+        let Some(mut transfer) = freeze(&payload)? else {
+            return Ok::<_, RpcError>((inline(payload), None));
+        };
+        drop(payload);
+        transfer.slot = Some(slot);
+        let id = uuid::Uuid::now_v7().to_string();
+        let reply = transfer.read(id.clone(), 0)?;
+        Ok((reply, Some((id, transfer))))
+    })
+    .await
+    .map_err(io_error)??;
+    if ctx.cancel().is_cancelled() {
+        return Err(invalid(&t!("core.history.cancelled")));
+    }
+    if let Some((id, transfer)) = transfer {
+        let connection = ctx.connection_id();
+        let fresh = {
+            let mut transfers = core.inner.history_transfers.lock();
+            transfers.entries.insert(
+                (connection, id),
+                Arc::new(parking_lot::Mutex::new(transfer)),
+            );
+            debug_assert!(transfers.entries.len() <= MAX_TRANSFERS);
+            transfers.connections.insert(connection)
+        };
+        if fresh {
+            watch(&core.inner, ctx);
+        }
+    }
+    Ok(reply)
 }
 
 fn watch(inner: &Arc<CoreInner>, ctx: &RequestContext) {

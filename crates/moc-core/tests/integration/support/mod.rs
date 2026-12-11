@@ -336,6 +336,7 @@ pub async fn attach_control(client: &ClientHandle, session_id: &str) -> SessionA
             redo_page: None,
             plan_page: None,
             full_messages: false,
+            chat_preview: false,
         })
         .await
         .unwrap()
@@ -388,7 +389,6 @@ pub fn tool_stream(calls: Vec<(&str, &str, Value)>) -> String {
         })
     )
 }
-
 
 pub fn complete(text: &str) -> Value {
     json!({"id":"summary","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}]})

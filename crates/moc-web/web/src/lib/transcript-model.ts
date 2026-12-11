@@ -1,19 +1,24 @@
 // 转写模型：把 transcript 条目与 session/update 折叠成可渲染的块序列。
 // 全部是纯函数（配合 immer 的 draft 直接修改），不碰网络与 DOM，便于单测。
 
-import { filterWorkspaceDiff } from "@/lib/artifacts";
+import { filterWorkspaceDiff, isSessionArtifactPath } from "@/lib/artifacts";
 import { type MsgKey, t } from "@/lib/i18n";
 import { jobActive, jobFailed, jobNeedsAttention, jobRunState } from "@/lib/job-view";
 import type {
   AgentInfo,
   AgentMessageOutcome,
   AgentResultMeta,
+  ChatHistoryPreview,
   CompactionInfo,
   CompactStage,
   ContentPart,
   ContextUsageResult,
   FinishReason,
   GoalView,
+  HistoryChildGroup,
+  HistoryChildPreview,
+  HistoryFileStat,
+  HistoryViewTarget,
   ImageSource,
   JobInfo,
   LiveOperationSnapshot,
@@ -31,6 +36,7 @@ import type {
   SkillsCompactResult,
   TodoPhase,
   ToolDiff,
+  ToolFileDiff,
   ToolPreviewCall,
   ToolPreviewContent,
   ToolPreviewResolution,
@@ -42,6 +48,9 @@ import type {
 } from "@/protocol/types";
 
 export type ToolRunState = ToolStatus | "running" | "generating" | "queued";
+
+/** 未发送全文的用户消息或助手内容块范围；范围是原始内容块下标。 */
+export type HistoryBodyRef = { id: string; span?: readonly [number, number] };
 
 export type ToolBlock = {
   kind: "tool";
@@ -56,7 +65,12 @@ export type ToolBlock = {
   isError: boolean;
   images: ImageSource[];
   durationMs?: number;
-  diff?: ToolDiff;
+  diff?: TranscriptDiff;
+  historyArgs?: string;
+  historyResult?: string;
+  historyChild?: Extract<HistoryViewTarget, { kind: "child" }>;
+  historyChildren?: HistoryChildGroup;
+  orphanResult?: boolean;
   /** 调用发出的时刻（历史取 assistant 条目时间）；活动行悬停时在左侧槽显示。 */
   atMs?: number;
   children: ToolBlock[];
@@ -120,6 +134,7 @@ export type CompactionStatus = {
 export type Block =
   | {
       kind: "user";
+      history?: HistoryBodyRef;
       id: string;
       entryId?: string;
       text: string;
@@ -130,6 +145,7 @@ export type Block =
     }
   | {
       kind: "bash";
+      history?: HistoryBodyRef;
       id: string;
       toolCallId?: string;
       command: string;
@@ -144,6 +160,7 @@ export type Block =
     }
   | {
       kind: "agent-message";
+      history?: HistoryBodyRef;
       id: string;
       fromId?: string;
       from: string;
@@ -153,6 +170,7 @@ export type Block =
     }
   | {
       kind: "agent-result";
+      history?: HistoryBodyRef;
       id: string;
       entryId: string;
       meta: AgentResultMeta;
@@ -166,9 +184,17 @@ export type Block =
       job: JobInfo;
       atMs: number;
     }
-  | { kind: "goal-round"; id: string; round: number; body: string; atMs: number }
+  | {
+      kind: "goal-round";
+      id: string;
+      round: number;
+      body: string;
+      atMs: number;
+      history?: HistoryBodyRef;
+    }
   | {
       kind: "reasoning";
+      history?: HistoryBodyRef;
       id: string;
       text: string;
       /** Core 分配的内容块身份，跨流式、提交与快照重建保持一致。 */
@@ -182,6 +208,7 @@ export type Block =
     }
   | {
       kind: "text";
+      history?: HistoryBodyRef;
       id: string;
       entryId?: string;
       sourceId?: string;
@@ -270,7 +297,15 @@ type RewindableGeneration = {
   footerId: string;
 };
 
-export type ToolDiffRecord = { toolCallId: string; name: string; atMs: number; diff: ToolDiff };
+export type TranscriptFileDiff = ToolFileDiff & { historyStat?: HistoryFileStat };
+export type TranscriptDiff = Omit<ToolDiff, "files"> & { files: TranscriptFileDiff[] };
+export type ToolDiffRecord = {
+  toolCallId: string;
+  name: string;
+  atMs: number;
+  diff: TranscriptDiff;
+  historyDetail?: Extract<HistoryViewTarget, { kind: "child" | "entry" }>;
+};
 
 export type SessionView = {
   info: SessionInfo;
@@ -444,7 +479,7 @@ export function reasoningText(part: ContentPart): string {
   return "";
 }
 
-function messageImages(message: Message): ImageSource[] {
+export function messageImages(message: Message): ImageSource[] {
   return message.content.flatMap((part) => ("Image" in part ? [part.Image.source] : []));
 }
 
@@ -610,6 +645,20 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
   const records: ToolDiffRecord[] = [];
   const visit = (tool: ToolBlock) => {
     for (const child of tool.children) visit(child);
+    for (const change of tool.historyChildren?.changes ?? []) {
+      const files = change.files.filter(({ path }) => !isSessionArtifactPath(path));
+      if (files.length === 0) continue;
+      records.push({
+        toolCallId: change.id,
+        name: tool.name,
+        atMs: tool.atMs ?? 0,
+        diff: {
+          truncated: false,
+          files: files.map((historyStat) => ({ path: historyStat.path, hunks: [], historyStat })),
+        },
+        historyDetail: { kind: "child", parent_tool_call_id: tool.toolCallId, id: change.id },
+      });
+    }
     if (tool.diff) {
       const workspaceDiff = filterWorkspaceDiff(tool.diff);
       if (workspaceDiff) {
@@ -618,6 +667,10 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
           name: tool.name,
           atMs: tool.atMs ?? 0,
           diff: workspaceDiff,
+          historyDetail:
+            tool.historyResult && workspaceDiff.files.some((file) => "historyStat" in file)
+              ? { kind: "entry", id: tool.historyResult }
+              : undefined,
         });
       }
     }
@@ -660,14 +713,21 @@ export function entriesToBlocks(
   entries: TranscriptEntry[],
   childCalls: TranscriptChildCall[] = [],
   idPrefix = "h",
+  chat?: ChatHistoryPreview,
 ): Block[] {
   const blocks: Block[] = [];
   const tools = new Map<string, ToolBlock>();
   let seq = 0;
   const nextId = () => `${idPrefix}${seq++}`;
+  const childGroups = new Map(
+    chat?.child_groups?.map((group) => [group.parent_tool_call_id, group]),
+  );
 
   for (const entry of entries) {
     const message = entry.message;
+    const deferred = chat?.deferred_entries?.[entry.id];
+    const changes = chat?.entry_changes?.[entry.id];
+    const history = deferred?.length ? { id: entry.id } : undefined;
     if (entry.compaction) {
       blocks.push(completedCompaction(nextId(), entry.id, entry.compaction));
       continue;
@@ -675,6 +735,7 @@ export function entriesToBlocks(
     if (entry.bash) {
       const status = entry.tool?.status;
       blocks.push({
+        history,
         kind: "bash",
         id: nextId(),
         toolCallId: entry.tool?.tool_call_id,
@@ -691,6 +752,7 @@ export function entriesToBlocks(
     }
     if (entry.agent) {
       blocks.push({
+        history,
         kind: "agent-message",
         id: nextId(),
         fromId: entry.agent.from_id,
@@ -703,6 +765,7 @@ export function entriesToBlocks(
     }
     if (entry.agent_result) {
       blocks.push({
+        history,
         kind: "agent-result",
         id: nextId(),
         entryId: entry.id,
@@ -725,6 +788,7 @@ export function entriesToBlocks(
     }
     if (entry.goal_round) {
       blocks.push({
+        history,
         kind: "goal-round",
         id: nextId(),
         round: entry.goal_round.round,
@@ -751,6 +815,7 @@ export function entriesToBlocks(
       case "User":
         blocks.push({
           kind: "user",
+          history,
           id: nextId(),
           entryId: entry.id,
           text: messageText(message),
@@ -764,6 +829,7 @@ export function entriesToBlocks(
         let hasText = false;
         let textIndex = 0;
         let lastReasoning: Extract<Block, { kind: "reasoning" }> | undefined;
+        let reasoningStart = 0;
         for (const [partIndex, part] of message.content.entries()) {
           const sourceId = entry.response?.block_ids?.[partIndex] ?? undefined;
           if ("Reasoning" in part) {
@@ -781,7 +847,11 @@ export function entriesToBlocks(
                   atMs: entry.at_ms,
                 };
                 lastReasoning = block;
+                reasoningStart = partIndex;
                 blocks.push(block);
+              }
+              if (lastReasoning && (lastReasoning.history || deferred?.includes(partIndex))) {
+                lastReasoning.history = { id: entry.id, span: [reasoningStart, partIndex + 1] };
               }
             }
           } else if ("Text" in part) {
@@ -791,6 +861,9 @@ export function entriesToBlocks(
             const span = entry.response?.text_spans?.[textIndex++];
             if (!part.Text.trim()) continue;
             blocks.push({
+              history: deferred?.includes(partIndex)
+                ? { id: entry.id, span: [partIndex, partIndex + 1] }
+                : undefined,
               kind: "text",
               id: nextId(),
               entryId: entry.id,
@@ -811,6 +884,8 @@ export function entriesToBlocks(
               entry.id,
             );
             block.sourceId = sourceId;
+            if (deferred?.includes(partIndex)) block.historyArgs = entry.id;
+            block.historyChildren = childGroups.get(call.id);
             tools.set(call.id, block);
             blocks.push(block);
           }
@@ -850,14 +925,16 @@ export function entriesToBlocks(
           let block = tools.get(result.tool_call_id);
           if (!block) {
             block = newTool(nextId(), result.tool_call_id, t("tm.tool_result"), "", entry.at_ms);
+            block.orphanResult = true;
             blocks.push(block);
           }
           block.result = result.content;
+          if (history || changes) block.historyResult = entry.id;
           block.isError = result.is_error;
           block.images = result.images ?? [];
           block.status = entry.tool?.status ?? (result.is_error ? "error" : "completed");
           block.durationMs = entry.tool?.duration_ms ?? undefined;
-          block.diff = entry.tool?.diff ?? undefined;
+          block.diff = withHistoryStats(entry.tool?.diff ?? undefined, changes);
           // 计划卡只由实时 plan_submitted 生成；历史里靠 exit_plan 的固定结果文本复原，状态与标题由卡片从 view.plans 读取。
           const submitted =
             block.name === "exit_plan" && !result.is_error
@@ -912,10 +989,83 @@ export function entriesToBlocks(
 /** `crates/moc-core/src/tools/plan.rs` 中 exit_plan 的成功结果：`Plan {id} (v{n}) is ready for review at {path}.` */
 const EXIT_PLAN_RESULT = /^Plan (\S+) \(v(\d+)\) is ready for review at (\S+)\.$/;
 
-function toolResultText(message: Message): string {
+export function toolResultText(message: Message): string {
   return message.content
     .flatMap((part) => ("ToolResult" in part ? [part.ToolResult.content] : []))
     .join("");
+}
+
+export function historyBodyText(entry: TranscriptEntry, ref: HistoryBodyRef): string {
+  if (!ref.span) return messageText(entry.message);
+  return entry.message.content.slice(...ref.span).reduce((text, part) => {
+    return "Text" in part ? text + part.Text : joinReasoningSegment(text, reasoningText(part));
+  }, "");
+}
+
+function withHistoryStats(
+  diff: ToolDiff | undefined,
+  stats: HistoryFileStat[] | undefined,
+): TranscriptDiff | undefined {
+  if (!diff || !stats) return diff;
+  const byPath = new Map(stats.map((stat) => [stat.path, stat]));
+  return {
+    ...diff,
+    files: diff.files.map((file) => ({ ...file, historyStat: byPath.get(file.path) })),
+  };
+}
+export function historyChildBlock(parent: ToolBlock, item: HistoryChildPreview): ToolBlock {
+  const call = item.preview;
+  const block = newTool(
+    `child:${parent.toolCallId}:${call.id}`,
+    call.id,
+    call.name,
+    call.arguments,
+    parent.atMs,
+  );
+  block.result = call.result;
+  block.status = call.status;
+  block.isError = call.status === "error";
+  block.durationMs = call.duration_ms ?? undefined;
+  const stats = parent.historyChildren?.changes?.find((change) => change.id === call.id)?.files;
+  block.diff = withHistoryStats(call.diff ?? undefined, stats);
+  if (item.deferred)
+    block.historyChild = {
+      kind: "child",
+      parent_tool_call_id: call.parent_tool_call_id,
+      id: call.id,
+    };
+  return block;
+}
+
+/** 分页切中调用 → 结果时，补回父行且保留结果所在的原位置、状态和原始详情定位符。 */
+export function joinHistoryPages(older: Block[], newer: Block[]): Block[] {
+  const awaiting = new Map<string, ToolBlock>();
+  for (const block of older) {
+    if (block.kind === "tool" && !block.orphanResult && block.result === undefined) {
+      awaiting.set(block.toolCallId, block);
+    }
+  }
+  if (awaiting.size === 0) return [...older, ...newer];
+  const merged = new Set<string>();
+  for (const block of newer) {
+    if (awaiting.size === 0) break;
+    if (block.kind !== "tool" || !block.orphanResult) continue;
+    const call = awaiting.get(block.toolCallId);
+    if (!call) continue;
+    Object.assign(call, {
+      id: block.id,
+      result: block.result,
+      status: block.status,
+      isError: block.isError,
+      images: block.images,
+      diff: block.diff,
+      durationMs: block.durationMs,
+      historyResult: block.historyResult,
+    });
+    merged.add(block.id);
+    awaiting.delete(block.toolCallId);
+  }
+  return [...older, ...newer.filter((block) => !merged.has(block.id))];
 }
 
 function isPlainUserEntry(entry: TranscriptEntry): boolean {

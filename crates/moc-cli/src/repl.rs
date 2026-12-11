@@ -754,6 +754,7 @@ pub(super) async fn attach_repl_session(
             max_entries: None,
             max_message_bytes: None,
             full_messages: false,
+            chat_preview: false,
             redo_page: None,
             plan_page: None,
         })
@@ -766,7 +767,8 @@ pub(super) async fn attach_repl_session(
             parts.push(t!("cli.repl.recoverable_turn").into_owned());
         }
         if summary.suspended_agents > 0 {
-            parts.push(t!("cli.repl.recoverable_agents", n = summary.suspended_agents).into_owned());
+            parts
+                .push(t!("cli.repl.recoverable_agents", n = summary.suspended_agents).into_owned());
         }
         if summary.active_goal {
             parts.push(t!("cli.repl.recoverable_goal").into_owned());
