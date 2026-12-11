@@ -8,7 +8,6 @@ use super::prune_terminal_agents;
 use super::result::{prepare_result, recorded_changes};
 use super::roster::current_info;
 use super::spawn::prepare_agent;
-use super::workflow_scope;
 use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::SessionRuntime;
@@ -157,8 +156,6 @@ pub(super) fn activate(
             emit_user,
         } = wakeup;
         let record = inner.sessions.get(&agent_id).await?;
-        let session = record.state.lock().await.session.clone();
-        workflow_scope::actor_run(&inner, &session).await?;
         let op_guard = inner
             .operations
             .try_admit_main_with_cancel(
@@ -188,7 +185,7 @@ pub(super) fn activate(
             runtime.info.auto_recovering = false;
             runtime.info.retry_at_ms = None;
             runtime.info.updated_at_ms = now_ms();
-            // 通知正在等待状态切换的监听者（如 workflow actor 从 throttled 切回 running）。
+            // 通知正在等待状态切换的监听者。
             runtime.notify.notify_waiters();
         }
         inner.publish_session_update(
@@ -297,11 +294,6 @@ async fn finish(
             .is_some_and(|runtime| runtime.user_cancelled)
     };
     let hibernating = !user_cancelled && inner.is_hibernating(&agent_id);
-    let provider_failure = result.is_err()
-        && !cancel.is_cancelled()
-        && suspend_meta
-            .as_ref()
-            .is_some_and(|meta| meta.reason == moc_protocol::methods::SuspendReasonKind::Escalated);
     let (mut status, message, mut finish_reason) = match result {
         Ok(result) => {
             if crate::service::prompt::is_suspended_reason(Some(&result.finish_reason)) {
@@ -365,14 +357,6 @@ async fn finish(
             let trimmed = text.trim();
             let last_message = (!trimmed.is_empty()).then(|| preview_text(trimmed, 240).0);
 
-            let workflow_run = record
-                .state
-                .lock()
-                .await
-                .agent
-                .as_ref()
-                .and_then(|meta| meta.workflow_run.clone());
-
             let mut final_suspend_reason = inner
                 .hibernate_reason(&agent_id)
                 .or_else(|| suspend_meta.as_ref().map(|meta| meta.reason));
@@ -403,7 +387,6 @@ async fn finish(
                         max_backoff_secs: meta.max_backoff_secs,
                         max_concurrency: meta.max_concurrency,
                         auto_resume_window_secs: meta.auto_resume_window_secs,
-                        workflow_run,
                     },
                 );
                 if let Some(next_at) = enqueued {
@@ -448,8 +431,7 @@ async fn finish(
                 }
             };
             if let Some(notify) = notify {
-                // 通知所有等待者：对 `wait_workflow_actor` 可观测 `throttled` 变化，
-                // 对 `wait_agent` 在 `auto_recovering == true` 时会自动映射为 `Queued` 继续无感等待。
+                // `wait_agent` 在 `auto_recovering == true` 时映射为 `Queued`，继续等待。
                 notify.notify_waiters();
                 inner.publish_session_update(
                     &parent_id,
@@ -553,7 +535,6 @@ async fn finish(
             runtime.info.auto_recovering = false;
             runtime.info.retry_at_ms = None;
             runtime.info.updated_at_ms = now_ms();
-            runtime.provider_failure = provider_failure;
             runtime.active_tools.clear();
         }
         prune_terminal_agents(&mut registry);
@@ -662,15 +643,15 @@ async fn deliver_result(
     Ok(())
 }
 
-/// 失败/停止/挂起态的子代理不带新消息重跑一轮，允许调用方显式指定取消令牌（如 workflow run token）。
-pub(crate) async fn retry_wakeup_with_cancel(
+/// 失败/停止/挂起态的子代理不带新消息重跑一轮，重新绑定父会话的取消令牌。
+pub(crate) async fn retry_wakeup(
     inner: Arc<CoreInner>,
     capabilities: ClientCapabilitySnapshot,
     parent_id: String,
     target: &SessionInfo,
     prompt_lock: tokio::sync::OwnedMutexGuard<()>,
-    cancel: CancellationToken,
 ) -> Result<(), CoreError> {
+    let cancel = child_cancel(&inner, &parent_id).await;
     inner.runtime(&target.id).await.wait_agent_finish().await;
     let info = info_from_session(target, AgentStatus::Queued, None);
     prepare_agent(&inner, &info, cancel.clone()).await;
@@ -689,22 +670,6 @@ pub(crate) async fn retry_wakeup_with_cancel(
         },
     )
     .await
-}
-
-/// 失败/停止/挂起态的子代理不带新消息重跑一轮。
-///
-/// 与 `deliver` 的唤醒路径同构：重建注册表条目（收件箱重开、cancel 重新挂
-/// 父令牌），预占的提示锁转交给 `activate`；`retry = true` 让
-/// `run_prompt_locked` 走剪尾+重放分支而不是追加输入。
-pub(crate) async fn retry_wakeup(
-    inner: Arc<CoreInner>,
-    capabilities: ClientCapabilitySnapshot,
-    parent_id: String,
-    target: &SessionInfo,
-    prompt_lock: tokio::sync::OwnedMutexGuard<()>,
-) -> Result<(), CoreError> {
-    let cancel = child_cancel(&inner, &parent_id).await;
-    retry_wakeup_with_cancel(inner, capabilities, parent_id, target, prompt_lock, cancel).await
 }
 
 /// 原地重试指定的直接子代理（`retry_agent` 工具与 `agent/retry` RPC 共用）。
@@ -728,14 +693,6 @@ pub(crate) async fn retry_agent(
     if from_tool && child.session.agent_preset.as_deref() == Some(super::preset::SIDEKICK_PRESET) {
         return Err(super::invalid(
             "Address the sidekick through the sidekick tool with mode=\"retry\".",
-        ));
-    }
-    if workflow_scope::run_id(&inner, &child.session)
-        .await?
-        .is_some()
-    {
-        return Err(super::invalid(
-            "workflow actors are controlled by their workflow run and cannot be retried directly",
         ));
     }
     let is_auto_recovering = {
@@ -790,7 +747,7 @@ pub(crate) async fn retry_agent(
     current_info(&inner, &child.session.id).await
 }
 
-/// 恢复 `root_id` 子树中挂起的非孤儿代理（含 sidekick 与崩溃中断项），跳过 workflow actor 子树。
+/// 恢复 `root_id` 子树中挂起的非孤儿代理（含 sidekick 与崩溃中断项），跳过已退役的编排角色子树。
 ///
 /// 挂起的子代理先启动，再由自己的提示入口恢复后代；其取消令牌已重新挂到父节点，
 /// 因而跨进程恢复也保留完整的取消关系。批量恢复时自动为对应供应商开启错峰发射节拍。
@@ -811,7 +768,7 @@ pub(crate) async fn resume_suspended_descendants(
     // 按 parent_session_id 建索引，只遍历 root_id 的非孤儿子树。
     let mut by_parent: std::collections::HashMap<String, Vec<(SessionInfo, AgentStatus)>> =
         std::collections::HashMap::new();
-    for summary in sessions {
+    for summary in sessions.into_iter().filter(|summary| !summary.retired_actor) {
         let Some(parent_id) = summary.info.parent_session_id.clone() else {
             continue;
         };
@@ -840,10 +797,7 @@ pub(crate) async fn resume_suspended_descendants(
         };
         let orphans = inner.sessions.orphan_marks(&parent_id).await;
         for (session, status) in children {
-            if orphans.contains(&session.id)
-                || status == AgentStatus::Stopped
-                || workflow_scope::run_id(&inner, &session).await?.is_some()
-            {
+            if orphans.contains(&session.id) || status == AgentStatus::Stopped {
                 continue;
             }
             if status != AgentStatus::Suspended {
@@ -889,7 +843,7 @@ pub(crate) async fn resume_suspended_descendants(
     Ok(resumed)
 }
 
-/// 统计 `root_id` 子树中处于人工可恢复 `Suspended` 状态（非自动恢复、非孤儿、非 workflow actor）的子代理数及首个挂起原因。
+/// 统计 `root_id` 子树中处于人工可恢复 `Suspended` 状态（非自动恢复、非孤儿、非已退役编排角色）的子代理数及首个挂起原因。
 pub(crate) async fn count_recoverable_descendants(
     inner: &CoreInner,
     root_id: &str,
@@ -930,7 +884,7 @@ pub(crate) async fn count_recoverable_descendants(
             bool,
         )>,
     > = std::collections::HashMap::new();
-    for summary in sessions {
+    for summary in sessions.into_iter().filter(|summary| !summary.retired_actor) {
         let Some(parent_id) = summary.info.parent_session_id.clone() else {
             continue;
         };
@@ -960,14 +914,7 @@ pub(crate) async fn count_recoverable_descendants(
         };
         let orphans = inner.sessions.orphan_marks(&parent_id).await;
         for (session, status, reason, auto_recovering) in children {
-            if orphans.contains(&session.id)
-                || status == AgentStatus::Stopped
-                || workflow_scope::run_id(inner, &session)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some()
-            {
+            if orphans.contains(&session.id) || status == AgentStatus::Stopped {
                 continue;
             }
             if status == AgentStatus::Suspended && !auto_recovering {

@@ -24,7 +24,6 @@ const STAGE_LABEL: Record<string, MsgKey> = {
 const FEATURE_SUMMARY = new Map<string, MsgKey>([
   ["features.item.clm", "feat.summary_clm"],
   ["features.item.ptc", "feat.summary_ptc"],
-  ["features.item.workflow", "feat.summary_workflow"],
   ["features.item.plugins", "feat.summary_plugins"],
   ["features.item.mcp", "feat.summary_mcp"],
   ["features.item.skills", "feat.summary_skills"],

@@ -1,7 +1,7 @@
 // 会话生命周期：attach（写租约 → 只读降级 + 同游标原子快照）、分页、关闭、新建、删除、重命名、回退、重连。
 //
 // 2.0：打开/重连全部经 `session/attach` 建立带 `(subscription_id, epoch, seq)` 的订阅并原子恢复
-// 历史页、运行中主操作、待决交互、btw、jobs、子代理、workflow 与全局 skills/compact 快照；
+// 历史页、运行中主操作、待决交互、btw、jobs、子代理 与全局 skills/compact 快照；
 // 断线仅标记待重同步，绝不中断 Core 操作、不伪造终态、不误发 `session/unload`。
 
 import { toast } from "sonner";
@@ -75,13 +75,6 @@ import {
 } from "./transcript";
 import { clearSubagentFocus, requestComposerFocus, useUi } from "./ui";
 import { cancelViewReads, startViewReads, viewReadSignal } from "./view-reads";
-import {
-  dropSessionWorkflow,
-  hydrateWorkflow,
-  selectSessionWorkflow,
-  useWorkflow,
-  workflowStop,
-} from "./workflow";
 
 const PAGE_SIZE = 80;
 const MAX_MESSAGE_BYTES = 65536;
@@ -306,12 +299,6 @@ function applySnapshotToStores(
 
   hydratePendingInteractions(sessionId, snapshot.pending_interactions ?? []);
   useBtw.getState().hydrate(sessionId, snapshot.btw_turns ?? []);
-  hydrateWorkflow(
-    sessionId,
-    snapshot.workflow_runs ?? [],
-    snapshot.active_workflows ?? [],
-    snapshot.pending_interactions ?? [],
-  );
   if (snapshot.skills_compact) {
     applySkillsSnapshot(snapshot.skills_compact);
   }
@@ -547,11 +534,7 @@ function waitForIdle(sessionId: string): Promise<void> {
   const isBusy = () => {
     const view = useTranscript.getState().bySession[sessionId];
     const btwBusy = useBtw.getState().threads[sessionId]?.inflight != null;
-    const wf = selectSessionWorkflow(useWorkflow.getState(), sessionId);
-    const wfBusy = Object.values(wf.runs).some(
-      (run) => run.status?.state === "running" || run.status?.state === "pending",
-    );
-    return Boolean(view?.running) || btwBusy || wfBusy;
+    return Boolean(view?.running) || btwBusy;
   };
   if (!isBusy()) return Promise.resolve();
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -561,12 +544,10 @@ function waitForIdle(sessionId: string): Promise<void> {
   };
   const unsubT = useTranscript.subscribe(check);
   const unsubB = useBtw.subscribe(check);
-  const unsubW = useWorkflow.subscribe(check);
   function done() {
     window.clearTimeout(timer);
     unsubT();
     unsubB();
-    unsubW();
     resolve();
   }
   return promise;
@@ -574,7 +555,7 @@ function waitForIdle(sessionId: string): Promise<void> {
 
 /**
  * 主动关闭会话（`/close` 等显式用户命令）。
- * 空白临时草稿直接丢弃；已持写权会话先取消主操作/btw/活跃 workflow → 等收尾 → `session/unload`。
+ * 空白临时草稿直接丢弃；已持写权会话先取消主操作/btw → 等收尾 → `session/unload`。
  * 只读观察者仅 `session/detach` 释放本地订阅。
  */
 export function closeSession(sessionId: string): Promise<void> {
@@ -608,18 +589,12 @@ async function finishClose(sessionId: string): Promise<void> {
     if (useBtw.getState().threads[sessionId]?.inflight != null) {
       useBtw.getState().cancel(sessionId);
     }
-    const wf = selectSessionWorkflow(useWorkflow.getState(), sessionId);
-    const activeRuns = Object.values(wf.runs).filter(
-      (run) => run.status?.state === "running" || run.status?.state === "pending",
-    );
-    await Promise.allSettled(activeRuns.map((run) => workflowStop(sessionId, run.run_id)));
     await waitForIdle(sessionId);
     await rpc.call("session/unload", { session_id: sessionId }).catch(() => undefined);
     dropSubscription(sessionId);
   } else {
     detachSession(sessionId);
   }
-  dropSessionWorkflow(sessionId);
   dropSessionPlanDrafts(sessionId);
   useTranscript.getState().drop(sessionId);
 }
@@ -1137,12 +1112,11 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
   }
 }
 
-/** 删除成功后的统一收尾：关标签页、清订阅、丢 transcript 与 workflow、从列表移除并重列。 */
+/** 删除成功后的统一收尾：关标签页、清订阅、丢 transcript、从列表移除并重列。 */
 function finalizeDeleted(sessionIds: string[]): void {
   for (const id of sessionIds) {
     clearSubagentFocus(id);
     dropSubscription(id);
-    dropSessionWorkflow(id);
     dropSessionPlanDrafts(id);
     useTabs.getState().close(id);
     usePanel.getState().dropSession(id);

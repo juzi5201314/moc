@@ -16,11 +16,6 @@ struct State {
     /// `--print` 下接管全部输出：收集事件、写 stream-json 行、累计轮数与拒绝数。
     collector: crate::print::PrintCollector,
     calls: HashMap<String, ToolCallView>,
-    /// workflow 审批回传用的连接句柄与会话（repl 启动后注入）。
-    client: Option<moc_protocol::ClientHandle>,
-    session_id: Option<String>,
-    /// 与主输入循环共用的 stdin 行通道（审批读行走它，不直接抢 stdin）。
-    input: Option<crate::repl::Input>,
 }
 
 struct ToolCallView {
@@ -40,25 +35,12 @@ impl Renderer {
             hide_thinking,
             collector: crate::print::PrintCollector::new(output_format),
             calls: HashMap::new(),
-            client: None,
-            session_id: None,
-            input: None,
         })))
     }
 
-    /// repl 建立会话后注入 workflow 审批所需的回传通道与输入行通道。
-    pub fn bind_workflow(
-        &self,
-        client: moc_protocol::ClientHandle,
-        session_id: String,
-        cwd: std::path::PathBuf,
-        input: crate::repl::Input,
-    ) {
-        let mut state = self.0.lock();
-        state.collector.bind(cwd);
-        state.client = Some(client);
-        state.session_id = Some(session_id);
-        state.input = Some(input);
+    /// 路径归一按会话目录，而非启动目录。
+    pub fn bind_session(&self, cwd: std::path::PathBuf) {
+        self.0.lock().collector.bind(cwd);
     }
 
     /// 提示结束后取 `--print` 的收集快照（非 print 模式内容为空）。
@@ -98,125 +80,6 @@ impl Renderer {
                         status = format!("{status:?}")
                     )
                 );
-            }
-            SessionUpdate::Workflow { run_id, event } => {
-                use moc_protocol::methods::WorkflowEvent as E;
-                match event {
-                    E::ApprovalRequested { request } => {
-                        // 文本版编排图：phase 列表 + role 默认模型 + 命令集。
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            t!("cli.render.workflow_approval", id = request.request_id)
-                        );
-                        if let Some(phases) = request.plan.get("phases").and_then(|p| p.as_array())
-                        {
-                            for phase in phases {
-                                let name =
-                                    phase.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-                                let _ = writeln!(out, "  ↓ {name}");
-                            }
-                        }
-                        for (role, model) in &request.defaults.role_models {
-                            let _ = writeln!(out, "  role {role} → {model}");
-                        }
-                        for (id, model) in &request.defaults.model_ref_map {
-                            let _ = writeln!(out, "  model({id}) → {model}");
-                        }
-                        if let Some(commands) =
-                            request.plan.get("commands").and_then(|c| c.as_array())
-                        {
-                            for command in commands {
-                                let text = command
-                                    .get("command")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("?");
-                                let _ = writeln!(out, "  cmd {text}");
-                            }
-                        }
-                        if let Some(new) = &request.new_commands {
-                            for command in new {
-                                let _ = writeln!(out, "  +cmd {command}");
-                            }
-                        }
-                        let input = state.input.clone();
-                        let client = state.client.clone();
-                        let session_id = state.session_id.clone();
-                        drop(state);
-                        let decision = workflow_decision_prompt(&mut out, input);
-                        if let Some((client, session_id)) = client.zip(session_id) {
-                            let request_id = request.request_id.clone();
-                            tokio::spawn(async move {
-                                let _ = client
-                                    .call::<moc_protocol::methods::SessionWorkflowApprove>(
-                                        moc_protocol::methods::SessionWorkflowApproveParams {
-                                            session_id,
-                                            request_id,
-                                            decision,
-                                        },
-                                    )
-                                    .await;
-                            });
-                        }
-                    }
-                    E::ApprovalResolved { approved, .. } => {
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            t!(
-                                "cli.render.workflow_resolved",
-                                decision = if approved {
-                                    t!("cli.render.approved")
-                                } else {
-                                    t!("cli.render.rejected")
-                                }
-                                .as_ref()
-                            )
-                        );
-                    }
-                    E::RunStatus { status } => {
-                        let label = match status {
-                            moc_protocol::methods::WorkflowRunStatus::Completed => "completed",
-                            moc_protocol::methods::WorkflowRunStatus::Errored => "errored",
-                            moc_protocol::methods::WorkflowRunStatus::Running => "running",
-                            moc_protocol::methods::WorkflowRunStatus::Pending => "pending",
-                            moc_protocol::methods::WorkflowRunStatus::Stopped { .. } => "stopped",
-                        };
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            t!("cli.render.workflow_status", run = run_id, label = label)
-                        );
-                    }
-                    E::PhaseEntered { phase } => {
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            t!("cli.render.workflow_phase", run = run_id, phase = phase)
-                        );
-                    }
-                    E::Log { message, .. } => {
-                        let _ = writeln!(out, "[workflow {run_id}] {message}");
-                    }
-                    E::HoleOpened { name, .. } => {
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            t!("cli.render.hole_opened", run = run_id, name = name)
-                        );
-                    }
-                    E::HoleFilled { name } => {
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            t!("cli.render.hole_filled", run = run_id, name = name)
-                        );
-                    }
-                    E::Report { .. }
-                    | E::Artifact { .. }
-                    | E::NodeUpdated { .. }
-                    | E::Usage { .. } => {}
-                }
             }
             SessionUpdate::AgentMessage { meta, body } => {
                 let _ = writeln!(
@@ -487,13 +350,6 @@ impl Renderer {
                     t!("cli.render.plan_mode", state = on_off(active).as_ref())
                 );
             }
-            SessionUpdate::WorkflowModeChanged { active } => {
-                let _ = writeln!(
-                    out,
-                    "{}",
-                    t!("cli.render.workflow_mode", state = on_off(active).as_ref())
-                );
-            }
             SessionUpdate::ModelChanged { model } => {
                 let _ = writeln!(out, "{}", t!("cli.render.model", model = model));
             }
@@ -647,112 +503,9 @@ fn on_off(enabled: bool) -> std::borrow::Cow<'static, str> {
     }
 }
 
-/// 行式 REPL 的审批输入：`y` 批准 / `n [反馈]` 拒绝 / `role=模型` 覆盖后再 y。
-/// 读行必须走与主循环同一个 stdin 行通道：直接 `stdin().read_line` 会和输入
-/// 读取线程抢行（行被 channel 先吃掉，审批永远等不到输入）。
-fn workflow_decision_prompt(
-    out: &mut impl std::io::Write,
-    input: Option<crate::repl::Input>,
-) -> moc_protocol::methods::WorkflowDecision {
-    use moc_protocol::methods::WorkflowDecision;
-    let mut role_models = std::collections::BTreeMap::new();
-    let Some(input) = input else {
-        return WorkflowDecision::Reject { feedback: None };
-    };
-    loop {
-        let _ = write!(out, "{}", t!("cli.render.approve_prompt"));
-        let _ = out.flush();
-        // handle() 在 runtime worker 上跑：直接 blocking_recv 会 panic——用
-        // block_in_place 让出 worker 再阻塞取行（repl 是 multi_thread）。
-        let line = match tokio::task::block_in_place(|| input.blocking_lock().blocking_recv()) {
-            Some(Ok(line)) => line,
-            _ => return WorkflowDecision::Reject { feedback: None },
-        };
-        match parse_workflow_decision(line.trim()) {
-            DecisionParse::Approve => {
-                return WorkflowDecision::Approve {
-                    role_models: (!role_models.is_empty()).then_some(role_models),
-                    model_ref_map: None,
-                };
-            }
-            DecisionParse::Reject(feedback) => {
-                return WorkflowDecision::Reject { feedback };
-            }
-            DecisionParse::Override(role, model) => {
-                role_models.insert(role, model);
-                let _ = writeln!(out, "{}", t!("cli.render.override_recorded"));
-            }
-        }
-    }
-}
-
-/// 审批行解析：`y|yes` / `n|no [反馈]` / `role=模型`。
-#[derive(Debug, PartialEq)]
-enum DecisionParse {
-    Approve,
-    Reject(Option<String>),
-    Override(String, String),
-}
-
-fn parse_workflow_decision(line: &str) -> DecisionParse {
-    if line == "y" || line == "yes" {
-        return DecisionParse::Approve;
-    }
-    if let Some(rest) = line.strip_prefix('n').map(str::trim)
-        && (line == "n" || line == "no" || line.starts_with("n ") || line.starts_with("no "))
-    {
-        return DecisionParse::Reject((!rest.is_empty()).then(|| rest.to_string()));
-    }
-    if let Some((role, model)) = line.split_once('=') {
-        let role = role.trim();
-        let model = model.trim();
-        if !role.is_empty() && !model.is_empty() {
-            return DecisionParse::Override(role.to_string(), model.to_string());
-        }
-    }
-    DecisionParse::Reject(None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decision_line_parses() {
-        assert_eq!(parse_workflow_decision("y"), DecisionParse::Approve);
-        assert_eq!(
-            parse_workflow_decision("n too big"),
-            DecisionParse::Reject(Some("too big".into()))
-        );
-        assert_eq!(parse_workflow_decision("n"), DecisionParse::Reject(None));
-        assert_eq!(
-            parse_workflow_decision("planner=test/gpt-4"),
-            DecisionParse::Override("planner".into(), "test/gpt-4".into())
-        );
-    }
-
-    /// 审批读行走与主循环同一个 Input 行通道：喂进 channel 的行被审批消费，
-    /// 不需要触碰真实 stdin。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn decision_reads_from_shared_input_channel() {
-        let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let input: crate::repl::Input = Arc::new(tokio::sync::Mutex::new(rx));
-        tx.send(Ok("planner=test/gpt-4".to_string())).await.unwrap();
-        tx.send(Ok("y".to_string())).await.unwrap();
-        let mut out = Vec::new();
-        let decision = workflow_decision_prompt(&mut out, Some(input));
-        match decision {
-            moc_protocol::methods::WorkflowDecision::Approve { role_models, .. } => {
-                assert_eq!(
-                    role_models
-                        .and_then(|m| m.get("planner").cloned())
-                        .as_deref(),
-                    Some("test/gpt-4")
-                );
-            }
-            other => panic!("应批准：{other:?}"),
-        }
-    }
 
     #[test]
     fn job_finished_renders_signal_and_unexpected_persistent_exit() {

@@ -151,15 +151,8 @@ pub(super) async fn prepare(
                         "Resumed suspended subagents (now running): {list}. Use wait_agent to collect their results instead of respawning."
                     )));
             }
-            // 顶层会话同时拉起中断/上游挂起的 workflow 并恢复活跃目标的武装位。
+            // 顶层会话恢复活跃目标的武装位。
             if !state_snapshot.session.is_subagent() {
-                let _ = crate::service::workflow_api::resume_recoverable_workflows(
-                    inner,
-                    &params.session_id,
-                    record,
-                    &op.capabilities,
-                )
-                .await;
                 let has_active_goal = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
                     goal.phase == moc_protocol::methods::GoalPhase::Active
                 });
@@ -253,7 +246,6 @@ pub(super) async fn prepare(
                 let skill_flags = inner.builtin_skill_flags_for_caps(
                     &effective_caps,
                     state_snapshot.session.is_subagent(),
-                    state_snapshot.workflows_active(&project_config.workflow),
                 );
                 apply_skill_invocation(inner, message, &state_snapshot.session.cwd, skill_flags)
                     .await?

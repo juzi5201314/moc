@@ -37,7 +37,7 @@ pub use schema::{
     CompactionThreshold, ContextFilesConfig, EditConfig, FeaturesConfig, FindConfig, GitConfig,
     GrepConfig, HOST_PLUGIN_KEYS, JobConfig, JobOverflow, LimitsConfig, OnDenied, OutputConfig,
     PluginsConfig, PtcConfig, ReadConfig, RetentionConfig, ShakeConfig, SkillsConfig,
-    SystemPromptConfig, TodoConfig, ToolsConfig, WebFetchConfig, WorkflowConfig, WorkspaceConfig,
+    SystemPromptConfig, TodoConfig, ToolsConfig, WebFetchConfig, WorkspaceConfig,
     WriteConfig, is_plugin_key,
 };
 
@@ -100,7 +100,6 @@ pub struct ResolvedConfig {
     pub plugins: PluginsConfig,
     pub web_fetch: ResolvedWebFetch,
     pub agents: schema::AgentsConfig,
-    pub workflow: schema::WorkflowConfig,
     /// 用户界面语言（`auto`/`zh`/`en`）；`auto` 由前端按系统环境解析。
     pub language: String,
     /// 特性开关状态快照：`[features]` 覆盖与各段 `enabled` 合成，加载时定死。
@@ -438,7 +437,6 @@ impl ResolvedConfig {
                 max_chars: document.web_fetch.max_chars,
             },
             agents: document.agents,
-            workflow: document.workflow,
             language: document.language,
             features,
             providers,
@@ -447,7 +445,7 @@ impl ResolvedConfig {
         })
     }
 
-    /// 特性 flag 是否启用（注册表快照查询）；引擎/工作流等门控共用。
+    /// 从注册表快照查询特性开关是否启用。
     pub fn feature_enabled(&self, flag: FeatureFlag) -> bool {
         self.features.enabled(flag)
     }
@@ -539,7 +537,6 @@ fn resolve_features(document: &ConfigDocument) -> Result<FeatureStates, CoreErro
             .get(flag.spec().key)
             .copied()
             .unwrap_or(flag.spec().default_enabled),
-        FeatureFlag::Workflow => document.workflow.enabled,
         FeatureFlag::Plugins => document.plugins.enabled,
         FeatureFlag::Mcp => document.mcp.enabled,
         FeatureFlag::Skills => document.skills.enabled,
@@ -735,6 +732,9 @@ fn merge_value(target: &mut Value, overlay: Value) {
 
 /// 清理已移除的配置键；其余未知字段仍由 schema 拒绝。
 fn remove_deprecated_keys(raw: &mut Value) {
+    if let Some(table) = raw.as_table_mut() {
+        table.remove("workflow");
+    }
     if let Some(retention) = raw
         .get_mut("session")
         .and_then(|session| session.get_mut("retention"))

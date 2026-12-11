@@ -37,11 +37,9 @@ import {
 } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePanel } from "@/store/panel";
-import { openWorkflowRunsTab } from "@/store/panel-actions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
-import { workflowActivate } from "@/store/workflow";
 
 const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
   full: "perm.full",
@@ -421,8 +419,7 @@ export function runSlash(
     case "pause":
       void pauseSession(sessionId)
         .then((result) => {
-          const any =
-            result.paused_prompt || result.paused_agents > 0 || result.paused_workflows > 0;
+          const any = result.paused_prompt || result.paused_agents > 0;
           if (!any) {
             toast(t("slash.nothing_to_pause"));
             return;
@@ -431,7 +428,6 @@ export function runSlash(
             current.recoverable = {
               prompt_suspended: result.paused_prompt,
               suspended_agents: result.paused_agents,
-              interrupted_workflows: result.paused_workflows,
               active_goal: false,
               reason: "user_paused",
             };
@@ -439,7 +435,6 @@ export function runSlash(
           toast.success(
             t("slash.paused", {
               agents: result.paused_agents,
-              workflows: result.paused_workflows,
             }),
           );
         })
@@ -523,27 +518,6 @@ export function runSlash(
     case "usage":
       useUi.getState().set({ statusPopover: { sessionId, kind: "usage" } });
       break;
-    case "workflow": {
-      // `/workflow off` 退出；否则激活，有指令就作为提示发送。失败（无审批能力/已禁用/有活跃 run）显示 toast。
-      const rest = args.trim();
-      if (rest === "off" || rest === "exit") {
-        void workflowActivate(sessionId, false)
-          .then(() => toast(t("wfm.left")))
-          .catch((error) => toast.error(t("wfm.leave_failed", { error: errorText(error) })));
-        break;
-      }
-      void workflowActivate(sessionId)
-        .then(() => {
-          if (args) void sendPrompt(sessionId, toInput(args, [], []));
-          else toast(t("slash.wf_active"));
-        })
-        .catch((error) => toast.error(t("slash.wf_failed", { error: errorText(error) })));
-      break;
-    }
-    case "workflows": {
-      openWorkflowRunsTab(sessionId);
-      break;
-    }
     case "agents":
       useUi.getState().set({ statusPopover: { sessionId, kind: "agents" } });
       break;

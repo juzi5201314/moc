@@ -134,10 +134,6 @@ impl SessionPaths {
         self.sidecar.join("uploads")
     }
 
-    /// workflow run 目录：`<sidecar>/workflows/<run_id>/`（run.json/journal/script/artifacts）。
-    pub fn workflows(&self) -> PathBuf {
-        self.sidecar.join("workflows")
-    }
     pub fn compaction(&self) -> PathBuf {
         self.sidecar.join("compaction")
     }
@@ -162,11 +158,12 @@ pub struct SessionFile {
 
 mod listing;
 mod transcript;
-use listing::{CachedListing, read_session_info};
+pub(super) use listing::CachedListing;
+use listing::read_session_info;
 use transcript::read_entries_sync;
 
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
-const LISTING_CACHE: &str = ".session-list-v6.json";
+const LISTING_CACHE: &str = ".session-list-v7.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// 持久化会话列表摘要：包含基本元信息、最近终态、挂起原因及是否已写入消息。
@@ -176,6 +173,7 @@ pub struct PersistedSessionSummary {
     pub last_finish_reason: Option<moc_llm::FinishReason>,
     pub suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
     pub has_message: bool,
+    pub retired_actor: bool,
 }
 
 /// 会话文件的发现、创建、读取和删除。
@@ -486,17 +484,8 @@ impl SessionStore {
         &self,
         path: &Path,
         revision: crate::hashline::SnapshotId,
-        info: Option<moc_protocol::SessionInfo>,
-        last_finish_reason: Option<moc_llm::FinishReason>,
-        suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
-        has_message: bool,
+        entry: Option<CachedListing>,
     ) {
-        let entry = info.map(|info| CachedListing {
-            info,
-            last_finish_reason,
-            suspend_reason,
-            has_message,
-        });
         let mut listings = self.listings.write();
         if listings
             .get(path)
@@ -548,13 +537,14 @@ impl SessionStore {
             .listing_loaded
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因，v5 未投影挂起原因与消息存在标记；旧投影作废。
+            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因，v5 未投影挂起原因与消息存在标记，v6 未区分已退役的编排角色；旧投影作废。
             for obsolete in [
                 ".session-list-v1.json",
                 ".session-list-v2.json",
                 ".session-list-v3.json",
                 ".session-list-v4.json",
                 ".session-list-v5.json",
+                ".session-list-v6.json",
             ] {
                 let _ = tokio::fs::remove_file(self.root.join(obsolete)).await;
             }
@@ -602,23 +592,7 @@ impl SessionStore {
                     if fs::metadata(&path).await.is_ok_and(|metadata| {
                         crate::hashline::SnapshotId::from_metadata(&metadata) == revision
                     }) {
-                        let (info, reason, suspend_reason, has_message) = match entry.clone() {
-                            Some(item) => (
-                                Some(item.info),
-                                item.last_finish_reason,
-                                item.suspend_reason,
-                                item.has_message,
-                            ),
-                            None => (None, None, None, false),
-                        };
-                        self.cache_listing(
-                            &path,
-                            revision,
-                            info,
-                            reason,
-                            suspend_reason,
-                            has_message,
-                        );
+                        self.cache_listing(&path, revision, entry.clone());
                     }
                     entry
                 }
@@ -641,6 +615,7 @@ impl SessionStore {
                 last_finish_reason: item.last_finish_reason,
                 suspend_reason: item.suspend_reason,
                 has_message: item.has_message,
+                retired_actor: item.retired_actor,
             });
         }
         if self

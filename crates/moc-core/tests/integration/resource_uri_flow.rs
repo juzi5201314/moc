@@ -274,12 +274,6 @@ async fn tool_documents_preserve_visibility_and_read_only_boundaries() {
             .iter()
             .any(|entry| entry.uri == "tool://agents")
     );
-    assert!(
-        !listed
-            .entries
-            .iter()
-            .any(|entry| entry.uri == "tool://workflow")
-    );
     let definition = harness
         .client
         .call::<ResourceRead>(ResourceReadParams {

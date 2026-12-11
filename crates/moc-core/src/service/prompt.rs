@@ -74,7 +74,7 @@ pub(crate) async fn run_retry(
     params: moc_protocol::methods::SessionRetryParams,
 ) -> Result<PromptResult, RpcError> {
     let session_id = params.session_id.clone();
-    // 当顶层父会话自身上一轮已正常结束、但后台仍有挂起子代理或中断 workflow 时，
+    // 当顶层父会话自身上一轮已正常结束、但后台仍有挂起子代理 时，
     // 统一 `/resume` / `/retry` 直接拉起这些后台工作，不再消耗一次无意义的父模型请求。
     if let Ok(record) = inner.sessions.get(&session_id).await {
         let (is_subagent, prompt_seq, model_selector) = {
@@ -105,14 +105,7 @@ pub(crate) async fn run_retry(
             )
             .await
             .map_err(to_rpc)?;
-            let resumed_workflows = crate::service::workflow_api::resume_recoverable_workflows(
-                &inner,
-                &session_id,
-                &record,
-                &op_ctx.capabilities,
-            )
-            .await;
-            if !resumed_agents.is_empty() || resumed_workflows > 0 {
+            if !resumed_agents.is_empty() {
                 let has_active_goal = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
                     goal.phase == moc_protocol::methods::GoalPhase::Active
                 });
@@ -131,8 +124,7 @@ pub(crate) async fn run_retry(
                     prompt_id: prompt_id.clone(),
                     message: moc_i18n::t!(
                         "core.err.resumed_background_summary",
-                        agents = resumed_agents.len(),
-                        workflows = resumed_workflows
+                        agents = resumed_agents.len()
                     )
                     .into_owned(),
                     terminal: true,

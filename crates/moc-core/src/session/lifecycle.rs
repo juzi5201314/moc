@@ -255,14 +255,13 @@ impl SessionTable {
                 self.store.cache_listing(
                     &record.paths.transcript,
                     file.revision(),
-                    has_message.then(|| state.session_info()),
-                    has_message
-                        .then(|| state.last_finish_reason.clone())
-                        .flatten(),
-                    has_message
-                        .then(|| state.last_suspend.as_ref().map(|s| s.reason))
-                        .flatten(),
-                    has_message,
+                    has_message.then(|| super::store::CachedListing {
+                        info: state.session_info(),
+                        last_finish_reason: state.last_finish_reason.clone(),
+                        suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
+                        has_message,
+                        retired_actor: state.retired_actor(),
+                    }),
                 );
             }
         }
@@ -327,6 +326,7 @@ impl SessionTable {
                     last_finish_reason: state.last_finish_reason.clone(),
                     suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
                     has_message,
+                    retired_actor: state.retired_actor(),
                 },
             );
         }

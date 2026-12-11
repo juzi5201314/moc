@@ -366,17 +366,16 @@ impl ToolCatalog {
     }
 
     /// 代码调用的工具目录与 Standard 共用能力面，只排除 `execute` 自身。
-    /// 模式、角色和配置照常收紧；未激活的 workflow 工具不可见。
+    /// 模式、角色和配置照常收紧。
     pub fn visible(
         &self,
         engine: SessionEngine,
         mode: Mode,
         ask_supported: bool,
-        workflows_active: bool,
         config: &ResolvedConfig,
     ) -> std::vec::IntoIter<Arc<dyn Tool>> {
         let nested = mode::nested_engine(engine);
-        self.declared(engine, ask_supported, workflows_active, config)
+        self.declared(engine, ask_supported, config)
             .filter(|tool| tool.permitted_in(nested, mode))
             .collect::<Vec<_>>()
             .into_iter()
@@ -387,7 +386,6 @@ impl ToolCatalog {
         &self,
         engine: SessionEngine,
         ask_supported: bool,
-        workflows_active: bool,
         config: &ResolvedConfig,
     ) -> std::vec::IntoIter<Arc<dyn Tool>> {
         self.absorb_pending();
@@ -399,8 +397,6 @@ impl ToolCatalog {
             .filter(|tool| {
                 self.scope.permits(tool.name())
                     && tool.name() != "execute"
-                    && (workflows_active
-                        || !crate::workflow::runtime::WORKFLOW_TOOLS.contains(&tool.name()))
                     && tool.declared_in(engine)
                     && mode::tool_enabled(tool.name(), tool.origin(), ask_supported, config)
             })
@@ -417,7 +413,7 @@ impl ToolCatalog {
         config: &ResolvedConfig,
     ) -> Value {
         let mut counts = BTreeMap::<String, usize>::new();
-        for tool in self.visible(engine, mode, ask_supported, self.scope.workflows, config) {
+        for tool in self.visible(engine, mode, ask_supported, config) {
             if let Some(server) = tool.mcp_server() {
                 *counts.entry(server.to_owned()).or_default() += 1;
             }
@@ -454,7 +450,7 @@ impl ToolCatalog {
         config: &ResolvedConfig,
     ) -> Result<String, ToolError> {
         let visible = self
-            .visible(engine, mode, ask_supported, self.scope.workflows, config)
+            .visible(engine, mode, ask_supported, config)
             .any(|tool| tool.mcp_server() == Some(server));
         let state = self.state.read();
         if !state.servers.contains_key(server) || !visible {
@@ -518,7 +514,7 @@ impl ToolCatalog {
         let query = query.trim().to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
         let mut found = Vec::new();
-        for tool in self.visible(engine, mode, ask_supported, self.scope.workflows, config) {
+        for tool in self.visible(engine, mode, ask_supported, config) {
             let name = tool.name();
             let origin = tool.mcp_server();
             if server.is_some() && server != origin {
@@ -568,7 +564,7 @@ impl ToolCatalog {
         name: &str,
     ) -> Result<Value, ToolError> {
         let tool = self
-            .visible(engine, mode, ask_supported, self.scope.workflows, config)
+            .visible(engine, mode, ask_supported, config)
             .find(|tool| tool.name() == name)
             .ok_or_else(|| {
                 ToolError::new(
@@ -727,7 +723,7 @@ mod tests {
         .expect("Explorer 工具目录");
         for engine in [SessionEngine::Standard, SessionEngine::Ptc] {
             let names: Vec<String> = catalog
-                .visible(engine, Mode::Default, false, false, &config)
+                .visible(engine, Mode::Default, false, &config)
                 .map(|tool| tool.name().to_owned())
                 .collect();
             assert!(

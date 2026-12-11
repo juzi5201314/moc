@@ -868,16 +868,6 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "get_goal",
             "create_goal",
             "update_goal",
-            // workflow 工具面（仍受会话激活位过滤；只读模式不放行——全是写操作）。
-            "create_workflow",
-            "amend_workflow",
-            "resume_workflow_run",
-            "stop_workflow_run",
-            "fill_workflow_hole",
-            "save_workflow",
-            "list_saved_workflows",
-            "workflow_status",
-            "eval_workflow_snippet",
             // 浏览器工具面（由 ToolScope 进一步限制仅对 browser 子代理可见）。
             "browser_run",
             "browser_snapshot",

@@ -190,15 +190,6 @@ fn register_all(
     client::<WebStateGet>(generator, client_map);
     client::<WebStateSave>(generator, client_map);
     server_notification::<WebStateUpdated>(generator, server_ntf);
-    // workflow.rs
-    client::<SessionWorkflowRun>(generator, client_map);
-    client::<SessionWorkflowResume>(generator, client_map);
-    client::<SessionWorkflowRuns>(generator, client_map);
-    client::<SessionWorkflowStop>(generator, client_map);
-    client::<SessionWorkflowActivate>(generator, client_map);
-    client::<SessionWorkflowApprove>(generator, client_map);
-    client::<SessionWorkflowSetRoleModel>(generator, client_map);
-    client::<SessionWorkflowArtifact>(generator, client_map);
     // workspace.rs
     client::<WorkspaceGitBranch>(generator, client_map);
     client::<WorkspaceGitBranches>(generator, client_map);

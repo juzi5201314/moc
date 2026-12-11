@@ -36,7 +36,6 @@ pub(crate) struct EnqueueRecovery {
     pub max_backoff_secs: f64,
     pub max_concurrency: Option<usize>,
     pub auto_resume_window_secs: u64,
-    pub workflow_run: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,7 +48,6 @@ struct QueuedRecovery {
     deadline: Instant,
     max_backoff_secs: f64,
     max_concurrency: Option<usize>,
-    workflow_run: Option<String>,
 }
 
 #[derive(Default)]
@@ -148,7 +146,6 @@ impl AgentSupervisor {
                 deadline,
                 max_backoff_secs: request.max_backoff_secs,
                 max_concurrency: request.max_concurrency,
-                workflow_run: request.workflow_run,
             });
             if !queue.worker_active {
                 queue.worker_active = true;
@@ -454,7 +451,7 @@ fn probe_delay(
         .max(cooldown)
 }
 
-/// 唤醒监督器放行的单个子代理（支持普通子代理、sidekick 与 workflow actor）。
+/// 唤醒监督器放行的单个子代理（支持普通子代理与 sidekick）。
 async fn wake_recovered_agent(inner: &Arc<CoreInner>, item: QueuedRecovery) {
     if inner.shutdown.is_cancelled() || inner.is_hibernating(&item.agent_id) {
         return;
@@ -477,21 +474,12 @@ async fn wake_recovered_agent(inner: &Arc<CoreInner>, item: QueuedRecovery) {
     let Ok(prompt_lock) = record.try_prompt_lock() else {
         return;
     };
-    let cancel = if item.workflow_run.is_some() {
-        match super::workflow_scope::actor_run(inner, &session).await {
-            Ok(Some(run)) if !run.cancel.is_cancelled() => run.cancel.child_token(),
-            _ => return,
-        }
-    } else {
-        super::child_cancel(inner, &item.parent_id).await
-    };
-    if let Err(error) = super::lifecycle::retry_wakeup_with_cancel(
+    if let Err(error) = super::lifecycle::retry_wakeup(
         Arc::clone(inner),
         item.capabilities,
         item.parent_id,
         &session,
         prompt_lock,
-        cancel,
     )
     .await
     {

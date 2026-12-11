@@ -385,10 +385,7 @@ pub struct ToolScope {
     pub fusion: bool,
     /// preset 快照的工具面策略；`None` 表示不限（普通会话与旧子代理）。
     pub policy: Option<crate::agents::ToolPolicy>,
-    /// workflow 工具面是否激活（`session/workflow_activate` 持久化的会话位）。
-    /// 未激活时 `definitions`/`visible`/signatures 一律不含 workflow 工具——零泄漏。
-    pub workflows: bool,
-    /// 本次提示可派发的固定角色；不包含 sidekick 或 workflow 动态角色。
+    /// 本次提示可派发的固定角色；不包含 sidekick。
     pub roles: std::collections::BTreeMap<String, String>,
     /// 本次会话实际使用的 bash shell（随 `[tools.bash].shell` 决定）；用于生成 bash 工具描述。
     pub bash_shell: Option<crate::shell::ShellChoice>,
@@ -402,7 +399,6 @@ impl ToolScope {
             subagent: false,
             fusion: false,
             policy: None,
-            workflows: false,
             roles: [(
                 crate::agents::preset::EXPLORER_ROLE.to_owned(),
                 crate::agents::preset::EXPLORER_DESCRIPTION.to_owned(),
@@ -436,7 +432,6 @@ impl ToolScope {
             fusion: !state.session.is_subagent()
                 && crate::config::model::is_fusion_selector(&state.model),
             policy: state.tool_policy.clone(),
-            workflows: state.workflows_active(&config.workflow),
             roles,
             bash_shell: crate::shell::resolve_configured(&config.tools.bash.shell).ok(),
         }
@@ -457,7 +452,6 @@ impl ToolScope {
             "stop_agent" | "retry_agent" | "wait_agent" => self.control_agents,
             "yield" => self.subagent,
             name if ToolRegistry::is_goal_tool(name) => !self.subagent,
-            name if crate::workflow::runtime::WORKFLOW_TOOLS.contains(&name) => self.workflows,
             name if browser::BROWSER_TOOLS.contains(&name) => {
                 // 浏览器工具仅对显式白名单包含它们的角色（如内置 browser 子代理）开放，
                 // 避免向主编码会话和其它子代理注入 schema token。
@@ -523,15 +517,6 @@ impl ToolRegistry {
                 Arc::new(agent::SidekickTool),
                 Arc::new(plan::PlanTool),
                 Arc::new(plan::ExitPlanTool),
-                Arc::new(crate::workflow::runtime::tools::CreateWorkflowTool),
-                Arc::new(crate::workflow::runtime::tools::AmendWorkflowTool),
-                Arc::new(crate::workflow::runtime::tools::ResumeWorkflowTool),
-                Arc::new(crate::workflow::runtime::tools::StopWorkflowTool),
-                Arc::new(crate::workflow::runtime::tools::FillHoleTool),
-                Arc::new(crate::workflow::runtime::tools::SaveWorkflowTool),
-                Arc::new(crate::workflow::runtime::tools::ListSavedTool),
-                Arc::new(crate::workflow::runtime::tools::WorkflowStatusTool),
-                Arc::new(crate::workflow::runtime::tools::EvalSnippetTool),
                 Arc::new(clm::ClmContextTool),
                 Arc::new(crate::tools::ptc::ExecuteTool),
                 Arc::new(crate::skills::tool::SkillTool),

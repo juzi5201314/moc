@@ -18,7 +18,7 @@ use moc_protocol::methods::{
 use std::sync::Arc;
 use std::time::Instant;
 
-/// 主会话的后台结果（shell 任务完成、workflow hole 打开或 run 结束）待送达时唤醒新一轮（会话空闲时调用）。
+/// 后台任务结果待送达时唤醒空闲主会话。
 ///
 /// 子代理会话无空闲唤醒：notices 留在原地，下次提示自然送达。前台提示仍在运行时也不唤醒，
 /// 一次提示结束后由收尾原子续跑路径直接接力。
@@ -41,7 +41,7 @@ pub(crate) async fn wake_for_jobs(
         return;
     }
     let runtime = inner.runtime(&session_id).await;
-    if !runtime.wants_wake() {
+    if !runtime.jobs.wants_wake() {
         return;
     }
     let Ok(guard) = inner.operations.try_admit_main_internal(
@@ -93,18 +93,6 @@ pub(super) async fn run_prompt_entry(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    if record
-        .state
-        .lock()
-        .await
-        .agent
-        .as_ref()
-        .is_some_and(|meta| meta.workflow_run.is_some())
-    {
-        return Err(to_rpc(crate::CoreError::Session(
-            moc_i18n::t!("core.err.workflow_actor_no_prompt").into_owned(),
-        )));
-    }
     let prompt = record.try_prompt_lock().map_err(to_rpc)?;
     run_prompt_with_lock(inner, op_ctx, guard, params, record, prompt, run).await
 }
@@ -123,6 +111,11 @@ pub(crate) async fn run_prompt_with_lock(
     prompt_lock: tokio::sync::OwnedMutexGuard<()>,
     run: PromptRun,
 ) -> Result<PromptResult, RpcError> {
+    if record.state.lock().await.retired_actor() {
+        return Err(to_rpc(crate::CoreError::Session(
+            moc_i18n::t!("core.err.archived_actor_no_prompt").into_owned(),
+        )));
+    }
     let session_id = params.session_id.clone();
     let op_kind = if run == PromptRun::Retry {
         OperationKind::Retry
@@ -475,7 +468,7 @@ pub(crate) async fn run_prompt_with_lock(
     }
 
     // 优先级 2：后台任务完成唤醒。
-    if finished_normally && !is_subagent && runtime.wants_wake() {
+    if finished_normally && !is_subagent && runtime.jobs.wants_wake() {
         if let Ok(next_guard) = inner.operations.handoff_main_op(
             session_id.clone(),
             &mut op_guard,

@@ -136,13 +136,13 @@ describe("slash 注册表语义", () => {
 
   it("flag 关闭的命令不进补全", () => {
     const commands = [
-      fromMeta(meta({ name: "workflow", flag: "workflow", group: "agents" })),
+      fromMeta(meta({ name: "browser", flag: "browser", group: "agents" })),
       fromMeta(meta({ name: "new", group: "session" })),
     ];
-    const features = { workflow: false };
+    const features = { browser: false };
     expect(slashMatches("/", commands, features).map((c) => c.name)).toEqual(["new"]);
     // 快照未加载（undefined）或特性开启时照常提示。
-    expect(slashMatches("/", commands).map((c) => c.name)).toEqual(["workflow", "new"]);
+    expect(slashMatches("/", commands).map((c) => c.name)).toEqual(["browser", "new"]);
   });
 
   it("usage 空串映射为 undefined", () => {

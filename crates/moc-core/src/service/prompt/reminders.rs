@@ -182,9 +182,6 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     let notices = {
         let mut state = record.state.lock().await;
         runtime.jobs.mark_all_reported();
-        runtime
-            .workflow_wake
-            .store(false, std::sync::atomic::Ordering::Release);
         std::mem::take(&mut state.notices)
     };
     for notice in notices {

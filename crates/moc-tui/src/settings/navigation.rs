@@ -349,12 +349,6 @@ impl SettingsPanel {
                 vec!["limits".into()],
                 None,
             )),
-            Some("workflow") => chain.push((
-                "workflow".into(),
-                "Workflow".into(),
-                vec!["workflow".into()],
-                None,
-            )),
             Some("mcp") if second == Some("servers") && path.len() >= 3 => {
                 let Some(name) = path.get(2) else {
                     return chain;

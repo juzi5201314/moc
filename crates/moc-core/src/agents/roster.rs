@@ -87,7 +87,7 @@ pub(super) async fn peers(inner: &CoreInner, session_id: &str) -> Result<Peers, 
     let mut own_orphans: Option<std::collections::BTreeSet<String>> = None;
     let mut parent_orphans: Option<std::collections::BTreeSet<String>> = None;
     for summary in sessions {
-        if summary.info.id == session_id {
+        if summary.retired_actor || summary.info.id == session_id {
             continue;
         }
         if summary.info.parent_session_id.as_deref() == Some(session_id) {

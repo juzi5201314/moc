@@ -1,5 +1,5 @@
 // 会话顶栏右上角 Overview Panel 浮层（Alt+O 切换）：
-// 收纳常用面板快捷入口（Changes / Files / Terminal / Browser / Jobs / Workflows）、
+// 收纳常用面板快捷入口（Changes / Files / Terminal / Browser / Jobs）、
 // 实时 Subagents 运行组（整行点击直达 Full View，支持 + 派发与悬停次要操作）
 // 以及会话 Artifacts（Plans 与 artifact:// 工件，无内容时整段隐藏）。
 
@@ -15,7 +15,6 @@ import {
   ListChecksIcon,
   ListTodoIcon,
   Loader2Icon,
-  NetworkIcon,
   PanelRightIcon,
   PencilIcon,
   PlusIcon,
@@ -26,7 +25,6 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { useShallow } from "zustand/react/shallow";
 import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
@@ -72,14 +70,12 @@ import { usePanel } from "@/store/panel";
 import {
   focusSubagentInMain,
   openAgentTab,
-  openWorkflowRunsTab,
   switchFocusedSubagent,
   toggleTerminalShortcut,
 } from "@/store/panel-actions";
 import { useTerminals } from "@/store/terminal";
 import { refreshAgents, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
-import { selectWorkflowBadges, setWorkflowApprovalOpen, useWorkflow } from "@/store/workflow";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -157,7 +153,6 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
   const cwd = view?.info.cwd;
   const readOnly = Boolean(view?.readOnly);
   const terminals = useTerminals((state) => (cwd ? state.byCwd[cwd]?.items : undefined));
-  const wfBadges = useWorkflow(useShallow((state) => selectWorkflowBadges(state, sessionId)));
 
   const [roles, setRoles] = useState<AgentListResult["roles"]>([]);
   const [fetchedAgents, setFetchedAgents] = useState<AgentInfo[]>([]);
@@ -451,7 +446,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
         ? "bg-destructive"
         : counts.throttled > 0
           ? "bg-warn animate-pulse"
-          : hasPendingPlan || wfBadges.approvals > 0
+          : hasPendingPlan
             ? "bg-warn"
             : null;
 
@@ -564,32 +559,6 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
                 </span>
               ) : null}
             </button>
-            {(features?.workflow !== false || wfBadges.runs > 0 || wfBadges.approvals > 0) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  if (wfBadges.approvals > 0) {
-                    setWorkflowApprovalOpen(sessionId, true);
-                  } else {
-                    openWorkflowRunsTab(sessionId);
-                  }
-                }}
-                className={shortcutRow}
-              >
-                <NetworkIcon className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">{t("wfr.nav_label")}</span>
-                {wfBadges.approvals > 0 ? (
-                  <span className="rounded-md bg-warn/12 px-1.5 py-0.5 text-2xs text-warn">
-                    {wfBadges.approvals}
-                  </span>
-                ) : wfBadges.runs > 0 ? (
-                  <span className="font-mono text-2xs tabular-nums text-text-tertiary">
-                    {wfBadges.runs}
-                  </span>
-                ) : null}
-              </button>
-            )}
           </div>
         </div>
 

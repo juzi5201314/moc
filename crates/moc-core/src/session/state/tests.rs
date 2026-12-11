@@ -4,6 +4,49 @@ use moc_protocol::methods::{PlanStatus, SessionAutonomy, SessionEngine};
 use super::*;
 use crate::session::entries::{EntryPayload, SessionOrigin};
 
+#[test]
+fn retired_orchestration_records_preserve_session_history() {
+    let actor: crate::session::entries::AgentSessionMeta =
+        serde_json::from_value(serde_json::json!({"workflow_run": "run_old"}))
+            .expect("旧版编排角色元数据可读取");
+    assert!(actor.retired_actor());
+    let header = Entry::header(
+        "ses_legacy_001".into(),
+        "/tmp/project".into(),
+        "p/model".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "旧会话".into(),
+        10,
+    );
+    let activated = serde_json::from_value(serde_json::json!({
+        "type": "workflow_activated", "id": "activated", "parent_id": header.id(),
+        "at_ms": 11, "active": true,
+    }))
+    .expect("旧版激活条目可读取");
+    let message = Entry::from_payload(
+        EntryPayload::Message {
+            message: Message::user_text("旧会话正文"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        "activated".into(),
+        12,
+    );
+    let message_id = message.id().to_owned();
+    let state = SessionState::from_entries(vec![header, activated, message]).unwrap();
+    assert_eq!(state.last_entry_id, message_id);
+    let entries = state.log_entries();
+    assert_eq!(entries[2].parent_id(), Some("activated"));
+    assert_eq!(
+        entries[2].transcript_entry().unwrap().message.text(),
+        "旧会话正文"
+    );
+}
+
 /// 工具结果按完成顺序落盘，模型投影必须回到调用顺序。
 #[test]
 fn out_of_order_tool_results_project_in_call_order() {

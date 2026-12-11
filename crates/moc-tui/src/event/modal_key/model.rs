@@ -338,22 +338,6 @@ pub(super) fn handle(
                                     actions.config_pick =
                                         Some((path.clone(), label.clone(), selector));
                                 }
-                                crate::modal::ModelTarget::WorkflowRole { .. } => {
-                                    // 先整体取出（借用期拿不走 back 箱），写回后统一还原。
-                                    let owned = std::mem::replace(
-                                        target,
-                                        crate::modal::ModelTarget::Session,
-                                    );
-                                    if let crate::modal::ModelTarget::WorkflowRole { key, back } =
-                                        owned
-                                    {
-                                        let (back, action) = crate::workflow::apply_workflow_pick(
-                                            back, &key, selector,
-                                        );
-                                        actions.workflow_back = Some(back);
-                                        actions.workflow_action = action;
-                                    }
-                                }
                                 crate::modal::ModelTarget::PlanExecution => {
                                     actions.plan_model_pick = Some(selector);
                                     actions.close = true;
@@ -368,16 +352,7 @@ pub(super) fn handle(
                     }
 
                     (KeyCode::Esc, _) => {
-                        if matches!(target, crate::modal::ModelTarget::WorkflowRole { .. }) {
-                            // 取消选择：原样放回回程票，不写覆盖。
-                            let owned =
-                                std::mem::replace(target, crate::modal::ModelTarget::Session);
-                            if let crate::modal::ModelTarget::WorkflowRole { back, .. } = owned {
-                                actions.workflow_back = Some(*back);
-                            }
-                        } else {
-                            actions.close = true;
-                        }
+                        actions.close = true;
                     }
                     _ => {}
                 }

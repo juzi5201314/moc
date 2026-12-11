@@ -71,7 +71,7 @@ impl Harness {
                 overlays: vec![],
                 session_dir: Some(root.path().join("sessions")),
                 client: moc_llm::Client::new(),
-                // PTC/workflow worker 内嵌在 moc 中：需要 moc 可执行文件路径。
+                // PTC worker 内嵌在 moc 中：需要 moc 可执行文件路径。
                 ptc_worker: moc_test_bin().map(|program| PtcWorkerCommand {
                     program,
                     args: vec!["--ptc-worker".into()],
@@ -83,7 +83,7 @@ impl Harness {
         Self::build(root, core).await
     }
 
-    /// 带 ask 能力的内核：workflow 激活要求连接能应答审批。
+    /// 带 ask 能力的内核，用于交互测试。
     pub async fn with_ask_support(url: &str, api: &str, extra: &str) -> Self {
         Self::with_ask_support_roles(url, api, "test/gpt-test:off", "test/gpt-test:off", extra)
             .await
@@ -389,28 +389,6 @@ pub fn tool_stream(calls: Vec<(&str, &str, Value)>) -> String {
     )
 }
 
-/// 带 usage 上报的 OpenAI 工具调用流（workflow 用量记账断言用）。
-pub fn tool_stream_with_usage(calls: Vec<(&str, &str, Value)>) -> String {
-    let calls: Vec<_> = calls
-        .into_iter()
-        .enumerate()
-        .map(|(index, (id, name, args))| {
-            json!({
-                "index":index,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}
-            })
-        })
-        .collect();
-    format!(
-        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-        json!({
-            "id":"tools","model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":calls},"finish_reason":"tool_calls"}]
-        }),
-        json!({
-            "id":"usage","model":"gpt-test","choices":[],
-            "usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}
-        })
-    )
-}
 
 pub fn complete(text: &str) -> Value {
     json!({"id":"summary","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}]})
@@ -506,7 +484,7 @@ pub async fn transcript_entries(
     store.read_entries(&paths).await.expect("读取 JSONL")
 }
 
-/// moc 可执行文件路径：PTC/workflow worker 由测试宿主以子进程拉起，需要真二进制。
+/// moc 可执行文件路径：PTC worker 由测试宿主以子进程拉起，需要真二进制。
 ///
 /// 解析顺序：`MOC_TEST_BIN` → `CARGO_BIN_EXE_moc`（moc-cli 自身测试时由 cargo 注入）
 /// → `<target>/debug/moc` 现成产物 → `cargo build -p moc-cli --bin moc` 构建一次。

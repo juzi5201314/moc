@@ -33,7 +33,7 @@ pub enum CommandGroup {
     Mode,
     /// 上下文（compact/context/usage/retry）。
     Context,
-    /// 子代理与任务（agents/jobs/workflow/workflows）。
+    /// 子代理与任务（agents/jobs）。
     Agents,
     /// 插件（/plugins 与插件注册的命令）。
     Plugins,

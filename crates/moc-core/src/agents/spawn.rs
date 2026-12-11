@@ -10,8 +10,6 @@ use super::preset;
 use super::roles;
 use super::roster::current_info;
 use super::validate_text;
-use super::workflow_scope;
-use crate::agents::ToolPolicy;
 use crate::agents::child_cancel;
 use crate::error::CoreError;
 use crate::service::CoreInner;
@@ -55,7 +53,7 @@ pub(super) async fn prepare_agent(inner: &CoreInner, info: &AgentInfo, cancel: C
         .await
         .accepting = true;
     let mut registry = inner.agents.lock().await;
-    // 复用既有 Notify 句柄（自动恢复重唤醒时，外层 `wait_agent` / `wait_workflow_actor` 持有的等待者不会断链）；
+    // 复用既有 Notify 句柄（自动恢复重唤醒时，外层 `wait_agent` 持有的等待者不会断链）；
     // 同时在 sidekick 自动恢复期间保持 `awaited = true`，避免完成后重复投递 AgentResult。
     let (notify, awaited) = match registry.items.get(&info.id) {
         Some(existing) if existing.info.auto_recovering => {
@@ -69,7 +67,6 @@ pub(super) async fn prepare_agent(inner: &CoreInner, info: &AgentInfo, cancel: C
             info: info.clone(),
             cancel,
             user_cancelled: false,
-            provider_failure: false,
             notify,
             message: None,
             finish_reason: None,
@@ -150,55 +147,10 @@ pub(super) async fn resolve_profile(
                 },
             )
         }
-        SpawnProfile::Workflow {
-            run_id,
-            model,
-            system,
-            tools,
-            output_schema,
-        } => {
-            if !crate::workflow::workflows_active(parent, &config.workflow) {
-                return Err(invalid("dynamic actors require an active workflow"));
-            }
-            workflow_scope::active_run(inner, &parent.session.id, &run_id).await?;
-            // actor 只能执行脚本分配的 ask；新增 actor 与生命周期编排归 driver 所有。
-            let mut tools = tools.unwrap_or_else(|| ToolPolicy::Deny(Default::default()));
-            let control = [
-                "spawn_agent",
-                "sidekick",
-                "stop_agent",
-                "retry_agent",
-                "wait_agent",
-            ];
-            match &mut tools {
-                ToolPolicy::Allow(names) => names.retain(|name| !control.contains(&name.as_str())),
-                ToolPolicy::Deny(names) => names.extend(control.into_iter().map(str::to_owned)),
-            }
-            tools.ensure_deliverable();
-            if let Some(schema) = &output_schema {
-                validate_output_schema(schema)?;
-            }
-            (
-                model,
-                AgentSessionMeta {
-                    prompt: system,
-                    tool_policy: Some(tools),
-                    output_schema,
-                    workflow_run: Some(run_id),
-                    ..Default::default()
-                },
-            )
-        }
     };
     Ok((resolve_model(config, &parent.model, &selector)?, meta))
 }
 
-/// spawn 参数里的 `output_schema` 必须是合法的 JSON Schema 对象。
-pub(super) fn validate_output_schema(schema: &serde_json::Value) -> Result<(), CoreError> {
-    jsonschema::validator_for(schema)
-        .map_err(|error| invalid(format!("invalid output_schema: {error}")))?;
-    Ok(())
-}
 
 pub(crate) async fn spawn(
     inner: Arc<CoreInner>,
@@ -240,23 +192,8 @@ pub(crate) async fn spawn(
         .sessions
         .ensure_write_lease(&session.id, &record, &capabilities.frontend)
         .await?;
-    // SeedFrom：仅将首条导入 entry 的 parent_id 接到新会话末条记录；
-    // 前缀的条目身份与其余内容保持不变，前驱文件仍是只读审计记录。
-    let mut seed_entries = spec.seed_entries;
-    if let Some(first) = seed_entries.first_mut() {
-        let mut combined = {
-            let state = record.state.lock().await;
-            first.set_parent_id(state.last_entry_id.clone());
-            state.log_entries()
-        };
-        combined.extend(seed_entries);
-        inner.sessions.rewrite(&session.id, combined).await?;
-    }
     let info = info_from_session(&session, AgentStatus::Queued, None);
-    let cancel = match workflow_scope::actor_run(&inner, &session).await? {
-        Some(run) => run.cancel.child_token(),
-        None => child_cancel(&inner, &session_id).await,
-    };
+    let cancel = child_cancel(&inner, &session_id).await;
     prepare_agent(&inner, &info, cancel.clone()).await;
     let plugin_host =
         crate::service::plugin_events::host_for(&inner, Path::new(&parent.session.cwd)).await;

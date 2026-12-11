@@ -185,7 +185,6 @@ mod tests {
                 1,
                 true,
                 Some(AgentSessionMeta {
-                    workflow_run: Some("run_maintenance".into()),
                     ..Default::default()
                 }),
             ),

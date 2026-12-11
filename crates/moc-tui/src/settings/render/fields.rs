@@ -619,7 +619,6 @@ pub(super) fn group_description(group: &Group) -> String {
         }
         Some("compaction") => t!("tui.group.compaction").into_owned(),
         Some("session") => t!("tui.group.session").into_owned(),
-        Some("workflow") => t!("tui.group.workflow").into_owned(),
         Some("features") => t!("tui.group.features").into_owned(),
         Some("limits") => t!("tui.group.limits").into_owned(),
         Some("tui") if path.get(1).is_some_and(|p| p == "keybindings") => {

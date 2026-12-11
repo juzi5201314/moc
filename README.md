@@ -12,7 +12,7 @@ MOC 的全称是 Mind Over Code。
 - **权限沙盒与资源上限**：提供 `full`、`workspace`、`workspace-only` 三档路径与网络隔离（[docs/sandbox.md](docs/sandbox.md)），并可独立限制命令执行的 CPU 与内存上限（[docs/limits.md](docs/limits.md)）。
 - **图片自动预处理**：统一压缩当前与历史图片并按请求体预算分配空间，避免静默丢图或超限失败（[docs/images.md](docs/images.md)）。
 - **计划模式与目标模式**：`/plan` 先起草并逐段批注审阅计划再动手；`/goal` 设定持久目标，自动多轮推进直到完成或遇阻。
-- **子代理与动态工作流**：可派生独立子代理并行处理子任务；通过 `/workflow` 按需开启多阶段编排、审批与断点续跑（[docs/workflow.md](docs/workflow.md)）。
+- **子代理**：可派生独立子代理并行处理子任务。
 - **上下文管理与原地回退**：随时查看发给模型的真实上下文构成，支持多种压缩策略（[docs/compaction.md](docs/compaction.md)）及原地回退/前滚消息，且不产生分叉会话。
 - **旁路问答**：主任务运行时用 `/btw 问题` 在侧边随手追问，不污染主上下文，也不打断当前任务。
 - **多窗口安全协作**：同一会话可被多个终端或浏览器同时打开；同一时刻仅允许一个窗口编辑，其余窗口自动以只读模式打开。
@@ -150,6 +150,6 @@ cargo build                       # 调试构建
 | TUI 渲染与设置 | `render/scrollback.rs` 与子模块共享高度估算与绘制；`render/markdown/` 与 `settings/` 按职责拆分 |
 | 核心服务与提示 | `moc-core/src/service/` 拆分协议入口与提示生命周期、重试、授权及批次执行 |
 | 会话存储 | `moc-core/src/session/` 分管生命周期、历史分页、回退、持久化、编辑锁与投影 |
-| 工作流与插件 | `workflow/` 分离编译分析、调度与运行时；`moc-plugin/` 分离发现、激活、钩子与调用 |
+| 插件 | `moc-plugin/` 分离发现、激活、钩子与调用 |
 
 维护边界约束：优先使用最小可见性；拆分时不改变锁作用域、取消清理、事件与落盘顺序；测试验证真实行为而非扫描源码字面量；变更通过 `cargo test --workspace --locked` 验收。

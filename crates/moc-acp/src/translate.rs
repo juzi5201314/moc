@@ -462,7 +462,7 @@ fn mismatch_text(fields: &[UpstreamFieldMismatch]) -> String {
 
 /// 把一条 moc 会话更新翻译成 0..n 条 ACP 会话更新；顺手维护会话投影。
 ///
-/// 返回顺序即发送顺序。不产生 ACP 对应物的事件（锁、工作区、workflow、任务等）
+/// 返回顺序即发送顺序。不产生 ACP 对应物的事件（锁、工作区、任务等）
 /// 静默丢弃——ACP 客户端没有这些概念。
 pub(crate) fn session_update(
     update: &MocUpdate,
@@ -613,7 +613,7 @@ pub(crate) fn session_update(
                 message.clone(),
             )]
         }
-        // 其余事件（权限镜像、批、任务、工作区、workflow、锁等）无 ACP 对应物。
+        // 其余事件（权限镜像、批、任务、工作区、锁等）无 ACP 对应物。
         _ => vec![],
     }
 }

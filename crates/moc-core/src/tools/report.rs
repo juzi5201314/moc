@@ -1296,7 +1296,7 @@ mod tests {
             .unwrap();
         assert!(
             !disabled_catalog
-                .visible(SessionEngine::Ptc, Mode::Default, true, false, &disabled)
+                .visible(SessionEngine::Ptc, Mode::Default, true, &disabled)
                 .any(|tool| tool.name() == "report")
         );
 
@@ -1352,7 +1352,7 @@ mod tests {
         for mode in [Mode::Default, Mode::Ask, Mode::Plan] {
             assert!(
                 ptc_catalog
-                    .visible(SessionEngine::Ptc, mode, true, false, &enabled)
+                    .visible(SessionEngine::Ptc, mode, true, &enabled)
                     .any(|item| item.name() == "report"),
                 "PTC/{mode:?} 下应可见 report"
             );
@@ -1361,7 +1361,6 @@ mod tests {
             &ptc_catalog,
             SessionEngine::Ptc,
             true,
-            false,
             &enabled,
         )
         .expect("PTC 声明非空");

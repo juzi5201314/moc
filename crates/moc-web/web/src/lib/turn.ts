@@ -237,9 +237,7 @@ function toolKind(name: string): ActivityKind {
     return "webFetch";
   }
   if (/(^|_)(bash|shell|terminal|exec|command|run|sh)(_|$)/.test(normalized)) return "commands";
-  if (
-    /(^|_)(subagent|task|workflow|agent|spawn|delegate|dispatch|sidekick)(_|$)/.test(normalized)
-  ) {
+  if (/(^|_)(subagent|task|agent|spawn|delegate|dispatch|sidekick)(_|$)/.test(normalized)) {
     return "subagents";
   }
   if (/(^|_)(read|view|capture)(_|$)/.test(normalized)) {

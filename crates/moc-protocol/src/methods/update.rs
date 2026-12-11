@@ -388,18 +388,10 @@ pub enum SessionUpdate {
     },
     /// 会话引擎变化（`session/set_engine`；只在空白会话期可能发生）。
     EngineChanged { engine: SessionEngine },
-    /// workflow run 事件（审批、phase/node 状态、log/report/artifact/hole/usage）。
-    /// 前端未实现 workflow 时可直接丢弃。
-    Workflow {
-        run_id: String,
-        event: super::workflow::WorkflowEvent,
-    },
     /// 会话自主程度变化（`session/set_autonomy`）。
     AutonomyChanged { autonomy: SessionAutonomy },
     /// plan 模式变化（`session/plan_mode`，或计划批准退出 plan）。
     PlanModeChanged { active: bool },
-    /// workflow 模式变化（`session/workflow_activate` 进入或退出）。
-    WorkflowModeChanged { active: bool },
     /// 会话模型变化（`session/set_model`，或计划模式切换引起的模型覆盖与恢复）。
     ModelChanged { model: String },
     /// Fast Mode 开关变化（`session/set_fast_mode`）。
@@ -557,7 +549,7 @@ pub enum SessionUpdate {
     HistoryReset {
         reason: super::lifecycle::HistoryResetReason,
     },
-    /// Core 登记了一条待处理用户交互（ask / 权限确认 / workflow approval）。
+    /// Core 登记了一条待处理用户交互（ask / 权限确认）。
     InteractionRequested {
         interaction: Box<super::lifecycle::PendingInteraction>,
     },

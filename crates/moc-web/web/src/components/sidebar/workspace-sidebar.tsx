@@ -19,7 +19,6 @@ import {
 } from "lucide-react";
 import { type DragEvent, Fragment, type ReactNode, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useShallow } from "zustand/react/shallow";
 import { IconButton } from "@/components/common/icon-button";
 import { FOLD_HEIGHT_LIMIT, FoldPanel } from "@/components/common/motion";
 import {
@@ -58,19 +57,12 @@ import {
   regenerateSessionTitle,
   renameSession,
 } from "@/store/lifecycle";
-import { openWorkflowRunsTab } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { type DropEdge, moveSessionId, useSessionMeta } from "@/store/session-meta";
 import { groupWorkspaces, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
-import {
-  selectSessionWorkflow,
-  selectWorkflowBadges,
-  setWorkflowApprovalOpen,
-  useWorkflow,
-} from "@/store/workflow";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
 
 /** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
@@ -106,49 +98,6 @@ function connectionTip(
   }
   if (status === "connecting") return t("term.connecting");
   return everOnline ? t("sb.reconnecting") : t("sb.offline");
-}
-
-/** workflow 入口：待审批优先开审批窗，否则开 run 列表。 */
-function WorkflowNavRow() {
-  const t = useT();
-  const active = useTabs((state) => state.active);
-  const badges = useWorkflow(useShallow((state) => selectWorkflowBadges(state, active)));
-  if (badges.approvals === 0 && badges.runs === 0) return null;
-  return (
-    <NavRow
-      icon={<WorkflowIcon />}
-      label={t("wfr.nav_label")}
-      hint={
-        <span className="text-ui text-muted-foreground">
-          {badges.approvals > 0 ? t("sb.badge_approval", { n: badges.approvals }) : ""}
-          {badges.runs > 0
-            ? `${badges.approvals > 0 ? "·" : ""}${t("sb.badge_run", { n: badges.runs })}`
-            : ""}
-        </span>
-      }
-      onClick={() => {
-        const target = active ?? "draft-session";
-        const wf = selectSessionWorkflow(useWorkflow.getState(), target);
-        if (wf.approvals.length > 0) {
-          setWorkflowApprovalOpen(target, true);
-        } else {
-          openWorkflowRunsTab(target);
-        }
-      }}
-    />
-  );
-}
-
-function WorkflowIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-      <title>workflow</title>
-      <circle cx="8" cy="4" r="2" />
-      <circle cx="4" cy="12" r="2" />
-      <circle cx="12" cy="12" r="2" />
-      <path d="M8 6v2M8 8l-2.5 2M8 8l2.5 2" />
-    </svg>
-  );
 }
 
 function NavRow({
@@ -398,7 +347,6 @@ export function WorkspaceSidebar() {
             active={active === "draft-session"}
             onClick={() => createQuickSession()}
           />
-          <WorkflowNavRow />
         </div>
         <div className="mt-4 mb-0.5 flex h-8 items-center justify-between pl-2.5">
           <span className="text-xs text-text-tertiary">{t("sb.workspaces")}</span>
@@ -803,19 +751,6 @@ function WorkspaceFoldedBadge({
         )
       : false,
   );
-  const activeWorkflowApprovals = useWorkflow((state) =>
-    active ? (state.bySession[active]?.approvals.length ?? 0) : 0,
-  );
-  const activeWorkflowRunning = useWorkflow((state) => {
-    if (!active) return 0;
-    const runs = state.bySession[active]?.runs;
-    if (!runs) return 0;
-    let count = 0;
-    for (const run of Object.values(runs)) {
-      if (run.status?.state === "running" || run.status?.state === "pending") count += 1;
-    }
-    return count;
-  });
 
   const bucket = useMemo(() => {
     const activePendingPlans = activeView?.plans.filter(
@@ -833,10 +768,8 @@ function WorkspaceFoldedBadge({
               compacting: activeCompacting,
               pendingPermissions: activePerms,
               pendingAsks: activeAsks,
-              pendingWorkflowApprovals: activeWorkflowApprovals,
               pendingPlans: activePendingPlans,
               browserWaiting: activeBrowserWaiting,
-              workflowRunning: activeWorkflowRunning,
             }
           : undefined,
         unread: Boolean(unread[session.id]),
@@ -859,8 +792,6 @@ function WorkspaceFoldedBadge({
     activeAsks,
     activeCompacting,
     activeBrowserWaiting,
-    activeWorkflowApprovals,
-    activeWorkflowRunning,
     translate,
   ]);
 
@@ -1038,19 +969,6 @@ function SessionRow({
         )
       : false,
   );
-  const localWorkflowApprovals = useWorkflow((state) =>
-    useLocal ? (state.bySession[session.id]?.approvals.length ?? 0) : 0,
-  );
-  const localWorkflowRunning = useWorkflow((state) => {
-    if (!active) return 0;
-    const runs = state.bySession[session.id]?.runs;
-    if (!runs) return 0;
-    let count = 0;
-    for (const run of Object.values(runs)) {
-      if (run.status?.state === "running" || run.status?.state === "pending") count += 1;
-    }
-    return count;
-  });
 
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
   const todo = useSessionMeta((state) => Boolean(state.todos[session.id]));
@@ -1068,10 +986,8 @@ function SessionRow({
               compacting: localCompacting,
               pendingPermissions: localPermissions,
               pendingAsks: localAsks,
-              pendingWorkflowApprovals: localWorkflowApprovals,
               pendingPlans: localPendingPlans,
               browserWaiting: localBrowserWaiting,
-              workflowRunning: localWorkflowRunning,
             }
           : undefined,
         unread,
@@ -1087,10 +1003,8 @@ function SessionRow({
       localCompacting,
       localPermissions,
       localAsks,
-      localWorkflowApprovals,
       localPendingPlans,
       localBrowserWaiting,
-      localWorkflowRunning,
       unread,
       todo,
       dismissedOutcome,

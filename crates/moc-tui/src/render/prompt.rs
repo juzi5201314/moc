@@ -515,42 +515,6 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
         }
         end_x = x;
     }
-    // workflow 胶囊：活跃 run / 待审批徽标，点击打开审批或 run 面板。
-    app.workflow_capsule_area = Rect::default();
-    let runs_n = app.workflow.active_runs.len();
-    // 计数 = 排队审批 + 最小化审批（parked 也算待决，否则无活跃 run 时
-    // 胶囊不显示、没法重开）。
-    let approvals_n =
-        app.workflow.queued_approvals.len() + usize::from(app.workflow.parked_approval.is_some());
-    if runs_n + approvals_n > 0 {
-        let capsule = if approvals_n > 0 {
-            t!(
-                "tui.prompt.capsule_fmt",
-                runs = runs_n,
-                approvals = approvals_n
-            )
-            .into_owned()
-        } else {
-            t!("tui.prompt.capsule_runs_fmt", runs = runs_n).into_owned()
-        };
-        let cap_cells = cell_width(&capsule);
-        // 有提示时胶囊跟在分隔点之后，没有提示就直接占左端。
-        let cx = if show_tips {
-            end_x + cell_width(labels::SEP)
-        } else {
-            area.x + 3
-        };
-        if usize::from(cx + cap_cells + 1) + right_width + 4 <= inner + usize::from(area.x) {
-            if show_tips {
-                buffer.set_string(end_x, y, labels::SEP, Style::new().fg(theme.border));
-            } else {
-                buffer.set_string(area.x + 2, y, " ", Style::new());
-            }
-            buffer.set_string(cx, y, &capsule, Style::new().fg(theme.accent_warning));
-            app.workflow_capsule_area = Rect::new(cx, y, cap_cells, 1);
-            end_x = cx + cap_cells;
-        }
-    }
     if app.prompt_text().starts_with('!') && permission != "full" {
         let note = t!("tui.prompt.manual_full_access");
         let has_left = end_x > area.x + 3;

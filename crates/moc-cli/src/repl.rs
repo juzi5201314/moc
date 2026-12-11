@@ -439,8 +439,6 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
                                 }
                             });
                         }
-                        // WorkflowApproval 仍由 renderer 中的 WorkflowEvent::ApprovalRequested 处理。
-                        InteractionPayload::WorkflowApproval { .. } => {}
                     }
                 }
             }
@@ -564,12 +562,7 @@ async fn run_repl(
         attach_repl_session(client, &session.id).await?,
     ));
     // 路径归一按会话工作目录而非 CLI cwd：`--resume` 恢复的会话可能在别的目录。
-    renderer.bind_workflow(
-        client.clone(),
-        session.id.clone(),
-        std::path::PathBuf::from(&session.cwd),
-        input.clone(),
-    );
+    renderer.bind_session(std::path::PathBuf::from(&session.cwd));
     if let Some(selector) = &args.model
         && selector != &session.model
     {
@@ -666,12 +659,7 @@ async fn run_repl(
                         if let Ok(sub_id) = attach_repl_session(client, &session.id).await {
                             attached_subscription = Some((session.id.clone(), sub_id));
                         }
-                        renderer.bind_workflow(
-                            client.clone(),
-                            session.id.clone(),
-                            std::path::PathBuf::from(&session.cwd),
-                            input.clone(),
-                        );
+                        renderer.bind_session(std::path::PathBuf::from(&session.cwd));
                     }
                     continue;
                 }
@@ -779,15 +767,6 @@ pub(super) async fn attach_repl_session(
         }
         if summary.suspended_agents > 0 {
             parts.push(t!("cli.repl.recoverable_agents", n = summary.suspended_agents).into_owned());
-        }
-        if summary.interrupted_workflows > 0 {
-            parts.push(
-                t!(
-                    "cli.repl.recoverable_workflows",
-                    n = summary.interrupted_workflows
-                )
-                .into_owned(),
-            );
         }
         if summary.active_goal {
             parts.push(t!("cli.repl.recoverable_goal").into_owned());

@@ -23,14 +23,12 @@ import { useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
-import { useWorkflow } from "@/store/workflow";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 
 beforeEach(() => {
   useI18n.setState({ locale: "en" });
 });
 
-const initial = useWorkflow.getState();
 const initialSettings = useUi.getState().settings;
 const initialSessions = useSessions.getState();
 const initialTabs = useTabs.getState();
@@ -59,7 +57,6 @@ afterEach(() => {
     workspaceOrder: [],
     recentWorkspaces: [],
   });
-  useWorkflow.setState(initial, true);
   useSessions.setState(initialSessions, true);
   useTabs.setState(initialTabs, true);
   useTranscript.setState(initialTranscript, true);
@@ -168,46 +165,6 @@ it("会话栏内可打开搜索，并在退出搜索后恢复焦点", () => {
     "value",
     "",
   );
-});
-
-it("空 workflow 侧栏正常挂载，徽标变化后仍能更新", () => {
-  const sidebar = render(
-    <TooltipProvider>
-      <WorkspaceSidebar />
-    </TooltipProvider>,
-  );
-  expect(sidebar.getByRole("button", { name: /New session/ })).toBeTruthy();
-  expect(sidebar.queryByRole("button", { name: /Workflow/ })).toBeNull();
-  act(() => {
-    useTabs.setState({ active: "s1", open: ["s1"] });
-    useWorkflow.setState({
-      bySession: {
-        s1: {
-          approvals: [],
-          approvalOpen: false,
-          runList: [],
-          runs: {
-            test: {
-              run_id: "test",
-              title: "测试",
-              status: { state: "running" },
-              plan: null,
-              phases: [],
-              roles: [],
-              commands: [],
-              reports: [],
-              artifacts: [],
-              holes: [],
-              usage: null,
-              log: [],
-              artifactVersions: {},
-            },
-          },
-        },
-      },
-    });
-  });
-  expect(sidebar.getByRole("button", { name: /Workflow.*1 running/ })).toBeTruthy();
 });
 
 it("新建草稿会话不在左侧工作区列表占位，真正创建会话后才加入列表", () => {

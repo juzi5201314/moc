@@ -91,7 +91,6 @@ pub(crate) struct SessionMetadata {
     pub session: SessionInfo,
     pub engine: SessionEngine,
     pub plan_active: bool,
-    pub workflow_activated: bool,
     pub permission: SessionPermission,
     pub model: String,
     pub prompt_sequence: u64,
@@ -99,11 +98,6 @@ pub(crate) struct SessionMetadata {
     pub tool_policy: Option<crate::agents::ToolPolicy>,
 }
 
-impl SessionMetadata {
-    pub fn workflows_active(&self, config: &crate::config::WorkflowConfig) -> bool {
-        crate::workflow::enabled_for(self.workflow_activated, self.session.is_subagent(), config)
-    }
-}
 
 /// 上游实测上下文锚点：来自最近一次有效主对话响应，可从日志无损恢复并支持 `shake` 影子扣减。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +118,7 @@ pub struct ContextAnchor {
     pub rewritten_tokens_removed: u64,
 }
 
-/// 已落盘的子代理 `yield` 交付物（跨重启恢复父会话 `wait_agent` 与 workflow 结果）。
+/// 已落盘的子代理 `yield` 交付物（跨重启恢复父会话 `wait_agent`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PersistedYield {
     pub report: String,
@@ -162,8 +156,6 @@ pub struct SessionState {
     pub engine: SessionEngine,
     /// plan 模式：与引擎正交的持久执行模式，回放自 `PlanMode` / `EngineChange` entry。
     pub plan_active: bool,
-    /// workflow 工具面是否激活（`session/workflow_activate` 后持久化恢复）。
-    pub workflow_activated: bool,
     pub permission: SessionPermission,
     pub model: String,
     pub todos: Vec<TodoPhase>,
@@ -221,6 +213,9 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    pub(crate) fn retired_actor(&self) -> bool {
+        self.agent.as_ref().is_some_and(|meta| meta.retired_actor())
+    }
     /// 重写、派生或导出日志时才还原持久化记录；正文仍共享不可变存储。
     pub fn log_entries(&self) -> Vec<Entry> {
         self.entries
@@ -256,7 +251,6 @@ impl SessionState {
             session: self.session.clone(),
             engine: self.engine,
             plan_active: self.plan_active,
-            workflow_activated: self.workflow_activated,
             permission: self.permission,
             model: self.model.clone(),
             prompt_sequence: self.prompt_sequence,
@@ -314,7 +308,6 @@ impl SessionState {
             unfrozen_bytes: 0,
             engine: engine.engine(),
             plan_active: engine.legacy_enters_plan(),
-            workflow_activated: false,
             permission: *permission,
             model: model.clone(),
             // 以 plan 创建（旧持久模式或会话恢复）时，header 记录的就是会话自身模型。
@@ -565,10 +558,7 @@ impl SessionState {
                 self.plan_active = *active;
                 self.session.plan_active = *active;
             }
-            Entry::WorkflowActivated { active, .. } => {
-                self.workflow_activated = *active;
-                self.session.workflow_active = *active;
-            }
+            Entry::WorkflowActivated { .. } => {}
             Entry::GoalChange { goal, .. } => {
                 // 同一目标的连续变更（edit/phase 迁移）不清零轮数；
                 // 新目标（id 不同）与清除墓碑才归零。

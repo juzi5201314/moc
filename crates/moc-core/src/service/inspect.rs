@@ -368,7 +368,6 @@ fn group_label(name: &str) -> String {
         "browser" => t!("core.inspect.group.browser"),
         "jobs" => t!("core.inspect.group.jobs"),
         "compaction" => t!("core.inspect.group.compaction"),
-        "workflows" => t!("core.inspect.group.workflows"),
         "plugins" => t!("core.inspect.group.plugins"),
         "history" => t!("core.inspect.group.history"),
         "urlfs" => t!("core.inspect.group.urlfs"),
@@ -446,7 +445,7 @@ mod tests {
         for (name, bytes) in [
             ("plans/plan.md", 3),
             ("artifacts/output.txt", 5),
-            ("workflows/run/artifacts/ses_not_a_child/data", 7),
+            ("artifacts/ses_not_a_child/data", 7),
             ("2026_ses_child.jsonl.zst", 11),
             ("ses_child/jobs/out", 13),
             ("ses_child/2026_ses_grandchild.jsonl", 17),

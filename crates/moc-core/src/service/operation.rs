@@ -185,7 +185,7 @@ impl OperationRegistry {
         self.try_admit_main_with_cancel(session_id, kind, shutdown.child_token(), shutdown)
     }
 
-    /// 同步准入主会话操作并绑定调用方提供的取消令牌（供子代理复用父级/workflow 取消树）。
+    /// 同步准入主会话操作并绑定调用方提供的取消令牌（供子代理复用父级 取消树）。
     pub(crate) fn try_admit_main_with_cancel(
         self: &Arc<Self>,
         session_id: String,

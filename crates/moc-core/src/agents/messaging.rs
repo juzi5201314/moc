@@ -16,7 +16,6 @@ use super::preset;
 use super::roster::peers;
 use super::spawn::prepare_agent;
 use super::validate_text;
-use super::workflow_scope;
 use crate::agents::child_cancel;
 use crate::error::CoreError;
 use crate::service::CoreInner;
@@ -93,54 +92,15 @@ pub(crate) async fn message(
     text: String,
     from_user: bool,
 ) -> Result<AgentMessageResult, CoreError> {
-    message_scoped(
-        inner,
-        capabilities,
-        session_id,
-        target,
-        text,
-        from_user,
-        None,
-    )
-    .await
-}
-
-/// 仅 workflow driver 持有此入口，run 身份不会暴露为模型可传参数。
-pub(crate) async fn message_workflow(
-    inner: Arc<CoreInner>,
-    capabilities: ClientCapabilitySnapshot,
-    session_id: String,
-    run_id: &str,
-    target: String,
-    text: String,
-) -> Result<AgentMessageResult, CoreError> {
-    message_scoped(
-        inner,
-        capabilities,
-        session_id,
-        target,
-        text,
-        false,
-        Some(run_id),
-    )
-    .await
-}
-
-pub(super) async fn message_scoped(
-    inner: Arc<CoreInner>,
-    capabilities: ClientCapabilitySnapshot,
-    session_id: String,
-    target: String,
-    text: String,
-    from_user: bool,
-    workflow_run: Option<&str>,
-) -> Result<AgentMessageResult, CoreError> {
     let text = validate_text(&text, "message")?;
     let target = validate_text(&target, "target")?;
     if from_user && (target == BROADCAST_TARGET || target == PARENT_TARGET) {
         return Err(invalid("from_user requires a specific subagent target"));
     }
     let peers = peers(&inner, &session_id).await?;
+    if peers.is_subagent() {
+        super::ensure_agent_not_retired(&inner, &peers.me.id).await?;
+    }
     // 调用方自己已被父会话回退孤立：它发出的一切消息都属于死时间线。
     if let Some(parent_id) = peers.me.parent_session_id.as_deref()
         && inner
@@ -160,9 +120,6 @@ pub(super) async fn message_scoped(
         delivery: AgentMessageOutcome::Injected,
     });
     let targets = resolve_targets(&peers, &target, peers.is_subagent())?;
-    for target in &targets {
-        workflow_scope::authorize_message(&inner, &peers.me, &target.session, workflow_run).await?;
-    }
     let mut receipts = Vec::with_capacity(targets.len());
     for target in targets {
         receipts.push(deliver(&inner, &capabilities, from.as_ref(), &target, &text).await);
@@ -227,13 +184,7 @@ pub(super) async fn deliver(
             session_runtime.wait_agent_finish().await;
             inner.supervisor.remove(&target.session.id);
             let info = info_from_session(&target.session, AgentStatus::Queued, None);
-            let cancel = match workflow_scope::actor_run(inner, &target.session).await {
-                Ok(Some(run)) => run.cancel.child_token(),
-                Ok(None) => child_cancel(inner, parent_id).await,
-                Err(error) => {
-                    return receipt(target, AgentMessageOutcome::Failed, Some(error.to_string()));
-                }
-            };
+            let cancel = child_cancel(inner, parent_id).await;
             prepare_agent(inner, &info, cancel.clone()).await;
             if let Err(error) = activate(
                 Arc::clone(inner),

@@ -7,8 +7,6 @@ import type {
   SessionSubscriptionLaggedParams,
   SessionUpdateParams,
   SkillsCompactSnapshot,
-  WorkflowRunSnapshot,
-  WorkflowRunStatus,
 } from "@/protocol/types";
 
 const rpcState = vi.hoisted(() => ({
@@ -56,7 +54,6 @@ import {
 import { useTabs } from "./tabs";
 import { resolveAsk, resolvePermission, useTranscript } from "./transcript";
 import { useUi } from "./ui";
-import { selectWorkflowBadges, useWorkflow } from "./workflow";
 
 function makeSession(id: string): SessionInfo {
   return {
@@ -84,7 +81,6 @@ function makeAttachResult(
     pendingText?: string;
     pendingInteractions?: PendingInteraction[];
     skillsCompact?: SkillsCompactSnapshot;
-    activeWorkflows?: WorkflowRunSnapshot[];
   } = {},
 ): SessionAttachResult {
   return {
@@ -134,8 +130,6 @@ function makeAttachResult(
         jobs: [],
         job_outputs: {},
         agents: [],
-        workflow_runs: [],
-        active_workflows: opts.activeWorkflows ?? [],
         skills_compact: opts.skillsCompact,
       },
     },
@@ -159,7 +153,6 @@ afterEach(() => {
     asks: {},
   });
   useBtw.setState({ threads: {} });
-  useWorkflow.setState({ bySession: {} });
   useConnection.setState({ config: null, status: "offline", everOnline: false });
   useUi.setState({ skillsWorking: null });
   vi.unstubAllGlobals();
@@ -432,40 +425,6 @@ describe("2.0 订阅同步与断线恢复", () => {
       "/tmp",
       "/new",
     ]);
-  });
-
-  it("workflow 状态严格按 sessionId 隔离，切换会话不串台", () => {
-    rpcState.handlers.get("session/update")?.({
-      session_id: "ses_a",
-      subscription_id: "sub_a",
-      epoch: 1,
-      seq: 1,
-      update: {
-        type: "workflow",
-        run_id: "run_a",
-        event: {
-          kind: "run_status",
-          status: { state: "running" } as WorkflowRunStatus,
-        },
-      },
-    } satisfies SessionUpdateParams);
-    rpcState.handlers.get("session/update")?.({
-      session_id: "ses_b",
-      subscription_id: "sub_b",
-      epoch: 1,
-      seq: 1,
-      update: {
-        type: "workflow",
-        run_id: "run_b",
-        event: {
-          kind: "run_status",
-          status: { state: "completed" } as WorkflowRunStatus,
-        },
-      },
-    } satisfies SessionUpdateParams);
-
-    expect(selectWorkflowBadges(useWorkflow.getState(), "ses_a").runs).toBe(1);
-    expect(selectWorkflowBadges(useWorkflow.getState(), "ses_b").runs).toBe(0);
   });
 
   it("resolvePermission / resolveAsk 发送 session/interaction_reply 并在 interaction_resolved 后关闭", async () => {

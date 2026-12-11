@@ -4,7 +4,6 @@ pub mod preset;
 pub(crate) mod roles;
 pub(crate) mod sidekick;
 pub(crate) mod supervisor;
-mod workflow_scope;
 
 pub use preset::{AgentPreset, PresetRegistry, ToolPolicy};
 pub(crate) use supervisor::AgentSupervisor;
@@ -39,8 +38,6 @@ pub(crate) struct AgentRuntime {
     pub cancel: CancellationToken,
     /// 由 `stop_agent`、孤儿清理或显式取消置位；优先于休眠逻辑，确保人工停止必落盘为 `Stopped`。
     pub user_cancelled: bool,
-    /// 本轮是否因上游配额耗尽/鉴权失败（402/401/403）终止；供 workflow 收束为 `Stopped(Provider)` 而非污染 journal。
-    pub provider_failure: bool,
     pub notify: Arc<Notify>,
     pub message: Option<Message>,
     pub finish_reason: Option<FinishReason>,
@@ -153,6 +150,17 @@ fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::Config(format!("INVALID_PARAMS: {}", message.into()))
 }
 
+/// 旧版编排角色只能查看历史，不得当作普通子代理重新执行。
+async fn ensure_agent_not_retired(inner: &CoreInner, id: &str) -> Result<(), CoreError> {
+    let record = inner.sessions.get(id).await?;
+    if record.state.lock().await.retired_actor() {
+        return Err(CoreError::Session(
+            moc_i18n::t!("core.err.archived_actor_no_prompt").into_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_text(value: &str, label: &str) -> Result<String, CoreError> {
     let value = value.trim();
     if value.is_empty() {
@@ -176,7 +184,13 @@ async fn parent_snapshot(
     parent_id: &str,
 ) -> Result<crate::session::state::SessionState, CoreError> {
     let record = inner.sessions.get(parent_id).await?;
-    Ok(record.state.lock().await.clone())
+    let state = record.state.lock().await;
+    if state.retired_actor() {
+        return Err(CoreError::Session(
+            moc_i18n::t!("core.err.archived_actor_no_prompt").into_owned(),
+        ));
+    }
+    Ok(state.clone())
 }
 
 mod spawn;
@@ -190,20 +204,17 @@ pub(crate) use lifecycle::note_activity_finished;
 pub(crate) use lifecycle::resume_suspended_descendants;
 pub(crate) use lifecycle::retry_agent;
 pub(crate) use lifecycle::retry_wakeup;
-pub(crate) use lifecycle::retry_wakeup_with_cancel;
 mod messaging;
 pub(crate) use messaging::close_inbox_if_empty;
 use messaging::deliver;
 pub(crate) use messaging::drain_inbox;
 pub(crate) use messaging::has_yielded;
 pub(crate) use messaging::message;
-pub(crate) use messaging::message_workflow;
 pub(crate) use messaging::record_yield;
 mod waiting;
 pub(crate) use waiting::WaitOutcome;
 pub(crate) use waiting::wait;
 pub(crate) use waiting::wait_checked;
-pub(crate) use waiting::wait_workflow_actor;
 mod roster;
 pub(crate) use roster::list;
 pub(crate) use roster::list_agents_only;
@@ -241,13 +252,6 @@ pub(crate) enum SpawnProfile {
     Sidekick {
         model: String,
     },
-    Workflow {
-        run_id: String,
-        model: String,
-        system: Option<String>,
-        tools: Option<ToolPolicy>,
-        output_schema: Option<serde_json::Value>,
-    },
 }
 
 #[derive(Debug)]
@@ -255,8 +259,6 @@ pub(crate) struct SpawnSpec {
     pub task: String,
     pub title: Option<String>,
     pub profile: SpawnProfile,
-    /// 仅 workflow amend 导入前驱 transcript，不含会话头。
-    pub seed_entries: Vec<crate::session::entries::Entry>,
 }
 
 /// 唤醒空闲代理所需的交付信息。

@@ -16,7 +16,6 @@ import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
-import { useWorkflow } from "@/store/workflow";
 
 const DEFAULT_FAVICON_HREF = "/favicon.svg";
 
@@ -71,19 +70,6 @@ export function useGlobalSessionSummary(): {
         )
       : false,
   );
-  const activeWorkflowApprovals = useWorkflow((state) =>
-    active ? (state.bySession[active]?.approvals.length ?? 0) : 0,
-  );
-  const activeWorkflowRunning = useWorkflow((state) => {
-    if (!active) return 0;
-    const runs = state.bySession[active]?.runs;
-    if (!runs) return 0;
-    let count = 0;
-    for (const run of Object.values(runs)) {
-      if (run.status?.state === "running" || run.status?.state === "pending") count += 1;
-    }
-    return count;
-  });
 
   const activePendingPlans = useMemo(
     () => activeView?.plans.filter((plan) => plan.status === "submitted").length,
@@ -109,10 +95,8 @@ export function useGlobalSessionSummary(): {
               compacting: activeCompacting,
               pendingPermissions: activePerms,
               pendingAsks: activeAsks,
-              pendingWorkflowApprovals: activeWorkflowApprovals,
               pendingPlans: activePendingPlans,
               browserWaiting: activeBrowserWaiting,
-              workflowRunning: activeWorkflowRunning,
             }
           : undefined,
         unread: Boolean(unread[session.id]),
@@ -147,10 +131,8 @@ export function useGlobalSessionSummary(): {
     activeCompacting,
     activePerms,
     activeAsks,
-    activeWorkflowApprovals,
     activePendingPlans,
     activeBrowserWaiting,
-    activeWorkflowRunning,
     translate,
   ]);
 }

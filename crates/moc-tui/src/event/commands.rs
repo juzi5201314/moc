@@ -8,7 +8,6 @@ use super::mcp::refresh_mcp;
 use super::plan::confirm_plan;
 use super::plugins::refresh_plugins;
 use super::usage::refresh_usage;
-use super::workflow::open_workflow_runs;
 use crate::app::App;
 use crate::commands::CommandId;
 use crate::modal::Modal;
@@ -372,13 +371,11 @@ pub(super) fn dispatch_command(
                 {
                     Ok(result) => {
                         let any = result.paused_prompt
-                            || result.paused_agents > 0
-                            || result.paused_workflows > 0;
+                            || result.paused_agents > 0;
                         let notice = if any {
                             t!(
                                 "tui.cmd.paused_fmt",
-                                agents = result.paused_agents,
-                                workflows = result.paused_workflows
+                                agents = result.paused_agents
                             )
                             .into_owned()
                         } else {
@@ -396,56 +393,6 @@ pub(super) fn dispatch_command(
         }
         CommandId::Retry => retry(app, connection),
         CommandId::Model => app.open_model_picker(),
-        CommandId::Workflow => {
-            let session_id = session_id.expect("needs_session 已校验");
-            let client = connection.client.clone();
-            let events = app.events.clone();
-            let prompt_text = rest.to_string();
-            // `/workflow off` 退出模式；其余文本作为进入后的首条指令。
-            let exit = matches!(prompt_text.trim(), "off" | "exit");
-            tokio::spawn(async move {
-                match client
-                    .call::<moc_protocol::methods::SessionWorkflowActivate>(
-                        moc_protocol::methods::SessionWorkflowActivateParams {
-                            session_id: session_id.clone(),
-                            active: exit.then_some(false),
-                        },
-                    )
-                    .await
-                {
-                    Ok(_) if exit => {
-                        let _ = events.send(AppEvent::Notice(
-                            t!("tui.cmd.workflow_deactivated").into_owned(),
-                        ));
-                    }
-                    Ok(_) => {
-                        let _ = events.send(AppEvent::Notice(
-                            t!("tui.cmd.workflow_activated").into_owned(),
-                        ));
-                        // 附带的指令作为下一条提示发送，让模型直接开写。
-                        if !prompt_text.trim().is_empty() {
-                            crate::queue::send_prompt(
-                                &client,
-                                session_id,
-                                vec![moc_protocol::InputPart::Text { text: prompt_text }],
-                                None,
-                                events.clone(),
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        let err = error.to_string();
-                        let text = if exit {
-                            t!("tui.cmd.workflow_exit_failed_fmt", err = err)
-                        } else {
-                            t!("tui.cmd.workflow_failed_fmt", err = err)
-                        };
-                        let _ = events.send(AppEvent::Notice(text.into_owned()));
-                    }
-                }
-            });
-        }
-        CommandId::Workflows => open_workflow_runs(app, connection),
         CommandId::Jobs => {
             let session_id = session_id.expect("needs_session 已校验");
             let client = connection.client.clone();

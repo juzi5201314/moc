@@ -11,7 +11,6 @@ import {
   ListTodoIcon,
   type LucideIcon,
   MessagesSquareIcon,
-  NetworkIcon,
   PenToolIcon,
   SearchIcon,
   SquareTerminalIcon,
@@ -28,11 +27,7 @@ import { AGENT_STATUS_STYLE, sortSubagents } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { selectFeatures, useConnection } from "@/store/connection";
 import { type GroupId, usePanel } from "@/store/panel";
-import {
-  focusSubagentInMain,
-  openNewTerminalTab,
-  openWorkflowRunsTab,
-} from "@/store/panel-actions";
+import { focusSubagentInMain, openNewTerminalTab } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 
@@ -123,11 +118,7 @@ function primaryPanelEntries(
   ];
 }
 
-function secondaryPanelEntries(
-  sessionId: string,
-  groupId: GroupId,
-  browserEnabled: boolean,
-): StaticEntry[] {
+function secondaryPanelEntries(sessionId: string, browserEnabled: boolean): StaticEntry[] {
   const ui = useUi.getState().set;
   const items: StaticEntry[] = [];
   if (browserEnabled) {
@@ -139,22 +130,13 @@ function secondaryPanelEntries(
       run: () => ui({ quickOpen: true }),
     });
   }
-  items.push(
-    {
-      id: "workflows",
-      label: "wfr.runs_title",
-      hint: "nt.workflows_hint",
-      icon: NetworkIcon,
-      run: () => openWorkflowRunsTab(sessionId, groupId),
-    },
-    {
-      id: "sketch",
-      label: "ac.draw_sketch",
-      hint: "nt.sketch_hint",
-      icon: PenToolIcon,
-      run: () => openSessionSketch(sessionId),
-    },
-  );
+  items.push({
+    id: "sketch",
+    label: "ac.draw_sketch",
+    hint: "nt.sketch_hint",
+    icon: PenToolIcon,
+    run: () => openSessionSketch(sessionId),
+  });
   return items;
 }
 
@@ -192,8 +174,8 @@ export function LauncherTab({
     [sessionId, groupId, browserEnabled],
   );
   const secondaryEntries = useMemo(
-    () => secondaryPanelEntries(sessionId, groupId, browserEnabled),
-    [sessionId, groupId, browserEnabled],
+    () => secondaryPanelEntries(sessionId, browserEnabled),
+    [sessionId, browserEnabled],
   );
 
   const modifiedFiles = useMemo(() => aggregateSessionDiffs(diffs), [diffs]);

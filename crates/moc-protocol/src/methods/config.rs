@@ -221,7 +221,7 @@ mod tests {
                 "cwd": "/home/soeur/project/moc",
                 "default_workspace": "/home/soeur/MocProject",
                 "fusion": {"lead": "deepseek-flash:max", "sidekick": "deepseek-flash:off"},
-                "features": {"clm": true, "ptc": true, "workflow": true, "plugins": true, "mcp": true, "skills": true, "web_fetch": true, "browser": true, "report": false},
+                "features": {"clm": true, "ptc": true, "plugins": true, "mcp": true, "skills": true, "web_fetch": true, "browser": true, "report": false},
                 "language": "zh"
             })
         );

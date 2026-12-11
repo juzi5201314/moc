@@ -276,10 +276,6 @@ mcp_usage = { zh = "用法：/mcp [reconnect [server]]", en = "Usage: /mcp [reco
 usage_fmt = { zh = "用法：/%{name}", en = "Usage: /%{name}" }
 compact_done = { zh = "context 压缩已完成。", en = "Context compaction finished." }
 compact_failed_fmt = { zh = "context 压缩失败：%{err}", en = "Context compaction failed: %{err}" }
-workflow_activated = { zh = "已进入 workflow 模式（状态栏显示 +workflow）；输入 /workflow off 退出。", en = "Entered workflow mode (status bar shows +workflow); run /workflow off to leave." }
-workflow_deactivated = { zh = "已退出 workflow 模式。", en = "Left workflow mode." }
-workflow_failed_fmt = { zh = "启用 workflow 失败：%{err}", en = "Failed to activate workflow: %{err}" }
-workflow_exit_failed_fmt = { zh = "退出 workflow 模式失败：%{err}", en = "Failed to leave workflow mode: %{err}" }
 jobs_failed_fmt = { zh = "获取后台任务列表失败：%{err}", en = "Failed to fetch job list: %{err}" }
 engine_locked = { zh = "当前 session 引擎已锁定，切换引擎请新建 session。", en = "Session engine is locked; start a new session to switch." }
 engine_failed_fmt = { zh = "切换引擎失败：%{err}", en = "Failed to switch engine: %{err}" }
@@ -302,7 +298,7 @@ perm_unsupported_fmt = { zh = "当前平台不支持 %{mode}；可用模式：%{
 perm_cleared = { zh = "已清空本 session 的 sandbox 授权。", en = "Cleared sandbox grants for this session." }
 perm_failed_fmt = { zh = "切换权限失败：%{err}", en = "Failed to switch permission: %{err}" }
 sessions_failed_fmt = { zh = "加载 session 列表失败：%{err}", en = "Failed to load session list: %{err}" }
-paused_fmt = { zh = "已暂停并保存进度（%{agents} 个子代理、%{workflows} 个 workflow）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents, %{workflows} workflows); run /retry to resume." }
+paused_fmt = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
 nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
 pause_failed_fmt = { zh = "暂停 session 失败：%{err}", en = "Failed to pause session: %{err}" }
 
@@ -350,18 +346,9 @@ switch_scope = { zh = "Switch scope", en = "Switch scope" }
 restore = { zh = "Restore", en = "Restore" }
 view_all = { zh = "View all", en = "View all" }
 kill_task = { zh = "Kill", en = "Kill" }
-submit_deny = { zh = "Submit denial", en = "Submit denial" }
-cancel_input = { zh = "Cancel input", en = "Cancel input" }
-choose_role = { zh = "Select role", en = "Select role" }
 pick_model = { zh = "Pick model", en = "Pick model" }
 pick_new_model = { zh = "New-session model", en = "New-session model" }
-approve = { zh = "Approve", en = "Approve" }
-reject = { zh = "Reject", en = "Reject" }
-minimize = { zh = "Minimize", en = "Minimize" }
-change_model = { zh = "Change model", en = "Change model" }
 stop = { zh = "Stop", en = "Stop" }
-resume = { zh = "Resume", en = "Resume" }
-open_panel = { zh = "Open panel", en = "Open panel" }
 switch_engine = { zh = "Switch engine", en = "Switch engine" }
 annotate = { zh = "Annotate", en = "Annotate" }
 view_plan = { zh = "View plan", en = "View plan" }
@@ -423,7 +410,6 @@ switching = { zh = "正在切换并压缩…", en = "Switching and compacting…
 switch_and_compact = { zh = "Switch & Compact", en = "Switch & Compact" }
 no_jobs = { zh = "当前没有后台任务。", en = "No background jobs." }
 kill_confirm = { zh = "[按 x 或点击以终止]", en = "[press x or click to kill]" }
-no_runs = { zh = "暂无 workflow 运行记录。", en = "No workflow runs yet." }
 loading_sessions = { zh = "正在加载 session 列表…", en = "Loading sessions…" }
 no_sessions_here = { zh = "当前目录没有 session。", en = "No sessions in this directory." }
 no_match_sessions = { zh = "没有匹配的 session。", en = "No matching sessions." }
@@ -464,7 +450,6 @@ sandbox = { zh = "command 与文件路径安全边界策略。", en = "Safety bo
 shake = { zh = "context 压缩前的本地自动裁剪参数。", en = "Local auto-trim parameters applied before compaction." }
 compaction = { zh = "context 压缩阈值与策略。", en = "Context compaction thresholds and policy." }
 session = { zh = "session 历史与持久化存储设置。", en = "Session history and persistence settings." }
-workflow = { zh = "workflow 开关与并发限制。", en = "Workflow toggles and concurrency limits." }
 features = { zh = "session 运行时实验特性开关。", en = "Session runtime experimental feature toggles." }
 limits = { zh = "工具输出、对话轮数与并发上限。", en = "Limits for tool output, conversation rounds, and concurrency." }
 keybindings = { zh = "终端交互快捷键绑定。", en = "Terminal interaction keybindings." }
@@ -617,7 +602,7 @@ export.desc = { zh = "将 session 历史脱敏导出为 Markdown", en = "Export 
 session.desc = { zh = "查看当前 session 身份、文件路径与分类存储占用", en = "Current session identity, file paths, and storage breakdown" }
 new.desc = { zh = "新建 session", en = "Start a new session" }
 resume.desc = { zh = "恢复历史 session", en = "Resume a past session" }
-pause.desc = { zh = "暂停当前 session 及其子代理与 workflow，保留进度供 /retry 恢复", en = "Pause this session, its subagents, and workflows; preserve progress for /retry" }
+pause.desc = { zh = "暂停当前 session 及其子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
 close.desc = { zh = "关闭当前 session 并释放编辑占用", en = "Close the session and release the edit lock" }
 quit.desc = { zh = "退出 moc", en = "Quit moc" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
@@ -641,9 +626,6 @@ context.desc = { zh = "查看 context token 占用与来源正文", en = "Show c
 usage.desc = { zh = "查看当前 session 各 model 的用量与速度统计", en = "Show current session model usage and speed stats" }
 agents.desc = { zh = "打开、聚焦或查看 subagent 侧栏", en = "Open, focus, or inspect the subagent sidebar" }
 jobs.desc = { zh = "查看或终止后台任务", en = "Inspect or kill background jobs" }
-workflow.usage = { zh = "[instruction | off]", en = "[instruction | off]" }
-workflow.desc = { zh = "进入 workflow 模式（可附带指令）；off 退出", en = "Enter workflow mode (optional instruction); off to leave" }
-workflows.desc = { zh = "查看 workflow 运行记录", en = "Inspect workflow runs" }
 plugins.desc = { zh = "查看已加载 plugin 的来源、工具与命令", en = "Inspect loaded plugins, tools, and commands" }
 mcp.desc = { zh = "查看 MCP server 连接状态或手动重连", en = "Inspect MCP server status or reconnect" }
 btw.usage = { zh = "[question]", en = "[question]" }
@@ -785,11 +767,6 @@ context = { zh = "Context", en = "Context" }
 jobs = { zh = "Jobs", en = "Jobs" }
 subagents_fmt = { zh = "Subagents · %{count}", en = "Subagents · %{count}" }
 switch_model = { zh = "Switch Model", en = "Switch Model" }
-wf_amend = { zh = "Workflow Approval: Amend", en = "Workflow Approval: Amend" }
-wf_hole = { zh = "Workflow Approval: Fill Step", en = "Workflow Approval: Fill Step" }
-wf_approval = { zh = "Workflow Approval", en = "Workflow Approval" }
-wf_run_fmt = { zh = "Workflow Run: %{title}", en = "Workflow Run: %{title}" }
-wf_runs = { zh = "Workflow Runs", en = "Workflow Runs" }
 monitor = { zh = "Monitor", en = "Monitor" }
 
 [tui.role]
@@ -1148,18 +1125,10 @@ model_switch_failed_fmt = { zh = "切换 model 失败：%{err}", en = "Failed to
 thinking_level_fmt = { zh = "Effort: %{level}", en = "Effort: %{level}" }
 thinking_failed_fmt = { zh = "切换 effort 失败：%{err}", en = "Failed to switch effort: %{err}" }
 fast_mode_failed_fmt = { zh = "切换 Fast Mode 失败：%{err}", en = "Failed to switch Fast Mode: %{err}" }
-hole_opened_fmt = { zh = "workflow 有步骤待补充：%{name}", en = "Workflow step awaiting input: %{name}" }
-runs_failed_fmt = { zh = "读取 workflow 运行记录失败：%{err}", en = "Failed to load workflow runs: %{err}" }
 denied_unauthorized = { zh = "未授权，已按拒绝处理。", en = "Not authorized; treated as denied." }
 session_load_failed_fmt = { zh = "加载 session 失败：%{err}", en = "Failed to load session: %{err}" }
 pick_lead_sidekick = { zh = "请先选择 Lead 与 Sidekick。", en = "Select both a Lead and a Sidekick first." }
 option_copied = { zh = "已复制选项内容。", en = "Option copied." }
-wf_approve_failed_fmt = { zh = "提交 workflow 审批失败：%{err}", en = "Failed to submit workflow approval: %{err}" }
-wf_stop_failed_fmt = { zh = "停止 workflow 失败：%{err}", en = "Failed to stop workflow: %{err}" }
-wf_resume_failed_fmt = { zh = "续跑 workflow 失败：%{err}", en = "Failed to resume workflow: %{err}" }
-wf_run_failed_fmt = { zh = "读取 workflow 运行记录失败：%{err}", en = "Failed to load workflow run: %{err}" }
-role_model_failed_fmt = { zh = "切换角色 model 失败：%{err}", en = "Failed to switch role model: %{err}" }
-artifact_failed_fmt = { zh = "读取产物失败：%{err}", en = "Failed to load artifact: %{err}" }
 no_model_hint = { zh = "请先用 /model 选择 model；若无候选项，请到 /config 添加 provider。", en = "Select a model with /model first; if none are listed, add a provider in /config." }
 clm_notice = { zh = "CLM 实验模式已启用：model 将自主维护实时 context。", en = "CLM experimental mode enabled: the model maintains live context." }
 no_models_hint = { zh = "暂无可用 model，请先到 Settings 添加。", en = "No models available; add one in Settings first." }
@@ -1168,7 +1137,6 @@ no_perm_modes = { zh = "当前平台没有可切换的权限模式。", en = "No
 stopped = { zh = "Stopped", en = "Stopped" }
 recoverable_turn = { zh = "未完成回合", en = "interrupted turn" }
 recoverable_agents_fmt = { zh = "%{n} 个子代理", en = "%{n} subagents" }
-recoverable_workflows_fmt = { zh = "%{n} 个 workflow", en = "%{n} workflows" }
 recoverable_goal = { zh = "活跃目标", en = "active goal" }
 recoverable_hint_fmt = { zh = "检测到可恢复进度（%{items}），输入 /retry 继续。", en = "Recoverable work found (%{items}); run /retry to resume." }
 
@@ -1198,8 +1166,6 @@ steer = { zh = "Steer", en = "Steer" }
 interrupt = { zh = "Interrupt", en = "Interrupt" }
 stopping = { zh = "Stopping", en = "Stopping" }
 keys = { zh = "Keys", en = "Keys" }
-capsule_fmt = { zh = "⚙%{runs}run·%{approvals}review", en = "⚙%{runs}run·%{approvals}review" }
-capsule_runs_fmt = { zh = "⚙%{runs}run", en = "⚙%{runs}run" }
 
 [tui.plugins]
 empty_hint = { zh = "当前 workspace 没有 plugin。将插件放进 .moc/plugins/<name>/（或 $MOC_HOME/plugins）即可自动启用。", en = "No plugins in this workspace. Drop one into .moc/plugins/<name>/ (or $MOC_HOME/plugins) to enable it." }
@@ -1223,19 +1189,6 @@ full = { zh = "full", en = "full" }
 incomplete_fmt = { zh = "%{count} 行长文本已截断%{hint}", en = "%{count} long lines truncated%{hint}" }
 expand_hint = { zh = "；点击查看详情", en = "; click for details" }
 read_hint = { zh = "预览中长行已缩短；被省略的文本无法直接编辑。", en = "Long lines are shortened for preview; omitted text cannot be edited directly." }
-
-[tui.wf]
-orchestration = { zh = "Orchestration", en = "Orchestration" }
-hole_fill_label = { zh = "New commands", en = "New commands" }
-run_cmds_label = { zh = "Commands", en = "Commands" }
-amend_note = { zh = "  （修改重跑：复用未变步骤）", en = "  (revise & rerun: reuses unchanged steps)" }
-script = { zh = "Script", en = "Script" }
-reject_fmt = { zh = "Reject feedback: %{feedback}▌", en = "Reject feedback: %{feedback}▌" }
-view_fmt = { zh = "View: %{title}  (Esc/o Back)", en = "View: %{title}  (Esc/o Back)" }
-status_fmt = { zh = "Status: %{status}", en = "Status: %{status}" }
-usage_fmt = { zh = "Usage: %{spent} tokens%{cost}", en = "Usage: %{spent} tokens%{cost}" }
-no_data = { zh = "    （无数据）", en = "    (no data)" }
-no_points = { zh = "    （无数据点）", en = "    (no data points)" }
 
 [tui.menu]
 engine_standard = { zh = "默认引擎：model 直接调用工具", en = "Default engine: the model calls tools directly" }

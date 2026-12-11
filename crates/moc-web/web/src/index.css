@@ -443,12 +443,6 @@
   }
 }
 
-.moc-workflow-canvas {
-  --xy-edge-stroke: var(--text-tertiary);
-  --xy-edge-stroke-selected: var(--foreground);
-  --xy-background-pattern-dots-color: var(--border-strong);
-}
-
 /* ---------------- 纯文本消息换行间距 ----------------
    自动折行（软换行）用较紧凑的行高使其自然抱团；显式换行（\n）拆为独立行块，
    行间追加间距，空行收敛到约一行总留白，避免上下双倍撑开。 */

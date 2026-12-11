@@ -49,8 +49,6 @@ pub enum FeatureFlag {
     Clm,
     /// PTC 引擎（`SessionEngine::Ptc`）。
     Ptc,
-    /// 动态 workflow 编排（`/workflow` 激活的 9 个工具与编排面）。
-    Workflow,
     /// 插件宿主（插件工具、斜杠命令、钩子与提示词贡献）。
     Plugins,
     /// MCP 服务器连接与 `mcp__*` 工具桥接。
@@ -71,8 +69,7 @@ pub enum FlagToggle {
     /// `[features] <key>`：注册表自有开关，`key` 即 `FeatureSpec::key`。
     /// core 校验 `[features]` 下只接受这类键。
     Features,
-    /// 已存在的独立配置路径（如 `workflow.enabled`）；flag 只描述不拥有开关，
-    /// 开/关仍由对应配置段的 `enabled` 决定。
+    /// 已有配置路径（如 `tools.browser.enabled`）；开关由对应配置段管理。
     Existing(&'static str),
 }
 
@@ -117,17 +114,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         // <tool-declarations> 段：全部内置工具的 TS 签名（实测 ≈980 token）。
         context_tokens: Some(1_000),
         summary: "features.item.ptc",
-    },
-    FeatureSpec {
-        flag: FeatureFlag::Workflow,
-        key: "workflow",
-        toggle: FlagToggle::Existing("workflow.enabled"),
-        stage: FlagStage::Beta,
-        default_enabled: true,
-        // 会话激活后才注入：9 个 workflow 工具声明 ≈855 token + workflow-authoring
-        // skill 目录行 ≈29 token；未激活时成本为 0（零泄漏）。
-        context_tokens: Some(900),
-        summary: "features.item.workflow",
     },
     FeatureSpec {
         flag: FeatureFlag::Plugins,
@@ -201,7 +187,6 @@ impl FeatureFlag {
     pub const ALL: &[FeatureFlag] = &[
         Self::Clm,
         Self::Ptc,
-        Self::Workflow,
         Self::Plugins,
         Self::Mcp,
         Self::Skills,

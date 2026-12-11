@@ -15,8 +15,6 @@ use super::plan::handle_plan_mouse;
 use super::rewind::handle_rewind_mouse;
 use super::scrollback::handle_mouse;
 use super::scrollback::handle_scrollbar_mouse;
-use super::workflow::open_workflow_runs;
-use super::workflow::take_next_approval;
 use crate::app::App;
 use crate::modal::Modal;
 use crate::protocol::EmbeddedConnection;
@@ -59,15 +57,13 @@ pub(super) fn handle_mouse_with_connection(
             && !app.modal_detail_area.contains(pos)
             && !app.modal_menu_area.contains(pos);
         if left_down && outside && matches!(app.modal, Some(Modal::Model { .. })) {
-            // popover 语义：一次点击即关——先收起下拉与详情焦点，再走列表层 Esc
-            // （关闭；WorkflowRole 目标回到 workflow 窗）。
+            // popover 语义：一次点击即关——先收起下拉与详情焦点，再走列表层 Esc 关闭。
             if let Some(Modal::Model { detail, .. }) = app.modal.as_mut() {
                 detail.menu = None;
                 detail.focus = None;
             }
             handle_modal_key(app, connection, KeyModifiers::NONE, KeyCode::Esc);
-            // 点在触发标签上只收起（否则会立刻又打开）；Workflow 回程仍有模态
-            // 时同样吞掉这次点击。
+            // 点在触发标签上只收起，否则会立刻再次打开。
             if app.model_tag_area.contains(pos) || app.modal.is_some() || app.parked_plan.is_some()
             {
                 return;
@@ -106,12 +102,9 @@ pub(super) fn handle_mouse_with_connection(
             match app.modal.as_mut() {
                 Some(
                     Modal::Sessions { picker, .. }
-                    | Modal::WorkflowRuns { picker, .. }
                     | Modal::Subagents { picker, .. },
                 ) => picker.pointer = Some(pos),
                 Some(Modal::Jobs { pointer, .. }) => *pointer = Some(pos),
-                Some(Modal::WorkflowApproval { state }) => state.pointer = Some(pos),
-                Some(Modal::WorkflowRun { state }) => state.pointer = Some(pos),
                 _ => {}
             }
         }
@@ -144,7 +137,6 @@ pub(super) fn handle_mouse_with_connection(
                 let scrolled = match app.modal.as_mut() {
                     Some(
                         Modal::Sessions { picker, .. }
-                        | Modal::WorkflowRuns { picker, .. }
                         | Modal::Subagents { picker, .. },
                     ) => {
                         picker.scroll.scroll_by(&mut picker.offset, delta);
@@ -152,14 +144,6 @@ pub(super) fn handle_mouse_with_connection(
                     }
                     Some(Modal::Jobs { offset, scroll, .. }) => {
                         scroll.scroll_by(offset, delta);
-                        true
-                    }
-                    Some(Modal::WorkflowApproval { state }) => {
-                        state.scroll.scroll_by(&mut state.body_scroll, delta);
-                        true
-                    }
-                    Some(Modal::WorkflowRun { state }) => {
-                        state.scroll.scroll_by(&mut state.body_scroll, delta);
                         true
                     }
                     // 占用窗与监控没有可滚内容，也不该滚背后的转写。
@@ -259,15 +243,6 @@ pub(super) fn handle_mouse_with_connection(
             app.open_permission_menu();
             return;
         }
-        // workflow 胶囊：最小化审批优先重开，其次弹出排队审批，否则打开 run 列表。
-        if app.modal.is_none() && app.workflow_capsule_area.contains(position.into()) {
-            if let Some(state) = take_next_approval(app) {
-                app.set_modal(Some(Modal::WorkflowApproval { state }));
-            } else {
-                open_workflow_runs(app, connection);
-            }
-            return;
-        }
         // 输入框图例左端：运行中是「停止」（有输入时是「排队」），空闲是「快捷键」，点中与对应按键同义。
         if app.legend_tip_area.contains(position.into()) {
             if crate::render::queue_legend(app).is_some() {
@@ -355,7 +330,7 @@ pub(super) fn click_modal_item(app: &mut App, connection: &EmbeddedConnection, i
             *option = index;
             true
         }
-        Some(Modal::Sessions { picker, .. } | Modal::WorkflowRuns { picker, .. }) => {
+        Some(Modal::Sessions { picker, .. }) => {
             let again = picker.selected == index;
             picker.selected = index;
             again
@@ -364,18 +339,6 @@ pub(super) fn click_modal_item(app: &mut App, connection: &EmbeddedConnection, i
         Some(Modal::Subagents { picker, .. }) => {
             picker.selected = index;
             true
-        }
-        // workflow 审批窗：单击选中 role/ref 行，点已选行 = 打开模型选择器。
-        Some(Modal::WorkflowApproval { state }) => {
-            let again = state.focus == index;
-            state.focus = index;
-            again
-        }
-        // workflow run 面板：同上（点已选 role 行开选择器改模型）。
-        Some(Modal::WorkflowRun { state }) => {
-            let again = state.focus == index;
-            state.focus = index;
-            again
         }
         // /jobs：点行选中；点已选中行与连按两次 x 同义——第二次点击本身就是确认。
         Some(Modal::Jobs {

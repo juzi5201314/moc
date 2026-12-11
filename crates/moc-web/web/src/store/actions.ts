@@ -300,7 +300,7 @@ export async function retrySession(sessionId: string): Promise<void> {
   });
 }
 
-/** 休眠暂停整个会话工作树（主提示、全部子代理与 workflow），保留进度等待后续 `/retry` 恢复。 */
+/** 休眠暂停整个会话工作树（主提示、全部子代理），保留进度等待后续 `/retry` 恢复。 */
 export async function pauseSession(
   sessionId: string,
 ): Promise<import("@/protocol/types").SessionPauseResult> {

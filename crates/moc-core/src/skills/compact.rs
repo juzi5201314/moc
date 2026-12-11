@@ -126,19 +126,14 @@ async fn run_inner(
             .store(true, std::sync::atomic::Ordering::Release);
         Working(&record.skills_compacting)
     });
-    let (cwd, selector, workflows_active) = if let Some(record) = &record {
+    let (cwd, selector) = if let Some(record) = &record {
         let state = record.state.lock().await;
-        let config = inner.project_config(Path::new(&state.session.cwd))?;
-        (
-            state.session.cwd.clone(),
-            Some(state.model.clone()),
-            crate::workflow::workflows_active(&state, &config.workflow),
-        )
+        (state.session.cwd.clone(), Some(state.model.clone()))
     } else {
         let cwd = params
             .cwd
             .unwrap_or_else(|| inner.boot.cwd.to_string_lossy().into_owned());
-        (cwd, params.model, false)
+        (cwd, params.model)
     };
     let cwd = Path::new(&cwd);
     let config = inner.project_config(cwd)?;
@@ -151,7 +146,7 @@ async fn run_inner(
     // 这个文件锁是缓存操作的写租约，不占用会话状态锁；普通读取一直看到旧快照。
     let writer = Writer::acquire(&config.home)?;
     let mut cache = Cache::load(&config.home)?;
-    let mut index = discover(cwd, &config, workflows_active);
+    let mut index = discover(cwd, &config);
     cache.apply(&mut index);
     let before = tokens(&index, &config, context_window);
     let mut result = SkillsCompactResult {
@@ -285,7 +280,7 @@ async fn run_inner(
             }
             result.compressed = candidates.len();
             // 只验证本次候选，未处理的其它项目不影响原子提交。
-            let current = discover(cwd, &config, workflows_active);
+            let current = discover(cwd, &config);
             for original in candidates {
                 let unchanged = current.get(&original.name).is_some_and(|skill| {
                     skill.skill_file() == original.skill_file()
@@ -387,18 +382,13 @@ fn push_progress(
 fn discover(
     cwd: &Path,
     config: &crate::config::ResolvedConfig,
-    workflows_active: bool,
 ) -> SkillIndex {
-    let mut index = super::discovery::discover_index(
+    super::discovery::discover_index(
         cwd,
         &config.home,
         config.user_home.as_deref(),
         &config.skills,
-    );
-    if workflows_active {
-        crate::workflow::skill::inject(&mut index, &config.home);
-    }
-    index
+    )
 }
 
 fn tokens(index: &SkillIndex, config: &crate::config::ResolvedConfig, window: u64) -> u64 {

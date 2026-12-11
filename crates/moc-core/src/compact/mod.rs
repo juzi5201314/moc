@@ -329,7 +329,6 @@ pub(crate) async fn model_context(
     let skill_flags = inner.builtin_skill_flags_for_caps(
         &effective_caps,
         state.session.is_subagent(),
-        crate::workflow::workflows_active(state, &config.workflow),
     );
     let skills = inner.session_skills(cwd, skill_flags)?;
     let summary = inner.mcp_summary(config).await?;

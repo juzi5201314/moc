@@ -14,7 +14,6 @@ import {
 
 export type SessionDisplayKind =
   | "waiting_permission"
-  | "waiting_workflow_approval"
   | "waiting_browser"
   | "waiting_ask"
   | "waiting_plan"
@@ -27,7 +26,6 @@ export type SessionDisplayKind =
   | "retrying"
   | "compacting"
   | "working"
-  | "workflow_running"
   | "todo"
   | "cancelled"
   | "locked"
@@ -63,7 +61,7 @@ export type ResolvedSessionStatus = {
   isTodo: boolean;
   /** 是否正阻塞等待人工处理。 */
   isBlocking: boolean;
-  /** 是否处于运行/重试/压缩/工作流进行中。 */
+  /** 是否处于运行/重试/压缩状态。 */
   isRunning: boolean;
   /** 是否处于未消隐的失败或护栏异常停止。 */
   isAbnormal: boolean;
@@ -81,10 +79,8 @@ export type ActiveSessionSignals = {
   compacting?: boolean;
   pendingPermissions?: number;
   pendingAsks?: number;
-  pendingWorkflowApprovals?: number;
   pendingPlans?: number;
   browserWaiting?: boolean;
-  workflowRunning?: number;
 };
 
 export type ResolveSessionStatusInput = {
@@ -98,7 +94,7 @@ export type ResolveSessionStatusInput = {
   translate?: typeof defaultTranslate;
 };
 
-/** 为终态异常/工作流报错生成指纹，区分同一次异常与新失败。 */
+/** 为终态异常生成指纹，区分同一次异常与新失败。 */
 export function outcomeKeyOf(summary?: SessionStatusSummary | null): string | undefined {
   if (!summary) return undefined;
   const outcome = summary.last_outcome;
@@ -107,9 +103,6 @@ export function outcomeKeyOf(summary?: SessionStatusSummary | null): string | un
     const stamp =
       outcome.operation_id || String(outcome.finished_at_ms ?? summary.updated_at_ms ?? 0);
     return `outcome:${outcome.phase}:${reason}:${stamp}`;
-  }
-  if (summary.workflow_errored) {
-    return `workflow_error:${summary.updated_at_ms ?? summary.version}`;
   }
   return undefined;
 }
@@ -121,7 +114,6 @@ function resolveWaitingKind(
   local?: ActiveSessionSignals,
 ): { kind: SessionWaitingKind | null; totalPending: number } {
   const localPerms = active ? (local?.pendingPermissions ?? 0) : 0;
-  const localWfApprovals = active ? (local?.pendingWorkflowApprovals ?? 0) : 0;
   const localAsks = active ? (local?.pendingAsks ?? 0) : 0;
   const localBrowser = active ? Boolean(local?.browserWaiting) : false;
   const plans =
@@ -131,26 +123,19 @@ function resolveWaitingKind(
 
   const summaryInteractions = summary?.pending_interactions ?? 0;
   const summaryBrowser = Boolean(summary?.browser_waiting);
-  const localInteractionCount = localPerms + localWfApprovals + localAsks;
+  const localInteractionCount = localPerms + localAsks;
   const totalPending =
     Math.max(localInteractionCount, summaryInteractions) +
     (localBrowser || summaryBrowser ? 1 : 0) +
     plans;
 
   if (localPerms > 0) return { kind: "permission", totalPending };
-  if (localWfApprovals > 0) return { kind: "workflow_approval", totalPending };
   if (localBrowser || summaryBrowser) {
     if (summary?.waiting_kind === "permission") return { kind: "permission", totalPending };
-    if (summary?.waiting_kind === "workflow_approval") {
-      return { kind: "workflow_approval", totalPending };
-    }
     return { kind: "browser", totalPending };
   }
   if (localAsks > 0) {
     if (summary?.waiting_kind === "permission") return { kind: "permission", totalPending };
-    if (summary?.waiting_kind === "workflow_approval") {
-      return { kind: "workflow_approval", totalPending };
-    }
     return { kind: "ask", totalPending };
   }
 
@@ -283,11 +268,7 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     translate = defaultTranslate,
   } = input;
 
-  const isRunning =
-    (active && Boolean(local?.running)) ||
-    summary?.state === "running" ||
-    (summary?.workflow_running ?? 0) > 0 ||
-    (active && (local?.workflowRunning ?? 0) > 0);
+  const isRunning = (active && Boolean(local?.running)) || summary?.state === "running";
 
   const outcomeKey = isRunning ? undefined : outcomeKeyOf(summary);
   const outcomeDismissed = Boolean(outcomeKey && dismissedOutcome === outcomeKey);
@@ -305,11 +286,6 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         kind: "waiting_permission",
         priority: 100,
         label: translate("sb.status_permission"),
-      },
-      workflow_approval: {
-        kind: "waiting_workflow_approval",
-        priority: 95,
-        label: translate("sb.status_workflow_approval"),
       },
       browser: {
         kind: "waiting_browser",
@@ -369,25 +345,9 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         };
       }
     }
-    if (summary?.workflow_errored) {
-      return {
-        kind: "failed",
-        category: "error",
-        tone: "destructive",
-        priority: 70,
-        label: translate("sb.status_workflow_failed"),
-        outcomeKey,
-        isTodo: todo,
-        isBlocking: false,
-        isRunning: false,
-        isAbnormal: true,
-        isUnread: unread,
-        canMarkDone: true,
-      };
-    }
   }
 
-  // P2：进行中（细分为自动重试 / 压缩上下文 / 后台工作流 / 常规 Working）
+  // P2：进行中（细分为自动重试 / 压缩上下文 / 常规 Working）
   if (isRunning) {
     const isRetrying = summary?.activity_kind === "retrying";
     if (isRetrying) {
@@ -425,26 +385,6 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         tone: "neutral",
         priority: 52,
         label: translate("sb.status_compacting"),
-        isTodo: todo,
-        isBlocking: false,
-        isRunning: true,
-        isAbnormal: false,
-        isUnread: unread,
-        canMarkDone: todo || unread,
-      };
-    }
-    const isWorkflowOnly =
-      summary?.activity_kind === "workflow" ||
-      (!summary?.active_operation_id &&
-        !(active && local?.running) &&
-        ((summary?.workflow_running ?? 0) > 0 || (active && (local?.workflowRunning ?? 0) > 0)));
-    if (isWorkflowOnly) {
-      return {
-        kind: "workflow_running",
-        category: "running",
-        tone: "neutral",
-        priority: 48,
-        label: translate("sb.status_workflow_running"),
         isTodo: todo,
         isBlocking: false,
         isRunning: true,

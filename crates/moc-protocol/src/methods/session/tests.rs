@@ -101,7 +101,6 @@ fn load_and_lock_shapes() {
         engine: SessionEngine::Ptc,
         autonomy: SessionAutonomy::Unattended,
         plan_active: true,
-        workflow_active: false,
         pending_plans: 1,
         fast_mode: true,
         engine_locked: true,

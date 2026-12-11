@@ -8,7 +8,6 @@ use super::plan::open_plan_review;
 use super::plan::request_plan_diff;
 use super::plugins::plugin_notice_note;
 use super::usage::refresh_usage;
-use super::workflow::apply_workflow_update;
 use crate::app::App;
 use crate::event::cancel_prompt;
 use crate::modal::Modal;
@@ -154,9 +153,6 @@ pub(super) fn enqueue_interaction(
             });
         }
         // 通过按 request_id 去重的入口接管：实时事件已弹时自动忽略，attach 恢复时补弹防死锁。
-        InteractionPayload::WorkflowApproval { approval } => {
-            super::workflow::enqueue_workflow_approval(app, approval);
-        }
     }
 }
 
@@ -317,7 +313,6 @@ pub(super) fn apply_update_and_refresh(
             | SessionUpdate::EngineChanged { .. }
             | SessionUpdate::AutonomyChanged { .. }
             | SessionUpdate::PlanModeChanged { .. }
-            | SessionUpdate::WorkflowModeChanged { .. }
             | SessionUpdate::ModelChanged { .. }
             | SessionUpdate::PermissionChanged { .. }
             | SessionUpdate::ContextCompacted { .. }
@@ -413,11 +408,6 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::AgentStarted { .. } | SessionUpdate::AgentStatusChanged { .. } => {}
         // 在主循环的 apply_update_and_refresh 里单独处理（需要会话上下文）。
         SessionUpdate::SteeringApplied { .. } => {}
-        // workflow 事件走 `apply_workflow_update`：审批弹窗、run 面板实时着色、
-        // 状态栏胶囊与终态通知都在那里更新，不进转写块序列。
-        SessionUpdate::Workflow { run_id, event } => {
-            apply_workflow_update(app, run_id, event);
-        }
         SessionUpdate::AgentMessage { meta, body } => {
             app.push_block(Block::AgentMessage { meta, body })
         }
@@ -645,11 +635,6 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::PlanModeChanged { active } => {
             if let Some(session) = app.session.as_mut() {
                 session.plan_active = active;
-            }
-        }
-        SessionUpdate::WorkflowModeChanged { active } => {
-            if let Some(session) = app.session.as_mut() {
-                session.workflow_active = active;
             }
         }
         SessionUpdate::ModelChanged { model } => {

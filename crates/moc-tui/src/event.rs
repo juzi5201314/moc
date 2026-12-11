@@ -155,7 +155,6 @@ pub(crate) use plan::restore_parked_plan;
 mod updates;
 use updates::apply_ui_update;
 mod usage;
-mod workflow;
 use usage::format_usage;
 use usage::refresh_usage;
 mod clipboard;
@@ -541,7 +540,6 @@ async fn event_loop(
                         session_id,
                         subscription_id,
                         pending_interactions,
-                        active_workflows,
                         recoverable,
                     }) => {
                         if let Some(old_sub) = app
@@ -562,27 +560,6 @@ async fn event_loop(
                                     .await;
                             });
                         }
-                        if app.workflow.session_id.as_deref() != Some(session_id.as_str()) {
-                            app.workflow.reset_for_session(session_id.clone());
-                            if matches!(
-                                app.modal,
-                                Some(
-                                    Modal::WorkflowApproval { .. }
-                                        | Modal::WorkflowRun { .. }
-                                        | Modal::WorkflowRuns { .. }
-                                )
-                            ) {
-                                app.set_modal(None);
-                            }
-                        }
-                        for snap in active_workflows {
-                            let label = snap
-                                .summary
-                                .title
-                                .filter(|t| !t.trim().is_empty())
-                                .unwrap_or_else(|| snap.summary.run_id.clone());
-                            app.workflow.active_runs.insert(snap.summary.run_id, label);
-                        }
                         for interaction in pending_interactions {
                             updates::enqueue_interaction(app, connection, interaction);
                         }
@@ -599,15 +576,6 @@ async fn event_loop(
                                     t!(
                                         "tui.event.recoverable_agents_fmt",
                                         n = summary.suspended_agents
-                                    )
-                                    .into_owned(),
-                                );
-                            }
-                            if summary.interrupted_workflows > 0 {
-                                parts.push(
-                                    t!(
-                                        "tui.event.recoverable_workflows_fmt",
-                                        n = summary.interrupted_workflows
                                     )
                                     .into_owned(),
                                 );
@@ -640,88 +608,6 @@ async fn event_loop(
                             offset: 0,
                             scroll: crate::modal::ModelScroll::default(),
                             pointer: None,
-                        }));
-                    }
-                    Some(AppEvent::OpenWorkflowApproval(request)) => {
-                        app.workflow
-                            .queued_approvals
-                            .retain(|a| a.request_id != request.request_id);
-                        app.set_modal(Some(Modal::WorkflowApproval {
-                            state: Box::new(crate::workflow::WorkflowApprovalState::new(
-                                request,
-                            )),
-                        }));
-                    }
-                    Some(AppEvent::OpenWorkflowRun(snapshot)) => {
-                        let state = crate::workflow::WorkflowRunState {
-                            run_id: snapshot.summary.run_id.clone(),
-                            title: snapshot
-                                .summary
-                                .title
-                                .clone()
-                                .unwrap_or_else(|| snapshot.summary.run_id.clone()),
-                            status: snapshot.summary.status,
-                            plan: snapshot.plan.clone().unwrap_or(serde_json::Value::Null),
-                            phases: snapshot.phases.clone(),
-                            roles: snapshot.roles.clone(),
-                            commands: snapshot.commands.clone(),
-                            reports: snapshot.reports.clone(),
-                            artifacts: snapshot.artifacts.clone(),
-                            holes: snapshot.holes.clone(),
-                            usage: snapshot.usage.clone(),
-                            log: Vec::new(),
-                            artifact_versions: std::collections::BTreeMap::new(),
-                            artifact_view: None,
-                            focus: 0,
-                            body_scroll: 0,
-                            list_scroll: 0,
-                            scroll: crate::modal::ModelScroll::default(),
-                            pointer: None,
-                        };
-                        app.set_modal(Some(Modal::WorkflowRun {
-                            state: Box::new(state),
-                        }));
-                    }
-                    Some(AppEvent::WorkflowArtifactView {
-                        artifact_id,
-                        content,
-                    }) => {
-                        if let Some(Modal::WorkflowRun { state }) = app.modal.as_mut() {
-                            // markdown 复用渲染管线；文本按行；结构化内容 pretty JSON。
-                            let theme = app.theme;
-                            let width = 100usize;
-                            let view = if let Some(text) = content.as_str() {
-                                if state
-                                    .artifacts
-                                    .iter()
-                                    .find(|a| {
-                                        a.get("artifact_id").and_then(|v| v.as_str())
-                                            == Some(artifact_id.as_str())
-                                    })
-                                    .and_then(|a| a.get("member"))
-                                    .and_then(|v| v.as_str())
-                                    == Some("markdown")
-                                {
-                                    crate::render::markdown::render_markdown(text, width, theme)
-                                } else {
-                                    text.lines()
-                                        .map(|line| ratatui::text::Line::raw(line.to_string()))
-                                        .collect()
-                                }
-                            } else {
-                                serde_json::to_string_pretty(&content)
-                                    .unwrap_or_default()
-                                    .lines()
-                                    .map(|line| ratatui::text::Line::raw(line.to_string()))
-                                    .collect()
-                            };
-                            state.artifact_view = Some((artifact_id, view));
-                        }
-                    }
-                    Some(AppEvent::OpenWorkflowRuns(runs)) => {
-                        app.set_modal(Some(Modal::WorkflowRuns {
-                            runs,
-                            picker: crate::modal::PickerState::default(),
                         }));
                     }
                     Some(event @ AppEvent::Loaded(..)) => apply_loaded(app, connection, event),
@@ -842,9 +728,6 @@ mod config_picker_tests;
 #[cfg(test)]
 #[path = "event_plan_tests.rs"]
 mod plan_tests;
-
-#[cfg(test)]
-mod workflow_approval_tests;
 
 #[cfg(test)]
 mod goal_command_tests;

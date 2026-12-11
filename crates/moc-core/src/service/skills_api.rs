@@ -30,7 +30,7 @@ pub(super) async fn list(
         let cwd = params
             .cwd
             .unwrap_or_else(|| core.inner.boot.cwd.to_string_lossy().into_owned());
-        let flags = core.inner.builtin_skill_flags(ctx, false, false);
+        let flags = core.inner.builtin_skill_flags(ctx, false);
         (
             core.inner
                 .session_skills(Path::new(&cwd), flags)

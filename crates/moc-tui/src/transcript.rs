@@ -586,10 +586,7 @@ pub(crate) fn tool_body_policy(name: &str) -> ToolBody {
     match name {
         "execute"
         | "browser_run"
-        | "eval_workflow_snippet"
-        | "create_workflow"
-        | "amend_workflow"
-        | "fill_workflow_hole" => ToolBody::FullOnly,
+            => ToolBody::FullOnly,
         "read" | "grep" | "find" | "web_fetch" => ToolBody::Summary,
         "spawn_agent" | "yield" => ToolBody::AgentPreview,
         "todo" => ToolBody::Todo,

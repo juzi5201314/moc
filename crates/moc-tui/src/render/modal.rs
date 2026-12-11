@@ -185,13 +185,10 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
     {
         let (pointer, selected) = match modal {
             Modal::Sessions { picker, .. }
-            | Modal::WorkflowRuns { picker, .. }
             | Modal::Subagents { picker, .. } => (picker.pointer, Some(picker.selected)),
             Modal::Jobs {
                 pointer, selected, ..
             } => (*pointer, Some(*selected)),
-            Modal::WorkflowApproval { state } => (state.pointer, Some(state.focus)),
-            Modal::WorkflowRun { state } => (state.pointer, Some(state.focus)),
             _ => (None, None),
         };
         if let Some(position) = pointer
@@ -322,7 +319,6 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
         }
         Some(
             Modal::Sessions { picker, .. }
-            | Modal::WorkflowRuns { picker, .. }
             | Modal::Subagents { picker, .. },
         ) => {
             if let Some(offset) = body.applied_offset {
@@ -337,20 +333,6 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
             }
             scroll.max_offset = body.scroll_max;
             scroll.reveal_selection = false;
-        }
-        Some(Modal::WorkflowApproval { state }) => {
-            if let Some(start) = body.applied_offset {
-                state.body_scroll = start;
-            }
-            state.scroll.max_offset = body.scroll_max;
-            state.scroll.reveal_selection = false;
-        }
-        Some(Modal::WorkflowRun { state }) => {
-            if let Some(start) = body.applied_offset {
-                state.body_scroll = start;
-            }
-            state.scroll.max_offset = body.scroll_max;
-            state.scroll.reveal_selection = false;
         }
         _ => {}
     }
@@ -665,102 +647,6 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
             );
             (lines, footer)
         }
-        Modal::WorkflowApproval { state } => {
-            let (lines, row_hits) = crate::workflow::approval_lines(state, width, theme);
-            // 正文按 body_scroll 开窗：滚轮/翻页只动视口；键盘/点击把焦点行收进窗口。
-            let total = lines.len();
-            scroll_max = scroll_window_max(total, max_lines);
-            let focus_row = row_hits
-                .iter()
-                .find(|(index, _)| *index == state.focus)
-                .map(|(_, row)| *row);
-            let start = if state.scroll.reveal_selection {
-                focus_row
-                    .map(|row| window_offset(state.body_scroll, row, max_lines, total))
-                    .unwrap_or_else(|| state.body_scroll.min(scroll_max))
-            } else {
-                state.body_scroll.min(scroll_max)
-            };
-            applied_offset = Some(start);
-            hits.extend(
-                row_hits
-                    .into_iter()
-                    .filter_map(|(index, row)| row.checked_sub(start).map(|row| (index, row))),
-            );
-            let windowed: Vec<_> = lines.into_iter().skip(start).take(max_lines).collect();
-            let footer = if state.feedback.is_some() {
-                overlay::footer(
-                    &[
-                        ("enter", t!("tui.hint.submit_deny")),
-                        ("esc", t!("tui.hint.cancel_input")),
-                    ],
-                    width,
-                    theme,
-                )
-            } else {
-                overlay::footer(
-                    &[
-                        ("↑↓", t!("tui.hint.choose_role")),
-                        ("enter", t!("tui.hint.pick_model")),
-                        ("a", t!("tui.hint.approve")),
-                        ("r", t!("tui.hint.reject")),
-                        ("esc", t!("tui.hint.minimize")),
-                    ],
-                    width,
-                    theme,
-                )
-            };
-            (windowed, footer)
-        }
-        Modal::WorkflowRuns { runs, picker } => {
-            let filtered = runs
-                .iter()
-                .filter(|run| {
-                    let query = picker.query.to_lowercase();
-                    run.run_id.to_lowercase().contains(&query)
-                        || run
-                            .title
-                            .as_deref()
-                            .unwrap_or_default()
-                            .to_lowercase()
-                            .contains(&query)
-                })
-                .collect::<Vec<_>>();
-            let mut lines = Vec::new();
-            if filtered.is_empty() {
-                lines.push(Line::from(Span::styled(t!("tui.modal.no_runs"), dim)));
-            } else {
-                // 键盘/搜索显露选中项；滚轮只动 offset，重绘不拉回。
-                scroll_max = filtered.len().saturating_sub(max_lines);
-                let offset = if picker.scroll.reveal_selection {
-                    window_offset(picker.offset, picker.selected, max_lines, filtered.len())
-                } else {
-                    picker.offset.min(picker.scroll.max_offset)
-                };
-                applied_offset = Some(offset);
-                for (index, run) in filtered.iter().enumerate().skip(offset).take(max_lines) {
-                    hits.push((index, lines.len()));
-                    let status = crate::workflow::status_label(run.status);
-                    let title = run.title.as_deref().unwrap_or(run.run_id.as_str());
-                    lines.push(overlay::list_row(
-                        &format!("{status:<14} {title}"),
-                        index == picker.selected,
-                        width,
-                        theme,
-                    ));
-                }
-            }
-            let footer = overlay::footer(
-                &[
-                    ("↑↓", t!("tui.hint.choose")),
-                    ("enter", t!("tui.hint.open_panel")),
-                    ("esc", t!("tui.hint.close")),
-                ],
-                width,
-                theme,
-            );
-            (lines, footer)
-        }
         Modal::Subagents { agents, picker } => {
             let filtered = crate::subagent::filtered_subagents(agents, &picker.query);
             let mut lines = vec![search_line(&picker.query, width, theme)];
@@ -842,42 +728,6 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 theme,
             );
             (lines, footer)
-        }
-        Modal::WorkflowRun { state } => {
-            let (lines, row_hits) = crate::workflow::run_lines(state, width, theme);
-            // 与审批窗同一开窗语义：正文随 body_scroll 滚动，焦点行按需显露。
-            let total = lines.len();
-            scroll_max = scroll_window_max(total, max_lines);
-            let focus_row = row_hits
-                .iter()
-                .find(|(index, _)| *index == state.focus)
-                .map(|(_, row)| *row);
-            let start = if state.scroll.reveal_selection {
-                focus_row
-                    .map(|row| window_offset(state.body_scroll, row, max_lines, total))
-                    .unwrap_or_else(|| state.body_scroll.min(scroll_max))
-            } else {
-                state.body_scroll.min(scroll_max)
-            };
-            applied_offset = Some(start);
-            hits.extend(
-                row_hits
-                    .into_iter()
-                    .filter_map(|(index, row)| row.checked_sub(start).map(|row| (index, row))),
-            );
-            let windowed: Vec<_> = lines.into_iter().skip(start).take(max_lines).collect();
-            let footer = overlay::footer(
-                &[
-                    ("↑↓", t!("tui.hint.choose_role")),
-                    ("enter", t!("tui.hint.change_model")),
-                    ("s", t!("tui.hint.stop")),
-                    ("r", t!("tui.hint.resume")),
-                    ("esc", t!("tui.hint.close")),
-                ],
-                width,
-                theme,
-            );
-            (windowed, footer)
         }
         // 回退视图与统一上下文面板自带布局，`draw_modal` 在此之前就已分派走。
         Modal::Rewind { .. } | Modal::ContextContent { .. } => {

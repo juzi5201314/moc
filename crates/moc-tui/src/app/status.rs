@@ -145,7 +145,7 @@ impl App {
         (done, total)
     }
 
-    /// 图例与状态栏展示的状态标签：会话引擎 + plan/workflow 叠加态 + 本次提示的临时模式 + 非默认自主程度。
+    /// 图例与状态栏展示的状态标签：会话引擎 + plan 叠加态 + 本次提示的临时模式 + 非默认自主程度。
     pub fn status_label(&self) -> String {
         let Some(session) = self.session.as_ref() else {
             return "idle".to_owned();
@@ -153,9 +153,6 @@ impl App {
         let mut label = engine_label(session.engine).to_owned();
         if session.plan_active {
             label.push_str("+plan");
-        }
-        if session.workflow_active {
-            label.push_str("+workflow");
         }
         if self.transient_mode.is_some() {
             label.push_str("+ask");

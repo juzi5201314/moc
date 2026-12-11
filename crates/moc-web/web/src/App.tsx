@@ -25,7 +25,6 @@ import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
 import { SketchModalHost } from "@/components/sketch/sketch-host";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { WorkflowApprovalDialog } from "@/components/workflow/workflow-approval-dialog";
 import { useRoute } from "@/lib/route";
 import { useSessionAlertSync } from "@/lib/session-alerts";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
@@ -36,7 +35,6 @@ import { selectSessionPanel, usePanel } from "@/store/panel";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
-import { selectSessionWorkflow, setWorkflowApprovalOpen, useWorkflow } from "@/store/workflow";
 import "@/store/browser";
 import "@/store/connection";
 import "@/store/dispatch";
@@ -59,9 +57,6 @@ export function App() {
   const toolsSession = useUi((state) => state.toolsSession);
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
-  const wfApproval = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvals[0] ?? null);
-  const wfApprovalCount = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvals.length);
-  const wfApprovalOpen = useWorkflow((s) => selectSessionWorkflow(s, sessionId).approvalOpen);
   const focusedStack = useUi((state) => state.focusedAgents[sessionId]) ?? EMPTY_FOCUS_STACK;
   const focusedAgentId = focusedStack.at(-1) ?? null;
   const focusedParentId =
@@ -216,13 +211,6 @@ export function App() {
               rightbarMaximized={panelMaximized}
               onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}
               onRestoreRightbar={() => usePanel.getState().setMaximized(sessionId, false)}
-            />
-            <WorkflowApprovalDialog
-              sessionId={sessionId}
-              approval={wfApproval}
-              queueCount={wfApprovalCount}
-              open={wfApprovalOpen && wfApproval !== null}
-              onOpenChange={(open) => setWorkflowApprovalOpen(sessionId, open)}
             />
             <WorkspacePicker />
             <CommandPalette />

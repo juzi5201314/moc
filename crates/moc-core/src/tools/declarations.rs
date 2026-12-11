@@ -147,7 +147,6 @@ pub fn render_signatures(
     catalog: &ToolCatalog,
     engine: SessionEngine,
     ask_supported: bool,
-    workflows_active: bool,
     config: &ResolvedConfig,
 ) -> Option<String> {
     let directory = super::documentation::index(
@@ -165,7 +164,7 @@ pub fn render_signatures(
     ];
     let mut builtins = 0usize;
     // 声明渲染引擎面：模式只拦执行，不改写这段签名（系统前缀因此跨模式稳定）。
-    for tool in catalog.declared(engine, ask_supported, workflows_active, config) {
+    for tool in catalog.declared(engine, ask_supported, config) {
         if tool.origin() == ToolOrigin::Mcp || catalog.scope.defers(tool.name()) {
             continue;
         }
@@ -213,7 +212,7 @@ pub fn render_mcp_index(
         return None;
     }
     let mcp: Vec<_> = catalog
-        .visible(engine, mode, ask_supported, false, config)
+        .visible(engine, mode, ask_supported, config)
         .filter(|tool| tool.origin() == ToolOrigin::Mcp)
         .collect();
     if mcp.is_empty() {
@@ -583,8 +582,8 @@ mod tests {
                 .collect(),
         );
         assert_eq!(
-            render_signatures(&plain, SessionEngine::Ptc, false, false, &config),
-            render_signatures(&loaded, SessionEngine::Ptc, false, false, &config),
+            render_signatures(&plain, SessionEngine::Ptc, false, &config),
+            render_signatures(&loaded, SessionEngine::Ptc, false, &config),
             "MCP 工具变化不得改写系统提示里的签名"
         );
         assert_ne!(
@@ -635,7 +634,7 @@ mod tests {
     fn ptc_signatures_expand_edit_plan_and_todo_without_unknown_fallback() {
         let config = config();
         let catalog = catalog_with(Vec::new());
-        let rendered = render_signatures(&catalog, SessionEngine::Ptc, false, false, &config)
+        let rendered = render_signatures(&catalog, SessionEngine::Ptc, false, &config)
             .expect("PTC 模式应渲染核心签名");
         assert!(
             rendered.contains(

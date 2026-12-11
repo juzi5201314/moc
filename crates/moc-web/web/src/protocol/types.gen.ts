@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 16947cbbb7e7dbfd
+// schema sha256: c973f9d562559940
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -604,39 +604,6 @@ export type InteractionAnswer =
   | {
       kind: "permission";
       result: PermissionResult;
-    }
-  | {
-      decision: WorkflowDecision;
-      kind: "workflow_approval";
-    };
-/**
- * 审批决策：批准可携带每 role 模型与 ModelRef 重映射覆盖。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowDecision".
- */
-export type WorkflowDecision =
-  | {
-      action: "approve";
-      /**
-       * `model()` 声明 ref → 模型 selector。
-       */
-      model_ref_map?: {
-        [k: string]: string;
-      } | null;
-      /**
-       * role_id → 模型 selector；未覆盖的 role 用审批窗默认。
-       */
-      role_models?: {
-        [k: string]: string;
-      } | null;
-    }
-  | {
-      action: "reject";
-      /**
-       * 回给模型的拒绝反馈。
-       */
-      feedback?: string | null;
     };
 /**
  * Core 持有的待处理交互载荷。
@@ -652,10 +619,6 @@ export type InteractionPayload =
   | {
       kind: "permission";
       params: PermissionRequestParams;
-    }
-  | {
-      approval: WorkflowApproval;
-      kind: "workflow_approval";
     };
 /**
  * 交互结算形态：区分正常作答、用户跳过/取消与前端能力不支持。
@@ -804,7 +767,7 @@ export type Role = "System" | "Developer" | "User" | "Assistant" | "Tool" | "Cus
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionActivityKind".
  */
-export type SessionActivityKind = "working" | "retrying" | "compacting" | "workflow";
+export type SessionActivityKind = "working" | "retrying" | "compacting";
 /**
  * `session/attach` 的访问模式。
  *
@@ -829,32 +792,6 @@ export type SessionAttachSnapshotPayload =
       offset: number;
       transfer_id: string;
       type: "chunk";
-    };
-/**
- * run 状态（对齐 journal 终态机）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowRunStatus".
- */
-export type WorkflowRunStatus =
-  | {
-      state: "pending";
-    }
-  | {
-      state: "running";
-    }
-  | {
-      state: "completed";
-    }
-  | {
-      state: "errored";
-    }
-  | {
-      /**
-       * user | interrupted | provider。
-       */
-      reason: "user" | "interrupted" | "provider";
-      state: "stopped";
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -953,12 +890,12 @@ export type SessionLogState = "present" | "not_written" | "not_file" | "unreadab
  */
 export type SessionRunState = "idle" | "running" | "waiting_interaction" | "deleted";
 /**
- * 会话当前阻塞等待人工处理的具体类别（优先级：`Permission > WorkflowApproval > Browser > Ask > Plan`）。
+ * 会话当前阻塞等待人工处理的具体类别（优先级：`Permission > Browser > Ask > Plan`）。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionWaitingKind".
  */
-export type SessionWaitingKind = "permission" | "workflow_approval" | "browser" | "ask" | "plan";
+export type SessionWaitingKind = "permission" | "browser" | "ask" | "plan";
 /**
  * 目标模型容不下当前上下文时 [`SessionSetModel`] 执行的动作。
  *
@@ -1303,21 +1240,12 @@ export type SessionUpdate =
       type: "engine_changed";
     }
   | {
-      event: WorkflowEvent;
-      run_id: string;
-      type: "workflow";
-    }
-  | {
       autonomy: SessionAutonomy;
       type: "autonomy_changed";
     }
   | {
       active: boolean;
       type: "plan_mode_changed";
-    }
-  | {
-      active: boolean;
-      type: "workflow_mode_changed";
     }
   | {
       model: string;
@@ -1521,66 +1449,6 @@ export type SessionUpdate =
       type: "session_unloaded";
     };
 /**
- * `SessionUpdate::Workflow{run_id, event}` 的事件载荷。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowEvent".
- */
-export type WorkflowEvent =
-  | {
-      kind: "approval_requested";
-      request: WorkflowApproval;
-    }
-  | {
-      approved: boolean;
-      feedback?: string | null;
-      kind: "approval_resolved";
-      request_id: string;
-    }
-  | {
-      kind: "run_status";
-      status: WorkflowRunStatus;
-    }
-  | {
-      kind: "phase_entered";
-      phase: string;
-    }
-  | {
-      kind: "node_updated";
-      phases: WorkflowPhaseState[];
-      roles: WorkflowRoleState[];
-    }
-  | {
-      kind: "log";
-      level: string;
-      message: string;
-    }
-  | {
-      artifact_id?: string | null;
-      item: unknown;
-      kind: "report";
-    }
-  | {
-      artifact: unknown;
-      kind: "artifact";
-    }
-  | {
-      kind: "hole_opened";
-      name: string;
-      ordinal: number;
-      prompt: string;
-      schema?: unknown;
-      site_id: string;
-    }
-  | {
-      kind: "hole_filled";
-      name: string;
-    }
-  | {
-      kind: "usage";
-      usage: unknown;
-    };
-/**
  * 可能被上游静默改写的请求字段。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1630,16 +1498,6 @@ export type WebSubmitAction = "steering" | "interrupt";
  * via the `definition` "WebTheme".
  */
 export type WebTheme = "system" | "light" | "dark";
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowApprovalKind".
- */
-export type WorkflowApprovalKind = "launch" | "amend" | "hole_fill";
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowStopReason".
- */
-export type WorkflowStopReason = "user" | "interrupted" | "provider";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkspaceGitSwitchResult".
@@ -1726,7 +1584,7 @@ export interface AgentInfo {
   model: string;
   parent_id: string;
   /**
-   * 创建时固定的角色名；workflow 动态 actor 不注册为全局角色。
+   * 创建时固定的角色名。
    */
   preset?: string | null;
   /**
@@ -1953,7 +1811,7 @@ export interface AgentWaitEntry {
   message?: Message | null;
   status: AgentStatus;
   /**
-   * workflow/Fusion 契约声明的结构化交付；自由文本角色为 `None`。
+   * Fusion 契约声明的结构化交付；自由文本角色为 `None`。
    */
   structured_result?: {
     [k: string]: unknown;
@@ -3827,65 +3685,6 @@ export interface PermissionOption {
   label: string;
 }
 /**
- * 审批请求载荷（`approval_requested` 事件内容；§8）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowApproval".
- */
-export interface WorkflowApproval {
-  /**
-   * 脚本 `args` 值。
-   */
-  args?: {
-    [k: string]: unknown;
-  };
-  defaults: WorkflowApprovalDefaults;
-  /**
-   * launch | amend | hole_fill。
-   */
-  kind: "launch" | "amend" | "hole_fill";
-  max_concurrency?: number;
-  /**
-   * `hole_fill` 时新增（未批准的）world.run 命令列表。
-   */
-  new_commands?: string[] | null;
-  /**
-   * 编译产物 `WorkflowPlan`（sites/phases/edges/roles/model_refs/commands/schemas）。
-   */
-  plan: {
-    [k: string]: unknown;
-  };
-  /**
-   * 审批请求 id：`session/workflow_approve` 用同一 id 回传决策。
-   */
-  request_id: string;
-  /**
-   * 已分配的 run id（批准后 run 以该 id 启动）。
-   */
-  run_id: string;
-  /**
-   * 脚本全文（前端可查看）。
-   */
-  script: string;
-}
-/**
- * 默认选择：role_models（脚本字面量模型否则当前会话模型）+ model_ref_map。
- */
-export interface WorkflowApprovalDefaults {
-  /**
-   * `model()` 声明 ref → 默认模型。
-   */
-  model_ref_map?: {
-    [k: string]: string;
-  };
-  /**
-   * role_id → 默认模型。
-   */
-  role_models?: {
-    [k: string]: string;
-  };
-}
-/**
  * 一个任务的快照。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4750,10 +4549,6 @@ export interface RecoverableWorkSummary {
    */
   active_goal?: boolean;
   /**
-   * 可恢复中断的 workflow run 数量。
-   */
-  interrupted_workflows?: number;
-  /**
    * 主会话当前回合是否处于挂起/未正常结束状态。
    */
   prompt_suspended?: boolean;
@@ -5145,7 +4940,6 @@ export interface SessionAttachResult {
  */
 export interface SessionSnapshot {
   active_operation?: LiveOperationSnapshot | null;
-  active_workflows?: WorkflowRunSnapshot[];
   agents?: AgentInfo[];
   btw_turns?: BtwTurnSnapshot[];
   history?: SessionLoadPageResult | null;
@@ -5162,93 +4956,6 @@ export interface SessionSnapshot {
   recoverable?: RecoverableWorkSummary | null;
   session: SessionInfo;
   skills_compact?: SkillsCompactSnapshot | null;
-  workflow_runs?: WorkflowRunSummary[];
-}
-/**
- * run 完整快照（审批图与运行面板共用）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowRunSnapshot".
- */
-export interface WorkflowRunSnapshot {
-  /**
-   * 已发布 artifact 条目（id/member/version/spec）。
-   */
-  artifacts?: unknown[];
-  /**
-   * 已批准的 world.run 命令集。
-   */
-  commands?: string[];
-  created_at_ms?: number | null;
-  error?: string | null;
-  finished_at_ms?: number | null;
-  /**
-   * 打开的 hole（name/prompt/schema/site）。
-   */
-  holes?: unknown[];
-  phases?: WorkflowPhaseState[];
-  /**
-   * 编译出的 plan（sites/phases/edges/roles/model_refs/commands/schemas）。
-   */
-  plan?: {
-    [k: string]: unknown;
-  };
-  reports?: unknown[];
-  result?: unknown;
-  resumed_from?: string | null;
-  roles?: WorkflowRoleState[];
-  run_id: string;
-  /**
-   * 草稿脚本落盘路径。
-   */
-  script_path?: string | null;
-  status: WorkflowRunStatus;
-  title?: string | null;
-  usage?: {
-    [k: string]: unknown;
-  };
-}
-/**
- * phase 节点运行态。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowPhaseState".
- */
-export interface WorkflowPhaseState {
-  /**
-   * 该 phase 下已完成的 ask/world 计数（运行中更新）。
-   */
-  asks_done?: number;
-  entered_at_ms?: number | null;
-  id: string;
-  name: string;
-  /**
-   * pending | running | done | failed | cancelled。
-   */
-  status: string;
-  world_done?: number;
-}
-/**
- * role（actor 实例）运行态。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowRoleState".
- */
-export interface WorkflowRoleState {
-  asks_done?: number;
-  asks_in_flight?: number;
-  fan_out?: boolean;
-  /**
-   * 解析后的实际模型 selector。
-   */
-  model?: string | null;
-  name?: string | null;
-  role_id: string;
-  spent_tokens?: number;
-  /**
-   * pending | running | done | failed | cancelled。
-   */
-  status: string;
 }
 /**
  * `session/load_page` 的结果。
@@ -5487,10 +5194,6 @@ export interface SessionInfo {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
-  /**
-   * workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
-   */
-  workflow_active?: boolean;
 }
 /**
  * 会话锁的投影。
@@ -5554,22 +5257,6 @@ export interface SkillsCompactResult {
   tokens_after: number;
   tokens_before: number;
   warnings: string[];
-}
-/**
- * run 摘要（列表项）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowRunSummary".
- */
-export interface WorkflowRunSummary {
-  created_at_ms?: number | null;
-  error?: string | null;
-  finished_at_ms?: number | null;
-  result?: unknown;
-  resumed_from?: string | null;
-  run_id: string;
-  status: WorkflowRunStatus;
-  title?: string | null;
 }
 /**
  * `session/cancel` 的参数。
@@ -5942,7 +5629,7 @@ export interface SessionStatusSummary {
   active_operation_id?: string | null;
   active_operation_kind?: OperationKind | null;
   /**
-   * 运行态下的细分子阶段（重试中 / 压缩中 / 后台工作流 / 常规工作）。
+   * 运行态下的细分子阶段（重试中 / 压缩中 / 常规工作）。
    */
   activity_kind?: SessionActivityKind | null;
   /**
@@ -5975,14 +5662,6 @@ export interface SessionStatusSummary {
    * 当前最高优先级的待人工处理类别（含待审计划与浏览器人工暂停）。
    */
   waiting_kind?: SessionWaitingKind | null;
-  /**
-   * 最近一次后台 workflow 是否以错误终态结束（启动新工作流或新操作时清除）。
-   */
-  workflow_errored?: boolean;
-  /**
-   * 当前运行中的后台 workflow 数量。
-   */
-  workflow_running?: number;
 }
 /**
  * 最近一次主操作或冷扫描持久化的精简终态摘要（供侧栏感知失败、护栏停止与取消）。
@@ -6135,10 +5814,6 @@ export interface SessionInfo1 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
-  /**
-   * workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
-   */
-  workflow_active?: boolean;
 }
 /**
  * `session/new` 的参数。
@@ -6199,10 +5874,6 @@ export interface SessionPauseResult {
    * 主会话是否有进行中的提示被休眠挂起。
    */
   paused_prompt: boolean;
-  /**
-   * 被休眠挂起的 workflow run 数量。
-   */
-  paused_workflows: number;
   /**
    * 休眠前被终止的后台命令任务数量。
    */
@@ -6594,10 +6265,6 @@ export interface SessionInfo2 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
-  /**
-   * workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
-   */
-  workflow_active?: boolean;
 }
 /**
  * `session/search` 的参数。
@@ -6780,10 +6447,6 @@ export interface SessionInfo3 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
-  /**
-   * workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
-   */
-  workflow_active?: boolean;
 }
 /**
  * `session/set_permission` 的参数。
@@ -7396,21 +7059,12 @@ export interface SessionUpdateParams {
         type: "engine_changed";
       }
     | {
-        event: WorkflowEvent;
-        run_id: string;
-        type: "workflow";
-      }
-    | {
         autonomy: SessionAutonomy;
         type: "autonomy_changed";
       }
     | {
         active: boolean;
         type: "plan_mode_changed";
-      }
-    | {
-        active: boolean;
-        type: "workflow_mode_changed";
       }
     | {
         model: string;
@@ -7699,74 +7353,6 @@ export interface ModelUsageSummary1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionWorkflowActivateParams".
- */
-export interface SessionWorkflowActivateParams {
-  /**
-   * `false` 表示退出 workflow 模式；省略时为进入。
-   */
-  active?: boolean | null;
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionWorkflowApproveParams".
- */
-export interface SessionWorkflowApproveParams {
-  decision: WorkflowDecision;
-  /**
-   * 对应 `approval_requested` 载荷里的 request_id。
-   */
-  request_id: string;
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionWorkflowArtifactParams".
- */
-export interface SessionWorkflowArtifactParams {
-  artifact_id: string;
-  run_id: string;
-  session_id: string;
-  version?: number | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionWorkflowRunParams".
- */
-export interface SessionWorkflowRunParams {
-  run_id: string;
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionWorkflowRunsParams".
- */
-export interface SessionWorkflowRunsParams {
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionWorkflowRunsResult".
- */
-export interface SessionWorkflowRunsResult {
-  runs?: WorkflowRunSummary[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionWorkflowSetRoleModelParams".
- */
-export interface SessionWorkflowSetRoleModelParams {
-  /**
-   * 模型 selector；`inherit` 表示回到解析链默认。
-   */
-  model: string;
-  role_id: string;
-  run_id: string;
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillInfo".
  */
 export interface SkillInfo {
@@ -8038,47 +7624,6 @@ export interface WebStateSaveParams {
    */
   revision: string;
   state: WebState;
-}
-/**
- * 简单确认结果（写操作的通用回执）。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowAck".
- */
-export interface WorkflowAck {
-  session_id: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowApprovalDefaults".
- */
-export interface WorkflowApprovalDefaults1 {
-  /**
-   * `model()` 声明 ref → 默认模型。
-   */
-  model_ref_map?: {
-    [k: string]: string;
-  };
-  /**
-   * role_id → 默认模型。
-   */
-  role_models?: {
-    [k: string]: string;
-  };
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowArtifactResult".
- */
-export interface WorkflowArtifactResult {
-  artifact_id: string;
-  /**
-   * file/markdown 为文本；chart/table/metrics/board 为结构化 JSON。
-   */
-  content: {
-    [k: string]: unknown;
-  };
-  version: number;
 }
 /**
  * 当前工作目录。

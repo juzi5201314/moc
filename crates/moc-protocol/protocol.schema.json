@@ -56,7 +56,7 @@
           "type": "string"
         },
         "preset": {
-          "description": "创建时固定的角色名；workflow 动态 actor 不注册为全局角色。",
+          "description": "创建时固定的角色名。",
           "type": [
             "string",
             "null"
@@ -527,7 +527,7 @@
           "$ref": "#/$defs/AgentStatus"
         },
         "structured_result": {
-          "description": "workflow/Fusion 契约声明的结构化交付；自由文本角色为 `None`。"
+          "description": "Fusion 契约声明的结构化交付；自由文本角色为 `None`。"
         },
         "title": {
           "type": "string"
@@ -2261,8 +2261,7 @@
             "ptc": false,
             "report": false,
             "skills": false,
-            "web_fetch": false,
-            "workflow": false
+            "web_fetch": false
           },
           "description": "特性开关快照（`[features]` 覆盖合成后的有效状态）；旧报文没有时按注册表默认。",
           "type": "object"
@@ -4154,22 +4153,6 @@
             "result"
           ],
           "type": "object"
-        },
-        {
-          "properties": {
-            "decision": {
-              "$ref": "#/$defs/WorkflowDecision"
-            },
-            "kind": {
-              "const": "workflow_approval",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "decision"
-          ],
-          "type": "object"
         }
       ]
     },
@@ -4205,22 +4188,6 @@
           "required": [
             "kind",
             "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "approval": {
-              "$ref": "#/$defs/WorkflowApproval"
-            },
-            "kind": {
-              "const": "workflow_approval",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "approval"
           ],
           "type": "object"
         }
@@ -6300,12 +6267,6 @@
           "description": "是否存在处于活跃态但暂停续跑的会话目标。",
           "type": "boolean"
         },
-        "interrupted_workflows": {
-          "description": "可恢复中断的 workflow run 数量。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "prompt_suspended": {
           "description": "主会话当前回合是否处于挂起/未正常结束状态。",
           "type": "boolean"
@@ -6900,8 +6861,7 @@
       "enum": [
         "working",
         "retrying",
-        "compacting",
-        "workflow"
+        "compacting"
       ],
       "type": "string"
     },
@@ -7672,10 +7632,6 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "workflow_active": {
-          "description": "workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。",
-          "type": "boolean"
         }
       },
       "required": [
@@ -8309,12 +8265,6 @@
           "description": "主会话是否有进行中的提示被休眠挂起。",
           "type": "boolean"
         },
-        "paused_workflows": {
-          "description": "被休眠挂起的 workflow run 数量。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "terminated_jobs": {
           "description": "休眠前被终止的后台命令任务数量。",
           "format": "uint32",
@@ -8325,7 +8275,6 @@
       "required": [
         "paused_prompt",
         "paused_agents",
-        "paused_workflows",
         "terminated_jobs"
       ],
       "type": "object"
@@ -8957,12 +8906,6 @@
             }
           ]
         },
-        "active_workflows": {
-          "items": {
-            "$ref": "#/$defs/WorkflowRunSnapshot"
-          },
-          "type": "array"
-        },
         "agents": {
           "items": {
             "$ref": "#/$defs/AgentInfo"
@@ -9039,12 +8982,6 @@
               "type": "null"
             }
           ]
-        },
-        "workflow_runs": {
-          "items": {
-            "$ref": "#/$defs/WorkflowRunSummary"
-          },
-          "type": "array"
         }
       },
       "required": [
@@ -9107,7 +9044,7 @@
               "type": "null"
             }
           ],
-          "description": "运行态下的细分子阶段（重试中 / 压缩中 / 后台工作流 / 常规工作）。"
+          "description": "运行态下的细分子阶段（重试中 / 压缩中 / 常规工作）。"
         },
         "browser_waiting": {
           "description": "浏览器当前是否处于等待人工介入态（登录、验证码、2FA 等）。",
@@ -9190,16 +9127,6 @@
             }
           ],
           "description": "当前最高优先级的待人工处理类别（含待审计划与浏览器人工暂停）。"
-        },
-        "workflow_errored": {
-          "description": "最近一次后台 workflow 是否以错误终态结束（启动新工作流或新操作时清除）。",
-          "type": "boolean"
-        },
-        "workflow_running": {
-          "description": "当前运行中的后台 workflow 数量。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         }
       },
       "required": [
@@ -10051,27 +9978,6 @@
           "type": "object"
         },
         {
-          "description": "workflow run 事件（审批、phase/node 状态、log/report/artifact/hole/usage）。\n前端未实现 workflow 时可直接丢弃。",
-          "properties": {
-            "event": {
-              "$ref": "#/$defs/WorkflowEvent"
-            },
-            "run_id": {
-              "type": "string"
-            },
-            "type": {
-              "const": "workflow",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "run_id",
-            "event"
-          ],
-          "type": "object"
-        },
-        {
           "description": "会话自主程度变化（`session/set_autonomy`）。",
           "properties": {
             "autonomy": {
@@ -10096,23 +10002,6 @@
             },
             "type": {
               "const": "plan_mode_changed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "active"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "workflow 模式变化（`session/workflow_activate` 进入或退出）。",
-          "properties": {
-            "active": {
-              "type": "boolean"
-            },
-            "type": {
-              "const": "workflow_mode_changed",
               "type": "string"
             }
           },
@@ -10721,7 +10610,7 @@
           "type": "object"
         },
         {
-          "description": "Core 登记了一条待处理用户交互（ask / 权限确认 / workflow approval）。",
+          "description": "Core 登记了一条待处理用户交互（ask / 权限确认）。",
           "properties": {
             "interaction": {
               "$ref": "#/$defs/PendingInteraction"
@@ -10903,149 +10792,14 @@
       "type": "object"
     },
     "SessionWaitingKind": {
-      "description": "会话当前阻塞等待人工处理的具体类别（优先级：`Permission > WorkflowApproval > Browser > Ask > Plan`）。",
+      "description": "会话当前阻塞等待人工处理的具体类别（优先级：`Permission > Browser > Ask > Plan`）。",
       "enum": [
         "permission",
-        "workflow_approval",
         "browser",
         "ask",
         "plan"
       ],
       "type": "string"
-    },
-    "SessionWorkflowActivateParams": {
-      "additionalProperties": false,
-      "properties": {
-        "active": {
-          "description": "`false` 表示退出 workflow 模式；省略时为进入。",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "SessionWorkflowApproveParams": {
-      "additionalProperties": false,
-      "properties": {
-        "decision": {
-          "$ref": "#/$defs/WorkflowDecision"
-        },
-        "request_id": {
-          "description": "对应 `approval_requested` 载荷里的 request_id。",
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "session_id",
-        "request_id",
-        "decision"
-      ],
-      "type": "object"
-    },
-    "SessionWorkflowArtifactParams": {
-      "additionalProperties": false,
-      "properties": {
-        "artifact_id": {
-          "type": "string"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        },
-        "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "session_id",
-        "run_id",
-        "artifact_id"
-      ],
-      "type": "object"
-    },
-    "SessionWorkflowRunParams": {
-      "additionalProperties": false,
-      "properties": {
-        "run_id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "session_id",
-        "run_id"
-      ],
-      "type": "object"
-    },
-    "SessionWorkflowRunsParams": {
-      "additionalProperties": false,
-      "properties": {
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "SessionWorkflowRunsResult": {
-      "additionalProperties": false,
-      "properties": {
-        "runs": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/WorkflowRunSummary"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object"
-    },
-    "SessionWorkflowSetRoleModelParams": {
-      "additionalProperties": false,
-      "properties": {
-        "model": {
-          "description": "模型 selector；`inherit` 表示回到解析链默认。",
-          "type": "string"
-        },
-        "role_id": {
-          "type": "string"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "session_id",
-        "run_id",
-        "role_id",
-        "model"
-      ],
-      "type": "object"
     },
     "SettingsDocument": {
       "properties": {
@@ -12535,753 +12289,6 @@
       ],
       "type": "string"
     },
-    "WorkflowAck": {
-      "additionalProperties": false,
-      "description": "简单确认结果（写操作的通用回执）。",
-      "properties": {
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "WorkflowApproval": {
-      "additionalProperties": false,
-      "description": "审批请求载荷（`approval_requested` 事件内容；§8）。",
-      "properties": {
-        "args": {
-          "default": null,
-          "description": "脚本 `args` 值。"
-        },
-        "defaults": {
-          "$ref": "#/$defs/WorkflowApprovalDefaults",
-          "description": "默认选择：role_models（脚本字面量模型否则当前会话模型）+ model_ref_map。"
-        },
-        "kind": {
-          "$ref": "#/$defs/WorkflowApprovalKind",
-          "description": "launch | amend | hole_fill。"
-        },
-        "max_concurrency": {
-          "default": 0,
-          "format": "uint",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "new_commands": {
-          "description": "`hole_fill` 时新增（未批准的）world.run 命令列表。",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "plan": {
-          "description": "编译产物 `WorkflowPlan`（sites/phases/edges/roles/model_refs/commands/schemas）。"
-        },
-        "request_id": {
-          "description": "审批请求 id：`session/workflow_approve` 用同一 id 回传决策。",
-          "type": "string"
-        },
-        "run_id": {
-          "description": "已分配的 run id（批准后 run 以该 id 启动）。",
-          "type": "string"
-        },
-        "script": {
-          "description": "脚本全文（前端可查看）。",
-          "type": "string"
-        }
-      },
-      "required": [
-        "request_id",
-        "run_id",
-        "script",
-        "plan",
-        "defaults",
-        "kind"
-      ],
-      "type": "object"
-    },
-    "WorkflowApprovalDefaults": {
-      "additionalProperties": false,
-      "properties": {
-        "model_ref_map": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {},
-          "description": "`model()` 声明 ref → 默认模型。",
-          "type": "object"
-        },
-        "role_models": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {},
-          "description": "role_id → 默认模型。",
-          "type": "object"
-        }
-      },
-      "type": "object"
-    },
-    "WorkflowApprovalKind": {
-      "enum": [
-        "launch",
-        "amend",
-        "hole_fill"
-      ],
-      "type": "string"
-    },
-    "WorkflowArtifactResult": {
-      "additionalProperties": false,
-      "properties": {
-        "artifact_id": {
-          "type": "string"
-        },
-        "content": {
-          "description": "file/markdown 为文本；chart/table/metrics/board 为结构化 JSON。"
-        },
-        "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "artifact_id",
-        "version",
-        "content"
-      ],
-      "type": "object"
-    },
-    "WorkflowDecision": {
-      "description": "审批决策：批准可携带每 role 模型与 ModelRef 重映射覆盖。",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "approve",
-              "type": "string"
-            },
-            "model_ref_map": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "description": "`model()` 声明 ref → 模型 selector。",
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "role_models": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "description": "role_id → 模型 selector；未覆盖的 role 用审批窗默认。",
-              "type": [
-                "object",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "action"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "reject",
-              "type": "string"
-            },
-            "feedback": {
-              "description": "回给模型的拒绝反馈。",
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "action"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "WorkflowEvent": {
-      "description": "`SessionUpdate::Workflow{run_id, event}` 的事件载荷。",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "审批请求发出（前端弹审批窗）。",
-          "properties": {
-            "kind": {
-              "const": "approval_requested",
-              "type": "string"
-            },
-            "request": {
-              "$ref": "#/$defs/WorkflowApproval"
-            }
-          },
-          "required": [
-            "kind",
-            "request"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "审批已解决（批准后 run 启动 / 拒绝后工具返回反馈）。",
-          "properties": {
-            "approved": {
-              "type": "boolean"
-            },
-            "feedback": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "kind": {
-              "const": "approval_resolved",
-              "type": "string"
-            },
-            "request_id": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "request_id",
-            "approved"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "run 状态变化（含终态）。",
-          "properties": {
-            "kind": {
-              "const": "run_status",
-              "type": "string"
-            },
-            "status": {
-              "$ref": "#/$defs/WorkflowRunStatus"
-            }
-          },
-          "required": [
-            "kind",
-            "status"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "phase_entered",
-              "type": "string"
-            },
-            "phase": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "phase"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "role/ask/world 实例状态更新（phase 与 role 的运行态）。",
-          "properties": {
-            "kind": {
-              "const": "node_updated",
-              "type": "string"
-            },
-            "phases": {
-              "items": {
-                "$ref": "#/$defs/WorkflowPhaseState"
-              },
-              "type": "array"
-            },
-            "roles": {
-              "items": {
-                "$ref": "#/$defs/WorkflowRoleState"
-              },
-              "type": "array"
-            }
-          },
-          "required": [
-            "kind",
-            "phases",
-            "roles"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "log",
-              "type": "string"
-            },
-            "level": {
-              "type": "string"
-            },
-            "message": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "level",
-            "message"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "artifact_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "item": true,
-            "kind": {
-              "const": "report",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "item"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "artifact 声明/发布。",
-          "properties": {
-            "artifact": true,
-            "kind": {
-              "const": "artifact",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "artifact"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "hole_opened",
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            },
-            "ordinal": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "prompt": {
-              "type": "string"
-            },
-            "schema": true,
-            "site_id": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "site_id",
-            "ordinal",
-            "name",
-            "prompt"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "hole_filled",
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "name"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "usage",
-              "type": "string"
-            },
-            "usage": true
-          },
-          "required": [
-            "kind",
-            "usage"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "WorkflowPhaseState": {
-      "additionalProperties": false,
-      "description": "phase 节点运行态。",
-      "properties": {
-        "asks_done": {
-          "default": 0,
-          "description": "该 phase 下已完成的 ask/world 计数（运行中更新）。",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "entered_at_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "status": {
-          "description": "pending | running | done | failed | cancelled。",
-          "type": "string"
-        },
-        "world_done": {
-          "default": 0,
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "id",
-        "name",
-        "status"
-      ],
-      "type": "object"
-    },
-    "WorkflowRoleState": {
-      "additionalProperties": false,
-      "description": "role（actor 实例）运行态。",
-      "properties": {
-        "asks_done": {
-          "default": 0,
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "asks_in_flight": {
-          "default": 0,
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "fan_out": {
-          "default": false,
-          "type": "boolean"
-        },
-        "model": {
-          "description": "解析后的实际模型 selector。",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "name": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "role_id": {
-          "type": "string"
-        },
-        "spent_tokens": {
-          "default": 0,
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "status": {
-          "description": "pending | running | done | failed | cancelled。",
-          "type": "string"
-        }
-      },
-      "required": [
-        "role_id",
-        "status"
-      ],
-      "type": "object"
-    },
-    "WorkflowRunSnapshot": {
-      "additionalProperties": false,
-      "description": "run 完整快照（审批图与运行面板共用）。",
-      "properties": {
-        "artifacts": {
-          "default": [],
-          "description": "已发布 artifact 条目（id/member/version/spec）。",
-          "items": true,
-          "type": "array"
-        },
-        "commands": {
-          "default": [],
-          "description": "已批准的 world.run 命令集。",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "created_at_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "error": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "finished_at_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "holes": {
-          "default": [],
-          "description": "打开的 hole（name/prompt/schema/site）。",
-          "items": true,
-          "type": "array"
-        },
-        "phases": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/WorkflowPhaseState"
-          },
-          "type": "array"
-        },
-        "plan": {
-          "description": "编译出的 plan（sites/phases/edges/roles/model_refs/commands/schemas）。"
-        },
-        "reports": {
-          "default": [],
-          "items": true,
-          "type": "array"
-        },
-        "result": true,
-        "resumed_from": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "roles": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/WorkflowRoleState"
-          },
-          "type": "array"
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "script_path": {
-          "description": "草稿脚本落盘路径。",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "status": {
-          "$ref": "#/$defs/WorkflowRunStatus"
-        },
-        "title": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "usage": {
-          "default": null
-        }
-      },
-      "required": [
-        "run_id",
-        "status"
-      ],
-      "type": "object"
-    },
-    "WorkflowRunStatus": {
-      "description": "run 状态（对齐 journal 终态机）。",
-      "oneOf": [
-        {
-          "properties": {
-            "state": {
-              "const": "pending",
-              "type": "string"
-            }
-          },
-          "required": [
-            "state"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "state": {
-              "const": "running",
-              "type": "string"
-            }
-          },
-          "required": [
-            "state"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "state": {
-              "const": "completed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "state"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "state": {
-              "const": "errored",
-              "type": "string"
-            }
-          },
-          "required": [
-            "state"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "reason": {
-              "$ref": "#/$defs/WorkflowStopReason",
-              "description": "user | interrupted | provider。"
-            },
-            "state": {
-              "const": "stopped",
-              "type": "string"
-            }
-          },
-          "required": [
-            "state",
-            "reason"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "WorkflowRunSummary": {
-      "additionalProperties": false,
-      "description": "run 摘要（列表项）。",
-      "properties": {
-        "created_at_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "error": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "finished_at_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "result": true,
-        "resumed_from": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "run_id": {
-          "type": "string"
-        },
-        "status": {
-          "$ref": "#/$defs/WorkflowRunStatus"
-        },
-        "title": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "run_id",
-        "status"
-      ],
-      "type": "object"
-    },
-    "WorkflowStopReason": {
-      "enum": [
-        "user",
-        "interrupted",
-        "provider"
-      ],
-      "type": "string"
-    },
     "WorkspaceGitBranchParams": {
       "additionalProperties": false,
       "description": "当前工作目录。",
@@ -14323,78 +13330,6 @@
           "$ref": "#/$defs/SessionUsageResult"
         },
         "type": "SessionUsage"
-      },
-      "session/workflow_activate": {
-        "params": {
-          "$ref": "#/$defs/SessionWorkflowActivateParams"
-        },
-        "result": {
-          "$ref": "#/$defs/SessionInfo"
-        },
-        "type": "SessionWorkflowActivate"
-      },
-      "session/workflow_approve": {
-        "params": {
-          "$ref": "#/$defs/SessionWorkflowApproveParams"
-        },
-        "result": {
-          "$ref": "#/$defs/WorkflowAck"
-        },
-        "type": "SessionWorkflowApprove"
-      },
-      "session/workflow_artifact": {
-        "params": {
-          "$ref": "#/$defs/SessionWorkflowArtifactParams"
-        },
-        "result": {
-          "$ref": "#/$defs/WorkflowArtifactResult"
-        },
-        "type": "SessionWorkflowArtifact"
-      },
-      "session/workflow_resume": {
-        "params": {
-          "$ref": "#/$defs/SessionWorkflowRunParams"
-        },
-        "result": {
-          "$ref": "#/$defs/WorkflowRunSummary"
-        },
-        "type": "SessionWorkflowResume"
-      },
-      "session/workflow_run": {
-        "params": {
-          "$ref": "#/$defs/SessionWorkflowRunParams"
-        },
-        "result": {
-          "$ref": "#/$defs/WorkflowRunSnapshot"
-        },
-        "type": "SessionWorkflowRun"
-      },
-      "session/workflow_runs": {
-        "params": {
-          "$ref": "#/$defs/SessionWorkflowRunsParams"
-        },
-        "result": {
-          "$ref": "#/$defs/SessionWorkflowRunsResult"
-        },
-        "type": "SessionWorkflowRuns"
-      },
-      "session/workflow_set_role_model": {
-        "params": {
-          "$ref": "#/$defs/SessionWorkflowSetRoleModelParams"
-        },
-        "result": {
-          "$ref": "#/$defs/WorkflowAck"
-        },
-        "type": "SessionWorkflowSetRoleModel"
-      },
-      "session/workflow_stop": {
-        "params": {
-          "$ref": "#/$defs/SessionWorkflowRunParams"
-        },
-        "result": {
-          "$ref": "#/$defs/WorkflowRunSummary"
-        },
-        "type": "SessionWorkflowStop"
       },
       "skills/cancel": {
         "params": {

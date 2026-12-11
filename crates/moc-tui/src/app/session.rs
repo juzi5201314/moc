@@ -53,9 +53,6 @@ impl App {
                 self.focus = Focus::Prompt;
             }
         }
-        if self.workflow.session_id.as_deref() != Some(info.id.as_str()) {
-            self.workflow.reset_for_session(info.id.clone());
-        }
         let clm_active = info.engine == SessionEngine::ClmExperimental;
         let session_id = info.id.clone();
         self.reset_prompt_state();

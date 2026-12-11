@@ -226,30 +226,6 @@ desc = { zh = "单次 MCP 工具调用的最长等待时间（秒）。", en = "
 label = { zh = "Per-Server Concurrency", en = "Per-Server Concurrency" }
 desc = { zh = "同一 MCP server 同时执行工具调用的上限；1 表示串行。", en = "Maximum simultaneous tool calls per MCP server; 1 means serial." }
 
-[core.config.fields.workflow_enabled]
-label = { zh = "Enable Workflow", en = "Enable Workflow" }
-desc = { zh = "关闭后 /workflow 与相关调用不可用。", en = "When off, /workflow and related calls are unavailable." }
-
-[core.config.fields.workflow_max_concurrency_ceiling]
-label = { zh = "Concurrency Ceiling", en = "Concurrency Ceiling" }
-desc = { zh = "workflow 同时运行的并发子任务数上限。", en = "Maximum concurrent sub-tasks a workflow may run." }
-
-[core.config.fields.workflow_world_run_timeout_ms]
-label = { zh = "Script Timeout (ms)", en = "Script Timeout (ms)" }
-desc = { zh = "单次 workflow 脚本运行的默认超时时间（毫秒）。", en = "Default timeout in milliseconds for a single workflow script run." }
-
-[core.config.fields.workflow_file_read_bytes]
-label = { zh = "File Read Cap (bytes)", en = "File Read Cap (bytes)" }
-desc = { zh = "workflow 内单次读取文件的最大字节数。", en = "Maximum bytes read per file inside a workflow." }
-
-[core.config.fields.workflow_log_bytes]
-label = { zh = "Log Line Cap (bytes)", en = "Log Line Cap (bytes)" }
-desc = { zh = "workflow 输出单条日志的最大字节数。", en = "Maximum bytes per workflow log line." }
-
-[core.config.fields.workflow_ask_max_repairs]
-label = { zh = "Schema Repair Retries", en = "Schema Repair Retries" }
-desc = { zh = "子任务结构化交付校验失败时的最大自动修复次数。", en = "Maximum automatic repair retries when a sub-task's structured delivery fails validation." }
-
 [core.config.fields.plugins_enabled]
 label = { zh = "Enable Plugins", en = "Enable Plugins" }
 desc = { zh = "关闭后不再扫描与加载本地 plugin。", en = "When off, local plugins are neither scanned nor loaded." }
@@ -1471,19 +1447,8 @@ retry_turn_completed = { zh = "上一轮已正常结束，没有可重试的内�
 suspended_wait_notice = { zh = "等待中的子代理因上游故障已挂起并保留全部进度；上游恢复后使用 `/retry` 将自动唤醒子代理并继续等待", en = "Waiting subagents suspended after upstream failures with all progress preserved; once upstream recovers, `/retry` will automatically resume them and continue waiting" }
 paused_notice = { zh = "会话及活跃后台任务已休眠保存进度；随时使用 `/retry` 接续执行", en = "Session and active background work hibernated with progress preserved; use `/retry` anytime to continue" }
 escalated_suspend_notice = { zh = "上游限流或故障持续超过自动恢复窗口，子代理已暂停并保留全部进度；排查上游或额度后使用 `/retry` 恢复", en = "Upstream rate limiting or failure exceeded the automatic recovery window; subagents paused with all progress preserved — use `/retry` once upstream is healthy" }
-resumed_background_summary = { zh = "已恢复挂起任务（子代理 %{agents}，workflow %{workflows}）", en = "Resumed suspended work (subagents: %{agents}, workflows: %{workflows})" }
-workflow_actor_no_prompt = { zh = "workflow actor 不能通过 session/prompt 或 session/retry 单独执行；请继续所属 workflow run", en = "A workflow actor cannot run directly via session/prompt or session/retry; continue its workflow run instead" }
-workflow_disabled = { zh = "workflow 已禁用（[workflow] enabled = false）", en = "Workflow is disabled ([workflow] enabled = false)" }
-workflow_no_approval_cap = { zh = "workflow 需要审批能力，当前连接不支持审批交互", en = "Workflows require approval capability; this connection cannot answer approvals" }
-workflow_exit_busy = { zh = "仍有 workflow 在运行、等待审批或等待填充 hole（%{runs}）；请先停止或等它结束再退出 workflow 模式", en = "A workflow is still running, awaiting approval, or waiting for a hole to be filled (%{runs}); stop it or let it finish before leaving workflow mode" }
-workflow_inactive = { zh = "当前会话未处于 workflow 模式；输入 /workflow 进入后再续跑", en = "This session is not in workflow mode; run /workflow to enter it before resuming" }
-workflow_approval_missing = { zh = "workflow approval %{id} 不存在或已处理", en = "Workflow approval %{id} does not exist or was already resolved" }
-workflow_run_not_running = { zh = "workflow run %{id} 未在运行中", en = "Workflow run %{id} is not running" }
-workflow_artifact_invalid_id = { zh = "无效的 artifact ID「%{id}」", en = "Invalid artifact ID \"%{id}\"" }
-workflow_artifact_dir_unreadable = { zh = "无法读取 artifact 目录：%{error}", en = "Artifact directory unreadable: %{error}" }
-workflow_artifact_version_missing = { zh = "未找到 artifact %{id} 的版本 %{version}", en = "Artifact %{id} version %{version} not found" }
-workflow_artifact_no_versions = { zh = "artifact %{id} 没有任何版本", en = "Artifact %{id} has no versions" }
-workflow_artifact_unreadable = { zh = "无法读取 artifact：%{error}", en = "Artifact unreadable: %{error}" }
+resumed_background_summary = { zh = "已恢复 %{agents} 个挂起的子代理", en = "Resumed %{agents} suspended subagents" }
+archived_actor_no_prompt = { zh = "该旧版编排角色只保留历史，不能重新执行。", en = "This archived orchestration actor is available for history only and cannot run again." }
 
 frontmatter_invalid = { zh = "SKILL.md frontmatter 无效：%{detail}", en = "Invalid SKILL.md frontmatter: %{detail}" }
 frontmatter_unclosed = { zh = "frontmatter 缺少闭合的 `---` 行", en = "frontmatter is missing its closing `---` line" }
@@ -1636,7 +1601,6 @@ outputs = { zh = "Outputs · artifact://outputs/", en = "Outputs · artifact://o
 browser = { zh = "Browser · artifact://browser/", en = "Browser · artifact://browser/" }
 jobs = { zh = "Jobs · artifact://jobs/", en = "Jobs · artifact://jobs/" }
 compaction = { zh = "Compaction", en = "Compaction" }
-workflows = { zh = "Workflows", en = "Workflows" }
 plugins = { zh = "Plugins", en = "Plugins" }
 history = { zh = "History Cache", en = "History Cache" }
 urlfs = { zh = "URI Cache", en = "URI Cache" }

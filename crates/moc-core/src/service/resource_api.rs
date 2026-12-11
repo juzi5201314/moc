@@ -54,7 +54,7 @@ pub(super) async fn resource_complete(
         .map_err(|error| invalid_params(error.to_string()))?
     } else {
         let core = core.clone();
-        let flags = core.inner.builtin_skill_flags(&ctx, false, false);
+        let flags = core.inner.builtin_skill_flags(&ctx, false);
         tokio::task::spawn_blocking(move || {
             let cwd = params
                 .cwd
@@ -116,7 +116,7 @@ pub(super) async fn resource_inspect(
         .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
     } else {
         let core = core.clone();
-        let flags = core.inner.builtin_skill_flags(&ctx, false, false);
+        let flags = core.inner.builtin_skill_flags(&ctx, false);
         tokio::task::spawn_blocking(move || {
             let cwd = params
                 .cwd

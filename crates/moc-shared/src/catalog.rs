@@ -359,7 +359,6 @@ fn walk(
         || (path.first().is_some_and(|part| part == "tools")
             && path.get(1).is_some_and(|part| part == "ptc")
             && !matches!(key, "default_timeout_secs" | "max_timeout_secs"))
-        || (path.first().is_some_and(|part| part == "workflow") && key != "enabled")
         || (path.first().is_some_and(|part| part == "plugins")
             && matches!(
                 key,

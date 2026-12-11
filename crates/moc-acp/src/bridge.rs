@@ -78,11 +78,6 @@ impl<B: Backend> Bridge<B> {
                     bridge.resolve_permission(params, cancel_rx).await
                 }
                 InteractionPayload::Ask { params } => bridge.resolve_ask(params, cancel_rx).await,
-                InteractionPayload::WorkflowApproval { .. } => {
-                    Some(InteractionResolution::Unavailable {
-                        reason: Some("ACP client does not support workflow approvals".into()),
-                    })
-                }
             };
             bridge.finish_interaction(&interaction_id);
             let Some(resolution) = resolution else {

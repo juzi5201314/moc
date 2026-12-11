@@ -171,7 +171,7 @@ pub trait AgentService: Send + Sync + 'static {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 
-    /// 提交待处理交互的结构化结算（ask / 权限确认 / workflow approval）。
+    /// 提交待处理交互的结构化结算（ask / 权限确认）。
     fn session_interaction_reply(
         &self,
         _ctx: RequestContext,
@@ -189,7 +189,7 @@ pub trait AgentService: Send + Sync + 'static {
         async { Ok(SessionCancelResult { cancelled: false }) }
     }
 
-    /// 温和休眠整棵会话工作树（主提示、子代理、workflow 与目标续跑）以便后续恢复。
+    /// 温和休眠整棵会话工作树（主提示、子代理与目标续跑）以便后续恢复。
     fn session_pause(
         &self,
         _ctx: RequestContext,
@@ -398,72 +398,6 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: AgentWaitParams,
     ) -> impl Future<Output = Result<AgentWaitResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
-    }
-
-    // —— workflow：会话激活、审批与 run 查询控制 ——
-
-    fn session_workflow_activate(
-        &self,
-        _ctx: RequestContext,
-        _params: crate::SessionWorkflowActivateParams,
-    ) -> impl Future<Output = Result<crate::SessionInfo, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
-    }
-
-    fn session_workflow_approve(
-        &self,
-        _ctx: RequestContext,
-        _params: crate::SessionWorkflowApproveParams,
-    ) -> impl Future<Output = Result<crate::WorkflowAck, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
-    }
-
-    fn session_workflow_runs(
-        &self,
-        _ctx: RequestContext,
-        _params: crate::SessionWorkflowRunsParams,
-    ) -> impl Future<Output = Result<crate::SessionWorkflowRunsResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
-    }
-
-    fn session_workflow_run(
-        &self,
-        _ctx: RequestContext,
-        _params: crate::SessionWorkflowRunParams,
-    ) -> impl Future<Output = Result<crate::WorkflowRunSnapshot, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
-    }
-
-    fn session_workflow_stop(
-        &self,
-        _ctx: RequestContext,
-        _params: crate::SessionWorkflowRunParams,
-    ) -> impl Future<Output = Result<crate::WorkflowRunSummary, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
-    }
-
-    fn session_workflow_resume(
-        &self,
-        _ctx: RequestContext,
-        _params: crate::SessionWorkflowRunParams,
-    ) -> impl Future<Output = Result<crate::WorkflowRunSummary, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
-    }
-
-    fn session_workflow_set_role_model(
-        &self,
-        _ctx: RequestContext,
-        _params: crate::SessionWorkflowSetRoleModelParams,
-    ) -> impl Future<Output = Result<crate::WorkflowAck, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
-    }
-
-    fn session_workflow_artifact(
-        &self,
-        _ctx: RequestContext,
-        _params: crate::SessionWorkflowArtifactParams,
-    ) -> impl Future<Output = Result<crate::WorkflowArtifactResult, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 

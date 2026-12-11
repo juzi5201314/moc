@@ -65,7 +65,7 @@ pub struct SessionRetry;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionCancel;
 
-/// `session/pause`：温和休眠整棵会话工作树（主提示、子代理、workflow 与目标续跑）以便后续恢复。
+/// `session/pause`：温和休眠整棵会话工作树（主提示、子代理与目标续跑）以便后续恢复。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionPause;
 
@@ -191,8 +191,6 @@ pub struct SessionPauseResult {
     pub paused_prompt: bool,
     /// 被休眠挂起的子代理数量。
     pub paused_agents: u32,
-    /// 被休眠挂起的 workflow run 数量。
-    pub paused_workflows: u32,
     /// 休眠前被终止的后台命令任务数量。
     pub terminated_jobs: u32,
 }

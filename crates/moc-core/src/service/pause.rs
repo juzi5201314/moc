@@ -1,4 +1,4 @@
-//! 会话树优雅休眠：保留全部进行中的主提示、子代理与 workflow 进度，供后续 `/resume` 接续。
+//! 会话树优雅休眠：保留全部进行中的主提示与子代理 进度，供后续 `/resume` 接续。
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -99,7 +99,7 @@ pub(crate) async fn snapshot_running_jobs(
 }
 
 /// 暂停/休眠指定会话及其整棵非孤儿后代子树：
-/// 撤销自动恢复排队、以休眠语义通知主提示与全部子代理/workflow 安全落盘 `Suspended`，
+/// 撤销自动恢复排队、以休眠语义通知主提示与全部子代理 安全落盘 `Suspended`，
 /// 终止子树后台任务并记录清单，供日后 `/resume` 无损续跑。
 pub(crate) async fn pause_session_tree(
     inner: &Arc<CoreInner>,
@@ -124,24 +124,7 @@ pub(crate) async fn pause_session_tree(
     // 1. 取消主操作（不标记 user_cancelled，因此 prompt/execution 走休眠挂起路径）。
     let paused_prompt = inner.operations.cancel_main(session_id, None);
 
-    // 2. 暂停子树内活跃的 workflow（按 StopReason::Interrupted 落盘，且不污染 journal）。
-    let mut paused_workflows = 0u32;
-    let workflow_managers: Vec<Arc<crate::workflow::runtime::WorkflowManager>> = {
-        let runtimes = inner.runtimes.lock().await;
-        tree_ids
-            .iter()
-            .filter_map(|sid| runtimes.get(sid)?.workflows.get().cloned())
-            .collect()
-    };
-    for manager in &workflow_managers {
-        let active = manager.running_count();
-        if active > 0 {
-            paused_workflows = paused_workflows.saturating_add(active);
-            manager.shutdown().await;
-        }
-    }
-
-    // 3. 通知全部活跃或自动恢复中的后代子代理休眠落盘。
+    // 2. 通知全部活跃或自动恢复中的后代子代理休眠落盘。
     let mut paused_agents = 0u32;
     let mut cancelled_live_agents: Vec<String> = Vec::new();
     let mut settled_auto_recovering: Vec<(String, String, Option<String>)> = Vec::new();
@@ -197,7 +180,7 @@ pub(crate) async fn pause_session_tree(
         );
     }
 
-    // 4. 有界等待主操作与被取消的子代理完成休眠落盘，确保在返回前磁盘已一致。
+    // 3. 有界等待主操作与被取消的子代理完成休眠落盘，确保在返回前磁盘已一致。
     let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let main_done = inner.active_main_operation_id(session_id).is_none();
@@ -238,7 +221,7 @@ pub(crate) async fn pause_session_tree(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // 5. 终止整棵树中的残留后台命令并记录至各自会话的 SessionSuspend 条目。
+    // 4. 终止整棵树中的残留后台命令并记录至各自会话的 SessionSuspend 条目。
     let extra_jobs = snapshot_running_jobs(inner, &tree_ids).await;
     for (sid, cmds) in extra_jobs {
         let list = running_jobs.entry(sid).or_default();
@@ -275,7 +258,7 @@ pub(crate) async fn pause_session_tree(
             .await;
     }
 
-    if paused_prompt || paused_agents > 0 || paused_workflows > 0 || terminated_jobs > 0 {
+    if paused_prompt || paused_agents > 0 || terminated_jobs > 0 {
         let prompt_id = {
             let record = inner.sessions.get(session_id).await?;
             let seq = record.state.lock().await.prompt_sequence;
@@ -296,7 +279,6 @@ pub(crate) async fn pause_session_tree(
     Ok(SessionPauseResult {
         paused_prompt,
         paused_agents,
-        paused_workflows,
         terminated_jobs,
     })
 }

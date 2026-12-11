@@ -88,10 +88,6 @@ const STREAMING_PREVIEW_BODY_TOOLS = new Set([
 const CODE_ARG_TOOLS: Record<string, { argKey: string; language: string }> = {
   execute: { argKey: "code", language: "javascript" },
   browser_run: { argKey: "code", language: "javascript" },
-  eval_workflow_snippet: { argKey: "code", language: "typescript" },
-  create_workflow: { argKey: "script", language: "typescript" },
-  amend_workflow: { argKey: "script", language: "typescript" },
-  fill_workflow_hole: { argKey: "body", language: "typescript" },
 };
 
 export function hasStreamingPreviewBody(name: string): boolean {
@@ -137,20 +133,11 @@ const BUILTIN_TOOL_NAMES: Record<string, string> = {
   get_goal: "GetGoal",
   create_goal: "CreateGoal",
   update_goal: "UpdateGoal",
-  create_workflow: "CreateWorkflow",
-  amend_workflow: "AmendWorkflow",
-  resume_workflow_run: "ResumeWorkflowRun",
-  stop_workflow_run: "StopWorkflowRun",
-  fill_workflow_hole: "FillWorkflowHole",
-  save_workflow: "SaveWorkflow",
-  list_saved_workflows: "ListSavedWorkflows",
-  workflow_status: "WorkflowStatus",
   browser_run: "BrowserRun",
   browser_snapshot: "BrowserSnapshot",
   browser_screenshot: "BrowserScreenshot",
   browser_pause_for_user: "BrowserPause",
   browser_close: "BrowserClose",
-  eval_workflow_snippet: "EvalWorkflowSnippet",
 };
 
 /** 工具标题名：内置工具用 PascalCase，手动 bash 与 IRC/Sidekick 与 TUI 对齐，MCP/插件原样展示。 */

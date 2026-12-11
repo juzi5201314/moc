@@ -10,9 +10,6 @@ vi.mock("@/protocol/client", () => ({
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() }, Toaster: () => null }));
 vi.mock("@/components/layout/AppFrame", () => ({ AppFrame: () => null }));
-vi.mock("@/components/workflow/workflow-approval-dialog", () => ({
-  WorkflowApprovalDialog: () => null,
-}));
 vi.mock("@/components/panels/quick-open-dialog", () => ({ QuickOpenDialog: () => null }));
 vi.mock("@/components/settings/settings-dialog", () => ({ SettingsDialog: () => null }));
 vi.mock("@/components/dialogs/command-palette", () => ({ CommandPalette: () => null }));

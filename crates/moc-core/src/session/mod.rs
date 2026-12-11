@@ -130,7 +130,7 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
-    /// 共享本进程已取得的写租约，确保在途写入完成前卸载不会释放内核锁。
+    #[cfg(test)]
     pub(crate) fn write_lease(&self) -> Option<Arc<lock::SessionLockGuard>> {
         self.lease.lock().clone()
     }

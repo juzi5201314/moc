@@ -539,7 +539,6 @@ describe("toolDisplayName 与 TUI 对齐摘要", () => {
     expect(toolDisplayName("web_fetch")).toBe("WebFetch");
     expect(toolDisplayName("message_agent")).toBe("IRC");
     expect(toolDisplayName("sidekick")).toBe("Sidekick");
-    expect(toolDisplayName("create_workflow")).toBe("CreateWorkflow");
     expect(toolDisplayName("mcp__fs__read_file")).toBe("mcp__fs__read_file");
     expect(toolDisplayName("custom_plugin_tool")).toBe("custom_plugin_tool");
   });

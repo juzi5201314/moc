@@ -7,7 +7,7 @@
 TUI、Web 和行式 CLI 支持两个独立的只读命令，不接受参数，也没有 `--verbose`：
 
 - `/debuginfo`：按工具列出调用、成功、失败与成功率，非零时补充拒绝、取消和未结束数；末尾显示总计与上下文压缩次数。成功率为成功除以成功与失败之和，没有样本显示 `—`。统计当前会话保留历史中的调用，包含 PTC 内部调用，不包含手动 bash 或子会话；压缩和重启不重置，回退后按保留历史重新统计。不展示会话身份、错误详情或 `/usage` 的任何用量指标。
-- `/session`：显示 ID、标题、工作目录、创建与更新时间、父会话／分叉来源、日志绝对路径、实际文件大小、压缩格式、附属目录，以及各类产物的文件数、大小与目录。`local://` 对应 `plans/`，`artifact://artifacts/` 对应 `artifacts/`（面向用户的可写会话工件），`artifact://outputs/` 对应 `outputs/`（工具截断输出与网页抓取快照），`artifact://jobs/` 对应 `jobs/`，`artifact://browser/` 对应 `browser/`（存在时列出）；工作流、压缩数据和插件状态存在时列出。自身、子会话持久数据和临时缓存分开计数，不跟随符号链接，不解压日志计算大小；未落盘或统计不完整会明确标注。
+- `/session`：显示 ID、标题、工作目录、创建与更新时间、父会话／分叉来源、日志绝对路径、实际文件大小、压缩格式、附属目录，以及各类产物的文件数、大小与目录。`local://` 对应 `plans/`，`artifact://artifacts/` 对应 `artifacts/`（面向用户的可写会话工件），`artifact://outputs/` 对应 `outputs/`（工具截断输出与网页抓取快照），`artifact://jobs/` 对应 `jobs/`，`artifact://browser/` 对应 `browser/`（存在时列出）；压缩数据和插件状态存在时列出。自身、子会话持久数据和临时缓存分开计数，不跟随符号链接，不解压日志计算大小；未落盘或统计不完整会明确标注。
 
 两个接口分别为 `session/debug_info` 和 `session/inspect`，参数均为 `session_id`，返回包含本地化纯文本 `text` 与结构化统计/元数据的结果。TUI/CLI 直接输出 `text`，Web 在滚动区按结构化视图渲染本地 Note；不调用模型、不追加会话日志、不进入模型上下文。详细执行过程需要时直接读取会话文件分析。
 
@@ -140,19 +140,19 @@ TUI/Web 将同次读取的长行省略合并为一条可展开摘要；父调用
 
 Explorer 沿用工具拒绝列表：禁用 `edit`、`write`、`spawn_agent`、`stop_agent`、`wait_agent`、`plan`、`exit_plan`、`clm_context`、`ask`，保留 shell、MCP 与插件工具用于调查，仍受原有引擎、模式和会话权限约束。角色提示要求禁止任何工作区写入，返回调查结论与文件行号证据；这不是额外的 shell/MCP 只读沙盒。原生调用与 PTC 嵌套调用使用同一角色工具策略。
 
-子代理从任务文本开始，不复制父 transcript；任务保留为用户消息，不再提升成能覆盖角色约束的系统指令。固定角色的系统提示与工具策略在创建时冻结，父／兄弟名册作为尾部提醒注入。Fusion 仍保留原有专用 lead/sidekick 通道；workflow 动态 actor 通过内部入口创建，不加入普通角色目录。
+子代理从任务文本开始，不复制父 transcript；任务保留为用户消息，不再提升成能覆盖角色约束的系统指令。固定角色的系统提示与工具策略在创建时冻结，父／兄弟名册作为尾部提醒注入。Fusion 仍保留原有专用 lead/sidekick 通道。
 
-父代理给出完整任务后继续独立工作或等待交付，后续消息仅用于必要澄清或解除阻塞。`message_agent.target` 接受代理 ID、`"parent"` 或 `"all"`；运行中消息在安全边界排队注入，不取消当前请求，空闲固定角色可被唤醒。每个目标返回 `injected`／`woken`／`failed` 回执。`wait_agent` 默认等待 180 秒，结果自动通知，窗口超时不构成取消理由。workflow actor 的任务消息限于所属 run 的 driver 或同一 run 的 actor。
+父代理给出完整任务后继续独立工作或等待交付，后续消息仅用于必要澄清或解除阻塞。`message_agent.target` 接受代理 ID、`"parent"` 或 `"all"`；运行中消息在安全边界排队注入，不取消当前请求，空闲固定角色可被唤醒。每个目标返回 `injected`／`woken`／`failed` 回执。`wait_agent` 默认等待 180 秒，结果自动通知，窗口超时不构成取消理由。
 
 子代理用 `yield {report}` 交付最终结果并结束本轮；缺失时最多提醒三次，仍未交付则回退到最后一条 assistant 消息。结果在子代理进入终态时自动作为 notice 投进父会话，父模型下一轮即可看到预览（正文上限 500 字符，超出提示用 `wait_agent` 取全文）。
 
-子代理使用持久子会话 transcript；core 重启后历史条目显示 `idle`，固定角色可继续通过 `message_agent` 交互。workflow actor 的执行权属于所属会话的活动 run，结束后不能通过 `session/prompt`、`session/retry` 或普通 `agent/message` 独立恢复，应使用 workflow 的 resume/amend。TUI `/agents`（`Ctrl+N`）唤出子代理侧栏，点击卡片聚焦子会话、`Esc` 或双击 `←` 返回主会话、`Ctrl+S` 停止聚焦中的代理；REPL 只提供列表。Web 手动创建入口必须选择服务器返回的固定角色，目录为空时禁用。
+子代理使用持久子会话 transcript；core 重启后历史条目显示 `idle`，固定角色可继续通过 `message_agent` 交互。TUI `/agents`（`Ctrl+N`）唤出子代理侧栏，点击卡片聚焦子会话、`Esc` 或双击 `←` 返回主会话、`Ctrl+S` 停止聚焦中的代理；REPL 只提供列表。Web 手动创建入口必须选择服务器返回的固定角色，目录为空时禁用。
 
 子代理的 transcript 与 sidecar 落在**父会话的 sidecar 目录里**（`<会话目录>/<父会话 ID>/<时间戳>_<子会话 ID>.jsonl`），因此代理树与目录树同构：内部会话发现（`known`）与按 ID 查找（`find`）会穿过会话目录发现子代理，对外全局会话列表（`session/list`）与搜索（`session/search`）则过滤掉子代理、只返回顶层会话；删除父会话一并删除整棵子树。兄弟会话目录（`jobs`／`artifacts`／`plans`／`compaction`）里的文件不算会话。
 
 子代理的正文契约与运行时纪律分两层：`<subagent>` 块声明身份（你是子代理、父代理接收你的最终结果）、交付方式（`yield` 或任务不可能）与通信纪律（`message_agent` 只用于提问、阻塞与决策，进度和完成报告一律走 `yield`）；父／兄弟名册作为尾部提醒每轮注入，兄弟状态变化不会让系统前缀缓存失效。
 
-“子代理”身份由会话头的 `parent_session_id` 确定，普通固定角色、Fusion sidekick 与 workflow actor 均经过统一子会话创建层。消息回退分叉与审批计划的新会话执行不是子代理：它们没有父链接，只记录 `forked_from`，模型侧仍是普通会话，没有子代理契约、名册或 `yield`。
+“子代理”身份由会话头的 `parent_session_id` 确定，普通固定角色与 Fusion sidekick 均经过统一子会话创建层。消息回退分叉与审批计划的新会话执行不是子代理：它们没有父链接，只记录 `forked_from`，模型侧仍是普通会话，没有子代理契约、名册或 `yield`。
 
 ### Web 抓取
 
@@ -254,9 +254,9 @@ cargo run -p moc-cli -- --resume SESSION_ID
 - `Core::new(CoreConfig)` 加载配置并建立会话目录，返回 `Arc<Core>`；允许尚未配置模型，以便前端完成首次引导，创建会话时再要求可用主模型。
 - `Core::new_with_sandbox_support(CoreConfig, SandboxSupport)` 用于测试或嵌入方注入沙盒能力；`Core::sandbox_support()` 返回当前平台可用模式。
 - `CoreConfig` 包含 `home`、`cwd`、`overlays`、`session_dir` 与可注入的 `moc_llm::Client`。
-- 将 `Core` 交给 `moc_protocol::Server`（协议 `2.0`），通过 `session/attach` / `session/detach` 订阅会话事件与冻结快照，通过 `session/interaction_reply` 原子结算授权、提问与工作流审批，通过 `session/status_updated` 推送工作区运行态摘要，通过 `client/update_capabilities` 动态同步客户端能力。
-- Core 托管提示、重试、手动命令、旁路问答、工作流与 `/compact-skills` 的执行生命周期；单个前端连接断开仅注销其订阅，不取消正在运行的 Core 操作；慢订阅溢出时仅向该订阅发送 `session/subscription_lagged` 并注销，不阻塞执行或影响兄弟订阅者。
-- 前端退出时调用 `Core::shutdown().await`，等待全部运行中操作与活跃工作流收尾持久化并回收后台进程。
+- 将 `Core` 交给 `moc_protocol::Server`（协议 `2.0`），通过 `session/attach` / `session/detach` 订阅会话事件与冻结快照，通过 `session/interaction_reply` 原子结算授权与提问，通过 `session/status_updated` 推送工作区运行态摘要，通过 `client/update_capabilities` 动态同步客户端能力。
+- Core 托管提示、重试、手动命令、旁路问答与 `/compact-skills` 的执行生命周期；单个前端连接断开仅注销其订阅，不取消正在运行的 Core 操作；慢订阅溢出时仅向该订阅发送 `session/subscription_lagged` 并注销，不阻塞执行或影响兄弟订阅者。
+- 前端退出时调用 `Core::shutdown().await`，等待全部运行中操作收尾持久化并回收后台进程。
 - `resolve_models` 提供配置中的模型列表，不进行网络探测。
 
 ## 行为与安全边界

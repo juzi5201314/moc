@@ -20,7 +20,6 @@ moc-protocol = { path = "../moc-protocol" }
 moc-ptc-protocol = { path = "../moc-ptc-protocol" }
 moc-shared.workspace = true
 moc-tok.workspace = true
-moc-workflow-compile.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
@@ -44,7 +43,6 @@ serde_yaml.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
-sha2.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
 tracing.workspace = true

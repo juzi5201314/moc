@@ -237,8 +237,6 @@ enum Field {
     SubjectLine,
     Command,
     Code,
-    ScriptBody,
-    BodyField,
     Content,
     Report,
     Message,
@@ -305,8 +303,6 @@ pub(super) struct JsonPreview {
     subject: ClosedField,
     command: LineBuffer,
     code: LineBuffer,
-    script_body: LineBuffer,
-    body_field: LineBuffer,
     content: LineBuffer,
     report: LineBuffer,
     message: LineBuffer,
@@ -353,8 +349,6 @@ impl JsonPreview {
             subject: ClosedField::default(),
             command: LineBuffer::default(),
             code: LineBuffer::default(),
-            script_body: LineBuffer::default(),
-            body_field: LineBuffer::default(),
             content: LineBuffer::default(),
             report: LineBuffer::default(),
             message: LineBuffer::default(),
@@ -517,8 +511,6 @@ impl JsonPreview {
                 "description" => Field::Description,
                 "command" => Field::Command,
                 "code" => Field::Code,
-                "script" => Field::ScriptBody,
-                "body" => Field::BodyField,
                 "content" => Field::Content,
                 "report" => Field::Report,
                 "op" => {
@@ -605,8 +597,6 @@ impl JsonPreview {
                     self.script = Some(Box::new(ScriptPreview::default()));
                 }
             }
-            Field::ScriptBody => self.script_body.begin(),
-            Field::BodyField => self.body_field.begin(),
             Field::Content => self.content.begin(),
             Field::Report => self.report.begin(),
             Field::Message => {
@@ -706,8 +696,6 @@ impl JsonPreview {
             Field::SubjectListItem => self.subject.commit_append(" ", META_BYTES),
             Field::Command => self.command.commit(),
             Field::Code => self.code.commit(),
-            Field::ScriptBody => self.script_body.commit(),
-            Field::BodyField => self.body_field.commit(),
             Field::Content => self.content.commit(),
             Field::Report => self.report.commit(),
             Field::Message => {
@@ -809,8 +797,6 @@ impl JsonPreview {
                     script.push_char(c);
                 }
             }
-            Field::ScriptBody => self.script_body.push(c),
-            Field::BodyField => self.body_field.push(c),
             Field::Content => self.content.push(c),
             Field::Report => self.report.push(c),
             Field::Message => {
@@ -1196,10 +1182,7 @@ impl JsonPreview {
             | "plan"
             | "browser_snapshot"
             | "browser_screenshot"
-            | "browser_pause_for_user"
-            | "create_workflow"
-            | "amend_workflow"
-            | "fill_workflow_hole" => Self::pick_field(&[&self.subject, &self.path, &self.cwd]),
+            | "browser_pause_for_user" => Self::pick_field(&[&self.subject, &self.path, &self.cwd]),
             _ => Self::pick_field(&[&self.path, &self.subject, &self.cwd]),
         };
         let target = if name == "todo" {
@@ -1218,21 +1201,6 @@ impl JsonPreview {
                 self.code.joined(),
                 Some("javascript".into()),
                 self.code.truncated,
-            ),
-            "eval_workflow_snippet" => (
-                self.code.joined(),
-                Some("typescript".into()),
-                self.code.truncated,
-            ),
-            "create_workflow" | "amend_workflow" => (
-                self.script_body.joined(),
-                Some("typescript".into()),
-                self.script_body.truncated,
-            ),
-            "fill_workflow_hole" => (
-                self.body_field.joined(),
-                Some("typescript".into()),
-                self.body_field.truncated,
             ),
             "write" => (self.content.joined(), None, self.content.truncated),
             "edit" => (String::new(), None, false),

@@ -14,7 +14,7 @@ use crate::error::CoreError;
 
 /// 冷扫描单条会话的可缓存元信息。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct CachedListing {
+pub(in crate::session) struct CachedListing {
     pub info: SessionInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_finish_reason: Option<FinishReason>,
@@ -22,6 +22,8 @@ pub(super) struct CachedListing {
     pub suspend_reason: Option<SuspendReasonKind>,
     #[serde(default)]
     pub has_message: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired_actor: bool,
 }
 
 pub(super) async fn read_session_info(
@@ -40,6 +42,7 @@ fn read_session_info_sync(path: &Path) -> Result<Option<(CachedListing, bool)>, 
         header_seen: false,
         skip: false,
         has_message: false,
+        retired_actor: false,
         last_finish_reason: None,
         suspend_reason: None,
         pending: Pending::default(),
@@ -53,6 +56,7 @@ fn read_session_info_sync(path: &Path) -> Result<Option<(CachedListing, bool)>, 
                 last_finish_reason: listing.last_finish_reason,
                 suspend_reason: listing.suspend_reason,
                 has_message: listing.has_message,
+                retired_actor: listing.retired_actor,
             },
             listing.has_message,
         )
@@ -105,6 +109,7 @@ struct MessageMeta {
 struct Pending {
     header_seen: bool,
     header: Option<SessionInfo>,
+    retired_actor: bool,
     skip: bool,
     has_message: bool,
     updated_at_ms: Option<u64>,
@@ -128,6 +133,7 @@ struct Listing<'path> {
     header_seen: bool,
     skip: bool,
     has_message: bool,
+    retired_actor: bool,
     last_finish_reason: Option<FinishReason>,
     suspend_reason: Option<SuspendReasonKind>,
     pending: Pending,
@@ -141,6 +147,8 @@ impl LineVisitor for Listing<'_> {
             let header: Entry = serde_json::from_slice(line)
                 .map_err(|error| CoreError::Session(format!("{}：{error}", self.path.display())))?;
             self.pending.header = header.session_info(None);
+            self.pending.retired_actor =
+                matches!(header, Entry::Header { agent: Some(agent), .. } if agent.retired_actor());
             self.pending.skip = self.pending.header.is_none();
             return Ok(());
         }
@@ -257,6 +265,7 @@ impl LineVisitor for Listing<'_> {
         if pending.header_seen {
             self.header_seen = true;
             self.info = pending.header;
+            self.retired_actor = pending.retired_actor;
             self.skip = pending.skip;
         }
         self.has_message |= pending.has_message;

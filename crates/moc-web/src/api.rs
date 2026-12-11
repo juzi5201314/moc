@@ -46,7 +46,7 @@ pub struct FeatureRow {
     pub enabled: bool,
     pub context_tokens: Option<u32>,
     pub summary: &'static str,
-    /// 开关来源：`[features] <key>` 或既有配置路径（如 `workflow.enabled`）。
+    /// 开关来源：`[features] <key>` 或既有配置路径（如 `tools.browser.enabled`）。
     pub toggle: String,
 }
 
@@ -234,7 +234,6 @@ mod tests {
         let rows = json["features"].as_array().expect("数组");
         assert_eq!(rows.len(), FEATURES.len());
         assert!(json.to_string().contains("\"contextTokens\""));
-        assert!(json.to_string().contains("workflow.enabled"));
         assert!(json.to_string().contains("tools.browser.enabled"));
     }
 }

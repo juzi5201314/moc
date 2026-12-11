@@ -9,7 +9,7 @@ export.param.path.default = { zh = "保存到默认路径并自动下载 Markdow
 session.desc = { zh = "查看当前 session 身份、文件路径与分类存储大小", en = "Show current session identity, file path, and per-category storage size" }
 new.desc = { zh = "新建 session", en = "Start a new session" }
 resume.desc = { zh = "搜索并切换到历史 session", en = "Search and switch to a previous session" }
-pause.desc = { zh = "暂停当前 session、子代理与 workflow，保留进度供 /retry 或 Resume 恢复", en = "Pause this session, its subagents, and workflows; preserve progress for /retry or Resume" }
+pause.desc = { zh = "暂停当前 session 及其子代理，保留进度供 /retry 或 Resume 恢复", en = "Pause this session and its subagents; preserve progress for /retry or Resume" }
 close.desc = { zh = "关闭当前 session 并释放编辑锁", en = "Close the current session and release the edit lock" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
 plan.desc = { zh = "进入或退出 plan 模式，可附带提示", en = "Enter or exit plan mode, optionally with a prompt" }
@@ -70,12 +70,6 @@ usage.desc = { zh = "查看本 session 的 token 与费用统计", en = "Show to
 settings.desc = { zh = "打开设置面板", en = "Open settings" }
 agents.desc = { zh = "查看当前 session 的 subagent 状态", en = "List subagents in this session" }
 jobs.desc = { zh = "查看和管理后台任务", en = "View and manage background jobs" }
-workflow.usage = { zh = "[instruction]", en = "[instruction]" }
-workflow.desc = { zh = "开启 workflow，可附带执行指令", en = "Activate workflow, optionally with instructions" }
-workflow.param.instruction.desc = { zh = "开启 workflow 后立即作为首条消息发送的执行指令", en = "Optional instruction sent immediately after activating workflow" }
-workflow.param.instruction.placeholder = { zh = "输入首条执行指令（可选）…", en = "Initial workflow instruction (optional)..." }
-workflow.param.instruction.default = { zh = "仅开启 workflow 模式", en = "Activate workflow mode without sending a prompt" }
-workflows.desc = { zh = "查看 workflow 运行记录", en = "List workflow runs" }
 mcp.desc = { zh = "查看 MCP 服务状态或手动重连", en = "Inspect MCP server status or reconnect" }
 mcp.param.action.desc = { zh = "查看 MCP 服务状态或触发重连", en = "Inspect MCP server status or trigger reconnection" }
 mcp.param.action.default = { zh = "打开 MCP 服务状态面板", en = "Open the MCP status popover" }

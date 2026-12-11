@@ -1,5 +1,5 @@
 // 面板标签的跨 store 协调动作：关闭前脏文件检查、终端 PTY 生命周期联动、
-// Workflow / Subagent 标签打开与 Ctrl+` 快捷键调度。
+// Subagent 标签打开与 Ctrl+` 快捷键调度。
 // 独立成模块以保持 panel.ts 对业务 store 的零依赖。
 
 import { toast } from "sonner";
@@ -19,7 +19,6 @@ import { useSessions } from "./sessions";
 import { closeTerminal, refreshTerminals, spawnTerminal, useTerminals } from "./terminal";
 import { useTranscript } from "./transcript";
 import { pushSubagentFocus, replaceSubagentFocusTop, useUi } from "./ui";
-import { openWorkflowRun, setWorkflowRunList, workflowRuns } from "./workflow";
 
 function sessionCwd(sessionId: string): string | undefined {
   if (sessionId === "draft-session") return useSessions.getState().draftSession?.cwd;
@@ -201,24 +200,6 @@ export async function toggleTerminalShortcut(sessionId: string): Promise<void> {
     return;
   }
   await openNewTerminalTab(sessionId, cwd);
-}
-
-/** 打开 Workflow 运行列表标签并刷新列表。 */
-export function openWorkflowRunsTab(sessionId: string, group?: GroupId): void {
-  usePanel.getState().openTab(sessionId, { kind: "workflows" }, { group, preview: false });
-  if (sessionId === "draft-session") return;
-  void workflowRuns(sessionId)
-    .then((runs) => setWorkflowRunList(sessionId, runs))
-    .catch((error) => toast.error(t("slash.runs_failed", { error: String(error) })));
-}
-
-/** 打开指定 Workflow 运行详情标签并拉取快照。 */
-export function openWorkflowRunTab(sessionId: string, runId: string, preview = false): void {
-  usePanel.getState().openTab(sessionId, { kind: "workflow", runId }, { preview });
-  if (sessionId === "draft-session") return;
-  void openWorkflowRun(sessionId, runId).catch((error) =>
-    toast.error(t("wfr.act_failed", { label: t("wfr.open"), error: String(error) })),
-  );
 }
 
 /** 在检查面板以标签打开子代理视图。 */

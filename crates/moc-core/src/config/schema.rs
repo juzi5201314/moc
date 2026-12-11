@@ -30,14 +30,13 @@ pub(super) struct ConfigDocument {
     pub plugins: PluginsConfig,
     pub web_fetch: WebFetchConfig,
     pub agents: AgentsConfig,
-    pub workflow: WorkflowConfig,
     pub features: FeaturesConfig,
 }
 
 /// `[features]` 段：特性注册表自有开关的覆盖值；键=bool。
 ///
 /// 只接受 [`moc_protocol::features::features_owned_keys`] 列出的键（当前
-/// `clm`、`ptc`）；挂在已有配置段上的 flag（如 `workflow.enabled`）须回到
+/// `clm`、`ptc`）；挂在已有配置段上的 flag（如 `tools.browser.enabled`）须回到
 /// 原段配置，在 `[features]` 里写会被校验拒绝并指向正确路径。
 pub type FeaturesConfig = BTreeMap<String, bool>;
 
@@ -68,37 +67,6 @@ pub(super) fn validate_features(features: &FeaturesConfig) -> Result<(), CoreErr
         }
     }
     Ok(())
-}
-
-/// `[workflow]` 段：动态 workflow 开关与上限。
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WorkflowConfig {
-    /// 总开关；false 时 `/workflow` 与 `session/workflow_activate` 报明确错误。
-    pub enabled: bool,
-    /// 在飞 ask 上限的天花板（create_workflow.max_concurrency 钳到 [1, 该值]）。
-    pub max_concurrency_ceiling: usize,
-    /// world.run 默认超时（毫秒，opts.timeoutMs 覆盖）。
-    pub world_run_timeout_ms: u64,
-    /// files.read 单文件上限。
-    pub file_read_bytes: usize,
-    /// 单条 log 上限。
-    pub log_bytes: usize,
-    /// schema 修复重试上限（ask 结构化交付不合规时）。
-    pub ask_max_repairs: u32,
-}
-
-impl Default for WorkflowConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            max_concurrency_ceiling: 16,
-            world_run_timeout_ms: 300_000,
-            file_read_bytes: 1 << 20,
-            log_bytes: 8 * 1024,
-            ask_max_repairs: 3,
-        }
-    }
 }
 
 /// `[agents]` 段：子代理委托约束与自动恢复配置。

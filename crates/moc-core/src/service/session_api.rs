@@ -324,7 +324,7 @@ pub(super) async fn session_attach(
         core.inner.warm_mcp(std::path::Path::new(&cwd)).await;
     }
 
-    // 锁外采集不与 transcript 严格绑定的辅态（jobs / agents / workflows / skills_compact）。
+    // 锁外采集不与 transcript 严格绑定的辅态（jobs / agents / skills_compact）。
     let jobs = runtime.jobs.list();
     let mut job_outputs = BTreeMap::new();
     for job in &jobs {
@@ -338,17 +338,6 @@ pub(super) async fn session_attach(
     let agents = crate::agents::list_agents_only(&core.inner, &params.session_id)
         .await
         .unwrap_or_default();
-    let (workflow_runs, active_workflows) = if let Some(wf) = runtime.workflows.get() {
-        (wf.list(), wf.active_snapshots())
-    } else {
-        let activated = record.state.lock().await.workflow_activated;
-        if activated {
-            let wf = super::workflow_manager(&core.inner, &record).await;
-            (wf.list(), wf.active_snapshots())
-        } else {
-            (Vec::new(), Vec::new())
-        }
-    };
     let skills_compact = core.inner.skills_compact.lock().clone();
 
     // 原子冻结边界（严格遵守锁序 `record.state -> hub.state`）：
@@ -451,46 +440,21 @@ pub(super) async fn session_attach(
         None
     };
 
-    let recoverable = if frozen_hub.active_operation.is_none()
-        && active_workflows.is_empty()
-        && !session_info.is_subagent()
-    {
+    let recoverable = if frozen_hub.active_operation.is_none() && !session_info.is_subagent() {
         let (prompt_suspended, goal_paused, last_suspend_reason, crash_prompt) =
             prompt_state_for_recovery;
         let (suspended_agents, first_agent_reason) =
             crate::agents::count_recoverable_descendants(&core.inner, &params.session_id).await;
-        let mut interrupted_workflows = 0u32;
-        let mut workflow_reason = None;
-        for run in &workflow_runs {
-            match run.status {
-                moc_protocol::WorkflowRunStatus::Stopped {
-                    reason: moc_protocol::WorkflowStopReason::Provider,
-                } => {
-                    interrupted_workflows = interrupted_workflows.saturating_add(1);
-                    workflow_reason = Some(moc_protocol::methods::SuspendReasonKind::Escalated);
-                }
-                moc_protocol::WorkflowRunStatus::Stopped {
-                    reason: moc_protocol::WorkflowStopReason::Interrupted,
-                } => {
-                    interrupted_workflows = interrupted_workflows.saturating_add(1);
-                    workflow_reason
-                        .get_or_insert(moc_protocol::methods::SuspendReasonKind::ProcessHibernate);
-                }
-                _ => {}
-            }
-        }
-        if prompt_suspended || suspended_agents > 0 || interrupted_workflows > 0 || goal_paused {
+        if prompt_suspended || suspended_agents > 0 || goal_paused {
             let reason = last_suspend_reason
                 .or_else(|| {
                     crash_prompt
                         .then_some(moc_protocol::methods::SuspendReasonKind::CrashInterrupted)
                 })
-                .or(first_agent_reason)
-                .or(workflow_reason);
+                .or(first_agent_reason);
             Some(moc_protocol::methods::RecoverableWorkSummary {
                 prompt_suspended,
                 suspended_agents,
-                interrupted_workflows,
                 active_goal: goal_paused,
                 reason,
             })
@@ -512,8 +476,6 @@ pub(super) async fn session_attach(
         jobs,
         job_outputs,
         agents,
-        workflow_runs,
-        active_workflows,
         skills_compact,
         recoverable,
     };
@@ -784,13 +746,6 @@ pub(super) async fn session_unload(
     // 而且这里会先杀掉提示正在用的后台任务。和其它修改类 RPC 一样，拿不到锁就返回 SESSION_BUSY。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let runtime = core.inner.runtime(&params.session_id).await;
-    if runtime
-        .workflows
-        .get()
-        .is_some_and(|workflows| workflows.has_active_runs())
-    {
-        return Err(session_busy_rpc());
-    }
     let state = record.state.lock().await.metadata();
     if let Some(host) =
         plugin_events::host_for(&core.inner, std::path::Path::new(&state.session.cwd)).await
@@ -805,9 +760,6 @@ pub(super) async fn session_unload(
             state.session.is_subagent(),
         );
         plugin_events::session_end(&host, &context, "unloaded").await;
-    }
-    if let Some(workflows) = runtime.workflows.get() {
-        workflows.shutdown().await;
     }
     runtime.jobs.kill_all().await;
     if !state.session.is_subagent() {
@@ -893,13 +845,6 @@ pub(super) async fn session_delete(
         .map_err(to_rpc)?;
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let runtime = core.inner.runtime(&params.session_id).await;
-    if runtime
-        .workflows
-        .get()
-        .is_some_and(|workflows| workflows.has_active_runs())
-    {
-        return Err(session_busy_rpc());
-    }
     core.inner
         .sessions
         .ensure_write_lease(&params.session_id, &record, "moc-core")
@@ -919,9 +864,6 @@ pub(super) async fn session_delete(
             state.session.is_subagent(),
         );
         plugin_events::session_end(&host, &context, "deleted").await;
-    }
-    if let Some(workflows) = runtime.workflows.get() {
-        workflows.shutdown().await;
     }
     runtime.jobs.kill_all().await;
     if !state.session.is_subagent() {

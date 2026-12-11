@@ -378,19 +378,10 @@ pub(super) fn summary_spans(
             }
             spans
         }
-        "bash" | "execute" | "browser_run" | "eval_workflow_snippet" => vec![styled(
+        "bash" | "execute" | "browser_run" => vec![styled(
             ui_description(args).unwrap_or_default().to_owned(),
             theme.gray_bright,
         )],
-        "create_workflow" | "amend_workflow" | "fill_workflow_hole" => {
-            let name = arg_str("name");
-            let text = if name.is_empty() {
-                ui_description(args).unwrap_or_default().to_owned()
-            } else {
-                name
-            };
-            vec![styled(text, theme.gray_bright)]
-        }
         "read" => {
             // 分页 footer 是真实交付的范围，优先于请求的 offset/limit；与 web readRange 同规则。
             let range = tool

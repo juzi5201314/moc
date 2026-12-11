@@ -406,7 +406,6 @@ async fn terminal_results_include_recorded_file_changes() {
                 profile: SpawnProfile::Sidekick {
                     model: "test/gpt-side".into(),
                 },
-                seed_entries: Vec::new(),
             },
         )
         .await

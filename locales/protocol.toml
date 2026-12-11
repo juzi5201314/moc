@@ -23,7 +23,6 @@ row = { zh = "  %{key} %{stage} %{state} %{cost} %{summary}（%{toggle}）", en 
 [features.item]
 clm = { zh = "CLM 实验引擎：由模型自主管理工作上下文", en = "CLM experimental engine: lets the model manage its working context" }
 ptc = { zh = "PTC 引擎：通过脚本批量调用工具，减少来回轮次", en = "PTC engine: runs scripts to batch tool calls in fewer turns" }
-workflow = { zh = "动态 workflow：以 TypeScript 编排多阶段协作", en = "Dynamic workflow: orchestrate multi-stage work with TypeScript" }
 plugins = { zh = "plugin 系统：扩展自定义工具、slash command、钩子与提示词", en = "Plugins: add custom tools, slash commands, hooks, and prompts" }
 mcp = { zh = "MCP 服务器：接入外部工具（mcp__*）", en = "MCP servers: connect external tools (mcp__*)" }
 skills = { zh = "skills 系统：自动发现 skill 目录并按需加载", en = "Skills: discover skill directories and load them on demand" }

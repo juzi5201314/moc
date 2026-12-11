@@ -70,10 +70,6 @@ pub(crate) struct SessionRuntime {
     pub sandbox_grants: Arc<RwLock<crate::sandbox::SandboxGrants>>,
     /// 会话级临时目录与 HOME overlay；runner 不可用时为空。
     pub sandbox_scratch: Option<Arc<crate::sandbox::SandboxScratch>>,
-    /// workflow run 管理器（激活后惰性建立）。
-    pub workflows: tokio::sync::OnceCell<Arc<crate::workflow::runtime::WorkflowManager>>,
-    /// workflow 向主会话投递了需要模型处理的通知（hole 打开、run 完成/报错）且尚未送达。
-    pub workflow_wake: AtomicBool,
     /// 最近一次在线 `control` 连接的能力快照，供离线后台续跑参考。
     pub last_control_caps: parking_lot::Mutex<Option<operation::ClientCapabilitySnapshot>>,
     /// 本轮以 `FINISH_SUSPENDED` 退出时的瞬态上下文，由 `agents::lifecycle::finish` 消费。
@@ -120,7 +116,7 @@ pub(crate) struct CoreInner {
     pub session_epochs: parking_lot::Mutex<HashMap<String, u64>>,
     /// Core 同步操作注册表（准入、取消、原子交接）。
     pub operations: Arc<operation::OperationRegistry>,
-    /// Core 统一待决交互协调器（ask / 权限确认 / workflow approval）。
+    /// Core 统一待决交互协调器（ask / 权限确认）。
     pub interactions: Arc<interactions::InteractionRegistry>,
     /// 进程级 `skills/compact` 当前/最近投影快照。
     pub skills_compact: parking_lot::Mutex<Option<SkillsCompactSnapshot>>,
@@ -253,33 +249,8 @@ mod session_api;
 mod session_config;
 mod skills_api;
 mod usage;
-mod workflow_api;
 
 mod protocol;
-
-/// 会话的 workflow 管理器（未激活也会惰性创建：run 查询与 stopped 列表不依赖激活位）。
-pub(crate) async fn workflow_manager(
-    inner: &Arc<CoreInner>,
-    record: &crate::session::SessionRecord,
-) -> Arc<crate::workflow::runtime::WorkflowManager> {
-    let session_id = record.state.lock().await.session.id.clone();
-    let runtime = inner.runtime(&session_id).await;
-    let manager = Arc::clone(
-        runtime
-            .workflows
-            .get_or_init(|| async {
-                crate::workflow::runtime::WorkflowManager::new(
-                    Arc::clone(inner),
-                    &session_id,
-                    record.paths.clone(),
-                )
-            })
-            .await,
-    );
-    // 只读查询可能已缓存管理器；每次访问都检查租约，取得写租约后补做一次孤儿标记。
-    manager.mark_orphans(record);
-    manager
-}
 
 /// load 系结果的 armed 补丁：`SessionTable` 读不到本进程 runtime，这里统一补；
 /// 冷加载会话没有 runtime 记录，armed 天然为 `false`（续跑不自行复活）。

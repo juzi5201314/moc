@@ -38,8 +38,6 @@ pub enum CommandId {
     Settings,
     Agents,
     Jobs,
-    Workflow,
-    Workflows,
     Mcp,
     Plugins,
     Features,
@@ -418,34 +416,6 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         flag: None,
     },
     CommandSpec {
-        id: CommandId::Workflow,
-        name: "workflow",
-        aliases: &[],
-        usage: "web.commands.workflow.usage",
-        description: "web.commands.workflow.desc",
-        group: CommandGroup::Agents,
-        needs_session: true,
-        available_during_task: false,
-        available_in_side: false,
-        hidden: false,
-        args: ArgCompletion::None,
-        flag: Some(FeatureFlag::Workflow),
-    },
-    CommandSpec {
-        id: CommandId::Workflows,
-        name: "workflows",
-        aliases: &[],
-        usage: "",
-        description: "web.commands.workflows.desc",
-        group: CommandGroup::Agents,
-        needs_session: true,
-        available_during_task: true,
-        available_in_side: true,
-        hidden: false,
-        args: ArgCompletion::None,
-        flag: Some(FeatureFlag::Workflow),
-    },
-    CommandSpec {
         id: CommandId::Mcp,
         name: "mcp",
         aliases: &[],
@@ -736,18 +706,6 @@ const BTW_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     dynamic: None,
 }];
 
-const WORKFLOW_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
-    name: "instruction",
-    kind: ParamKind::Text,
-    required: false,
-    accepts_text: false,
-    description: "web.commands.workflow.param.instruction.desc",
-    placeholder: "web.commands.workflow.param.instruction.placeholder",
-    default_behavior: "web.commands.workflow.param.instruction.default",
-    choices: &[],
-    dynamic: None,
-}];
-
 const MCP_RECONNECT_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     name: "server",
     kind: ParamKind::Dynamic,
@@ -805,7 +763,6 @@ fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
         CommandId::CompactSkills => COMPACT_SKILLS_PARAMS,
         CommandId::Compact => COMPACT_PARAMS,
         CommandId::Btw => BTW_PARAMS,
-        CommandId::Workflow => WORKFLOW_PARAMS,
         CommandId::Mcp => MCP_PARAMS,
         CommandId::Plugins => PLUGINS_PARAMS,
         _ => &[],
@@ -831,7 +788,7 @@ mod tests {
         assert!(json.contains("\"availableDuringTask\""));
         assert!(json.contains("\"group\":\"agents\""));
         // flag 展开成特性键名而不是 Rust 枚举名。
-        assert!(json.contains("\"flag\":\"workflow\""));
+        assert!(json.contains("\"flag\":\"mcp\""));
         assert!(json.contains("\"defaultBehavior\""));
         assert!(json.contains("\"acceptsText\":true"));
         assert!(json.contains("\"dynamic\":\"mcp_server\""));

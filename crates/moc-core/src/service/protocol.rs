@@ -5,7 +5,7 @@ use super::operation::{OperationContext, OperationGuard};
 use super::{
     Core, bash, browser_api, btw, config_api, context, debug_info, export, git, history, inspect,
     management, mcp_api, mode, plugin_api, prompt, resource_api, session_api, session_config,
-    usage, workflow_api,
+    usage,
 };
 use crate::compact;
 use crate::session::store::now_ms;
@@ -416,7 +416,6 @@ impl AgentService for Core {
                 task: params.task,
                 title: params.title,
                 profile: crate::agents::SpawnProfile::FixedRole(params.role),
-                seed_entries: Vec::new(),
             },
         )
         .await
@@ -857,8 +856,6 @@ impl AgentService for Core {
                         activity_kind: None,
                         retry_attempt: None,
                         retry_max_attempts: None,
-                        workflow_running: 0,
-                        workflow_errored: false,
                         last_outcome,
                         title: Some(session.title.clone()),
                         updated_at_ms: Some(session.updated_at_ms),
@@ -1080,81 +1077,6 @@ impl AgentService for Core {
         mode::plan_diff(&self.inner, params).await
     }
 
-    // —— workflow（§9）——
-
-    async fn session_workflow_activate(
-        &self,
-        ctx: RequestContext,
-        params: moc_protocol::SessionWorkflowActivateParams,
-    ) -> Result<SessionInfo, RpcError> {
-        self.inner
-            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        workflow_api::session_workflow_activate(self, ctx, params).await
-    }
-
-    async fn session_workflow_approve(
-        &self,
-        ctx: RequestContext,
-        params: moc_protocol::SessionWorkflowApproveParams,
-    ) -> Result<moc_protocol::WorkflowAck, RpcError> {
-        self.inner
-            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        workflow_api::session_workflow_approve(self, ctx, params).await
-    }
-
-    async fn session_workflow_runs(
-        &self,
-        _ctx: RequestContext,
-        params: moc_protocol::SessionWorkflowRunsParams,
-    ) -> Result<moc_protocol::SessionWorkflowRunsResult, RpcError> {
-        workflow_api::session_workflow_runs(self, _ctx, params).await
-    }
-
-    async fn session_workflow_run(
-        &self,
-        _ctx: RequestContext,
-        params: moc_protocol::SessionWorkflowRunParams,
-    ) -> Result<moc_protocol::WorkflowRunSnapshot, RpcError> {
-        workflow_api::session_workflow_run(self, _ctx, params).await
-    }
-
-    async fn session_workflow_stop(
-        &self,
-        ctx: RequestContext,
-        params: moc_protocol::SessionWorkflowRunParams,
-    ) -> Result<moc_protocol::WorkflowRunSummary, RpcError> {
-        self.inner
-            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        workflow_api::session_workflow_stop(self, ctx, params).await
-    }
-
-    async fn session_workflow_resume(
-        &self,
-        ctx: RequestContext,
-        params: moc_protocol::SessionWorkflowRunParams,
-    ) -> Result<moc_protocol::WorkflowRunSummary, RpcError> {
-        self.inner
-            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        workflow_api::session_workflow_resume(self, ctx, params).await
-    }
-
-    async fn session_workflow_set_role_model(
-        &self,
-        ctx: RequestContext,
-        params: moc_protocol::SessionWorkflowSetRoleModelParams,
-    ) -> Result<moc_protocol::WorkflowAck, RpcError> {
-        self.inner
-            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        workflow_api::session_workflow_set_role_model(self, ctx, params).await
-    }
-
-    async fn session_workflow_artifact(
-        &self,
-        _ctx: RequestContext,
-        params: moc_protocol::SessionWorkflowArtifactParams,
-    ) -> Result<moc_protocol::WorkflowArtifactResult, RpcError> {
-        workflow_api::session_workflow_artifact(self, _ctx, params).await
-    }
 
     async fn session_compact(
         &self,

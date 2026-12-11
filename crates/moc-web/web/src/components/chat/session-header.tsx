@@ -31,7 +31,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { WorkflowModeBadge } from "@/components/workflow/workflow-mode-badge";
 import { useT } from "@/lib/i18n";
 import { modelName } from "@/lib/models";
 import {
@@ -498,8 +497,6 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             }
           />
         </div>
-
-        {!isDraft && <WorkflowModeBadge sessionId={sessionId} />}
 
         <SessionSyncBadge sessionId={sessionId} />
 

@@ -962,7 +962,6 @@ async fn pause_shutdown_and_crash_preserve_deliverables_notices_and_resume_via_s
     let recoverable = snapshot.recoverable.expect("冷启动必须检测到可恢复摘要");
     assert!(!recoverable.prompt_suspended);
     assert_eq!(recoverable.suspended_agents, 3);
-    assert_eq!(recoverable.interrupted_workflows, 0);
 
     // 校验三种挂起原因准确区分。
     let listed = agents(&h, &parent).await;

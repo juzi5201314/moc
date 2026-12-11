@@ -40,7 +40,6 @@ pub mod system_prompt;
 mod tips;
 pub mod tools;
 pub mod webfetch;
-pub mod workflow;
 pub use service::{Core, CoreServer};
 
 pub use config::model::{ModelCapabilities, ResolvedModel, ThinkingLevel};

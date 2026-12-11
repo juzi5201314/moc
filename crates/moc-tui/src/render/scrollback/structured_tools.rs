@@ -335,7 +335,7 @@ pub(super) fn todo_tree_rows(
     rows
 }
 
-/// 代码类工具（`execute` / `browser_run` / workflow 脚本）完整档正文：带行号的高亮代码 + 可选 `result` 段。
+/// 代码类工具（`execute` / `browser_run`）完整档正文：带行号的高亮代码 + 可选 `result` 段。
 ///
 /// 预览态与落定态共用这组行构造函数，避免从流式预览切到执行态时版式跳变。
 pub(super) fn code_tool_rows(
@@ -440,9 +440,6 @@ pub(super) fn code_tool_rows(
 pub(super) fn code_arg_spec(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
         "execute" | "browser_run" => Some(("code", "javascript")),
-        "eval_workflow_snippet" => Some(("code", "typescript")),
-        "create_workflow" | "amend_workflow" => Some(("script", "typescript")),
-        "fill_workflow_hole" => Some(("body", "typescript")),
         _ => None,
     }
 }

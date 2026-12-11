@@ -72,18 +72,6 @@ describe("resolveSessionStatus", () => {
     expect(
       resolve({
         state: "waiting_interaction",
-        waiting_kind: "workflow_approval",
-        pending_interactions: 1,
-      }),
-    ).toMatchObject({
-      kind: "waiting_workflow_approval",
-      label: "Workflow approval",
-      category: "waiting",
-    });
-
-    expect(
-      resolve({
-        state: "waiting_interaction",
         waiting_kind: "ask",
         pending_interactions: 1,
       }),
@@ -174,12 +162,6 @@ describe("resolveSessionStatus", () => {
         activity_kind: "compacting",
       }),
     ).toMatchObject({ kind: "compacting", category: "running", label: "Compacting" });
-
-    expect(resolve({ state: "idle", workflow_running: 1 })).toMatchObject({
-      kind: "workflow_running",
-      category: "running",
-      label: "Workflow running",
-    });
 
     // 跨进程锁与聚合统计
     const locked = resolve(undefined, {

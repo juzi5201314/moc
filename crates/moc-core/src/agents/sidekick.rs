@@ -130,7 +130,6 @@ async fn spawn_sidekick(
             profile: SpawnProfile::Sidekick {
                 model: model.to_owned(),
             },
-            seed_entries: Vec::new(),
         },
     )
     .await

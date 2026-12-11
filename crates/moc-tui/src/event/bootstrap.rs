@@ -134,19 +134,17 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     match outcome {
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
-                let (pending, active_workflows, recoverable) = match attached.snapshot {
+                let (pending, recoverable) = match attached.snapshot {
                     SessionAttachSnapshotPayload::Inline { snapshot } => (
                         snapshot.pending_interactions,
-                        snapshot.active_workflows,
                         snapshot.recoverable,
                     ),
-                    SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), Vec::new(), None),
+                    SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None),
                 };
                 let _ = app.events.send(AppEvent::SessionAttached {
                     session_id: info.id.clone(),
                     subscription_id: attached.subscription_id.clone(),
                     pending_interactions: pending,
-                    active_workflows,
                     recoverable,
                 });
                 app.attached_sessions
@@ -201,19 +199,17 @@ pub(crate) async fn attach_and_notify(
     read_only: bool,
 ) -> Result<(), moc_protocol::RpcCallError> {
     let attached = attach_session(client, session_id, read_only).await?;
-    let (pending_interactions, active_workflows, recoverable) = match attached.snapshot {
+    let (pending_interactions, recoverable) = match attached.snapshot {
         SessionAttachSnapshotPayload::Inline { snapshot } => (
             snapshot.pending_interactions,
-            snapshot.active_workflows,
             snapshot.recoverable,
         ),
-        SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), Vec::new(), None),
+        SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None),
     };
     let _ = events.send(AppEvent::SessionAttached {
         session_id: session_id.to_owned(),
         subscription_id: attached.subscription_id,
         pending_interactions,
-        active_workflows,
         recoverable,
     });
     Ok(())

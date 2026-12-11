@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workflow-compile", "crates/moc-workspace-hack"]
+members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workspace-hack"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -67,8 +67,6 @@ moc-tok = { path = "crates/moc-tok" }
 moc-chart = { path = "crates/moc-chart" }
 # 前端与核心共用的轻量运行时基础库与宿主契约（打破前端与 moc-core 串行编译依赖）
 moc-shared = { path = "crates/moc-shared" }
-# 独立 workflow TS 静态分析与降级编译器（隔离 oxc_* 依赖）
-moc-workflow-compile = { path = "crates/moc-workflow-compile" }
 # 工作区内部特征统一占位库（零新外部依赖，消除切换 -p / build / test 的级联重编）
 moc-workspace-hack = { path = "crates/moc-workspace-hack" }
 # 图像编解码（moc-llm / moc-browser / moc-tui / moc-web 统一 feature 集合；AVIF 仅 moc-web 直接走 ravif，避免 rav1e 阻塞关键路径）

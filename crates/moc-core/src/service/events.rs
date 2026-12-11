@@ -18,7 +18,6 @@ use moc_protocol::methods::{
     SessionAttachMode, SessionOutcomeStatus, SessionRunState, SessionStatusSummary,
     SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
     SessionUpdate, SessionUpdateParams, SessionWaitingKind, SkillsCompactSnapshot, SkillsProgress,
-    WorkflowEvent, WorkflowRunStatus,
 };
 use parking_lot::Mutex;
 use tokio::sync::Notify;
@@ -146,8 +145,6 @@ struct StatusFingerprint {
     activity_kind: Option<SessionActivityKind>,
     retry_attempt: Option<u32>,
     retry_max_attempts: Option<u32>,
-    workflow_running: u32,
-    workflow_errored: bool,
     last_outcome: Option<SessionOutcomeStatus>,
     title: Option<String>,
 }
@@ -163,10 +160,6 @@ struct HubState {
     pending_plans: u32,
     /// 浏览器当前是否处于人工暂停等待态（`BrowserControlMode::WaitingForUser`）。
     browser_waiting: bool,
-    /// 活跃中的后台 workflow run ID 集合（Pending / Running）。
-    active_workflow_runs: HashMap<String, WorkflowRunStatus>,
-    /// 最近一次后台 workflow 是否报错结束；启动新 workflow 或新主操作时清除。
-    workflow_errored: bool,
     /// 磁盘回放得到的最近一次结束原因（内存尚未记录 `last_outcome` 时兜底）。
     persisted_finish_reason: Option<FinishReason>,
     title: Option<String>,
@@ -197,8 +190,6 @@ impl SessionEventHub {
                 pending_interactions: Vec::new(),
                 pending_plans: 0,
                 browser_waiting: false,
-                active_workflow_runs: HashMap::new(),
-                workflow_errored: false,
                 persisted_finish_reason: None,
                 title: None,
                 updated_at_ms: None,
@@ -463,8 +454,6 @@ impl SessionEventHub {
             guard.active_operation = None;
             guard.pending_interactions.clear();
             guard.browser_waiting = false;
-            guard.active_workflow_runs.clear();
-            guard.workflow_errored = false;
             guard.unloaded = true;
             if deleted {
                 guard.status_version = guard.status_version.saturating_add(1);
@@ -481,8 +470,6 @@ impl SessionEventHub {
                     activity_kind: None,
                     retry_attempt: None,
                     retry_max_attempts: None,
-                    workflow_running: 0,
-                    workflow_errored: false,
                     last_outcome: None,
                     title: guard.title.clone(),
                     updated_at_ms: Some(now_ms()),
@@ -565,7 +552,6 @@ fn waiting_kind_of(state: &HubState) -> Option<SessionWaitingKind> {
     let rank = |kind: SessionWaitingKind| -> u8 {
         match kind {
             SessionWaitingKind::Permission => 5,
-            SessionWaitingKind::WorkflowApproval => 4,
             SessionWaitingKind::Browser => 3,
             SessionWaitingKind::Ask => 2,
             SessionWaitingKind::Plan => 1,
@@ -579,9 +565,6 @@ fn waiting_kind_of(state: &HubState) -> Option<SessionWaitingKind> {
     for interaction in &state.pending_interactions {
         match &interaction.payload {
             InteractionPayload::Permission { .. } => consider(SessionWaitingKind::Permission),
-            InteractionPayload::WorkflowApproval { .. } => {
-                consider(SessionWaitingKind::WorkflowApproval);
-            }
             InteractionPayload::Ask { .. } => consider(SessionWaitingKind::Ask),
         }
     }
@@ -675,7 +658,6 @@ fn outcome_status_of(state: &HubState) -> Option<SessionOutcomeStatus> {
 }
 
 fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSummary {
-    let workflow_running = u32::try_from(state.active_workflow_runs.len()).unwrap_or(u32::MAX);
     let has_active_btw = state.btw_turns.iter().any(|turn| {
         matches!(
             turn.status,
@@ -683,7 +665,7 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
         )
     });
     let blocking_waiting = !state.pending_interactions.is_empty() || state.browser_waiting;
-    let is_running = state.active_operation.is_some() || has_active_btw || workflow_running > 0;
+    let is_running = state.active_operation.is_some() || has_active_btw;
     let run_state = if blocking_waiting {
         SessionRunState::WaitingInteraction
     } else if is_running {
@@ -707,8 +689,6 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
             }
         } else if has_active_btw {
             (Some(SessionActivityKind::Working), None, None)
-        } else if workflow_running > 0 {
-            (Some(SessionActivityKind::Workflow), None, None)
         } else {
             (None, None, None)
         };
@@ -729,8 +709,6 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
         activity_kind,
         retry_attempt,
         retry_max_attempts,
-        workflow_running,
-        workflow_errored: state.workflow_errored,
         last_outcome: outcome_status_of(state),
         title: state.title.clone(),
         updated_at_ms: state.updated_at_ms,
@@ -754,8 +732,6 @@ fn maybe_bump_status(
         activity_kind: summary_preview.activity_kind,
         retry_attempt: summary_preview.retry_attempt,
         retry_max_attempts: summary_preview.retry_max_attempts,
-        workflow_running: summary_preview.workflow_running,
-        workflow_errored: summary_preview.workflow_errored,
         last_outcome: summary_preview.last_outcome.clone(),
         title: summary_preview.title.clone(),
     };
@@ -783,7 +759,6 @@ fn apply_update_to_projection(
             started_at_ms,
         } => {
             if *kind != OperationKind::Btw {
-                state.workflow_errored = false;
                 state.last_outcome = None;
                 state.persisted_finish_reason = None;
                 state.active_operation = Some(LiveOperationSnapshot {
@@ -1186,23 +1161,6 @@ fn apply_update_to_projection(
             state.browser_waiting =
                 browser.active && browser.control_mode == BrowserControlMode::WaitingForUser;
         }
-        SessionUpdate::Workflow { run_id, event } => {
-            if let WorkflowEvent::RunStatus { status } = event {
-                match status {
-                    WorkflowRunStatus::Pending | WorkflowRunStatus::Running => {
-                        state.active_workflow_runs.insert(run_id.clone(), *status);
-                        state.workflow_errored = false;
-                    }
-                    WorkflowRunStatus::Errored => {
-                        state.active_workflow_runs.remove(run_id);
-                        state.workflow_errored = true;
-                    }
-                    WorkflowRunStatus::Completed | WorkflowRunStatus::Stopped { .. } => {
-                        state.active_workflow_runs.remove(run_id);
-                    }
-                }
-            }
-        }
         SessionUpdate::HistoryReset { .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.pending_text.clear();
@@ -1442,7 +1400,7 @@ mod tests {
     use moc_protocol::{
         BrowserControlMode, BrowserCursorState, BrowserStateSnapshot, InteractionPayload,
         InteractionResolution, OperationOutcomeSummary, PendingInteraction,
-        PermissionRequestParams, PlanInfo, PlanStatus, WorkflowEvent, WorkflowRunStatus,
+        PermissionRequestParams, PlanInfo, PlanStatus,
     };
 
     fn new_test_hub() -> (Arc<SessionEventHub>, Arc<Mutex<Vec<SessionStatusSummary>>>) {
@@ -1519,7 +1477,7 @@ mod tests {
     }
 
     #[test]
-    fn status_summary_projects_waiting_kinds_browser_retry_workflow_and_outcome() {
+    fn status_summary_projects_waiting_kinds_browser_retry_and_outcome() {
         let (hub, emitted) = new_test_hub();
 
         // 1. 持久化异常结束态在冷同步时可映射为 last_outcome
@@ -1651,7 +1609,6 @@ mod tests {
         );
         assert_eq!(hub.status_summary().unwrap().pending_plans, 1);
 
-        // 6. 解决权限与浏览器等待后，工作流运行与报错正确反映
         hub.publish(
             Some("op-1".into()),
             SessionUpdate::InteractionResolved {
@@ -1685,31 +1642,8 @@ mod tests {
                 },
             },
         );
-        hub.publish(
-            None,
-            SessionUpdate::Workflow {
-                run_id: "wf-1".into(),
-                event: WorkflowEvent::RunStatus {
-                    status: WorkflowRunStatus::Running,
-                },
-            },
-        );
-        assert_eq!(hub.status_summary().unwrap().workflow_running, 1);
-        assert!(!hub.status_summary().unwrap().workflow_errored);
 
-        hub.publish(
-            None,
-            SessionUpdate::Workflow {
-                run_id: "wf-1".into(),
-                event: WorkflowEvent::RunStatus {
-                    status: WorkflowRunStatus::Errored,
-                },
-            },
-        );
-        assert_eq!(hub.status_summary().unwrap().workflow_running, 0);
-        assert!(hub.status_summary().unwrap().workflow_errored);
-
-        // 7. 最终操作失败时写入 last_outcome 并广播给全局订阅者
+        // 6. 最终操作失败时写入 last_outcome 并广播给全局订阅者
         hub.publish(
             Some("op-1".into()),
             SessionUpdate::OperationFinished {

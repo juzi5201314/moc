@@ -10,7 +10,6 @@ import {
   ListChecksIcon,
   ListTodoIcon,
   MessagesSquareIcon,
-  NetworkIcon,
   PencilIcon,
   SquareTerminalIcon,
 } from "lucide-react";
@@ -22,7 +21,6 @@ import { relativeToCwd } from "@/components/panels/diff-file";
 import { ChangesTabView, DiffTabView } from "@/components/panels/diff-panel";
 import { BtwTab } from "@/components/panels/inspector-tabs";
 import { JobsPanel } from "@/components/panels/jobs-panel";
-import { WorkflowRunsPanel, WorkflowRunTabView } from "@/components/workflow/workflow-run-panel";
 import {
   artifactKindOf,
   findArtifactContextTitle,
@@ -42,7 +40,6 @@ import { sketchArtifactKey, useSketchArtifacts } from "@/store/sketch-artifacts"
 import { useTerminals } from "@/store/terminal";
 import { useTranscript } from "@/store/transcript";
 import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts";
-import { selectSessionWorkflow, useWorkflow } from "@/store/workflow";
 
 // 终端整页懒加载：xterm 依赖大，不进主包。
 const TerminalTabView = lazy(() =>
@@ -191,23 +188,6 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
     return Object.values(jobs).filter((job) => job.status === "running").length;
   });
 
-  // workflow 状态（按会话隔离）
-  const runId = ref.kind === "workflow" ? ref.runId : null;
-  const workflowRun = useWorkflow((state) =>
-    runId ? selectSessionWorkflow(state, sessionId).runs[runId] : undefined,
-  );
-  const workflowSummary = useWorkflow((state) =>
-    runId
-      ? selectSessionWorkflow(state, sessionId).runList.find((item) => item.run_id === runId)
-      : undefined,
-  );
-  const workflowsActive = useWorkflow((state) => {
-    if (ref.kind !== "workflows") return 0;
-    return Object.values(selectSessionWorkflow(state, sessionId).runs).filter(
-      (v) => v.status?.state === "running" || v.status?.state === "pending",
-    ).length;
-  });
-
   // agent 元信息
   const agentId = ref.kind === "agent" ? ref.agentId : null;
   const agentInfo = useTranscript((state) =>
@@ -346,34 +326,6 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
             </span>
           ) : undefined,
       };
-    case "workflows":
-      return {
-        icon: <NetworkIcon className="size-3.5 shrink-0" />,
-        title: t("wfr.nav_label"),
-        tooltip: t("wfr.runs_title"),
-        badge:
-          workflowsActive > 0 ? (
-            <span className="size-1.5 animate-pulse rounded-full bg-brand" />
-          ) : undefined,
-      };
-    case "workflow": {
-      const title = workflowRun?.title ?? workflowSummary?.title ?? ref.runId;
-      const state = workflowRun?.status?.state ?? workflowSummary?.status?.state;
-      const dot =
-        state === "running" || state === "pending"
-          ? "bg-brand animate-pulse"
-          : state === "completed"
-            ? "bg-success"
-            : state === "errored"
-              ? "bg-destructive"
-              : null;
-      return {
-        icon: <NetworkIcon className="size-3.5 shrink-0" />,
-        title,
-        tooltip: `${t("wfr.nav_label")} · ${title}`,
-        badge: dot ? <span className={`size-1.5 shrink-0 rounded-full ${dot}`} /> : undefined,
-      };
-    }
     case "agent": {
       const title = agentInfo?.title || agentViewTitle || ref.agentId;
       const status = agentInfo?.status;
@@ -428,16 +380,6 @@ export function TabContent({ sessionId, tab }: { sessionId: string; tab: PanelTa
       return <BtwTab key={sessionId} sessionId={sessionId} />;
     case "jobs":
       return <JobsPanel key={sessionId} sessionId={sessionId} />;
-    case "workflows":
-      return <WorkflowRunsPanel key={sessionId} sessionId={sessionId} />;
-    case "workflow":
-      return (
-        <WorkflowRunTabView
-          key={`${sessionId}:${ref.runId}`}
-          sessionId={sessionId}
-          runId={ref.runId}
-        />
-      );
     case "agent":
       return (
         <AgentTabView

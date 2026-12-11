@@ -60,7 +60,6 @@ pub mod skills;
 pub mod todo;
 pub mod update;
 pub mod web;
-pub mod workflow;
 pub mod workspace;
 
 use serde::{Deserialize, Serialize};
@@ -204,16 +203,6 @@ pub use web::{
     MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE, WebChatWidth, WebContextIndicator, WebDetailLevel,
     WebSketchStyle, WebState, WebStateDocument, WebStateGet, WebStateGetParams, WebStateSave,
     WebStateSaveParams, WebStateUpdated, WebSubmitAction, WebTheme,
-};
-pub use workflow::{
-    SessionWorkflowActivate, SessionWorkflowActivateParams, SessionWorkflowApprove,
-    SessionWorkflowApproveParams, SessionWorkflowArtifact, SessionWorkflowArtifactParams,
-    SessionWorkflowResume, SessionWorkflowRun, SessionWorkflowRunParams, SessionWorkflowRuns,
-    SessionWorkflowRunsParams, SessionWorkflowRunsResult, SessionWorkflowSetRoleModel,
-    SessionWorkflowSetRoleModelParams, SessionWorkflowStop, WorkflowAck, WorkflowApproval,
-    WorkflowApprovalDefaults, WorkflowApprovalKind, WorkflowArtifactResult, WorkflowDecision,
-    WorkflowEvent, WorkflowPhaseState, WorkflowRoleState, WorkflowRunSnapshot, WorkflowRunStatus,
-    WorkflowRunSummary, WorkflowStopReason,
 };
 pub use workspace::{
     GitBranchEntry, GitOperation, GitRemoteBranchEntry, GitSwitchBlockReason, GitSwitchDirtyPolicy,

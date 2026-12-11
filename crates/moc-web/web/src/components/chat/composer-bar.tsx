@@ -1806,13 +1806,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     {(() => {
                       const parts: string[] = [];
                       const suspendedAgents = recoverable.suspended_agents ?? 0;
-                      const interruptedWorkflows = recoverable.interrupted_workflows ?? 0;
                       if (recoverable.prompt_suspended) parts.push(t("cb.recoverable_turn"));
                       if (suspendedAgents > 0) {
                         parts.push(t("cb.recoverable_agents", { n: suspendedAgents }));
-                      }
-                      if (interruptedWorkflows > 0) {
-                        parts.push(t("cb.recoverable_workflows", { n: interruptedWorkflows }));
                       }
                       if (recoverable.active_goal) parts.push(t("cb.recoverable_goal"));
                       return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";

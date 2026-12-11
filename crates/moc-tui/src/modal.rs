@@ -314,14 +314,6 @@ pub enum ModelTarget {
         /// 字段标签，用作改动提示的前缀。
         label: String,
     },
-    /// workflow role 的模型选择：来源不同回写不同——审批窗写覆盖表，
-    /// run 面板调用 `session/workflow_set_role_model`。
-    WorkflowRole {
-        /// 目标标识：role_id 或 model() ref_id。
-        key: crate::workflow::FocusTarget,
-        /// 选择后还原的 modal 状态（装箱收窄：审批状态比常规 target 大）。
-        back: Box<crate::workflow::WorkflowRoleBack>,
-    },
 }
 
 /// Fusion 组合在详情卡内的编辑草稿：两侧各存一份带等级的 selector。
@@ -761,19 +753,6 @@ pub enum Modal {
         agents: Vec<moc_protocol::methods::AgentInfo>,
         picker: PickerState,
     },
-    /// workflow 审批：phase 分层图 + role 模型覆盖 + 命令集 + 脚本/差异。
-    WorkflowApproval {
-        state: Box<crate::workflow::WorkflowApprovalState>,
-    },
-    /// workflow run 列表（/workflows）：选中后打开 run 面板。
-    WorkflowRuns {
-        runs: Vec<moc_protocol::methods::WorkflowRunSummary>,
-        picker: PickerState,
-    },
-    /// workflow run 面板：实时着色图 + role 模型热改 + reports/artifacts/log/hole/停止。
-    WorkflowRun {
-        state: Box<crate::workflow::WorkflowRunState>,
-    },
     /// 进程资源监控（`/monitor`）：数据在渲染时从 `procstats` 环形缓冲现取，
     /// 模态本身无状态。
     Monitor,
@@ -850,19 +829,6 @@ impl Modal {
                 t!("tui.title.subagents_fmt", count = agents.len()).into_owned()
             }
             Modal::SwitchModel { .. } => t!("tui.title.switch_model").into_owned(),
-            Modal::WorkflowApproval { state } => match state.request.kind {
-                moc_protocol::methods::WorkflowApprovalKind::Amend => {
-                    t!("tui.title.wf_amend").into_owned()
-                }
-                moc_protocol::methods::WorkflowApprovalKind::HoleFill => {
-                    t!("tui.title.wf_hole").into_owned()
-                }
-                _ => t!("tui.title.wf_approval").into_owned(),
-            },
-            Modal::WorkflowRuns { .. } => t!("tui.title.wf_runs").into_owned(),
-            Modal::WorkflowRun { state } => {
-                t!("tui.title.wf_run_fmt", title = state.title.as_str()).into_owned()
-            }
             Modal::Monitor => t!("tui.title.monitor").into_owned(),
         }
     }
@@ -895,21 +861,6 @@ impl Modal {
                 crate::subagent::filtered_subagents(agents, &picker.query).len()
             }
             Modal::SwitchModel { .. } => 2,
-            Modal::WorkflowApproval { state } => state.rows(),
-            Modal::WorkflowRuns { runs, picker } => runs
-                .iter()
-                .filter(|run| {
-                    let query = picker.query.to_lowercase();
-                    run.run_id.to_lowercase().contains(&query)
-                        || run
-                            .title
-                            .as_deref()
-                            .unwrap_or_default()
-                            .to_lowercase()
-                            .contains(&query)
-                })
-                .count(),
-            Modal::WorkflowRun { state } => state.roles.len(),
             Modal::Monitor => 0,
         }
     }
@@ -958,12 +909,6 @@ impl Modal {
             Modal::SwitchModel { option, .. } => {
                 *option = (*option as i32 + delta).clamp(0, count as i32 - 1) as usize;
             }
-            Modal::WorkflowApproval { state } => {
-                state.focus = (state.focus as i32 + delta).clamp(0, count as i32 - 1) as usize;
-            }
-            Modal::WorkflowRun { state } => {
-                state.focus = (state.focus as i32 + delta).clamp(0, count as i32 - 1) as usize;
-            }
             Modal::Model { picker, detail, .. } => {
                 picker.selected = picker
                     .selected
@@ -973,7 +918,6 @@ impl Modal {
                 detail.pointer = None;
             }
             Modal::Sessions { picker, .. }
-            | Modal::WorkflowRuns { picker, .. }
             | Modal::Subagents { picker, .. } => {
                 picker.move_selection(delta, count, 8);
             }

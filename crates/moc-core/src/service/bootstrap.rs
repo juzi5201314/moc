@@ -274,16 +274,12 @@ impl Core {
         RpcError,
     > {
         let record = self.inner.sessions.get(session_id).await.map_err(to_rpc)?;
-        let (cwd, subagent, workflows_active) = {
+        let (cwd, subagent) = {
             let state = record.state.lock().await;
             let cwd = PathBuf::from(&state.session.cwd);
-            let config = self.inner.project_config(&cwd).map_err(to_rpc)?;
-            let workflows_active = crate::workflow::workflows_active(&state, &config.workflow);
-            (cwd, state.session.is_subagent(), workflows_active)
+            (cwd, state.session.is_subagent())
         };
-        let flags = self
-            .inner
-            .builtin_skill_flags(ctx, subagent, workflows_active);
+        let flags = self.inner.builtin_skill_flags(ctx, subagent);
         let skills = self.inner.session_skills(&cwd, flags).map_err(to_rpc)?;
         Ok((record, cwd, skills))
     }
@@ -481,9 +477,9 @@ impl Core {
         Ok(Arc::new(Self { inner }))
     }
 
-    /// 优雅休眠并等待所有提示、子代理与 workflow 落盘，终止后台进程组和 MCP 连接，释放运行时状态。
+    /// 优雅休眠并等待所有提示与子代理落盘，终止后台进程组和 MCP 连接，释放运行时状态。
     pub async fn shutdown(&self) {
-        // 先置进程级休眠标志再发 shutdown 取消：所有在途提示、子代理和 workflow 将按可恢复 `Suspended` 保存。
+        // 先置进程级休眠标志再发 shutdown 取消：所有在途提示与子代理将按可恢复 `Suspended` 保存。
         self.inner
             .hibernating
             .store(true, std::sync::atomic::Ordering::Release);
@@ -527,13 +523,6 @@ impl Core {
         for sid in &hubs {
             self.inner.interactions.cancel_all_for_session(sid);
         }
-        let runtimes_for_workflows: Vec<_> =
-            self.inner.runtimes.lock().await.values().cloned().collect();
-        for runtime in &runtimes_for_workflows {
-            if let Some(workflows) = runtime.workflows.get() {
-                workflows.shutdown().await;
-            }
-        }
         let mut agents = std::mem::take(&mut *self.inner.agent_tasks.lock().await);
         while let Some(result) = agents.join_next().await {
             if let Err(error) = result {
@@ -570,9 +559,6 @@ impl Core {
         }
         let runtimes: Vec<_> = self.inner.runtimes.lock().await.values().cloned().collect();
         for runtime in runtimes {
-            if let Some(workflows) = runtime.workflows.get() {
-                workflows.shutdown().await;
-            }
             runtime.jobs.kill_all().await;
         }
         for (sid, cmds) in running_jobs {

@@ -1,6 +1,6 @@
 // 会话级右侧工作台（Inspector）状态：统一标签模型、预览/固定语义、上下分屏、
 // Explorer 侧栏、最近关闭栈与按会话 localStorage 持久化。
-// 本 store 保持对 files/terminal/workflow 的零依赖，带副作用的打开/关闭由 panel-actions.ts 协调。
+// 本 store 保持对 files/terminal 的零依赖，带副作用的打开/关闭由 panel-actions.ts 协调。
 
 import { create } from "zustand";
 import type { FileTarget } from "@/lib/file-target";
@@ -16,8 +16,6 @@ export type TabRef =
   | { kind: "browser" }
   | { kind: "btw" }
   | { kind: "jobs" }
-  | { kind: "workflows" }
-  | { kind: "workflow"; runId: string }
   | { kind: "agent"; agentId: string };
 
 export type PanelTab = {
@@ -79,10 +77,6 @@ export function tabKey(ref: TabRef): string {
       return "btw";
     case "jobs":
       return "jobs";
-    case "workflows":
-      return "workflows";
-    case "workflow":
-      return `workflow:${ref.runId}`;
     case "agent":
       return `agent:${ref.agentId}`;
   }
@@ -269,15 +263,12 @@ function isValidRef(value: unknown): value is TabRef {
       return typeof raw.path === "string" && raw.path.length > 0;
     case "terminal":
       return typeof raw.ptyId === "number" && Number.isFinite(raw.ptyId);
-    case "workflow":
-      return typeof raw.runId === "string" && raw.runId.length > 0;
     case "agent":
       return typeof raw.agentId === "string" && raw.agentId.length > 0;
     case "changes":
     case "browser":
     case "btw":
     case "jobs":
-    case "workflows":
       return true;
     default:
       return false;

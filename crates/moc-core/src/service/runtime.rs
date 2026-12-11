@@ -49,8 +49,6 @@ impl SessionRuntime {
             grok_prefire: crate::compact::grok_build::prefire::PrefireState::default(),
             sandbox_grants: Arc::new(RwLock::new(crate::sandbox::SandboxGrants::default())),
             sandbox_scratch: scratch,
-            workflows: tokio::sync::OnceCell::new(),
-            workflow_wake: AtomicBool::new(false),
             last_control_caps: parking_lot::Mutex::new(None),
             pending_suspend: parking_lot::Mutex::new(None),
         }
@@ -66,12 +64,6 @@ impl SessionRuntime {
             }
             notified.await;
         }
-    }
-
-    /// 是否有后台结果（shell 任务或 workflow 通知）等待送达，且未被用户取消抑制。
-    pub(crate) fn wants_wake(&self) -> bool {
-        self.jobs.wants_wake()
-            || (!self.jobs.wake_suppressed() && self.workflow_wake.load(Ordering::Acquire))
     }
 }
 
@@ -129,7 +121,6 @@ impl CoreInner {
 /// 会话级按需注入的内置 skill 开关。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct BuiltinSkillFlags {
-    pub workflows: bool,
     pub web_widgets: bool,
     pub web_sketches: bool,
 }
@@ -799,7 +790,6 @@ impl CoreInner {
         let manager = self.project_mcp(&config.cwd).await?;
         let snapshot = manager.snapshot().await;
         let plugins = self.plugin_tools(&config.cwd).await;
-        let workflows_active = scope.workflows;
         let catalog = self
             .tools
             .catalog(&snapshot, manager, plugins, scope)
@@ -808,7 +798,6 @@ impl CoreInner {
             &catalog,
             engine,
             ask_supported,
-            workflows_active,
             config,
         )
         .unwrap_or_default())
@@ -900,15 +889,12 @@ impl CoreInner {
         Ok(index)
     }
 
-    /// 根据能力快照推导当前会话应注入的内置 skill 开关。
     pub(crate) fn builtin_skill_flags_for_caps(
         &self,
         caps: &ClientCapabilitySnapshot,
         subagent: bool,
-        workflows: bool,
     ) -> BuiltinSkillFlags {
         BuiltinSkillFlags {
-            workflows,
             web_widgets: self.effective_web_widgets_enabled(caps, subagent),
             web_sketches: self.effective_web_sketches_enabled(caps, subagent),
         }
@@ -919,14 +905,13 @@ impl CoreInner {
         &self,
         ctx: &RequestContext,
         subagent: bool,
-        workflows: bool,
     ) -> BuiltinSkillFlags {
         let caps =
             self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.builtin_skill_flags_for_caps(&caps, subagent, workflows)
+        self.builtin_skill_flags_for_caps(&caps, subagent)
     }
 
-    /// 会话级 skill 索引：按需注入内置 `workflow-authoring`、`generative-ui` 与 `vector-sketch`
+    /// 会话级 skill 索引：按需注入内置 `generative-ui` 与 `vector-sketch`
     ///（只在对应能力开启的会话出现；未开启原样返回——零泄漏）。
     pub(crate) fn session_skills(
         &self,
@@ -934,19 +919,16 @@ impl CoreInner {
         flags: BuiltinSkillFlags,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let index = self.project_skills(cwd)?;
-        if !flags.workflows && !flags.web_widgets && !flags.web_sketches {
+        if !flags.web_widgets && !flags.web_sketches {
             return Ok(index);
         }
         let config = self.project_config(cwd)?;
         let inject_widgets = flags.web_widgets && config.skills.enabled;
         let inject_sketches = flags.web_sketches && config.skills.enabled;
-        if !flags.workflows && !inject_widgets && !inject_sketches {
+        if !inject_widgets && !inject_sketches {
             return Ok(index);
         }
         let mut cloned = (*index).clone();
-        if flags.workflows {
-            crate::workflow::skill::inject(&mut cloned, &config.home);
-        }
         if inject_widgets {
             crate::skills::builtin::inject_generative_ui(&mut cloned, &config.home);
         }

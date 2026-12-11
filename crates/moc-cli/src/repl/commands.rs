@@ -103,14 +103,13 @@ pub(super) async fn run_command(
                 })
                 .await?;
             let any =
-                result.paused_prompt || result.paused_agents > 0 || result.paused_workflows > 0;
+                result.paused_prompt || result.paused_agents > 0;
             println!(
                 "{}",
                 if any {
                     t!(
                         "cli.cmd.paused",
-                        agents = result.paused_agents,
-                        workflows = result.paused_workflows
+                        agents = result.paused_agents
                     )
                 } else {
                     t!("cli.cmd.nothing_to_pause")

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sortSubagents } from "@/lib/subagents";
 import { createView } from "@/lib/transcript-model";
 import type { AgentInfo, SessionInfo } from "@/protocol/types";
@@ -24,6 +24,33 @@ afterEach(() => {
 });
 
 describe("panel store 核心不变量", () => {
+  it("恢复旧布局时跳过已移除的标签，并保留其它标签", async () => {
+    localStorage.setItem(
+      "moc-web-panel-v1",
+      JSON.stringify({
+        s1: {
+          open: true,
+          split: "vertical",
+          groups: {
+            primary: {
+              active: "workflows",
+              tabs: [{ ref: { kind: "jobs" } }, { ref: { kind: "workflows" } }],
+            },
+            secondary: {
+              active: "workflow:run_old",
+              tabs: [{ ref: { kind: "workflow", runId: "run_old" } }],
+            },
+          },
+        },
+      }),
+    );
+    vi.resetModules();
+    const { usePanel: reloaded } = await import("./panel");
+    const panel = selectSessionPanel(reloaded.getState(), "s1");
+    expect(panel.split).toBe("none");
+    expect(panel.groups.primary.tabs.map((tab) => tab.key)).toEqual(["jobs"]);
+    expect(panel.groups.primary.active).toBe("jobs");
+  });
   it("同组预览槽位唯一，新预览原地替换旧预览并返回被替换项，转正后不再被替换", () => {
     const s = "s1";
     const f1 = { kind: "file" as const, target: { kind: "fs" as const, path: "/w/a.ts" } };

@@ -195,7 +195,6 @@ pub(super) async fn run_prompt_locked(
     let skill_flags = inner.builtin_skill_flags_for_caps(
         &effective_caps,
         subagent,
-        state_snapshot.workflows_active(&project_config.workflow),
     );
     let skills = inner
         .session_skills(std::path::Path::new(&state_snapshot.session.cwd), skill_flags)
@@ -229,7 +228,6 @@ pub(super) async fn run_prompt_locked(
         &catalog,
         engine,
         ask_supported,
-        state_snapshot.workflows_active(&project_config.workflow),
         &project_config,
     )
     .unwrap_or_default();

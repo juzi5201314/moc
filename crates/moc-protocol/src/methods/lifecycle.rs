@@ -15,9 +15,6 @@ use super::permission::{PermissionRequestParams, PermissionResult};
 use super::session::{PlanPageParams, RedoPageParams, SessionInfo, SessionLoadPageResult};
 use super::skills::{SkillsCompactAction, SkillsCompactResult};
 use super::update::ToolPreviewContent;
-use super::workflow::{
-    WorkflowApproval, WorkflowDecision, WorkflowRunSnapshot, WorkflowRunSummary,
-};
 use crate::FinishReason;
 use crate::method::{ClientRequest, Method, ServerNotification};
 
@@ -265,7 +262,6 @@ pub struct SkillsCompactSnapshot {
 pub enum InteractionPayload {
     Ask { params: AskParams },
     Permission { params: PermissionRequestParams },
-    WorkflowApproval { approval: Box<WorkflowApproval> },
 }
 
 /// Core 持有的一条待处理用户交互记录。
@@ -290,7 +286,6 @@ pub struct PendingInteraction {
 pub enum InteractionAnswer {
     Ask { result: AskResult },
     Permission { result: PermissionResult },
-    WorkflowApproval { decision: WorkflowDecision },
 }
 
 /// 交互结算形态：区分正常作答、用户跳过/取消与前端能力不支持。
@@ -407,9 +402,6 @@ pub struct RecoverableWorkSummary {
     /// 可恢复挂起或崩溃中断的子代理数量。
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub suspended_agents: u32,
-    /// 可恢复中断的 workflow run 数量。
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub interrupted_workflows: u32,
     /// 是否存在处于活跃态但暂停续跑的会话目标。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub active_goal: bool,
@@ -441,10 +433,6 @@ pub struct SessionSnapshot {
     pub job_outputs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentInfo>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workflow_runs: Vec<WorkflowRunSummary>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub active_workflows: Vec<WorkflowRunSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_compact: Option<SkillsCompactSnapshot>,
     /// 挂起/中断后的可恢复工作摘要；无可恢复项或当前仍在运行时为 `None`。
@@ -535,13 +523,12 @@ pub enum SessionRunState {
     Deleted,
 }
 
-/// 会话当前阻塞等待人工处理的具体类别（优先级：`Permission > WorkflowApproval > Browser > Ask > Plan`）。
+/// 会话当前阻塞等待人工处理的具体类别（优先级：`Permission > Browser > Ask > Plan`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionWaitingKind {
     Permission,
-    WorkflowApproval,
     Browser,
     Ask,
     Plan,
@@ -555,7 +542,6 @@ pub enum SessionActivityKind {
     Working,
     Retrying,
     Compacting,
-    Workflow,
 }
 
 /// 最近一次主操作或冷扫描持久化的精简终态摘要（供侧栏感知失败、护栏停止与取消）。
@@ -601,7 +587,7 @@ pub struct SessionStatusSummary {
     /// 浏览器当前是否处于等待人工介入态（登录、验证码、2FA 等）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser_waiting: bool,
-    /// 运行态下的细分子阶段（重试中 / 压缩中 / 后台工作流 / 常规工作）。
+    /// 运行态下的细分子阶段（重试中 / 压缩中 / 常规工作）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_kind: Option<SessionActivityKind>,
     /// 自动重试时的当前尝试序号（1 起）。
@@ -610,12 +596,6 @@ pub struct SessionStatusSummary {
     /// 自动重试时的最大尝试次数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_max_attempts: Option<u32>,
-    /// 当前运行中的后台 workflow 数量。
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub workflow_running: u32,
-    /// 最近一次后台 workflow 是否以错误终态结束（启动新工作流或新操作时清除）。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub workflow_errored: bool,
     /// 最近一次已完成主操作或持久化回放的精简终态（失败/护栏停止/取消）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_outcome: Option<SessionOutcomeStatus>,

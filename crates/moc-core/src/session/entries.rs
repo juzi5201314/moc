@@ -226,7 +226,7 @@ pub enum Entry {
         at_ms: u64,
         active: bool,
     },
-    /// workflow 激活变化（`session/workflow_activate`）；resume 时据 entry 恢复工具面。
+    /// 旧版激活条目，仅为保留历史链路的身份与顺序；回放时不启用任何功能。
     WorkflowActivated {
         id: String,
         parent_id: Option<String>,
@@ -452,10 +452,6 @@ pub enum EntryPayload {
     PlanMode {
         active: bool,
     },
-    /// workflow 激活变化。
-    WorkflowActivated {
-        active: bool,
-    },
     /// 自主程度变化。
     AutonomyChange {
         autonomy: SessionAutonomy,
@@ -569,12 +565,12 @@ impl EntryPayload {
 ///
 /// spawn 时解析并快照进 header 的委托契约。
 ///
-/// 固定角色的定义在创建时冻结；workflow 动态角色额外绑定所属 run。
+/// 固定角色的定义在创建时冻结。
 /// 后续消息不能修改角色提示、模型选择规则或工具权限。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSessionMeta {
-    /// 固定角色名（含 Fusion sidekick）；workflow 动态角色无全局注册名。
+    /// 固定角色名（含 Fusion sidekick）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// preset 注入 `<subagent>` 块的系统提示片段。
@@ -586,12 +582,15 @@ pub struct AgentSessionMeta {
     /// `yield` 交付物必须满足的 JSON Schema；省略为自由文本交付。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<serde_json::Value>,
-    /// 动态角色所属 workflow run；不进入普通角色目录，不能脱离该 run 唤醒。
+    /// 旧版编排角色所属运行 ID。仅用于识别不可再执行的历史子会话。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_run: Option<String>,
 }
 
 impl AgentSessionMeta {
+    pub fn retired_actor(&self) -> bool {
+        self.workflow_run.is_some()
+    }
     /// 契约字段全空时不向会话头写入 agent。
     pub fn is_empty(&self) -> bool {
         self.preset.is_none()

@@ -55,7 +55,7 @@ pub struct AgentInfo {
     pub updated_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message: Option<String>,
-    /// 创建时固定的角色名；workflow 动态 actor 不注册为全局角色。
+    /// 创建时固定的角色名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// 处于 `Suspended` 状态时的结构化原因。
@@ -323,7 +323,7 @@ pub struct AgentWaitEntry {
     pub message: Option<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<FinishReason>,
-    /// workflow/Fusion 契约声明的结构化交付；自由文本角色为 `None`。
+    /// Fusion 契约声明的结构化交付；自由文本角色为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_result: Option<serde_json::Value>,
     /// 当前仍在执行的工具调用，包含并行调用。

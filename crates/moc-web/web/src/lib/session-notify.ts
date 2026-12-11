@@ -86,18 +86,6 @@ export function notifyStatusTransition(
     notifySessionAlert(session.id, t("notify.permission"), sessionTitle, "waiting:permission");
     return;
   }
-  if (
-    nextWaiting === "workflow_approval" &&
-    (prevWaiting !== "workflow_approval" || nextPendingInteractions > prevPendingInteractions)
-  ) {
-    notifySessionAlert(
-      session.id,
-      t("notify.workflow_approval"),
-      sessionTitle,
-      "waiting:workflow_approval",
-    );
-    return;
-  }
   if (nextWaiting === "browser" && !previous?.browser_waiting && current.browser_waiting) {
     notifySessionAlert(session.id, t("notify.browser"), sessionTitle, "waiting:browser");
     return;

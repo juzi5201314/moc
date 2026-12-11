@@ -28,7 +28,7 @@ const AGING_STEP_SECS: u64 = 10;
 /// 供应商请求调度优先级；数值越高越先出队。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RequestPriority {
-    /// 后台子代理与 workflow actor。
+    /// 后台子代理。
     Subagent = 0,
     /// 多轮收尾阶段的子代理或内部辅助请求（压缩、标题）。
     Finishing = 1,

@@ -870,7 +870,6 @@ fn feature_flags_follow_overrides_and_existing_sections() {
     let config = ResolvedConfig::load(&core_config(&home, &cwd, vec![])).expect("默认配置可解析");
     // 默认全开：自有键走注册表默认，已有段读各自 enabled。
     assert!(config.feature_enabled(FeatureFlag::Ptc));
-    assert!(config.feature_enabled(FeatureFlag::Workflow));
     assert!(config.feature_enabled(FeatureFlag::Browser));
     assert!(!config.feature_enabled(FeatureFlag::Report));
     assert!(
@@ -886,7 +885,7 @@ fn feature_flags_follow_overrides_and_existing_sections() {
             provider_config("literal")
         ),
     )
-    .expect("写覆盖配置");
+    .expect("写覆盖配置和旧版配置段");
     let config = ResolvedConfig::load(&core_config(&home, &cwd, vec![])).expect("覆盖配置可解析");
     assert!(!config.feature_enabled(FeatureFlag::Ptc));
     assert!(
@@ -899,7 +898,6 @@ fn feature_flags_follow_overrides_and_existing_sections() {
             .features
             .engine_available(moc_protocol::SessionEngine::Standard)
     );
-    assert!(!config.feature_enabled(FeatureFlag::Workflow));
     assert!(!config.feature_enabled(FeatureFlag::Browser));
     assert!(config.feature_enabled(FeatureFlag::Report));
     assert!(
@@ -925,19 +923,6 @@ fn feature_flags_reject_unknown_and_foreign_keys() {
     assert!(error.to_string().contains("features.bogus"));
 
     // 挂在已有配置段上的键在 [features] 里拒绝并指向正确路径。
-    fs::write(
-        home.join("config.toml"),
-        format!(
-            "{}\n[features]\nworkflow=false\n",
-            provider_config("literal")
-        ),
-    )
-    .expect("写配置");
-    let error = match ResolvedConfig::load(&core_config(&home, dir.path(), Vec::new())) {
-        Ok(_) => panic!("已有段的 features 键应报错"),
-        Err(error) => error,
-    };
-    assert!(error.to_string().contains("workflow.enabled"));
 
     fs::write(
         home.join("config.toml"),

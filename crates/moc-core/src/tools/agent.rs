@@ -192,7 +192,6 @@ impl Tool for SpawnAgentTool {
                     task,
                     title: item.title,
                     profile: crate::agents::SpawnProfile::FixedRole(item.role),
-                    seed_entries: Vec::new(),
                 };
                 match crate::agents::spawn(
                     std::sync::Arc::clone(&ctx.core),

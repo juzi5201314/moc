@@ -85,7 +85,6 @@ mcp_config_error = { zh = "⚠ MCP 配置异常：%{err}（输入 /mcp 查看）
 mcp_server_failed = { zh = "⚠ MCP `%{name}` 连接失败：%{err}（输入 /mcp 查看或 /mcp reconnect 重试）", en = "⚠ MCP `%{name}` failed to connect: %{err} (run /mcp or /mcp reconnect)" }
 recoverable_turn = { zh = "未完成回合", en = "interrupted turn" }
 recoverable_agents = { zh = "%{n} 个子代理", en = "%{n} subagents" }
-recoverable_workflows = { zh = "%{n} 个 workflow", en = "%{n} workflows" }
 recoverable_goal = { zh = "活跃目标", en = "active goal" }
 recoverable_hint = { zh = "提示：检测到可恢复进度（%{items}），输入 /retry 继续。", en = "Tip: recoverable work found (%{items}); run /retry to resume." }
 
@@ -110,7 +109,7 @@ desc = { zh = "创建新会话", en = "Create a new session" }
 desc = { zh = "列出会话", en = "List sessions" }
 
 [cli.commands.pause]
-desc = { zh = "暂停当前会话及其子代理与 workflow，保留进度供 /retry 恢复", en = "Pause this session, its subagents, and workflows; preserve progress for /retry" }
+desc = { zh = "暂停当前会话及其子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
 
 [cli.commands.cancel]
 desc = { zh = "取消当前提示（运行中按 Ctrl+C）", en = "Cancel the current prompt (Ctrl+C while running)" }
@@ -186,7 +185,7 @@ exported = { zh = "会话已导出至 %{path}", en = "Session exported to %{path
 flag_disabled = { zh = "/%{name} 依赖的特性 %{flag} 已禁用（见 /features）", en = "/%{name} requires feature %{flag}, which is disabled (see /features)" }
 cancelled = { zh = "提示取消请求已发送", en = "Prompt cancellation sent" }
 no_prompt_running = { zh = "当前没有进行中的提示", en = "No prompt is running" }
-paused = { zh = "已暂停并保存进度（%{agents} 个子代理、%{workflows} 个 workflow）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents, %{workflows} workflows); run /retry to resume." }
+paused = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
 nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
 usage_plugins = { zh = "用法：/plugins [reload]", en = "Usage: /plugins [reload]" }
 usage_mcp = { zh = "用法：/mcp [reconnect [server]]", en = "Usage: /mcp [reconnect [server]]" }
@@ -237,14 +236,6 @@ unknown = { zh = "未知命令 `/%{name}`；输入 /help 查看命令列表。",
 [cli.render]
 agent_started = { zh = "\n[Subagent created: %{title} · %{id}]", en = "\n[Subagent created: %{title} · %{id}]" }
 agent_status = { zh = "\n[Subagent %{id}: %{status}]", en = "\n[Subagent %{id}: %{status}]" }
-workflow_approval = { zh = "\n[Workflow approval %{id}]", en = "\n[Workflow approval %{id}]" }
-workflow_resolved = { zh = "[Workflow approval: %{decision}]", en = "[Workflow approval: %{decision}]" }
-approved = { zh = "approved", en = "approved" }
-rejected = { zh = "rejected", en = "rejected" }
-workflow_status = { zh = "[Workflow %{run}: %{label}]", en = "[Workflow %{run}: %{label}]" }
-workflow_phase = { zh = "[Workflow %{run} phase → %{phase}]", en = "[Workflow %{run} phase → %{phase}]" }
-hole_opened = { zh = "[Workflow %{run} step awaiting input: %{name}]", en = "[Workflow %{run} step awaiting input: %{name}]" }
-hole_filled = { zh = "[Workflow %{run} step filled: %{name}]", en = "[Workflow %{run} step filled: %{name}]" }
 agent_message = { zh = "\n[Agent message ◀ %{from}: %{body}]", en = "\n[Agent message ◀ %{from}: %{body}]" }
 retry = { zh = "\n[自动重试：本次生成之前的输出已丢弃。%{message}]", en = "\n[Auto-retry: previous output of this generation discarded. %{message}]" }
 mcp_connecting = { zh = "\n[Connecting MCP: %{servers}]", en = "\n[Connecting MCP: %{servers}]" }
@@ -270,7 +261,6 @@ engine = { zh = "\n[Engine: %{engine}]", en = "\n[Engine: %{engine}]" }
 autonomy = { zh = "\n[Autonomy: %{autonomy}]", en = "\n[Autonomy: %{autonomy}]" }
 fast_mode = { zh = "\n[Fast Mode: %{state}]", en = "\n[Fast Mode: %{state}]" }
 plan_mode = { zh = "\n[Plan mode: %{state}]", en = "\n[Plan mode: %{state}]" }
-workflow_mode = { zh = "\n[Workflow mode: %{state}]", en = "\n[Workflow mode: %{state}]" }
 model = { zh = "\n[Model: %{model}]", en = "\n[Model: %{model}]" }
 permission = { zh = "\n[Permission: %{permission}]", en = "\n[Permission: %{permission}]" }
 title = { zh = "\n[Session title: %{title}]", en = "\n[Session title: %{title}]" }
@@ -278,8 +268,6 @@ permission_wait = { zh = "\n[Awaiting tool permission: %{id}]", en = "\n[Awaitin
 goal_cleared = { zh = "\n[已清除 Goal]", en = "\n[Goal cleared]" }
 goal = { zh = "\n[Goal: %{objective} · round %{rounds}]", en = "\n[Goal: %{objective} · round %{rounds}]" }
 goal_round = { zh = "\n[Goal continuation: round %{round}]", en = "\n[Goal continuation: round %{round}]" }
-approve_prompt = { zh = "是否批准 [y/n/<role=model>]：", en = "Approve [y/n/<role=model>]: " }
-override_recorded = { zh = "已记录覆盖；输入 y 批准。", en = "Override recorded; enter y to approve." }
 
 [cli.render.plan]
 draft = { zh = "draft", en = "draft" }
