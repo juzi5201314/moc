@@ -38,6 +38,27 @@ impl WorkflowManager {
     ) -> Result<Arc<RunHandle>, CoreError> {
         let run_id = meta.run_id.clone();
         let dir = self.run_dir(&run_id)?;
+        // 检查与注册在同一把锁内完成（此函数无 await）：并发 resume（TUI/Web/自动恢复）
+        // 都通过了 prepare_resume 的磁盘检查，只有一个能启动，否则两个 worker 写同一 journal。
+        let _launching = self.launch_lock.lock();
+        if self
+            .runs
+            .lock()
+            .get(&run_id)
+            .is_some_and(|existing| !existing.view.lock().terminal_persisted)
+        {
+            return Err(CoreError::Session(format!(
+                "workflow run {run_id} is already running"
+            )));
+        }
+        if meta.mode == "resume" {
+            let status = read_run_meta(&dir)?.status;
+            if status != "stopped" {
+                return Err(CoreError::Session(format!(
+                    "run {run_id} is {status} and cannot be resumed (only stopped runs resume)"
+                )));
+            }
+        }
         std::fs::create_dir_all(dir.join("artifacts"))
             .map_err(|e| CoreError::Session(format!("failed to create run directory: {e}")))?;
         // approve→launch 窗口内经 set_role_model 记下的覆盖合并进 meta

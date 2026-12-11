@@ -1494,6 +1494,36 @@ async fn resume_tampered_script_errors_hash_mismatch() {
     harness.close().await;
 }
 
+/// 并发 resume 同一 stopped run：只能有一个启动，另一个明确报错。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_resumes_launch_once() {
+    if !require_moc_bin() {
+        return;
+    }
+    let upstream = MockServer::builder().start().await;
+    mount_single_ask_router(&upstream, Default::default(), SCRIPT_ONE_ASK).await;
+    let harness = Harness::with_ask_support(&upstream.uri(), "openai_chat", "").await;
+    let session = harness.session(SessionEngine::Standard).await;
+    let (run_id, status) = drive_run(&harness, &session, "go").await;
+    assert_eq!(status, WorkflowRunStatus::Completed);
+    mark_run_stopped(&run_dir_of(&harness, &session, &run_id));
+    let resume = || {
+        harness
+            .client
+            .call::<SessionWorkflowResume>(SessionWorkflowRunParams {
+                session_id: session.clone(),
+                run_id: run_id.clone(),
+            })
+    };
+    let (a, b) = tokio::join!(resume(), resume());
+    assert_eq!(
+        [a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(),
+        1,
+        "恰有一个 resume 启动：{a:?} / {b:?}"
+    );
+    harness.close().await;
+}
+
 const SCRIPT_AMEND_A: &str = r#"
 phase("p");
 const worker = agent("worker", { system: "work" });

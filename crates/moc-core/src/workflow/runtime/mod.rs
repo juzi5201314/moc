@@ -67,6 +67,8 @@ pub(crate) struct WorkflowManager {
     /// run_id → role_id → 模型覆盖：approve→launch 窗口内 set_role_model
     /// 落到此表（run.json 与注册表都还不可见），launch 落盘前合并进 meta。
     pending_role_models: Mutex<HashMap<String, HashMap<String, String>>>,
+    /// 串行化 launch 的“是否已在运行”检查与注册，防同一 run 被并发启动两次。
+    launch_lock: Mutex<()>,
     seq: Mutex<u64>,
     /// 全部孤儿写回成功后才跳过扫描；失败留待下次访问重试。
     orphan_marked: AtomicBool,
@@ -189,6 +191,7 @@ impl WorkflowManager {
             paths,
             runs: Mutex::new(HashMap::new()),
             pending_role_models: Mutex::new(HashMap::new()),
+            launch_lock: Mutex::new(()),
             seq: Mutex::new(0),
             orphan_marked: AtomicBool::new(false),
             orphan_marking: StdMutex::new(()),
