@@ -66,6 +66,9 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: "4"
+      CARGO_INCREMENTAL: "0"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
       SHELL: /bin/bash
@@ -76,6 +79,9 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: 启用 sccache（GitHub Actions 后端）
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
@@ -109,6 +115,10 @@ jobs:
           cargo nextest run --workspace --locked
           cargo test --workspace --locked --doc
           cargo test -p moc-protocol --features schema --locked --test protocol_schema
+
+      - name: 输出 sccache 统计
+        if: always()
+        run: sccache --show-stats
 
   web:
     needs: changes

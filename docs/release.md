@@ -35,10 +35,16 @@ git push origin v0.2.0-beta.1
 5. 平台附件完成校验后立即上传；第一个平台上传成功时公开 Release，但暂不切换 Latest。安装器和更新器只选择当前平台二进制及其 SHA-256 都已就绪的最高 SemVer。
 6. 六个平台全部成功后，串行校验完整附件集合并更新 Latest。预发布版本始终不设置 Latest。
 
-Release 不运行测试，也不依赖普通 CI 的结果；平台构建与产物校验成功即可提供对应平台下载。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查；`release-cache.yml` 作为独立非取消工作流持续预热六平台 release 缓存。
+Release 不运行测试，也不依赖普通 CI 的结果；平台构建与产物校验成功即可提供对应平台下载。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查，不再为分支推送或定时任务额外预热六平台 release 缓存。
 
+### 构建缓存
 
-`moc_cli::VERSION` 是唯一读取 `MOC_RELEASE_VERSION` 环境变量的产品版本入口，进程启动时注入 `moc_shared::version()`，供 Core、TUI、Web、ACP、握手和工具报告共用。这样切换发布 tag 仅重编最终二进制 `moc-cli`，上游库全部命中缓存。普通本地构建未设置 `MOC_RELEASE_VERSION` 时回退到工作区包版本；Cargo 包版本与发布产品版本分别管理。
+- 普通 CI 使用 `rust-cache` 保存外部依赖的构建产物，并使用 `sccache` 复用可缓存的 Rust 库编译；`setup-node` 保存 pnpm store。Release 的 WebUI 构建可复用默认分支上匹配的 pnpm 缓存，但 Rust 测试构建与 release 构建的缓存键、profile 和 target 不同，不能直接复用其 Rust 构建产物。
+- 六个平台使用独立的 `release-v2-${target}` 缓存键，在实际发布时恢复和保存 Rust 依赖缓存，并启用 `sccache`。目标平台的编译产物不能跨 target 复用；WebUI 预打包构件则在同一次发布中由六个平台共享。
+- GitHub Actions 缓存受工作流 ref 作用域限制：tag 推送保存的缓存可用于同 tag 重跑，不能被其他 tag 读取。若从默认分支 `master` 手动触发发布，保存的缓存属于默认分支，可供后续 tag 发布读取；checkout 到版本提交不会改变该作用域。
+- 缓存命中只跳过可复用的构建工作，不跳过测试执行、发布产物校验或打包。
+
+`moc_cli::VERSION` 是唯一读取 `MOC_RELEASE_VERSION` 环境变量的产品版本入口，进程启动时注入 `moc_shared::version()`，供 Core、TUI、Web、ACP、握手和工具报告共用。这样切换发布 tag 不会仅因产品版本变化而触发上游库重编译，实际缓存命中仍取决于源码、工具链、编译配置及缓存作用域。普通本地构建未设置 `MOC_RELEASE_VERSION` 时回退到工作区包版本；Cargo 包版本与发布产品版本分别管理。
 
 预发布后缀会设置 GitHub `prerelease` 标记。只有附件集合完整且版本最高的稳定版成为 Latest；补发旧稳定版本不会覆盖它。完整发布的 Latest 更新阶段串行排队，最多保留 GitHub 支持的 100 个待执行任务；平台构建和附件上传不受该队列阻塞。
 

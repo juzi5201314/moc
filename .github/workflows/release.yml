@@ -150,7 +150,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-v2-${{ matrix.target }}
-          save-if: false
+          save-if: true
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
