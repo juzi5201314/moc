@@ -94,6 +94,7 @@ export function FullHistoryTool({
       ...tool,
       arguments: call.arguments,
       result: call.result,
+      resultStat: undefined,
       diff: call.diff ?? undefined,
     });
   }
@@ -114,6 +115,7 @@ export function FullHistoryTool({
         : output.entry
           ? messageText(output.entry.message)
           : tool.result,
+    resultStat: output.entry ? undefined : tool.resultStat,
     images: result && "ToolResult" in result ? (result.ToolResult.images ?? []) : tool.images,
     diff: output.entry?.tool?.diff ?? tool.diff,
   });

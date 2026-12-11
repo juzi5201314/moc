@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 75e02b853c2fc6fd
+// schema sha256: 654328607ad48037
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -608,6 +608,10 @@ export type HistoryView =
   | {
       entry: TranscriptEntry;
       kind: "entry";
+    }
+  | {
+      diff?: ToolDiff | null;
+      kind: "diff";
     };
 /**
  * 任务生命周期：monitored 会自然结束并回报；persistent 是常驻服务，只能被终止。
@@ -650,6 +654,15 @@ export type HistoryViewTarget =
   | {
       id: string;
       kind: "entry";
+    }
+  | {
+      id: string;
+      kind: "entry_diff";
+    }
+  | {
+      id: string;
+      kind: "child_diff";
+      parent_tool_call_id: string;
     };
 /**
  * 正常作答的结构化答案载荷。
@@ -2542,6 +2555,12 @@ export interface ChatHistoryPreview {
   entry_changes?: {
     [k: string]: HistoryFileStat[];
   };
+  /**
+   * 工具调用 ID → 被省略结果的计数。
+   */
+  result_stats?: {
+    [k: string]: HistoryResultStat;
+  };
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -2571,6 +2590,30 @@ export interface HistoryFileStat {
   added: number;
   path: string;
   removed: number;
+}
+/**
+ * 按完整结果统计的计数，口径与 web 工具摘要相同；零值省略。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryResultStat".
+ */
+export interface HistoryResultStat {
+  /**
+   * find 返回的路径数。
+   */
+  find_paths?: number;
+  /**
+   * grep 有匹配的文件数。
+   */
+  grep_files?: number;
+  /**
+   * grep 匹配行数。
+   */
+  grep_matches?: number;
+  /**
+   * read 实际交付的行数。
+   */
+  read_lines?: number;
 }
 /**
  * 枚举候选：`value` 是写入配置的原文，`label` 是界面展示的说明。
@@ -3525,6 +3568,10 @@ export interface GoalView {
 export interface HistoryChildPreview {
   deferred: boolean;
   preview: TranscriptChildCall;
+  /**
+   * 结果正文被省略时的计数；预览文本不能再用于统计。
+   */
+  stat?: HistoryResultStat | null;
 }
 /**
  * 轻量展示用参数、结果和补丁，不应作为全文复制。

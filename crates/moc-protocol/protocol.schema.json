@@ -1781,6 +1781,13 @@
           },
           "description": "条目 ID → 只预取统计的顶层工具补丁。",
           "type": "object"
+        },
+        "result_stats": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HistoryResultStat"
+          },
+          "description": "工具调用 ID → 被省略结果的计数。",
+          "type": "object"
         }
       },
       "type": "object"
@@ -3991,6 +3998,17 @@
         "preview": {
           "$ref": "#/$defs/TranscriptChildCall",
           "description": "轻量展示用参数、结果和补丁，不应作为全文复制。"
+        },
+        "stat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoryResultStat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "结果正文被省略时的计数；预览文本不能再用于统计。"
         }
       },
       "required": [
@@ -4032,6 +4050,37 @@
         "compacted"
       ],
       "type": "string"
+    },
+    "HistoryResultStat": {
+      "additionalProperties": false,
+      "description": "按完整结果统计的计数，口径与 web 工具摘要相同；零值省略。",
+      "properties": {
+        "find_paths": {
+          "description": "find 返回的路径数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grep_files": {
+          "description": "grep 有匹配的文件数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grep_matches": {
+          "description": "grep 匹配行数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_lines": {
+          "description": "read 实际交付的行数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
     },
     "HistoryView": {
       "oneOf": [
@@ -4094,6 +4143,29 @@
           "required": [
             "kind",
             "entry"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "diff": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ToolDiff"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "diff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         }
@@ -4159,6 +4231,46 @@
           },
           "required": [
             "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "只取顶层工具结果条目的补丁，不返回结果正文。",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "entry_diff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "只取子调用的补丁，不返回参数与结果。",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "child_diff",
+              "type": "string"
+            },
+            "parent_tool_call_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "parent_tool_call_id",
             "id"
           ],
           "type": "object"

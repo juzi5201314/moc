@@ -46,6 +46,7 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { WIDGET_INTERACTIVE_GROW_EVENT } from "@/components/ai-elements/widget-card";
 import {
   ActivityGroup,
+  childCount,
   imageSrc,
   JobNoticeGroup,
   toggleKeepingHeader,
@@ -213,9 +214,22 @@ function copyMessage(
     copy(blocks.map((block) => block.text).join("\n\n"), message);
     return;
   }
-  void Promise.all(blocks.map((block) => readBodyText(sessionId, block)))
-    .then((texts) => copy(texts.join("\n\n"), message))
-    .catch(showHistoryError);
+  const text = Promise.all(blocks.map((block) => readBodyText(sessionId, block))).then((texts) =>
+    texts.join("\n\n"),
+  );
+  const writeText = () => text.then((value) => navigator.clipboard.writeText(value));
+  // 全文要先异步读取；在点击的同步阶段就交出延迟内容的剪贴板项，Safari 才认这次用户操作。
+  const written =
+    typeof ClipboardItem === "undefined" || typeof navigator.clipboard?.write !== "function"
+      ? writeText()
+      : navigator.clipboard
+          .write([
+            new ClipboardItem({
+              "text/plain": text.then((value) => new Blob([value], { type: "text/plain" })),
+            }),
+          ])
+          .catch(writeText);
+  void written.then(() => toast.success(message), showHistoryError);
 }
 
 function showHistoryError(error: unknown) {
@@ -224,13 +238,17 @@ function showHistoryError(error: unknown) {
 
 function useBodyExpansion(block: Extract<Block, { kind: "user" }>, sessionId: string) {
   const [expanded, setExpanded] = useThreadRowState<boolean>(`body:${block.id}`, false);
-  const reader = useHistoryEntry(sessionId, expanded ? block.history?.id : undefined);
+  // 省略的图片在消息可见时自动补回；截断的正文等用户展开再读。
+  const wantFull = Boolean(block.omittedImages) || (expanded && Boolean(block.textOmitted));
+  const reader = useHistoryEntry(sessionId, wantFull ? block.history?.id : undefined);
+  const full = reader.entry;
   return {
     expanded,
     toggle: () => setExpanded(!expanded),
-    text: reader.entry ? messageText(reader.entry.message) : block.text,
-    images: reader.entry ? messageImages(reader.entry.message) : block.images,
-    loading: expanded && Boolean(block.history) && !reader.entry,
+    text: full ? messageText(full.message) : block.text,
+    images: full ? messageImages(full.message) : block.images,
+    imagesPending: full ? 0 : (block.omittedImages ?? 0),
+    loading: expanded && Boolean(block.textOmitted) && !full,
     reader,
   };
 }
@@ -1057,7 +1075,15 @@ function InitialParentTask({
         )}
       </div>
 
-      <ImageThumbs sessionId={context.sessionId} images={body.images} className="mb-2" />
+      <ImageThumbs
+        sessionId={context.sessionId}
+        images={body.images}
+        pending={body.imagesPending}
+        className="mb-2"
+      />
+      {body.imagesPending > 0 && body.reader.error !== undefined && (
+        <HistoryReadStatus {...body.reader} />
+      )}
       {block.attachments && block.attachments.length > 0 && (
         <Attachments variant="inline" className="mb-2">
           {block.attachments.map((attachment) => (
@@ -1112,7 +1138,7 @@ function InitialParentTask({
       )}
 
       {body.loading && <HistoryReadStatus {...body.reader} />}
-      {(overflows || block.history) && (
+      {(overflows || block.textOmitted) && (
         <button
           type="button"
           aria-expanded={expanded}
@@ -1129,15 +1155,18 @@ function InitialParentTask({
 const ImageThumbs = memo(function ImageThumbs({
   sessionId,
   images,
+  pending = 0,
   className,
 }: {
   sessionId: string;
   images: ImageSource[];
+  /** 轻量历史里尚未补回的图片；先占位，避免补回后正文被推动。 */
+  pending?: number;
   className?: string;
 }) {
   const t = useT();
   const [preview, setPreview] = useState<string | null>(null);
-  if (images.length === 0) return null;
+  if (images.length === 0 && pending === 0) return null;
   return (
     <>
       <div className={cn("flex flex-wrap gap-2", className)}>
@@ -1161,6 +1190,15 @@ const ImageThumbs = memo(function ImageThumbs({
               #{index + 1}
             </span>
           </button>
+        ))}
+        {Array.from({ length: pending }, (_, index) => (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: 占位只按数量渲染
+            key={`pending:${index}`}
+            role="img"
+            aria-label={t("th.image_attachment")}
+            className="h-24 w-32 rounded-xl bg-card ring-1 ring-inset ring-border-subtle"
+          />
         ))}
       </div>
       <ImagePreviewDialog
@@ -1196,14 +1234,22 @@ function UserMessage({
   const body = useBodyExpansion(block, context.sessionId);
   const { expanded } = body;
   const long =
-    Boolean(block.history) ||
+    Boolean(block.textOmitted) ||
     block.text.length > CLAMP_CHARS ||
     block.text.split("\n").length > CLAMP_LINES;
   const canEdit = Boolean(block.entryId) && !context.readOnly && !context.running;
 
   return (
     <div className="group/user flex flex-col items-end gap-1">
-      <ImageThumbs sessionId={context.sessionId} images={body.images} className="justify-end" />
+      <ImageThumbs
+        sessionId={context.sessionId}
+        images={body.images}
+        pending={body.imagesPending}
+        className="justify-end"
+      />
+      {body.imagesPending > 0 && body.reader.error !== undefined && (
+        <HistoryReadStatus {...body.reader} />
+      )}
       {block.attachments && block.attachments.length > 0 && (
         <Attachments variant="inline" className="justify-end">
           {block.attachments.map((attachment) => (
@@ -1265,7 +1311,7 @@ function UserMessage({
           )}
         </div>
       )}
-      {!block.text && block.history && (
+      {!block.text && block.textOmitted && (
         <div>
           {body.loading && <HistoryReadStatus {...body.reader} />}
           <button
@@ -1353,6 +1399,19 @@ function LiveWorkTitle({
 
 const elementKey = (element: ReactElement) => String(element.key);
 const identityElement = (element: ReactElement) => element;
+/** 未测量前的行高：长段按内容粗估，减小滚动条跳动和首次测量时的补偿量。 */
+function elementEstimate(element: ReactElement): number {
+  const props = element.props as {
+    blocks?: readonly unknown[];
+    children?: unknown;
+    block?: { text?: unknown };
+  };
+  if (element.type === WorkFold) return 32;
+  if (element.type === ActivityGroup) return 28 * Math.max(1, props.blocks?.length ?? 0);
+  const text = typeof props.children === "string" ? props.children : props.block?.text;
+  // 正文按每行约 80 字符、行高 24px 估算。
+  return typeof text === "string" ? 24 * Math.max(1, Math.ceil(text.length / 80)) : 28;
+}
 
 /**
  * 统一的工作过程折叠组（合并进行中与已完成形态）：
@@ -1450,11 +1509,7 @@ function WorkFold({
         longList={
           children.length > FOLD_HEIGHT_LIMIT ||
           blocks.length > FOLD_HEIGHT_LIMIT ||
-          blocks.some(
-            (block) =>
-              block.kind === "tool" &&
-              (block.historyChildren?.count ?? block.children.length) > FOLD_HEIGHT_LIMIT,
-          )
+          blocks.some((block) => block.kind === "tool" && childCount(block) > FOLD_HEIGHT_LIMIT)
         }
         className={cn(
           "mt-1 ml-[7px] flex flex-col gap-2 border-l border-border-subtle pl-3",
@@ -1467,6 +1522,7 @@ function WorkFold({
           scope={`work:${id}`}
           items={children}
           rowKey={elementKey}
+          estimate={elementEstimate}
           render={identityElement}
           gap={8}
         />
@@ -1768,6 +1824,7 @@ function AssistantTurn({
         scope={`assistant:${turn.id}`}
         items={bodyNodes}
         rowKey={elementKey}
+        estimate={elementEstimate}
         render={identityElement}
         gap={16}
       />

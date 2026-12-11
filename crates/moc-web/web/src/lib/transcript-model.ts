@@ -18,6 +18,7 @@ import type {
   HistoryChildGroup,
   HistoryChildPreview,
   HistoryFileStat,
+  HistoryResultStat,
   HistoryViewTarget,
   ImageSource,
   JobInfo,
@@ -70,6 +71,8 @@ export type ToolBlock = {
   historyResult?: string;
   historyChild?: Extract<HistoryViewTarget, { kind: "child" }>;
   historyChildren?: HistoryChildGroup;
+  /** 结果正文被省略时由 core 按完整结果给出的计数；存在时不能再从 `result` 统计。 */
+  resultStat?: HistoryResultStat;
   orphanResult?: boolean;
   /** 调用发出的时刻（历史取 assistant 条目时间）；活动行悬停时在左侧槽显示。 */
   atMs?: number;
@@ -135,6 +138,10 @@ export type Block =
   | {
       kind: "user";
       history?: HistoryBodyRef;
+      /** 轻量历史里被截断的正文；只省略图片时不折叠短正文。 */
+      textOmitted?: boolean;
+      /** 轻量历史里省略的图片数，可见时从完整条目补回。 */
+      omittedImages?: number;
       id: string;
       entryId?: string;
       text: string;
@@ -304,7 +311,7 @@ export type ToolDiffRecord = {
   name: string;
   atMs: number;
   diff: TranscriptDiff;
-  historyDetail?: Extract<HistoryViewTarget, { kind: "child" | "entry" }>;
+  historyDetail?: Extract<HistoryViewTarget, { kind: "child_diff" | "entry_diff" }>;
 };
 
 export type SessionView = {
@@ -656,7 +663,11 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
           truncated: false,
           files: files.map((historyStat) => ({ path: historyStat.path, hunks: [], historyStat })),
         },
-        historyDetail: { kind: "child", parent_tool_call_id: tool.toolCallId, id: change.id },
+        historyDetail: {
+          kind: "child_diff",
+          parent_tool_call_id: tool.toolCallId,
+          id: change.id,
+        },
       });
     }
     if (tool.diff) {
@@ -669,7 +680,7 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
           diff: workspaceDiff,
           historyDetail:
             tool.historyResult && workspaceDiff.files.some((file) => "historyStat" in file)
-              ? { kind: "entry", id: tool.historyResult }
+              ? { kind: "entry_diff", id: tool.historyResult }
               : undefined,
         });
       }
@@ -816,6 +827,10 @@ export function entriesToBlocks(
         blocks.push({
           kind: "user",
           history,
+          textOmitted: deferred?.some((index) => "Text" in (message.content[index] ?? {})),
+          omittedImages:
+            deferred?.filter((index) => "ResponsePhase" in (message.content[index] ?? {})).length ||
+            undefined,
           id: nextId(),
           entryId: entry.id,
           text: messageText(message),
@@ -930,6 +945,7 @@ export function entriesToBlocks(
           }
           block.result = result.content;
           if (history || changes) block.historyResult = entry.id;
+          block.resultStat = chat?.result_stats?.[result.tool_call_id];
           block.isError = result.is_error;
           block.images = result.images ?? [];
           block.status = entry.tool?.status ?? (result.is_error ? "error" : "completed");
@@ -1028,6 +1044,7 @@ export function historyChildBlock(parent: ToolBlock, item: HistoryChildPreview):
   block.durationMs = call.duration_ms ?? undefined;
   const stats = parent.historyChildren?.changes?.find((change) => change.id === call.id)?.files;
   block.diff = withHistoryStats(call.diff ?? undefined, stats);
+  block.resultStat = item.stat ?? undefined;
   if (item.deferred)
     block.historyChild = {
       kind: "child",
@@ -1035,6 +1052,31 @@ export function historyChildBlock(parent: ToolBlock, item: HistoryChildPreview):
       id: call.id,
     };
   return block;
+}
+
+/** 快照重建后同一个块 ID 是否指向了另一段内容；历史块 ID 按页内位置分配，会话增长或回退后会错位。 */
+export function reusedBlockIds(previous: readonly Block[], next: readonly Block[]): boolean {
+  const identity = (block: Block) => {
+    const fields = block as Partial<Record<"entryId" | "toolCallId" | "sourceId", string>> & {
+      atMs?: number;
+    };
+    return [block.kind, fields.entryId, fields.toolCallId, fields.sourceId, fields.atMs].join("|");
+  };
+  const known = new Map<string, string>();
+  const collect = (blocks: readonly Block[]) => {
+    for (const block of blocks) {
+      known.set(block.id, identity(block));
+      if (block.kind === "tool") collect(block.children);
+    }
+  };
+  collect(previous);
+  const differs = (blocks: readonly Block[]): boolean =>
+    blocks.some((block) => {
+      const before = known.get(block.id);
+      if (before !== undefined && before !== identity(block)) return true;
+      return block.kind === "tool" && differs(block.children);
+    });
+  return differs(next);
 }
 
 /** 分页切中调用 → 结果时，补回父行且保留结果所在的原位置、状态和原始详情定位符。 */
@@ -1061,6 +1103,7 @@ export function joinHistoryPages(older: Block[], newer: Block[]): Block[] {
       diff: block.diff,
       durationMs: block.durationMs,
       historyResult: block.historyResult,
+      resultStat: block.resultStat,
     });
     merged.add(block.id);
     awaiting.delete(block.toolCallId);

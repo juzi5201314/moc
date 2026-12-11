@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod preview;
+mod result_stat;
 
 use moc_protocol::methods::{ChatHistoryPreview, HistoryView, HistoryViewTarget};
 
@@ -177,10 +178,10 @@ pub(crate) fn build_load_page_result(
         let entry_budget = budget.min(remaining);
         let mut projected = (**entry).clone();
         let mut groups = Vec::new();
-        let mut deferred = Vec::new();
+        let mut omitted = preview::EntryPreview::default();
         let mut changes = Vec::new();
         let truncated = if options.chat_preview {
-            deferred = preview::project_entry(&mut projected);
+            omitted = preview::project_entry(&mut projected);
             changes = preview::project_diff(&mut projected);
             groups = preview::child_groups(&frozen, entry, &seen_parents);
             false
@@ -194,13 +195,17 @@ pub(crate) fn build_load_page_result(
         let mut size = serialized_bytes(&projected).saturating_add(1);
         if options.chat_preview {
             size = size.saturating_add(serialized_bytes(&groups));
-            if !deferred.is_empty() {
-                size = size
-                    .saturating_add(serialized_bytes(&entry.id) + serialized_bytes(&deferred) + 2);
+            if !omitted.deferred.is_empty() {
+                size = size.saturating_add(
+                    serialized_bytes(&entry.id) + serialized_bytes(&omitted.deferred) + 2,
+                );
             }
             if !changes.is_empty() {
                 size = size
                     .saturating_add(serialized_bytes(&entry.id) + serialized_bytes(&changes) + 2);
+            }
+            for (id, stat) in &omitted.stats {
+                size = size.saturating_add(serialized_bytes(id) + serialized_bytes(stat) + 2);
             }
         }
         let children = if full_messages && !options.chat_preview {
@@ -219,12 +224,14 @@ pub(crate) fn build_load_page_result(
         }
         content_truncated |= truncated;
         if let Some(chat) = &mut chat {
-            if !deferred.is_empty() {
-                chat.deferred_entries.insert(entry.id.clone(), deferred);
+            if !omitted.deferred.is_empty() {
+                chat.deferred_entries
+                    .insert(entry.id.clone(), omitted.deferred);
             }
             if !changes.is_empty() {
                 chat.entry_changes.insert(entry.id.clone(), changes);
             }
+            chat.result_stats.extend(omitted.stats);
             seen_parents.extend(groups.iter().map(|group| group.parent_tool_call_id.clone()));
             chat.child_groups.extend(groups);
         }

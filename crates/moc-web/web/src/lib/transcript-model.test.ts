@@ -21,6 +21,7 @@ import {
   mergeLocalNotes,
   type NoteBlock,
   reconcileJobBlocks,
+  reusedBlockIds,
   syncJobsSnapshot,
   type ToolBlock,
 } from "./transcript-model";
@@ -426,6 +427,42 @@ describe("entriesToBlocks", () => {
       ["child_1", 2],
       ["call_1", 2],
     ]);
+  });
+
+  it("轻量历史保留省略结果的统计、图片占位与补丁定位符，识别换了内容的位置型 ID", () => {
+    const preview: TranscriptEntry[] = [
+      {
+        id: "u1",
+        at_ms: 1,
+        message: { role: "User", content: [{ Text: "看图" }, { ResponsePhase: "" }] },
+      },
+      ...entries
+        .slice(1, 3)
+        .map((entry) => (entry.tool ? { ...entry, tool: { ...entry.tool, diff: DIFF } } : entry)),
+    ];
+    const chat = {
+      deferred_entries: { u1: [1], e3: [0] },
+      entry_changes: { e3: [{ path: "a.txt", added: 30, removed: 1 }] },
+      result_stats: { call_1: { read_lines: 120 } },
+      child_groups: [
+        {
+          parent_tool_call_id: "call_1",
+          count: 30,
+          changes: [{ id: "child_9", files: [{ path: "b.txt", added: 2, removed: 0 }] }],
+        },
+      ],
+    };
+    const blocks = entriesToBlocks(preview, [], "p0-", chat);
+    const user = blocks[0];
+    expect(user.kind === "user" && [user.textOmitted, user.omittedImages]).toEqual([false, 1]);
+    const tool = blocks.find((block): block is ToolBlock => block.kind === "tool");
+    expect(tool?.resultStat?.read_lines).toBe(120);
+    expect(historyDiffs(blocks).map((record) => record.historyDetail)).toEqual([
+      { kind: "child_diff", parent_tool_call_id: "call_1", id: "child_9" },
+      { kind: "entry_diff", id: "e3" },
+    ]);
+    expect(reusedBlockIds(blocks, entriesToBlocks(preview, [], "p0-", chat))).toBe(false);
+    expect(reusedBlockIds(blocks, entriesToBlocks(preview.slice(1), [], "p0-", chat))).toBe(true);
   });
 
   it("运行时提醒不进对话流", () => {

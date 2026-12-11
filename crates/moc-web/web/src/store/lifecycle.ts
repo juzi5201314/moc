@@ -17,6 +17,7 @@ import {
   mergeLocalNotes,
   messageImages,
   reconcileJobBlocks,
+  reusedBlockIds,
   type SkillsCompactNoteData,
   syncJobsSnapshot,
 } from "@/lib/transcript-model";
@@ -69,6 +70,7 @@ import {
   subscribeSessionUpdate,
 } from "./subscriptions";
 import { useTabs } from "./tabs";
+import { resetThreadWindows } from "./thread-scroll";
 import {
   discardPendingDeltas,
   flushDeltas,
@@ -252,6 +254,7 @@ function applySnapshotToStores(
 
   const store = useTranscript.getState();
   store.ensureView(snapshot.session);
+  let staleRows = false;
   store.mutate(sessionId, (view) => {
     // 快照重建块序列时保留前端本地便签（如 `/compact-skills`、`/debuginfo`），按稳定身份放回对话流原位。
     const previous = page ? view.blocks : undefined;
@@ -282,8 +285,13 @@ function applySnapshotToStores(
     view.agents = nextAgents;
     view.recoverable = snapshot.active_operation ? null : (snapshot.recoverable ?? null);
     hydrateLiveOperation(view, snapshot.active_operation);
-    if (previous) view.blocks = mergeLocalNotes(previous, view.blocks);
+    if (previous) {
+      view.blocks = mergeLocalNotes(previous, view.blocks);
+      staleRows = reusedBlockIds(previous, view.blocks);
+    }
   });
+  // 行的展开态与行高按块 ID 记忆，位置型 ID 换了内容就不能再沿用。
+  if (staleRows) resetThreadWindows(sessionId);
 
   useTranscript.setState((state) => {
     const running = Boolean(snapshot.active_operation);

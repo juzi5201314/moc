@@ -348,7 +348,9 @@ function ThinkingProse({ text, animating }: { text: string; animating?: boolean 
   );
 }
 
-const childCount = (tool: ToolBlock) => tool.children.length || tool.historyChildren?.count || 0;
+/** 历史子调用与之后追加的实时子调用互不重叠。 */
+export const childCount = (tool: ToolBlock) =>
+  tool.children.length + (tool.historyChildren?.count ?? 0);
 const activityKey = (item: ActivityItem) => (item.kind === "group" ? item.id : item.block.id);
 const activityEstimate = (item: ActivityItem) =>
   item.kind === "block" && item.block.kind === "tool" ? toolRowEstimate(item.block) : 28;
@@ -431,16 +433,14 @@ function ReasoningRow({
 
 type DiffTotal = { added: number; removed: number };
 
-/** 把工具块自身真实工作区文件 diff（不含子调用与会话私有工件）的行数累加进 total。 */
+/** 把工具块自身真实工作区文件 diff（不含实时子调用与会话私有工件）及历史子调用统计的行数累加进 total。 */
 function addDiffTotals(tools: readonly ToolBlock[], total: DiffTotal): DiffTotal {
   for (const tool of tools) {
-    if (!tool.children.length) {
-      for (const change of tool.historyChildren?.changes ?? []) {
-        for (const stat of change.files) {
-          if (isSessionArtifactPath(stat.path)) continue;
-          total.added += stat.added;
-          total.removed += stat.removed;
-        }
+    for (const change of tool.historyChildren?.changes ?? []) {
+      for (const stat of change.files) {
+        if (isSessionArtifactPath(stat.path)) continue;
+        total.added += stat.added;
+        total.removed += stat.removed;
       }
     }
     for (const file of tool.diff?.files ?? []) {
@@ -1070,33 +1070,39 @@ function ToolRow({
           <ToolExtras tool={tool} sessionId={sessionId} showProgress={showExtraProgress} />
         )}
       </FoldPanel>
-      {!tool.children.length && tool.historyChildren && (
-        <NoticeScope result={tool.result}>
-          <HistoryChildRows parent={tool} axis={axis} sessionId={sessionId} />
-        </NoticeScope>
-      )}
-      {tool.children.length > 0 && (
+      {/* 执行中重新 attach 时，快照前完成的子调用只有历史计数，之后的子调用由实时事件追加；两者按先后共用一棵树。 */}
+      {(tool.historyChildren || tool.children.length > 0) && (
         <NoticeScope result={tool.result}>
           <TreeBranchList>
-            <ThreadWindow
-              scope={`child:${tool.id}`}
-              items={tool.children}
-              rowKey={keyedActivity}
-              estimate={toolRowEstimate}
-              render={(child, index) => (
-                <StreamRow
-                  animate={
-                    tool.children.length <= FOLD_HEIGHT_LIMIT &&
-                    (tool.status === "running" || tool.status === "generating") &&
-                    childrenReadyRef.current
-                  }
-                >
-                  <TreeBranchItem isLast={index === tool.children.length - 1}>
-                    <ToolRow key={axis} tool={child} axis={axis} sessionId={sessionId} />
-                  </TreeBranchItem>
-                </StreamRow>
-              )}
-            />
+            {tool.historyChildren && (
+              <HistoryChildRows
+                parent={tool}
+                axis={axis}
+                sessionId={sessionId}
+                closesBranch={tool.children.length === 0}
+              />
+            )}
+            {tool.children.length > 0 && (
+              <ThreadWindow
+                scope={`child:${tool.id}`}
+                items={tool.children}
+                rowKey={keyedActivity}
+                estimate={toolRowEstimate}
+                render={(child, index) => (
+                  <StreamRow
+                    animate={
+                      tool.children.length <= FOLD_HEIGHT_LIMIT &&
+                      (tool.status === "running" || tool.status === "generating") &&
+                      childrenReadyRef.current
+                    }
+                  >
+                    <TreeBranchItem isLast={index === tool.children.length - 1}>
+                      <ToolRow key={axis} tool={child} axis={axis} sessionId={sessionId} />
+                    </TreeBranchItem>
+                  </StreamRow>
+                )}
+              />
+            )}
           </TreeBranchList>
         </NoticeScope>
       )}
@@ -1234,26 +1240,27 @@ function HistoryChildRows({
   parent,
   axis,
   sessionId,
+  closesBranch,
 }: {
   parent: ToolBlock;
   axis: DetailLevel;
   sessionId: string;
+  /** 后面没有实时子调用时，末行收束树线。 */
+  closesBranch: boolean;
 }) {
   const count = parent.historyChildren?.count ?? 0;
   const indexes = useMemo(() => Array.from({ length: count }, (_, index) => index), [count]);
   return (
-    <TreeBranchList>
-      <ThreadWindow
-        scope={`history-child:${parent.id}`}
-        items={indexes}
-        rowKey={childIndexKey}
-        render={(index) => (
-          <TreeBranchItem isLast={index === count - 1}>
-            <HistoryChildRow parent={parent} index={index} axis={axis} sessionId={sessionId} />
-          </TreeBranchItem>
-        )}
-      />
-    </TreeBranchList>
+    <ThreadWindow
+      scope={`history-child:${parent.id}`}
+      items={indexes}
+      rowKey={childIndexKey}
+      render={(index) => (
+        <TreeBranchItem isLast={closesBranch && index === count - 1}>
+          <HistoryChildRow parent={parent} index={index} axis={axis} sessionId={sessionId} />
+        </TreeBranchItem>
+      )}
+    />
   );
 }
 

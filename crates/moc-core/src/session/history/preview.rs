@@ -1,12 +1,14 @@
 //! Web 对话的轻量投影。原始条目与补丁仍由同一个只读历史入口获取。
 
+use super::result_stat::result_stat;
 use super::{FrozenPageRefs, serialized_bytes, truncate_text};
 use crate::error::CoreError;
 use moc_i18n::t;
 use moc_llm::{ContentPart, ReasoningBlock};
 use moc_protocol::methods::{
     DiffLineKind, HistoryChildChange, HistoryChildGroup, HistoryChildPreview, HistoryFileStat,
-    HistoryView, HistoryViewTarget, ToolDiff, TranscriptChildCall, TranscriptEntry,
+    HistoryResultStat, HistoryView, HistoryViewTarget, ToolDiff, TranscriptChildCall,
+    TranscriptEntry,
 };
 use std::collections::HashSet;
 
@@ -16,10 +18,21 @@ const ARGUMENT_BYTES: usize = 8 * 1024;
 const TOOL_RESULT_BYTES: usize = 4 * 1024;
 const CHILD_PAGE_BYTES: usize = 192 * 1024;
 const CHILD_PAGE_ROWS: usize = 24;
+/// 与 `truncate_text` 的省略标记相同，前端按同一文本识别截断。
+const OMITTED: &str = "…[truncated]…";
+
+/// 单个条目的预览投影结果。
+#[derive(Default)]
+pub(super) struct EntryPreview {
+    /// 省略了全文的内容块下标。
+    pub deferred: Vec<u32>,
+    /// 工具调用 ID → 被省略结果的计数。
+    pub stats: Vec<(String, HistoryResultStat)>,
+}
 
 /// 保留 part 顺序；省略的图片用不参与展示的 phase 占位，避免错配已落盘的 block id。
-pub(super) fn project_entry(entry: &mut TranscriptEntry) -> Vec<u32> {
-    let mut deferred = Vec::new();
+pub(super) fn project_entry(entry: &mut TranscriptEntry) -> EntryPreview {
+    let mut projection = EntryPreview::default();
     let mut remaining = ENTRY_CONTENT_BYTES;
     let message = &mut entry.message;
     let parts = message.content.with_parts(|parts| {
@@ -39,10 +52,12 @@ pub(super) fn project_entry(entry: &mut TranscriptEntry) -> Vec<u32> {
                 ContentPart::Image { .. } if serialized_bytes(part) > remaining => {
                     (ContentPart::ResponsePhase(String::new()), true)
                 }
-                ContentPart::Reasoning(reasoning) if serialized_bytes(part) > remaining => {
+                // 签名、加密推理和不透明数据只供上游回放；网页只展示文本，不计为省略。
+                ContentPart::Reasoning(reasoning) => {
                     let text = reasoning.display_text().unwrap_or_default();
-                    let (text, _) = truncate_text(&text, remaining.max(128));
-                    (ContentPart::Reasoning(ReasoningBlock::text(text)), true)
+                    let limit = remaining.clamp(128, ENTRY_CONTENT_BYTES);
+                    let (text, changed) = truncate_text(&text, limit);
+                    (ContentPart::Reasoning(ReasoningBlock::text(text)), changed)
                 }
                 ContentPart::ToolCall(call) if call.arguments.len() > ARGUMENT_BYTES => {
                     let mut call = call.clone();
@@ -51,6 +66,11 @@ pub(super) fn project_entry(entry: &mut TranscriptEntry) -> Vec<u32> {
                 }
                 ContentPart::ToolResult(result) => {
                     let (content, changed) = output_preview(&result.content);
+                    if changed {
+                        projection
+                            .stats
+                            .push((result.tool_call_id.clone(), result_stat(&result.content)));
+                    }
                     let keep_images = serialized_bytes(&result.images) <= remaining;
                     (
                         ContentPart::ToolResult(moc_llm::ToolResult {
@@ -70,14 +90,14 @@ pub(super) fn project_entry(entry: &mut TranscriptEntry) -> Vec<u32> {
             };
             remaining = remaining.saturating_sub(serialized_bytes(&part));
             if changed {
-                deferred.push(index as u32);
+                projection.deferred.push(index as u32);
             }
             preview.push(part);
         }
         preview
     });
     message.content = parts.into();
-    deferred
+    projection
 }
 
 pub(super) fn project_diff(entry: &mut TranscriptEntry) -> Vec<HistoryFileStat> {
@@ -106,7 +126,15 @@ fn output_preview(output: &str) -> (String, bool) {
     let suffix = tail[start..]
         .split_once('\n')
         .map_or(&tail[start..], |(_, rest)| rest);
-    let (mut head, _) = truncate_text(output, TOOL_RESULT_BYTES - suffix.len() - 2);
+    // 开头只截头部：末尾已由 suffix 保留，头尾截断会让同一段输出出现两次。
+    let mut end =
+        (TOOL_RESULT_BYTES - suffix.len() - OMITTED.len() - 1).min(tail.len() - suffix.len());
+    while !output.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut head = String::with_capacity(end + OMITTED.len() + 1 + suffix.len());
+    head.push_str(&output[..end]);
+    head.push_str(OMITTED);
     if !suffix.is_empty() {
         head.push('\n');
         head.push_str(suffix);
@@ -259,6 +287,7 @@ fn child_preview(call: &TranscriptChildCall) -> HistoryChildPreview {
             diff,
         },
         deferred: result_deferred || arguments_deferred || diff_deferred,
+        stat: result_deferred.then(|| result_stat(&call.result)),
     }
 }
 
@@ -266,33 +295,54 @@ fn not_found(id: &str) -> CoreError {
     CoreError::Session(t!("core.err.transcript_msg_missing", id = id).into_owned())
 }
 
+fn entry<'a>(frozen: &'a FrozenPageRefs, id: &str) -> Result<&'a TranscriptEntry, CoreError> {
+    let index = frozen
+        .transcript_position(id)
+        .ok_or_else(|| not_found(id))?;
+    Ok(&frozen.transcript[index])
+}
+
+fn child<'a>(
+    frozen: &'a FrozenPageRefs,
+    parent_tool_call_id: &str,
+    id: &str,
+) -> Result<&'a TranscriptChildCall, CoreError> {
+    frozen
+        .child_calls_by_parent
+        .get(parent_tool_call_id)
+        .into_iter()
+        .flatten()
+        .map(|&index| &frozen.child_calls[index])
+        .find(|call| call.id == id)
+        .ok_or_else(|| not_found(id))
+}
+
 pub(super) fn view(
     frozen: &FrozenPageRefs,
     target: HistoryViewTarget,
 ) -> Result<HistoryView, CoreError> {
     Ok(match target {
-        HistoryViewTarget::Entry { id } => {
-            let index = frozen
-                .transcript_position(&id)
-                .ok_or_else(|| not_found(&id))?;
-            HistoryView::Entry {
-                entry: (*frozen.transcript[index]).clone(),
-            }
-        }
+        HistoryViewTarget::Entry { id } => HistoryView::Entry {
+            entry: entry(frozen, &id)?.clone(),
+        },
+        HistoryViewTarget::EntryDiff { id } => HistoryView::Diff {
+            diff: entry(frozen, &id)?
+                .tool
+                .as_ref()
+                .and_then(|tool| tool.diff.clone()),
+        },
         HistoryViewTarget::Child {
             parent_tool_call_id,
             id,
-        } => {
-            let call = frozen
-                .child_calls_by_parent
-                .get(&parent_tool_call_id)
-                .into_iter()
-                .flatten()
-                .map(|&index| &frozen.child_calls[index])
-                .find(|call| call.id == id)
-                .ok_or_else(|| not_found(&id))?;
-            HistoryView::Child { call: call.clone() }
-        }
+        } => HistoryView::Child {
+            call: child(frozen, &parent_tool_call_id, &id)?.clone(),
+        },
+        HistoryViewTarget::ChildDiff {
+            parent_tool_call_id,
+            id,
+        } => HistoryView::Diff {
+            diff: child(frozen, &parent_tool_call_id, &id)?.diff.clone(),
+        },
         HistoryViewTarget::Children {
             parent_tool_call_id,
             offset,

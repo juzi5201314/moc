@@ -54,6 +54,15 @@ export function resetThreadDetail(kind: "tools" | "thinking") {
   }
 }
 
+/** 块 ID 被重建的快照分配给别的内容时，按 ID 记下的展开态和行高都会错位；原地清空以免已挂载的视口继续持有旧表。 */
+export function resetThreadWindows(sessionId: string): void {
+  for (const compact of [false, true]) {
+    const memory = windows.get(slotKey(sessionId, compact));
+    memory?.values.clear();
+    memory?.sizes.clear();
+  }
+}
+
 function slotKey(sessionId: string, compact: boolean): string {
   return `${sessionId}:${compact ? "compact" : "full"}`;
 }

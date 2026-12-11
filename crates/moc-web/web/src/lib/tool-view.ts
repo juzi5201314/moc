@@ -1117,7 +1117,7 @@ export function toolHeadline(tool: ToolBlock): Headline {
       return {
         target: str(args, "pattern"),
         scope: str(args, "path") || undefined,
-        stat: result !== undefined && !failed ? grepCountText(result) : undefined,
+        stat: result !== undefined && !failed ? grepTotalText(tool, result) : undefined,
       };
     case "find":
       return {
@@ -1125,7 +1125,7 @@ export function toolHeadline(tool: ToolBlock): Headline {
         scope: str(args, "path") || undefined,
         stat:
           result !== undefined && !failed
-            ? count(findFiles(result).paths.length, "file", "files")
+            ? count(findTotal(tool, result), "file", "files")
             : undefined,
       };
     case "bash": {
@@ -1144,13 +1144,13 @@ export function toolHeadline(tool: ToolBlock): Headline {
         let stat: string | undefined;
         if (single === "grep") {
           const parsed = parseGrep(clean);
-          const { matches, files } = grepCounts(clean);
+          const { matches, files } = grepTotals(tool, clean);
           stat =
             matches === 0 && parsed.groups.length > 0
               ? count(parsed.groups.length, "file", "files")
               : `${count(matches, "match", "matches")} · ${count(files, "file", "files")}`;
         } else if (single === "find") {
-          stat = count(findFiles(clean).paths.length, "file", "files");
+          stat = count(findTotal(tool, clean), "file", "files");
         } else if (single === "read") {
           stat = readStat(clean);
         }
@@ -1411,6 +1411,23 @@ export function grepCounts(result: string): { matches: number; files: number } {
 export function grepCountText(result: string): string {
   const { matches, files } = grepCounts(result);
   return `${count(matches, "match", "matches")} · ${count(files, "file", "files")}`;
+}
+
+// 轻量历史只保留结果开头与末尾提示，计数改用 core 按完整结果算出的统计。
+function grepTotals(tool: ToolBlock, result: string): { matches: number; files: number } {
+  const stat = tool.resultStat;
+  return stat
+    ? { matches: stat.grep_matches ?? 0, files: stat.grep_files ?? 0 }
+    : grepCounts(result);
+}
+
+function grepTotalText(tool: ToolBlock, result: string): string {
+  const { matches, files } = grepTotals(tool, result);
+  return `${count(matches, "match", "matches")} · ${count(files, "file", "files")}`;
+}
+
+function findTotal(tool: ToolBlock, result: string): number {
+  return tool.resultStat ? (tool.resultStat.find_paths ?? 0) : findFiles(result).paths.length;
 }
 
 // ---------- find ----------
@@ -1920,7 +1937,12 @@ export function toolGroupSummary(name: string, tools: readonly ToolBlock[]): Gro
       const uniqueFiles = uniqueNonEmpty(pathKeys);
       const uniqueShorts = uniqueNonEmpty(shortNames);
       const filePart = count(uniqueFiles.length || tools.length, "file", "files");
-      const totalLines = done.reduce((sum, tool) => sum + readDeliveredLines(tool.result), 0);
+      const totalLines = done.reduce(
+        (sum, tool) =>
+          sum +
+          (tool.resultStat ? (tool.resultStat.read_lines ?? 0) : readDeliveredLines(tool.result)),
+        0,
+      );
       return {
         target: totalLines > 0 ? `${filePart} · ${count(totalLines, "line", "lines")}` : filePart,
         targetTitle: uniqueShorts.length > 0 ? uniqueShorts.join(", ") : undefined,
@@ -1936,7 +1958,7 @@ export function toolGroupSummary(name: string, tools: readonly ToolBlock[]): Gro
       if (done.length > 0) {
         const total = done.reduce(
           (sum, tool) => {
-            const counts = grepCounts(tool.result as string);
+            const counts = grepTotals(tool, tool.result as string);
             return { matches: sum.matches + counts.matches, files: sum.files + counts.files };
           },
           { matches: 0, files: 0 },
@@ -1958,10 +1980,7 @@ export function toolGroupSummary(name: string, tools: readonly ToolBlock[]): Gro
       );
       let stat: string | undefined;
       if (done.length > 0) {
-        const files = done.reduce(
-          (sum, tool) => sum + findFiles(tool.result as string).paths.length,
-          0,
-        );
+        const files = done.reduce((sum, tool) => sum + findTotal(tool, tool.result as string), 0);
         stat = count(files, "file", "files");
       }
       return {

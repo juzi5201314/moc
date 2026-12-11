@@ -524,7 +524,10 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
             name: "read".into(),
             arguments: "{}".into(),
             result: if index == 64 {
-                "完整子结果".repeat(2048)
+                (1..=600)
+                    .map(|line| format!("{line}│完整子结果"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             } else {
                 index.to_string()
             },
@@ -611,7 +614,15 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         children.iter().map(|call| &call.id).collect::<Vec<_>>()
     );
     assert!(seen[64].deferred);
-    assert!(seen[64].preview.result.len() < children[64].result.len());
+    let preview = &seen[64].preview.result;
+    assert!(preview.len() < children[64].result.len());
+    assert_eq!(preview.matches("600│").count(), 1, "末尾只保留一次");
+    assert_eq!(
+        seen[64].stat.as_ref().map(|stat| stat.read_lines),
+        Some(600),
+        "省略正文时按完整结果计数"
+    );
+    assert!(seen[0].stat.is_none());
     let HistoryView::Child { call } = table
         .history_view(
             &info.id,

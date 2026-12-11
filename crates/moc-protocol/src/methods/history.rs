@@ -2,7 +2,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use super::{SessionLoadPageParams, SessionLoadPageResult, TranscriptChildCall, TranscriptEntry};
+use super::{
+    SessionLoadPageParams, SessionLoadPageResult, ToolDiff, TranscriptChildCall, TranscriptEntry,
+};
 use crate::{ClientRequest, Method};
 
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +75,15 @@ pub enum HistoryViewTarget {
     Entry {
         id: String,
     },
+    /// 只取顶层工具结果条目的补丁，不返回结果正文。
+    EntryDiff {
+        id: String,
+    },
+    /// 只取子调用的补丁，不返回参数与结果。
+    ChildDiff {
+        parent_tool_call_id: String,
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +100,9 @@ pub enum HistoryView {
     Entry {
         entry: TranscriptEntry,
     },
+    Diff {
+        diff: Option<ToolDiff>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,6 +112,9 @@ pub struct HistoryChildPreview {
     /// 轻量展示用参数、结果和补丁，不应作为全文复制。
     pub preview: TranscriptChildCall,
     pub deferred: bool,
+    /// 结果正文被省略时的计数；预览文本不能再用于统计。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stat: Option<HistoryResultStat>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,8 +127,34 @@ pub struct ChatHistoryPreview {
     /// 条目 ID → 只预取统计的顶层工具补丁。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub entry_changes: BTreeMap<String, Vec<HistoryFileStat>>,
+    /// 工具调用 ID → 被省略结果的计数。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub result_stats: BTreeMap<String, HistoryResultStat>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_groups: Vec<HistoryChildGroup>,
+}
+
+/// 按完整结果统计的计数，口径与 web 工具摘要相同；零值省略。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HistoryResultStat {
+    /// read 实际交付的行数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub read_lines: u32,
+    /// grep 匹配行数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub grep_matches: u32,
+    /// grep 有匹配的文件数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub grep_files: u32,
+    /// find 返回的路径数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub find_paths: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

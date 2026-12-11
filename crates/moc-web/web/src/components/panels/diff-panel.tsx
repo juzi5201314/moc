@@ -67,7 +67,7 @@ function DeferredDiffBody({
   const signal = viewReadSignal(sessionId);
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{
-    file: TranscriptFileDiff;
+    path: string;
     signal: AbortSignal | undefined;
     hunks?: ToolFileDiff["hunks"];
     error?: unknown;
@@ -75,32 +75,33 @@ function DeferredDiffBody({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 重试相同文件
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      const hunks: ToolFileDiff["hunks"] = [];
-      for (const record of records) {
-        if (cancelled || signal?.aborted) return;
-        const part = record.diff.files.find(({ path }) => path === file.path);
-        if (!part) continue;
-        if (record.historyDetail) {
-          const payload = await readHistoryView(sessionId, record.historyDetail);
-          if (payload.kind === "children") throw new Error(t("hist.no_page"));
-          const patch = payload.kind === "child" ? payload.call.diff : payload.entry.tool?.diff;
-          const original = patch?.files.find(({ path }) => path === file.path);
-          if (original) hunks.push(...original.hunks);
-        } else {
-          hunks.push(...part.hunks);
-        }
-      }
-      if (!cancelled && !signal?.aborted) setLoaded({ file, signal, hunks });
-    };
-    void load().catch((error) => {
-      if (!cancelled && !signal?.aborted) setLoaded({ file, signal, error });
+    // 各次修改并行只读补丁（读取槽由 history-view 统一限流），再按原记录顺序拼接。
+    const parts = records.flatMap((record) => {
+      const part = record.diff.files.find(({ path }) => path === file.path);
+      if (!part) return [];
+      if (!record.historyDetail) return [Promise.resolve(part.hunks)];
+      return [
+        readHistoryView(sessionId, record.historyDetail).then((payload) => {
+          if (payload.kind !== "diff") throw new Error(t("hist.no_page"));
+          return payload.diff?.files.find(({ path }) => path === file.path)?.hunks ?? [];
+        }),
+      ];
     });
+    void Promise.all(parts).then(
+      (chunks) => {
+        if (!cancelled && !signal?.aborted)
+          setLoaded({ path: file.path, signal, hunks: chunks.flat() });
+      },
+      (error) => {
+        if (!cancelled && !signal?.aborted) setLoaded({ path: file.path, signal, error });
+      },
+    );
     return () => {
       cancelled = true;
     };
   }, [sessionId, file, records, signal, attempt]);
-  const current = loaded?.file === file && loaded.signal === signal ? loaded : undefined;
+  // 记录变化时先继续显示上一次的补丁，新结果到达后再替换，避免面板高度塌陷。
+  const current = loaded?.path === file.path && loaded.signal === signal ? loaded : undefined;
   return current?.hunks ? (
     <DiffBody file={{ path: file.path, hunks: current.hunks }} maxHeight={maxHeight} />
   ) : (

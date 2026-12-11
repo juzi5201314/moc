@@ -56,14 +56,16 @@ type RowsProps<T> = {
 /** 只给长列表建立窗口，保留组的完整布局高度和原生 sticky 包含块。 */
 export function ThreadWindow<T>(props: RowsProps<T>) {
   const viewport = useContext(ThreadViewport);
-  if (viewport && props.items.length > WINDOW_THRESHOLD) {
-    return <WindowRows {...props} viewport={viewport} />;
-  }
+  if (viewport) return <WindowRows {...props} viewport={viewport} />;
   return props.items.map((item, index) => (
     <Fragment key={props.rowKey(item)}>{props.render(item, index)}</Fragment>
   ));
 }
 
+/**
+ * 短列表按文档流布局（`display: contents` 不影响父级 flex 间距），长列表改为绝对定位的窗口行。
+ * 两种形态共用同一层容器和按行键的包装层，实时追加跨过阈值时已有行不会重挂载。
+ */
 function WindowRows<T>({
   scope,
   items,
@@ -73,10 +75,14 @@ function WindowRows<T>({
   render,
   viewport,
 }: RowsProps<T> & { viewport: NonNullable<React.ContextType<typeof ThreadViewport>> }) {
+  const windowed = items.length > WINDOW_THRESHOLD;
   const listRef = useRef<HTMLDivElement>(null);
   const [origin, setOrigin] = useState(0);
-  const [near, setNear] = useState(false);
+  const [near, setNear] = useState(true);
   const [focusKey, setFocusKey] = useState<Key | null>(null);
+  // 当前行是否仍在文档流里；从文档流切入窗口的那一帧要先留住已有行，等虚拟器接上滚动容器。
+  const inFlow = useRef(!windowed);
+  const [, settle] = useState(0);
   const [measurements] = useState(() =>
     items.flatMap((item) => {
       const key = rowKey(item);
@@ -138,6 +144,7 @@ function WindowRows<T>({
   );
 
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
+    enabled: windowed,
     count: items.length,
     getScrollElement: viewport.scroller,
     getItemKey,
@@ -188,20 +195,41 @@ function WindowRows<T>({
     };
   }, [getItemKey]);
 
+  const ready = windowed && virtualizer.scrollElement !== null;
+  const mode = !windowed ? "flow" : ready ? "window" : inFlow.current ? "bridge" : "pending";
+  useLayoutEffect(() => {
+    inFlow.current = mode === "flow" || mode === "bridge";
+    // 虚拟器在本次提交的布局副作用里接上容器，但范围未变时不会通知；接上后主动再渲染一次收起过渡行。
+    if (mode === "bridge" && virtualizer.scrollElement !== null) settle((n) => n + 1);
+  });
+  const rows: { key: Key; index: number; top?: number }[] =
+    mode === "window"
+      ? near || focusKey !== null
+        ? virtualizer
+            .getVirtualItems()
+            .map((row) => ({ key: row.key, index: row.index, top: row.start - origin }))
+        : []
+      : mode === "pending"
+        ? []
+        : items.map((item, index) => ({ key: rowKey(item), index }));
+
   return (
-    <div ref={listRef} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-      {(near || focusKey !== null) &&
-        virtualizer.getVirtualItems().map((row) => (
-          <div
-            key={row.key}
-            ref={virtualizer.measureElement}
-            data-activity-index={row.index}
-            className="absolute left-0 w-full"
-            style={{ top: row.start - origin }}
-          >
-            {render(items[row.index], row.index)}
-          </div>
-        ))}
+    <div
+      ref={listRef}
+      className={mode === "flow" ? "contents" : "relative w-full"}
+      style={mode === "flow" ? undefined : { height: virtualizer.getTotalSize() }}
+    >
+      {rows.map((row) => (
+        <div
+          key={row.key}
+          ref={mode === "window" ? virtualizer.measureElement : undefined}
+          data-activity-index={row.index}
+          className={mode === "window" ? "absolute left-0 w-full" : "contents"}
+          style={row.top === undefined ? undefined : { top: row.top }}
+        >
+          {render(items[row.index], row.index)}
+        </div>
+      ))}
     </div>
   );
 }
