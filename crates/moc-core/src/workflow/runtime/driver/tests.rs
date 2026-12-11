@@ -444,3 +444,19 @@ fn resolve_actor_model_ordering() {
     m5.subagent_model = None;
     assert_eq!(resolve_actor_model(&m5, "unknown", 0, &json!({})), "sess-m");
 }
+
+#[test]
+fn world_run_rejects_commands_outside_approved_set() {
+    let meta: super::super::RunMeta = serde_json::from_value(json!({
+        "run_id": "r",
+        "status": "running",
+        "commands": ["echo"],
+    }))
+    .unwrap();
+    assert!(unapproved_command(&meta, "echo").is_none());
+    // eval / 构造器等绕过编译期分析的请求在宿主侧被拦下。
+    assert!(matches!(
+        unapproved_command(&meta, "rm"),
+        Some(DriverOutcome::Failed { code, .. }) if code == "E_UNAPPROVED_COMMAND"
+    ));
+}

@@ -40,7 +40,6 @@ impl<'a> Walker<'a> {
         whitelist.extend(OBJECTS);
         whitelist.extend(VALUES);
         whitelist.extend(TYPE_NAMES);
-        whitelist.insert("eval"); // hole fill 注入 (__src)=>eval(__src)
         for (name, refs) in scoping.root_unresolved_references() {
             if whitelist.contains(*name) {
                 continue;

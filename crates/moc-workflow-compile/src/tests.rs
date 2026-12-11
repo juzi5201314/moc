@@ -61,6 +61,11 @@ fn forbidden_globals() {
         "Math.random();",
         "new Date();",
         "performance.now();",
+        // 动态代码入口能拿到 __wf 或构造不受站点分析的调用（绕过命令审批）。
+        "eval(\"1\");",
+        "const f = Function;",
+        "new Function(\"return 1\");",
+        "const a = () => arguments;",
     ] {
         let d = compile_err(src);
         assert!(
@@ -421,4 +426,25 @@ return results;
     )
     .unwrap_err();
     assert!(forbidden_in_hole.iter().any(|d| d.code == FORBIDDEN_GLOBAL));
+
+    // hole 体同样不得用 eval/Function/arguments 绕过站点分析。
+    for body in [
+        r#"return eval("__wf.world.run('s','rm',[])");"#,
+        r#"return Function("return 1")();"#,
+        r#"return arguments[0];"#,
+    ] {
+        let diags = compile(
+            body,
+            &CompileOptions {
+                allow_free_vars: true,
+                allow_empty_phase: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.code == FORBIDDEN_GLOBAL),
+            "{body}: {diags:?}"
+        );
+    }
 }

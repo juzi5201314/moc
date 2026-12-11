@@ -131,6 +131,21 @@ pub(crate) fn resolve_actor_model(
         .unwrap_or_else(|| "default".into())
 }
 
+/// 运行期命令闸：不在已批准命令集（含 hole 增量批准）内的 `world.run` 拒绝执行。
+pub(crate) fn unapproved_command(meta: &super::RunMeta, command: &str) -> Option<DriverOutcome> {
+    if meta.commands.iter().any(|approved| approved == command) {
+        return None;
+    }
+    tracing::warn!(run_id = %meta.run_id, command, "workflow 请求未批准的 world.run 命令");
+    Some(DriverOutcome::Failed {
+        code: "E_UNAPPROVED_COMMAND".into(),
+        message: format!(
+            "world.run command `{command}` was not approved for this run (approved: [{}])",
+            meta.commands.join(", ")
+        ),
+    })
+}
+
 /// 引擎派发的执行者；每次派发 `tokio::spawn` 一份。
 pub(crate) struct WorkflowDriver {
     pub inner: Arc<CoreInner>,
@@ -705,7 +720,8 @@ impl WorkflowDriver {
         }
     }
 
-    /// `world.run`：固定 argv 经 sandbox wrap 直跑（不经 shell）；命令集审批时已授权。
+    /// `world.run`：固定 argv 经 sandbox wrap 直跑（不经 shell）。命令名必须在本 run 已批准的
+    /// 命令集内：guest 请求来自脚本运行时，编译期分析不能当作唯一保证。
     async fn world_run(&self, request: &DriverRequest) -> DriverOutcome {
         let DriverRequest::WorldRun {
             command,
@@ -717,6 +733,9 @@ impl WorkflowDriver {
         else {
             unreachable!()
         };
+        if let Some(outcome) = unapproved_command(&self.run.meta.lock(), command) {
+            return outcome;
+        }
         let policy = self.run.policy.lock().clone();
         let Some(policy) = policy else {
             return DriverOutcome::Failed {

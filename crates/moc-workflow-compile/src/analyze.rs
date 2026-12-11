@@ -58,12 +58,10 @@ const ES2022_GLOBALS: &[&str] = &[
     "encodeURIComponent",
     "Error",
     "escape",
-    "eval",
     "EvalError",
     "FinalizationRegistry",
     "Float32Array",
     "Float64Array",
-    "Function",
     "globalThis",
     "Infinity",
     "Int16Array",
@@ -131,8 +129,13 @@ const ES2022_GLOBALS: &[&str] = &[
 /// 这些全局的特定成员禁止访问（编译期诊断 + worker 运行时双重禁止）。
 const BANNED_MEMBERS: &[(&str, &str)] = &[("Date", "now"), ("Math", "random")];
 /// `allow_free_vars`（hole-fill）模式下仍明确封禁的宿主/非确定全局。
+/// `eval`/`Function`/`arguments` 可在运行时拿到 `__wf` 或动态构造代码，绕过
+/// 编译期的 facade 站点分析（hole 体所需的 eval 由降级阶段注入，不经用户源）。
 const FORBIDDEN_HOST_GLOBALS: &[&str] = &[
     "__wf",
+    "eval",
+    "Function",
+    "arguments",
     "process",
     "fetch",
     "require",
