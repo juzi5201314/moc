@@ -332,7 +332,8 @@ export const en: Record<MsgKey, string> = {
   "slash.compact_empty": "No conversation history to compact yet.",
   "slash.compact_failed": "Compaction failed: {error}",
   "slash.no_plan": "No plan awaiting review.",
-  "slash.wf_active": "Workflow mode activated for this session.",
+  "slash.wf_active":
+    "Entered workflow mode; the header shows a workflow badge. Click it or run /workflow off to leave.",
   "slash.wf_failed": "Workflow action failed: {error}",
   "slash.runs_failed": "Failed to list workflow runs: {error}",
   "slash.plugins_reloaded": "Plugins reloaded.",
@@ -1732,6 +1733,17 @@ export const en: Record<MsgKey, string> = {
   "wfr.no_data": "(no data)",
   "wfr.no_logs": "No logs or reports recorded yet.",
   "wfr.no_runs": "No workflow runs yet.",
+  "wfm.title": "Workflow mode",
+  "wfm.desc":
+    "The model can orchestrate multi-step tasks as workflows, each approved by you before it runs. Leaving hides the workflow tools from the model; past runs stay in the run list.",
+  "wfm.status_idle": "No workflow is running.",
+  "wfm.status_busy": "{runs} running, {approvals} awaiting approval.",
+  "wfm.runs": "Runs",
+  "wfm.leave": "Exit",
+  "wfm.leave_blocked":
+    "A workflow is running or awaiting approval; stop it or let it finish before leaving.",
+  "wfm.left": "Left workflow mode.",
+  "wfm.leave_failed": "Failed to leave workflow mode: {error}",
   "wfr.no_runs_hint": "Use /workflow in chat to activate and launch a multi-agent workflow.",
   "wfr.open": "Open",
   "wfr.open_script": "Open script",

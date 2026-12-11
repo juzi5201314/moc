@@ -524,7 +524,14 @@ export function runSlash(
       useUi.getState().set({ statusPopover: { sessionId, kind: "usage" } });
       break;
     case "workflow": {
-      // 激活后有指令就作为提示发送；失败（无审批能力/已禁用）显示 toast。
+      // `/workflow off` 退出；否则激活，有指令就作为提示发送。失败（无审批能力/已禁用/有活跃 run）显示 toast。
+      const rest = args.trim();
+      if (rest === "off" || rest === "exit") {
+        void workflowActivate(sessionId, false)
+          .then(() => toast(t("wfm.left")))
+          .catch((error) => toast.error(t("wfm.leave_failed", { error: errorText(error) })));
+        break;
+      }
       void workflowActivate(sessionId)
         .then(() => {
           if (args) void sendPrompt(sessionId, toInput(args, [], []));

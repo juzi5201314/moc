@@ -400,9 +400,11 @@ subscribeSessionUpdate(({ session_id: sessionId, update }) => {
 
 // —— rpc 动作 ——
 
-export async function workflowActivate(sessionId: string): Promise<SessionInfo> {
+/** 进入（默认）或退出 workflow 模式；状态由 `workflow_mode_changed` 推送同步到 `info.workflow_active`。 */
+export async function workflowActivate(sessionId: string, active = true): Promise<SessionInfo> {
   return rpc.call<SessionInfo>("session/workflow_activate", {
     session_id: sessionId,
+    ...(active ? {} : { active: false }),
   });
 }
 
