@@ -567,6 +567,7 @@ impl SessionState {
             }
             Entry::WorkflowActivated { active, .. } => {
                 self.workflow_activated = *active;
+                self.session.workflow_active = *active;
             }
             Entry::GoalChange { goal, .. } => {
                 // 同一目标的连续变更（edit/phase 迁移）不清零轮数；

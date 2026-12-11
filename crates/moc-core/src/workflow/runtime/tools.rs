@@ -868,6 +868,15 @@ async fn launch_flow(
         }
     };
     let state = ctx.state.lock().await;
+    // 审批期间不允许退出模式，但提交可能在登记审批前就与退出交错：已退出则不启动。
+    if !state.workflow_activated {
+        drop(state);
+        discard_unlaunched(manager, &run_id);
+        return Err(ToolError::new(
+            "E_WORKFLOW_INACTIVE",
+            "the user left workflow mode before this workflow could start",
+        ));
+    }
     let meta = super::RunMeta {
         run_id: run_id.clone(),
         status: "running".into(),

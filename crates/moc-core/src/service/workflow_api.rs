@@ -23,6 +23,9 @@ pub(super) async fn session_workflow_activate(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
+    if params.active == Some(false) {
+        return session_workflow_deactivate(core, &ctx, &params.session_id, &record).await;
+    }
     {
         let state = record.state.lock().await;
         let config = core
@@ -56,22 +59,94 @@ pub(super) async fn session_workflow_activate(
             )
             .await
             .map_err(to_rpc)?;
+        emit_workflow_mode_change(&core.inner, &params.session_id, true);
     }
     // 激活位只控制可见性，模型看不到；`/workflow <任务>` 只发任务原文时，工具描述
-    // “仅当用户要求 workflow 时调用”会让模型直接自己做。每次激活都把用户意图写进通知。
-    record
-        .state
-        .lock()
-        .await
-        .notices
-        .push(crate::session::state::SessionNotice::new(WORKFLOW_INTENT_NOTICE.into()));
+    // “仅当用户要求 workflow 时调用”会让模型直接自己做。每次激活都把用户意图写进通知；
+    // 同时撤掉尚未送达的退出通知，避免模型看到互相矛盾的两条。
+    {
+        let mut state = record.state.lock().await;
+        state.notices.retain(|notice| {
+            notice.text != WORKFLOW_INTENT_NOTICE && notice.text != WORKFLOW_EXIT_NOTICE
+        });
+        state
+            .notices
+            .push(crate::session::state::SessionNotice::new(WORKFLOW_INTENT_NOTICE.into()));
+    }
     // 预热 run 目录的 interrupted 标记（首次激活即建管理器）。
     let _ = workflow_manager(&core.inner, &record).await;
     Ok(record.state.lock().await.session.clone())
 }
 
+/// 退出 workflow 模式：工具与 skill 随即从模型视野消失。有 run 在运行（含等待 hole）或
+/// 有待结算的 workflow 审批时拒绝：hole 无工具可填，批准后的 run 也无人接手。
+async fn session_workflow_deactivate(
+    core: &Core,
+    ctx: &RequestContext,
+    session_id: &str,
+    record: &Arc<crate::session::SessionRecord>,
+) -> Result<SessionInfo, RpcError> {
+    core.inner
+        .sessions
+        .ensure_write_lease(session_id, record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, session_id, record, error))?;
+    if !record.state.lock().await.workflow_activated {
+        return Ok(record.state.lock().await.session.clone());
+    }
+    let manager = workflow_manager(&core.inner, record).await;
+    let mut busy = manager.running_ids();
+    if core.inner.interactions.has_pending_workflow_approval(session_id) {
+        busy.push("approval".into());
+    }
+    if !busy.is_empty() {
+        return Err(RpcError::new(
+            moc_protocol::RpcErrorCode::SessionBusy.code(),
+            t!("core.err.workflow_exit_busy", runs = busy.join(", ")),
+        ));
+    }
+    core.inner
+        .sessions
+        .append(
+            session_id,
+            crate::session::entries::EntryPayload::WorkflowActivated { active: false },
+        )
+        .await
+        .map_err(to_rpc)?;
+    {
+        let mut state = record.state.lock().await;
+        // 未送达的进入意图作废；若进入后模型已经看到过工具，告诉它工具已不可用。
+        let had_intent = state
+            .notices
+            .iter()
+            .any(|notice| notice.text == WORKFLOW_INTENT_NOTICE);
+        state
+            .notices
+            .retain(|notice| notice.text != WORKFLOW_INTENT_NOTICE);
+        if !had_intent {
+            state
+                .notices
+                .push(crate::session::state::SessionNotice::new(WORKFLOW_EXIT_NOTICE.into()));
+        }
+    }
+    emit_workflow_mode_change(&core.inner, session_id, false);
+    Ok(record.state.lock().await.session.clone())
+}
+
+/// 推送 workflow 模式变化。
+fn emit_workflow_mode_change(inner: &super::CoreInner, session_id: &str, active: bool) {
+    inner.publish_session_update(
+        session_id,
+        None,
+        moc_protocol::SessionUpdate::WorkflowModeChanged { active },
+    );
+}
+
 /// 用户执行 `/workflow` 后送达模型的意图说明。
 pub(crate) const WORKFLOW_INTENT_NOTICE: &str = "The user ran /workflow: workflows are now active in this session and the user wants their next request carried out as a workflow. Load the `workflow-authoring` skill, then author the script and submit it with `create_workflow` (it asks the user for approval and runs in the background).";
+
+/// 用户退出 workflow 模式后送达模型的说明。
+pub(crate) const WORKFLOW_EXIT_NOTICE: &str = "The user left workflow mode: workflow tools are no longer available. Continue working directly or with ordinary subagents.";
 
 pub(super) async fn session_workflow_approve(
     core: &Core,
@@ -174,8 +249,16 @@ pub(super) async fn session_workflow_resume(
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     let manager = workflow_manager(&core.inner, &record).await;
-    // resume 与 activate 同一 enabled 门禁。
-    let cwd = record.state.lock().await.session.cwd.clone();
+    // resume 与 activate 同一 enabled 门禁；已退出 workflow 模式时不续跑（hole 无工具可填）。
+    let (cwd, mode_active) = {
+        let state = record.state.lock().await;
+        (state.session.cwd.clone(), state.workflow_activated)
+    };
+    if !mode_active {
+        return Err(to_rpc(CoreError::Session(
+            t!("core.err.workflow_inactive").into_owned(),
+        )));
+    }
     let config = core
         .inner
         .project_config(std::path::Path::new(&cwd))
@@ -228,7 +311,13 @@ pub(crate) async fn resume_recoverable_workflows(
     record: &crate::session::SessionRecord,
     capabilities: &super::operation::ClientCapabilitySnapshot,
 ) -> u32 {
-    let cwd = record.state.lock().await.session.cwd.clone();
+    let (cwd, mode_active) = {
+        let state = record.state.lock().await;
+        (state.session.cwd.clone(), state.workflow_activated)
+    };
+    if !mode_active {
+        return 0;
+    }
     let Ok(config) = inner.project_config(std::path::Path::new(&cwd)) else {
         return 0;
     };

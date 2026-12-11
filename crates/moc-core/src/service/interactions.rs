@@ -180,6 +180,15 @@ impl InteractionRegistry {
         (interaction_id, rx, guard)
     }
 
+    /// 该会话是否有待结算的 workflow 审批（启动、修订或 hole 增量审批）。
+    pub(crate) fn has_pending_workflow_approval(&self, session_id: &str) -> bool {
+        self.inner.lock().pending.values().any(|entry| {
+            entry.workflow_request_id.is_some()
+                && (entry.interaction.session_id == session_id
+                    || entry.interaction.source_session_id == session_id)
+        })
+    }
+
     /// 原子结算 `session/interaction_reply`；多窗口并发回复时保证 first-writer-wins。
     pub(crate) fn reply(
         &self,

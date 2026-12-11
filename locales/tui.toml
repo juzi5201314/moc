@@ -276,8 +276,10 @@ mcp_usage = { zh = "用法：/mcp [reconnect [server]]", en = "Usage: /mcp [reco
 usage_fmt = { zh = "用法：/%{name}", en = "Usage: /%{name}" }
 compact_done = { zh = "context 压缩已完成。", en = "Context compaction finished." }
 compact_failed_fmt = { zh = "context 压缩失败：%{err}", en = "Context compaction failed: %{err}" }
-workflow_activated = { zh = "workflow 已启用。", en = "Workflow activated." }
+workflow_activated = { zh = "已进入 workflow 模式（状态栏显示 +workflow）；输入 /workflow off 退出。", en = "Entered workflow mode (status bar shows +workflow); run /workflow off to leave." }
+workflow_deactivated = { zh = "已退出 workflow 模式。", en = "Left workflow mode." }
 workflow_failed_fmt = { zh = "启用 workflow 失败：%{err}", en = "Failed to activate workflow: %{err}" }
+workflow_exit_failed_fmt = { zh = "退出 workflow 模式失败：%{err}", en = "Failed to leave workflow mode: %{err}" }
 jobs_failed_fmt = { zh = "获取后台任务列表失败：%{err}", en = "Failed to fetch job list: %{err}" }
 engine_locked = { zh = "当前 session 引擎已锁定，切换引擎请新建 session。", en = "Session engine is locked; start a new session to switch." }
 engine_failed_fmt = { zh = "切换引擎失败：%{err}", en = "Failed to switch engine: %{err}" }
@@ -639,8 +641,8 @@ context.desc = { zh = "查看 context token 占用与来源正文", en = "Show c
 usage.desc = { zh = "查看当前 session 各 model 的用量与速度统计", en = "Show current session model usage and speed stats" }
 agents.desc = { zh = "打开、聚焦或查看 subagent 侧栏", en = "Open, focus, or inspect the subagent sidebar" }
 jobs.desc = { zh = "查看或终止后台任务", en = "Inspect or kill background jobs" }
-workflow.usage = { zh = "[instruction]", en = "[instruction]" }
-workflow.desc = { zh = "激活当前 session 的 workflow（可附带指令）", en = "Activate workflows (optional instruction)" }
+workflow.usage = { zh = "[instruction | off]", en = "[instruction | off]" }
+workflow.desc = { zh = "进入 workflow 模式（可附带指令）；off 退出", en = "Enter workflow mode (optional instruction); off to leave" }
 workflows.desc = { zh = "查看 workflow 运行记录", en = "Inspect workflow runs" }
 plugins.desc = { zh = "查看已加载 plugin 的来源、工具与命令", en = "Inspect loaded plugins, tools, and commands" }
 mcp.desc = { zh = "查看 MCP server 连接状态或手动重连", en = "Inspect MCP server status or reconnect" }

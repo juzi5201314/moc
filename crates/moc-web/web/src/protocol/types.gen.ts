@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 772349f0ed391e21
+// schema sha256: 16947cbbb7e7dbfd
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1314,6 +1314,10 @@ export type SessionUpdate =
   | {
       active: boolean;
       type: "plan_mode_changed";
+    }
+  | {
+      active: boolean;
+      type: "workflow_mode_changed";
     }
   | {
       model: string;
@@ -5483,6 +5487,10 @@ export interface SessionInfo {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
+   */
+  workflow_active?: boolean;
 }
 /**
  * 会话锁的投影。
@@ -6127,6 +6135,10 @@ export interface SessionInfo1 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
+   */
+  workflow_active?: boolean;
 }
 /**
  * `session/new` 的参数。
@@ -6582,6 +6594,10 @@ export interface SessionInfo2 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
+   */
+  workflow_active?: boolean;
 }
 /**
  * `session/search` 的参数。
@@ -6764,6 +6780,10 @@ export interface SessionInfo3 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
+   */
+  workflow_active?: boolean;
 }
 /**
  * `session/set_permission` 的参数。
@@ -7389,6 +7409,10 @@ export interface SessionUpdateParams {
         type: "plan_mode_changed";
       }
     | {
+        active: boolean;
+        type: "workflow_mode_changed";
+      }
+    | {
         model: string;
         type: "model_changed";
       }
@@ -7678,6 +7702,10 @@ export interface ModelUsageSummary1 {
  * via the `definition` "SessionWorkflowActivateParams".
  */
 export interface SessionWorkflowActivateParams {
+  /**
+   * `false` 表示退出 workflow 模式；省略时为进入。
+   */
+  active?: boolean | null;
   session_id: string;
 }
 /**

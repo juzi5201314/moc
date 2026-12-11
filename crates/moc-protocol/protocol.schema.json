@@ -7672,6 +7672,10 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "workflow_active": {
+          "description": "workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。",
+          "type": "boolean"
         }
       },
       "required": [
@@ -10102,6 +10106,23 @@
           "type": "object"
         },
         {
+          "description": "workflow 模式变化（`session/workflow_activate` 进入或退出）。",
+          "properties": {
+            "active": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "workflow_mode_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "active"
+          ],
+          "type": "object"
+        },
+        {
           "description": "会话模型变化（`session/set_model`，或计划模式切换引起的模型覆盖与恢复）。",
           "properties": {
             "model": {
@@ -10895,6 +10916,13 @@
     "SessionWorkflowActivateParams": {
       "additionalProperties": false,
       "properties": {
+        "active": {
+          "description": "`false` 表示退出 workflow 模式；省略时为进入。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "session_id": {
           "type": "string"
         }

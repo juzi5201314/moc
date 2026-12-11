@@ -270,6 +270,7 @@ engine = { zh = "\n[Engine: %{engine}]", en = "\n[Engine: %{engine}]" }
 autonomy = { zh = "\n[Autonomy: %{autonomy}]", en = "\n[Autonomy: %{autonomy}]" }
 fast_mode = { zh = "\n[Fast Mode: %{state}]", en = "\n[Fast Mode: %{state}]" }
 plan_mode = { zh = "\n[Plan mode: %{state}]", en = "\n[Plan mode: %{state}]" }
+workflow_mode = { zh = "\n[Workflow mode: %{state}]", en = "\n[Workflow mode: %{state}]" }
 model = { zh = "\n[Model: %{model}]", en = "\n[Model: %{model}]" }
 permission = { zh = "\n[Permission: %{permission}]", en = "\n[Permission: %{permission}]" }
 title = { zh = "\n[Session title: %{title}]", en = "\n[Session title: %{title}]" }

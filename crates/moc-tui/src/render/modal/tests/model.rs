@@ -143,6 +143,7 @@ fn session_picker_scopes_to_current_folder_and_marks_fork_provenance() {
         engine: SessionEngine::Standard,
         autonomy: moc_protocol::SessionAutonomy::Default,
         plan_active: false,
+        workflow_active: false,
         pending_plans: 0,
         fast_mode: false,
         engine_locked: false,

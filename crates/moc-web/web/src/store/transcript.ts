@@ -572,6 +572,7 @@ const CONTEXT_EVENTS = new Set<SessionUpdate["type"]>([
   "model_changed",
   "engine_changed",
   "plan_mode_changed",
+  "workflow_mode_changed",
   "permission_changed",
   "autonomy_changed",
 ]);

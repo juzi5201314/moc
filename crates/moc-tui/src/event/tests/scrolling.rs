@@ -78,6 +78,7 @@ async fn sessions_wheel_and_hover_preserve_selection() {
         engine: Default::default(),
         autonomy: Default::default(),
         plan_active: false,
+        workflow_active: false,
         pending_plans: 0,
         fast_mode: false,
         engine_locked: false,

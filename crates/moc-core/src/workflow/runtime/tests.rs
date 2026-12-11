@@ -51,6 +51,7 @@ async fn shutdown_retry_and_panic_notify_all_waiters() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .unwrap();

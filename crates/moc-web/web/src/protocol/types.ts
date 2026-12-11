@@ -90,6 +90,7 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   engine_changed: true,
   autonomy_changed: true,
   plan_mode_changed: true,
+  workflow_mode_changed: true,
   model_changed: true,
   fast_mode_changed: true,
   goal_changed: true,

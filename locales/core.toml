@@ -1475,6 +1475,8 @@ resumed_background_summary = { zh = "已恢复挂起任务（子代理 %{agents}
 workflow_actor_no_prompt = { zh = "workflow actor 不能通过 session/prompt 或 session/retry 单独执行；请继续所属 workflow run", en = "A workflow actor cannot run directly via session/prompt or session/retry; continue its workflow run instead" }
 workflow_disabled = { zh = "workflow 已禁用（[workflow] enabled = false）", en = "Workflow is disabled ([workflow] enabled = false)" }
 workflow_no_approval_cap = { zh = "workflow 需要审批能力，当前连接不支持审批交互", en = "Workflows require approval capability; this connection cannot answer approvals" }
+workflow_exit_busy = { zh = "仍有 workflow 在运行、等待审批或等待填充 hole（%{runs}）；请先停止或等它结束再退出 workflow 模式", en = "A workflow is still running, awaiting approval, or waiting for a hole to be filled (%{runs}); stop it or let it finish before leaving workflow mode" }
+workflow_inactive = { zh = "当前会话未处于 workflow 模式；输入 /workflow 进入后再续跑", en = "This session is not in workflow mode; run /workflow to enter it before resuming" }
 workflow_approval_missing = { zh = "workflow approval %{id} 不存在或已处理", en = "Workflow approval %{id} does not exist or was already resolved" }
 workflow_run_not_running = { zh = "workflow run %{id} 未在运行中", en = "Workflow run %{id} is not running" }
 workflow_artifact_invalid_id = { zh = "无效的 artifact ID「%{id}」", en = "Invalid artifact ID \"%{id}\"" }

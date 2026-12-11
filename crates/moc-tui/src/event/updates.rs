@@ -317,6 +317,7 @@ pub(super) fn apply_update_and_refresh(
             | SessionUpdate::EngineChanged { .. }
             | SessionUpdate::AutonomyChanged { .. }
             | SessionUpdate::PlanModeChanged { .. }
+            | SessionUpdate::WorkflowModeChanged { .. }
             | SessionUpdate::ModelChanged { .. }
             | SessionUpdate::PermissionChanged { .. }
             | SessionUpdate::ContextCompacted { .. }
@@ -644,6 +645,11 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::PlanModeChanged { active } => {
             if let Some(session) = app.session.as_mut() {
                 session.plan_active = active;
+            }
+        }
+        SessionUpdate::WorkflowModeChanged { active } => {
+            if let Some(session) = app.session.as_mut() {
+                session.workflow_active = active;
             }
         }
         SessionUpdate::ModelChanged { model } => {

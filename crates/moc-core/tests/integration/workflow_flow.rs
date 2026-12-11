@@ -191,6 +191,7 @@ async fn workflow_end_to_end_with_model_override() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .expect("激活成功");
@@ -369,6 +370,7 @@ async fn workflow_reject_returns_feedback() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .expect("激活");
@@ -443,6 +445,7 @@ async fn workflow_activate_requires_ask_capability() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session,
+            active: None,
         })
         .await
         .expect_err("无 ask 能力必须拒绝");
@@ -534,6 +537,7 @@ async fn activation_tells_model_the_user_wants_a_workflow() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .expect("激活");
@@ -612,6 +616,7 @@ async fn subagent_requests_carry_no_workflow_tools() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .expect("激活");
@@ -861,6 +866,15 @@ async fn orphan_retries_preserve_resumed_runs() {
             }
         }
 
+        // 续跑要求会话处于 workflow 模式（激活与 resume 一样会触发孤儿扫描）。
+        harness
+            .client
+            .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
+                session_id: session.clone(),
+                active: None,
+            })
+            .await
+            .expect("激活");
         let params = SessionWorkflowRunParams {
             session_id: session.clone(),
             run_id: "resumed".into(),
@@ -983,6 +997,7 @@ async fn unload_refuses_running_workflow_until_stopped_and_persisted() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .unwrap();
@@ -1054,6 +1069,115 @@ async fn unload_refuses_running_workflow_until_stopped_and_persisted() {
     harness.close().await;
 }
 
+/// workflow 模式可退出：状态经 SessionInfo 与 WorkflowModeChanged 可见；run 等待 hole 时拒绝退出；
+/// 退出后工具从请求中消失，已停止的 run 不再续跑。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_mode_exits_only_when_idle() {
+    assert!(require_moc_bin());
+    let upstream = MockServer::builder().start().await;
+    let captured: Captures = Default::default();
+    mount_router_script(
+        &upstream,
+        Arc::clone(&captured),
+        r#"return await hole<string>("pending", "Wait for input");"#,
+    )
+    .await;
+    let harness = Harness::with_ask_support(&upstream.uri(), "openai_chat", "").await;
+    let session = harness.session(SessionEngine::Standard).await;
+    let set_mode = |active: bool| {
+        harness
+            .client
+            .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
+                session_id: session.clone(),
+                active: Some(active),
+            })
+    };
+    let mut events = harness.events.subscribe();
+    let info = set_mode(true).await.expect("进入");
+    assert!(info.workflow_active);
+    let mode_event = loop {
+        let update = events.recv().await.expect("事件流");
+        if let SessionUpdate::WorkflowModeChanged { active } = update {
+            break active;
+        }
+    };
+    assert!(mode_event);
+
+    let (_, run_id) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(harness.prompt(&session, "启动等待输入的 workflow"), async {
+            loop {
+                let (run_id, event) = next_wf_event(&mut events).await;
+                match event {
+                    WorkflowEvent::ApprovalRequested { request } => {
+                        approve(&harness, &session, &request).await;
+                    }
+                    WorkflowEvent::HoleOpened { .. } => break run_id,
+                    _ => {}
+                }
+            }
+        })
+    })
+    .await
+    .expect("run 应进入等待输入状态");
+
+    // 等待 hole 的 run 仍在运行：退出被拒，模式保持。
+    let busy = set_mode(false).await.expect_err("有活跃 run 时不得退出");
+    assert_eq!(
+        busy.code(),
+        Some(moc_protocol::RpcErrorCode::SessionBusy.code())
+    );
+    assert!(busy.to_string().contains(&run_id), "{busy}");
+    assert!(harness.load(&session).await.session.workflow_active);
+
+    harness
+        .client
+        .call::<SessionWorkflowStop>(SessionWorkflowRunParams {
+            session_id: session.clone(),
+            run_id: run_id.clone(),
+        })
+        .await
+        .expect("停止");
+    wait_terminal(&mut events).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let info = loop {
+        match set_mode(false).await {
+            Ok(info) => break info,
+            Err(error) if is_busy(&error) && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("退出失败：{error:?}"),
+        }
+    };
+    assert!(!info.workflow_active);
+    assert!(!harness.load(&session).await.session.workflow_active);
+
+    // 退出后：下一次请求不再携带 workflow 工具，已停止的 run 拒绝续跑。
+    let before = captured.lock().len();
+    prompt_when_idle(&harness.client, &session, "普通问题").await;
+    let (tools, messages) = {
+        let bodies = &captured.lock()[before..];
+        (
+            serde_json::to_string(&bodies.iter().map(|b| &b["tools"]).collect::<Vec<_>>())
+                .unwrap(),
+            serde_json::to_string(&bodies.iter().map(|b| &b["messages"]).collect::<Vec<_>>())
+                .unwrap(),
+        )
+    };
+    for tool in WORKFLOW_TOOLS {
+        assert!(!tools.contains(&format!("\"{tool}\"")), "退出后仍暴露 {tool}");
+    }
+    assert!(messages.contains("The user left workflow mode"));
+    let refused = harness
+        .client
+        .call::<SessionWorkflowResume>(SessionWorkflowRunParams {
+            session_id: session.clone(),
+            run_id,
+        })
+        .await
+        .expect_err("退出后不得续跑");
+    assert!(refused.to_string().contains("/workflow"), "{refused}");
+    harness.close().await;
+}
 /// 需要 moc 二进制的测试入口守卫（解析逻辑见 `support::require_moc_bin`）。
 fn require_moc_bin() -> bool {
     support::require_moc_bin("workflow flow")
@@ -1201,6 +1325,7 @@ async fn drive_run(
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.to_string(),
+            active: None,
         })
         .await
         .expect("激活");
@@ -1895,6 +2020,7 @@ async fn set_role_model_reroutes_later_asks() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .expect("激活");
@@ -2036,6 +2162,7 @@ async fn hole_fill_with_new_command_approval() {
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .expect("激活");
@@ -2158,6 +2285,7 @@ return { names, head, git: git_status };
         .client
         .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
             session_id: session.clone(),
+            active: None,
         })
         .await
         .expect("激活成功");
@@ -2521,6 +2649,7 @@ return { first, second };
             .client
             .call::<SessionWorkflowActivate>(SessionWorkflowActivateParams {
                 session_id: session.clone(),
+                active: None,
             })
             .await
             .expect("激活 workflow");

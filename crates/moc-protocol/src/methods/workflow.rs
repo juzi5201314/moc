@@ -10,11 +10,13 @@ use serde_json::Value;
 use super::session::SessionInfo;
 use crate::method::{ClientRequest, Method};
 
-/// `session/workflow_activate`：会话激活 workflow 工具面。
+/// `session/workflow_activate`：会话进入或退出 workflow 模式。
 ///
 /// 激活后 `create_workflow` 等工具进入 catalog，`<skills>` 出现内置
-/// `workflow-authoring`。激活标志作为会话 entry 持久化，会话 resume 恢复。
-/// `[workflow] enabled=false` 或连接无审批能力时返回明确错误。
+/// `workflow-authoring`。激活标志作为会话 entry 持久化，会话 resume 恢复，
+/// 状态变化经 [`super::update::SessionUpdate::WorkflowModeChanged`] 推送。
+/// `[workflow] enabled=false` 或连接无审批能力时进入返回明确错误；有 run 在运行、
+/// 待审批或有未填 hole 时拒绝退出。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionWorkflowActivate;
 
@@ -32,6 +34,9 @@ impl ClientRequest for SessionWorkflowActivate {}
 #[serde(deny_unknown_fields)]
 pub struct SessionWorkflowActivateParams {
     pub session_id: String,
+    /// `false` 表示退出 workflow 模式；省略时为进入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
 }
 
 /// `session/workflow_approve`：对一次 workflow 审批请求的决策。

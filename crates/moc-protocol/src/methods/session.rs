@@ -380,6 +380,9 @@ pub struct SessionInfo {
     /// plan 模式是否激活；激活时本次各次提示按计划模式运行。
     #[serde(default)]
     pub plan_active: bool,
+    /// workflow 模式是否激活（`session/workflow_activate` 进出）；激活时模型可见 workflow 工具。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workflow_active: bool,
     /// 待用户审阅的计划数（状态为 `PlanStatus::Submitted` 的计划）。
     #[serde(default)]
     pub pending_plans: u32,

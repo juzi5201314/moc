@@ -14,6 +14,7 @@ fn session(id: &str) -> SessionInfo {
         engine: SessionEngine::Standard,
         autonomy: SessionAutonomy::Default,
         plan_active: false,
+        workflow_active: false,
         pending_plans: 0,
         fast_mode: false,
         engine_locked: false,

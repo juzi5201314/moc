@@ -203,6 +203,13 @@ impl WorkflowManager {
         !self.runs.lock().is_empty()
     }
 
+    /// 本进程运行中（含等待 hole）的 run_id，按字典序。
+    pub fn running_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.runs.lock().keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
     /// 返回当前本进程运行中 workflow run 的实时快照（供 `session/attach` 附着恢复）。
     pub fn active_snapshots(&self) -> Vec<moc_protocol::WorkflowRunSnapshot> {
         let handles: Vec<Arc<RunHandle>> = self.runs.lock().values().cloned().collect();

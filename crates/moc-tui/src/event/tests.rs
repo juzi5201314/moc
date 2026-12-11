@@ -316,6 +316,7 @@ fn app_with_completion() -> App {
         engine: SessionEngine::Standard,
         autonomy: moc_protocol::SessionAutonomy::Default,
         plan_active: false,
+        workflow_active: false,
         pending_plans: 0,
         fast_mode: false,
         engine_locked: false,

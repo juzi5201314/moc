@@ -487,6 +487,13 @@ impl Renderer {
                     t!("cli.render.plan_mode", state = on_off(active).as_ref())
                 );
             }
+            SessionUpdate::WorkflowModeChanged { active } => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    t!("cli.render.workflow_mode", state = on_off(active).as_ref())
+                );
+            }
             SessionUpdate::ModelChanged { model } => {
                 let _ = writeln!(out, "{}", t!("cli.render.model", model = model));
             }
