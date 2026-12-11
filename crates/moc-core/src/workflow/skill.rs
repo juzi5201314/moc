@@ -28,9 +28,9 @@ structured asks, sandboxed world commands, artifacts, and resumable journals.
 
 - Only this activated session's workflow author may define dynamic actors via `agent({{system, model, tools}})`; definitions are scoped to the run and never enter the global role catalog. Actors cannot create workflows or escape their run.
 - Load THIS skill before authoring (`create_workflow`/`amend_workflow` require it).
-- `create_workflow`/`amend_workflow` request human approval, then run in background—check `workflow_status` or wait for the completion notice.
-- Deterministic scripts only: no `Date.now`, `Math.random`, `performance`, `new Date`, imports/exports, or Node/Bun globals; get values from `args`, `ask`, or `world`.
-- `world.run` commands must be string literals (reviewed during approval).
+- `create_workflow`/`amend_workflow` request human approval, then run in background. When a hole opens or the run completes/errors you receive a notice (an idle session is woken); `workflow_status` shows progress meanwhile.
+- Deterministic scripts only: no `Date.now`, `Math.random`, `performance`, `new Date`, `eval`, `Function`, `arguments`, imports/exports, or Node/Bun globals; get values from `args`, `ask`, or `world`.
+- `world.run` commands must be string literals. Approval lists command names (not arguments); at runtime any command outside the approved set fails with `E_UNAPPROVED_COMMAND`.
 - `hole()` pauses the run and wakes the authoring session so you can supply the missing TypeScript body via `fill_workflow_hole` (new `world.run` commands introduced by the fill trigger incremental human approval).
 
 ## Facade reference (verbatim)
@@ -42,14 +42,16 @@ structured asks, sandboxed world commands, artifacts, and resumable journals.
 ## Tool fields
 
 - `create_workflow(script|saved|path, args?, max_concurrency?, subagent_model?)` —
-  compile, request approval, then launch in background; returns `run_id` + draft path.
-- `amend_workflow(run_id, script?|path?, subagent_model?)` — new run importing matching
-  prior asks (actor name + persona + identical instructions, prefix only).
-- `resume_workflow_run(run_id)` — replay journaled asks/ops at zero cost; a script
-  change that shifts replay hashes errors the run (amend instead).
+  compile, request approval, then launch in background; returns `run_id` + `draft` path
+  (`draft.ts`, an editable copy; the approved `script.ts` must not be edited).
+- `amend_workflow(run_id, script?|path?, subagent_model?)` — new run (approved again)
+  importing matching prior asks (actor name + persona + identical instructions, prefix
+  only); omit `script`/`path` to submit the predecessor's `draft.ts`.
+- `resume_workflow_run(run_id)` — replay the approved script's journaled asks/ops at
+  zero cost; refused if `script.ts` was modified (change scripts with amend instead).
 - `stop_workflow_run(run_id)` — user stop (resumable).
-- `fill_workflow_hole(run_id, hole, body)` — fill an open hole; new `world.run`
-  commands trigger an incremental approval.
+- `fill_workflow_hole(run_id, hole, body)` — fill every open instance of that hole;
+  new `world.run` commands trigger an incremental approval.
 - `save_workflow(name, run_id?|path?, description, args?, scope?)` — save under
   `.moc/workflows/` (project) or `~/.moc/workflows/` (global).
 - `list_saved_workflows()` — list saved workflows.
