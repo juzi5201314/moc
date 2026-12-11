@@ -331,4 +331,9 @@ impl JobManager {
     pub(crate) fn suppress_wake(&self, suppressed: bool) {
         self.wake_suppressed.store(suppressed, Ordering::Release);
     }
+
+    /// 用户取消上一轮后抑制一切后台唤醒（workflow 通知共用这一位）。
+    pub(crate) fn wake_suppressed(&self) -> bool {
+        self.wake_suppressed.load(Ordering::Acquire)
+    }
 }

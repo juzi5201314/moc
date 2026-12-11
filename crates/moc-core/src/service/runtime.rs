@@ -50,6 +50,7 @@ impl SessionRuntime {
             sandbox_grants: Arc::new(RwLock::new(crate::sandbox::SandboxGrants::default())),
             sandbox_scratch: scratch,
             workflows: tokio::sync::OnceCell::new(),
+            workflow_wake: AtomicBool::new(false),
             last_control_caps: parking_lot::Mutex::new(None),
             pending_suspend: parking_lot::Mutex::new(None),
         }
@@ -65,6 +66,12 @@ impl SessionRuntime {
             }
             notified.await;
         }
+    }
+
+    /// 是否有后台结果（shell 任务或 workflow 通知）等待送达，且未被用户取消抑制。
+    pub(crate) fn wants_wake(&self) -> bool {
+        self.jobs.wants_wake()
+            || (!self.jobs.wake_suppressed() && self.workflow_wake.load(Ordering::Acquire))
     }
 }
 

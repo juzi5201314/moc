@@ -367,13 +367,13 @@ impl WorkflowManager {
                 prompt,
                 schema,
             } => {
-                {
+                let fresh = {
                     let mut meta = handle.meta.lock();
-                    if !meta
+                    let fresh = !meta
                         .holes
                         .iter()
-                        .any(|h| h["name"].as_str() == Some(name.as_str()))
-                    {
+                        .any(|h| h["name"].as_str() == Some(name.as_str()));
+                    if fresh {
                         meta.holes.push(json!({
                             "site_id": site_id,
                             "ordinal": ordinal,
@@ -382,6 +382,21 @@ impl WorkflowManager {
                             "schema": schema,
                         }));
                     }
+                    fresh
+                };
+                // hole 只能由主模型填：投递通知并唤醒空闲的主会话，否则 run 无限期挂起。
+                if fresh {
+                    let mut text = format!(
+                        "Workflow run {} paused at hole \"{name}\". Call `fill_workflow_hole` with run_id \"{}\", hole \"{name}\" and a TypeScript function body.",
+                        handle.id, handle.id
+                    );
+                    if !prompt.is_empty() {
+                        text.push_str(&format!("\nHole prompt: {prompt}"));
+                    }
+                    if let Some(schema) = schema.as_ref().filter(|s| !s.is_null()) {
+                        text.push_str(&format!("\nThe body must return a value matching: {schema}"));
+                    }
+                    self.notify_main(handle, text, true);
                 }
                 self.emit(
                     handle,
@@ -514,19 +529,42 @@ impl WorkflowManager {
         }) {
             tracing::warn!(run_id = %handle.id, %error, "workflow 终态落盘失败");
         }
+        // 完成/报错需要主模型接手汇报或处理；停止类（用户停止、中断、上游挂起）只留通知不唤醒。
+        let wake = matches!(
+            status,
+            WorkflowRunStatus::Completed | WorkflowRunStatus::Errored
+        );
+        self.notify_main(handle, notice, wake);
+        self.emit(handle, WorkflowEvent::RunStatus { status });
+    }
+
+    /// 向主会话投递一条模型可见的通知；`wake` 时置位并唤醒空闲主会话
+    /// （前台提示仍在跑时由其收尾路径接力）。
+    pub(super) fn notify_main(&self, handle: &Arc<RunHandle>, text: String, wake: bool) {
         let inner = Arc::clone(&self.inner);
         let session_id = self.session_id.clone();
+        let capabilities = handle.capabilities.clone();
         tokio::spawn(async move {
-            if let Ok(parent) = inner.sessions.get(&session_id).await {
-                parent
-                    .state
-                    .lock()
-                    .await
+            let Ok(parent) = inner.sessions.get(&session_id).await else {
+                return;
+            };
+            let runtime = inner.runtime(&session_id).await;
+            {
+                // 与 notice drain 同锁置位：不会出现有位无通知的空唤醒。
+                let mut state = parent.state.lock().await;
+                state
                     .notices
-                    .push(crate::session::state::SessionNotice::new(notice));
+                    .push(crate::session::state::SessionNotice::new(text));
+                if wake {
+                    runtime
+                        .workflow_wake
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
+            if wake && !inner.shutdown.is_cancelled() {
+                crate::service::prompt::wake_for_jobs(inner, capabilities, session_id).await;
             }
         });
-        self.emit(handle, WorkflowEvent::RunStatus { status });
     }
 
     pub(super) fn fail_run(&self, handle: &Arc<RunHandle>, message: &str) {

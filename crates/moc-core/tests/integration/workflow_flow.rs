@@ -914,13 +914,7 @@ async fn orphan_retries_preserve_resumed_runs() {
         )
         .await
         .expect("停止后 run 必须收尾");
-        harness
-            .client
-            .call::<SessionUnload>(SessionUnloadParams {
-                session_id: session,
-            })
-            .await
-            .unwrap();
+        unload_when_idle(&harness, &session).await;
         harness.close().await;
     }
 }
@@ -1010,13 +1004,7 @@ async fn unload_refuses_running_workflow_until_stopped_and_persisted() {
     assert_eq!(after["stop_reason"], "user");
     assert!(after["finished_at_ms"].is_u64());
 
-    harness
-        .client
-        .call::<SessionUnload>(SessionUnloadParams {
-            session_id: session,
-        })
-        .await
-        .expect("workflow 结束后卸载成功");
+    unload_when_idle(&harness, &session).await;
     harness.close().await;
 }
 
@@ -1065,6 +1053,65 @@ async fn approve(harness: &Harness, session: &str, request: &WorkflowApproval) {
         })
         .await
         .expect("approve 成功");
+}
+
+/// hole 打开与 run 完成会唤醒主会话跑一轮；该轮结束前会话忙，提示与卸载按 SESSION_BUSY 重试。
+fn is_busy(error: &moc_protocol::RpcCallError) -> bool {
+    error.code() == Some(moc_protocol::RpcErrorCode::SessionBusy.code())
+}
+
+async fn unload_when_idle(harness: &Harness, session: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match harness
+            .client
+            .call::<SessionUnload>(SessionUnloadParams {
+                session_id: session.to_string(),
+            })
+            .await
+        {
+            Ok(_) => return,
+            Err(error) if is_busy(&error) && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("卸载失败：{error:?}"),
+        }
+    }
+}
+
+async fn prompt_when_idle(client: &moc_protocol::ClientHandle, session: &str, text: &str) -> PromptResult {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match client
+            .call::<SessionPrompt>(PromptParams {
+                session_id: session.to_string(),
+                input: vec![InputPart::Text { text: text.into() }],
+                mode: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+        {
+            Ok(result) => return result,
+            Err(error) if is_busy(&error) && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("提示失败：{error:?}"),
+        }
+    }
+}
+
+/// 子会话（actor）请求数：工具表含 `yield` 的即 actor 请求。
+fn actor_requests(captured: &Captures) -> usize {
+    captured
+        .lock()
+        .iter()
+        .filter(|body| {
+            body.get("tools")
+                .is_some_and(|t| t.to_string().contains("\"yield\""))
+        })
+        .count()
 }
 
 /// 把 run.json 的 status 改写为 stopped（模拟在飞期被停止后的持久态；
@@ -1326,7 +1373,7 @@ async fn resume_replays_completed_ask_without_requests() {
 
     let run_dir = run_dir_of(&harness, &session, &run_id);
     let asks_before = journal_count(&run_dir, "ask");
-    let requests_before = captured.lock().len();
+    let requests_before = actor_requests(&captured);
 
     // resume 只接受 stopped run：把落盘状态改写成 stopped（等价于
     // ask 完成后在飞期被停止的持久态）。
@@ -1349,7 +1396,7 @@ async fn resume_replays_completed_ask_without_requests() {
     );
 
     assert_eq!(
-        captured.lock().len(),
+        actor_requests(&captured),
         requests_before,
         "resume 的已完成 ask 必须零请求重放"
     );
@@ -1563,18 +1610,7 @@ async fn amend_imports_then_seeds_from_divergence() {
     let sid = session.clone();
     let rid = run_id.clone();
     tokio::spawn(async move {
-        let _ = client
-            .call::<SessionPrompt>(PromptParams {
-                session_id: sid,
-                input: vec![InputPart::Text {
-                    text: format!("amend now {rid}"),
-                }],
-                mode: None,
-                agent_message: None,
-                goal_round: None,
-                max_turns: None,
-            })
-            .await;
+        let _ = prompt_when_idle(&client, &sid, &format!("amend now {rid}")).await;
     });
     // 等 amend 审批并批准。
     let mut amend_run = None;
@@ -1859,8 +1895,8 @@ const out = await world.run("echo", [value]);
 return out;
 "#;
 
-/// hole：打开 → 主会话通知 → fill（body 含新 world.run 命令 → hole_fill 审批
-/// 只列新增命令）→ 批准 → 完成。
+/// hole：打开 → 主会话收到通知并被自动唤醒（无用户提示）→ fill（body 含新 world.run
+/// 命令 → hole_fill 审批只列新增命令）→ 批准 → 完成 → 完成通知再次唤醒主会话。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hole_fill_with_new_command_approval() {
     if !require_moc_bin() {
@@ -1870,6 +1906,7 @@ async fn hole_fill_with_new_command_approval() {
     let captured: Captures = Default::default();
     let cap = Arc::clone(&captured);
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let filled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(move |request: &Request| {
@@ -1877,11 +1914,12 @@ async fn hole_fill_with_new_command_approval() {
             cap.lock().push(body.clone());
             let text = body.get("messages").map(|m| m.to_string()).unwrap_or_default();
             let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // 主会话由 hole 通知唤醒：从通知文本取 run_id 并填 hole（只填一次）。
             if let Some(run_id) = text
-                .split("fill the hole ")
-                .nth(1)
-                .and_then(|tail| tail.split('"').next())
+                .split_once(" paused at hole")
+                .and_then(|(head, _)| head.rsplit("Workflow run ").next())
                 .filter(|s| s.starts_with("run_"))
+                && !filled.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 // body 引入新 world.run 命令 `ls`（脚本只批了 echo）→ hole_fill。
                 return ResponseTemplate::new(200).set_body_raw(
@@ -1932,7 +1970,8 @@ async fn hole_fill_with_new_command_approval() {
     let mut events = harness.events.subscribe();
     let client = harness.client.clone();
     let sid = session.clone();
-    let mut first_prompt = Some(tokio::spawn(async move {
+    // 唯一一次用户提示；之后的 fill 与完成汇报都必须由后台唤醒驱动。
+    let first_prompt = tokio::spawn(async move {
         client
             .call::<SessionPrompt>(PromptParams {
                 session_id: sid,
@@ -1943,14 +1982,11 @@ async fn hole_fill_with_new_command_approval() {
                 max_turns: None,
             })
             .await
-    }));
-    // 审批 → hole 打开 → 发 "fill the hole <run_id>" prompt → hole_fill 审批。
-    let mut run_id: Option<String> = None;
+    });
     let mut hole_opened = false;
-    let mut filled_prompt_sent = false;
     let mut hole_fill_seen = false;
     for _ in 0..256 {
-        let (rid, event) = next_wf_event(&mut events).await;
+        let (_rid, event) = next_wf_event(&mut events).await;
         match event {
             WorkflowEvent::ApprovalRequested { request } => {
                 match request.kind {
@@ -1967,36 +2003,6 @@ async fn hole_fill_with_new_command_approval() {
             WorkflowEvent::HoleOpened { name, .. } => {
                 assert_eq!(name, "missing");
                 hole_opened = true;
-                run_id = Some(rid.clone());
-                // hole 通知已到主会话：等首个回合结束后发 fill prompt
-                // （会话忙时 SessionPrompt 会被拒——不能与其竞争）。
-                if !filled_prompt_sent {
-                    filled_prompt_sent = true;
-                    first_prompt
-                        .take()
-                        .expect("仅取一次")
-                        .await
-                        .expect("首个 prompt 完成")
-                        .expect("prompt 成功");
-                    let client = harness.client.clone();
-                    let sid = session.clone();
-                    let rid2 = rid.clone();
-                    tokio::spawn(async move {
-                        client
-                            .call::<SessionPrompt>(PromptParams {
-                                session_id: sid,
-                                input: vec![InputPart::Text {
-                                    text: format!("fill the hole {rid2}"),
-                                }],
-                                mode: None,
-                                agent_message: None,
-                                goal_round: None,
-                                max_turns: None,
-                            })
-                            .await
-                            .expect("fill prompt 成功");
-                    });
-                }
             }
             WorkflowEvent::RunStatus { status }
                 if !matches!(
@@ -2010,9 +2016,29 @@ async fn hole_fill_with_new_command_approval() {
             _ => {}
         }
     }
-    let _ = run_id;
+    first_prompt
+        .await
+        .expect("首个 prompt 完成")
+        .expect("prompt 成功");
     assert!(hole_opened, "hole 应打开");
     assert!(hole_fill_seen, "新 world.run 命令应触发 hole_fill 审批");
+    // 完成通知唤醒主会话：模型在没有用户输入的情况下收到完成结果。
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let delivered = captured.lock().iter().any(|body| {
+            body.get("messages")
+                .map(|m| m.to_string())
+                .is_some_and(|t| t.contains(") completed. Result"))
+        });
+        if delivered {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "完成通知应自动唤醒主会话"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     harness.close().await;
 }
 

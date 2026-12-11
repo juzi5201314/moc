@@ -72,6 +72,8 @@ pub(crate) struct SessionRuntime {
     pub sandbox_scratch: Option<Arc<crate::sandbox::SandboxScratch>>,
     /// workflow run 管理器（激活后惰性建立）。
     pub workflows: tokio::sync::OnceCell<Arc<crate::workflow::runtime::WorkflowManager>>,
+    /// workflow 向主会话投递了需要模型处理的通知（hole 打开、run 完成/报错）且尚未送达。
+    pub workflow_wake: AtomicBool,
     /// 最近一次在线 `control` 连接的能力快照，供离线后台续跑参考。
     pub last_control_caps: parking_lot::Mutex<Option<operation::ClientCapabilitySnapshot>>,
     /// 本轮以 `FINISH_SUSPENDED` 退出时的瞬态上下文，由 `agents::lifecycle::finish` 消费。
