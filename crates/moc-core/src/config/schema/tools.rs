@@ -30,6 +30,20 @@ pub(in super::super) fn validate_tools(
             t!("core.err.tools_max_concurrent_positive").into_owned(),
         ));
     }
+    let read = &config.read;
+    if [
+        read.large_file_bytes,
+        read.large_page_bytes,
+        read.chunk_bytes,
+        read.file_budget_bytes,
+        read.prompt_budget_bytes,
+    ]
+    .contains(&0)
+    {
+        return Err(crate::error::CoreError::Config(
+            t!("core.err.read_budget_positive").into_owned(),
+        ));
+    }
     if config.bash.shell.chars().any(char::is_control) {
         return Err(crate::error::CoreError::Config(
             t!("core.err.tools_bash_shell_invalid").into_owned(),
@@ -233,6 +247,11 @@ pub struct ReadConfig {
     pub default_limit: usize,
     pub max_bytes: usize,
     pub line_max_bytes: usize,
+    pub large_file_bytes: usize,
+    pub large_page_bytes: usize,
+    pub chunk_bytes: usize,
+    pub file_budget_bytes: usize,
+    pub prompt_budget_bytes: usize,
 }
 
 impl Default for ReadConfig {
@@ -241,6 +260,11 @@ impl Default for ReadConfig {
             default_limit: 300,
             max_bytes: 262_144,
             line_max_bytes: 4_096,
+            large_file_bytes: 256 * 1024,
+            large_page_bytes: 16 * 1024,
+            chunk_bytes: 8 * 1024,
+            file_budget_bytes: 128 * 1024,
+            prompt_budget_bytes: 2 * 1024 * 1024,
         }
     }
 }

@@ -420,7 +420,28 @@ desc = { zh = "单次 read 调用返回的最大字节数。", en = "Maximum byt
 
 [core.config.fields.tools_read_line_max_bytes]
 label = { zh = "Line Byte Cap", en = "Line Byte Cap" }
-desc = { zh = "超过此字节数的行以占位符加只读预览展示，续读块共享输出预算。", en = "Lines exceeding this show a placeholder and read-only preview; continuations share the output budget." }
+desc = { zh = "超过此字节数的行以只读预览展示，精确读取受分块预算限制。", en = "Longer lines show a read-only preview. Exact reads use the chunk cap." }
+
+[core.config.fields.tools_read_large_file_bytes]
+label = { zh = "Large File Threshold", en = "Large File Threshold" }
+desc = { zh = "达到此大小的文件使用大文件分页上限。", en = "Files at or above this size use the large file page cap." }
+
+[core.config.fields.tools_read_large_page_bytes]
+label = { zh = "Large File Page Cap", en = "Large File Page Cap" }
+desc = { zh = "大文件每页最多返回的字节数。", en = "Maximum bytes per large file page." }
+
+[core.config.fields.tools_read_chunk_bytes]
+label = { zh = "Read Chunk Cap", en = "Read Chunk Cap" }
+desc = { zh = "按字节读取单行时每块最多返回的正文字节数。", en = "Maximum payload bytes per single-line chunk." }
+
+[core.config.fields.tools_read_file_budget_bytes]
+label = { zh = "Per-File Read Budget", en = "Per-File Read Budget" }
+desc = { zh = "一次提示内同一文件的累计读取字节上限，含脚本子调用。", en = "Maximum bytes read from one file per prompt, including nested calls." }
+
+[core.config.fields.tools_read_prompt_budget_bytes]
+label = { zh = "Prompt Read Budget", en = "Prompt Read Budget" }
+desc = { zh = "一次提示内所有文本读取的累计字节上限。", en = "Maximum total text bytes read per prompt." }
+
 
 [core.config.fields.tools_todo_enabled]
 label = { zh = "Enable Todo", en = "Enable Todo" }
@@ -632,7 +653,7 @@ desc = { zh = "grep/find 是否跨越扫描根下的挂载点。", en = "Whether
 
 [core.config.keys.line_max_bytes]
 label = { zh = "Line Byte Cap", en = "Line Byte Cap" }
-desc = { zh = "超过该字节数的行显示占位符与只读预览、不可编辑，续读按共享输出预算分块。", en = "Longer lines show a placeholder with a read-only preview and cannot be edited; continuations share the output budget." }
+desc = { zh = "超过此字节数的行以只读预览展示，精确读取受分块预算限制。", en = "Longer lines show a read-only preview. Exact reads use the chunk cap." }
 
 [core.config.keys.max_edits]
 label = { zh = "Max Edits", en = "Max Edits" }
@@ -1334,6 +1355,7 @@ limits_positive = { zh = "limits 的 connect_deadline_secs 与 request_warn_secs
 limits_max_days = { zh = "limits.connect_deadline_secs 不得超过 7 天", en = "limits.connect_deadline_secs must not exceed 7 days" }
 tools_job_positive = { zh = "tools.job 的 max_running 与 max_wait_secs 必须大于 0", en = "tools.job.max_running and tools.job.max_wait_secs must be greater than 0" }
 tools_max_concurrent_positive = { zh = "tools.max_concurrent_calls 必须大于 0", en = "tools.max_concurrent_calls must be greater than 0" }
+read_budget_positive = { zh = "tools.read 的大文件阈值、页大小、分块与累计预算必须为正数。", en = "Large file, page, chunk and cumulative read limits must be positive." }
 tools_bash_invalid = { zh = "tools.bash 的 monitored_timeout_secs、stall_after_secs、max_timeout_secs、max_output_bytes、persistent_log_bytes 必须大于 0，且 monitored_timeout_secs 不得超过 max_timeout_secs", en = "tools.bash monitored_timeout_secs, stall_after_secs, max_timeout_secs, max_output_bytes, and persistent_log_bytes must be > 0, and monitored_timeout_secs must not exceed max_timeout_secs" }
 tools_bash_shell_invalid = { zh = "tools.bash.shell 不能包含控制字符或换行", en = "tools.bash.shell must not contain control characters or newlines" }
 tools_browser_executable_invalid = { zh = "tools.browser.executable 不能包含控制字符或换行", en = "tools.browser.executable must not contain control characters or newlines" }

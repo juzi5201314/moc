@@ -41,6 +41,8 @@ struct GrepArgs {
     files_only: bool,
     #[serde(default)]
     cross_filesystems: bool,
+    #[serde(default)]
+    positions: bool,
 }
 
 pub struct GrepTool;
@@ -52,13 +54,80 @@ struct SearchOutput {
     next: Vec<Value>,
     incomplete: bool,
     matches: usize,
+    reads: Vec<Value>,
+    positions_limited: bool,
 }
 
+/// 同一长行只保留预算内的坐标和一个溢出标志位所需的额外命中。
+fn positions(matcher: &grep_regex::RegexMatcher, text: &str, limit: usize) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let _ = matcher.find_iter(text.as_bytes(), |found| {
+        if text.is_char_boundary(found.start()) {
+            offsets.push(found.start());
+        }
+        offsets.len() <= limit
+    });
+    offsets
+}
 impl SearchOutput {
-    fn into_outcome(self) -> ToolOutcome {
+    fn add_positions(
+        &mut self,
+        path: &str,
+        number: u64,
+        positions: &[usize],
+        version: Option<String>,
+        limit: usize,
+        cap: usize,
+    ) {
+        for &byte in positions {
+            if self.reads.len() >= limit
+                || (self.reads.len() + 1).saturating_mul(path.len() + 160) > cap
+            {
+                self.positions_limited = true;
+                break;
+            }
+            let mut args = serde_json::json!({"path":path,"offset":number,"limit":1,"byte_offset":byte,"byte_limit":512});
+            if let Some(token) = &version {
+                args["line_ref"] = Value::String(token.clone());
+            }
+            self.reads.push(args);
+        }
+    }
+
+    fn into_outcome(mut self, cap: usize) -> ToolOutcome {
+        // 先保留现有命中和分页提示，再按实际编码长度填充坐标；结构化结果与文本一致。
+        let mut remaining = cap.saturating_sub(self.content.len() + "\n[Read matches: []]".len());
+        let mut encoded = String::new();
+        let mut count = 0;
+        for args in &self.reads {
+            let entry = args.to_string();
+            let cost = entry.len() + usize::from(count > 0);
+            if cost > remaining {
+                self.positions_limited = true;
+                break;
+            }
+            if count > 0 {
+                encoded.push(',');
+            }
+            encoded.push_str(&entry);
+            remaining -= cost;
+            count += 1;
+        }
+        self.reads.truncate(count);
+        if !encoded.is_empty() {
+            push_notice(&mut self.content, &format!("[Read matches: [{encoded}]]"));
+        }
+        if self.positions_limited {
+            push_notice(
+                &mut self.content,
+                "[Match positions capped; narrow the pattern or increase limit.]",
+            );
+        }
         let mut outcome = ToolOutcome::success(ToolOutput::Verbatim(self.content));
         outcome.structured_content = Some(serde_json::json!({
             "next": self.next,
+            "reads": self.reads,
+            "positions_limited": self.positions_limited,
             "scan_incomplete": self.incomplete,
         }));
         outcome
@@ -81,7 +150,7 @@ impl Tool for GrepTool {
         "grep"
     }
     fn description(&self) -> &'static str {
-        "Search contents with Rust regex (skip pages files; offset resumes lines in one file). Single-file searches use the full match budget; multi-file caps per file. Local results include [path#TAG] for editing complete lines (truncated lines are read-only). Context defaults to 0; stays on one filesystem unless cross_filesystems=true."
+        "Search with Rust regex. Use before reading large files. Truncated lines include exact read arguments (structuredContent.reads); set positions=true for all lines. skip pages files; offset resumes lines in one file. Only complete local lines with [path#TAG] authorize edits."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -105,6 +174,7 @@ impl Tool for GrepTool {
                     "skip":{"type":"integer","minimum":0,"description":"Matched files to skip, for paging"},
                     "offset":{"type":"integer","minimum":1,"description":"First line to match (1-based); requires one file or document URI. Use returned next parameters to resume"},
                     "limit":{"type":"integer","minimum":1,"description":"Maximum matches to show (files with files_only); capped by the total match budget"},
+                    "positions":{"type":"boolean","description":"Return read arguments for individual UTF-8 matches, including multiple matches per line. Automatic for truncated lines; limit caps positions as well as matching lines."},
                     "literal":{"type":"boolean","description":"Treat pattern as a literal string"},
                     "word":{"type":"boolean","description":"Match whole words only"},
                     "files_only":{"type":"boolean","description":"List matching file paths only"},
@@ -147,7 +217,7 @@ impl Tool for GrepTool {
                     }
                 }
                 .map_err(|error| attach_nested_regex_hint(error, &args, ctx.nested))?;
-                return Ok(output.into_outcome());
+                return Ok(output.into_outcome(ctx.config.tools.grep.output_bytes));
             }
             let cancel = ctx.cancel.child_token();
             let _cancel_on_drop = cancel.clone().drop_guard();
@@ -163,7 +233,7 @@ impl Tool for GrepTool {
             let result = tokio::task::spawn_blocking(move || search.run(&anchors, max_edit_bytes))
                 .await
                 .map_err(|error| ToolError::new("E_GREP", error.to_string()))??;
-            Ok(result.into_outcome())
+            Ok(result.into_outcome(ctx.config.tools.grep.output_bytes))
         })
     }
 }
@@ -187,7 +257,16 @@ fn search_resource_file(
     }
     let bytes =
         std::fs::read(path).map_err(|error| ToolError::new("E_ACCESS", error.to_string()))?;
-    search_resource_text(uri, &String::from_utf8_lossy(&bytes), args, config)
+    let mut output = collect_file_matches(uri, &bytes, &metadata, args, config)?;
+    if output.content.is_empty() {
+        output.content = if args.skip.unwrap_or(0) > 0 {
+            "No more matching files"
+        } else {
+            "No matches found"
+        }
+        .into();
+    }
+    Ok(output)
 }
 
 /// Search::new 与资源路径共用的 matcher 构建。
@@ -231,7 +310,7 @@ fn search_resource_text(
     args: &GrepArgs,
     config: &crate::config::GrepConfig,
 ) -> Result<SearchOutput, ToolError> {
-    let mut output = collect_resource_matches(uri, text, args, config)?;
+    let mut output = collect_resource_matches(uri, text, args, config, None)?;
     if output.content.is_empty() {
         output.content = if args.skip.unwrap_or(0) > 0 {
             "No more matching files"
@@ -310,12 +389,7 @@ fn search_resource_namespace(
                 .max_matches_per_file
                 .min(budget.saturating_sub(output.matches))
                 .max(1);
-            let matches = collect_resource_matches(
-                &uri,
-                &String::from_utf8_lossy(&bytes),
-                &file_args,
-                &file_config,
-            )?;
+            let matches = collect_file_matches(&uri, &bytes, &metadata, &file_args, &file_config)?;
             if matches.content.is_empty() {
                 continue;
             }
@@ -338,6 +412,10 @@ fn search_resource_namespace(
             }
             push_notice(&mut output.content, &matches.content);
             output.next.extend(matches.next);
+            let room = budget.saturating_sub(output.reads.len());
+            output.positions_limited |= matches.reads.len() > room;
+            output.reads.extend(matches.reads.into_iter().take(room));
+            output.positions_limited |= matches.positions_limited;
             output.matches += matches.matches;
             shown_files += 1;
         }
@@ -444,12 +522,35 @@ fn directory_files(
     (files, truncated, notices)
 }
 
+fn collect_file_matches(
+    uri: &str,
+    bytes: &[u8],
+    metadata: &std::fs::Metadata,
+    args: &GrepArgs,
+    config: &crate::config::GrepConfig,
+) -> Result<SearchOutput, ToolError> {
+    if crate::tools::terminal::is_job_log(uri) {
+        return collect_resource_matches(uri, &String::from_utf8_lossy(bytes), args, config, None);
+    }
+    let content = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let text = String::from_utf8_lossy(content);
+    let source = Some((
+        SnapshotId::from_metadata(metadata),
+        bytes.len() - content.len(),
+    ));
+    let mut output = collect_resource_matches(uri, &text, args, config, source)?;
+    if matches!(text, std::borrow::Cow::Owned(_)) {
+        output.reads.clear();
+    }
+    Ok(output)
+}
 /// 取出一段文本里的命中行；没有命中时返回空串，由调用方决定报告无结果还是继续拼下一段。
 fn collect_resource_matches(
     uri: &str,
     text: &str,
     args: &GrepArgs,
     config: &crate::config::GrepConfig,
+    source: Option<(SnapshotId, usize)>,
 ) -> Result<SearchOutput, ToolError> {
     if args.pattern.is_empty() {
         return Err(ToolError::new("E_BAD_REGEX", "pattern must not be empty"));
@@ -525,8 +626,38 @@ fn collect_resource_matches(
                     .flatten(),
             ),
             matched: matched[index],
+            positions: None,
         })
         .collect();
+    for row in rows.iter().filter(|r| r.matched) {
+        let line = lines[row.number as usize - 1];
+        if args.positions || row.text != line {
+            let version = match source {
+                Some((epoch, base)) => {
+                    // lines() 的子切片仍指向同一份文件正文；BOM 位移计入原始文件坐标。
+                    let start = line.as_ptr() as usize - text.as_ptr() as usize + base;
+                    Some(super::read::line_ref(
+                        epoch,
+                        row.number,
+                        start as u64,
+                        line.len(),
+                    ))
+                }
+                None => Some(format!(
+                    "{:016x}",
+                    xxhash_rust::xxh3::xxh3_64(line.as_bytes())
+                )),
+            };
+            output.add_positions(
+                uri,
+                row.number,
+                &positions(&matcher, line, budget),
+                version,
+                budget,
+                config.output_bytes,
+            );
+        }
+    }
     output.content = render_group(uri, &rows);
     if truncated && let Some(offset) = next_line {
         output.continue_file(uri, offset, "Match budget reached");
@@ -824,7 +955,15 @@ impl Search {
                     rows.push(row);
                 }
                 // 只为即将展示的匹配文件取编辑快照；搜索时的文件身份必须仍然一致。
-                let snapshot = edit_snapshot(path, result.epoch, max_edit_bytes);
+                let snapshot = if rows.iter().all(|row| {
+                    row.positions
+                        .as_ref()
+                        .is_some_and(|(_, len, _)| *len > row.text.len())
+                }) {
+                    None
+                } else {
+                    edit_snapshot(path, result.epoch, max_edit_bytes)
+                };
                 let relative = relative.display().to_string();
                 // tag 固定四位：先计算精确输出预算，确认整组可见后才登记并填入真实 tag。
                 let display = if snapshot.is_some() {
@@ -843,6 +982,23 @@ impl Search {
                     let windows = editable_windows(&rows, &snapshot);
                     let tag = anchors.record_served(path, &snapshot, &windows);
                     group.replace_range(relative.len() + 2..relative.len() + 6, &tag_text(tag));
+                }
+                for row in &rows {
+                    if let Some((start, len, positions)) = &row.positions {
+                        let Some(epoch) = result.epoch else {
+                            page.incomplete = true;
+                            continue;
+                        };
+                        let version = Some(super::read::line_ref(epoch, row.number, *start, *len));
+                        page.add_positions(
+                            &relative,
+                            row.number,
+                            positions,
+                            version,
+                            self.match_budget,
+                            self.config.output_bytes,
+                        );
+                    }
                 }
                 if !output.is_empty() {
                     output.push('\n');
@@ -931,6 +1087,14 @@ impl Search {
             return Ok(sink);
         }
         let epoch = SnapshotId::from_metadata(&metadata);
+        use std::io::{BufRead, BufReader, Read};
+        let mut reader = BufReader::new((&file).take(self.config.max_file_bytes));
+        let bom = if reader.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
+            reader.consume(3);
+            3
+        } else {
+            0
+        };
         let mut searcher = SearcherBuilder::new()
             .line_number(true)
             .multi_line(false)
@@ -943,13 +1107,14 @@ impl Search {
             .binary_detection(BinaryDetection::quit(0))
             .build();
         // 不用 mmap：文件在扫描过程中变大时，读取量也不能超过字节预算。
-        use std::io::Read;
+
         searcher.search_reader(
             &self.matcher,
-            (&file).take(self.config.max_file_bytes),
+            reader,
             MatchSink {
                 search: self,
                 result: &mut sink,
+                bom,
             },
         )?;
         if SnapshotId::from_metadata(&file.metadata()?) == epoch {
@@ -1001,10 +1166,12 @@ struct Row {
     number: u64,
     text: String,
     matched: bool,
+    positions: Option<(u64, usize, Vec<usize>)>,
 }
 struct MatchSink<'a> {
     search: &'a Search,
     result: &'a mut Matches,
+    bom: u64,
 }
 
 impl MatchSink<'_> {
@@ -1022,6 +1189,7 @@ impl MatchSink<'_> {
             number: number.expect("搜索器已启用行号"),
             text,
             matched,
+            positions: None,
         });
     }
 }
@@ -1055,6 +1223,18 @@ impl Sink for MatchSink<'_> {
         self.result.matches += 1;
         let span = match_span(&self.search.matcher, line.bytes());
         self.push(line.line_number(), line.bytes(), true, span);
+        let row = self.result.rows.last_mut().expect("已追加命中行");
+        let raw = line.bytes().strip_suffix(b"\n").unwrap_or(line.bytes());
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if (self.search.args.positions || row.text.as_bytes() != raw)
+            && let Ok(text) = std::str::from_utf8(raw)
+        {
+            row.positions = Some((
+                line.absolute_byte_offset() + self.bom,
+                raw.len(),
+                positions(&self.search.matcher, text, limit),
+            ));
+        }
         Ok(true)
     }
     fn context(&mut self, _: &Searcher, line: &SinkContext<'_>) -> Result<bool, Self::Error> {
@@ -1555,6 +1735,7 @@ mod pattern_mode_tests {
             "hit\nmiss\n",
             &args,
             &crate::config::GrepConfig::default(),
+            None,
         )
         .unwrap()
         .content;

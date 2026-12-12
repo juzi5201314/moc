@@ -17,6 +17,9 @@ use crate::hashline::{numbered_line, served::read_snapshot, tag_text};
 use crate::resources::{ResourceBacking, ResourceRouter};
 
 mod partial;
+mod query;
+mod stream;
+pub(super) use stream::line_ref;
 #[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadArgs {
@@ -24,6 +27,9 @@ pub(crate) struct ReadArgs {
     offset: Option<i64>,
     limit: Option<usize>,
     byte_offset: Option<usize>,
+    byte_limit: Option<usize>,
+    line_ref: Option<String>,
+    query: Option<query::Query>,
 }
 
 pub struct ReadTool;
@@ -33,7 +39,7 @@ impl Tool for ReadTool {
         "read"
     }
     fn description(&self) -> &'static str {
-        "Read files, images, directories, or internal resources. history://transcript indexes history (filter /role/user or /tool/<name>; full text at /entry/<id>; raw JSONL at history://raw). Long lines preview read-only (continue via byte_offset + limit=1). Complete local lines include [path#TAG] and N│text for edit."
+        "Read files, images, directories or internal resources. For large files use grep first, then read a precise byte range. Use query for JSON/JSONL summaries. Per-file and prompt budgets include execute; never page through entire large files. Complete local lines include [path#TAG] and N│text for edit. history://transcript indexes history; history://raw contains JSONL."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -49,7 +55,10 @@ impl Tool for ReadTool {
                     "path": {"type":"string","description":"File, directory, or session-internal URI"},
                     "offset": {"type":"integer","description":"1-based starting line; negative counts from the end (-50 = last 50 lines)"},
                     "limit": {"type":"integer","minimum":1,"description":"Number of lines to read (default 300); oversized pages are truncated by a byte budget"},
-                    "byte_offset": {"type":"integer","minimum":0,"description":"0-based UTF-8 byte offset within one line; requires limit=1. Returns a read-only chunk and exact next arguments"}
+                    "byte_offset": {"type":"integer","minimum":0,"description":"UTF-8 byte offset within one line; requires limit=1. Read-only."},
+                    "byte_limit": {"type":"integer","minimum":1,"description":"Maximum payload bytes from byte_offset, rounded down to a UTF-8 boundary"},
+                    "line_ref": {"type":"string","description":"Versioned line locator from grep or read.next. Copy unchanged with offset and limit=1."},
+                    "query": query::schema()
                 }),
                 &["path"],
             ),
@@ -69,6 +78,23 @@ impl Tool for ReadTool {
                     "byte_offset requires limit=1; offset selects the line",
                 ));
             }
+            if args.byte_limit == Some(0)
+                || (args.byte_limit.is_some() || args.line_ref.is_some())
+                    && args.byte_offset.is_none()
+            {
+                return Err(ToolError::new(
+                    "E_ARGUMENT",
+                    "byte_limit must be positive; byte_limit and line_ref require byte_offset",
+                ));
+            }
+            if args.query.is_some()
+                && (args.byte_offset.is_some() || args.limit.is_some() || args.offset.is_some())
+            {
+                return Err(ToolError::new(
+                    "E_ARGUMENT",
+                    "query is independent of line and byte pagination",
+                ));
+            }
             let (path, display) = match ResourceRouter::resolve_read(ctx, &args.path)
                 .await
                 .map_err(|error| ToolError::new(error.code, error.message))?
@@ -76,32 +102,18 @@ impl Tool for ReadTool {
                 Some(resource) => match resource.backing {
                     ResourceBacking::File(path) => (path, resource.uri),
                     ResourceBacking::Text(listing) | ResourceBacking::Namespace { listing, .. } => {
-                        if let Some(byte_offset) = args.byte_offset {
-                            return partial::page(
-                                ctx,
-                                &resource.uri,
-                                listing.lines(),
-                                args.offset,
-                                byte_offset,
-                            );
-                        }
-                        return Ok(ToolOutcome::success(render_text_resource(
-                            &resource.uri,
-                            &listing,
-                            args.offset,
-                            args.limit,
-                            ctx.config.tools.read.default_limit,
-                        )));
+                        let outcome = read_text(ctx, &resource.uri, &listing, &args)?;
+                        return charge(ctx, Path::new(&resource.uri), outcome);
                     }
                 },
                 None => (resolve_path(&ctx.cwd, &args.path)?, args.path.clone()),
             };
             let resource = crate::resources::is_resource_uri(&display);
             if path.is_dir() {
-                if args.byte_offset.is_some() {
+                if args.byte_offset.is_some() || args.query.is_some() {
                     return Err(ToolError::new(
                         "E_ARGUMENT",
-                        "byte_offset requires a text file or document",
+                        "byte_offset and query require a text file or document",
                     ));
                 }
                 return Ok(ToolOutcome::success(list_directory(
@@ -114,6 +126,9 @@ impl Tool for ReadTool {
             // 图片走二进制旁路：发送侧只保证 png/jpeg/gif/webp/bmp 可解码；
             // 模型不支持图片时仍报 E_BINARY，附一句能力说明。
             match sniff_image(&path) {
+                Some(_) if args.query.is_some() || args.byte_offset.is_some() => {
+                    return Err(ToolError::new("E_BINARY", "Expected a text file"));
+                }
                 Some(media_type) if ctx.accepts_image => {
                     return read_image(&path, &display, media_type);
                 }
@@ -125,167 +140,43 @@ impl Tool for ReadTool {
                 }
                 None => {}
             }
-            let max_bytes = ctx.config.tools.output.max_file_bytes;
-            if let Some(byte_offset) = args.byte_offset {
-                // 只读片段不登记锚点，无需对整个文件计算快照指纹或逐行分配 String。
-                let (_, bytes) = crate::hashline::served::read_bytes(&path, max_bytes)
-                    .map_err(|error| map_read_error(&display, error))?;
-                let text = if super::terminal::is_job_log(&display) {
-                    super::terminal::model_text(&String::from_utf8_lossy(&bytes))
-                        .into_owned()
-                        .into()
+            let ctx = ctx.clone();
+            tokio::task::spawn_blocking(move || {
+                let max_bytes = ctx.config.tools.output.max_file_bytes;
+                let outcome = if super::terminal::is_job_log(&display) {
+                    // 终端日志需要重放控制序列，行坐标属于清理后的文本。
+                    let (_, bytes) = crate::hashline::served::read_bytes(&path, max_bytes)
+                        .map_err(|error| map_read_error(&display, error))?;
+                    let raw = String::from_utf8_lossy(&bytes);
+                    read_text(&ctx, &display, &super::terminal::model_text(&raw), &args)?
                 } else {
-                    crate::hashline::served::normalized_text(&bytes)
-                };
-                return partial::page(
-                    ctx,
-                    &display,
-                    text.split_terminator('\n'),
-                    args.offset,
-                    byte_offset,
-                );
-            }
-            let mut snapshot =
-                read_snapshot(&path, max_bytes).map_err(|error| map_read_error(&display, error))?;
-            if super::terminal::is_job_log(&display) {
-                // 任务日志是终端原始输出：按清理后的文本分行，`\r` 覆盖的进度只留最后一帧。
-                snapshot.lines = crate::hashline::served::split_file_lines(
-                    &super::terminal::model_text(&String::from_utf8_lossy(&snapshot.bytes)),
-                );
-            }
-            let limit = args
-                .limit
-                .unwrap_or(ctx.config.tools.read.default_limit)
-                .max(1);
-            let start = page_start(args.offset, snapshot.lines.len());
-            let end = start.saturating_add(limit).min(snapshot.lines.len());
-            let anchored = snapshot.bytes.len() <= 4 * 1024 * 1024
-                && (!resource
-                    || display.starts_with("local://")
-                    || display.starts_with("artifact://artifacts/")
-                    || display.starts_with("artifact://widgets/")
-                    || display.starts_with("artifact://sketches/"));
-            // tag 固定 4 个字符：先按最终头部长度（含换行）预留预算，登记后再写入头部。
-            let header_len = display.len() + if anchored { 8 } else { 3 };
-            let mut notices = String::new();
-            if !anchored && !resource {
-                notices.push_str(
-                    "\n[File exceeds the 4 MiB snapshot limit; line-number edits are unavailable; read in pages or rewrite the local file with write.]",
-                );
-            }
-            if !resource && std::str::from_utf8(&snapshot.bytes).is_err() {
-                notices.push_str(
-                    "\n[Invalid UTF-8 shown as U+FFFD; editing rewrites the file as UTF-8]",
-                );
-            }
-            let total = snapshot.lines.len();
-            // 截断文案最长：limit 取 usize::MAX 时数字位数最多，足作预留上界。
-            let footer_budget = page_footer(
-                total,
-                total.saturating_sub(1),
-                total,
-                Some(usize::MAX),
-                usize::MAX,
-            )
-            .len();
-            let page_budget = page_byte_budget(
-                limit,
-                super::output::budget(&ctx.config.tools.output),
-                ctx.config.tools.read.max_bytes,
-            )
-            .saturating_sub(header_len + notices.len() + footer_budget);
-            let max_line_bytes = ctx
-                .config
-                .tools
-                .read
-                .line_max_bytes
-                .min(page_budget.saturating_sub(7));
-            let mut selected = Vec::new();
-            let mut modes = Vec::new();
-            let mut rendered_bytes = 0usize;
-            let mut has_uneditable_shown = false;
-            for (offset, line) in snapshot.lines[start..end].iter().enumerate() {
-                let position = start + offset;
-                let (mode, rendered_len) = if line.len() > max_line_bytes {
-                    let placeholder = placeholder_line(position + 1, line);
-                    let mode = if anchored {
-                        LineMode::AnchorPlaceholder
+                    let mut file =
+                        fs::File::open(&path).map_err(|err| map_read_error(&display, err))?;
+                    let metadata = file
+                        .metadata()
+                        .map_err(|err| map_read_error(&display, err))?;
+                    if metadata.len() > max_bytes {
+                        return Err(ToolError::new("E_TOO_LARGE", "File exceeds the read limit"));
+                    }
+                    let cap = page_cap(&ctx.config.tools.read, metadata.len());
+                    if let Some(query) = &args.query {
+                        query.run(
+                            std::io::BufReader::new(file.take(max_bytes.saturating_add(1))),
+                            cap,
+                            &ctx.cancel,
+                        )?
+                    } else if args.byte_offset.is_some() {
+                        stream::chunk(&ctx, &mut file, &metadata, &display, &args, cap)?
                     } else {
-                        LineMode::PlainPlaceholder
-                    };
-                    (mode, placeholder.len())
-                } else if anchored {
-                    let digits = digits_of(position + 1);
-                    (LineMode::Anchor, digits + 3 + line.len())
-                } else if resource {
-                    (LineMode::ReadOnly, digits_of(position + 1) + 3 + line.len())
-                } else {
-                    (LineMode::Plain, line.len())
-                };
-                if rendered_bytes.saturating_add(rendered_len + 1) > page_budget {
-                    break;
-                }
-                rendered_bytes += rendered_len + 1;
-                has_uneditable_shown |= matches!(
-                    mode,
-                    LineMode::AnchorPlaceholder | LineMode::PlainPlaceholder
-                );
-                selected.push(position);
-                modes.push(mode);
-            }
-
-            let mut windows = Vec::new();
-            let mut window_start = None;
-            let mut last_served = None;
-            for (position, mode) in selected.iter().zip(&modes) {
-                if *mode == LineMode::Anchor {
-                    if window_start.is_none() {
-                        window_start = Some(*position);
+                        return stream::page(
+                            &ctx, &mut file, &metadata, &path, &display, &args, resource,
+                        );
                     }
-                    last_served = Some(position + 1);
-                } else if let Some(start_window) = window_start.take() {
-                    windows.push(start_window..last_served.expect("显示窗口一定有结束行"));
-                    last_served = None;
-                }
-            }
-            if let Some(start_window) = window_start {
-                windows.push(start_window..last_served.expect("显示窗口一定有结束行"));
-            }
-
-            let mut output = if anchored {
-                let tag = ctx.anchors.record_served(path.clone(), &snapshot, &windows);
-                format!("[{display}#{}]\n", tag_text(tag))
-            } else {
-                format!("[{display}]\n")
-            };
-            debug_assert_eq!(output.len(), header_len);
-            let mut rendered = Vec::with_capacity(selected.len());
-            for (position, mode) in selected.iter().copied().zip(modes.iter().copied()) {
-                let line = &snapshot.lines[position];
-                let text = match mode {
-                    LineMode::Anchor | LineMode::ReadOnly => numbered_line(position + 1, line),
-                    LineMode::AnchorPlaceholder | LineMode::PlainPlaceholder => {
-                        placeholder_line(position + 1, line)
-                    }
-                    LineMode::Plain => line.clone(),
                 };
-                rendered.push(text);
-            }
-            if rendered.is_empty() && snapshot.lines.is_empty() {
-                output.push_str("(empty file)");
-            } else {
-                output.push_str(&rendered.join("\n"));
-            }
-            let shown_end = start + rendered.len();
-            output.push_str(&page_footer(start + 1, shown_end, total, args.limit, limit));
-            output.push_str(&notices);
-            if has_uneditable_shown {
-                output.push_str("\n[Long lines omitted; each notice shows a read-only preview and the exact read arguments to continue; grep the path to locate text. Partial or omitted lines cannot authorize edits.]");
-            }
-            if !anchored {
-                ctx.anchors.invalidate(&path);
-            }
-            Ok(ToolOutcome::success(ToolOutput::Verbatim(output)))
+                charge(&ctx, &path, outcome)
+            })
+            .await
+            .map_err(|err| ToolError::new("E_READ", err.to_string()))?
         })
     }
 }
@@ -302,20 +193,56 @@ fn page_byte_budget(limit: usize, output_budget: usize, max_bytes: usize) -> usi
         .min(max_bytes)
 }
 
-/// 单行渲染模式；只有 `Anchor` 行会被登记为可编辑。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LineMode {
-    Plain,
-    ReadOnly,
-    Anchor,
-    AnchorPlaceholder,
-    PlainPlaceholder,
+fn page_cap(config: &crate::config::ReadConfig, size: u64) -> usize {
+    let cap = config
+        .max_bytes
+        .min(config.file_budget_bytes)
+        .min(config.prompt_budget_bytes);
+    if size >= config.large_file_bytes as u64 {
+        cap.min(config.large_page_bytes)
+    } else {
+        cap
+    }
 }
 
-fn digits_of(value: usize) -> usize {
-    value.checked_ilog10().map_or(1, |digits| {
-        usize::try_from(digits).expect("位数一定放得进 usize") + 1
-    })
+fn charge(ctx: &ToolCtx, key: &Path, outcome: ToolOutcome) -> Result<ToolOutcome, ToolError> {
+    if let ToolOutput::Verbatim(text) | ToolOutput::Text(text) = &outcome.content {
+        ctx.guard
+            .charge_read(key, text.len(), &ctx.config.tools.read)?;
+    }
+    Ok(outcome)
+}
+
+fn read_text(
+    ctx: &ToolCtx,
+    uri: &str,
+    text: &str,
+    args: &ReadArgs,
+) -> Result<ToolOutcome, ToolError> {
+    let config = &ctx.config.tools.read;
+    let cap = page_cap(config, text.len() as u64);
+    if let Some(query) = &args.query {
+        return query.run(std::io::Cursor::new(text.as_bytes()), cap, &ctx.cancel);
+    }
+    if args.byte_offset.is_some() {
+        return partial::page(ctx, uri, text, args, cap);
+    }
+    let output = render_text_resource(
+        uri,
+        text,
+        args.offset,
+        args.limit,
+        config.default_limit,
+        cap,
+        config.line_max_bytes,
+    );
+    if output.len() > cap {
+        return Err(ToolError::new(
+            "E_OUTPUT_LIMIT",
+            "Page cannot fit within the read cap; narrow the request",
+        ));
+    }
+    Ok(ToolOutcome::success(ToolOutput::Verbatim(output)))
 }
 
 /// 占位通知后附带的行首只读预览字节数；预览不登记为可编辑行。
@@ -323,13 +250,17 @@ const PLACEHOLDER_PREVIEW_BYTES: usize = 512;
 
 /// 超长行的占位文本：通知后附只读预览；不带 `N│` 前缀，避免被当成可编辑行。
 fn placeholder_line(line_no: usize, line: &str) -> String {
+    preview(line_no, line, line.len())
+}
+
+fn preview(line_no: usize, line: &str, total: usize) -> String {
     let mut end = PLACEHOLDER_PREVIEW_BYTES.min(line.len());
     while end > 0 && !line.is_char_boundary(end) {
         end -= 1;
     }
     format!(
         "[Line {line_no} is {} KB; content omitted; read-only preview after this notice; continue with offset={line_no}, limit=1, byte_offset={end}, or grep this path to locate text] {}…",
-        line.len().div_ceil(1024),
+        total.div_ceil(1024),
         &line[..end],
     )
 }
@@ -340,17 +271,36 @@ fn render_text_resource(
     offset: Option<i64>,
     limit: Option<usize>,
     default_limit: usize,
+    cap: usize,
+    max_line: usize,
 ) -> String {
-    let lines: Vec<&str> = text.lines().collect();
+    let total = text.lines().count();
     let effective = limit.unwrap_or(default_limit).max(1);
-    let start = page_start(offset, lines.len());
-    let end = start.saturating_add(effective).min(lines.len());
+    let start = page_start(offset, total);
     let mut output = format!("[{uri}]\n");
-    if lines.is_empty() {
+    if total == 0 {
         output.push_str("(empty resource)");
     } else {
-        output.push_str(&lines[start..end].join("\n"));
-        output.push_str(&page_footer(start + 1, end, lines.len(), limit, effective));
+        let mut end = start;
+        for line in text.lines().skip(start).take(effective) {
+            let preview;
+            let shown = if line.len() > max_line {
+                preview = placeholder_line(end + 1, line);
+                &preview
+            } else {
+                line
+            };
+            let footer = page_footer(start + 1, end + 1, total, limit, effective);
+            if output.len() + shown.len() + usize::from(end > start) + footer.len() > cap {
+                break;
+            }
+            if end > start {
+                output.push('\n');
+            }
+            output.push_str(shown);
+            end += 1;
+        }
+        output.push_str(&page_footer(start + 1, end, total, limit, effective));
     }
     output
 }
@@ -759,7 +709,15 @@ mod tests {
         assert_eq!(page_start(Some(0), 10), 0);
         assert_eq!(page_start(None, 10), 0);
         assert_eq!(page_start(Some(5), 10), 4);
-        let output = render_text_resource("local://x.md", "a\nb\nc\nd\n", Some(-2), Some(50), 300);
+        let output = render_text_resource(
+            "local://x.md",
+            "a\nb\nc\nd\n",
+            Some(-2),
+            Some(50),
+            300,
+            4096,
+            4096,
+        );
         assert_eq!(output, "[local://x.md]\nc\nd");
     }
 

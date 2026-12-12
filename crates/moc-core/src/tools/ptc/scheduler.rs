@@ -423,7 +423,7 @@ pub(super) async fn run(
                 || tool
                     .error_code
                     .as_deref()
-                    .is_some_and(|code| code.starts_with("E_REPLAY_"))
+                    .is_some_and(|code| code == "E_READ_BUDGET" || code.starts_with("E_REPLAY_"))
             {
                 outcome = tool;
                 break;

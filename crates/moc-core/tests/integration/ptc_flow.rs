@@ -132,15 +132,24 @@ async fn ptc_stops_repeated_reads_but_allows_long_line_progress() {
                     "code": "for(let i=0;i<12;i++) await tools.read({path:'line.txt',limit:1,byte_offset:0});"
                 }))]),
                 1 => support::tool_stream(vec![("progress", "execute", json!({
-                    "description": "Reassemble a long line",
+                    "description": "Verify bounded progress and precise reads",
                     "code": r#"
                         let args={path:'line.txt',limit:1,byte_offset:0}, text='', pages=0;
-                        while(args){
+                        while(pages<9){
                             const part=(await tools.read(args)).structuredContent;
                             text+=part.text; args=part.next; pages++;
                         }
-                        return `${pages} pages: ${text === '中'.repeat(753000)}`;
+                        const hit=(await tools.grep({path:'line.txt',pattern:'marker'})).structuredContent.reads;
+                        const part=(await tools.read({...hit[1],byte_limit:6})).structuredContent;
+                        return [pages,text==='中'.repeat(9*2730),hit.length,part.text].join(':');
                     "#
+                }))]),
+                2 => support::tool_stream(vec![("excess", "execute", json!({
+                    "description":"Verify shared limits",
+                    "code":"for(let n=0;n<6;n++){try{await tools.read({path:'./line.txt',limit:1,byte_offset:3*n})}catch{}} return 'unexpected';"
+                }))]),
+                3 => support::tool_stream(vec![("query", "read", json!({
+                    "path":"sample.jsonl", "query":{"format":"jsonl", "select":"/items", "group_by":"/type", "sum_bytes":"/data"}
                 }))]),
                 _ => support::text_stream("完成"),
             };
@@ -151,7 +160,16 @@ async fn ptc_stops_repeated_reads_but_allows_long_line_progress() {
     let harness = Harness::new(&upstream.uri(), "openai_chat", "").await;
     std::fs::write(
         harness.root.path().join("work/line.txt"),
-        "中".repeat(753000),
+        format!("{}marker中marker", "中".repeat(753000)),
+    )
+    .unwrap();
+    std::fs::write(
+        harness.root.path().join("work/sample.jsonl"),
+        format!(
+            "{}\n{}",
+            json!({"items":[{"type":"a","data":"中".repeat(100000)}]}),
+            json!({"items":[{"type":"a","data":"中"}]})
+        ),
     )
     .unwrap();
     let session = harness
@@ -160,7 +178,12 @@ async fn ptc_stops_repeated_reads_but_allows_long_line_progress() {
     let result = harness.prompt(&session, "检查重复和分块读取").await;
     assert_eq!(result.finish_reason, moc_llm::FinishReason::Stop);
     let loaded = harness.load(&session).await;
-    for (id, expected) in [("stuck", "[E_TOOL_LOOP]"), ("progress", "9 pages: true")] {
+    for (id, expected) in [
+        ("stuck", "[E_TOOL_LOOP]"),
+        ("progress", "9:true:2:marker"),
+        ("excess", "[E_READ_BUDGET]"),
+        ("query", r#""bytes":300003"#),
+    ] {
         let tool = loaded
             .entries
             .iter()

@@ -1,6 +1,8 @@
 //! 一次提示内的循环保护状态，以及跨轮的无进展检测；压缩、续写和 PTC 都不会重置它们。
 
+use std::collections::HashMap;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -13,8 +15,14 @@ use xxhash_rust::xxh3::Xxh3;
 use crate::tools::{ToolCtx, ToolOutcome, ToolOutput};
 use moc_llm::{FinishReason, LoopViolation, ToolCall};
 
+#[derive(Default)]
+struct ReadUsage {
+    files: HashMap<PathBuf, usize>,
+    total: usize,
+}
 pub(crate) struct PromptGuard {
     violation: Mutex<Option<LoopViolation>>,
+    reads: Mutex<ReadUsage>,
     progress: AtomicU64,
     pub(crate) cancel: CancellationToken,
     /// 只在循环保护叫停时取消。用户主动取消不会触发它，已有后台任务照常运行。
@@ -26,6 +34,7 @@ impl PromptGuard {
     pub(crate) fn new(cancel: CancellationToken, parent: Option<Arc<Self>>) -> Arc<Self> {
         Arc::new(Self {
             violation: Mutex::new(None),
+            reads: Mutex::default(),
             progress: AtomicU64::new(0),
             stopped: parent
                 .as_ref()
@@ -35,6 +44,32 @@ impl PromptGuard {
             cancel,
             parent,
         })
+    }
+
+    /// 普通 read 和所有 execute 共用同一把锁，检查与扣款不可被并发调用拆开。
+    pub(crate) fn charge_read(
+        &self,
+        path: &Path,
+        bytes: usize,
+        config: &crate::config::ReadConfig,
+    ) -> Result<(), crate::tools::ToolError> {
+        let mut usage = self.reads.lock();
+        let used = usage.files.get(path).copied().unwrap_or(0);
+        let scope = if bytes > config.prompt_budget_bytes.saturating_sub(usage.total) {
+            "prompt"
+        } else if bytes > config.file_budget_bytes.saturating_sub(used) {
+            "file"
+        } else {
+            usage.total += bytes;
+            usage.files.insert(path.to_owned(), used + bytes);
+            return Ok(());
+        };
+        Err(crate::tools::ToolError::new(
+            "E_READ_BUDGET",
+            format!(
+                "The {scope} read budget for this prompt would be exceeded. Stop paging; use grep for targeted matches or read.query for JSON summaries."
+            ),
+        ))
     }
 
     pub(crate) fn stop(&self, violation: LoopViolation) {
@@ -181,7 +216,11 @@ pub(crate) async fn observe_tool(
     match &outcome.content {
         // 脚本循环错误首行是稳定原因；后续恢复提示包含每次新生成的归档地址。
         ToolOutput::Text(text)
-            if call.name == "execute" && outcome.error_code.as_deref() == Some("E_TOOL_LOOP") =>
+            if call.name == "execute"
+                && matches!(
+                    outcome.error_code.as_deref(),
+                    Some("E_TOOL_LOOP" | "E_READ_BUDGET")
+                ) =>
         {
             hash.update(text.lines().next().unwrap_or_default().as_bytes());
         }
@@ -260,6 +299,36 @@ mod tests {
     use super::*;
     use moc_llm::LoopChannel;
 
+    #[test]
+    fn concurrent_reads_share_file_and_prompt_limits() {
+        let guard = PromptGuard::new(CancellationToken::new(), None);
+        let config = crate::config::ReadConfig {
+            file_budget_bytes: 8,
+            prompt_budget_bytes: 10,
+            ..Default::default()
+        };
+        std::thread::scope(|scope| {
+            let reads: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| guard.charge_read(Path::new("a"), 4, &config)))
+                .collect();
+            assert_eq!(
+                reads
+                    .into_iter()
+                    .map(|task| task.join().unwrap())
+                    .filter(Result::is_ok)
+                    .count(),
+                2
+            );
+        });
+        guard.charge_read(Path::new("b"), 2, &config).unwrap();
+        assert_eq!(
+            guard
+                .charge_read(Path::new("c"), 1, &config)
+                .unwrap_err()
+                .code,
+            "E_READ_BUDGET"
+        );
+    }
     #[test]
     fn repeated_and_alternating_cycles_redirect_once_then_stop() {
         for period in 1..=4 {

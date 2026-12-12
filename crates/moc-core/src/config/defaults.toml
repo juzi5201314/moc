@@ -138,6 +138,11 @@ memory_swap_bytes = 4294967296
 default_limit = 300
 max_bytes = 262144
 line_max_bytes = 4096
+large_file_bytes = 262144
+large_page_bytes = 16384
+chunk_bytes = 8192
+file_budget_bytes = 131072
+prompt_budget_bytes = 2097152
 
 [tools.edit]
 max_edits = 32

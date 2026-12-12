@@ -169,19 +169,29 @@ impl ServedFile {
         lines: &[String],
         windows: &[std::ops::Range<usize>],
     ) -> u16 {
+        self.serve_digest(epoch, lines.len(), || content_hash(lines), windows)
+    }
+
+    fn serve_digest(
+        &mut self,
+        epoch: SnapshotId,
+        len: usize,
+        digest: impl FnOnce() -> u64,
+        windows: &[std::ops::Range<usize>],
+    ) -> u16 {
         if self.epoch != Some(epoch) || self.versions.is_empty() {
-            let hash = content_hash(lines);
+            let hash = digest();
             self.versions = vec![Version {
                 hash,
                 tag: tag_of(hash),
-                len: lines.len(),
+                len,
                 moves: Vec::new(),
             }];
-            self.len = lines.len();
+            self.len = len;
             self.seen = vec![0; self.len.div_ceil(64)];
             self.epoch = Some(epoch);
         }
-        debug_assert_eq!(self.len, lines.len(), "同 epoch 的行数必须与当前版本一致");
+        debug_assert_eq!(self.len, len, "同 epoch 的行数必须与当前版本一致");
         for window in windows {
             for position in window.start.min(self.len)..window.end.min(self.len) {
                 self.mark_seen(position);
@@ -466,6 +476,24 @@ impl AnchorStore {
         snapshot: &FileSnapshot,
         windows: &[std::ops::Range<usize>],
     ) -> u16 {
+        self.record_page(
+            path,
+            snapshot.epoch,
+            snapshot.lines.len(),
+            || content_hash(&snapshot.lines),
+            windows,
+        )
+    }
+
+    /// 流式读取只需登记与完整快照相同的摘要和行数，不保留未展示行。
+    pub(crate) fn record_page(
+        &self,
+        path: PathBuf,
+        epoch: SnapshotId,
+        len: usize,
+        digest: impl FnOnce() -> u64,
+        windows: &[std::ops::Range<usize>],
+    ) -> u16 {
         let mut files = self.files.write();
         let mut rollback = self.rollback.lock();
         if !files.contains_key(&path) && files.len() >= MAX_FILES {
@@ -478,11 +506,10 @@ impl AnchorStore {
             }
         }
         Self::capture_before_mutation(&mut rollback, &files, &path);
-        let tag =
-            files
-                .entry(path.clone())
-                .or_default()
-                .serve(snapshot.epoch, &snapshot.lines, windows);
+        let tag = files
+            .entry(path.clone())
+            .or_default()
+            .serve_digest(epoch, len, digest, windows);
         self.removed.lock().remove(&path);
         self.dirty.lock().insert(path);
         tag

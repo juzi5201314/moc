@@ -246,8 +246,15 @@ impl ToolDocumentation {
                 "Current limits: {} concurrent nested calls, {} total calls per script.",
                 config.ptc.max_concurrent_calls, config.ptc.max_total_calls
             );
+            let read = &config.read;
+            let _ = writeln!(
+                text,
+                "Text read limits (bytes): {} per file, {} per prompt across direct calls and scripts. Files >= {}: {} per page. Single-line chunks: {}. E_READ_BUDGET stops the script.",
+                read.file_budget_bytes, read.prompt_budget_bytes, read.large_file_bytes, read.large_page_bytes, read.chunk_bytes
+            );
+            text.push_str("Never reconstruct large files by paging. Pass grep structuredContent.reads[i] to read. For JSON logs: await tools.read({path:'log',query:{line:20,select:'/input',group_by:'/type',sum_bytes:'/encrypted_content'}}).\n");
             if self.config.limits.loop_detection {
-                text.push_str("Repeated nested tool calls with identical results and no progress stop the script (E_TOOL_LOOP). For long lines, follow structuredContent.next until null.\n");
+                text.push_str("Repeated nested tool calls with identical results and no progress stop the script (E_TOOL_LOOP).\n");
             }
         } else {
             if topic == Topic::Agents
