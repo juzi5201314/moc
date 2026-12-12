@@ -631,6 +631,7 @@ export function reconcileJobBlocks(blocks: Block[], current: Iterable<JobInfo> =
     const notice = notices.get(job.job_id);
     if (notice) notice.job = job;
   }
+  if (byCall.size === 0) return blocks;
   const visit = (block: Block) => {
     if (block.kind !== "tool" && block.kind !== "bash") return;
     const job = block.toolCallId ? byCall.get(block.toolCallId) : undefined;
@@ -1084,18 +1085,29 @@ export function reusedBlockIds(previous: readonly Block[], next: readonly Block[
   return differs(next);
 }
 
-/** 分页切中调用 → 结果时，补回父行且保留结果所在的原位置、状态和原始详情定位符。 */
-export function joinHistoryPages(older: Block[], newer: Block[]): Block[] {
+/** 只有新取回的旧页可写：跨页结果、任务终态回填到这一页，不重新代理或改写已展示的块。 */
+export function joinHistoryPages(older: Block[], newer: Block[], current: JobInfo[] = []): Block[] {
+  if (!older.length) return newer;
   const awaiting = new Map<string, ToolBlock>();
+  const notices = new Map<string, Extract<Block, { kind: "job-notice" }>>();
   for (const block of older) {
     if (block.kind === "tool" && !block.orphanResult && block.result === undefined) {
       awaiting.set(block.toolCallId, block);
     }
+    if (block.kind === "job-notice") notices.set(block.job.job_id, block);
   }
-  if (awaiting.size === 0) return [...older, ...newer];
   const merged = new Set<string>();
+  const laterJobs: JobInfo[] = [];
   for (const block of newer) {
-    if (awaiting.size === 0) break;
+    if (block.kind === "job-notice") {
+      laterJobs.push(block.job);
+      const earlier = notices.get(block.job.job_id);
+      if (earlier) {
+        earlier.entryId = block.entryId;
+        merged.add(block.id);
+      }
+      continue;
+    }
     if (block.kind !== "tool" || !block.orphanResult) continue;
     const call = awaiting.get(block.toolCallId);
     if (!call) continue;
@@ -1113,7 +1125,9 @@ export function joinHistoryPages(older: Block[], newer: Block[]): Block[] {
     merged.add(block.id);
     awaiting.delete(block.toolCallId);
   }
-  return [...older, ...newer.filter((block) => !merged.has(block.id))];
+  // 通知保留最早位置，状态按时间先后覆盖，实时快照优先于历史。
+  const prefix = reconcileJobBlocks(older, laterJobs.concat(current));
+  return prefix.concat(merged.size ? newer.filter((block) => !merged.has(block.id)) : newer);
 }
 
 function isPlainUserEntry(entry: TranscriptEntry): boolean {

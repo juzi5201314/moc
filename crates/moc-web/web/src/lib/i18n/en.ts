@@ -132,6 +132,7 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- chat thread ----------
   "th.load_older": "Load older",
+  "th.loading_older": "Loading older messages…",
   "th.loading": "Loading…",
   "th.history_failed": "Failed to load history: {error}",
   "th.copy": "Copy",

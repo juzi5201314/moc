@@ -566,7 +566,7 @@ it("虚拟轮次以布局偏移定位，展开过程中的工具标题在正文�
   }
 });
 
-it("短历史页仍在视口时只自动加载一次，手动加载不受限", async () => {
+function mockHistoryIntersection() {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -587,6 +587,11 @@ it("短历史页仍在视口时只自动加载一次，手动加载不受限", a
       disconnect() {}
     },
   );
+  return () => intersect();
+}
+
+it("同一游标只自动加载一次，手动加载不受限，预取用尽后继续上滚能恢复", async () => {
+  const intersect = mockHistoryIntersection();
   const history = { ...info, id: "prefetch-budget" };
   const view = createView(history);
   view.hasMore = true;
@@ -615,9 +620,82 @@ it("短历史页仍在视口时只自动加载一次，手动加载不受限", a
     expect(load).toHaveBeenCalledTimes(1);
     fireEvent.click(thread.getByRole("button", { name: /load earlier|load older/i }));
     expect(load).toHaveBeenCalledTimes(2);
+    for (let i = 1; i <= 4; i++) {
+      act(() => {
+        useTranscript.getState().mutate(history.id, (draft) => {
+          draft.beforeEntryId = `older-${i}`;
+        });
+      });
+      await act(async () => intersect());
+    }
+    expect(load).toHaveBeenCalledTimes(5);
+    const scroller = thread.container.querySelector('[role="log"] > .overflow-auto');
+    if (!scroller) throw new Error("缺少滚动容器");
+    fireEvent.wheel(scroller, { deltaY: -100 });
+    expect(load).toHaveBeenCalledTimes(6);
   } finally {
     thread.unmount();
     load.mockRestore();
+  }
+});
+
+it("顶部仍可见时随游标补读折叠页，加载中去重，失败后只手动重试", async () => {
+  const intersect = mockHistoryIntersection();
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.hasMore = true;
+    view.beforeEntryId = "reply";
+    view.blocks = [
+      { kind: "text", id: "answer", text: "原有回复" },
+      { kind: "footer", id: "end", atMs: 3, finishReason: "Stop" },
+    ];
+  });
+  const response = Promise.withResolvers<unknown>();
+  const call = vi
+    .spyOn(rpc, "call")
+    .mockReturnValueOnce(response.promise)
+    .mockRejectedValueOnce(new Error("读取失败"))
+    .mockResolvedValueOnce({
+      type: "page",
+      page: {
+        entries: [{ id: "user", at_ms: 1, message: { role: "User", content: [{ Text: "提问" }] } }],
+        has_more: false,
+      },
+    });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    await act(async () => {
+      intersect();
+      intersect();
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(thread.getByRole("status").querySelector(".animate-spin")).toBeTruthy();
+    await act(async () => {
+      response.resolve({
+        type: "page",
+        page: {
+          entries: [{ id: "hidden", at_ms: 2, message: { role: "Custom", content: [] } }],
+          has_more: true,
+        },
+      });
+    });
+    await act(async () => intersect());
+    expect(call).toHaveBeenLastCalledWith("session/history", {
+      action: "open",
+      page: expect.objectContaining({ before_entry_id: "hidden" }),
+    });
+    await act(async () => intersect());
+    expect(call).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      fireEvent.click(thread.getByRole("button", { name: /Retry/i }));
+    });
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(thread.getByText("提问")).toBeTruthy();
+    expect(thread.queryByRole("status")).toBeNull();
+    expect(thread.queryByRole("button", { name: /load older|retry/i })).toBeNull();
+  } finally {
+    thread.unmount();
   }
 });
 

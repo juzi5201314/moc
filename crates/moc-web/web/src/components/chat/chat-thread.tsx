@@ -20,7 +20,6 @@ import {
   memo,
   type ReactElement,
   type ReactNode,
-  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -60,6 +59,7 @@ import {
   readBodyText,
   useHistoryEntry,
 } from "@/components/chat/history-content";
+import { HistoryLoader } from "@/components/chat/history-loader";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, LiveFocusLabel } from "@/components/chat/live-focus-label";
 import { CompactionDivider, NoteBlockCard } from "@/components/chat/note-block";
@@ -110,7 +110,7 @@ import type { ImageSource, PermissionRequestParams } from "@/protocol/types";
 import { approvePlan, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { openFile, revealDir } from "@/store/files";
-import { loadOlder, redo, rewind } from "@/store/lifecycle";
+import { redo, rewind } from "@/store/lifecycle";
 import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { usePrefs } from "@/store/prefs";
 import {
@@ -128,7 +128,6 @@ const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
 /** 用户消息超过这么多字符或行数时默认折叠。 */
 const CLAMP_CHARS = 700;
 const CLAMP_LINES = 14;
-const HISTORY_PREFETCH_MARGIN = 200;
 /** 贴底进入会话后的首屏沉降窗口：期间以 instant 吸收末尾行初测与图片解码撑高，避免二次平滑滚动。 */
 const INITIAL_SCROLL_SETTLE_MS = 350;
 /** 离开会话时距底部不超过该像素即视为贴底，切回时直接贴底。 */
@@ -610,10 +609,6 @@ function TranscriptRows({
   }
   const prepending = view.loadingOlder || prevFirstTurnId !== firstTurnId;
   const useEndAnchor = anchorEnd && (prepending || !(smoothResize && isAtBottom));
-  const rowKeyOf = (row: Row): string =>
-    row.kind === "turn"
-      ? `turn:${turnKeyAliasRef.current.get(row.turnId) ?? row.turnId}`
-      : rowKey(row);
   const gap = compact ? 20 : 32;
   // 加载入口一旦出现就保留留白，最后一页仅补齐首轮时也不会因入口消失而移动正文。
   const [historyHeaderHeight, setHistoryHeaderHeight] = useState(() =>
@@ -630,6 +625,15 @@ function TranscriptRows({
     for (const request of permissions) rows.push({ kind: "perm", request, estimate: 160 });
     return rows;
   }, [turnIds, permissions]);
+  const getItemKey = useCallback(
+    (index: number) => {
+      const row = rows[index];
+      return row.kind === "turn"
+        ? `turn:${turnKeyAliasRef.current.get(row.turnId) ?? row.turnId}`
+        : rowKey(row);
+    },
+    [rows],
+  );
 
   const [initialOffset] = useState(() =>
     resolveInitialScrollOffset(
@@ -647,7 +651,7 @@ function TranscriptRows({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => rows[index].estimate,
-    getItemKey: (index) => rowKeyOf(rows[index]),
+    getItemKey,
     initialOffset,
     initialMeasurementsCache: initialSnapshot?.measurements,
     anchorTo: useEndAnchor ? "end" : "start",
@@ -815,11 +819,6 @@ function TranscriptRows({
     }
     holdViewOnGrow();
   };
-  const autoHistory = useRef(true);
-  const rearmHistory = () => {
-    const el = scrollRef.current;
-    if (el && el.scrollTop > paddingStart + HISTORY_PREFETCH_MARGIN) autoHistory.current = true;
-  };
   // Widget 的 iframe 在光标停留期间变高前派发该事件，点击捕获拿不到 iframe 内的交互。
   useEffect(() => {
     const el = scrollRef.current;
@@ -835,22 +834,16 @@ function TranscriptRows({
       className="moc-chat-column gap-0 p-0"
       scrollClassName="[overflow-anchor:none]"
       onClickCapture={keepViewOnExpand}
-      onWheelCapture={rearmHistory}
-      onTouchMoveCapture={rearmHistory}
-      onKeyDownCapture={(event) => {
-        if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))
-          rearmHistory();
-      }}
     >
       <ThreadViewport.Provider value={viewport}>
-        <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+        <div style={{ height: totalSize, position: "relative" }}>
           {/* 加载入口不参与虚拟行锚定，否则触顶分页会一直锚定它并连续加载所有旧页。 */}
           {view.hasMore && (rows.length === 0 || virtualItems[0]?.index === 0) && (
             <div
               className="absolute left-0 w-full"
               style={{ top: paddingStart - historyHeaderHeight }}
             >
-              <LoadOlder sessionId={sessionId} loading={view.loadingOlder} auto={autoHistory} />
+              <HistoryLoader sessionId={sessionId} loading={view.loadingOlder} />
             </div>
           )}
           {virtualItems.map((item) => (
@@ -867,59 +860,6 @@ function TranscriptRows({
         </div>
       </ThreadViewport.Provider>
     </ConversationContent>
-  );
-}
-
-/** 滚到顶部附近时自动翻页；prepend 的滚动锚定由虚拟器负责。 */
-function LoadOlder({
-  sessionId,
-  loading,
-  auto,
-}: {
-  sessionId: string;
-  loading: boolean;
-  auto: RefObject<boolean>;
-}) {
-  const t = useT();
-  const { scrollRef } = useStickToBottomContext();
-  const sentinel = useRef<HTMLDivElement>(null);
-
-  const load = useCallback(
-    (automatic: boolean) => {
-      if (loading || (automatic && !auto.current)) return;
-      auto.current = false;
-      void loadOlder(sessionId).catch((error) =>
-        toast.error(t("th.history_failed", { error: errorText(error) })),
-      );
-    },
-    [loading, sessionId, t, auto],
-  );
-
-  useEffect(() => {
-    const node = sentinel.current;
-    const root = scrollRef.current;
-    if (!node || !root) return;
-    const observer = new IntersectionObserver(
-      (entries) => entries.some((entry) => entry.isIntersecting) && load(true),
-      { root, rootMargin: `${HISTORY_PREFETCH_MARGIN}px 0px 0px 0px` },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [load, scrollRef]);
-
-  return (
-    <div ref={sentinel} className="flex justify-center">
-      <Button
-        variant="ghost"
-        size="sm"
-        className="h-7 text-xs text-text-tertiary"
-        onClick={() => load(false)}
-        disabled={loading}
-      >
-        {loading && <Loader2Icon className="size-3.5 animate-spin" />}
-        {loading ? t("th.loading") : t("th.load_older")}
-      </Button>
-    </div>
   );
 }
 

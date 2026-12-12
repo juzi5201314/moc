@@ -18,6 +18,7 @@ import {
   historyDiffs,
   hydrateLiveOperation,
   interruptLive,
+  joinHistoryPages,
   mergeLocalNotes,
   type NoteBlock,
   reconcileJobBlocks,
@@ -833,6 +834,11 @@ describe("applyUpdate", () => {
     expect(paged.filter((block) => block.kind === "job-notice")).toHaveLength(1);
     expect(paged[0]).toMatchObject({ status: "completed", job: { stalled: false } });
     expect(paged.map((block) => block.kind)).toEqual(["tool", "job-notice", "user"]);
+    const newer = entriesToBlocks(entries.slice(2), [], "newer-");
+    for (const block of newer) Object.freeze(block);
+    const joined = joinHistoryPages(entriesToBlocks(entries.slice(0, 2), [], "older-"), newer);
+    expect(joined).toEqual(paged);
+    expect(joined[2]).toBe(newer[0]);
     const manual = entriesToBlocks([
       {
         id: "manual",

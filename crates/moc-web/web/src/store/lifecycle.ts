@@ -16,7 +16,6 @@ import {
   joinHistoryPages,
   mergeLocalNotes,
   messageImages,
-  reconcileJobBlocks,
   reusedBlockIds,
   type SkillsCompactNoteData,
   syncJobsSnapshot,
@@ -82,6 +81,8 @@ import { clearSubagentFocus, requestComposerFocus, useUi } from "./ui";
 import { cancelViewReads, startViewReads, viewReadSignal } from "./view-reads";
 
 const PAGE_SIZE = 80;
+// 首屏保持轻量；上翻使用 Core 允许的最大条数，仍受预览页 512 KiB 预算约束。
+const OLDER_PAGE_SIZE = 128;
 const MAX_MESSAGE_BYTES = 65536;
 const CLOSE_WAIT_MS = 5000;
 const ATTACH_BUSY_BACKOFF_MS = [200, 400, 800, 1600];
@@ -482,7 +483,7 @@ export async function loadOlder(sessionId: string): Promise<void> {
     const result = await readViewPage({
       session_id: sessionId,
       before_entry_id: beforeEntryId,
-      max_entries: PAGE_SIZE,
+      max_entries: OLDER_PAGE_SIZE,
       max_message_bytes: MAX_MESSAGE_BYTES,
       chat_preview: true,
       redo_page: { max_entries: 0 },
@@ -490,32 +491,34 @@ export async function loadOlder(sessionId: string): Promise<void> {
     });
     if (!result || signal.aborted) return;
     const { page } = result;
+    const next = page.entries[0]?.id;
+    if (page.has_more && (!next || next === beforeEntryId)) throw new Error(t("hist.gap"));
     mutate(sessionId, (draft) => {
-      const prefix = `p${page.entries[0]?.id ?? draft.seq}-`;
+      if (draft.beforeEntryId !== beforeEntryId) return;
+      // mutate 已提交待处理的流式增量；只读原始数组，避免遍历时为每个旧块创建 Immer 代理。
+      const { blocks, diffs, jobs } = useTranscript.getState().bySession[sessionId];
       const older = entriesToBlocks(
         page.entries,
         page.child_calls ?? [],
-        prefix,
+        `p${next}-`,
         page.chat ?? undefined,
       );
-      draft.blocks = reconcileJobBlocks(
-        joinHistoryPages(older, draft.blocks),
-        Object.values(draft.jobs),
-      );
+      draft.blocks = joinHistoryPages(older, blocks, Object.values(jobs));
       const olderDiffs = historyDiffs(older);
-      const olderDiffIds = new Set(olderDiffs.map((record) => record.toolCallId));
-      draft.diffs = [
-        ...olderDiffs,
-        ...draft.diffs.filter((record) => !olderDiffIds.has(record.toolCallId)),
-      ];
+      if (olderDiffs.length) {
+        const ids = new Set(olderDiffs.map((record) => record.toolCallId));
+        draft.diffs = olderDiffs.concat(diffs.filter((record) => !ids.has(record.toolCallId)));
+      }
       draft.hasMore = page.has_more;
-      draft.beforeEntryId = page.entries[0]?.id;
+      draft.beforeEntryId = next;
+      draft.loadingOlder = false;
     });
-  } finally {
-    if (!signal.aborted)
-      mutate(sessionId, (draft) => {
-        draft.loadingOlder = false;
-      });
+  } catch (error) {
+    if (signal.aborted) return;
+    mutate(sessionId, (draft) => {
+      if (draft.beforeEntryId === beforeEntryId) draft.loadingOlder = false;
+    });
+    throw error;
   }
 }
 

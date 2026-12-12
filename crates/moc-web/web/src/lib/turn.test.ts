@@ -98,6 +98,8 @@ describe("groupTurns", () => {
     expect(grouped).toEqual(groupTurns(blocks));
     blocks = [userBlock("u0"), { kind: "text", id: "t0", text: "前文" }, ...blocks];
     expect(group(blocks)).toEqual(groupTurns(blocks));
+    expect(group(blocks)[1]).toBe(grouped[0]);
+    expect(group(blocks)[2]).toBe(grouped[1]);
     blocks = blocks.map((block) =>
       block.id === "t1" ? ({ ...block, text: "历史更新" } as Block) : block,
     );
@@ -106,6 +108,27 @@ describe("groupTurns", () => {
       const prefix = blocks.slice(0, end);
       expect(group(prefix)).toEqual(groupTurns(prefix));
     }
+  });
+
+  it("跨页补齐续接轮时只重建变化前缀，保留其后的完整轮次与流式更新起点", () => {
+    const group = createTurnGrouper();
+    const tail: Block[] = [
+      { kind: "text", id: "t1", text: "续接" },
+      userBlock("u2"),
+      { kind: "text", id: "t2", text: "两页都不变" },
+      userBlock("u3"),
+    ];
+    const before = group(tail);
+    const blocks = [userBlock("u0"), userBlock("u1"), ...tail];
+    recordBlockChange(tail, blocks, 0);
+    const after = group(blocks);
+    expect(after).toEqual(groupTurns(blocks));
+    expect(after[2]).toBe(before[1]);
+    expect(after[3]).toBe(before[2]);
+    const live: Block[] = [...blocks, { kind: "text", id: "t3", text: "新回复" }];
+    expect(group(live)).toEqual(groupTurns(live));
+    expect(group(live)[2]).toBe(before[1]);
+    expect(group.changedIndex).toBe(3);
   });
 
   it("把一轮里的正文、活动与尾部统计分开", () => {

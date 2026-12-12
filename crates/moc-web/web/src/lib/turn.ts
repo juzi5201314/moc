@@ -95,12 +95,12 @@ function pushSegment(turn: Turn, block: Block): void {
   else turn.segments.push({ kind: "activity", id: block.id, blocks: [block] });
 }
 
-function groupTurnsWithStarts(blocks: Block[]): { turns: Turn[]; starts: number[] } {
+function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
   const turns: Turn[] = [];
   const starts: number[] = [];
   let current: Turn | null = null;
 
-  for (let offset = 0; offset < blocks.length; offset++) {
+  for (let offset = begin; offset < end; offset++) {
     const block = blocks[offset];
     if (block.kind === "user") {
       current = { id: block.id, user: block, activity: [], texts: [], segments: [] };
@@ -155,7 +155,7 @@ export function groupTurns(blocks: Block[]): Turn[] {
 
 /**
  * 每个对话视图独立的分组缓存。输入来自不可变 store：块引用相同即内容未变。
- * 前插、回退、历史工具更新都按首个引用变化的位置失效，旧轮次保持引用和 UI 状态。
+ * 流式更新从首个改动轮次起重建；历史前插只重建新页和跨页续接轮。
  */
 export type TurnGrouper = ((blocks: Block[]) => Turn[]) & {
   ids: readonly string[];
@@ -165,7 +165,7 @@ export type TurnGrouper = ((blocks: Block[]) => Turn[]) & {
 export function createTurnGrouper(): TurnGrouper {
   let previous: Block[] = [];
   let turns: Turn[] = [];
-  const starts: number[] = [];
+  let starts: number[] = [];
   const group: TurnGrouper = Object.assign(
     (blocks: Block[]): Turn[] => {
       if (blocks === previous) return turns;
@@ -179,22 +179,44 @@ export function createTurnGrouper(): TurnGrouper {
           return turns;
         }
       }
-      let index = Math.max(0, starts.length - 1);
+      let index = changed === 0 ? 0 : Math.max(0, starts.length - 1);
       while (index > 0 && starts[index] > changed) index--;
       const begin = starts[index] ?? 0;
-      const { turns: tail, starts: tailStarts } = groupTurnsWithStarts(blocks.slice(begin));
+      const shift = blocks.length - previous.length;
+      let reuse = turns.length;
+      if (changed === 0 && previous.length > 0 && shift >= 0) {
+        // 结果与任务通知可能跨页合并。仅复用引用相同、且从独立轮次起点开始的后缀；
+        // 开头的续接、便签等是否并入前轮，必须连同新页重新判断。
+        let suffix = previous.length;
+        while (suffix > 0 && previous[suffix - 1] === blocks[suffix - 1 + shift]) suffix--;
+        const boundary = starts.findIndex(
+          (start) =>
+            start >= suffix && (previous[start].kind === "user" || previous[start].kind === "bash"),
+        );
+        if (boundary >= 0) reuse = boundary;
+      }
+      const end = reuse < turns.length ? starts[reuse] + shift : blocks.length;
+      const { turns: tail, starts: tailStarts } = groupTurnsWithStarts(blocks, begin, end);
+      for (let i = reuse; i < turns.length; i++) {
+        tail.push(turns[i]);
+        tailStarts.push(starts[i] + shift);
+      }
       if (
         index + tail.length !== turns.length ||
         tail.some((turn, offset) => group.ids[index + offset] !== turn.id)
       ) {
-        group.ids = [...group.ids.slice(0, index), ...tail.map((turn) => turn.id)];
+        const ids = tail.map((turn) => turn.id);
+        group.ids = index === 0 ? ids : group.ids.slice(0, index).concat(ids);
       }
-      const next = turns.slice(0, index);
-      for (const turn of tail) next.push(turn);
-      turns = next;
-      starts.length = index;
-      for (const offset of tailStarts) {
-        starts.push(begin + offset);
+      if (index === 0) {
+        turns = tail;
+        starts = tailStarts;
+      } else {
+        const next = turns.slice(0, index);
+        for (const turn of tail) next.push(turn);
+        turns = next;
+        starts.length = index;
+        for (const offset of tailStarts) starts.push(offset);
       }
       group.changedIndex = index;
       previous = blocks;

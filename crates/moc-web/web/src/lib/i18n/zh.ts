@@ -129,6 +129,7 @@ export const zh = {
 
   // ---------- 对话流（chat-thread.tsx） ----------
   "th.load_older": "Load older",
+  "th.loading_older": "正在加载更早的消息…",
   "th.loading": "Loading…",
   "th.history_failed": "加载历史记录失败：{error}",
   "th.copy": "Copy",

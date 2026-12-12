@@ -34,13 +34,20 @@ function update(index: Index, blocks: Block[]): Set<string> {
   index.blocks = blocks;
   if (before === next) return changed;
   const from = index.group.changedIndex;
-  for (let i = from; i < before.length; i++) {
+  // 历史前插后，完整轮次只是整体后移，不移除再注册其索引和订阅。
+  let oldEnd = before.length;
+  let newEnd = next.length;
+  while (oldEnd > from && newEnd > from && before[oldEnd - 1] === next[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  for (let i = from; i < oldEnd; i++) {
     if (before[i].id !== next[i]?.id) {
       index.byId.delete(before[i].id);
       changed.add(before[i].id);
     }
   }
-  for (let i = from; i < next.length; i++) {
+  for (let i = from; i < newEnd; i++) {
     if (index.byId.get(next[i].id) !== next[i]) {
       index.byId.set(next[i].id, next[i]);
       changed.add(next[i].id);
