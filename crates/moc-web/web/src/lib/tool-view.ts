@@ -4,6 +4,7 @@
 // edit/write 给最多 6 行 diff。全部是纯函数，组件只负责画。
 
 import { toolArtifactUri } from "@/lib/artifacts";
+import { formatBytes as byteSize } from "@/lib/format";
 import { type MsgKey, t } from "@/lib/i18n";
 import { jobActive, jobFailed } from "@/lib/job-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
@@ -1104,6 +1105,8 @@ export function toolHeadline(tool: ToolBlock): Headline {
   const failed = toolFailed(tool);
   switch (tool.name) {
     case "read": {
+      const chunk = readChunk(tool, args);
+      if (chunk) return { target: `${chunk.path}:${chunk.line}`, stat: chunkProgress(chunk) };
       const range = readRange(args, result);
       const globs = strings(args, "glob").join(" ");
       const stat = !failed ? readStat(result) : undefined;
@@ -1302,6 +1305,90 @@ function displayUrl(url: string): string {
   } catch {
     return url;
   }
+}
+
+type ReadChunk = { path: string; line: number; start: number; end: number; total?: number };
+
+// 历史预览可能裁掉中间正文，进度只能取自头部和续读参数，不能用 JS 字符数推算。
+function readChunk(tool: ToolBlock, args = parseArgs(tool.arguments)): ReadChunk | undefined {
+  const { path, byte_offset: start } = args;
+  if (typeof path !== "string" || typeof start !== "number" || args.limit !== 1) return;
+  if (tool.status === "running") {
+    return { path, line: Number(args.offset ?? 1), start, end: start };
+  }
+  if (tool.status !== "completed" || !tool.result || tool.isError) return;
+  const header = /^\[.*?\]\n\[Read-only line (\d+); byte_offset=(\d+); total_bytes=(\d+)\]\n/.exec(
+    tool.result,
+  );
+  if (!header || Number(header[2]) !== start) return;
+  const line = Number(header[1]);
+  const total = Number(header[3]);
+  const footer = tool.result.lastIndexOf("\n[Continue with read ");
+  let end = total;
+  if (footer >= 0) {
+    const next = parseArgs(tool.result.slice(footer + "\n[Continue with read ".length, -1));
+    if (
+      typeof next.byte_offset !== "number" ||
+      next.byte_offset <= start ||
+      next.byte_offset >= total
+    )
+      return;
+    end = next.byte_offset;
+  }
+  return { path, line, start, end, total };
+}
+
+function chunkProgress({ start, end, total }: ReadChunk): string {
+  if (total === undefined) return `@ ${byteSize(start)}`;
+  return `${start ? `${byteSize(start)}–` : ""}${byteSize(end)} / ${byteSize(total)}`;
+}
+
+export type ChildRow =
+  | ToolBlock
+  | { kind: "chunks"; id: string; tools: ToolBlock[]; summary: GroupSummary };
+
+/** 只折叠同一行严格相接的分块；回读、跳读和失败都保留独立行。 */
+export function groupChildReads(tools: readonly ToolBlock[]): ChildRow[] {
+  const rows: ChildRow[] = [];
+  let previous: ReadChunk | undefined;
+  for (const tool of tools) {
+    const chunk = tool.name === "read" && !tool.preview ? readChunk(tool) : undefined;
+    const last = rows.at(-1);
+    if (
+      last &&
+      chunk &&
+      previous &&
+      previous.total !== undefined &&
+      previous.end < previous.total &&
+      previous.end === chunk.start &&
+      previous.line === chunk.line &&
+      previous.path === chunk.path &&
+      (chunk.total === undefined || previous.total === chunk.total)
+    ) {
+      const group =
+        last.kind === "chunks"
+          ? last
+          : {
+              kind: "chunks" as const,
+              id: last.id,
+              tools: [last],
+              summary: {
+                target: `${shortNoticePath(chunk.path)}:${chunk.line}`,
+                targetTitle: `${chunk.path}:${chunk.line}`,
+                stat: "",
+              },
+            };
+      group.tools.push(tool);
+      const progress = { ...previous, end: chunk.end };
+      group.summary.stat = chunkProgress(progress);
+      previous = chunk.total === undefined ? undefined : progress;
+      rows[rows.length - 1] = group;
+    } else {
+      rows.push(tool);
+      previous = chunk;
+    }
+  }
+  return rows;
 }
 
 /** read 标题的行号范围：结果分页 footer 优先（真实交付的行），否则按 offset/limit。 */

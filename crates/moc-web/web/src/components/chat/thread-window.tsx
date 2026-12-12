@@ -49,6 +49,8 @@ type RowsProps<T> = {
   items: readonly T[];
   rowKey: (item: T) => string;
   estimate?: (item: T) => number;
+  /** 历史子调用以整页为窗口项，阈值和预渲染范围仍按行计。 */
+  rowsPerItem?: number;
   gap?: number;
   render: (item: T, index: number) => ReactNode;
 };
@@ -71,11 +73,12 @@ function WindowRows<T>({
   items,
   rowKey,
   estimate,
+  rowsPerItem = 1,
   gap = 0,
   render,
   viewport,
 }: RowsProps<T> & { viewport: NonNullable<React.ContextType<typeof ThreadViewport>> }) {
-  const windowed = items.length > WINDOW_THRESHOLD;
+  const windowed = items.length * rowsPerItem > WINDOW_THRESHOLD;
   const listRef = useRef<HTMLDivElement>(null);
   const [origin, setOrigin] = useState(0);
   const [near, setNear] = useState(true);
@@ -150,7 +153,7 @@ function WindowRows<T>({
     getItemKey,
     estimateSize,
     initialMeasurementsCache: measurements,
-    overscan: OVERSCAN,
+    overscan: Math.ceil(OVERSCAN / rowsPerItem),
     scrollMargin: origin,
     gap,
     indexAttribute: "data-activity-index",

@@ -69,8 +69,11 @@ import {
   BRIEF_BODY_ROWS,
   BRIEF_THINKING_ROWS,
   bodyPolicy,
+  type ChildRow,
   type DetailLevel,
+  type GroupSummary,
   groupActivity,
+  groupChildReads,
   headLines,
   type PreferBuiltinHint,
   parseArgs,
@@ -820,6 +823,7 @@ function ToolRow({
   const inheritedNotices = useAncestorNotices();
   const [level, setLevel] = useThreadRowState(`tools:row:${tool.id}`, axis);
   const childrenReadyRef = useRef(false);
+  const childRows = useMemo(() => groupChildReads(tool.children), [tool.children]);
   useEffect(() => {
     childrenReadyRef.current = true;
   }, []);
@@ -1085,19 +1089,19 @@ function ToolRow({
             {tool.children.length > 0 && (
               <ThreadWindow
                 scope={`child:${tool.id}`}
-                items={tool.children}
+                items={childRows}
                 rowKey={keyedActivity}
-                estimate={toolRowEstimate}
+                estimate={childEstimate}
                 render={(child, index) => (
                   <StreamRow
                     animate={
-                      tool.children.length <= FOLD_HEIGHT_LIMIT &&
+                      childRows.length <= FOLD_HEIGHT_LIMIT &&
                       (tool.status === "running" || tool.status === "generating") &&
                       childrenReadyRef.current
                     }
                   >
-                    <TreeBranchItem isLast={index === tool.children.length - 1}>
-                      <ToolRow key={axis} tool={child} axis={axis} sessionId={sessionId} />
+                    <TreeBranchItem isLast={index === childRows.length - 1}>
+                      <ChildToolRow key={axis} row={child} axis={axis} sessionId={sessionId} />
                     </TreeBranchItem>
                   </StreamRow>
                 )}
@@ -1234,6 +1238,30 @@ function TreeBranchItem({ isLast, children }: { isLast: boolean; children: React
   );
 }
 
+const childEstimate = (row: ChildRow) => (row.kind === "chunks" ? 28 : toolRowEstimate(row));
+
+function ChildToolRow({
+  row,
+  axis,
+  sessionId,
+}: {
+  row: ChildRow;
+  axis: DetailLevel;
+  sessionId: string;
+}) {
+  return row.kind === "chunks" ? (
+    <ToolGroupRow
+      name="read"
+      tools={row.tools}
+      progress={row.summary}
+      axis={axis}
+      sessionId={sessionId}
+    />
+  ) : (
+    <ToolRow tool={row} axis={axis} sessionId={sessionId} />
+  );
+}
+
 const childIndexKey = (index: number) => String(index);
 
 function HistoryChildRows({
@@ -1249,56 +1277,78 @@ function HistoryChildRows({
   closesBranch: boolean;
 }) {
   const count = parent.historyChildren?.count ?? 0;
-  const indexes = useMemo(() => Array.from({ length: count }, (_, index) => index), [count]);
+  const offsets = useMemo(
+    () =>
+      Array.from(
+        { length: Math.ceil(count / HISTORY_CHILD_ROWS) },
+        (_, index) => index * HISTORY_CHILD_ROWS,
+      ),
+    [count],
+  );
   return (
     <ThreadWindow
       scope={`history-child:${parent.id}`}
-      items={indexes}
+      items={offsets}
+      rowsPerItem={Math.min(count, HISTORY_CHILD_ROWS)}
+      estimate={(offset) => 28 * Math.min(count - offset, HISTORY_CHILD_ROWS)}
       rowKey={childIndexKey}
-      render={(index) => (
-        <TreeBranchItem isLast={closesBranch && index === count - 1}>
-          <HistoryChildRow parent={parent} index={index} axis={axis} sessionId={sessionId} />
-        </TreeBranchItem>
+      render={(offset) => (
+        <HistoryChildPage
+          parent={parent}
+          offset={offset}
+          axis={axis}
+          sessionId={sessionId}
+          closesBranch={closesBranch && offset + HISTORY_CHILD_ROWS >= count}
+        />
       )}
     />
   );
 }
 
-function HistoryChildRow({
+function HistoryChildPage({
   parent,
-  index,
+  offset,
+  closesBranch,
   axis,
   sessionId,
 }: {
   parent: ToolBlock;
-  index: number;
+  offset: number;
+  closesBranch: boolean;
   axis: DetailLevel;
   sessionId: string;
 }) {
-  const offset = index - (index % HISTORY_CHILD_ROWS);
   const reader = useHistoryView(sessionId, {
     kind: "children",
     parent_tool_call_id: parent.toolCallId,
     offset,
   });
-  const preview =
-    reader.payload?.kind === "children" ? reader.payload.items[index - offset] : undefined;
-  const tool = useMemo(() => preview && historyChildBlock(parent, preview), [parent, preview]);
-  return tool ? (
-    <ToolRow key={axis} tool={tool} axis={axis} sessionId={sessionId} />
-  ) : (
-    <HistoryReadStatus {...reader} />
+  const payload = reader.payload;
+  const rows = useMemo(
+    () =>
+      payload?.kind === "children"
+        ? groupChildReads(payload.items.map((preview) => historyChildBlock(parent, preview)))
+        : undefined,
+    [parent, payload],
   );
+  if (!rows) return <HistoryReadStatus {...reader} />;
+  return rows.map((row, index) => (
+    <TreeBranchItem key={row.id} isLast={closesBranch && index === rows.length - 1}>
+      <ChildToolRow key={axis} row={row} axis={axis} sessionId={sessionId} />
+    </TreeBranchItem>
+  ));
 }
 
 function ToolGroupRow({
   name,
   tools,
+  progress,
   axis,
   sessionId,
 }: {
   name: string;
   tools: ToolBlock[];
+  progress?: GroupSummary;
   axis: DetailLevel;
   sessionId: string;
 }) {
@@ -1312,12 +1362,12 @@ function ToolGroupRow({
   );
   const allPreview = tools.every((tool) => Boolean(tool.preview));
   const running = tools.some((tool) => tool.status === "running" || Boolean(tool.preview));
-  const summary = toolGroupSummary(name, tools);
+  const summary = progress ?? toolGroupSummary(name, tools);
   const verb = toolDisplayName(name);
   return (
     <div>
       <RowHeader
-        atMs={tools[0]?.atMs}
+        atMs={progress ? undefined : tools[0]?.atMs}
         verb={verb}
         target={summary.target}
         targetTitle={summary.targetTitle}
@@ -1325,7 +1375,7 @@ function ToolGroupRow({
         pulse={allPreview && tools.some((tool) => tool.status === "generating")}
         interactive
         open={open}
-        sticky
+        sticky={!progress}
         inlineSuffix
         indicator={
           !open && groupWarnings.length > 0 ? <ToolWarnBadge items={groupWarnings} /> : undefined
@@ -1339,7 +1389,12 @@ function ToolGroupRow({
                 : t("act.generating")}
             </span>
           ) : running ? (
-            <Loader2Icon className="size-3 animate-spin text-text-tertiary" />
+            <>
+              {progress && (
+                <span className="text-2xs tabular-nums text-text-tertiary">{progress.stat}</span>
+              )}
+              <Loader2Icon className="size-3 animate-spin text-text-tertiary" />
+            </>
           ) : (
             <>
               {failedCount > 0 && (

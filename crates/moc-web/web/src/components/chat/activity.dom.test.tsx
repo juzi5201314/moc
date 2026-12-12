@@ -385,6 +385,38 @@ it("子代理简略档显示任务与报告而不是回执，批量任务分别�
   view.unmount();
 });
 
+it("Execute 只合并连续分块，保留实时进度、展开明细与取消行", () => {
+  usePrefs.setState({ toolDetail: "brief" });
+  const chunk = (start: number, end: number) => {
+    const args = (byte_offset: number) =>
+      JSON.stringify({ path: "dir/log", offset: 20, limit: 1, byte_offset });
+    return tool("read", {
+      id: `r${start}`,
+      toolCallId: `r${start}`,
+      arguments: args(start),
+      result: `[dir/log]\n[Read-only line 20; byte_offset=${start}; total_bytes=12]\n中\n[Continue with read ${args(end)}]`,
+    });
+  };
+  const reads = [chunk(0, 3), chunk(3, 6)];
+  const pending = { ...chunk(6, 9), result: undefined };
+  const activity = (status: "running" | "cancelled") => (
+    <ActivityGroup
+      blocks={[tool("execute", { children: [...reads, { ...pending, status }] })]}
+      live={false}
+      sessionId="s"
+    />
+  );
+  const view = render(activity("running"));
+  expect(view.getAllByRole("button", { name: /Read log:20/ })).toHaveLength(1);
+  expect(view.getByText("6 B / 12 B")).toBeTruthy();
+  view.rerender(activity("cancelled"));
+  const rows = view.getAllByRole("button", { name: /Read log:20/ });
+  expect(rows).toHaveLength(2);
+  fireEvent.click(rows[0]);
+  expect(view.getByText("3 B / 12 B")).toBeTruthy();
+  expect(view.getByText("3 B–6 B / 12 B")).toBeTruthy();
+  view.unmount();
+});
 it("可折叠行的标题钉在滚动容器顶部，嵌套子工具与状态行不钉", () => {
   // 隐藏档正文完全收起，点击标题展开才有正文——顺带验证钉住后点击仍走原折叠路径。
   usePrefs.setState({ toolDetail: "hidden" });
