@@ -295,8 +295,9 @@ impl Renderer {
             SessionUpdate::JobFinished { job } => {
                 let _ = writeln!(out, "{}", format_job_finished(&job));
             }
-            SessionUpdate::PersistentDeadline { deadline, .. } => {
-                let _ = writeln!(out, "Persistent until {deadline}");
+            SessionUpdate::PersistentDeadline { deadline, local, .. } => {
+                let source = if local { " · Local" } else { "" };
+                let _ = writeln!(out, "Persistent until {deadline}{source}");
             }
             SessionUpdate::UpstreamMismatch { fields, .. } => {
                 let detail = fields

@@ -46,6 +46,7 @@ pub(super) fn encode_inspected(
         .as_ref()
         .is_some_and(ReasoningConfig::persistent);
     let breakpoints = cache_breakpoints(req, req.messages.len())?;
+    let native = persistent && cfg.wire.persistent_protocol == crate::PersistentProtocol::Native;
 
     let mut body = cfg.extra_body.clone();
     if !cfg.wire.parallel_tool_calls {
@@ -60,24 +61,37 @@ pub(super) fn encode_inspected(
         text.remove("format");
     }
     body.insert("model".into(), Value::String(cfg.model.clone()));
-    let input = encode_input(cfg, persistent, req, &breakpoints, sources)?;
+    let input = encode_input(cfg, native, req, &breakpoints, sources)?;
     body.insert("input".into(), Value::Array(input));
     if !req.tools.is_empty() {
-        body.insert(
-            "tools".into(),
-            Value::Array(
-                req.tools
-                    .iter()
-                    .map(|def| encode_tool_def(cfg, def))
-                    .collect(),
-            ),
-        );
+        let mut tools = Vec::with_capacity(req.tools.len());
+        let mut clock = Vec::new();
+        for def in &req.tools {
+            let mut tool = encode_tool_def(cfg, def);
+            if persistent
+                && !native
+                && let Some(name) = persistent::clock_name(&def.name)
+            {
+                tool["name"] = json!(name);
+                clock.push(tool);
+            } else {
+                tools.push(tool);
+            }
+        }
+        if !clock.is_empty() {
+            tools.push(json!({
+                "type":"namespace", "name":"clock", "description":"Read UTC time or wait.", "tools":clock
+            }));
+        }
+        body.insert("tools".into(), Value::Array(tools));
         if let Some(choice) = encode_tool_choice(cfg, req.tool_choice.as_ref()) {
             body.insert("tool_choice".into(), choice);
         }
     }
     if persistent {
         body.remove("truncation");
+    }
+    if native {
         let tools = body
             .entry("tools")
             .or_insert_with(|| json!([]))
@@ -222,7 +236,7 @@ fn encode_reasoning(cfg: &LlmConfig, reasoning: &ReasoningConfig) -> Option<Valu
         object.insert("effort".into(), Value::String("none".into()));
         return Some(Value::Object(object));
     }
-    if reasoning.persistent() {
+    if reasoning.persistent() && cfg.wire.persistent_protocol == crate::PersistentProtocol::Native {
         object.remove("effort");
         let mut experimental = object
             .remove("experimental")
@@ -451,10 +465,15 @@ fn encode_assistant_items(
             }
             ContentPart::ToolCall(call) => {
                 flush_text(&mut pending_text, &mut phase, &mut last_text, items);
-                items.push(json!({
+                let mut item = json!({
                     "type": "function_call", "call_id": call.id,
                     "name": call.name, "arguments": call.arguments,
-                }));
+                });
+                if let Some(name) = persistent::clock_name(&call.name) {
+                    item["namespace"] = json!("clock");
+                    item["name"] = json!(name);
+                }
+                items.push(item);
             }
             other => return Err(unsupported_part(message.role, other)),
         }
@@ -564,7 +583,7 @@ fn unsupported_part(role: Role, part: &ContentPart) -> LlmError {
 
 /// 非流式响应解码。
 pub(crate) fn decode_response(
-    _cfg: &LlmConfig,
+    cfg: &LlmConfig,
     req: &ChatRequest,
     value: &Value,
 ) -> Result<ChatResponse, LlmError> {
@@ -572,7 +591,7 @@ pub(crate) fn decode_response(
         return Err(failed_error(value));
     }
 
-    let mut confirmation = persistent::Confirmation::new(req);
+    let mut confirmation = persistent::Confirmation::new(cfg, req);
     let mut content = Vec::new();
     for item in value
         .get("output")
@@ -616,7 +635,7 @@ pub(crate) fn decode_response(
                     .or_else(|| item.get("id").and_then(Value::as_str))
                     .unwrap_or_default()
                     .to_owned(),
-                name: string_at(item, "/name"),
+                name: persistent::call_name(item).unwrap_or_default(),
                 arguments: string_at(item, "/arguments"),
             })),
             _ => {}
@@ -717,13 +736,13 @@ pub(crate) struct ResponsesStreamDecoder {
 
 impl ResponsesStreamDecoder {
     /// 构造。
-    pub fn new(req: &ChatRequest) -> Self {
+    pub fn new(cfg: &LlmConfig, req: &ChatRequest) -> Self {
         Self {
             started: false,
             terminated: false,
             text_part: None,
             reasoning_part: None,
-            confirmation: persistent::Confirmation::new(req),
+            confirmation: persistent::Confirmation::new(cfg, req),
         }
     }
 
@@ -767,7 +786,7 @@ impl ResponsesStreamDecoder {
             Some("function_call") => out.push(Ok(StreamEvent::ToolCallSnapshot {
                 index,
                 id: optional_string_at(item, "/call_id"),
-                name: optional_string_at(item, "/name"),
+                name: persistent::call_name(item),
                 arguments: item
                     .get("arguments")
                     .and_then(Value::as_str)
@@ -821,6 +840,10 @@ impl ResponsesStreamDecoder {
             "response.created" => {
                 if let Some(response) = value.get("response") {
                     self.start(response, out);
+                    if let Err(error) = self.confirmation.check_effort(response) {
+                        self.terminated = true;
+                        out.push(Err(error));
+                    }
                 }
             }
             "response.output_text.delta" | "response.refusal.delta" => {

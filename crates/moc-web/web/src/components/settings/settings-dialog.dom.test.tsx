@@ -6,8 +6,9 @@ import { rpc } from "@/protocol/client";
 import type { SettingsDocument } from "@/protocol/types";
 import { usePrefs } from "@/store/prefs";
 import { useUi } from "@/store/ui";
-import { KeyValueEditor, PricingEditor } from "./provider-widgets";
+import { KeyValueEditor, PricingEditor, ThinkingLevelsEditor } from "./provider-widgets";
 import { SettingsDialog } from "./settings-dialog";
+import * as settingsStore from "./settings-store";
 import { flushSettings, useSettings, writeField } from "./settings-store";
 
 const initialSettings = useSettings.getState();
@@ -303,6 +304,9 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   // 思考等级芯片可见（已选展示为芯片，未选内置等级可点击添加）
   expect(view.getByText("high")).toBeTruthy();
   expect(view.getByRole("button", { name: /medium/ })).toBeTruthy();
+  expect(view.getByRole("button", { name: "persistent" }).getAttribute("aria-pressed")).toBe(
+    "false",
+  );
 
   // 切到 Params 子页：未配置参数默认折叠，点击 Add parameter 后可在列表中找到
   fireEvent.click(view.getByRole("button", { name: "Params & Headers" }));
@@ -312,6 +316,38 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   // 切到通配默认规则视图可见已有规则
   fireEvent.click(view.getByRole("button", { name: /Defaults/ }));
   expect(view.getByText("gpt-*")).toBeTruthy();
+});
+
+it("所有 Responses 模型均可手动添加和取消 persistent，默认不选", () => {
+  const path = ["providers", "acme", "models", "gpt-6.3-astra", "thinking_levels"];
+  const editor = (responses: boolean, explicit?: string[]) => (
+    <ThinkingLevelsEditor
+      path={path}
+      responses={responses}
+      explicit={explicit}
+      fallback={undefined}
+      onError={() => undefined}
+    />
+  );
+  const view = render(editor(true));
+  const option = () => view.getByRole("button", { name: "persistent" });
+  expect(option().getAttribute("aria-pressed")).toBe("false");
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  try {
+    fireEvent.click(option());
+    const levels = save.mock.calls[0][1] as string[];
+    expect(levels.at(-1)).toBe("persistent");
+    view.rerender(editor(true, levels));
+    expect(option().getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(option());
+    expect(save).toHaveBeenLastCalledWith(path, undefined);
+    view.rerender(editor(true));
+    expect(option().getAttribute("aria-pressed")).toBe("false");
+    view.rerender(editor(false));
+    expect(view.queryByRole("button", { name: "persistent" })).toBeNull();
+  } finally {
+    save.mockRestore();
+  }
 });
 
 it("未改动定价、键值表或重复点击当前语言时不触发配置保存", () => {

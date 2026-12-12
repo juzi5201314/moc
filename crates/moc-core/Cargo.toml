@@ -22,6 +22,7 @@ moc-shared.workspace = true
 moc-tok.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
+chrono.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 globset.workspace = true

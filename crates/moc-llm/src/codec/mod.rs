@@ -362,7 +362,7 @@ pub(crate) trait StreamDecoder: Send {
 pub(crate) fn stream_decoder(cfg: &LlmConfig, req: &ChatRequest) -> Box<dyn StreamDecoder> {
     match cfg.protocol {
         Protocol::OpenAiChat => Box::new(chat::ChatStreamDecoder::new(cfg)),
-        Protocol::OpenAiResponses => Box::new(responses::ResponsesStreamDecoder::new(req)),
+        Protocol::OpenAiResponses => Box::new(responses::ResponsesStreamDecoder::new(cfg, req)),
         Protocol::AnthropicMessages => Box::new(anthropic::AnthropicStreamDecoder::new(cfg, req)),
         Protocol::GeminiGenerateContent => Box::new(gemini::GeminiStreamDecoder::new(cfg, req)),
     }

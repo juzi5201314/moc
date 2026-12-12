@@ -133,6 +133,14 @@ pub(super) async fn run_prompt_locked(
         at_ms: now_ms(),
         user_entry_id,
     });
+    let codex = super::persistent::CodexTurn::new(&model);
+    if let Some(turn) = codex {
+        op.emit(SessionUpdate::PersistentDeadline {
+            prompt_id: prompt_id.clone(),
+            deadline: turn.deadline(),
+            local: true,
+        });
+    }
 
     // 提示前给仍在首次握手的 MCP 极短宽限窗口，快服务首轮即可用，慢/卡死服务不阻塞任何模式（Standard/PTC/CLM）的提示。
     const MCP_PROMPT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
@@ -164,7 +172,10 @@ pub(super) async fn run_prompt_locked(
     let mcp_snapshot = mcp.snapshot().await;
     // 加载期失败的插件只有在宿主建好后才有通知：先把积压送达模型与前端。
     flush_plugin_notices(&plugins, &record.state, &inner, &params.session_id).await;
-    let plugin_tools = crate::service::plugin_tools_of(&plugins);
+    let mut plugin_tools = crate::service::plugin_tools_of(&plugins);
+    if let Some(turn) = codex {
+        turn.register(&mut plugin_tools);
+    }
     let tool_scope = crate::tools::ToolScope::for_metadata(
         &state_snapshot,
         &project_config,
@@ -423,17 +434,24 @@ pub(super) async fn run_prompt_locked(
                         }
                     }
                 }
-                let mut request = build_request(
-                    &model,
-                    &project_config,
-                    std::mem::take(&mut inputs.messages),
-                    tools_available.clone(),
-                    &params.session_id,
-                    CacheAnchors {
-                        instruction_static: &system.static_prefix,
-                        trailing_reminders: 0,
-                    },
-                );
+                // 同轮所有请求（包括压缩重发）只刷新报时，不重置期限。
+                let make_request = |mut messages: Vec<Message>| {
+                    if let Some(turn) = codex {
+                        messages.push(turn.reminder());
+                    }
+                    build_request(
+                        &model,
+                        &project_config,
+                        messages,
+                        tools_available.clone(),
+                        &params.session_id,
+                        CacheAnchors {
+                            instruction_static: &system.static_prefix,
+                            trailing_reminders: usize::from(codex.is_some()),
+                        },
+                    )
+                };
+                let mut request = make_request(std::mem::take(&mut inputs.messages));
                 let mut overflow_attempts = 0;
                 let mut signature_recoveries = 0usize;
                 // 请求耗时过长只发一条警告，生成阶段不设硬性时限。
@@ -515,6 +533,11 @@ pub(super) async fn run_prompt_locked(
                         }
                         Err(error) => return Err(to_rpc(error)),
                     };
+                    if codex.is_some_and(|turn| turn.expired()) {
+                        let message = moc_i18n::t!("llm.err.persistent_expired").into_owned();
+                        emit_fatal(op, &prompt_id, &message);
+                        return Err(RpcError::new(RpcErrorCode::InternalError.code(), message));
+                    }
                     let request_started = Instant::now();
                     first_token_ms = None;
                     retry_budget.begin_attempt();
@@ -645,17 +668,7 @@ pub(super) async fn run_prompt_locked(
                                 turn_inputs(&state, &system.messages, &model, &tools_available)
                             };
                             context_tokens = inputs.context_tokens;
-                            request = build_request(
-                                &model,
-                                &project_config,
-                                std::mem::take(&mut inputs.messages),
-                                tools_available.clone(),
-                                &params.session_id,
-                                CacheAnchors {
-                                    instruction_static: &system.static_prefix,
-                                    trailing_reminders: 0,
-                                },
-                            );
+                            request = make_request(std::mem::take(&mut inputs.messages));
                             prepared = match tokio::select! {
                                 _ = cancel.cancelled() => {
                                     final_reason = FinishReason::Cancelled;
@@ -695,17 +708,7 @@ pub(super) async fn run_prompt_locked(
                                     turn_inputs(&state, &system.messages, &model, &tools_available)
                                 };
                                 context_tokens = inputs.context_tokens;
-                                request = build_request(
-                                    &model,
-                                    &project_config,
-                                    std::mem::take(&mut inputs.messages),
-                                    tools_available.clone(),
-                                    &params.session_id,
-                                    CacheAnchors {
-                                        instruction_static: &system.static_prefix,
-                                        trailing_reminders: 0,
-                                    },
-                                );
+                                request = make_request(std::mem::take(&mut inputs.messages));
                                 prepared = match tokio::select! {
                                     _ = cancel.cancelled() => {
                                         final_reason = FinishReason::Cancelled;
@@ -834,6 +837,7 @@ pub(super) async fn run_prompt_locked(
                                         previews.flush(op, &prompt_id);
                                     }
                                     if model.thinking_level == crate::ThinkingLevel::Persistent
+                                        && codex.is_none()
                                         && let moc_llm::StreamEvent::ReasoningItem { item, .. } = &event
                                         && let Some(deadline) = moc_llm::ReasoningItem::deadline(item)
                                         && persistent_deadline.as_deref() != Some(deadline)
@@ -842,6 +846,7 @@ pub(super) async fn run_prompt_locked(
                                         op.emit(SessionUpdate::PersistentDeadline {
                                             prompt_id: prompt_id.clone(),
                                             deadline: deadline.to_owned(),
+                                            local: false,
                                         });
                                     }
                                     forward_event(op, &prompt_id, &response_id, event);

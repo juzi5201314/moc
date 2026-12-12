@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 51f1ce6a50e3e36c
+// schema sha256: b1f78a8e0239cb1b
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1427,6 +1427,10 @@ export type SessionUpdate =
     }
   | {
       deadline: string;
+      /**
+       * Codex 在客户端计时，不代表上游已确认托管时钟。
+       */
+      local?: boolean;
       prompt_id: string;
       type: "persistent_deadline";
     }
@@ -4229,9 +4233,10 @@ export interface LiveOperationSnapshot {
   pending_reasoning?: string;
   pending_text?: string;
   /**
-   * 当前轮已确认的持续推理截止时间（RFC 3339）。
+   * 当前轮持续推理截止时间（RFC 3339）。
    */
   persistent_deadline?: string | null;
+  persistent_local?: boolean;
   phase: OperationPhase;
   prompt_id?: string | null;
   reasoning_started_at_ms?: number | null;
@@ -7387,6 +7392,10 @@ export interface SessionUpdateParams {
       }
     | {
         deadline: string;
+        /**
+         * Codex 在客户端计时，不代表上游已确认托管时钟。
+         */
+        local?: boolean;
         prompt_id: string;
         type: "persistent_deadline";
       }

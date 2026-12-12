@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub(crate) mod guard;
 mod input;
+pub(super) mod persistent;
 mod preview;
 mod reminders;
 pub(crate) mod request;

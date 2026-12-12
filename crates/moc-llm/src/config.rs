@@ -212,6 +212,15 @@ impl ThinkingWire {
     }
 }
 
+/// 仅在显式选择 persistent 时生效。Codex 由客户端计时，Native 由 Responses 托管。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersistentProtocol {
+    #[default]
+    Codex,
+    Native,
+}
+
 /// 线格式开关。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -226,6 +235,8 @@ pub struct WireConfig {
     pub reasoning_field_aliases: Vec<String>,
     /// Chat 协议下思考字段的线形状。
     pub thinking: ThinkingWire,
+    /// 持续推理的协议方言。
+    pub persistent_protocol: PersistentProtocol,
     /// 工具选择方言。
     pub tool_choice_dialect: ToolChoiceDialect,
     /// 工具参数 JSON Schema 方言。
@@ -246,6 +257,7 @@ impl Default for WireConfig {
             reasoning_field: "reasoning_content".into(),
             reasoning_field_aliases: vec!["reasoning_content".into(), "reasoning".into()],
             thinking: ThinkingWire::default(),
+            persistent_protocol: PersistentProtocol::default(),
             tool_choice_dialect: ToolChoiceDialect::Standard,
             tool_schema_dialect: ToolSchemaDialect::Standard,
             parallel_tool_calls: true,
@@ -352,7 +364,9 @@ impl LlmConfig {
     pub fn wire_effort(&self, reasoning: Option<&ReasoningConfig>) -> Option<String> {
         let reasoning = reasoning?;
         if reasoning.persistent() {
-            return None;
+            return (self.protocol == Protocol::OpenAiResponses
+                && self.wire.persistent_protocol == PersistentProtocol::Codex)
+                .then(|| "disabled".to_owned());
         }
         match self.protocol {
             Protocol::OpenAiChat => {

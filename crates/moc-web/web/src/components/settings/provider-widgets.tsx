@@ -393,8 +393,8 @@ export function ThinkingLevelsEditor({
   const current: string[] = useMemo(() => {
     const raw = explicit ?? fallback;
     if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === "string");
-    return [...builtins];
-  }, [explicit, fallback, builtins]);
+    return [...BUILTIN_THINKING_LEVELS];
+  }, [explicit, fallback]);
 
   const builtinSet = useMemo(() => new Set(builtins), [builtins]);
   const customLevels = useMemo(
@@ -406,7 +406,8 @@ export function ThinkingLevelsEditor({
   const save = (next: string[]) => {
     onError(null);
     const sameAsBuiltin =
-      next.length === builtins.length && next.every((v, idx) => v === builtins[idx]);
+      next.length === BUILTIN_THINKING_LEVELS.length &&
+      next.every((v, idx) => v === BUILTIN_THINKING_LEVELS[idx]);
     if (next.length === 0 || sameAsBuiltin) {
       void writeField(path, undefined);
     } else {

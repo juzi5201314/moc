@@ -2730,6 +2730,7 @@ dependencies = [
  "base64 0.22.1",
  "brush-parser",
  "bytes",
+ "chrono",
  "encoding_rs",
  "flate2",
  "fs4",

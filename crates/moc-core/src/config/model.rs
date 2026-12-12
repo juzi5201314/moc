@@ -249,6 +249,7 @@ pub(super) struct ModelCompat {
     pub developer_role: bool,
     pub response_format_dialect: ResponseFormatDialect,
     pub echo_reasoning: ReasoningEcho,
+    pub persistent_protocol: moc_llm::PersistentProtocol,
     pub requires_reasoning_content_for_tool_calls: bool,
     pub requires_reasoning_content_for_all_assistant_turns: bool,
     pub requires_assistant_content_for_tool_calls: bool,
@@ -271,6 +272,7 @@ impl Default for ModelCompat {
             developer_role: false,
             response_format_dialect: ResponseFormatDialect::default(),
             echo_reasoning: ReasoningEcho::default(),
+            persistent_protocol: moc_llm::PersistentProtocol::default(),
             requires_reasoning_content_for_tool_calls: false,
             requires_reasoning_content_for_all_assistant_turns: false,
             requires_assistant_content_for_tool_calls: false,
@@ -507,7 +509,7 @@ impl ResolvedProvider {
                 && let Some(level) =
                     super::parameters::default_effort(api.protocol(), &body, &model.compat.thinking)
                 && level != ThinkingLevel::Off
-                && !effective_thinking_levels(model, api.protocol()).contains(&level)
+                && !effective_thinking_levels(model).contains(&level)
             {
                 return Err(CoreError::Config(
                     t!(
@@ -580,7 +582,7 @@ impl ResolvedProvider {
                 .entry("prompt_cache_retention".to_owned())
                 .or_insert_with(|| serde_json::json!("24h"));
         }
-        let thinking_levels = effective_thinking_levels(model, self.api.protocol());
+        let thinking_levels = effective_thinking_levels(model);
         if self.cache == CachePolicy::Off || !model.compat.supports_prompt_cache_key {
             for name in [
                 "prompt_cache_key",
@@ -649,6 +651,7 @@ impl ResolvedProvider {
                 reasoning_field: model.compat.reasoning_field.clone(),
                 reasoning_field_aliases: model.compat.reasoning_field_aliases.clone(),
                 thinking: model.compat.thinking.clone(),
+                persistent_protocol: model.compat.persistent_protocol,
                 tool_choice_dialect: model.compat.tool_choice_dialect,
                 tool_schema_dialect: model.compat.tool_schema_dialect,
                 parallel_tool_calls: model.compat.parallel_tool_calls,
@@ -709,17 +712,14 @@ fn default_thinking_levels() -> Vec<ThinkingLevel> {
     ]
 }
 
-fn effective_thinking_levels(model: &ModelDocument, protocol: Protocol) -> Vec<ThinkingLevel> {
+fn effective_thinking_levels(model: &ModelDocument) -> Vec<ThinkingLevel> {
     if !model.reasoning {
         return Vec::new();
     }
-    model.thinking_levels.clone().unwrap_or_else(|| {
-        let mut levels = default_thinking_levels();
-        if protocol == Protocol::OpenAiResponses {
-            levels.push(ThinkingLevel::Persistent);
-        }
-        levels
-    })
+    model
+        .thinking_levels
+        .clone()
+        .unwrap_or_else(default_thinking_levels)
 }
 
 #[derive(Debug, Clone)]
@@ -1157,6 +1157,7 @@ mod tests {
             base_url: "https://example.invalid/v1".into(),
             models: BTreeMap::from([
                 ("m".into(), ModelDocument::default()),
+                ("gpt-6.3-astra".into(), ModelDocument::default()),
                 (
                     "limited".into(),
                     ModelDocument {
@@ -1178,13 +1179,39 @@ mod tests {
             ("r".into(), provider(ProviderApi::OpenaiResponses)),
             ("c".into(), provider(ProviderApi::OpenaiChat)),
         ]);
+        providers.get_mut("r").unwrap().models.insert(
+            "alias".into(),
+            ModelDocument {
+                thinking_levels: Some(vec![ThinkingLevel::Low, ThinkingLevel::Persistent]),
+                ..Default::default()
+            },
+        );
         let catalog = resolve_catalog(&providers).unwrap();
-        let selected = resolve_one(&catalog, "r/m:persistent", None).unwrap();
+        let plain = resolve_one(&catalog, "r/alias", None).unwrap();
+        assert_eq!(plain.thinking_level, ThinkingLevel::Low);
+        assert_eq!(
+            plain.llm.wire.persistent_protocol,
+            moc_llm::PersistentProtocol::Codex
+        );
+        let selected = resolve_one(&catalog, "r/alias:persistent", None).unwrap();
         assert_eq!(
             selected.thinking_level.effort(),
             Some(moc_llm::Effort::Persistent)
         );
-        for id in ["c/m", "r/limited", "r/disabled"] {
+        for id in [
+            "c/m",
+            "c/gpt-6.3-astra",
+            "r/m",
+            "r/gpt-6.3-astra",
+            "r/limited",
+            "r/disabled",
+        ] {
+            assert!(
+                !resolve_one(&catalog, id, None)
+                    .unwrap()
+                    .thinking_levels
+                    .contains(&ThinkingLevel::Persistent)
+            );
             assert!(resolve_one(&catalog, &format!("{id}:persistent"), None).is_err());
         }
         providers

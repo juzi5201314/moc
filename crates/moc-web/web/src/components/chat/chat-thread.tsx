@@ -1400,6 +1400,7 @@ function LiveWorkTitle({
 
 function PersistentDeadline({ sessionId }: { sessionId: string }) {
   const deadline = useTranscript((state) => state.bySession[sessionId]?.live?.persistentDeadline);
+  const local = useTranscript((state) => state.bySession[sessionId]?.live?.persistentLocal);
   const label = useMemo(() => {
     if (!deadline) return null;
     const date = new Date(deadline);
@@ -1412,6 +1413,7 @@ function PersistentDeadline({ sessionId }: { sessionId: string }) {
   return (
     <time dateTime={deadline} title={label.full} className="shrink-0 text-xs text-text-tertiary">
       Persistent until {label.short}
+      {local && " · Local"}
     </time>
   );
 }

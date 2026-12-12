@@ -782,6 +782,7 @@ fn apply_update_to_projection(
                     retry_notice: None,
                     guard_notice: None,
                     persistent_deadline: None,
+                    persistent_local: false,
                     active_tools: Vec::new(),
                 });
             }
@@ -820,6 +821,7 @@ fn apply_update_to_projection(
                 op.retry_notice = None;
                 op.guard_notice = None;
                 op.persistent_deadline = None;
+                op.persistent_local = false;
             }
         }
         SessionUpdate::GenerationStarted { .. } => {
@@ -1077,9 +1079,10 @@ fn apply_update_to_projection(
                 op.active_tools.retain(|t| t.tool_call_id != *tool_call_id);
             }
         }
-        SessionUpdate::PersistentDeadline { deadline, .. } => {
+        SessionUpdate::PersistentDeadline { deadline, local, .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.persistent_deadline = Some(deadline.clone());
+                op.persistent_local = *local;
             }
         }
         SessionUpdate::GuardNotice {

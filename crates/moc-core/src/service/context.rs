@@ -32,7 +32,12 @@ pub(crate) async fn tools(
     let cwd = PathBuf::from(&state.session.cwd);
     let config = inner.project_config(&cwd).map_err(to_rpc)?;
     let plugins = inner.project_plugins(&cwd).await.map_err(to_rpc)?;
-    let plugin_tools = crate::service::plugin_tools_of(&plugins);
+    let mut plugin_tools = crate::service::plugin_tools_of(&plugins);
+    if let Some(turn) = super::prompt::persistent::CodexTurn::new(
+        &config.resolve_model(&state.model).map_err(to_rpc)?,
+    ) {
+        turn.register(&mut plugin_tools);
+    }
     Ok(inner.tools.definitions(
         state.engine,
         inner.ask_available(ctx.connection_id(), state.session.autonomy),
@@ -261,7 +266,10 @@ async fn snapshot(
     let mcp_summary = inner.mcp_summary(&config).await.map_err(to_rpc)?;
     let subagent = crate::agents::subagent_prompt(inner, session_id).await;
     let plugins = inner.project_plugins(&cwd).await.map_err(to_rpc)?;
-    let plugin_tools = crate::service::plugin_tools_of(&plugins);
+    let mut plugin_tools = crate::service::plugin_tools_of(&plugins);
+    if let Some(turn) = super::prompt::persistent::CodexTurn::new(&model) {
+        turn.register(&mut plugin_tools);
+    }
     let mut plugin_context = {
         let state = record.state.lock().await;
         crate::service::plugin_context(&state, &model.selector)

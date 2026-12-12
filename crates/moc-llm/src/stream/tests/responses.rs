@@ -4,6 +4,7 @@ use super::*;
 async fn persistent_requires_confirmation_and_replays_timing_only_for_persistent() {
     use serde_json::json;
     let mut cfg = config(Protocol::OpenAiResponses);
+    cfg.wire.persistent_protocol = crate::PersistentProtocol::Native;
     cfg.extra_body.insert(
         "reasoning".into(),
         json!({"effort":"max", "summary":"auto"}),

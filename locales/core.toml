@@ -54,6 +54,10 @@ unsupported = { zh = "Unsupported", en = "Unsupported" }
 standard = { zh = "Standard", en = "Standard" }
 flatten_unions = { zh = "Flatten unions", en = "Flatten unions" }
 
+[core.config.opt.persistent_protocol]
+codex = { zh = "Codex", en = "Codex" }
+native = { zh = "Native", en = "Native" }
+
 [core.config.opt.echo_reasoning]
 protocol = { zh = "Protocol", en = "Protocol" }
 always = { zh = "Always", en = "Always" }
@@ -849,6 +853,10 @@ desc = { zh = "关闭后将 developer 消息降级为 system 角色发送。", e
 [core.config.keys.response_format_dialect]
 label = { zh = "response_format_dialect", en = "response_format_dialect" }
 desc = { zh = "结构化输出 response_format 的协议兼容模式。", en = "Compatibility mode for structured-output response_format." }
+
+[core.config.keys.persistent_protocol]
+label = { zh = "persistent_protocol", en = "persistent_protocol" }
+desc = { zh = "仅在选择 persistent 后生效。Codex 由 moc 管理时钟和截止时间；Native 使用 Responses 托管时钟，要求上游确认。", en = "Only used for persistent. Codex manages the clock and deadline locally. Native requires a hosted Responses clock and upstream confirmation." }
 
 [core.config.keys.echo_reasoning]
 label = { zh = "echo_reasoning", en = "echo_reasoning" }

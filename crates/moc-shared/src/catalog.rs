@@ -21,6 +21,7 @@ pub fn model_template() -> Value {
         "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,
         "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
+            "persistent_protocol":"codex",
             "reasoning_field_aliases":["reasoning_content","reasoning"],"tool_choice_dialect":"standard",
             "tool_schema_dialect":"standard","parallel_tool_calls":true,"developer_role":false,
             "response_format_dialect":"standard",
@@ -259,6 +260,7 @@ fn rank(key: &str) -> usize {
 /// 只限制编码器不使用的协议兼容项；历史回传等通用行为仍保留。
 fn compat_field_applies(api: Option<Protocol>, key: &str) -> bool {
     match key {
+        "persistent_protocol" => api == Some(Protocol::OpenAiResponses),
         "max_output_tokens_field"
         | "reasoning_field"
         | "reasoning_field_aliases"
@@ -463,6 +465,10 @@ fn walk(
         "response_format_dialect" => &[
             ("standard", "core.config.opt.tool_choice.standard"),
             ("unsupported", "core.config.opt.tool_choice.unsupported"),
+        ],
+        "persistent_protocol" => &[
+            ("codex", "core.config.opt.persistent_protocol.codex"),
+            ("native", "core.config.opt.persistent_protocol.native"),
         ],
         "echo_reasoning" => &[
             ("protocol", "core.config.opt.echo_reasoning.protocol"),

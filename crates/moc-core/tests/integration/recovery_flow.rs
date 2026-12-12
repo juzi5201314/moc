@@ -704,6 +704,87 @@ fn responses_stream(text: &str) -> String {
 }
 
 #[tokio::test]
+async fn persistent_codex_uses_local_clock_and_keeps_turn_deadline() {
+    let upstream = MockServer::builder().start().await;
+    let step = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            let stream = if step.fetch_add(1, Ordering::SeqCst) == 0 {
+                let done = json!({"type":"response.completed","response":{
+                    "status":"completed", "reasoning":{"effort":"disabled"},
+                    "output":[{"type":"function_call", "namespace":"clock", "name":"curr_time",
+                        "arguments":"{}", "call_id":"clock-1"}]
+                }});
+                format!("data: {done}\n\n")
+            } else {
+                responses_stream("完成")
+            };
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_responses",
+        "test/gpt-test:persistent",
+        "none",
+        "[compaction]\nenabled=false\n[defaults.models.gpt-test]\nthinking_levels=['low','persistent']",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    assert_eq!(h.prompt(&id, "报时").await.message.text(), "完成");
+    let deadline = h
+        .updates
+        .lock()
+        .iter()
+        .find_map(|event| match event {
+            SessionUpdate::PersistentDeadline {
+                deadline,
+                local: true,
+                ..
+            } => Some(deadline.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["reasoning"]["effort"], "disabled");
+        assert!(body.pointer("/reasoning/experimental/persistent").is_none());
+        let tools = body["tools"].as_array().unwrap();
+        assert!(!tools.iter().any(|t| t["type"] == "clock"));
+        let clock = tools
+            .iter()
+            .find(|t| t["type"] == "namespace" && t["name"] == "clock")
+            .unwrap();
+        assert_eq!(clock["tools"][0]["name"], "curr_time");
+        assert_eq!(clock["tools"][1]["name"], "sleep");
+        let input = body["input"].as_array().unwrap();
+        assert!(
+            input.last().unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(&deadline)
+        );
+    }
+    let replay: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    let input = replay["input"].as_array().unwrap();
+    assert!(
+        input
+            .iter()
+            .any(|item| item["namespace"] == "clock" && item["name"] == "curr_time")
+    );
+    let result = input
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "clock-1")
+        .unwrap();
+    assert!(chrono::DateTime::parse_from_rfc3339(result["output"].as_str().unwrap()).is_ok());
+    h.close().await;
+}
+
+#[tokio::test]
 async fn persistent_reports_deadline_once_and_rejects_silent_downgrade() {
     let upstream = MockServer::builder().start().await;
     let step = AtomicUsize::new(0);
@@ -729,7 +810,7 @@ async fn persistent_reports_deadline_once_and_rejects_silent_downgrade() {
         "openai_responses",
         "test/gpt-test:persistent",
         "none",
-        "[compaction]\nenabled=false",
+        "[compaction]\nenabled=false\n[defaults.models.gpt-test]\nthinking_levels=['low','persistent']\n[defaults.models.gpt-test.compat]\npersistent_protocol='native'",
     )
     .await;
     let id = h.session(SessionEngine::Standard).await;

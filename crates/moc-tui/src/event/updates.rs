@@ -732,14 +732,16 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::PermissionRequested { .. } => {}
         SessionUpdate::PermissionResolved { .. } => {}
         SessionUpdate::LockChanged { .. } => {}
-        SessionUpdate::PersistentDeadline { deadline, .. } => {
+        SessionUpdate::PersistentDeadline {
+            deadline, local, ..
+        } => {
             app.persistent_deadline =
                 chrono::DateTime::parse_from_rfc3339(&deadline)
                     .ok()
                     .map(|date| {
-                        date.with_timezone(&chrono::Local)
-                            .format("%m-%d %H:%M")
-                            .to_string()
+                        let local_time = date.with_timezone(&chrono::Local);
+                        let source = if local { " · Local" } else { "" };
+                        format!("{}{source}", local_time.format("%m-%d %H:%M"))
                     });
         }
         SessionUpdate::UpstreamMismatch { fields, .. } => {

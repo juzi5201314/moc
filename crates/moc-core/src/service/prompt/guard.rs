@@ -213,6 +213,8 @@ pub(super) async fn observe_tool(
                 .and_then(|value| value.get("status"))
                 .and_then(serde_json::Value::as_str)
                 == Some("Running")
+    } else if !outcome.is_error && call.name == "clock__sleep" {
+        true
     } else if !outcome.is_error && call.name == "wait_agent" {
         // 「等待中」指既没进入终态也没有新消息；读结构化结果判断，不解析文本。
         outcome.structured_content.as_ref().is_some_and(|value| {

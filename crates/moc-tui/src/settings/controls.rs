@@ -367,9 +367,6 @@ pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control
         {
             spec.presets
                 .push(("persistent".into(), "persistent".into()));
-            if let Empty::Default(levels) = &mut spec.empty {
-                levels.push("persistent".into());
-            }
         }
         // 已加载的插件名作为「禁用插件」的候选。
         Control::List(spec) if path == ["plugins", "disable"] => {
