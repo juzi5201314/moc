@@ -77,15 +77,12 @@ impl Tool for ReadTool {
                     ResourceBacking::File(path) => (path, resource.uri),
                     ResourceBacking::Text(listing) | ResourceBacking::Namespace { listing, .. } => {
                         if let Some(byte_offset) = args.byte_offset {
-                            let lines: Vec<_> = listing.lines().collect();
-                            let start = page_start(args.offset, lines.len());
-                            return partial::read(
+                            return partial::page(
+                                ctx,
                                 &resource.uri,
-                                lines.get(start).copied().unwrap_or_default(),
-                                start + 1,
+                                listing.lines(),
+                                args.offset,
                                 byte_offset,
-                                super::output::budget(&ctx.config.tools.output),
-                                &ctx.config.tools.read,
                             );
                         }
                         return Ok(ToolOutcome::success(render_text_resource(
@@ -129,6 +126,25 @@ impl Tool for ReadTool {
                 None => {}
             }
             let max_bytes = ctx.config.tools.output.max_file_bytes;
+            if let Some(byte_offset) = args.byte_offset {
+                // 只读片段不登记锚点，无需对整个文件计算快照指纹或逐行分配 String。
+                let (_, bytes) = crate::hashline::served::read_bytes(&path, max_bytes)
+                    .map_err(|error| map_read_error(&display, error))?;
+                let text = if super::terminal::is_job_log(&display) {
+                    super::terminal::model_text(&String::from_utf8_lossy(&bytes))
+                        .into_owned()
+                        .into()
+                } else {
+                    crate::hashline::served::normalized_text(&bytes)
+                };
+                return partial::page(
+                    ctx,
+                    &display,
+                    text.split_terminator('\n'),
+                    args.offset,
+                    byte_offset,
+                );
+            }
             let mut snapshot =
                 read_snapshot(&path, max_bytes).map_err(|error| map_read_error(&display, error))?;
             if super::terminal::is_job_log(&display) {
@@ -143,16 +159,6 @@ impl Tool for ReadTool {
                 .max(1);
             let start = page_start(args.offset, snapshot.lines.len());
             let end = start.saturating_add(limit).min(snapshot.lines.len());
-            if let Some(byte_offset) = args.byte_offset {
-                return partial::read(
-                    &display,
-                    snapshot.lines.get(start).map_or("", String::as_str),
-                    start + 1,
-                    byte_offset,
-                    super::output::budget(&ctx.config.tools.output),
-                    &ctx.config.tools.read,
-                );
-            }
             let anchored = snapshot.bytes.len() <= 4 * 1024 * 1024
                 && (!resource
                     || display.starts_with("local://")

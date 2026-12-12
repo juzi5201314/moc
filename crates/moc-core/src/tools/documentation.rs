@@ -246,6 +246,9 @@ impl ToolDocumentation {
                 "Current limits: {} concurrent nested calls, {} total calls per script.",
                 config.ptc.max_concurrent_calls, config.ptc.max_total_calls
             );
+            if self.config.limits.loop_detection {
+                text.push_str("Repeated nested tool calls with identical results and no progress stop the script (E_TOOL_LOOP). For long lines, follow structuredContent.next until null.\n");
+            }
         } else {
             if topic == Topic::Agents
                 && self

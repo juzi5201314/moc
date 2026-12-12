@@ -86,8 +86,24 @@ pub(crate) struct ToolCycles {
 
 impl ToolCycles {
     pub(crate) fn record(&mut self, observations: &[(u128, bool, bool)]) -> CycleAction {
-        if observations.is_empty() {
+        let Some(period) = self.repeated_period(observations) else {
             return CycleAction::Continue;
+        };
+        // detail 也会进入模型可见的 <system-interrupt>，所以按提示词规范用英文。
+        let detail = format!(
+            "Tool calls and full results repeated a {period}-turn cycle 5 times without committed changes"
+        );
+        if self.redirected {
+            return CycleAction::Stop(detail);
+        }
+        self.redirected = true;
+        CycleAction::Redirect(detail)
+    }
+
+    /// 提示层按轮纠偏；脚本运行中无法接收纠偏，调度器按子调用检测并直接结束该脚本。
+    pub(crate) fn repeated_period(&mut self, observations: &[(u128, bool, bool)]) -> Option<usize> {
+        if observations.is_empty() {
+            return None;
         }
         // 有已提交的改动，或者全都是还没结束的正常等待，就不算重复动作。
         if observations.iter().any(|(_, changed, _)| *changed)
@@ -95,7 +111,7 @@ impl ToolCycles {
         {
             self.len = 0;
             self.next = 0;
-            return CycleAction::Continue;
+            return None;
         }
         let mut hash = Xxh3::new();
         for (fingerprint, _, _) in observations {
@@ -112,18 +128,10 @@ impl ToolCycles {
             let repeated =
                 (period..period * 5).all(|offset| self.back(offset) == self.back(offset % period));
             if repeated {
-                // detail 也会进入模型可见的 <system-interrupt>，所以按提示词规范用英文。
-                let detail = format!(
-                    "Tool calls and full results repeated a {period}-turn cycle 5 times without committed changes"
-                );
-                if self.redirected {
-                    return CycleAction::Stop(detail);
-                }
-                self.redirected = true;
-                return CycleAction::Redirect(detail);
+                return Some(period);
             }
         }
-        CycleAction::Continue
+        None
     }
 
     fn back(&self, offset: usize) -> u128 {
@@ -148,7 +156,7 @@ fn hash_json(hash: &mut Xxh3, value: &serde_json::Value) {
 }
 
 /// 在输出归档或截断之前对完整结果计算指纹，避免把每次都不同的 artifact ID 当成进展。
-pub(super) async fn observe_tool(
+pub(crate) async fn observe_tool(
     ctx: &ToolCtx,
     call: &ToolCall,
     outcome: &ToolOutcome,
@@ -171,6 +179,12 @@ pub(super) async fn observe_tool(
         hash.update(code.as_bytes());
     }
     match &outcome.content {
+        // 脚本循环错误首行是稳定原因；后续恢复提示包含每次新生成的归档地址。
+        ToolOutput::Text(text)
+            if call.name == "execute" && outcome.error_code.as_deref() == Some("E_TOOL_LOOP") =>
+        {
+            hash.update(text.lines().next().unwrap_or_default().as_bytes());
+        }
         ToolOutput::Text(text) | ToolOutput::Verbatim(text) => hash.update(text.as_bytes()),
         ToolOutput::File { path, .. } | ToolOutput::Excerpt { path, .. } => {
             let mut file = tokio::fs::File::open(path).await?;

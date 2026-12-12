@@ -5,6 +5,7 @@ use super::{
     state::error,
 };
 use crate::{
+    service::prompt::guard::{ToolCycles, observe_tool},
     session::entries::EntryPayload,
     tools::{ToolControl, ToolCtx, ToolOutcome},
 };
@@ -20,7 +21,13 @@ use std::{
     time::Instant,
 };
 
-type Work<'a> = BoxFuture<'a, (u32, Result<Value, ScriptError>, Option<ToolOutcome>)>;
+type Completion = (
+    u32,
+    Result<Value, ScriptError>,
+    Option<ToolOutcome>,
+    Option<(u128, bool, bool)>,
+);
+type Work<'a> = BoxFuture<'a, Completion>;
 
 /// 只扣除用户提问/授权等待的并集；普通工具等待仍受整次 execute 期限约束。
 struct ExecutionClock {
@@ -78,39 +85,40 @@ async fn perform_recorded(
     ctx: &ToolCtx,
     journal: &super::replay::Journal,
     request: HostRequest,
-) -> (u32, Result<Value, ScriptError>, Option<ToolOutcome>) {
+) -> Completion {
     let id = request.id;
     let resume_sidekick = match journal.load(&request).await {
         Ok(super::replay::Replay::Completed(result, images)) => {
             let mut outcome = ToolOutcome::success("");
             outcome.images = images;
-            return (id, result, Some(outcome));
+            return (id, result, Some(outcome), None);
         }
         Ok(super::replay::Replay::Sidekick(agent_id)) => Some(agent_id),
         Ok(super::replay::Replay::New) => None,
         Err(err) => {
             let outcome = ToolOutcome::failure(&err.code, &err.message);
-            return (id, Err(err), Some(outcome));
+            return (id, Err(err), Some(outcome), None);
         }
     };
     let operation = serde_json::to_value(&request.operation).expect("操作可序列化");
-    let (id, result, tool) = perform(ctx, request, None, resume_sidekick.as_deref()).await;
+    let (id, result, tool, observation) =
+        perform(ctx, request, None, resume_sidekick.as_deref()).await;
     let hibernating = ctx.core.is_hibernating(&ctx.session_id);
     if let Err(err) = journal
         .save(id, operation, &result, tool.as_ref(), hibernating)
         .await
     {
         let outcome = ToolOutcome::failure(&err.code, &err.message);
-        return (id, Err(err), Some(outcome));
+        return (id, Err(err), Some(outcome), None);
     }
-    (id, result, tool)
+    (id, result, tool, observation)
 }
 async fn perform(
     ctx: &ToolCtx,
     request: HostRequest,
     cancelled: Option<&str>,
     resume_sidekick: Option<&str>,
-) -> (u32, Result<Value, ScriptError>, Option<ToolOutcome>) {
+) -> Completion {
     let id = request.id;
     if let Operation::Tool { name, arguments } = request.operation {
         let call_id = format!("{}:{id}", ctx.tool_call_id);
@@ -141,6 +149,11 @@ async fn perform(
             crate::service::prompt::tools::execute_nested_tool(&ctx.core, ctx, &call, true)
                 .await
                 .unwrap_or_else(|err| ToolOutcome::failure("E_TOOL", err.to_string()))
+        };
+        let observation = if ctx.config.limits.loop_detection && cancelled.is_none() {
+            observe_tool(ctx, &call, &outcome).await.ok()
+        } else {
+            None
         };
         let (content, display) = match crate::tools::output::prepare_outcome_with_meta(
             &outcome,
@@ -200,7 +213,7 @@ async fn perform(
                 serde_json::to_value(result).map_err(|err| error("E_SERIALIZE", err))
             }),
         };
-        (id, result, Some(outcome))
+        (id, result, Some(outcome), observation)
     } else {
         let result = if cancelled.is_some() {
             Err(error("E_CANCELLED", "code execution terminated"))
@@ -253,7 +266,7 @@ async fn perform(
                 Ok(value)
             }
         });
-        (id, result, None)
+        (id, result, None, None)
     }
 }
 
@@ -286,6 +299,7 @@ pub(super) async fn run(
     let mut input = Vec::new();
     let mut images = Vec::new();
     let mut recorded_tools = false;
+    let mut cycles = ToolCycles::default();
     let mut outcome;
     'drive: loop {
         let step = match clock
@@ -326,6 +340,7 @@ pub(super) async fn run(
                             "E_QUEUE_LIMIT",
                             "pending requests exceed the count or byte limit",
                         )),
+                        None,
                         None,
                     )
                 }));
@@ -397,7 +412,7 @@ pub(super) async fn run(
                 break;
             }
         };
-        let (id, result, tool) = completed;
+        let (id, result, tool, observation) = completed;
         if let Some(size) = pending.remove(&id) {
             pending_bytes -= size;
         }
@@ -414,6 +429,17 @@ pub(super) async fn run(
                 break;
             }
         }
+        if let Some(observation) = observation
+            && let Some(period) = cycles.repeated_period(&[observation])
+        {
+            outcome = ToolOutcome::failure(
+                "E_TOOL_LOOP",
+                format!(
+                    "Stopped execute: nested tool calls and results repeated a {period}-call cycle 5 times without progress. Change the approach before retrying."
+                ),
+            );
+            break;
+        }
         input.push(HostCompletion { id, result });
     }
     // 取消还在执行的只读和进程类子工具；写入事务照常完整提交。
@@ -427,13 +453,13 @@ pub(super) async fn run(
     };
     guest.cancel(code);
     while let Some(request) = queue.pop_front() {
-        let (_, _, tool) = perform(&child, request, Some(code), None).await;
+        let (_, _, tool, _) = perform(&child, request, Some(code), None).await;
         if let Some(mut tool) = tool {
             recorded_tools = true;
             images.append(&mut tool.images);
         }
     }
-    while let Some((_, _, tool)) = active.next().await {
+    while let Some((_, _, tool, _)) = active.next().await {
         if let Some(mut tool) = tool {
             recorded_tools = true;
             images.append(&mut tool.images);

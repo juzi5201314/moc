@@ -5,7 +5,34 @@ use serde_json::json;
 use crate::config::ReadConfig;
 use crate::tools::{ToolError, ToolOutcome, output::ToolOutput};
 
-pub(super) fn read(
+pub(super) fn page<'a>(
+    ctx: &crate::tools::ToolCtx,
+    path: &str,
+    mut lines: impl Iterator<Item = &'a str> + Clone,
+    offset: Option<i64>,
+    byte_offset: usize,
+) -> Result<ToolOutcome, ToolError> {
+    let start = super::page_start(offset, lines.clone().count());
+    let tools = &ctx.config.tools;
+    let display = crate::tools::output::budget(&tools.output);
+    // 仅给脚本扩大分块，保留小预算下原本可读的片段。正文在 content 和 structuredContent
+    // 各出现一次，JSON 控制字符最多膨胀六倍；最终大小仍由 script_result 校验。
+    let chunk_bytes = if ctx.nested {
+        display.max(tools.ptc.max_result_bytes.saturating_sub(512) / 12)
+    } else {
+        display
+    };
+    read(
+        path,
+        lines.nth(start).unwrap_or_default(),
+        start + 1,
+        byte_offset,
+        chunk_bytes,
+        &tools.read,
+    )
+}
+
+fn read(
     path: &str,
     line: &str,
     line_no: usize,

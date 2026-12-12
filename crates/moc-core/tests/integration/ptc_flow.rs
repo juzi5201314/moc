@@ -119,6 +119,63 @@ async fn ptc_execute_executes_worker_in_normal_mode() {
     harness.close().await;
 }
 
+#[tokio::test]
+async fn ptc_stops_repeated_reads_but_allows_long_line_progress() {
+    assert!(support::require_moc_bin("PTC 循环保护"));
+    let upstream = MockServer::builder().start().await;
+    let calls = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &Request| {
+            let response = match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => support::tool_stream(vec![("stuck", "execute", json!({
+                    "description": "Repeat the same read",
+                    "code": "for(let i=0;i<12;i++) await tools.read({path:'line.txt',limit:1,byte_offset:0});"
+                }))]),
+                1 => support::tool_stream(vec![("progress", "execute", json!({
+                    "description": "Reassemble a long line",
+                    "code": r#"
+                        let args={path:'line.txt',limit:1,byte_offset:0}, text='', pages=0;
+                        while(args){
+                            const part=(await tools.read(args)).structuredContent;
+                            text+=part.text; args=part.next; pages++;
+                        }
+                        return `${pages} pages: ${text === '中'.repeat(753000)}`;
+                    "#
+                }))]),
+                _ => support::text_stream("完成"),
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let harness = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    std::fs::write(
+        harness.root.path().join("work/line.txt"),
+        "中".repeat(753000),
+    )
+    .unwrap();
+    let session = harness
+        .session(moc_protocol::methods::SessionEngine::Standard)
+        .await;
+    let result = harness.prompt(&session, "检查重复和分块读取").await;
+    assert_eq!(result.finish_reason, moc_llm::FinishReason::Stop);
+    let loaded = harness.load(&session).await;
+    for (id, expected) in [("stuck", "[E_TOOL_LOOP]"), ("progress", "9 pages: true")] {
+        let tool = loaded
+            .entries
+            .iter()
+            .flat_map(|entry| entry.message.tool_results())
+            .find(|result| result.tool_call_id == id)
+            .unwrap();
+        assert!(tool.content.contains(expected), "{}", tool.content);
+    }
+    let reads = harness.updates.lock().iter().filter(|event| matches!(event,
+        moc_protocol::methods::SessionUpdate::ToolStarted { parent_tool_call_id: Some(id), .. } if id == "stuck"
+    )).count();
+    assert_eq!(reads, 5);
+    harness.close().await;
+}
+
 /// 模型经 execute 调用内置与插件工具时，同样应用钩子；插件内部回调不重入。
 #[tokio::test]
 async fn execute_preserves_plugin_hooks_and_callback_boundaries() {
