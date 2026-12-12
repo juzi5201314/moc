@@ -216,6 +216,7 @@ pub(super) async fn run_prompt_locked(
     let mut yield_reminders = 0usize;
     let mut stream_overflows = 0usize;
     let mut stream_signature_recoveries = 0usize;
+    let mut persistent_deadline = None;
     let mut retry_budget = moc_llm::retry::RetryBudget::default();
     let mut cycle_redirect = None;
     // 思维链重复时先纠偏再重试；只有反复命中才按循环终止。
@@ -831,6 +832,17 @@ pub(super) async fn run_prompt_locked(
                                     reasoning_timing.observe(&event, now);
                                     if previews.apply(&event) {
                                         previews.flush(op, &prompt_id);
+                                    }
+                                    if model.thinking_level == crate::ThinkingLevel::Persistent
+                                        && let moc_llm::StreamEvent::ReasoningItem { item, .. } = &event
+                                        && let Some(deadline) = moc_llm::ReasoningItem::deadline(item)
+                                        && persistent_deadline.as_deref() != Some(deadline)
+                                    {
+                                        persistent_deadline = Some(deadline.to_owned());
+                                        op.emit(SessionUpdate::PersistentDeadline {
+                                            prompt_id: prompt_id.clone(),
+                                            deadline: deadline.to_owned(),
+                                        });
                                     }
                                     forward_event(op, &prompt_id, &response_id, event);
                                 }

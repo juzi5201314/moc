@@ -107,6 +107,7 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   job_finished: true,
   job_notified: true,
   upstream_mismatch: true,
+  persistent_deadline: true,
   steering_applied: true,
   error: true,
   prompt_rewound: true,

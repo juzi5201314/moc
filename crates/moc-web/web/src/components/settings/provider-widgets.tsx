@@ -371,13 +371,16 @@ export function PricingEditor({
 
 // ---------- Thinking Levels 现代可切换胶囊 + 极简默认等级切换 + 自定义等级 ----------
 
+const responsesLevels = [...BUILTIN_THINKING_LEVELS, "persistent"];
 export function ThinkingLevelsEditor({
   path,
+  responses,
   explicit,
   fallback,
   onError,
 }: {
   path: string[];
+  responses: boolean;
   explicit: unknown;
   fallback: unknown;
   onError: (error: string | null) => void;
@@ -386,13 +389,14 @@ export function ThinkingLevelsEditor({
   const [custom, setCustom] = useState("");
   const [addingCustom, setAddingCustom] = useState(false);
 
+  const builtins: readonly string[] = responses ? responsesLevels : BUILTIN_THINKING_LEVELS;
   const current: string[] = useMemo(() => {
     const raw = explicit ?? fallback;
     if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === "string");
-    return [...BUILTIN_THINKING_LEVELS];
-  }, [explicit, fallback]);
+    return [...builtins];
+  }, [explicit, fallback, builtins]);
 
-  const builtinSet = useMemo(() => new Set<string>(BUILTIN_THINKING_LEVELS), []);
+  const builtinSet = useMemo(() => new Set(builtins), [builtins]);
   const customLevels = useMemo(
     () => current.filter((lvl) => !builtinSet.has(lvl)),
     [current, builtinSet],
@@ -402,8 +406,7 @@ export function ThinkingLevelsEditor({
   const save = (next: string[]) => {
     onError(null);
     const sameAsBuiltin =
-      next.length === BUILTIN_THINKING_LEVELS.length &&
-      next.every((v, idx) => v === BUILTIN_THINKING_LEVELS[idx]);
+      next.length === builtins.length && next.every((v, idx) => v === builtins[idx]);
     if (next.length === 0 || sameAsBuiltin) {
       void writeField(path, undefined);
     } else {
@@ -450,7 +453,7 @@ export function ThinkingLevelsEditor({
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center gap-1.5">
-        {BUILTIN_THINKING_LEVELS.map((level) => {
+        {builtins.map((level) => {
           const active = current.includes(level);
           const isDef = active && level === defaultLevel;
           return (
@@ -1090,7 +1093,8 @@ export function effortMapKeys(doc: SettingsDocument, path: string[]): string[] {
     const levels = getPath(doc.effective, [...path.slice(0, compatIdx), "thinking_levels"]);
     if (Array.isArray(levels)) {
       for (const item of levels) {
-        if (typeof item === "string" && !keys.includes(item)) keys.push(item);
+        if (typeof item === "string" && item !== "persistent" && !keys.includes(item))
+          keys.push(item);
       }
     }
   }

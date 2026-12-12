@@ -372,7 +372,10 @@ resp_cache_text = { zh = "Responses 的缓存断点只能落在文本内容块�
 cache_empty_msg = { zh = "缓存断点落在空消息上", en = "The cache breakpoint landed on an empty message" }
 role_block_kind = { zh = "%{role} 消息不允许出现 %{kind} 内容块", en = "%{role} messages cannot contain %{kind} content blocks" }
 resp_failed = { zh = "Responses 请求失败", en = "Responses request failed" }
-resp_stream_error = { zh = "Responses 流错误", en = "Responses stream error" }
+persistent_protocol = { zh = "persistent 仅适用于 OpenAI Responses，请选择其他思考等级。", en = "Persistent reasoning requires OpenAI Responses. Choose another reasoning level." }
+persistent_tools = { zh = "持续推理需要在 tools 数组中添加 clock 工具。", en = "Persistent reasoning requires a tools array for the clock tool." }
+persistent_unconfirmed = { zh = "上游未确认持续推理已开启，本次请求已停止。\n未收到有效的 reasoning_deadline。请确认模型支持持续推理，且中转服务透传 reasoning.experimental.persistent、clock 工具和时间项，或改用其他思考等级。", en = "Persistent reasoning was not confirmed. The request was stopped.\nNo valid reasoning_deadline was returned. Check model support and gateway forwarding of reasoning.experimental.persistent, the clock tool and timing items, or choose another reasoning level." }
+persistent_expired = { zh = "持续推理已到截止时间。请开始新一轮任务。", en = "The persistent reasoning deadline has elapsed. Start a new turn." }
 resp_stream_json = { zh = "Responses 流数据不是合法 JSON：%{err}", en = "Responses stream data is not valid JSON: %{err}" }
 chat_cache_ttl = { zh = "Chat 协议的显式缓存只支持 30m，收到 %{value}", en = "The Chat protocol's explicit cache only supports 30m; got %{value}" }
 chat_index_missing = { zh = "Chat 工具调用增量缺少 index", en = "Chat tool-call delta is missing its index" }

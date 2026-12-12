@@ -781,6 +781,7 @@ fn apply_update_to_projection(
                     compacting: *kind == OperationKind::Compact,
                     retry_notice: None,
                     guard_notice: None,
+                    persistent_deadline: None,
                     active_tools: Vec::new(),
                 });
             }
@@ -818,6 +819,7 @@ fn apply_update_to_projection(
                 };
                 op.retry_notice = None;
                 op.guard_notice = None;
+                op.persistent_deadline = None;
             }
         }
         SessionUpdate::GenerationStarted { .. } => {
@@ -1073,6 +1075,11 @@ fn apply_update_to_projection(
         SessionUpdate::ToolFinished { tool_call_id, .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.active_tools.retain(|t| t.tool_call_id != *tool_call_id);
+            }
+        }
+        SessionUpdate::PersistentDeadline { deadline, .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.persistent_deadline = Some(deadline.clone());
             }
         }
         SessionUpdate::GuardNotice {

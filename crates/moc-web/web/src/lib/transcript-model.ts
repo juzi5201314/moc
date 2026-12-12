@@ -296,6 +296,7 @@ export type LiveTurn = {
   previewBatchId?: string;
   /** 正在等首次握手的 MCP server；生成开始即清空。 */
   mcpConnecting?: string[];
+  persistentDeadline?: string;
 };
 
 type RewindableGeneration = {
@@ -1728,6 +1729,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.recoverable = null;
       view.running = true;
       break;
+    case "persistent_deadline":
+      ensureLive(view, update.prompt_id, now).persistentDeadline = update.deadline;
+      break;
     case "mcp_connecting":
       ensureLive(view, update.prompt_id, now).mcpConnecting = update.servers.length
         ? update.servers
@@ -2430,6 +2434,7 @@ export function hydrateLiveOperation(
     startedAt: op.started_at_ms,
     generationBlockIds: [],
     batchOf: {},
+    persistentDeadline: op.persistent_deadline ?? undefined,
     mcpConnecting:
       op.mcp_connecting && op.mcp_connecting.length > 0 ? op.mcp_connecting : undefined,
   };

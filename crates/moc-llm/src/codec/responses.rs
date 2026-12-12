@@ -21,6 +21,8 @@ use crate::types::{
     ToolChoice, ToolDef,
 };
 
+mod persistent;
+
 /// 加密思维链条目的 include 值；`store:false` / ZDR 下回传必需。
 const ENCRYPTED_REASONING_INCLUDE: &str = "reasoning.encrypted_content";
 
@@ -39,7 +41,10 @@ pub(super) fn encode_inspected(
     stream: bool,
     sources: Option<&mut Vec<super::RequestSource>>,
 ) -> Result<EncodedRequest<Value>, LlmError> {
-    let plan = echo::plan(cfg, req);
+    let persistent = req
+        .reasoning
+        .as_ref()
+        .is_some_and(ReasoningConfig::persistent);
     let breakpoints = cache_breakpoints(req, req.messages.len())?;
 
     let mut body = cfg.extra_body.clone();
@@ -55,7 +60,7 @@ pub(super) fn encode_inspected(
         text.remove("format");
     }
     body.insert("model".into(), Value::String(cfg.model.clone()));
-    let input = encode_input(cfg, plan, req, &breakpoints, sources)?;
+    let input = encode_input(cfg, persistent, req, &breakpoints, sources)?;
     body.insert("input".into(), Value::Array(input));
     if !req.tools.is_empty() {
         body.insert(
@@ -69,6 +74,17 @@ pub(super) fn encode_inspected(
         );
         if let Some(choice) = encode_tool_choice(cfg, req.tool_choice.as_ref()) {
             body.insert("tool_choice".into(), choice);
+        }
+    }
+    if persistent {
+        body.remove("truncation");
+        let tools = body
+            .entry("tools")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| LlmError::Encode(t!("llm.err.persistent_tools").into_owned()))?;
+        if !tools.iter().any(|tool| tool["type"] == "clock") {
+            tools.push(json!({"type": "clock"}));
         }
     }
     if let Some(max) = req.max_output_tokens {
@@ -125,7 +141,7 @@ pub(super) fn encode_inspected(
     if let Some(store) = req.options.store {
         body.insert("store".into(), Value::Bool(store));
     }
-    if req.options.echo_reasoning != crate::types::ReasoningEcho::Never {
+    if persistent || req.options.echo_reasoning != crate::types::ReasoningEcho::Never {
         body.insert(
             "include".into(),
             Value::Array(merge_include(body.get("include"))),
@@ -190,6 +206,15 @@ fn encode_reasoning(cfg: &LlmConfig, reasoning: &ReasoningConfig) -> Option<Valu
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    if let Some(experimental) = object
+        .get_mut("experimental")
+        .and_then(Value::as_object_mut)
+    {
+        experimental.remove("persistent");
+        if experimental.is_empty() {
+            object.remove("experimental");
+        }
+    }
     if !reasoning.enabled {
         object.remove("summary");
         object.remove("generate_summary");
@@ -197,7 +222,15 @@ fn encode_reasoning(cfg: &LlmConfig, reasoning: &ReasoningConfig) -> Option<Valu
         object.insert("effort".into(), Value::String("none".into()));
         return Some(Value::Object(object));
     }
-    if let Some(effort) = cfg.wire_effort(Some(reasoning)) {
+    if reasoning.persistent() {
+        object.remove("effort");
+        let mut experimental = object
+            .remove("experimental")
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        experimental["persistent"] = json!({"deadline": "24h"});
+        object.insert("experimental".into(), experimental);
+    } else if let Some(effort) = cfg.wire_effort(Some(reasoning)) {
         object.insert("effort".into(), Value::String(effort));
     }
     if let Some(summary) = reasoning.summary {
@@ -278,12 +311,17 @@ fn encode_tool_choice(cfg: &LlmConfig, choice: Option<&ToolChoice>) -> Option<Va
 /// 编码 `input` 数组。
 fn encode_input(
     cfg: &LlmConfig,
-    plan: ReasoningEchoPlan,
+    persistent: bool,
     req: &ChatRequest,
     breakpoints: &BTreeSet<usize>,
     mut sources: Option<&mut Vec<super::RequestSource>>,
 ) -> Result<Vec<Value>, LlmError> {
     let mut items = Vec::with_capacity(req.messages.len());
+    let plan = if persistent {
+        ReasoningEchoPlan::ItemsOnly
+    } else {
+        echo::plan(cfg, req)
+    };
     for (index, message) in req.messages.iter().enumerate() {
         let temporary;
         let message = if message.content.is_archived() {
@@ -302,7 +340,7 @@ fn encode_input(
                 items.push(encode_message_item(cfg, message, breakpoint)?);
             }
             Role::Assistant => {
-                encode_assistant_items(plan, message, breakpoint, &mut items)?;
+                encode_assistant_items(plan, persistent, message, breakpoint, &mut items)?;
             }
             // tool 结果携带的图片无法进入 function_call_output，编码为紧随的 user 消息。
             Role::Tool => items.extend(encode_tool_result(cfg, message, breakpoint)?),
@@ -384,6 +422,7 @@ fn encode_image(source: &ImageSource, detail: Option<ImageDetail>) -> Result<Val
 /// `ReasoningBlock::Item` 原样输出，位置保持在它配对的 `function_call` 之前。
 fn encode_assistant_items(
     plan: ReasoningEchoPlan,
+    persistent: bool,
     message: &Message,
     breakpoint: bool,
     items: &mut Vec<Value>,
@@ -403,6 +442,9 @@ fn encode_assistant_items(
                     continue;
                 }
                 if let ReasoningBlock::Item(item) = block {
+                    if !persistent && persistent::is_timing(&item.raw) {
+                        continue;
+                    }
                     flush_text(&mut pending_text, &mut phase, &mut last_text, items);
                     items.push(item.raw.clone());
                 }
@@ -523,13 +565,14 @@ fn unsupported_part(role: Role, part: &ContentPart) -> LlmError {
 /// 非流式响应解码。
 pub(crate) fn decode_response(
     _cfg: &LlmConfig,
-    _req: &ChatRequest,
+    req: &ChatRequest,
     value: &Value,
 ) -> Result<ChatResponse, LlmError> {
     if value.get("status").and_then(Value::as_str) == Some("failed") {
         return Err(failed_error(value));
     }
 
+    let mut confirmation = persistent::Confirmation::new(req);
     let mut content = Vec::new();
     for item in value
         .get("output")
@@ -537,8 +580,9 @@ pub(crate) fn decode_response(
         .into_iter()
         .flatten()
     {
+        confirmation.observe(item);
         match item.get("type").and_then(Value::as_str) {
-            Some("reasoning") => {
+            _ if item["type"] == "reasoning" || persistent::is_timing(item) => {
                 content.push(ContentPart::Reasoning(ReasoningBlock::Item(Box::new(
                     (item.clone()).into(),
                 ))));
@@ -579,6 +623,7 @@ pub(crate) fn decode_response(
         }
     }
 
+    confirmation.check(value)?;
     Ok(ChatResponse {
         id: value.get("id").and_then(Value::as_str).map(str::to_owned),
         model: value
@@ -629,24 +674,23 @@ fn finish_reason(response: &Value) -> FinishReason {
     }
 }
 
-/// `failed` 状态：错误信息取 `response.error`。
+/// 兼容原生失败事件、扁平错误和中转直接返回的错误对象。
 fn failed_error(response: &Value) -> LlmError {
-    let error = response.get("error");
-    let code = error
-        .and_then(|error| error.get("code"))
-        .and_then(Value::as_str);
-    let fallback = t!("llm.err.resp_failed").into_owned();
-    let message = error
-        .and_then(|error| error.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or(&fallback);
+    let fields = openai::parse_error_value(response);
+    let code = fields.as_ref().and_then(|fields| fields.code.as_deref());
+    let message = fields
+        .as_ref()
+        .map(|fields| fields.message.as_str())
+        .filter(|message| !message.is_empty());
+    let fallback = t!("llm.err.resp_failed");
+    let message = message.unwrap_or(&fallback);
     let mut api_error = ApiError::new(
         None,
         ApiErrorKind::Unknown.refine(code, message),
         message,
-        error.map_or_else(String::new, Value::to_string),
+        response.get("error").unwrap_or(response).to_string(),
     );
-    api_error.code = code.map(str::to_owned);
+    api_error.code = fields.and_then(|fields| fields.code);
     LlmError::Api(Box::new(api_error))
 }
 
@@ -668,16 +712,18 @@ pub(crate) struct ResponsesStreamDecoder {
     text_part: Option<(usize, usize)>,
     /// 思维链通道最近一次的 `(output_index, summary_index / content_index)`。
     reasoning_part: Option<(usize, usize)>,
+    confirmation: persistent::Confirmation,
 }
 
 impl ResponsesStreamDecoder {
     /// 构造。
-    pub fn new(_cfg: &LlmConfig) -> Self {
+    pub fn new(req: &ChatRequest) -> Self {
         Self {
             started: false,
             terminated: false,
             text_part: None,
             reasoning_part: None,
+            confirmation: persistent::Confirmation::new(req),
         }
     }
 
@@ -711,6 +757,7 @@ impl ResponsesStreamDecoder {
 
     /// 完整字段覆盖增量；终态只给出部分字段的兼容网关不得清空已收内容。
     fn output_item(
+        &mut self,
         index: usize,
         item: &Value,
         complete: bool,
@@ -726,10 +773,15 @@ impl ResponsesStreamDecoder {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             })),
-            Some("reasoning") if complete => out.push(Ok(StreamEvent::ReasoningItem {
-                index,
-                item: Box::new(item.clone()),
-            })),
+            _ if (complete && (item["type"] == "reasoning" || persistent::is_timing(item)))
+                || crate::ReasoningItem::deadline(item).is_some() =>
+            {
+                self.confirmation.observe(item);
+                out.push(Ok(StreamEvent::ReasoningItem {
+                    index,
+                    item: Box::new(item.clone()),
+                }));
+            }
             Some("message") => {
                 if let Some(phase) = item.get("phase").and_then(Value::as_str) {
                     out.push(Ok(StreamEvent::ResponsePhase {
@@ -762,6 +814,10 @@ impl ResponsesStreamDecoder {
             .and_then(Value::as_str)
             .unwrap_or_default();
         match kind {
+            _ if !value["error"].is_null() => {
+                self.terminated = true;
+                out.push(Err(failed_error(value)));
+            }
             "response.created" => {
                 if let Some(response) = value.get("response") {
                     self.start(response, out);
@@ -803,7 +859,7 @@ impl ResponsesStreamDecoder {
             }
             "response.output_item.added" | "response.output_item.done" => {
                 if let Some(item) = value.get("item") {
-                    Self::output_item(
+                    self.output_item(
                         index_of(value),
                         item,
                         kind == "response.output_item.done",
@@ -815,39 +871,29 @@ impl ResponsesStreamDecoder {
                 self.terminated = true;
                 let response = value.get("response").unwrap_or(&Value::Null);
                 self.start(response, out);
+                if response["status"] == "failed" || !response["error"].is_null() {
+                    out.push(Err(failed_error(response)));
+                    return;
+                }
                 if let Some(items) = response.get("output").and_then(Value::as_array) {
                     for (index, item) in items.iter().enumerate() {
-                        Self::output_item(index, item, true, out);
+                        self.output_item(index, item, true, out);
                     }
                 }
                 if let Some(usage) = response.get("usage").filter(|usage| !usage.is_null()) {
                     out.push(Ok(StreamEvent::Usage(openai::decode_usage(usage))));
                 }
+                if let Err(error) = self.confirmation.check(response) {
+                    out.push(Err(error));
+                    return;
+                }
                 out.push(Ok(StreamEvent::Done {
                     finish_reason: finish_reason(response),
                 }));
             }
-            "response.failed" => {
+            "response.failed" | "error" => {
                 self.terminated = true;
-                let response = value.get("response").unwrap_or(&Value::Null);
-                out.push(Err(failed_error(response)));
-            }
-            "error" => {
-                self.terminated = true;
-                let code = value.get("code").and_then(Value::as_str);
-                let fallback = t!("llm.err.resp_stream_error").into_owned();
-                let message = value
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&fallback);
-                let mut error = ApiError::new(
-                    None,
-                    ApiErrorKind::Unknown.refine(code, message),
-                    message,
-                    value.to_string(),
-                );
-                error.code = code.map(str::to_owned);
-                out.push(Err(LlmError::Api(Box::new(error))));
+                out.push(Err(failed_error(value.get("response").unwrap_or(value))));
             }
             // 不承载客户端内容的进度、注解与冗余子块结束事件不产生增量。
             _ => {}

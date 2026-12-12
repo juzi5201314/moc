@@ -1390,10 +1390,29 @@ function LiveWorkTitle({
           {formatDuration(elapsedMs)}
         </span>
       )}
+      <PersistentDeadline sessionId={sessionId} />
       {(changes.added > 0 || changes.removed > 0) && (
         <DiffStat {...changes} className="shrink-0 font-sans text-ui opacity-75" />
       )}
     </>
+  );
+}
+
+function PersistentDeadline({ sessionId }: { sessionId: string }) {
+  const deadline = useTranscript((state) => state.bySession[sessionId]?.live?.persistentDeadline);
+  const label = useMemo(() => {
+    if (!deadline) return null;
+    const date = new Date(deadline);
+    return {
+      short: date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }),
+      full: date.toLocaleString([], { dateStyle: "medium", timeStyle: "long" }),
+    };
+  }, [deadline]);
+  if (!label) return null;
+  return (
+    <time dateTime={deadline} title={label.full} className="shrink-0 text-xs text-text-tertiary">
+      Persistent until {label.short}
+    </time>
   );
 }
 
@@ -1555,6 +1574,7 @@ function LiveStatusLine({
           {formatDuration(Math.max(0, now - startedAt))}
         </span>
       )}
+      <PersistentDeadline sessionId={sessionId} />
     </div>
   );
 }

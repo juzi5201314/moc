@@ -45,7 +45,16 @@ const MAX_SUMMARY_CHARS: usize = 300;
 const MAX_DETAIL_CHARS: usize = 1000;
 
 /// 已知思考强度后缀，用于从 `provider/model:level` 中安全拆分而不误伤模型 tag（如 `:latest`）。
-const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const THINKING_LEVELS: &[&str] = &[
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "persistent",
+];
 
 /// 问题分类：便于后续按类别分组与统计。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

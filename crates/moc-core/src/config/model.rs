@@ -486,6 +486,16 @@ impl ResolvedProvider {
                     .into_owned(),
                 ));
             }
+            if api.protocol() != Protocol::OpenAiResponses
+                && model
+                    .thinking_levels
+                    .as_ref()
+                    .is_some_and(|levels| levels.contains(&ThinkingLevel::Persistent))
+            {
+                return Err(CoreError::Config(
+                    t!("llm.err.persistent_protocol").into_owned(),
+                ));
+            }
             let body =
                 super::parameters::merge_body(&document.extra_body, &model.compat.extra_body);
             super::parameters::validate(
@@ -497,7 +507,7 @@ impl ResolvedProvider {
                 && let Some(level) =
                     super::parameters::default_effort(api.protocol(), &body, &model.compat.thinking)
                 && level != ThinkingLevel::Off
-                && !effective_thinking_levels(model).contains(&level)
+                && !effective_thinking_levels(model, api.protocol()).contains(&level)
             {
                 return Err(CoreError::Config(
                     t!(
@@ -570,7 +580,7 @@ impl ResolvedProvider {
                 .entry("prompt_cache_retention".to_owned())
                 .or_insert_with(|| serde_json::json!("24h"));
         }
-        let thinking_levels = effective_thinking_levels(model);
+        let thinking_levels = effective_thinking_levels(model, self.api.protocol());
         if self.cache == CachePolicy::Off || !model.compat.supports_prompt_cache_key {
             for name in [
                 "prompt_cache_key",
@@ -699,14 +709,17 @@ fn default_thinking_levels() -> Vec<ThinkingLevel> {
     ]
 }
 
-fn effective_thinking_levels(model: &ModelDocument) -> Vec<ThinkingLevel> {
+fn effective_thinking_levels(model: &ModelDocument, protocol: Protocol) -> Vec<ThinkingLevel> {
     if !model.reasoning {
         return Vec::new();
     }
-    model
-        .thinking_levels
-        .clone()
-        .unwrap_or_else(default_thinking_levels)
+    model.thinking_levels.clone().unwrap_or_else(|| {
+        let mut levels = default_thinking_levels();
+        if protocol == Protocol::OpenAiResponses {
+            levels.push(ThinkingLevel::Persistent);
+        }
+        levels
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -823,7 +836,7 @@ pub(super) fn resolve_one(
         model,
         explicit_level.or(fallback_level),
     );
-    if model.reasoning
+    if (model.reasoning || resolved.thinking_level == ThinkingLevel::Persistent)
         && resolved.thinking_level != ThinkingLevel::Off
         && !resolved.thinking_levels.contains(&resolved.thinking_level)
     {
@@ -1135,6 +1148,53 @@ mod tests {
         );
         assert!(ModelSelector::parse("provider/model:Ultra").is_err());
         assert!(ModelSelector::parse("provider/model:").is_err());
+    }
+
+    #[test]
+    fn persistent_requires_responses_and_respects_explicit_levels() {
+        let provider = |api| ProviderDocument {
+            api: Some(api),
+            base_url: "https://example.invalid/v1".into(),
+            models: BTreeMap::from([
+                ("m".into(), ModelDocument::default()),
+                (
+                    "limited".into(),
+                    ModelDocument {
+                        thinking_levels: Some(vec![ThinkingLevel::High]),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "disabled".into(),
+                    ModelDocument {
+                        reasoning: false,
+                        ..Default::default()
+                    },
+                ),
+            ]),
+            ..Default::default()
+        };
+        let mut providers = BTreeMap::from([
+            ("r".into(), provider(ProviderApi::OpenaiResponses)),
+            ("c".into(), provider(ProviderApi::OpenaiChat)),
+        ]);
+        let catalog = resolve_catalog(&providers).unwrap();
+        let selected = resolve_one(&catalog, "r/m:persistent", None).unwrap();
+        assert_eq!(
+            selected.thinking_level.effort(),
+            Some(moc_llm::Effort::Persistent)
+        );
+        for id in ["c/m", "r/limited", "r/disabled"] {
+            assert!(resolve_one(&catalog, &format!("{id}:persistent"), None).is_err());
+        }
+        providers
+            .get_mut("c")
+            .unwrap()
+            .models
+            .get_mut("m")
+            .unwrap()
+            .thinking_levels = Some(vec![ThinkingLevel::Persistent]);
+        assert!(resolve_catalog(&providers).is_err());
     }
 
     #[test]

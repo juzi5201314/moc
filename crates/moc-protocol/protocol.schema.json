@@ -4973,6 +4973,13 @@
         "pending_text": {
           "type": "string"
         },
+        "persistent_deadline": {
+          "description": "当前轮已确认的持续推理截止时间（RFC 3339）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "phase": {
           "$ref": "#/$defs/OperationPhase"
         },
@@ -10791,6 +10798,27 @@
             "at_ms",
             "job",
             "body"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "上游确认的持续推理截止时间（RFC 3339），同一轮按最新值替换。",
+          "properties": {
+            "deadline": {
+              "type": "string"
+            },
+            "prompt_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "persistent_deadline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "prompt_id",
+            "deadline"
           ],
           "type": "object"
         },

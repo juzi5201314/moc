@@ -1,6 +1,99 @@
 use super::*;
 
 #[tokio::test]
+async fn persistent_requires_confirmation_and_replays_timing_only_for_persistent() {
+    use serde_json::json;
+    let mut cfg = config(Protocol::OpenAiResponses);
+    cfg.extra_body.insert(
+        "reasoning".into(),
+        json!({"effort":"max", "summary":"auto"}),
+    );
+    let mut req = request();
+    req.reasoning = Some(crate::ReasoningConfig {
+        effort: Some(crate::Effort::Persistent),
+        ..crate::ReasoningConfig::enabled()
+    });
+    req.options.echo_reasoning = ReasoningEcho::Never;
+    req.tools
+        .push(crate::ToolDef::new("read", json!({"type":"object"})));
+    let body = crate::inspect_request(&cfg, &req, true).unwrap().body;
+    assert_eq!(
+        body["reasoning"],
+        json!({"summary":"auto", "experimental":{"persistent":{"deadline":"24h"}}})
+    );
+    assert_eq!(body["tools"][0]["name"], "read");
+    assert_eq!(body["tools"][1], json!({"type":"clock"}));
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    assert!(crate::inspect_request(&config(Protocol::OpenAiChat), &req, true).is_err());
+
+    let regular = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}
+
+"#;
+    let ignored = stream_ending_after(&cfg, &req, vec![regular])
+        .finish()
+        .await
+        .unwrap_err();
+    assert!(!ignored.is_retryable());
+    assert!(ignored.to_string().contains("reasoning_deadline"));
+    let denied = stream_ending_after(
+        &cfg,
+        &req,
+        vec![r#"data: {"error":{"message":"clock unsupported","code":"invalid_request"}}
+
+"#],
+    )
+    .finish()
+    .await
+    .unwrap_err();
+    assert_eq!(denied.api_error().unwrap().message, "clock unsupported");
+
+    let output = json!([
+        {"type":"reasoning_deadline","deadline":"2030-01-01T12:00:00Z","reason":"activated"},
+        {"type":"current_time_reminder","current_time":"2029-12-31T12:00:00Z"},
+        {"type":"clock_call","call_id":"clock1"},
+        {"type":"clock_call_output","call_id":"clock1","output":"2029-12-31T12:01:00Z"},
+        {"type":"function_call","name":"read","call_id":"c","arguments":"{}"}
+    ]);
+    let frames = [
+        json!({"type":"response.output_item.added","output_index":0,"item":output[0]}),
+        json!({"type":"response.completed","response":{"status":"completed","output":output}}),
+    ];
+    let body = EndedStream {
+        chunks: frames
+            .iter()
+            .map(|frame| Bytes::from(format!("data: {frame}\n\n")))
+            .collect(),
+    };
+    let response = ChatStream::new(Box::pin(body), &cfg, &req)
+        .finish()
+        .await
+        .unwrap();
+    req.messages.push(response.message);
+    req.messages.push(Message::tool_result("c", "done", false));
+    let replay = crate::inspect_request(&cfg, &req, true).unwrap().body;
+    assert_eq!(
+        &replay["input"].as_array().unwrap()[1..6],
+        output.as_array().unwrap()
+    );
+    stream_ending_after(&cfg, &req, vec![regular])
+        .finish()
+        .await
+        .unwrap();
+    req.messages.push(Message::user_text("新一轮"));
+    assert!(
+        stream_ending_after(&cfg, &req, vec![regular])
+            .finish()
+            .await
+            .is_err()
+    );
+    req.reasoning.as_mut().unwrap().effort = Some(crate::Effort::Max);
+    req.options.echo_reasoning = ReasoningEcho::Protocol;
+    let fixed = crate::inspect_request(&cfg, &req, true).unwrap().body;
+    assert_eq!(fixed["input"][1]["type"], "function_call");
+    assert_eq!(fixed["tools"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn responses_replay_preserves_phase_and_interleaved_text_order() {
     use serde_json::json;
     let output = [

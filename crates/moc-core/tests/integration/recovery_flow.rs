@@ -704,6 +704,66 @@ fn responses_stream(text: &str) -> String {
 }
 
 #[tokio::test]
+async fn persistent_reports_deadline_once_and_rejects_silent_downgrade() {
+    let upstream = MockServer::builder().start().await;
+    let step = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            let stream = if step.fetch_add(1, Ordering::SeqCst) == 0 {
+                let item = json!({"type":"reasoning_deadline","deadline":"2030-01-02T00:00:00Z","reason":"activated"});
+                let added = json!({"type":"response.output_item.added","output_index":0,"item":item});
+                let done = json!({"type":"response.completed","response":{"status":"completed","output":[
+                    item, {"type":"message","content":[{"type":"output_text","text":"已完成"}]}
+                ]}});
+                format!("data: {added}\n\ndata: {done}\n\n")
+            } else {
+                responses_stream("普通回答")
+            };
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_responses",
+        "test/gpt-test:persistent",
+        "none",
+        "[compaction]\nenabled=false",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    assert_eq!(h.prompt(&id, "第一轮").await.message.text(), "已完成");
+    let result = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id,
+            input: vec![InputPart::Text { text: "第二轮".into() }],
+            mode: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await;
+    assert!(result.is_err());
+    {
+        let updates = h.updates.lock();
+        let deadlines: Vec<_> = updates
+            .iter()
+            .filter_map(|update| match update {
+                SessionUpdate::PersistentDeadline { deadline, .. } => Some(deadline.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deadlines, ["2030-01-02T00:00:00Z"]);
+        assert!(updates.iter().any(|update| matches!(update,
+            SessionUpdate::Error { message, retryable: false, .. } if message.contains("reasoning_deadline")
+        )));
+    }
+    h.close().await;
+}
+
+#[tokio::test]
 async fn disabled_auto_threshold_keeps_manual_compaction_available() {
     let upstream = MockServer::builder().start().await;
     Mock::given(method("POST"))

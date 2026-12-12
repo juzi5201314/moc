@@ -104,6 +104,11 @@ impl Entry {
                     .parse()
                     .map_err(|error: moc_shared::CoreError| anyhow::anyhow!(error.detail()))?;
                 anyhow::ensure!(
+                    level != moc_shared::ThinkingLevel::Persistent,
+                    "{}",
+                    t!("llm.err.persistent_protocol")
+                );
+                anyhow::ensure!(
                     level != moc_shared::ThinkingLevel::Off,
                     "{}",
                     t!("tui.ctrl.off_always")
@@ -353,6 +358,19 @@ pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control
     let mut control = control(field);
     let path = field.path.as_slice();
     match &mut control {
+        Control::List(spec)
+            if matches!(path, [root, _, _, _, key] if root == "providers" && key == "thinking_levels")
+                && panel
+                    .value(&["providers".into(), path[1].clone(), "api".into()])
+                    .and_then(Value::as_str)
+                    == Some("openai_responses") =>
+        {
+            spec.presets
+                .push(("persistent".into(), "persistent".into()));
+            if let Empty::Default(levels) = &mut spec.empty {
+                levels.push("persistent".into());
+            }
+        }
         // 已加载的插件名作为「禁用插件」的候选。
         Control::List(spec) if path == ["plugins", "disable"] => {
             spec.presets = app
@@ -378,7 +396,7 @@ pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control
                     .flatten()
                     .filter_map(Value::as_str)
                 {
-                    if !spec.keys.iter().any(|(key, _)| key == level) {
+                    if level != "persistent" && !spec.keys.iter().any(|(key, _)| key == level) {
                         spec.keys
                             .push((level.to_owned(), t!("tui.ctrl.custom_level").into_owned()));
                     }

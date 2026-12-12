@@ -351,6 +351,9 @@ impl LlmConfig {
     /// core 用本方法与上游回显比对，因此必须与编码器的结果一致。
     pub fn wire_effort(&self, reasoning: Option<&ReasoningConfig>) -> Option<String> {
         let reasoning = reasoning?;
+        if reasoning.persistent() {
+            return None;
+        }
         match self.protocol {
             Protocol::OpenAiChat => {
                 if !reasoning.enabled {

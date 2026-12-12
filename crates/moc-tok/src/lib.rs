@@ -257,7 +257,15 @@ fn normalize_model_name(raw: &str) -> String {
         Some((head, suffix))
             if matches!(
                 suffix.to_ascii_lowercase().as_str(),
-                "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "0"
+                "off"
+                    | "minimal"
+                    | "low"
+                    | "medium"
+                    | "high"
+                    | "xhigh"
+                    | "max"
+                    | "persistent"
+                    | "0"
             ) =>
         {
             head

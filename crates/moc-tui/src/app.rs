@@ -322,6 +322,8 @@ pub struct App {
     pub retry_wait: Option<RetryWait>,
     /// 本次提示正在等首次握手的 MCP server；生成开始或提示收尾时清空。
     pub mcp_connecting: Vec<String>,
+    /// 已确认的持续推理截止时间，按本地时间展示。
+    pub persistent_deadline: Option<String>,
     /// 当前工作区的实时 MCP 状态快照；空闲时用于状态栏慢/失败预警及 `/mcp` 展示。
     pub mcp_status: Option<moc_protocol::methods::McpStatusSnapshot>,
     /// 当前 thinking block 开始时间（用于计算 duration_ms）。
@@ -659,6 +661,7 @@ impl App {
             compaction_progress: None,
             retry_wait: None,
             mcp_connecting: Vec::new(),
+            persistent_deadline: None,
             mcp_status: None,
             thinking_started_at: None,
             thinking_has_block: false,

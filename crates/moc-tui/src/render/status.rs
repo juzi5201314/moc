@@ -442,6 +442,12 @@ pub(super) fn statusline_builtin(app: &App, width: usize) -> (Line<'static>, usi
                 Style::new().fg(theme.gray),
             ));
         }
+        if let Some(deadline) = &app.persistent_deadline {
+            spans.push(Span::styled(
+                format!(" · Persistent until {deadline}"),
+                Style::new().fg(theme.gray),
+            ));
+        }
     } else if let Some(indicator) = idle_mcp_indicator(app) {
         spans.extend(indicator);
     }

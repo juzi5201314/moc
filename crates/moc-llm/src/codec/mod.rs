@@ -119,13 +119,27 @@ pub(crate) struct ErrorFields {
     pub request_id: Option<String>,
 }
 
+fn validate_request(cfg: &LlmConfig, req: &ChatRequest) -> Result<(), LlmError> {
+    if cfg.protocol != Protocol::OpenAiResponses
+        && req
+            .reasoning
+            .as_ref()
+            .is_some_and(crate::ReasoningConfig::persistent)
+    {
+        return Err(LlmError::Encode(
+            t!("llm.err.persistent_protocol").into_owned(),
+        ));
+    }
+    validate_tool_history(&req.messages)
+}
+
 /// 按 [`LlmConfig::protocol`] 编码请求。
 pub(crate) fn encode(
     cfg: &LlmConfig,
     req: &ChatRequest,
     stream: bool,
 ) -> Result<EncodedRequest, LlmError> {
-    validate_tool_history(&req.messages)?;
+    validate_request(cfg, req)?;
     match cfg.protocol {
         Protocol::OpenAiChat => chat::encode(cfg, req, stream),
         Protocol::OpenAiResponses => responses::encode(cfg, req, stream),
@@ -348,7 +362,7 @@ pub(crate) trait StreamDecoder: Send {
 pub(crate) fn stream_decoder(cfg: &LlmConfig, req: &ChatRequest) -> Box<dyn StreamDecoder> {
     match cfg.protocol {
         Protocol::OpenAiChat => Box::new(chat::ChatStreamDecoder::new(cfg)),
-        Protocol::OpenAiResponses => Box::new(responses::ResponsesStreamDecoder::new(cfg)),
+        Protocol::OpenAiResponses => Box::new(responses::ResponsesStreamDecoder::new(req)),
         Protocol::AnthropicMessages => Box::new(anthropic::AnthropicStreamDecoder::new(cfg, req)),
         Protocol::GeminiGenerateContent => Box::new(gemini::GeminiStreamDecoder::new(cfg, req)),
     }

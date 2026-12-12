@@ -593,6 +593,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             diff,
         }),
         SessionUpdate::PromptStarted { .. } => {
+            app.persistent_deadline = None;
             app.prompt_running = true;
             app.ctrl_c_pending = None;
             app.prompt_started_at = Some(std::time::Instant::now());
@@ -729,6 +730,16 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::PermissionRequested { .. } => {}
         SessionUpdate::PermissionResolved { .. } => {}
         SessionUpdate::LockChanged { .. } => {}
+        SessionUpdate::PersistentDeadline { deadline, .. } => {
+            app.persistent_deadline =
+                chrono::DateTime::parse_from_rfc3339(&deadline)
+                    .ok()
+                    .map(|date| {
+                        date.with_timezone(&chrono::Local)
+                            .format("%m-%d %H:%M")
+                            .to_string()
+                    });
+        }
         SessionUpdate::UpstreamMismatch { fields, .. } => {
             let detail = fields
                 .iter()

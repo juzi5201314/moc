@@ -19,6 +19,8 @@ mod status;
 pub enum LlmError {
     /// 构造请求失败：请求类型无法表达为该协议的线上格式（历史不完整、参数缺失等）。
     Encode(String),
+    /// 持续推理未获确认或已到期；重放同一请求无法修复。
+    Persistent(String),
     /// 网络传输失败。
     Transport(TransportError),
     /// 响应体解析失败。
@@ -48,6 +50,7 @@ impl fmt::Display for LlmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Encode(detail) => write!(f, "{}", t!("llm.err.encode", detail = detail)),
+            Self::Persistent(detail) => f.write_str(detail),
             Self::Transport(error) => {
                 write!(f, "{}", t!("llm.err.transport", detail = error.message()))
             }
@@ -109,6 +112,7 @@ impl LlmError {
             LlmError::Api(err) => err.is_retryable(),
             LlmError::Decode { .. } | LlmError::Stream(_) => true,
             LlmError::RetriesExhausted { .. } | LlmError::Encode(_) | LlmError::Guard(_) => false,
+            LlmError::Persistent(_) => false,
         }
     }
 
@@ -163,6 +167,7 @@ impl LlmError {
     pub fn summary(&self) -> String {
         match self {
             Self::Encode(detail) => t!("llm.err.encode", detail = first_line(detail)).into_owned(),
+            Self::Persistent(detail) => first_line(detail).to_owned(),
             Self::Transport(error) => {
                 t!("llm.err.transport", detail = first_line(error.message())).into_owned()
             }

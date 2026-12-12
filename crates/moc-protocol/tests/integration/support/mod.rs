@@ -1244,6 +1244,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::JobOutput { .. } => "job_output",
         SessionUpdate::JobFinished { .. } => "job_finished",
         SessionUpdate::JobNotified { .. } => "job_notified",
+        SessionUpdate::PersistentDeadline { .. } => "persistent_deadline",
         SessionUpdate::UpstreamMismatch { .. } => "upstream_mismatch",
         SessionUpdate::SteeringApplied { .. } => "steering_applied",
         SessionUpdate::Error { .. } => "error",

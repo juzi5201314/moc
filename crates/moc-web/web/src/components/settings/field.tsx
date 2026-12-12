@@ -789,6 +789,10 @@ export function FieldRow({
     editor = (
       <ThinkingLevelsEditor
         path={field.path}
+        responses={
+          field.path[0] === "providers" &&
+          getPath(doc.effective, ["providers", field.path[1], "api"]) === "openai_responses"
+        }
         explicit={explicit}
         fallback={fallback}
         onError={setError}

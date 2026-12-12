@@ -42,6 +42,7 @@ pub enum ThinkingLevel {
     High,
     Xhigh,
     Max,
+    Persistent,
     /// 自定义等级名；经 [`str::parse`] 构造时已校验字符集且不与内置名重复。
     Custom(String),
 }
@@ -55,6 +56,7 @@ impl ThinkingLevel {
             Self::High => "high",
             Self::Xhigh => "xhigh",
             Self::Max => "max",
+            Self::Persistent => "persistent",
             Self::Custom(name) => name,
         }
     }
@@ -67,6 +69,7 @@ impl ThinkingLevel {
             Self::High => Effort::High,
             Self::Xhigh => Effort::XHigh,
             Self::Max => Effort::Max,
+            Self::Persistent => Effort::Persistent,
             Self::Custom(name) => Effort::from(name.clone()),
         })
     }
@@ -83,6 +86,7 @@ impl std::str::FromStr for ThinkingLevel {
             "high" => Ok(Self::High),
             "xhigh" => Ok(Self::Xhigh),
             "max" => Ok(Self::Max),
+            "persistent" => Ok(Self::Persistent),
             // 自定义名会出现在 `供应商/模型:等级` 写法与请求体里：只收小写 ASCII 标识符，
             // 避免与分隔符冲突，也避免大小写变体被当成不同等级。
             _ if !value.is_empty()

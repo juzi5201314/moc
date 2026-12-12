@@ -27,7 +27,7 @@ pub fn inspect_request(
     req: &ChatRequest,
     stream: bool,
 ) -> Result<RequestInspection, LlmError> {
-    super::validate_tool_history(&req.messages)?;
+    super::validate_request(cfg, req)?;
     let mut sources = Vec::new();
     let encoded = match cfg.protocol {
         Protocol::OpenAiChat => super::chat::encode_inspected(cfg, req, stream, Some(&mut sources)),

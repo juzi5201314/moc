@@ -392,6 +392,15 @@ impl From<serde_json::Value> for ReasoningItem {
 }
 
 impl ReasoningItem {
+    /// 仅认可协议返回的绝对截止时间，不能用请求回显或普通报时推断启用成功。
+    pub fn deadline(raw: &serde_json::Value) -> Option<&str> {
+        if raw.get("type")?.as_str()? != "reasoning_deadline" {
+            return None;
+        }
+        let deadline = raw.get("deadline")?.as_str()?;
+        chrono::DateTime::parse_from_rfc3339(deadline).ok()?;
+        Some(deadline)
+    }
     /// 摘要优先；reasoning_text 是另一种文档定义的可见内容，不能和摘要重复显示。
     pub fn visible_text(raw: &serde_json::Value) -> String {
         let texts = |key| {
@@ -523,6 +532,8 @@ pub enum Effort {
     XHigh,
     /// 最高强度。
     Max,
+    /// 按截止时间持续推理，仅用于 Responses，不作为固定强度发送。
+    Persistent,
     /// 自定义强度名；经 [`Effort::from`] 构造时不会与内置名重复。
     Custom(String),
 }
@@ -538,6 +549,7 @@ impl Effort {
             Effort::High => "high",
             Effort::XHigh => "xhigh",
             Effort::Max => "max",
+            Effort::Persistent => "persistent",
             Effort::Custom(name) => name,
         }
     }
@@ -554,6 +566,7 @@ impl From<String> for Effort {
             "high" => Effort::High,
             "xhigh" => Effort::XHigh,
             "max" => Effort::Max,
+            "persistent" => Effort::Persistent,
             _ => Effort::Custom(name),
         }
     }
@@ -602,6 +615,9 @@ pub struct ReasoningConfig {
 }
 
 impl ReasoningConfig {
+    pub(crate) fn persistent(&self) -> bool {
+        self.enabled && self.effort == Some(Effort::Persistent)
+    }
     /// 开启思维链、其余字段留空的配置。
     pub fn enabled() -> Self {
         Self {

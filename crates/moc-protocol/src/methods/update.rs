@@ -479,6 +479,8 @@ pub enum SessionUpdate {
         /// 通知原文（含 `<system-reminder>` 外壳）。
         body: String,
     },
+    /// 上游确认的持续推理截止时间（RFC 3339），同一轮按最新值替换。
+    PersistentDeadline { prompt_id: String, deadline: String },
     /// 上游实际使用的模型或推理强度与本地请求不一致。
     ///
     /// 网关可能静默改写模型（降级 / 映射）或降低推理强度；每次上游请求完成后由

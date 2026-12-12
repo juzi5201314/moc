@@ -163,6 +163,9 @@ pub struct LiveOperationSnapshot {
     pub retry_notice: Option<LiveRetryNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_notice: Option<LiveGuardNotice>,
+    /// 当前轮已确认的持续推理截止时间（RFC 3339）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_deadline: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_tools: Vec<LiveToolSnapshot>,
 }

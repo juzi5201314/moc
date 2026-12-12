@@ -127,7 +127,8 @@ export function secretRefKind(value: string): "env" | "cmd" | null {
 
 export function isValidCustomThinkingLevel(value: string): boolean {
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 32 || trimmed === "off") return false;
+  if (!trimmed || trimmed.length > 32 || trimmed === "off" || trimmed === "persistent")
+    return false;
   return /^[a-z0-9._-]+$/.test(trimmed);
 }
 

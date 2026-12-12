@@ -26,6 +26,33 @@ fn encode_body(cfg: &LlmConfig, req: &ChatRequest, stream: bool) -> Value {
     serde_json::from_slice(&encoded.body).unwrap()
 }
 
+#[test]
+fn persistent_non_streaming_requires_a_valid_deadline() {
+    let mut req = base_request();
+    req.reasoning = Some(ReasoningConfig {
+        effort: Some(crate::Effort::Persistent),
+        ..ReasoningConfig::enabled()
+    });
+    let cfg = config();
+    assert_eq!(
+        encode_body(&cfg, &req, false)["tools"],
+        json!([{"type":"clock"}])
+    );
+    let mut value = json!({"status":"completed", "output":[
+        {"type":"current_time_reminder", "current_time":"2030-01-01T00:00:00Z"},
+        {"type":"reasoning_deadline", "deadline":"invalid"}
+    ]});
+    let err = decode_response(&cfg, &req, &value).unwrap_err();
+    assert!(err.to_string().contains("reasoning_deadline"));
+    value["output"][1]["deadline"] = json!("2030-01-02T00:00:00Z");
+    assert!(decode_response(&cfg, &req, &value).is_ok());
+    value["status"] = json!("incomplete");
+    value["incomplete_details"] = json!({"reason":"reasoning_deadline_exceeded"});
+    let expired = decode_response(&cfg, &req, &value).unwrap_err();
+    assert!(!expired.is_retryable());
+    assert_ne!(expired.to_string(), err.to_string());
+}
+
 fn sse(data: &str) -> SseEvent {
     SseEvent {
         event: None,
@@ -591,7 +618,7 @@ fn failed_status_becomes_api_error() {
 
 #[test]
 fn stream_failed_and_error_terminate() {
-    let mut decoder = ResponsesStreamDecoder::new(&config());
+    let mut decoder = ResponsesStreamDecoder::new(&base_request());
     let out = events(
         &mut decoder,
         &[
@@ -609,7 +636,7 @@ fn stream_failed_and_error_terminate() {
     }
     assert!(decoder.is_terminated());
 
-    let mut decoder = ResponsesStreamDecoder::new(&config());
+    let mut decoder = ResponsesStreamDecoder::new(&base_request());
     let out = events(
         &mut decoder,
         &[r#"{"type":"error","code":"invalid_request","message":"bad request"}"#],
@@ -620,7 +647,7 @@ fn stream_failed_and_error_terminate() {
 
 #[test]
 fn stream_without_terminal_event_finishes_at_eof() {
-    let mut decoder = ResponsesStreamDecoder::new(&config());
+    let mut decoder = ResponsesStreamDecoder::new(&base_request());
     let events = unwrapped(events(
         &mut decoder,
         &[r#"{"type":"response.output_text.delta","output_index":0,"delta":"完"}"#],
@@ -641,7 +668,7 @@ fn stream_without_terminal_event_finishes_at_eof() {
 
 #[test]
 fn stream_part_boundaries_insert_paragraph_separator() {
-    let mut decoder = ResponsesStreamDecoder::new(&config());
+    let mut decoder = ResponsesStreamDecoder::new(&base_request());
     let events = unwrapped(events(
         &mut decoder,
         &[
