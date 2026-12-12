@@ -21,8 +21,42 @@ const CHILD_PAGE_ROWS: usize = 24;
 /// 与 `truncate_text` 的省略标记相同，前端按同一文本识别截断。
 const OMITTED: &str = "…[truncated]…";
 
+/// 从窗口末尾向前投影。返回实际读到的最早位置，跨传输页仍以完整工作段为单位。
+pub(super) fn chat_page(
+    frozen: &FrozenPageRefs,
+    start: usize,
+    mut end: usize,
+    limit: usize,
+    mut remaining: usize,
+    chat: &mut ChatHistoryPreview,
+) -> (Vec<TranscriptEntry>, usize, usize) {
+    let mut entries = Vec::with_capacity(limit.min(end - start));
+    let mut seen = HashSet::new();
+    while end > start && entries.len() < limit && remaining > 0 {
+        let index = end - 1;
+        let mut entry = (*frozen.transcript[index]).clone();
+        let work = super::work::before_reply(frozen, index, &mut entry);
+        let next = work.as_ref().map_or(index, |(start, _)| *start);
+        let Some(size) = push_entry(
+            frozen,
+            entry,
+            &mut seen,
+            &mut entries,
+            chat,
+            work.map(|(_, summary)| summary),
+            remaining,
+        ) else {
+            break;
+        };
+        end = next;
+        remaining = remaining.saturating_sub(size);
+    }
+    entries.reverse();
+    (entries, end, remaining)
+}
+
 /// 消息列表与展开的工作段使用同一预览规则，整条放得下才提交关联的统计和定位符。
-pub(super) fn push_entry(
+fn push_entry(
     frozen: &FrozenPageRefs,
     mut entry: TranscriptEntry,
     seen: &mut HashSet<String>,
@@ -50,6 +84,9 @@ pub(super) fn push_entry(
     if !entries.is_empty() && size > remaining {
         return None;
     }
+    chat.preview_bytes = chat
+        .preview_bytes
+        .saturating_add(u32::try_from(size).unwrap_or(u32::MAX));
     if let Some(work) = work {
         chat.folded_work.insert(entry.id.clone(), work);
     }
@@ -391,10 +428,54 @@ pub(super) fn view(
     target: HistoryViewTarget,
 ) -> Result<HistoryView, CoreError> {
     Ok(match target {
+        HistoryViewTarget::Turns {
+            before_id,
+            offset,
+            count,
+            cursor,
+        } => {
+            let boundary = frozen
+                .transcript_position(&before_id)
+                .ok_or_else(|| not_found(&before_id))?;
+            let before = frozen
+                .turns
+                .binary_search_by_key(&boundary, |mark| mark.start)
+                .map_err(|_| not_found(&before_id))?;
+            let offset = offset as usize;
+            if !frozen.transcript_ids_unique || offset >= before || count == 0 {
+                return Err(not_found(&before_id));
+            }
+            let start = frozen.turns[offset].start;
+            let through = offset.saturating_add(count as usize).min(before);
+            let end = frozen.turns[through].start;
+            let end = if let Some(id) = cursor {
+                frozen
+                    .transcript_position(&id)
+                    .filter(|&position| start < position && position <= end)
+                    .ok_or_else(|| not_found(&id))?
+            } else {
+                end
+            };
+            let mut chat = ChatHistoryPreview::default();
+            let (entries, next, _) = chat_page(
+                frozen,
+                start,
+                end,
+                super::MAX_PAGE_ENTRIES,
+                PAGE_BYTES,
+                &mut chat,
+            );
+            HistoryView::Turns {
+                entries,
+                chat,
+                next_cursor: (next > start).then(|| frozen.transcript[next].id.clone()),
+            }
+        }
         HistoryViewTarget::Work {
             first_id,
             last_id,
             offset,
+            end_offset,
         } => {
             let start = frozen
                 .transcript_position(&first_id)
@@ -406,6 +487,12 @@ pub(super) fn view(
                 .transcript
                 .get(start..=end)
                 .ok_or_else(|| not_found(&last_id))?;
+            let range = match end_offset {
+                Some(limit) => range
+                    .get(..limit as usize)
+                    .ok_or_else(|| not_found(&last_id))?,
+                None => range,
+            };
             let mut entries = Vec::new();
             let mut chat = ChatHistoryPreview::default();
             let mut seen = HashSet::new();

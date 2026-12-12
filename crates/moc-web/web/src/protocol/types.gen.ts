@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 623f40cd73b01384
+// schema sha256: 720e3b89d93845c7
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -363,6 +363,14 @@ export type BtwUpdate =
  */
 export type HistoryViewTarget =
   | {
+      before_id: string;
+      count: number;
+      cursor?: string | null;
+      kind: "turns";
+      offset: number;
+    }
+  | {
+      end_offset?: number | null;
       first_id: string;
       kind: "work";
       last_id: string;
@@ -635,6 +643,12 @@ export type HistoryResetReason = "rewind" | "redo" | "reask" | "compacted";
  * via the `definition` "HistoryView".
  */
 export type HistoryView =
+  | {
+      chat: ChatHistoryPreview;
+      entries: TranscriptEntry[];
+      kind: "turns";
+      next_cursor?: string | null;
+    }
   | {
       chat: ChatHistoryPreview;
       entries: TranscriptEntry[];
@@ -2587,6 +2601,10 @@ export interface ChatHistoryPreview {
     [k: string]: number[];
   };
   /**
+   * 页首恰好是轮次边界时，此前可随机读取的完整轮数。
+   */
+  earlier_turns?: number;
+  /**
    * 条目 ID → 只预取统计的顶层工具补丁。
    */
   entry_changes?: {
@@ -2598,6 +2616,10 @@ export interface ChatHistoryPreview {
   folded_work?: {
     [k: string]: HistoryWork;
   };
+  /**
+   * 详情窗口投影时已统计的 JSON 字节数，供浏览器估算缓存体积。
+   */
+  preview_bytes?: number;
   /**
    * 工具调用 ID → 被省略结果的计数。
    */
@@ -2647,6 +2669,10 @@ export interface HistoryWork {
    */
   has_text: boolean;
   last_id: string;
+  /**
+   * 后续各页相对 first_id 的条目偏移，不拆开调用与结果。
+   */
+  page_starts?: number[];
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

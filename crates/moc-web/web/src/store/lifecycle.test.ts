@@ -46,6 +46,7 @@ import { rpc } from "@/protocol/client";
 import { dispatchNext, sendPrompt } from "./actions";
 import { toInput, useComposer } from "./composer";
 import { useConnection } from "./connection";
+import { readHistoryView } from "./history-view";
 import {
   applySkillsSnapshot,
   compactSkills,
@@ -54,6 +55,7 @@ import {
   rewind,
   setSessionModel,
   setSessionPermission,
+  syncEntryIds,
 } from "./lifecycle";
 import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
 import { allSessions, useSessions } from "./sessions";
@@ -99,6 +101,75 @@ afterEach(() => {
   prefsMock.state.permission = "full";
   vi.clearAllMocks();
   vi.mocked(prefsMock.state.set).mockImplementation(prefsMock.update);
+});
+
+it("预取保留可见请求的并发位置，已排队的落点复用原请求", async () => {
+  const id = "priority";
+  const store = useTranscript.getState();
+  store.ensureView({ ...previous, id });
+  const gate = Promise.withResolvers<void>();
+  const loaded: number[] = [];
+  vi.mocked(rpc.call).mockImplementation(async (_, params) => {
+    loaded.push((params as { target: { offset: number } }).target.offset);
+    await gate.promise;
+    return { type: "view", payload: { kind: "turns", entries: [], chat: {} } };
+  });
+  const interest = new AbortController();
+  const read = (offset: number, prefetch: boolean, signal = interest.signal) =>
+    readHistoryView(id, { kind: "turns", before_id: "tail", offset, count: 4 }, signal, prefetch);
+  const pages = [0, 4, 8, 12].map((offset) => read(offset, true));
+  try {
+    expect(loaded).toEqual([0, 4]);
+    const left = new AbortController();
+    const stale = read(80, true, left.signal);
+    left.abort();
+    pages.push(read(12, false), read(80, false));
+    await expect(stale).rejects.toMatchObject({ name: "AbortError" });
+    expect(loaded.slice(2).sort((a, b) => a - b)).toEqual([12, 80]);
+  } finally {
+    gate.resolve();
+    await Promise.all(pages);
+    store.drop(id);
+  }
+  expect(loaded.filter((offset) => offset === 12)).toHaveLength(1);
+});
+
+it("连续发送后按持久用户 ID 将旧轮次移出实时数组，保留末轮和本地便签", async () => {
+  const store = useTranscript.getState();
+  store.ensureView(previous);
+  store.mutate(previous.id, (view) => {
+    view.blocks = Array.from({ length: 9 }, (_, index) => ({
+      kind: "user",
+      id: `live-${index}`,
+      text: `提问 ${index}`,
+      atMs: index,
+      entryId: `user-${index}`,
+      images: [],
+    }));
+    view.blocks.unshift({ kind: "note", id: "local", tone: "info", text: "本地", atMs: 0 });
+  });
+  vi.mocked(rpc.call).mockResolvedValueOnce({
+    type: "page",
+    page: {
+      entries: Array.from({ length: 4 }, (_, i) => ({
+        id: `user-${i + 5}`,
+        at_ms: i + 5,
+        message: { role: "User", content: [{ Text: `提问 ${i + 5}` }] },
+      })),
+      has_more: true,
+      chat: { earlier_turns: 5 },
+    },
+  });
+  await syncEntryIds(previous.id);
+  const view = useTranscript.getState().bySession[previous.id];
+  expect(view.historyWindow).toEqual({ count: 5, beforeId: "user-5" });
+  expect(view.blocks.map((block) => block.id)).toEqual([
+    "local",
+    "live-5",
+    "live-6",
+    "live-7",
+    "live-8",
+  ]);
 });
 
 it("新草稿默认使用 MocProject，并保留活动会话和手动工作区优先级", () => {
@@ -159,6 +230,34 @@ it("回退编辑保留图片及文件引用，重发时仍包含附件", async (
     { type: "image", source },
     { type: "file", path: "/tmp/notes.txt", name: "notes.txt" },
   ]);
+});
+
+it("历史窗口回退先读原条目，恢复不在实时数组中的图片", async () => {
+  useTranscript.getState().ensureView(previous);
+  useTranscript.getState().mutate(previous.id, (view) => {
+    view.historyWindow = { beforeId: "tail", count: 800 };
+  });
+  const source = { Url: "https://example.invalid/old-image.png" };
+  vi.mocked(rpc.call).mockImplementation(async (method, params) => {
+    if (method === "session/rewind") return { session: previous };
+    if (method === "session/history" && (params as { action: string }).action === "view") {
+      return {
+        type: "view",
+        payload: {
+          kind: "entry",
+          entry: {
+            id: "old-user",
+            at_ms: 0,
+            message: { role: "User", content: [{ Text: "#1" }, { Image: { source } }] },
+          },
+        },
+      };
+    }
+    if (method === "session/history") return { type: "page", page: {} };
+    throw new Error(`未预期的请求 ${method}`);
+  });
+  await rewind(previous.id, "old-user", "#1");
+  expect(useComposer.getState().drafts[previous.id].images[0].source).toEqual(source);
 });
 
 it("新会话首次发送迁移保留图片，切换为纯文本模型后队列图片回到草稿", async () => {

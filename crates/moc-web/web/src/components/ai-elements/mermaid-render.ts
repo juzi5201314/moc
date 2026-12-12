@@ -2,6 +2,7 @@
 // mermaid 的配置是全局状态，initialize 与 render 必须成对串行，否则主题切换时
 // 排队中的渲染会拿到另一套配置。
 
+import { ByteCache } from "@/lib/byte-cache";
 import { extractPrimaryFontFamily, readDocumentFontSans } from "@/lib/fonts";
 import { isDocumentDark } from "@/lib/use-dark";
 import { mermaidConfig, readDiagramColors } from "./mermaid-theme";
@@ -44,9 +45,8 @@ export function uniqueDiagramId(): string {
 }
 
 // 对话列表是虚拟滚动，图块滚出再滚回会重新挂载；缓存让它首帧直接出图而不是先闪一下源码。
-// 每项是一张 SVG 字符串（几十 KB），按 Map 插入序做 LRU，上限够覆盖几屏的图。
-const CACHE_LIMIT = 64;
-const cache = new Map<string, CacheEntry>();
+// 任务入队时只计源码和任务本身，渲染完成后再计入 SVG。
+const cache = new ByteCache<CacheEntry>(2 * 1024 * 1024);
 
 const cacheKey = (code: string, dark: boolean, fontFamily: string) =>
   `${dark ? "dark" : "light"}\n${fontFamily}\n${code}`;
@@ -117,11 +117,8 @@ export function renderMermaid(
 ): Promise<MermaidDiagram | null> {
   const key = cacheKey(code, dark, fontFamily);
   const hit = cache.get(key);
-  if (hit) {
-    cache.delete(key);
-    cache.set(key, hit);
-    return hit.task;
-  }
+  if (hit) return hit.task;
+  const bytes = 2 * key.length + 512;
   const entry: CacheEntry = {
     task: enqueue(async (mermaid) => {
       if (isDocumentDark() !== dark) return null;
@@ -132,18 +129,17 @@ export function renderMermaid(
   };
   entry.task.then(
     (diagram) => {
-      if (diagram) entry.settled = { ok: true, diagram };
-      else if (cache.get(key) === entry) cache.delete(key);
+      if (cache.peek(key) !== entry) return;
+      if (diagram) {
+        entry.settled = { ok: true, diagram };
+        cache.set(key, entry, bytes + 2 * diagram.svg.length);
+      } else cache.delete(key);
     },
     () => {
       entry.settled = { ok: false };
     },
   );
-  if (cache.size >= CACHE_LIMIT) {
-    const oldest = cache.keys().next();
-    if (!oldest.done) cache.delete(oldest.value);
-  }
-  cache.set(key, entry);
+  cache.set(key, entry, bytes);
   return entry.task;
 }
 

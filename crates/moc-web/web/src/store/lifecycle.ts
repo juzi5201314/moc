@@ -252,6 +252,12 @@ function historyCursor(page: SessionLoadPageResult): string | undefined {
   return first && (page.chat?.folded_work?.[first]?.first_id ?? first);
 }
 
+function historyWindow(page: SessionLoadPageResult) {
+  const count = page.chat?.earlier_turns;
+  const beforeId = historyCursor(page);
+  return count && beforeId ? { beforeId, count } : undefined;
+}
+
 function applySnapshotToStores(
   sessionId: string,
   snapshot: SessionSnapshot,
@@ -276,7 +282,7 @@ function applySnapshotToStores(
       historySnapshot &&
       !snapshot.active_operation &&
       !view.running &&
-      view.beforeEntryId !== first &&
+      (view.historyWindow || view.beforeEntryId !== first) &&
       cached?.epoch === epoch &&
       cached.seq === seq &&
       cached.first === first &&
@@ -297,7 +303,8 @@ function applySnapshotToStores(
         );
         view.diffs = historyDiffs(view.blocks);
         view.olderFailed = false;
-        view.hasMore = page.has_more;
+        view.historyWindow = historyWindow(page);
+        view.hasMore = page.has_more && !view.historyWindow;
         view.beforeEntryId = first;
       }
       view.todos = page.todos ?? [];
@@ -538,7 +545,14 @@ export async function loadOlder(sessionId: string, stillNearTop?: () => boolean)
       const next = historyCursor(page);
       if (page.has_more && (!next || seen.has(next))) throw new Error(t("hist.gap"));
       pages.push(page);
-      if (!partial || !page.has_more || !next || page.entries.some(startsHistoryTurn)) break;
+      if (
+        !partial ||
+        !page.has_more ||
+        !next ||
+        page.chat?.earlier_turns ||
+        page.entries.some(startsHistoryTurn)
+      )
+        break;
       cursor = next;
     } while (!stillNearTop || stillNearTop());
   } catch (error) {
@@ -576,7 +590,8 @@ function prependHistoryPages(sessionId: string, pages: SessionLoadPageResult[], 
       const ids = new Set(olderDiffs.map((record) => record.toolCallId));
       draft.diffs = olderDiffs.concat(diffs.filter((record) => !ids.has(record.toolCallId)));
     }
-    draft.hasMore = oldest.has_more;
+    draft.historyWindow = historyWindow(oldest);
+    draft.hasMore = oldest.has_more && !draft.historyWindow;
     draft.beforeEntryId = historyCursor(oldest);
   });
 }
@@ -584,6 +599,12 @@ function prependHistoryPages(sessionId: string, pages: SessionLoadPageResult[], 
 /** 提示结束后补齐尚未拿到 entry id 的直播用户块与 `@` 附件（回退与附件预览依赖它）。 */
 export async function syncEntryIds(sessionId: string): Promise<void> {
   const MAX_SYNC_PAGES = 8;
+  const previous = useTranscript.getState().bySession[sessionId]?.blocks;
+  // 一直保持打开的会话也要换页。每攒够两组才移动边界，避免每次发送都让历史窗口重挂。
+  let turns = 0;
+  const rotate = previous?.some(
+    (block) => (block.kind === "user" || block.kind === "bash") && ++turns >= 8,
+  );
   let beforeEntryId: string | undefined;
   for (let pageIndex = 0; pageIndex < MAX_SYNC_PAGES; pageIndex++) {
     const result = await readViewPage({
@@ -591,6 +612,7 @@ export async function syncEntryIds(sessionId: string): Promise<void> {
       ...(beforeEntryId ? { before_entry_id: beforeEntryId } : {}),
       max_entries: 128,
       max_message_bytes: 1024,
+      ...(rotate && pageIndex === 0 ? { chat_preview: true } : {}),
       redo_page: { max_entries: 0 },
       plan_page: { max_entries: 0 },
     });
@@ -600,6 +622,25 @@ export async function syncEntryIds(sessionId: string): Promise<void> {
     let missingUserId = false;
     useTranscript.getState().mutate(sessionId, (view) => {
       attachEntryIds(view.blocks, entries);
+      const history = rotate && pageIndex === 0 && historyWindow(result.page);
+      if (
+        history &&
+        !view.running &&
+        !view.loadingOlder &&
+        useTranscript.getState().bySession[sessionId]?.blocks === previous
+      ) {
+        const boundary = view.blocks.findIndex(
+          (block) => block.kind === "user" && block.entryId === history.beforeId,
+        );
+        if (boundary > 0) {
+          const notes = view.blocks.slice(0, boundary).filter((block) => block.kind === "note");
+          view.blocks.splice(0, boundary, ...notes);
+          view.historyWindow = { ...history, previousId: view.historyWindow?.beforeId };
+          view.beforeEntryId = history.beforeId;
+          view.hasMore = false;
+          view.historySnapshot = undefined;
+        }
+      }
       missingUserId = view.blocks.some((block) => block.kind === "user" && !block.entryId);
     });
     if (!missingUserId || !hasMore) return;
@@ -1266,11 +1307,14 @@ export async function rewind(
   entryId: string,
   restoreText?: string,
 ): Promise<string | undefined> {
-  const original = useTranscript
-    .getState()
-    .bySession[sessionId]?.blocks.find(
-      (block) => block.kind === "user" && block.entryId === entryId,
-    );
+  const view = useTranscript.getState().bySession[sessionId];
+  let original = view?.blocks.find((block) => block.kind === "user" && block.entryId === entryId);
+  // 窗口内的消息不常驻实时转写，在执行回退之前保留原附件。
+  if (restoreText !== undefined && !original && view?.historyWindow) {
+    const payload = await readHistoryView(sessionId, { kind: "entry", id: entryId });
+    if (payload.kind !== "entry") throw new Error(t("hist.type_changed"));
+    original = entriesToBlocks([payload.entry])[0];
+  }
   const full =
     restoreText !== undefined && original?.kind === "user" && original.history
       ? await readHistoryView(sessionId, { kind: "entry", id: original.history.id })

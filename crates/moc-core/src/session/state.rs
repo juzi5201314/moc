@@ -143,6 +143,8 @@ pub struct SessionState {
     pub(super) title_entry_id: Option<String>,
     pub entries: Arc<Vec<super::stored::StoredEntry>>,
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
+    /// 轮次起点随 transcript 回放、追加和回退重建，组内工具结果重排不改变轮次边界。
+    pub(super) history_turns: Arc<Vec<super::history::TurnMark>>,
     transcript_log_indices: Arc<Vec<usize>>,
     /// 稀疏消息 ID 到当前投影下标；工具重排和重放同步维护。
     pub(super) transcript_positions: Arc<std::collections::HashMap<String, usize>>,
@@ -300,6 +302,7 @@ impl SessionState {
             title_entry_id: None,
             entries: Arc::new(Vec::with_capacity(entries.len())),
             transcript: Arc::new(Vec::new()),
+            history_turns: Arc::new(Vec::new()),
             transcript_log_indices: Arc::new(Vec::new()),
             transcript_positions: Arc::new(std::collections::HashMap::new()),
             transcript_ids_unique: true,
@@ -811,6 +814,9 @@ impl SessionState {
                 self.transcript_ids_unique = false;
             }
             Arc::make_mut(&mut self.transcript_log_indices).push(self.entries.len());
+            if let Some(mark) = super::history::TurnMark::new(self.transcript.len(), projected) {
+                Arc::make_mut(&mut self.history_turns).push(mark);
+            }
             Arc::make_mut(&mut self.transcript).push(Arc::clone(projected));
             if is_tool {
                 self.order_tool_group();

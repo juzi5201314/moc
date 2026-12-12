@@ -1,4 +1,5 @@
 import { type ReactNode, useMemo } from "react";
+import { ThreadWindow } from "@/components/chat/thread-window";
 import { t, useT } from "@/lib/i18n";
 import {
   type Block,
@@ -13,39 +14,81 @@ import type { HistoryView, HistoryWork } from "@/protocol/types";
 import { readHistoryView, useHistoryView } from "@/store/history-view";
 import { useTranscript } from "@/store/transcript";
 
-function workTarget(work: HistoryWork) {
-  return { kind: "work", first_id: work.first_id, last_id: work.last_id, offset: 0 } as const;
+function workTarget(work: HistoryWork, offset: number, end?: number) {
+  return {
+    kind: "work",
+    first_id: work.first_id,
+    last_id: work.last_id,
+    offset,
+    ...(end === undefined ? {} : { end_offset: end }),
+  } as const;
 }
 
-function workBlocks(payload: HistoryView, work: HistoryWork) {
+function workBlocks(payload: HistoryView, work: HistoryWork, offset: number) {
   if (payload.kind !== "work") throw new Error(t("hist.type_changed"));
-  return entriesToBlocks(payload.entries, [], `work:${work.first_id}:`, payload.chat);
+  return entriesToBlocks(payload.entries, [], `work:${work.first_id}:${offset}:`, payload.chat);
 }
 
 export async function readWorkTexts(sessionId: string, work: HistoryWork) {
-  const payload = await readHistoryView(sessionId, workTarget(work));
-  return workBlocks(payload, work).filter((block) => block.kind === "text");
+  const texts: Extract<Block, { kind: "text" }>[] = [];
+  const offsets = [0, ...(work.page_starts ?? [])];
+  for (const [index, offset] of offsets.entries()) {
+    const payload = await readHistoryView(sessionId, workTarget(work, offset, offsets[index + 1]));
+    for (const block of workBlocks(payload, work, offset)) {
+      if (block.kind === "text") texts.push(block);
+    }
+  }
+  return texts;
 }
 
+type WorkProps = {
+  sessionId: string;
+  work: HistoryWork;
+  render: (blocks: Block[], offset: number) => ReactNode;
+};
+
+const pageKey = (offset: number) => String(offset);
+const estimateWorkPage = () => 480;
+
 /** 只有展开后的折叠面板挂载此组件，读回的活动不进入消息列表和分页游标。 */
-export function HistoryWorkContent({
+export function HistoryWorkContent(props: WorkProps) {
+  const { work } = props;
+  const offsets = useMemo(() => [0, ...(work.page_starts ?? [])], [work]);
+  if (offsets.length === 1) return <WorkPage {...props} offset={0} />;
+  return (
+    <ThreadWindow
+      scope={`work-pages:${work.first_id}`}
+      items={offsets}
+      rowKey={pageKey}
+      estimate={estimateWorkPage}
+      rowsPerItem={24}
+      gap={8}
+      render={(offset, index) => <WorkPage {...props} offset={offset} end={offsets[index + 1]} />}
+    />
+  );
+}
+
+function WorkPage({
   sessionId,
   work,
   render,
-}: {
-  sessionId: string;
-  work: HistoryWork;
-  render: (blocks: Block[]) => ReactNode;
-}) {
-  const result = useHistoryView(sessionId, workTarget(work));
+  offset,
+  end,
+}: WorkProps & { offset: number; end?: number }) {
+  const result = useHistoryView(sessionId, workTarget(work, offset, end));
   const jobs = useTranscript((state) => state.bySession[sessionId]?.jobs);
   const blocks = useMemo(
     () =>
       result.payload &&
-      reconcileJobBlocks(workBlocks(result.payload, work), Object.values(jobs ?? {})),
-    [result.payload, work, jobs],
+      reconcileJobBlocks(workBlocks(result.payload, work, offset), Object.values(jobs ?? {})),
+    [result.payload, work, jobs, offset],
   );
-  return blocks ? render(blocks) : <HistoryReadStatus {...result} />;
+  if (blocks) return render(blocks, offset);
+  return (
+    <div style={{ minHeight: work.page_starts?.length ? estimateWorkPage() : undefined }}>
+      <HistoryReadStatus {...result} />
+    </div>
+  );
 }
 
 export function useHistoryEntry(sessionId: string, id: string | undefined) {

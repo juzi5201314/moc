@@ -6,6 +6,30 @@ use moc_protocol::methods::{
     HistoryViewTarget, HistoryWork, HistoryWorkChange, ToolDiff, TranscriptEntry,
 };
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+/// 起点严格递增，只有已封闭的轮次缓存摘要。仍在追加的末轮不复用旧投影。
+#[derive(Debug, Clone)]
+pub(in crate::session) struct TurnMark {
+    pub(super) start: usize,
+    fold: OnceLock<Option<Arc<Fold>>>,
+}
+
+impl TurnMark {
+    pub(in crate::session) fn new(start: usize, entry: &TranscriptEntry) -> Option<Self> {
+        (start == 0 || starts_turn(entry)).then(|| Self {
+            start,
+            fold: OnceLock::new(),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Fold {
+    summary: HistoryWork,
+    reply_index: usize,
+    skipped_texts: usize,
+}
 
 fn starts_turn(entry: &TranscriptEntry) -> bool {
     entry.bash.is_some()
@@ -102,20 +126,45 @@ pub(super) fn before_reply(
     {
         return None;
     }
-    let boundary = frozen.transcript[..end]
-        .iter()
-        .rposition(|entry| starts_turn(entry));
-    if boundary.is_some_and(|i| frozen.transcript[i].bash.is_some()) {
+    let next = frozen.turns.partition_point(|mark| mark.start <= end);
+    let mark = &frozen.turns[next - 1];
+    let head = &frozen.transcript[mark.start];
+    if head.bash.is_some() {
         return None;
     }
-    let start = boundary.map_or(0, |i| i + 1);
+    let start = mark.start + usize::from(starts_turn(head));
+    let create = || summarize(frozen, start, end).map(Arc::new);
+    let fold = if next == frozen.turns.len() {
+        create()?
+    } else {
+        mark.fold.get_or_init(create).clone()?
+    };
+    debug_assert_eq!(reply.id, fold.summary.last_id);
+    if fold.reply_index > 0 {
+        // 保留原始 part 下标供 block_ids 和全文定位使用，正文时间窗仅对非空 Text 计数。
+        reply.message.content = reply.message.content.with_parts(|parts| {
+            let mut content = vec![ContentPart::ResponsePhase(String::new()); fold.reply_index];
+            content.push(parts[fold.reply_index].clone());
+            content.into()
+        });
+        if let Some(response) = &mut reply.response {
+            response
+                .text_spans
+                .drain(..fold.skipped_texts.min(response.text_spans.len()));
+        }
+    }
+    Some((start, fold.summary.clone()))
+}
+
+fn summarize(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<Fold> {
     let range = &frozen.transcript[start..end];
     let first = &frozen.transcript[start];
     let mut summary = HistoryWork {
         first_id: first.id.clone(),
-        last_id: reply.id.clone(),
+        last_id: frozen.transcript[end].id.clone(),
         at_ms: first.at_ms,
         has_text: false,
+        page_starts: Vec::new(),
         changes: Vec::new(),
     };
     let mut diffs: HashMap<_, _> = range
@@ -129,6 +178,7 @@ pub(super) fn before_reply(
     let mut visible = false;
     let mut skipped_texts = 0;
     let mut reply_index = 0;
+    let mut page_start = 0;
     for (position, entry) in frozen.transcript[start..=end].iter().enumerate() {
         if entry.message.role != Role::Assistant {
             visible |= entry.compaction.is_some()
@@ -138,6 +188,11 @@ pub(super) fn before_reply(
             continue;
         }
         let is_reply = position == range.len();
+        // 在下一次模型响应之前分页，单次并行调用对应的结果不会落到另一页。
+        if !is_reply && position - page_start >= 24 {
+            summary.page_starts.push(position.try_into().ok()?);
+            page_start = position;
+        }
         entry.message.content.with_parts(|parts| {
             let parts = if is_reply {
                 reply_index = final_text(parts)?;
@@ -175,21 +230,9 @@ pub(super) fn before_reply(
             Some(())
         })?;
     }
-    if !visible {
-        return None;
-    }
-    if reply_index > 0 {
-        // 保留原始 part 下标供 block_ids 和全文定位使用，正文时间窗仅对非空 Text 计数。
-        reply.message.content = reply.message.content.with_parts(|parts| {
-            let mut content = vec![ContentPart::ResponsePhase(String::new()); reply_index];
-            content.push(parts[reply_index].clone());
-            content.into()
-        });
-        if let Some(response) = &mut reply.response {
-            response
-                .text_spans
-                .drain(..skipped_texts.min(response.text_spans.len()));
-        }
-    }
-    Some((start, summary))
+    visible.then_some(Fold {
+        summary,
+        reply_index,
+        skipped_texts,
+    })
 }

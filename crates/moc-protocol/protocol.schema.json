@@ -1772,6 +1772,12 @@
           "description": "条目 ID → 保留位置但省略了全文的内容块下标。",
           "type": "object"
         },
+        "earlier_turns": {
+          "description": "页首恰好是轮次边界时，此前可随机读取的完整轮数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "entry_changes": {
           "additionalProperties": {
             "items": {
@@ -1788,6 +1794,12 @@
           },
           "description": "回复 ID → 回复之前折叠的工作段，展开时才读取明细。",
           "type": "object"
+        },
+        "preview_bytes": {
+          "description": "详情窗口投影时已统计的 JSON 字节数，供浏览器估算缓存体积。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "result_stats": {
           "additionalProperties": {
@@ -4117,6 +4129,36 @@
               "type": "array"
             },
             "kind": {
+              "const": "turns",
+              "type": "string"
+            },
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "entries",
+            "chat"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/ChatHistoryPreview"
+            },
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/TranscriptEntry"
+              },
+              "type": "array"
+            },
+            "kind": {
               "const": "work",
               "type": "string"
             },
@@ -4228,8 +4270,52 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "固定在 before_id 之前，从最早的第 offset 轮开始读取。超出传输预算时用 cursor 向前续读。",
+          "properties": {
+            "before_id": {
+              "type": "string"
+            },
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "turns",
+              "type": "string"
+            },
+            "offset": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "before_id",
+            "offset",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "已折叠的工作段，从首条记录到末条回复的最终正文之前，按时间正序分页。",
           "properties": {
+            "end_offset": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "first_id": {
               "type": "string"
             },
@@ -4380,6 +4466,15 @@
         },
         "last_id": {
           "type": "string"
+        },
+        "page_starts": {
+          "description": "后续各页相对 first_id 的条目偏移，不拆开调用与结果。",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
         }
       },
       "required": [

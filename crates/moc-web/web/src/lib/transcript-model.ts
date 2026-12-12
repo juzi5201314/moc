@@ -311,6 +311,7 @@ type RewindableGeneration = {
 export type TranscriptFileDiff = ToolFileDiff & { historyStat?: HistoryFileStat };
 export type TranscriptDiff = Omit<ToolDiff, "files"> & { files: TranscriptFileDiff[] };
 export type ToolDiffRecord = {
+  historyOffset?: number;
   toolCallId: string;
   name: string;
   atMs: number;
@@ -325,6 +326,8 @@ export type SessionView = {
   blocks: Block[];
   hasMore: boolean;
   beforeEntryId?: string;
+  /** 首屏之前的完整历史，窗口内的正文不进入实时 blocks。 */
+  historyWindow?: { beforeId: string; count: number; previousId?: string };
   /** 首屏的订阅游标与页边界，切回时据此判断已加载的旧页是否仍有效。 */
   historySnapshot?: { epoch: number; seq: number; first: string; last: string };
   loadingOlder: boolean;

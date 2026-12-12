@@ -64,11 +64,21 @@ pub enum SessionHistoryResult {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HistoryViewTarget {
+    /// 固定在 before_id 之前，从最早的第 offset 轮开始读取。超出传输预算时用 cursor 向前续读。
+    Turns {
+        before_id: String,
+        offset: u32,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
     /// 已折叠的工作段，从首条记录到末条回复的最终正文之前，按时间正序分页。
     Work {
         first_id: String,
         last_id: String,
         offset: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_offset: Option<u32>,
     },
     Children {
         parent_tool_call_id: String,
@@ -96,6 +106,11 @@ pub enum HistoryViewTarget {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HistoryView {
+    Turns {
+        entries: Vec<TranscriptEntry>,
+        chat: ChatHistoryPreview,
+        next_cursor: Option<String>,
+    },
     Work {
         entries: Vec<TranscriptEntry>,
         chat: ChatHistoryPreview,
@@ -132,6 +147,12 @@ pub struct HistoryChildPreview {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ChatHistoryPreview {
+    /// 详情窗口投影时已统计的 JSON 字节数，供浏览器估算缓存体积。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub preview_bytes: u32,
+    /// 页首恰好是轮次边界时，此前可随机读取的完整轮数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub earlier_turns: u32,
     /// 回复 ID → 回复之前折叠的工作段，展开时才读取明细。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folded_work: BTreeMap<String, HistoryWork>,
@@ -157,6 +178,9 @@ pub struct HistoryWork {
     pub at_ms: u64,
     /// 复制整轮回复时需要一并取回中间正文。
     pub has_text: bool,
+    /// 后续各页相对 first_id 的条目偏移，不拆开调用与结果。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_starts: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<HistoryWorkChange>,
 }

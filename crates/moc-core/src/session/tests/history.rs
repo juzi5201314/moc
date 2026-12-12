@@ -48,6 +48,7 @@ async fn folded_work_keeps_messages_together_and_expands_separately() {
         .await
         .unwrap();
     assert!(page.has_more);
+    assert_eq!(page.chat.as_ref().unwrap().earlier_turns, 1);
     assert_eq!(page.entries[0].message.text(), "提问");
     assert_eq!(page.entries.len(), 2);
     assert_eq!(page.entries[1].message.text(), "最终回答");
@@ -65,6 +66,7 @@ async fn folded_work_keeps_messages_together_and_expands_separately() {
                 first_id: work.first_id.clone(),
                 last_id: work.last_id.clone(),
                 offset: 0,
+                end_offset: None,
             },
         )
         .await
@@ -78,6 +80,114 @@ async fn folded_work_keeps_messages_together_and_expands_separately() {
     assert!(chat.deferred_entries.contains_key(&entries[2].id));
     assert!(entries[2].message.text().is_empty(), "明细不重复最终回答");
     assert_eq!(next_offset, None);
+}
+
+#[tokio::test]
+async fn history_window_seeks_by_turn_and_keeps_tool_pairs_on_one_work_page() {
+    use moc_protocol::methods::{HistoryView, HistoryViewTarget};
+
+    let directory = tempfile::tempdir().unwrap();
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let info = create_plugin_state_session(&table).await;
+    let mut messages = vec![
+        Message::user_text("跳过的提问"),
+        Message::assistant_text("跳过的回答"),
+        Message::user_text("目标提问"),
+    ];
+    for i in 0..26 {
+        let id = format!("call-{i}");
+        messages.push(Message {
+            role: Role::Assistant,
+            content: moc_llm::message_content![ContentPart::ToolCall(ToolCall::new(
+                &id, "read", "{}"
+            ))],
+        });
+        messages.push(Message::tool_result(id, "ok", false));
+    }
+    messages.push(Message::assistant_text("目标回答"));
+    for message in messages {
+        table
+            .append_message(&info.id, message, None, None)
+            .await
+            .unwrap();
+    }
+    let tail = table
+        .append_message(&info.id, Message::user_text("尾部"), None, None)
+        .await
+        .unwrap();
+    let preview = table
+        .load_pages_with_options(
+            &info.id,
+            LoadPageOptions {
+                before_entry_id: None,
+                max_entries: 2,
+                max_message_bytes: None,
+                redo_page: None,
+                plan_page: None,
+                full_messages: false,
+                chat_preview: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview.entries.len(), 1, "不将前一轮切成两半");
+    let chat = preview.chat.unwrap();
+    assert_eq!(chat.earlier_turns, 2);
+    assert!(chat.folded_work.is_empty());
+    let target = HistoryViewTarget::Turns {
+        before_id: tail.id().to_owned(),
+        offset: 1,
+        count: 1,
+        cursor: None,
+    };
+    let HistoryView::Turns {
+        entries,
+        chat,
+        next_cursor,
+    } = table.history_view(&info.id, target.clone()).await.unwrap()
+    else {
+        panic!("预期轮次窗口")
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].message.text(), "目标提问");
+    assert!(chat.preview_bytes > 0);
+    assert_eq!(next_cursor, None);
+    let work = &chat.folded_work[&entries[1].id];
+    assert_eq!(work.page_starts, [24, 48]);
+    let HistoryView::Work {
+        entries,
+        next_offset,
+        ..
+    } = table
+        .history_view(
+            &info.id,
+            HistoryViewTarget::Work {
+                first_id: work.first_id.clone(),
+                last_id: work.last_id.clone(),
+                offset: 24,
+                end_offset: Some(48),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("预期工作段分页")
+    };
+    assert_eq!(entries.len(), 24);
+    assert_eq!(
+        entries[0].message.content.tool_call_ids().next(),
+        Some("call-12")
+    );
+    assert_eq!(
+        entries[23].message.content.tool_result_ids().next(),
+        Some("call-23")
+    );
+    assert_eq!(next_offset, None);
+    table
+        .append_message(&info.id, Message::assistant_text("新回复"), None, None)
+        .await
+        .unwrap();
+    assert!(table.history_view(&info.id, target).await.is_ok());
 }
 
 #[tokio::test]

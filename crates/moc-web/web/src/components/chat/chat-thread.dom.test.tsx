@@ -21,7 +21,9 @@ import {
 import { attentionCount, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { ChatThread } from "./chat-thread";
+import { HistoryWorkContent } from "./history-content";
 import { NoteBlockCard } from "./note-block";
+import { ThreadViewport } from "./thread-window";
 
 const info: SessionInfo = {
   id: "copy-reply",
@@ -641,6 +643,62 @@ it("同一游标只自动加载一次，手动加载不受限，预取用尽后�
   }
 });
 
+it("拖到历史中段只取落点附近的窗口，往返命中缓存且不改写实时尾部", async () => {
+  mockHistoryIntersection();
+  const session = { ...info, id: "seek-window" };
+  const store = useTranscript.getState();
+  store.ensureView(session);
+  store.mutate(session.id, (view) => {
+    view.historyWindow = { beforeId: "tail", count: 4000 };
+    view.blocks = [{ kind: "user", id: "tail", text: "尾部消息", atMs: 8000, images: [] }];
+  });
+  const offsets: number[] = [];
+  vi.spyOn(rpc, "call").mockImplementation(async (_method, params) => {
+    const { target } = params as { target: { kind: string; offset: number; before_id: string } };
+    expect(target.kind).toBe("turns");
+    expect(target.before_id).toBe("tail");
+    offsets.push(target.offset);
+    return {
+      type: "view",
+      payload: {
+        kind: "turns",
+        chat: {},
+        entries: [
+          {
+            id: `q-${target.offset}`,
+            at_ms: 1,
+            message: { role: "User", content: [{ Text: `提问 ${target.offset}` }] },
+          },
+        ],
+      },
+    };
+  });
+  const thread = render(<ChatThread sessionId={session.id} />, { wrapper: TooltipProvider });
+  const root = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+  if (!root) throw new Error("缺少滚动容器");
+  Object.defineProperties(root, {
+    clientHeight: { value: 640, configurable: true },
+    scrollHeight: { value: 1100000, configurable: true },
+  });
+  const jump = (offset: number) =>
+    fireEvent.scroll(root, { target: { scrollTop: 32 + offset * 272 } });
+  try {
+    jump(2000);
+    await thread.findByText("提问 2000");
+    jump(3600);
+    await thread.findByText("提问 3600");
+    expect(thread.queryByText("提问 2000")).toBeNull();
+    jump(2000);
+    await thread.findByText("提问 2000");
+    expect(offsets.filter((n) => n === 2000)).toHaveLength(1);
+    expect(offsets.some((n) => n > 2200 && n < 3400)).toBe(false);
+    expect(useTranscript.getState().bySession[session.id].blocks).toHaveLength(1);
+  } finally {
+    thread.unmount();
+    store.drop(session.id);
+  }
+});
+
 it("折叠工作段不占消息分页，展开才读取详情，翻页越过整段", async () => {
   const intersect = mockHistoryIntersection();
   const store = useTranscript.getState();
@@ -735,6 +793,68 @@ it("折叠工作段不占消息分页，展开才读取详情，翻页越过整�
     expect(thread.getByText("main.rs")).toBeTruthy();
   } finally {
     thread.unmount();
+  }
+});
+
+it("百页工作流按可见区读取，拖到第 80 页无需遍历前 79 页", async () => {
+  mockHistoryIntersection();
+  useTranscript.getState().ensureView(info);
+  const root = document.createElement("div");
+  Object.defineProperties(root, {
+    offsetHeight: { value: 360 },
+    clientHeight: { value: 360 },
+    scrollHeight: { value: 48800 },
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.hasAttribute("data-activity-index")
+      ? 480
+      : Number.parseInt(this.style.height, 10) || 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return new DOMRect(0, this === root ? 0 : -root.scrollTop, 650, this.offsetHeight);
+  });
+  const offsets: number[] = [];
+  vi.spyOn(rpc, "call").mockImplementation(async (_, params) => {
+    const { target } = params as { target: { offset: number; end_offset: number } };
+    offsets.push(target.offset);
+    expect(target.end_offset).toBe(target.offset + 24);
+    return { type: "view", payload: { kind: "work", entries: [], chat: {} } };
+  });
+  const view = render(
+    <ThreadViewport.Provider
+      value={{
+        scroller: () => root,
+        content: () => null,
+        atBottom: () => false,
+        adjust: () => {},
+        memory: { sizes: new Map(), values: new Map() },
+      }}
+    >
+      <HistoryWorkContent
+        sessionId={info.id}
+        work={{
+          first_id: "first",
+          last_id: "last",
+          at_ms: 1,
+          has_text: false,
+          page_starts: Array.from({ length: 99 }, (_, i) => (i + 1) * 24),
+        }}
+        render={(_, offset) => <div>工作页 {offset / 24 + 1}</div>}
+      />
+    </ThreadViewport.Provider>,
+  );
+  try {
+    await view.findByText("工作页 1");
+    fireEvent.scroll(root, { target: { scrollTop: 79 * 488 } });
+    await view.findByText("工作页 80");
+    expect(offsets.length).toBeLessThan(10);
+    expect(offsets).not.toContain(40 * 24);
+  } finally {
+    view.unmount();
   }
 });
 

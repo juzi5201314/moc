@@ -62,6 +62,7 @@ import {
   useHistoryEntry,
 } from "@/components/chat/history-content";
 import { HistoryLoader } from "@/components/chat/history-loader";
+import { HistoryWindow } from "@/components/chat/history-window";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, LiveFocusLabel } from "@/components/chat/live-focus-label";
 import { CompactionDivider, NoteBlockCard } from "@/components/chat/note-block";
@@ -98,6 +99,7 @@ import {
   incompleteNoticeInfo,
   messageImages,
   messageText,
+  type SessionView,
 } from "@/lib/transcript-model";
 import {
   formatDuration,
@@ -115,6 +117,7 @@ import { approvePlan, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
+import { watchHistory } from "@/store/history-view";
 import { redo, rewind } from "@/store/lifecycle";
 import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { usePrefs } from "@/store/prefs";
@@ -310,6 +313,7 @@ export function ChatThread({
             readOnly: view.readOnly,
             running: view.running,
             hasMore: view.hasMore,
+            historyWindow: view.historyWindow,
             loadingOlder: view.loadingOlder,
             liveStartedAt: view.live?.startedAt,
           }
@@ -438,11 +442,14 @@ export function ChatThread({
 }
 
 type Row =
+  | { kind: "history"; history: NonNullable<SessionView["historyWindow"]>; estimate: number }
   | { kind: "turn"; turnId: string; index: number; estimate: number }
   | { kind: "perm"; request: PermissionRequestParams; estimate: number };
 
 function rowKey(row: Row): string {
   switch (row.kind) {
+    case "history":
+      return `history:${row.history.beforeId}`;
     case "turn":
       return `turn:${row.turnId}`;
     case "perm":
@@ -471,6 +478,7 @@ function turnContainsBlock(turn: Turn | undefined, blockId: string): boolean {
 /** ChatThread 选择器取出的视图子集；只含渲染行需要的字段。 */
 type RowsView = {
   hasMore: boolean;
+  historyWindow?: SessionView["historyWindow"];
   loadingOlder: boolean;
   liveStartedAt?: number;
 };
@@ -496,6 +504,7 @@ function SessionConversation({
   const [initialSnapshot] = useState<ThreadScrollSnapshot | undefined>(() =>
     getThreadScroll(sessionId, compact),
   );
+  useLayoutEffect(() => watchHistory(sessionId), [sessionId]);
   const startAtBottom = !initialSnapshot || initialSnapshot.atBottom;
   // 切回运行中的会话时，缓存末尾可能已经过时。只在本次挂载等首个快照，
   // 避免以旧高度启动虚拟器；固定阅读位置和已挂载后的重同步仍保留原视图。
@@ -644,12 +653,19 @@ function TranscriptRows({
   const paddingEnd = compact ? 32 : 64;
   const rows = useMemo<Row[]>(() => {
     const rows: Row[] = [];
+    const history = view.historyWindow;
+    if (history) {
+      const saved = viewport.memory.history;
+      const height =
+        saved?.beforeId === history.beforeId ? saved.heights.total : history.count * (240 + gap);
+      rows.push({ kind: "history", history, estimate: height - gap });
+    }
     turnIds.forEach((turnId, index) => {
       rows.push({ kind: "turn", turnId, index, estimate: 240 });
     });
     for (const request of permissions) rows.push({ kind: "perm", request, estimate: 160 });
     return rows;
-  }, [turnIds, permissions]);
+  }, [turnIds, permissions, view.historyWindow, viewport.memory, gap]);
   const getItemKey = useCallback(
     (index: number) => {
       const row = rows[index];
@@ -704,6 +720,7 @@ function TranscriptRows({
   // 跨视口顶缘的行仍不补偿（保持展开/流式向下生长）。
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
     const scrollOffset = instance.scrollOffset ?? 0;
+    if (rows[item.index]?.kind === "history") return item.end <= scrollOffset;
     if (mergedPrependKeyRef.current === String(item.key)) {
       mergedPrependKeyRef.current = null;
       return true;
@@ -803,12 +820,25 @@ function TranscriptRows({
 
   const renderRow = (row: Row): ReactNode => {
     switch (row.kind) {
+      case "history":
+        return (
+          <HistoryWindow
+            sessionId={sessionId}
+            history={row.history}
+            gap={gap}
+            origin={paddingStart}
+            initialTop={virtualizer.scrollOffset ?? initialOffset}
+            render={(turn, first) => (
+              <TurnContent key={turn.id} turn={turn} first={first} last={false} context={context} />
+            )}
+          />
+        );
       case "turn": {
         const isLastDialogue = row.turnId === lastDialogueTurnId;
         return (
           <TurnView
             turnId={row.turnId}
-            first={row.index === 0 && !view.hasMore}
+            first={row.index === 0 && !view.hasMore && !view.historyWindow}
             last={isLastDialogue}
             liveStartedAt={isLastDialogue ? view.liveStartedAt : undefined}
             context={context}
@@ -900,21 +930,25 @@ function TranscriptRows({
   );
 }
 
-const TurnView = memo(function TurnView({
-  turnId,
-  first,
-  last,
-  liveStartedAt,
-  context,
-}: {
-  turnId: string;
+type TurnProps = {
   first: boolean;
   last: boolean;
   liveStartedAt?: number;
   context: TurnContext;
-}) {
-  const turn = useTurn(context.sessionId, turnId);
-  if (!turn) return null;
+};
+
+const TurnView = memo(function TurnView({ turnId, ...props }: TurnProps & { turnId: string }) {
+  const turn = useTurn(props.context.sessionId, turnId);
+  return turn ? <TurnContent {...props} turn={turn} /> : null;
+});
+
+const TurnContent = memo(function TurnContent({
+  turn,
+  first,
+  last,
+  liveStartedAt,
+  context,
+}: TurnProps & { turn: Turn }) {
   if (turn.note) {
     return (
       <section className="flex flex-col">
@@ -1667,13 +1701,15 @@ function AssistantTurn({
             key={segment.id}
             sessionId={context.sessionId}
             work={segment.block.work}
-            render={(blocks) => {
+            render={(blocks, offset) => {
+              const paged = Boolean(segment.block.work.page_starts?.length);
               const [expanded] = groupTurns([
-                ...(turn.user ? [turn.user] : []),
+                ...(turn.user && !offset ? [turn.user] : []),
                 ...blocks,
-                ...(finalBlock ? [finalBlock] : []),
-                ...(turn.footer ? [turn.footer] : []),
+                ...(finalBlock && !paged ? [finalBlock] : []),
+                ...(turn.footer && !paged ? [turn.footer] : []),
               ]);
+              if (!expanded) return null;
               const body = workParts(expanded).filter(
                 (part) => part.kind !== "text" || part.block !== finalBlock,
               );
@@ -1685,7 +1721,7 @@ function AssistantTurn({
                     );
               return (
                 <ThreadWindow
-                  scope={`history:${segment.id}`}
+                  scope={`history:${segment.id}:${offset}`}
                   items={items}
                   rowKey={elementKey}
                   estimate={elementEstimate}

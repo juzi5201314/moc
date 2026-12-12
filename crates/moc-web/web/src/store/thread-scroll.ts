@@ -2,6 +2,7 @@
 // 与 Zustand store 分开，避免 Immer 代理或触发无关重渲染；会话被 drop 时同步清理。
 
 import type { VirtualItem } from "@tanstack/react-virtual";
+import type { PageHeights } from "@/lib/history-window";
 
 export type ThreadScrollSnapshot = {
   /** 离开时是否处于贴底跟随态。 */
@@ -32,6 +33,7 @@ const snapshots = new Map<string, ThreadScrollSnapshot>();
 
 /** 展开态和已测活动行高度按同一个线程槽保存，滚出视口不视为收起。 */
 export type ThreadWindowMemory = {
+  history?: { beforeId: string; heights: PageHeights };
   values: Map<string, boolean | string>;
   sizes: Map<string, number>;
 };
@@ -60,6 +62,7 @@ export function resetThreadWindows(sessionId: string): void {
     const memory = windows.get(slotKey(sessionId, compact));
     memory?.values.clear();
     memory?.sizes.clear();
+    if (memory) memory.history = undefined;
   }
 }
 

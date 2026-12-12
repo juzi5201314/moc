@@ -2,6 +2,7 @@
 // 只打包常用语言；未知语言原样显示为纯文本。
 
 import type { HighlighterCore, LanguageInput, TokensResult } from "shiki/core";
+import { ByteCache } from "@/lib/byte-cache";
 
 // 动态导入是有意为之：语言包按代码块语言在运行时选择，静态导入会把全部语法打进首屏包。
 const LANG_LOADERS: Record<string, LanguageInput> = {
@@ -97,13 +98,23 @@ export async function ensureLang(name: string): Promise<boolean> {
   return loaded;
 }
 
+// 历史代码块反向滚回时复用词元，源码、行数组及主题样式对象一并估算。
+const tokens = new ByteCache<TokensResult>(2 * 1024 * 1024);
+
 /** 同步 token 化：core 与语言均已就绪才返回，否则 null（经 ensureLang 加载后用 callback 回补）。 */
 export function tokenize(code: string, name: string): TokensResult | null {
   if (!core || !readyLangs.has(name)) return null;
-  return core.codeToTokens(code, {
+  const key = `${name}\0${code}`;
+  const hit = tokens.get(key);
+  if (hit) return hit;
+  const result = core.codeToTokens(code, {
     lang: name,
     themes: { light: LIGHT_THEME, dark: DARK_THEME },
   });
+  let bytes = 4 * key.length + 256;
+  for (const line of result.tokens) bytes += 64 + 192 * line.length;
+  tokens.set(key, result, bytes);
+  return result;
 }
 
 /** 支持的语言名清单（白名单内，别名见 resolveLang）。 */

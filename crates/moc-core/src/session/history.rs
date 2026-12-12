@@ -27,6 +27,7 @@ use std::sync::Arc;
 mod preview;
 mod result_stat;
 mod work;
+pub(super) use work::TurnMark;
 
 use moc_protocol::methods::{ChatHistoryPreview, HistoryView, HistoryViewTarget};
 
@@ -38,6 +39,7 @@ pub(crate) struct FrozenPageRefs {
     /// 仅当本实例未持有写租约时探测磁盘锁文件，避免将自身持锁投影为外部只读锁。
     lock_file: Option<PathBuf>,
     transcript: Arc<Vec<Arc<TranscriptEntry>>>,
+    turns: Arc<Vec<TurnMark>>,
     transcript_positions: Arc<HashMap<String, usize>>,
     transcript_ids_unique: bool,
     plans: Arc<Vec<PlanInfo>>,
@@ -108,6 +110,7 @@ pub(crate) fn freeze_page_refs(
             .is_none()
             .then(|| record.paths.lock_file(session_id)),
         transcript: Arc::clone(&state.transcript),
+        turns: Arc::clone(&state.history_turns),
         transcript_positions: Arc::clone(&state.transcript_positions),
         transcript_ids_unique: state.transcript_ids_unique,
         plans: Arc::clone(&state.plans),
@@ -152,13 +155,13 @@ pub(crate) fn build_load_page_result(
     )
     .unwrap_or(DEFAULT_MESSAGE_BYTES)
     .clamp(1024, MAX_MESSAGE_BYTES);
-    let mut entries = Vec::with_capacity(end.min(limit));
+    let mut entries = Vec::new();
     let mut content_truncated = false;
     // 预算计入 JSON 转义和条目元数据；单个超大旧条目保持完整附加信息。
     let mut full_children = Vec::new();
     let mut chat = options.chat_preview.then(ChatHistoryPreview::default);
-    let mut seen_parents = HashSet::new();
-    let mut page_bytes = if full_messages { 4usize } else { 2usize };
+    let header_bytes = if full_messages { 4usize } else { 2usize };
+    let mut page_bytes = header_bytes;
     let history_budget = if redo_page.is_some_and(|page| page.max_entries > 0) {
         if options.chat_preview {
             preview::PAGE_BYTES / 2
@@ -172,33 +175,61 @@ pub(crate) fn build_load_page_result(
             MAX_PAGE_BYTES
         }
     };
-    while cursor > 0 && entries.len() < limit {
+    if let Some(chat) = &mut chat {
+        // 只让最近几轮参与实时更新；更早的完整轮次由窗口直接定位。
+        let start = if frozen.transcript_ids_unique && end == frozen.transcript.len() {
+            frozen
+                .turns
+                .iter()
+                .rev()
+                .nth(3)
+                .map_or(0, |mark| mark.start)
+        } else {
+            0
+        };
+        let remaining;
+        (entries, cursor, remaining) = preview::chat_page(
+            &frozen,
+            start,
+            end,
+            limit,
+            history_budget - page_bytes,
+            chat,
+        );
+        page_bytes = history_budget - remaining;
+        if cursor > 0 && frozen.transcript_ids_unique {
+            let count = frozen.turns.partition_point(|mark| mark.start < cursor);
+            if let Some(mark) = frozen.turns.get(count)
+                && mark.start < end
+            {
+                // 字节或条数预算落在半轮时，只保留后方完整轮次。剩下的整轮交给随机访问窗口。
+                // 若连末轮都放不下，仍按精确条目游标续读，不能丢失运行中的工具。
+                if mark.start != cursor {
+                    *chat = ChatHistoryPreview::default();
+                    let remaining;
+                    (entries, cursor, remaining) = preview::chat_page(
+                        &frozen,
+                        mark.start,
+                        end,
+                        limit,
+                        history_budget - header_bytes,
+                        chat,
+                    );
+                    page_bytes = history_budget - remaining;
+                }
+                chat.earlier_turns = count.try_into().expect("轮次可编码为游标");
+            }
+        }
+    } else {
+        entries.reserve(end.min(limit));
+    }
+    while chat.is_none() && cursor > 0 && entries.len() < limit {
         let remaining = history_budget.saturating_sub(page_bytes);
         if remaining == 0 {
             break;
         }
         let index = cursor - 1;
         let entry = &frozen.transcript[index];
-        if let Some(chat) = &mut chat {
-            // 以可见回复计数，折叠工作段只占摘要字节。翻页从整个工作段之前继续。
-            let mut projected = (**entry).clone();
-            let work = work::before_reply(&frozen, index, &mut projected);
-            let start = work.as_ref().map_or(index, |(start, _)| *start);
-            let Some(size) = preview::push_entry(
-                &frozen,
-                projected,
-                &mut seen_parents,
-                &mut entries,
-                chat,
-                work.map(|(_, summary)| summary),
-                remaining,
-            ) else {
-                break;
-            };
-            cursor = start;
-            page_bytes += size;
-            continue;
-        }
         let entry_budget = budget.min(remaining);
         let mut projected = (**entry).clone();
         let truncated = if full_messages {
@@ -238,7 +269,9 @@ pub(crate) fn build_load_page_result(
         full_children.extend(children);
         entries.push(projected);
     }
-    entries.reverse();
+    if chat.is_none() {
+        entries.reverse();
+    }
     let child_calls = if options.chat_preview {
         Vec::new()
     } else if full_messages {

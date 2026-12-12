@@ -1,15 +1,52 @@
 // 按读取生命周期隔离，所有条目详情只作 UI 投影，不写进会话和转写 store。
 import { useEffect, useState } from "react";
+import { ByteCache } from "@/lib/byte-cache";
+import { FOREGROUND_BYTES } from "@/lib/history-window";
 import { t } from "@/lib/i18n";
 import { rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
 import { loadHistoryView } from "@/protocol/history";
-import type { HistoryChildPreview, HistoryView, HistoryViewTarget } from "@/protocol/types";
+import type {
+  ChatHistoryPreview,
+  HistoryChildPreview,
+  HistoryView,
+  HistoryViewTarget,
+} from "@/protocol/types";
 import { viewReadSignal } from "./view-reads";
 
 // 与 Core 的子工具页大小一致，按序号可定位到任意页，不要求先滚过全部历史。
 export const HISTORY_CHILD_ROWS = 24;
-const MAX_CACHE_BYTES = 8 * 1024 * 1024;
+const MIB = 1024 * 1024;
+type Cached = { sessionId: string; payload: HistoryView };
+// 全部标签共享预算。挂载中的行自行持有当前页，淘汰缓存不会卸载可见内容。
+const foreground = new ByteCache<Cached>(FOREGROUND_BYTES);
+const background = new ByteCache<Cached>(8 * MIB);
+const details = new ByteCache<Cached>(8 * MIB);
+const viewers = new Map<string, number>();
+let turnLatency = 180;
+
+export function historyLatency() {
+  return turnLatency;
+}
+
+export function watchHistory(sessionId: string) {
+  const count = viewers.get(sessionId) ?? 0;
+  viewers.set(sessionId, count + 1);
+  if (!count) background.moveWhere((item) => item.sessionId === sessionId, foreground);
+  return () => {
+    const remaining = (viewers.get(sessionId) ?? 1) - 1;
+    if (remaining > 0) viewers.set(sessionId, remaining);
+    else {
+      viewers.delete(sessionId);
+      foreground.moveWhere((item) => item.sessionId === sessionId, background);
+    }
+  };
+}
+
+function cacheFor(sessionId: string, kind: HistoryViewTarget["kind"]) {
+  if (kind !== "turns") return details;
+  return viewers.has(sessionId) ? foreground : background;
+}
 // Core 的分块传输槽被其它连接占满时短暂退避，而不是把每一行都变成重试按钮。
 const BUSY_BACKOFF_MS = [200, 400, 800, 1600];
 type Pending = {
@@ -18,27 +55,52 @@ type Pending = {
   holders: number;
   /** 复制、回退和补丁面板等一次性读取不随行卸载，始终要执行。 */
   pinned: boolean;
+  prefetch: boolean;
 };
-type Cache = {
-  bytes: number;
-  values: Map<string, { payload: HistoryView; bytes: number }>;
-  pending: Map<string, Pending>;
-};
-const caches = new WeakMap<AbortSignal, Cache>();
+const requests = new WeakMap<AbortSignal, Map<string, Pending>>();
 // 快速经过多个活动窗口时，不让子页请求占满 Core 的分块传输槽。
 const MAX_PENDING_READS = 4;
 let running = 0;
-const waiting: Array<() => void> = [];
+const waiting = new Map<Pending, PromiseWithResolvers<void>>();
 
-async function withReadSlot<T>(load: () => Promise<T>): Promise<T> {
-  if (running < MAX_PENDING_READS) running++;
-  else await new Promise<void>((resolve) => waiting.push(resolve));
+// 预取最多使用一半并发。已排队的预取一旦进入视口，原地提升优先级，沿用同一请求。
+function dispatchRead() {
+  if (running >= MAX_PENDING_READS) return;
+  let next: Pending | undefined;
+  for (const entry of waiting.keys()) {
+    if (!entry.prefetch) {
+      next = entry;
+      break;
+    }
+    if (running < MAX_PENDING_READS / 2) next ??= entry;
+  }
+  if (!next) return;
+  running++;
+  waiting.get(next)?.resolve();
+  waiting.delete(next);
+}
+
+function cancelWaiting(entry: Pending, signal: AbortSignal) {
+  const slot = waiting.get(entry);
+  if (!slot) return false;
+  waiting.delete(entry);
+  slot.reject(aborted(signal));
+  return true;
+}
+
+async function withReadSlot<T>(entry: Pending, load: () => Promise<T>): Promise<T> {
+  const limit = entry.prefetch ? MAX_PENDING_READS / 2 : MAX_PENDING_READS;
+  if (running < limit) running++;
+  else {
+    const slot = Promise.withResolvers<void>();
+    waiting.set(entry, slot);
+    await slot.promise;
+  }
   try {
     return await load();
   } finally {
-    const next = waiting.shift();
-    if (next) next();
-    else running--;
+    running--;
+    dispatchRead();
   }
 }
 
@@ -74,6 +136,19 @@ async function loadView(sessionId: string, target: HistoryViewTarget, signal: Ab
   }
 }
 
+function mergeChat(chat: ChatHistoryPreview, page: ChatHistoryPreview) {
+  chat.preview_bytes = (chat.preview_bytes ?? 0) + (page.preview_bytes ?? 0);
+  for (const key of ["folded_work", "entry_changes", "deferred_entries", "result_stats"] as const) {
+    if (!page[key]) continue;
+    chat[key] ??= {};
+    Object.assign(chat[key], page[key]);
+  }
+  if (page.child_groups) {
+    chat.child_groups ??= [];
+    chat.child_groups.push(...page.child_groups);
+  }
+}
+
 async function fetchView(
   sessionId: string,
   target: HistoryViewTarget,
@@ -81,6 +156,26 @@ async function fetchView(
   pending: Pending,
 ) {
   let payload = await loadView(sessionId, target, signal);
+  if (target.kind === "turns") {
+    if (payload.kind !== "turns") throw new Error(t("hist.type_changed"));
+    if (!payload.next_cursor) return payload;
+    // 单个窗口超出传输上限时向前续读，最后仅拼接该窗口，不扫描已浏览的历史。
+    const pages = [payload.entries];
+    const seen = new Set<string>();
+    while (payload.next_cursor) {
+      if (!pending.pinned && !pending.holders) throw aborted();
+      const cursor = payload.next_cursor;
+      if (seen.has(cursor)) throw new Error(t("hist.gap"));
+      seen.add(cursor);
+      const page = await loadView(sessionId, { ...target, cursor }, signal);
+      if (page.kind !== "turns") throw new Error(t("hist.type_changed"));
+      pages.push(page.entries);
+      mergeChat(payload.chat, page.chat);
+      payload.next_cursor = page.next_cursor;
+    }
+    payload.entries = pages.reverse().flat();
+    return payload;
+  }
   if (target.kind === "work") {
     if (payload.kind !== "work") throw new Error(t("hist.type_changed"));
     // 分页只在展开或复制时发生，收起后没有其它读者就停止续读。按原序合并以配对跨页工具。
@@ -92,16 +187,7 @@ async function fetchView(
         throw new Error(t("hist.gap"));
       }
       payload.entries.push(...page.entries);
-      const chat = payload.chat;
-      for (const key of ["entry_changes", "deferred_entries", "result_stats"] as const) {
-        if (!page.chat[key]) continue;
-        chat[key] ??= {};
-        Object.assign(chat[key], page.chat[key]);
-      }
-      if (page.chat.child_groups) {
-        chat.child_groups ??= [];
-        chat.child_groups.push(...page.chat.child_groups);
-      }
+      mergeChat(payload.chat, page.chat);
       payload.next_offset = page.next_offset;
     }
     return payload;
@@ -128,14 +214,21 @@ async function fetchView(
   };
 }
 
-function hold(entry: Pending, interest: AbortSignal | undefined) {
+function hold(active: Map<string, Pending>, key: string, entry: Pending, interest?: AbortSignal) {
   if (!interest) {
     entry.pinned = true;
     return;
   }
-  if (interest.aborted) return;
   entry.holders += 1;
-  interest.addEventListener("abort", () => (entry.holders -= 1), { once: true });
+  interest.addEventListener(
+    "abort",
+    () => {
+      entry.holders -= 1;
+      // 同一帧可以先离开再回到原页。同步清除已放弃的请求，避免复用它的拒绝结果。
+      if (!entry.holders && !entry.pinned && cancelWaiting(entry, interest)) active.delete(key);
+    },
+    { once: true },
+  );
 }
 
 /**
@@ -146,56 +239,70 @@ export async function readHistoryView(
   sessionId: string,
   target: HistoryViewTarget,
   interest?: AbortSignal,
+  prefetch = false,
 ): Promise<HistoryView> {
+  interest?.throwIfAborted();
   const signal = viewReadSignal(sessionId);
   if (!signal) throw new Error(t("hist.no_page"));
-  let cache = caches.get(signal);
-  if (!cache) {
-    cache = { bytes: 0, values: new Map(), pending: new Map() };
-    caches.set(signal, cache);
+  let pending = requests.get(signal);
+  if (!pending) {
+    const reads = new Map<string, Pending>();
+    pending = reads;
+    requests.set(signal, reads);
+    signal.addEventListener(
+      "abort",
+      () => {
+        for (const entry of reads.values()) cancelWaiting(entry, signal);
+        for (const cache of [foreground, background, details]) {
+          cache.moveWhere((item) => item.sessionId === sessionId);
+        }
+      },
+      { once: true },
+    );
   }
-  const key = JSON.stringify(target);
-  const hit = cache.values.get(key);
-  if (hit) {
-    cache.values.delete(key);
-    cache.values.set(key, hit);
-    return hit.payload;
-  }
-  const current = cache.pending.get(key);
+  const key = JSON.stringify([sessionId, target]);
+  const hit = cacheFor(sessionId, target.kind).get(key);
+  if (hit) return hit.payload;
+  const current = pending.get(key);
   if (current) {
-    hold(current, interest);
+    hold(pending, key, current, interest);
+    if (!prefetch && current.prefetch) {
+      current.prefetch = false;
+      dispatchRead();
+    }
     return current.promise;
   }
-  const targetCache = cache;
-  const entry = { holders: 0, pinned: false } as Pending;
-  hold(entry, interest);
-  entry.promise = withReadSlot(() => {
+  const active = pending;
+  let started: number;
+  const entry = { holders: 0, pinned: false, prefetch } as Pending;
+  hold(active, key, entry, interest);
+  entry.promise = withReadSlot(entry, () => {
     if (!entry.pinned && entry.holders <= 0) {
       // 同步移除，之后的调用方会发起新读取，不会拿到这次放弃的结果。
-      if (targetCache.pending.get(key) === entry) targetCache.pending.delete(key);
+      if (active.get(key) === entry) active.delete(key);
       return Promise.reject(aborted(interest));
     }
+    started = performance.now();
     return fetchView(sessionId, target, signal, entry);
   })
     .then((payload) => {
       signal.throwIfAborted();
-      // UTF-16 的 JSON 长度估算常驻字符串大小；单条过大直接由正在显示的视图持有。
-      const bytes = 2 * JSON.stringify(payload).length;
-      if (bytes <= MAX_CACHE_BYTES) {
-        targetCache.values.set(key, { payload, bytes });
-        targetCache.bytes += bytes;
-        for (const [oldKey, old] of targetCache.values) {
-          if (targetCache.bytes <= MAX_CACHE_BYTES) break;
-          targetCache.values.delete(oldKey);
-          targetCache.bytes -= old.bytes;
-        }
+      if (target.kind === "turns") {
+        turnLatency = turnLatency * 0.75 + (performance.now() - started) * 0.25;
       }
+      // 窗口使用 Core 已计量的投影字节数，避免在主线程再次序列化整页。
+      const projected =
+        payload.kind === "turns" || payload.kind === "work"
+          ? payload.chat.preview_bytes
+          : undefined;
+      const bytes = 2 * (projected ?? JSON.stringify(payload).length) + 256;
+      cacheFor(sessionId, target.kind).set(key, { sessionId, payload }, bytes + 2 * key.length);
       return payload;
     })
     .finally(() => {
-      if (targetCache.pending.get(key) === entry) targetCache.pending.delete(key);
+      if (active.get(key) === entry) active.delete(key);
     });
-  cache.pending.set(key, entry);
+  active.set(key, entry);
   return entry.promise;
 }
 
@@ -226,7 +333,11 @@ export function useHistoryView(sessionId: string, target: HistoryViewTarget | un
   }, [sessionId, key, signal, attempt]);
   const current = request?.key === key && request.signal === signal ? request : undefined;
   return {
-    payload: current?.payload,
+    payload:
+      current?.payload ??
+      (target && signal
+        ? cacheFor(sessionId, target.kind).peek(JSON.stringify([sessionId, target]))?.payload
+        : undefined),
     error: current?.error,
     retry: () => {
       setRequest(undefined);
