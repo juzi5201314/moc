@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 71d2e27d1ef4ebe5
+// schema sha256: 623f40cd73b01384
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -356,6 +356,42 @@ export type BtwUpdate =
       type: "failed";
     };
 /**
+ * 只读转写定位符。子调用必须在指定父调用的范围内查找。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryViewTarget".
+ */
+export type HistoryViewTarget =
+  | {
+      first_id: string;
+      kind: "work";
+      last_id: string;
+      offset: number;
+    }
+  | {
+      kind: "children";
+      offset: number;
+      parent_tool_call_id: string;
+    }
+  | {
+      id: string;
+      kind: "child";
+      parent_tool_call_id: string;
+    }
+  | {
+      id: string;
+      kind: "entry";
+    }
+  | {
+      id: string;
+      kind: "entry_diff";
+    }
+  | {
+      id: string;
+      kind: "child_diff";
+      parent_tool_call_id: string;
+    };
+/**
  * 运行时动态参数来源：前端从已有状态实时供给候选与状态标记。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -600,6 +636,12 @@ export type HistoryResetReason = "rewind" | "redo" | "reask" | "compacted";
  */
 export type HistoryView =
   | {
+      chat: ChatHistoryPreview;
+      entries: TranscriptEntry[];
+      kind: "work";
+      next_offset?: number | null;
+    }
+  | {
       items: HistoryChildPreview[];
       kind: "children";
       next_offset?: number | null;
@@ -637,36 +679,6 @@ export type JobOrigin = "foreground" | "explicit" | "auto_background" | "user_ba
  * via the `definition` "JobStatus".
  */
 export type JobStatus = ("running" | "exited" | "killed" | "timed_out") | "killing";
-/**
- * 只读转写定位符。子调用必须在指定父调用的范围内查找。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HistoryViewTarget".
- */
-export type HistoryViewTarget =
-  | {
-      kind: "children";
-      offset: number;
-      parent_tool_call_id: string;
-    }
-  | {
-      id: string;
-      kind: "child";
-      parent_tool_call_id: string;
-    }
-  | {
-      id: string;
-      kind: "entry";
-    }
-  | {
-      id: string;
-      kind: "entry_diff";
-    }
-  | {
-      id: string;
-      kind: "child_diff";
-      parent_tool_call_id: string;
-    };
 /**
  * 正常作答的结构化答案载荷。
  *
@@ -2581,6 +2593,12 @@ export interface ChatHistoryPreview {
     [k: string]: HistoryFileStat[];
   };
   /**
+   * 回复 ID → 回复之前折叠的工作段，展开时才读取明细。
+   */
+  folded_work?: {
+    [k: string]: HistoryWork;
+  };
+  /**
    * 工具调用 ID → 被省略结果的计数。
    */
   result_stats?: {
@@ -2615,6 +2633,31 @@ export interface HistoryFileStat {
   added: number;
   path: string;
   removed: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryWork".
+ */
+export interface HistoryWork {
+  at_ms: number;
+  changes?: HistoryWorkChange[];
+  first_id: string;
+  /**
+   * 复制整轮回复时需要一并取回中间正文。
+   */
+  has_text: boolean;
+  last_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryWorkChange".
+ */
+export interface HistoryWorkChange {
+  at_ms: number;
+  files: HistoryFileStat[];
+  name: string;
+  target: HistoryViewTarget;
+  tool_call_id: string;
 }
 /**
  * 按完整结果统计的计数，口径与 web 工具摘要相同；零值省略。
@@ -3653,29 +3696,6 @@ export interface ToolFileDiff {
   path: string;
 }
 /**
- * PTC 中由 JavaScript 发起的嵌套工具调用。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TranscriptChildCall".
- */
-export interface TranscriptChildCall1 {
-  arguments: string;
-  /**
-   * edit/write 的结构化 diff；旧会话日志没有此字段。
-   */
-  diff?: ToolDiff | null;
-  /**
-   * 界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。
-   */
-  display?: string | null;
-  duration_ms?: number | null;
-  id: string;
-  name: string;
-  parent_tool_call_id: string;
-  result: string;
-  status: ToolStatus;
-}
-/**
  * 一条 transcript 条目。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3907,6 +3927,29 @@ export interface ToolExecution {
    * 对应的 [`crate::ToolCall::id`]。
    */
   tool_call_id: string;
+}
+/**
+ * PTC 中由 JavaScript 发起的嵌套工具调用。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TranscriptChildCall".
+ */
+export interface TranscriptChildCall1 {
+  arguments: string;
+  /**
+   * edit/write 的结构化 diff；旧会话日志没有此字段。
+   */
+  diff?: ToolDiff | null;
+  /**
+   * 界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。
+   */
+  display?: string | null;
+  duration_ms?: number | null;
+  id: string;
+  name: string;
+  parent_tool_call_id: string;
+  result: string;
+  status: ToolStatus;
 }
 /**
  * `initialize` 的参数。

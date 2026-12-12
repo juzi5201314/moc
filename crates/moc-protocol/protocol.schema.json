@@ -1782,6 +1782,13 @@
           "description": "条目 ID → 只预取统计的顶层工具补丁。",
           "type": "object"
         },
+        "folded_work": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HistoryWork"
+          },
+          "description": "回复 ID → 回复之前折叠的工作段，展开时才读取明细。",
+          "type": "object"
+        },
         "result_stats": {
           "additionalProperties": {
             "$ref": "#/$defs/HistoryResultStat"
@@ -4100,6 +4107,38 @@
         {
           "additionalProperties": false,
           "properties": {
+            "chat": {
+              "$ref": "#/$defs/ChatHistoryPreview"
+            },
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/TranscriptEntry"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "work",
+              "type": "string"
+            },
+            "next_offset": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "entries",
+            "chat"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "items": {
               "items": {
                 "$ref": "#/$defs/HistoryChildPreview"
@@ -4187,6 +4226,34 @@
     "HistoryViewTarget": {
       "description": "只读转写定位符。子调用必须在指定父调用的范围内查找。",
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "已折叠的工作段，从首条记录到末条回复的最终正文之前，按时间正序分页。",
+          "properties": {
+            "first_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "work",
+              "type": "string"
+            },
+            "last_id": {
+              "type": "string"
+            },
+            "offset": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "first_id",
+            "last_id",
+            "offset"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -4289,6 +4356,72 @@
           "type": "object"
         }
       ]
+    },
+    "HistoryWork": {
+      "additionalProperties": false,
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/HistoryWorkChange"
+          },
+          "type": "array"
+        },
+        "first_id": {
+          "type": "string"
+        },
+        "has_text": {
+          "description": "复制整轮回复时需要一并取回中间正文。",
+          "type": "boolean"
+        },
+        "last_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "first_id",
+        "last_id",
+        "at_ms",
+        "has_text"
+      ],
+      "type": "object"
+    },
+    "HistoryWorkChange": {
+      "additionalProperties": false,
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/HistoryFileStat"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/HistoryViewTarget"
+        },
+        "tool_call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "name",
+        "at_ms",
+        "target",
+        "files"
+      ],
+      "type": "object"
     },
     "ImageDetail": {
       "description": "图片精度提示。",

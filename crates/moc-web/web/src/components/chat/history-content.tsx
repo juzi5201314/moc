@@ -1,12 +1,52 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import { t, useT } from "@/lib/i18n";
 import {
+  type Block,
+  entriesToBlocks,
   type HistoryBodyRef,
   historyBodyText,
   messageText,
+  reconcileJobBlocks,
   type ToolBlock,
 } from "@/lib/transcript-model";
+import type { HistoryView, HistoryWork } from "@/protocol/types";
 import { readHistoryView, useHistoryView } from "@/store/history-view";
+import { useTranscript } from "@/store/transcript";
+
+function workTarget(work: HistoryWork) {
+  return { kind: "work", first_id: work.first_id, last_id: work.last_id, offset: 0 } as const;
+}
+
+function workBlocks(payload: HistoryView, work: HistoryWork) {
+  if (payload.kind !== "work") throw new Error(t("hist.type_changed"));
+  return entriesToBlocks(payload.entries, [], `work:${work.first_id}:`, payload.chat);
+}
+
+export async function readWorkTexts(sessionId: string, work: HistoryWork) {
+  const payload = await readHistoryView(sessionId, workTarget(work));
+  return workBlocks(payload, work).filter((block) => block.kind === "text");
+}
+
+/** 只有展开后的折叠面板挂载此组件，读回的活动不进入消息列表和分页游标。 */
+export function HistoryWorkContent({
+  sessionId,
+  work,
+  render,
+}: {
+  sessionId: string;
+  work: HistoryWork;
+  render: (blocks: Block[]) => ReactNode;
+}) {
+  const result = useHistoryView(sessionId, workTarget(work));
+  const jobs = useTranscript((state) => state.bySession[sessionId]?.jobs);
+  const blocks = useMemo(
+    () =>
+      result.payload &&
+      reconcileJobBlocks(workBlocks(result.payload, work), Object.values(jobs ?? {})),
+    [result.payload, work, jobs],
+  );
+  return blocks ? render(blocks) : <HistoryReadStatus {...result} />;
+}
 
 export function useHistoryEntry(sessionId: string, id: string | undefined) {
   const { payload, ...state } = useHistoryView(

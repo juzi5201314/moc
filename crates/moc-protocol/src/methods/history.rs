@@ -64,6 +64,12 @@ pub enum SessionHistoryResult {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HistoryViewTarget {
+    /// 已折叠的工作段，从首条记录到末条回复的最终正文之前，按时间正序分页。
+    Work {
+        first_id: String,
+        last_id: String,
+        offset: u32,
+    },
     Children {
         parent_tool_call_id: String,
         offset: u32,
@@ -90,6 +96,11 @@ pub enum HistoryViewTarget {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HistoryView {
+    Work {
+        entries: Vec<TranscriptEntry>,
+        chat: ChatHistoryPreview,
+        next_offset: Option<u32>,
+    },
     Children {
         items: Vec<HistoryChildPreview>,
         next_offset: Option<u32>,
@@ -121,6 +132,9 @@ pub struct HistoryChildPreview {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ChatHistoryPreview {
+    /// 回复 ID → 回复之前折叠的工作段，展开时才读取明细。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folded_work: BTreeMap<String, HistoryWork>,
     /// 条目 ID → 保留位置但省略了全文的内容块下标。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deferred_entries: BTreeMap<String, Vec<u32>>,
@@ -132,6 +146,30 @@ pub struct ChatHistoryPreview {
     pub result_stats: BTreeMap<String, HistoryResultStat>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_groups: Vec<HistoryChildGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HistoryWork {
+    pub first_id: String,
+    pub last_id: String,
+    pub at_ms: u64,
+    /// 复制整轮回复时需要一并取回中间正文。
+    pub has_text: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<HistoryWorkChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HistoryWorkChange {
+    pub tool_call_id: String,
+    pub name: String,
+    pub at_ms: u64,
+    pub target: HistoryViewTarget,
+    pub files: Vec<HistoryFileStat>,
 }
 
 /// 按完整结果统计的计数，口径与 web 工具摘要相同；零值省略。

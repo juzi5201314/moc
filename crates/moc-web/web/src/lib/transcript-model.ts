@@ -20,6 +20,7 @@ import type {
   HistoryFileStat,
   HistoryResultStat,
   HistoryViewTarget,
+  HistoryWork,
   ImageSource,
   JobInfo,
   LiveOperationSnapshot,
@@ -135,6 +136,7 @@ export type CompactionStatus = {
 };
 
 export type Block =
+  | { kind: "history-work"; id: string; entryId: string; atMs: number; work: HistoryWork }
   | {
       kind: "user";
       history?: HistoryBodyRef;
@@ -323,7 +325,10 @@ export type SessionView = {
   blocks: Block[];
   hasMore: boolean;
   beforeEntryId?: string;
+  /** 首屏的订阅游标与页边界，切回时据此判断已加载的旧页是否仍有效。 */
+  historySnapshot?: { epoch: number; seq: number; first: string; last: string };
   loadingOlder: boolean;
+  olderFailed: boolean;
   running: boolean;
   /** Core 当前正在执行的主操作 ID（用于跨连接定向 `session/cancel`）。 */
   activeOperationId: string | null;
@@ -357,6 +362,7 @@ export function createView(info: SessionInfo): SessionView {
     blocks: [],
     hasMore: false,
     loadingOlder: false,
+    olderFailed: false,
     running: false,
     activeOperationId: null,
     activeOperationKind: null,
@@ -653,19 +659,24 @@ export function reconcileJobBlocks(blocks: Block[], current: Iterable<JobInfo> =
  */
 export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
   const records: ToolDiffRecord[] = [];
+  const addSummary = (stats: HistoryFileStat[], record: Omit<ToolDiffRecord, "diff">) => {
+    const files = stats.filter(({ path }) => !isSessionArtifactPath(path));
+    if (files.length === 0) return;
+    records.push({
+      ...record,
+      diff: {
+        truncated: false,
+        files: files.map((historyStat) => ({ path: historyStat.path, hunks: [], historyStat })),
+      },
+    });
+  };
   const visit = (tool: ToolBlock) => {
     for (const child of tool.children) visit(child);
     for (const change of tool.historyChildren?.changes ?? []) {
-      const files = change.files.filter(({ path }) => !isSessionArtifactPath(path));
-      if (files.length === 0) continue;
-      records.push({
+      addSummary(change.files, {
         toolCallId: change.id,
         name: tool.name,
         atMs: tool.atMs ?? 0,
-        diff: {
-          truncated: false,
-          files: files.map((historyStat) => ({ path: historyStat.path, hunks: [], historyStat })),
-        },
         historyDetail: {
           kind: "child_diff",
           parent_tool_call_id: tool.toolCallId,
@@ -689,7 +700,20 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
       }
     }
   };
-  for (const block of blocks) if (block.kind === "tool") visit(block);
+  for (const block of blocks) {
+    if (block.kind === "tool") visit(block);
+    if (block.kind !== "history-work") continue;
+    for (const change of block.work.changes ?? []) {
+      const { target } = change;
+      if (target.kind !== "entry_diff" && target.kind !== "child_diff") continue;
+      addSummary(change.files, {
+        toolCallId: change.tool_call_id,
+        name: change.name,
+        atMs: change.at_ms,
+        historyDetail: target,
+      });
+    }
+  }
   return records;
 }
 
@@ -722,15 +746,16 @@ function completedCompaction(
 
 /**
  * 把 transcript 条目转成块序列。`idPrefix` 让同一会话多次分页的 id 不冲突。
+ * 同批旧页按时间顺序共享工具索引，后一页的结果可直接回填前一页尚未提交的调用。
  */
 export function entriesToBlocks(
   entries: TranscriptEntry[],
   childCalls: TranscriptChildCall[] = [],
   idPrefix = "h",
   chat?: ChatHistoryPreview,
+  tools = new Map<string, ToolBlock>(),
 ): Block[] {
   const blocks: Block[] = [];
-  const tools = new Map<string, ToolBlock>();
   let seq = 0;
   const nextId = () => `${idPrefix}${seq++}`;
   const childGroups = new Map(
@@ -739,6 +764,16 @@ export function entriesToBlocks(
 
   for (const entry of entries) {
     const message = entry.message;
+    const work = chat?.folded_work?.[entry.id];
+    if (work) {
+      blocks.push({
+        kind: "history-work",
+        id: nextId(),
+        entryId: work.first_id,
+        atMs: work.at_ms,
+        work,
+      });
+    }
     const deferred = chat?.deferred_entries?.[entry.id];
     const changes = chat?.entry_changes?.[entry.id];
     const history = deferred?.length ? { id: entry.id } : undefined;
@@ -902,6 +937,8 @@ export function entriesToBlocks(
               entry.at_ms,
               entry.id,
             );
+            // 历史里没有结果的调用已中断，读到结果时再写入实际终态。
+            block.status = "cancelled";
             block.sourceId = sourceId;
             if (deferred?.includes(partIndex)) block.historyArgs = entry.id;
             block.historyChildren = childGroups.get(call.id);
@@ -1000,10 +1037,6 @@ export function entriesToBlocks(
     block.durationMs = child.duration_ms ?? undefined;
     block.diff = child.diff ?? undefined;
     parent.children.push(block);
-  }
-  // 历史里还没有结果的调用（被中断）不应显示为运行中。
-  for (const block of tools.values()) {
-    if (block.status === "running") block.status = "cancelled";
   }
   return reconcileJobBlocks(blocks);
 }
@@ -1128,6 +1161,11 @@ export function joinHistoryPages(older: Block[], newer: Block[], current: JobInf
   // 通知保留最早位置，状态按时间先后覆盖，实时快照优先于历史。
   const prefix = reconcileJobBlocks(older, laterJobs.concat(current));
   return prefix.concat(merged.size ? newer.filter((block) => !merged.has(block.id)) : newer);
+}
+
+/** 与轮次分组一致，运行时注入的 User 消息不另起一轮。 */
+export function startsHistoryTurn(entry: TranscriptEntry): boolean {
+  return Boolean(entry.bash) || isPlainUserEntry(entry);
 }
 
 function isPlainUserEntry(entry: TranscriptEntry): boolean {

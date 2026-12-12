@@ -18,7 +18,9 @@ import {
   messageImages,
   reusedBlockIds,
   type SkillsCompactNoteData,
+  startsHistoryTurn,
   syncJobsSnapshot,
+  type ToolBlock,
 } from "@/lib/transcript-model";
 import { clientListeners, rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
@@ -37,6 +39,7 @@ import type {
   SessionAutonomy,
   SessionEngine,
   SessionInfo,
+  SessionLoadPageResult,
   SessionLoadResult,
   SessionPermission,
   SessionSetModelResult,
@@ -243,36 +246,60 @@ async function callAttachWithBackoff(
   }
 }
 
+/** 首条回复可能自带前置工作段，分页游标必须跨过整段。 */
+function historyCursor(page: SessionLoadPageResult): string | undefined {
+  const first = page.entries[0]?.id;
+  return first && (page.chat?.folded_work?.[first]?.first_id ?? first);
+}
+
 function applySnapshotToStores(
   sessionId: string,
   snapshot: SessionSnapshot,
   extraPlanPages: PlanInfo[][],
+  { epoch, seq }: SessionAttachResult,
 ): void {
   flushDeltas();
   discardPendingDeltas(sessionId);
   const page = snapshot.history;
   const allPlans = [...extraPlanPages, page?.plans ?? []].flat();
+  const first = page ? historyCursor(page) : undefined;
+  const last = page?.entries.at(-1)?.id;
+  const historySnapshot = page?.has_more && first && last ? { epoch, seq, first, last } : undefined;
 
   const store = useTranscript.getState();
   store.ensureView(snapshot.session);
   let staleRows = false;
   store.mutate(sessionId, (view) => {
-    // 快照重建块序列时保留前端本地便签（如 `/compact-skills`、`/debuginfo`），按稳定身份放回对话流原位。
-    const previous = page ? view.blocks : undefined;
+    // 切回未变化的空闲会话时，避免用首屏覆盖已前插的旧页。运行态仍按新快照重建。
+    const cached = view.historySnapshot;
+    const keepHistory =
+      historySnapshot &&
+      !snapshot.active_operation &&
+      !view.running &&
+      view.beforeEntryId !== first &&
+      cached?.epoch === epoch &&
+      cached.seq === seq &&
+      cached.first === first &&
+      cached.last === last;
+    const previous = page && !keepHistory ? view.blocks : undefined;
     view.info = snapshot.session;
     view.readOnly = snapshot.read_only;
     view.holder = snapshot.read_only ? (snapshot.session.lock ?? null) : null;
     if (page) {
-      view.blocks = entriesToBlocks(
-        page.entries,
-        page.child_calls ?? [],
-        "p0-",
-        page.chat ?? undefined,
-      );
-      view.diffs = historyDiffs(view.blocks);
+      view.historySnapshot = historySnapshot;
       view.loadingOlder = false;
-      view.hasMore = page.has_more;
-      view.beforeEntryId = page.entries[0]?.id;
+      if (!keepHistory) {
+        view.blocks = entriesToBlocks(
+          page.entries,
+          page.child_calls ?? [],
+          "p0-",
+          page.chat ?? undefined,
+        );
+        view.diffs = historyDiffs(view.blocks);
+        view.olderFailed = false;
+        view.hasMore = page.has_more;
+        view.beforeEntryId = first;
+      }
       view.todos = page.todos ?? [];
       view.plans = allPlans;
       view.goal = page.goal ?? null;
@@ -391,7 +418,7 @@ async function loadSession(
 
     signal.throwIfAborted();
     const status = commitAttach(sessionId, attachResult, requestedMode, () => {
-      applySnapshotToStores(sessionId, snapshot, olderPlanPages);
+      applySnapshotToStores(sessionId, snapshot, olderPlanPages, attachResult);
     });
     committed = true;
 
@@ -469,57 +496,89 @@ export async function refreshSideData(sessionId: string): Promise<void> {
   });
 }
 
-/** 转写滚到顶时往前翻一页。 */
-export async function loadOlder(sessionId: string): Promise<void> {
-  const { hasMore, loadingOlder, beforeEntryId } =
-    useTranscript.getState().bySession[sessionId] ?? {};
+/** 触顶时补齐被截断的首轮。连续的折叠活动只提交一次，避免逐页重算整轮并刷新耗时与改动统计。 */
+export async function loadOlder(sessionId: string, stillNearTop?: () => boolean): Promise<void> {
+  const view = useTranscript.getState().bySession[sessionId];
   const signal = viewReadSignal(sessionId);
-  if (!signal || !hasMore || loadingOlder || !beforeEntryId) return;
+  if (!signal || !view?.hasMore || view.loadingOlder || !view.beforeEntryId) return;
+  const { beforeEntryId, historySnapshot } = view;
+  const head = view.blocks[0]?.kind;
+  const partial = head !== "user" && head !== "bash";
   const mutate = useTranscript.getState().mutate;
   mutate(sessionId, (draft) => {
     draft.loadingOlder = true;
+    draft.olderFailed = false;
   });
+  const pages: SessionLoadPageResult[] = [];
+  const seen = new Set<string>();
+  // 每次 attach 都会换一个快照对象，即使新旧首屏从同一条记录开始。
+  const isCurrent = () => {
+    const current = useTranscript.getState().bySession[sessionId];
+    return (
+      !signal.aborted &&
+      current?.beforeEntryId === beforeEntryId &&
+      current.historySnapshot === historySnapshot
+    );
+  };
+  let cursor = beforeEntryId;
   try {
-    const result = await readViewPage({
-      session_id: sessionId,
-      before_entry_id: beforeEntryId,
-      max_entries: OLDER_PAGE_SIZE,
-      max_message_bytes: MAX_MESSAGE_BYTES,
-      chat_preview: true,
-      redo_page: { max_entries: 0 },
-      plan_page: { max_entries: 0 },
-    });
-    if (!result || signal.aborted) return;
-    const { page } = result;
-    const next = page.entries[0]?.id;
-    if (page.has_more && (!next || next === beforeEntryId)) throw new Error(t("hist.gap"));
-    mutate(sessionId, (draft) => {
-      if (draft.beforeEntryId !== beforeEntryId) return;
-      // mutate 已提交待处理的流式增量；只读原始数组，避免遍历时为每个旧块创建 Immer 代理。
-      const { blocks, diffs, jobs } = useTranscript.getState().bySession[sessionId];
-      const older = entriesToBlocks(
-        page.entries,
-        page.child_calls ?? [],
-        `p${next}-`,
-        page.chat ?? undefined,
-      );
-      draft.blocks = joinHistoryPages(older, blocks, Object.values(jobs));
-      const olderDiffs = historyDiffs(older);
-      if (olderDiffs.length) {
-        const ids = new Set(olderDiffs.map((record) => record.toolCallId));
-        draft.diffs = olderDiffs.concat(diffs.filter((record) => !ids.has(record.toolCallId)));
-      }
-      draft.hasMore = page.has_more;
-      draft.beforeEntryId = next;
-      draft.loadingOlder = false;
-    });
+    do {
+      seen.add(cursor);
+      const result = await readViewPage({
+        session_id: sessionId,
+        before_entry_id: cursor,
+        max_entries: OLDER_PAGE_SIZE,
+        max_message_bytes: MAX_MESSAGE_BYTES,
+        chat_preview: true,
+        redo_page: { max_entries: 0 },
+        plan_page: { max_entries: 0 },
+      });
+      if (!result || !isCurrent()) return;
+      const { page } = result;
+      const next = historyCursor(page);
+      if (page.has_more && (!next || seen.has(next))) throw new Error(t("hist.gap"));
+      pages.push(page);
+      if (!partial || !page.has_more || !next || page.entries.some(startsHistoryTurn)) break;
+      cursor = next;
+    } while (!stillNearTop || stillNearTop());
   } catch (error) {
-    if (signal.aborted) return;
-    mutate(sessionId, (draft) => {
-      if (draft.beforeEntryId === beforeEntryId) draft.loadingOlder = false;
-    });
+    if (!isCurrent()) return;
+    // 失败状态与本批已取得的内容一并提交，避免新游标先触发自动重试。
+    prependHistoryPages(sessionId, pages, true);
     throw error;
   }
+  prependHistoryPages(sessionId, pages, false);
+}
+
+function prependHistoryPages(sessionId: string, pages: SessionLoadPageResult[], failed: boolean) {
+  const oldest = pages.at(-1);
+  const tools = new Map<string, ToolBlock>();
+  const older = pages
+    .reverse()
+    .flatMap((page) =>
+      entriesToBlocks(
+        page.entries,
+        page.child_calls ?? [],
+        `p${page.entries[0]?.id}-`,
+        page.chat ?? undefined,
+        tools,
+      ),
+    );
+  useTranscript.getState().mutate(sessionId, (draft) => {
+    draft.loadingOlder = false;
+    draft.olderFailed = failed;
+    if (!oldest) return;
+    // mutate 已提交待处理的流式增量；只读原始数组，避免遍历时为每个旧块创建 Immer 代理。
+    const { blocks, diffs, jobs } = useTranscript.getState().bySession[sessionId];
+    draft.blocks = joinHistoryPages(older, blocks, Object.values(jobs));
+    const olderDiffs = historyDiffs(older);
+    if (olderDiffs.length) {
+      const ids = new Set(olderDiffs.map((record) => record.toolCallId));
+      draft.diffs = olderDiffs.concat(diffs.filter((record) => !ids.has(record.toolCallId)));
+    }
+    draft.hasMore = oldest.has_more;
+    draft.beforeEntryId = historyCursor(oldest);
+  });
 }
 
 /** 提示结束后补齐尚未拿到 entry id 的直播用户块与 `@` 附件（回退与附件预览依赖它）。 */
@@ -677,7 +736,7 @@ export async function newSession(options: NewSessionOptions = {}): Promise<Sessi
     createdSubId = attachResult.subscription_id;
     const snapshot = await resolveSessionSnapshot(rpc, attachResult.snapshot, signal);
     commitAttach(info.id, attachResult, "control", () => {
-      applySnapshotToStores(info.id, snapshot, []);
+      applySnapshotToStores(info.id, snapshot, [], attachResult);
     });
   } catch {
     // 兼容未 mock `session/attach` 的单元测试：保留本地视图，不影响新建返回。

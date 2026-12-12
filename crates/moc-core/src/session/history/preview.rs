@@ -6,9 +6,9 @@ use crate::error::CoreError;
 use moc_i18n::t;
 use moc_llm::{ContentPart, ReasoningBlock};
 use moc_protocol::methods::{
-    DiffLineKind, HistoryChildChange, HistoryChildGroup, HistoryChildPreview, HistoryFileStat,
-    HistoryResultStat, HistoryView, HistoryViewTarget, ToolDiff, TranscriptChildCall,
-    TranscriptEntry,
+    ChatHistoryPreview, DiffLineKind, HistoryChildChange, HistoryChildGroup, HistoryChildPreview,
+    HistoryFileStat, HistoryResultStat, HistoryView, HistoryViewTarget, HistoryWork, ToolDiff,
+    TranscriptChildCall, TranscriptEntry,
 };
 use std::collections::HashSet;
 
@@ -20,6 +20,52 @@ const CHILD_PAGE_BYTES: usize = 192 * 1024;
 const CHILD_PAGE_ROWS: usize = 24;
 /// 与 `truncate_text` 的省略标记相同，前端按同一文本识别截断。
 const OMITTED: &str = "…[truncated]…";
+
+/// 消息列表与展开的工作段使用同一预览规则，整条放得下才提交关联的统计和定位符。
+pub(super) fn push_entry(
+    frozen: &FrozenPageRefs,
+    mut entry: TranscriptEntry,
+    seen: &mut HashSet<String>,
+    entries: &mut Vec<TranscriptEntry>,
+    chat: &mut ChatHistoryPreview,
+    work: Option<HistoryWork>,
+    remaining: usize,
+) -> Option<usize> {
+    let omitted = project_entry(&mut entry);
+    let changes = project_diff(&mut entry);
+    let groups = child_groups(frozen, &entry, seen);
+    let mut size = serialized_bytes(&entry) + 1 + serialized_bytes(&groups);
+    if let Some(work) = &work {
+        size += serialized_bytes(&entry.id) + serialized_bytes(work) + 2;
+    }
+    if !omitted.deferred.is_empty() {
+        size += serialized_bytes(&entry.id) + serialized_bytes(&omitted.deferred) + 2;
+    }
+    if !changes.is_empty() {
+        size += serialized_bytes(&entry.id) + serialized_bytes(&changes) + 2;
+    }
+    for (id, stat) in &omitted.stats {
+        size += serialized_bytes(id) + serialized_bytes(stat) + 2;
+    }
+    if !entries.is_empty() && size > remaining {
+        return None;
+    }
+    if let Some(work) = work {
+        chat.folded_work.insert(entry.id.clone(), work);
+    }
+    if !omitted.deferred.is_empty() {
+        chat.deferred_entries
+            .insert(entry.id.clone(), omitted.deferred);
+    }
+    if !changes.is_empty() {
+        chat.entry_changes.insert(entry.id.clone(), changes);
+    }
+    chat.result_stats.extend(omitted.stats);
+    seen.extend(groups.iter().map(|group| group.parent_tool_call_id.clone()));
+    chat.child_groups.extend(groups);
+    entries.push(entry);
+    Some(size)
+}
 
 /// 单个条目的预览投影结果。
 #[derive(Default)]
@@ -215,7 +261,7 @@ pub(super) fn child_groups(
     groups
 }
 
-fn file_stats(diff: &ToolDiff) -> Vec<HistoryFileStat> {
+pub(super) fn file_stats(diff: &ToolDiff) -> Vec<HistoryFileStat> {
     diff.files
         .iter()
         .map(|file| {
@@ -345,6 +391,59 @@ pub(super) fn view(
     target: HistoryViewTarget,
 ) -> Result<HistoryView, CoreError> {
     Ok(match target {
+        HistoryViewTarget::Work {
+            first_id,
+            last_id,
+            offset,
+        } => {
+            let start = frozen
+                .transcript_position(&first_id)
+                .ok_or_else(|| not_found(&first_id))?;
+            let end = frozen
+                .transcript_position(&last_id)
+                .ok_or_else(|| not_found(&last_id))?;
+            let range = frozen
+                .transcript
+                .get(start..=end)
+                .ok_or_else(|| not_found(&last_id))?;
+            let mut entries = Vec::new();
+            let mut chat = ChatHistoryPreview::default();
+            let mut seen = HashSet::new();
+            let mut remaining = PAGE_BYTES;
+            let offset = offset as usize;
+            let suffix = range.get(offset..).ok_or_else(|| not_found(&first_id))?;
+            let mut next = offset;
+            for entry in suffix.iter().take(super::MAX_PAGE_ENTRIES) {
+                let projected = if entry.id == last_id {
+                    let Some(prefix) = super::work::reply_prefix(entry) else {
+                        next += 1;
+                        break;
+                    };
+                    prefix
+                } else {
+                    (**entry).clone()
+                };
+                let Some(size) = push_entry(
+                    frozen,
+                    projected,
+                    &mut seen,
+                    &mut entries,
+                    &mut chat,
+                    None,
+                    remaining,
+                ) else {
+                    break;
+                };
+                next += 1;
+                remaining = remaining.saturating_sub(size);
+            }
+            HistoryView::Work {
+                entries,
+                chat,
+                next_offset: (next < range.len())
+                    .then(|| u32::try_from(next).expect("工作段偏移可编码为游标")),
+            }
+        }
         HistoryViewTarget::Entry { id } => HistoryView::Entry {
             entry: entry(frozen, &id)?.clone(),
         },

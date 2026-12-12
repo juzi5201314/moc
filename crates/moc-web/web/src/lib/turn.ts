@@ -16,6 +16,7 @@ type PlanBlock = Extract<Block, { kind: "plan" }>;
 type StatusBlock = Extract<Block, { kind: "status" }>;
 
 export type Segment =
+  | { kind: "history-work"; id: string; block: Extract<Block, { kind: "history-work" }> }
   | { kind: "activity"; id: string; blocks: Block[] }
   | { kind: "text"; id: string; block: TextBlock }
   | { kind: "yield"; id: string; block: ToolBlock }
@@ -60,6 +61,10 @@ export type Turn = {
 };
 
 function pushSegment(turn: Turn, block: Block): void {
+  if (block.kind === "history-work") {
+    turn.segments.push({ kind: "history-work", id: block.id, block });
+    return;
+  }
   if (block.kind === "text") {
     if (!block.text.trim()) return;
     turn.segments.push({ kind: "text", id: block.id, block });
@@ -502,7 +507,7 @@ export function workParts(turn: Turn): TurnPart[] {
     run.segments.push(segment);
     if (segment.kind === "activity" || segment.kind === "job-notice") {
       run.blocks.push(...segment.blocks);
-    } else if (segment.kind === "compaction") {
+    } else if (segment.kind === "compaction" || segment.kind === "history-work") {
       run.blocks.push(segment.block);
     }
   }

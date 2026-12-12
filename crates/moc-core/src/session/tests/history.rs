@@ -1,6 +1,86 @@
 use super::*;
 
 #[tokio::test]
+async fn folded_work_keeps_messages_together_and_expands_separately() {
+    use moc_protocol::methods::{HistoryView, HistoryViewTarget};
+
+    let directory = tempfile::tempdir().unwrap();
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let info = create_plugin_state_session(&table).await;
+    for message in [
+        Message::user_text("上一轮"),
+        Message::assistant_text("上一轮回答"),
+        Message::user_text("提问"),
+        Message {
+            role: Role::Assistant,
+            content: moc_llm::message_content![
+                ContentPart::Text("中间说明".into()),
+                ContentPart::ToolCall(ToolCall::new("read-1", "read", "{}"))
+            ],
+        },
+        Message::tool_result("read-1", "隐藏结果".repeat(20_000), false),
+        Message {
+            role: Role::Assistant,
+            content: moc_llm::message_content![
+                ContentPart::Reasoning(moc_llm::ReasoningBlock::text("同条思考".repeat(10_000))),
+                ContentPart::Text("最终回答".into()),
+            ],
+        },
+    ] {
+        table
+            .append_message(&info.id, message, None, None)
+            .await
+            .unwrap();
+    }
+    let page = table
+        .load_pages_with_options(
+            &info.id,
+            LoadPageOptions {
+                before_entry_id: None,
+                max_entries: 2,
+                max_message_bytes: None,
+                redo_page: None,
+                plan_page: None,
+                full_messages: false,
+                chat_preview: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.entries[0].message.text(), "提问");
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries[1].message.text(), "最终回答");
+    assert!(serialized_bytes(&page) < 4096);
+    let work = &page.chat.as_ref().unwrap().folded_work[&page.entries[1].id];
+    assert!(work.has_text);
+    let HistoryView::Work {
+        entries,
+        chat,
+        next_offset,
+    } = table
+        .history_view(
+            &info.id,
+            HistoryViewTarget::Work {
+                first_id: work.first_id.clone(),
+                last_id: work.last_id.clone(),
+                offset: 0,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("预期工作段详情");
+    };
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].message.text(), "中间说明");
+    assert!(chat.deferred_entries.contains_key(&entries[1].id));
+    assert!(chat.deferred_entries.contains_key(&entries[2].id));
+    assert!(entries[2].message.text().is_empty(), "明细不重复最终回答");
+    assert_eq!(next_offset, None);
+}
+
+#[tokio::test]
 async fn compaction_display_survives_reload_and_pagination_without_entering_context() {
     let directory = tempfile::tempdir().expect("临时目录");
     let table = SessionTable::new(directory.path().join("sessions"), true);

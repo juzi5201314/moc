@@ -55,8 +55,10 @@ import {
   FullHistoryText,
   FullHistoryTool,
   HistoryReadStatus,
+  HistoryWorkContent,
   hasDeferredTool,
   readBodyText,
+  readWorkTexts,
   useHistoryEntry,
 } from "@/components/chat/history-content";
 import { HistoryLoader } from "@/components/chat/history-loader";
@@ -99,6 +101,7 @@ import {
 } from "@/lib/transcript-model";
 import {
   formatDuration,
+  groupTurns,
   pinnedSegment,
   type Segment,
   type Turn,
@@ -107,7 +110,7 @@ import {
   workParts,
 } from "@/lib/turn";
 import { cn } from "@/lib/utils";
-import type { ImageSource, PermissionRequestParams } from "@/protocol/types";
+import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
 import { approvePlan, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
@@ -211,14 +214,19 @@ function copyMessage(
   sessionId: string,
   blocks: readonly Extract<Block, { kind: "user" | "text" }>[],
   message: string,
+  work?: HistoryWork,
 ) {
-  if (blocks.every((block) => !block.history)) {
+  if (!work?.has_text && blocks.every((block) => !block.history)) {
     copy(blocks.map((block) => block.text).join("\n\n"), message);
     return;
   }
-  const text = Promise.all(blocks.map((block) => readBodyText(sessionId, block))).then((texts) =>
-    texts.join("\n\n"),
-  );
+  const text = (async () => {
+    const earlier = work?.has_text ? await readWorkTexts(sessionId, work) : [];
+    const texts = await Promise.all(
+      [...earlier, ...blocks].map((block) => readBodyText(sessionId, block)),
+    );
+    return texts.join("\n\n");
+  })();
   const writeText = () => text.then((value) => navigator.clipboard.writeText(value));
   // 全文要先异步读取；在点击的同步阶段就交出延迟内容的剪贴板项，Safari 才认这次用户操作。
   const written =
@@ -851,6 +859,8 @@ function TranscriptRows({
   }, [scrollRef, holdViewOnGrow]);
 
   const virtualItems = virtualizer.getVirtualItems();
+  const prefetch = Math.max(1600, 2 * (virtualizer.scrollRect?.height ?? FALLBACK_VIEWPORT_HEIGHT));
+  const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch;
 
   return (
     <ConversationContent
@@ -860,13 +870,17 @@ function TranscriptRows({
     >
       <ThreadViewport.Provider value={viewport}>
         <div style={{ height: totalSize, position: "relative" }}>
-          {/* 加载入口不参与虚拟行锚定，否则触顶分页会一直锚定它并连续加载所有旧页。 */}
-          {view.hasMore && (rows.length === 0 || virtualItems[0]?.index === 0) && (
+          {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
+          {view.hasMore && nearHistory && (
             <div
               className="absolute left-0 w-full"
               style={{ top: paddingStart - historyHeaderHeight }}
             >
-              <HistoryLoader sessionId={sessionId} loading={view.loadingOlder} />
+              <HistoryLoader
+                sessionId={sessionId}
+                loading={view.loadingOlder}
+                prefetch={prefetch}
+              />
             </div>
           )}
           {virtualItems.map((item) => (
@@ -1493,7 +1507,11 @@ function WorkFold({
         longList={
           children.length > FOLD_HEIGHT_LIMIT ||
           blocks.length > FOLD_HEIGHT_LIMIT ||
-          blocks.some((block) => block.kind === "tool" && childCount(block) > FOLD_HEIGHT_LIMIT)
+          blocks.some(
+            (block) =>
+              block.kind === "history-work" ||
+              (block.kind === "tool" && childCount(block) > FOLD_HEIGHT_LIMIT),
+          )
         }
         className={cn(
           "mt-1 ml-[7px] flex flex-col gap-2 border-l border-border-subtle pl-3",
@@ -1643,6 +1661,41 @@ function AssistantTurn({
 
   const renderSegment = (segment: Segment, animateInitial = false): ReactElement => {
     switch (segment.kind) {
+      case "history-work":
+        return (
+          <HistoryWorkContent
+            key={segment.id}
+            sessionId={context.sessionId}
+            work={segment.block.work}
+            render={(blocks) => {
+              const [expanded] = groupTurns([
+                ...(turn.user ? [turn.user] : []),
+                ...blocks,
+                ...(finalBlock ? [finalBlock] : []),
+                ...(turn.footer ? [turn.footer] : []),
+              ]);
+              const body = workParts(expanded).filter(
+                (part) => part.kind !== "text" || part.block !== finalBlock,
+              );
+              const items =
+                body.length === 1 && body[0].kind === "work"
+                  ? activityOf(body[0])
+                  : body.map((part) =>
+                      part.kind === "work" ? foldRun(part, true) : renderSegment(part),
+                    );
+              return (
+                <ThreadWindow
+                  scope={`history:${segment.id}`}
+                  items={items}
+                  rowKey={elementKey}
+                  estimate={elementEstimate}
+                  render={identityElement}
+                  gap={8}
+                />
+              );
+            }}
+          />
+        );
       case "activity":
         return (
           <ActivityGroup
@@ -1854,7 +1907,14 @@ function AssistantTurn({
             <IconButton
               label={t("th.copy_reply")}
               size="xs"
-              onClick={() => copyMessage(context.sessionId, turn.texts, t("th.copied_reply"))}
+              onClick={() =>
+                copyMessage(
+                  context.sessionId,
+                  turn.texts,
+                  t("th.copied_reply"),
+                  turn.activity.find((block) => block.kind === "history-work")?.work,
+                )
+              }
             >
               <CopyIcon />
             </IconButton>

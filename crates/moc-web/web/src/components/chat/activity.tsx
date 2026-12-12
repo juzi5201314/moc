@@ -96,7 +96,7 @@ import { historyChildBlock } from "@/lib/transcript-model";
 import { activitySnippet, isStreamingReasoning } from "@/lib/turn";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type { ImageSource, JobResult } from "@/protocol/types";
+import type { HistoryFileStat, ImageSource, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
 import { openFile, targetKey, useFiles } from "@/store/files";
 import { HISTORY_CHILD_ROWS, useHistoryView } from "@/store/history-view";
@@ -436,15 +436,19 @@ function ReasoningRow({
 
 type DiffTotal = { added: number; removed: number };
 
+function addFileStats(files: HistoryFileStat[], total: DiffTotal) {
+  for (const file of files) {
+    if (isSessionArtifactPath(file.path)) continue;
+    total.added += file.added;
+    total.removed += file.removed;
+  }
+}
+
 /** 把工具块自身真实工作区文件 diff（不含实时子调用与会话私有工件）及历史子调用统计的行数累加进 total。 */
 function addDiffTotals(tools: readonly ToolBlock[], total: DiffTotal): DiffTotal {
   for (const tool of tools) {
     for (const change of tool.historyChildren?.changes ?? []) {
-      for (const stat of change.files) {
-        if (isSessionArtifactPath(stat.path)) continue;
-        total.added += stat.added;
-        total.removed += stat.removed;
-      }
+      addFileStats(change.files, total);
     }
     for (const file of tool.diff?.files ?? []) {
       if (isSessionArtifactPath(file.path)) continue;
@@ -464,6 +468,10 @@ export function turnDiffTotal(blocks: readonly Block[]): DiffTotal {
     for (const tool of tools) visit(tool.children);
   };
   visit(blocks.filter((block): block is ToolBlock => block.kind === "tool"));
+  for (const block of blocks) {
+    if (block.kind !== "history-work") continue;
+    for (const change of block.work.changes ?? []) addFileStats(change.files, total);
+  }
   return total;
 }
 

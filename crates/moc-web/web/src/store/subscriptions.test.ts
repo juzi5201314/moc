@@ -42,7 +42,7 @@ vi.mock("./prefs", () => ({
 import { rpc } from "@/protocol/client";
 import { useBtw } from "./btw";
 import { useConnection } from "./connection";
-import { openSession, resyncSession } from "./lifecycle";
+import { loadOlder, openSession, resyncSession } from "./lifecycle";
 import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
 import { groupWorkspaces, useSessions } from "./sessions";
 import {
@@ -160,6 +160,60 @@ afterEach(() => {
 });
 
 describe("2.0 订阅同步与断线恢复", () => {
+  it("切回未变化的会话保留已补齐的轮次，快照更新后以新历史为准", async () => {
+    const session = makeSession("ses_long_turn");
+    const other = makeSession("ses_other");
+    let seq = 1;
+    vi.mocked(rpc.call).mockImplementation(async (method, params) => {
+      if (method === "session/attach") {
+        if ((params as { session_id: string }).session_id === other.id) {
+          return makeAttachResult(other);
+        }
+        const result = makeAttachResult(session, { seq });
+        if (result.snapshot.type !== "inline") throw new Error("缺少内联快照");
+        result.snapshot.snapshot.history = {
+          session,
+          entries: [
+            {
+              id: "reply",
+              at_ms: 2,
+              message: { role: "Assistant", content: [{ Text: `回复 ${seq}` }] },
+            },
+          ],
+          has_more: true,
+        };
+        return result;
+      }
+      if (method === "session/history") {
+        return {
+          type: "page",
+          page: {
+            entries: [
+              { id: "user", at_ms: 1, message: { role: "User", content: [{ Text: "提问" }] } },
+            ],
+            has_more: false,
+          },
+        };
+      }
+      return { plugins: [], servers: [] };
+    });
+    const view = () => useTranscript.getState().bySession[session.id];
+    await openSession(session.id);
+    await loadOlder(session.id);
+    const complete = view().blocks;
+    expect(complete[0].kind).toBe("user");
+    await openSession(other.id);
+    await openSession(session.id);
+    expect(view().blocks).toBe(complete);
+    expect(view().hasMore).toBe(false);
+    expect(view().beforeEntryId).toBe("user");
+    await openSession(other.id);
+    seq++;
+    await openSession(session.id);
+    expect(view().blocks[0]).toMatchObject({ kind: "text", text: "回复 2" });
+    expect(view().beforeEntryId).toBe("reply");
+  });
+
   it("忽略旧 subscription_id、旧 epoch 与重复 seq，出现 seq 缺口或 lagged 仅重同步目标会话", async () => {
     const resynced: string[] = [];
     setResyncHandler((sid) => resynced.push(sid));

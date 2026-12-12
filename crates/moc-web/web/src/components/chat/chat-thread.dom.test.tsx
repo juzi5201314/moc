@@ -577,19 +577,19 @@ function mockHistoryIntersection() {
       disconnect() {}
     },
   );
-  let intersect: () => void = () => {};
+  let intersect: (visible: boolean) => void = () => {};
   vi.stubGlobal(
     "IntersectionObserver",
     class {
       constructor(callback: IntersectionObserverCallback) {
-        intersect = () =>
-          callback([{ isIntersecting: true } as IntersectionObserverEntry], this as never);
+        intersect = (visible) =>
+          callback([{ isIntersecting: visible } as IntersectionObserverEntry], this as never);
       }
       observe() {}
       disconnect() {}
     },
   );
-  return () => intersect();
+  return (visible = true) => intersect(visible);
 }
 
 it("同一游标只自动加载一次，手动加载不受限，预取用尽后继续上滚能恢复", async () => {
@@ -638,6 +638,198 @@ it("同一游标只自动加载一次，手动加载不受限，预取用尽后�
   } finally {
     thread.unmount();
     load.mockRestore();
+  }
+});
+
+it("折叠工作段不占消息分页，展开才读取详情，翻页越过整段", async () => {
+  const intersect = mockHistoryIntersection();
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.hasMore = true;
+    view.beforeEntryId = "latest";
+    view.blocks = [{ kind: "user", id: "latest", text: "下一轮", atMs: 8000, images: [] }];
+  });
+  const change = {
+    tool_call_id: "edit",
+    name: "edit",
+    at_ms: 2000,
+    files: [{ path: "main.rs", added: 5, removed: 2 }],
+    target: { kind: "entry_diff", id: "result" },
+  };
+  const work = {
+    first_id: "start",
+    last_id: "reply",
+    at_ms: 1000,
+    has_text: false,
+    changes: [change],
+  };
+  const tool = { ToolCall: { id: "edit", name: "edit", arguments: '{"path":"main.rs"}' } };
+  const result = { ToolResult: { tool_call_id: "edit", content: "ok", is_error: false } };
+  const call = vi
+    .spyOn(rpc, "call")
+    .mockResolvedValueOnce({
+      type: "page",
+      page: {
+        entries: [
+          { id: "reply", at_ms: 6000, message: { role: "Assistant", content: [{ Text: "回答" }] } },
+        ],
+        chat: { folded_work: { reply: work } },
+        has_more: true,
+      },
+    })
+    .mockResolvedValueOnce({
+      type: "page",
+      page: {
+        entries: [
+          { id: "user", at_ms: 1000, message: { role: "User", content: [{ Text: "提问" }] } },
+        ],
+        has_more: false,
+      },
+    })
+    .mockResolvedValueOnce({
+      type: "view",
+      payload: {
+        kind: "work",
+        chat: {},
+        entries: [{ id: "start", at_ms: 2000, message: { role: "Assistant", content: [tool] } }],
+        next_offset: 1,
+      },
+    })
+    .mockResolvedValueOnce({
+      type: "view",
+      payload: {
+        kind: "work",
+        chat: {},
+        entries: [{ id: "result", at_ms: 3000, message: { role: "Tool", content: [result] } }],
+        next_offset: null,
+      },
+    });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    await act(async () => intersect());
+    await act(async () => intersect());
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenLastCalledWith("session/history", {
+      action: "open",
+      page: expect.objectContaining({ before_entry_id: "start" }),
+    });
+    expect(thread.getByText("提问")).toBeTruthy();
+    expect(thread.getByText("回答")).toBeTruthy();
+    expect(thread.queryByText("main.rs")).toBeNull();
+    expect(useTranscript.getState().bySession[info.id].diffs[0].historyDetail).toEqual({
+      kind: "entry_diff",
+      id: "result",
+    });
+    const button = thread.getByRole("button", { name: /Worked 5s/ });
+    expect(button.textContent).toContain("+5");
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(call).toHaveBeenLastCalledWith("session/history", {
+      action: "view",
+      session_id: info.id,
+      target: { kind: "work", first_id: "start", last_id: "reply", offset: 1 },
+    });
+    expect(thread.getByText("main.rs")).toBeTruthy();
+  } finally {
+    thread.unmount();
+  }
+});
+
+it("单轮折叠活动跨过四页时，一次触顶即可补齐提问，期间不逐页刷新 Worked", async () => {
+  const intersect = mockHistoryIntersection();
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.hasMore = true;
+    view.beforeEntryId = "reply";
+    view.blocks = [
+      { kind: "text", id: "answer", text: "原有回复" },
+      { kind: "footer", id: "end", atMs: 3600000, finishReason: "Stop" },
+    ];
+  });
+  const pages = Array.from({ length: 6 }, (_, i) => {
+    const id = `call-${Math.floor(i / 2)}`;
+    return {
+      id: `entry-${i}`,
+      at_ms: 3000000 - i * 1000,
+      message:
+        i % 2 === 0
+          ? { role: "Tool", content: [{ ToolResult: { tool_call_id: id, content: "结果" } }] }
+          : { role: "Assistant", content: [{ ToolCall: { id, name: "read", arguments: "{}" } }] },
+    };
+  });
+  const prompt = Promise.withResolvers<unknown>();
+  const call = vi.spyOn(rpc, "call");
+  for (const entry of pages) {
+    call.mockResolvedValueOnce({ type: "page", page: { entries: [entry], has_more: true } });
+  }
+  call.mockReturnValueOnce(prompt.promise);
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    const row = thread.getByText("原有回复").closest("[data-index]");
+    await act(async () => intersect());
+    expect(call).toHaveBeenCalledTimes(7);
+    expect(thread.getByRole("status")).toBeTruthy();
+    expect(thread.queryByText(/Worked/)).toBeNull();
+    await act(async () => {
+      prompt.resolve({
+        type: "page",
+        page: {
+          entries: [
+            { id: "user", at_ms: 0, message: { role: "User", content: [{ Text: "最初的提问" }] } },
+          ],
+          has_more: true,
+        },
+      });
+    });
+    expect(thread.getByText("最初的提问").closest("[data-index]")).toBe(row);
+    expect(thread.getByText(/Worked 1h 0m/)).toBeTruthy();
+    const { blocks, beforeEntryId } = useTranscript.getState().bySession[info.id];
+    expect(beforeEntryId).toBe("user");
+    expect(blocks.filter((block) => block.kind === "tool")).toMatchObject(
+      [2, 1, 0].map((i) => ({ toolCallId: `call-${i}`, name: "read", result: "结果" })),
+    );
+    expect(call).toHaveBeenCalledTimes(7);
+  } finally {
+    thread.unmount();
+  }
+});
+
+it("补读期间滚离顶部，保留已读页且不继续请求", async () => {
+  const intersect = mockHistoryIntersection();
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.hasMore = true;
+    view.beforeEntryId = "reply";
+    view.blocks = [{ kind: "text", id: "answer", text: "原有回复" }];
+  });
+  const response = Promise.withResolvers<unknown>();
+  const call = vi.spyOn(rpc, "call").mockReturnValue(response.promise);
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    await act(async () => intersect());
+    await act(async () => {
+      intersect(false);
+      response.resolve({
+        type: "page",
+        page: {
+          entries: [{ id: "hidden", at_ms: 2, message: { role: "Custom", content: [] } }],
+          has_more: true,
+        },
+      });
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(useTranscript.getState().bySession[info.id]).toMatchObject({
+      beforeEntryId: "hidden",
+      loadingOlder: false,
+      hasMore: true,
+    });
+  } finally {
+    thread.unmount();
   }
 });
 
@@ -693,6 +885,10 @@ it("顶部仍可见时随游标补读折叠页，加载中去重，失败后只�
       fireEvent.click(thread.getByRole("button", { name: /Retry/i }));
     });
     expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenLastCalledWith("session/history", {
+      action: "open",
+      page: expect.objectContaining({ before_entry_id: "hidden" }),
+    });
     expect(thread.getByText("提问")).toBeTruthy();
     expect(thread.queryByRole("status")).toBeNull();
     expect(thread.queryByRole("button", { name: /load older|retry/i })).toBeNull();
@@ -1889,9 +2085,13 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
     },
   );
   const ioObserve = vi.fn();
+  let historyMargin: string | undefined;
   vi.stubGlobal(
     "IntersectionObserver",
     class {
+      constructor(_: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        historyMargin = options?.rootMargin;
+      }
       observe = ioObserve;
       disconnect() {}
     },
@@ -1965,12 +2165,17 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
       fireEvent.scroll(scroller);
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
-    currentScrollTop = 3200;
+    currentScrollTop = 2300;
     await act(async () => {
       fireEvent.wheel(scroller, { deltaY: -120 });
       fireEvent.scroll(scroller);
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
+    // 向上滚动时，顶部入口要在第 0 轮进入渲染窗口前就开始观察。
+    expect(thread.queryByText("第 0 轮提问")).toBeNull();
+    expect(historyMargin).toBe("1600px 0px 0px 0px");
+    currentScrollTop = 3200;
+    fireEvent.scroll(scroller);
     // 浮动按钮的动画容器与正文滚动区分别占据独立层，正文的粘性标题不能越层遮挡按钮。
     const scrollButton = await thread.findByRole("button", { name: "Scroll to bottom" });
     expect(scroller.classList.contains("isolate")).toBe(true);

@@ -74,8 +74,38 @@ async function loadView(sessionId: string, target: HistoryViewTarget, signal: Ab
   }
 }
 
-async function fetchView(sessionId: string, target: HistoryViewTarget, signal: AbortSignal) {
+async function fetchView(
+  sessionId: string,
+  target: HistoryViewTarget,
+  signal: AbortSignal,
+  pending: Pending,
+) {
   let payload = await loadView(sessionId, target, signal);
+  if (target.kind === "work") {
+    if (payload.kind !== "work") throw new Error(t("hist.type_changed"));
+    // 分页只在展开或复制时发生，收起后没有其它读者就停止续读。按原序合并以配对跨页工具。
+    while (payload.next_offset != null) {
+      if (!pending.pinned && !pending.holders) throw aborted();
+      const offset = payload.next_offset;
+      const page = await loadView(sessionId, { ...target, offset }, signal);
+      if (page.kind !== "work" || (page.next_offset != null && page.next_offset <= offset)) {
+        throw new Error(t("hist.gap"));
+      }
+      payload.entries.push(...page.entries);
+      const chat = payload.chat;
+      for (const key of ["entry_changes", "deferred_entries", "result_stats"] as const) {
+        if (!page.chat[key]) continue;
+        chat[key] ??= {};
+        Object.assign(chat[key], page.chat[key]);
+      }
+      if (page.chat.child_groups) {
+        chat.child_groups ??= [];
+        chat.child_groups.push(...page.chat.child_groups);
+      }
+      payload.next_offset = page.next_offset;
+    }
+    return payload;
+  }
   if (target.kind !== "children" || payload.kind !== "children") return payload;
   const items: HistoryChildPreview[] = payload.items.slice();
   let next = payload.next_offset ?? null;
@@ -145,7 +175,7 @@ export async function readHistoryView(
       if (targetCache.pending.get(key) === entry) targetCache.pending.delete(key);
       return Promise.reject(aborted(interest));
     }
-    return fetchView(sessionId, target, signal);
+    return fetchView(sessionId, target, signal, entry);
   })
     .then((payload) => {
       signal.throwIfAborted();

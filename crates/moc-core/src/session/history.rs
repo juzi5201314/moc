@@ -26,8 +26,11 @@ use std::sync::Arc;
 
 mod preview;
 mod result_stat;
+mod work;
 
 use moc_protocol::methods::{ChatHistoryPreview, HistoryView, HistoryViewTarget};
+
+const MAX_PAGE_ENTRIES: usize = 128;
 
 /// 锁内 O(1) 冻结的分页引用快照：只克隆 `Arc` 句柄与小元数据，展开、截断与序列化全在锁外执行。
 pub(crate) struct FrozenPageRefs {
@@ -123,7 +126,6 @@ pub(crate) fn build_load_page_result(
     frozen: FrozenPageRefs,
     options: LoadPageOptions,
 ) -> Result<SessionLoadPageResult, CoreError> {
-    const MAX_PAGE_ENTRIES: usize = 128;
     const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
     const DEFAULT_MESSAGE_BYTES: usize = 64 * 1024;
     const DEFAULT_MESSAGE_BYTES_U32: u32 = 64 * 1024;
@@ -142,7 +144,7 @@ pub(crate) fn build_load_page_result(
     let limit = usize::try_from(options.max_entries)
         .unwrap_or(MAX_PAGE_ENTRIES)
         .clamp(usize::from(plan_page.is_none()), MAX_PAGE_ENTRIES);
-    let start = end.saturating_sub(limit);
+    let mut cursor = end;
     let budget = usize::try_from(
         options
             .max_message_bytes
@@ -150,7 +152,7 @@ pub(crate) fn build_load_page_result(
     )
     .unwrap_or(DEFAULT_MESSAGE_BYTES)
     .clamp(1024, MAX_MESSAGE_BYTES);
-    let mut entries = Vec::with_capacity(end - start);
+    let mut entries = Vec::with_capacity(end.min(limit));
     let mut content_truncated = false;
     // 预算计入 JSON 转义和条目元数据；单个超大旧条目保持完整附加信息。
     let mut full_children = Vec::new();
@@ -170,22 +172,36 @@ pub(crate) fn build_load_page_result(
             MAX_PAGE_BYTES
         }
     };
-    for entry in frozen.transcript[start..end].iter().rev() {
+    while cursor > 0 && entries.len() < limit {
         let remaining = history_budget.saturating_sub(page_bytes);
         if remaining == 0 {
             break;
         }
+        let index = cursor - 1;
+        let entry = &frozen.transcript[index];
+        if let Some(chat) = &mut chat {
+            // 以可见回复计数，折叠工作段只占摘要字节。翻页从整个工作段之前继续。
+            let mut projected = (**entry).clone();
+            let work = work::before_reply(&frozen, index, &mut projected);
+            let start = work.as_ref().map_or(index, |(start, _)| *start);
+            let Some(size) = preview::push_entry(
+                &frozen,
+                projected,
+                &mut seen_parents,
+                &mut entries,
+                chat,
+                work.map(|(_, summary)| summary),
+                remaining,
+            ) else {
+                break;
+            };
+            cursor = start;
+            page_bytes += size;
+            continue;
+        }
         let entry_budget = budget.min(remaining);
         let mut projected = (**entry).clone();
-        let mut groups = Vec::new();
-        let mut omitted = preview::EntryPreview::default();
-        let mut changes = Vec::new();
-        let truncated = if options.chat_preview {
-            omitted = preview::project_entry(&mut projected);
-            changes = preview::project_diff(&mut projected);
-            groups = preview::child_groups(&frozen, entry, &seen_parents);
-            false
-        } else if full_messages {
+        let truncated = if full_messages {
             false
         } else {
             let (message, mut truncated) = project_message(&entry.message, entry_budget);
@@ -202,22 +218,7 @@ pub(crate) fn build_load_page_result(
             truncated
         };
         let mut size = serialized_bytes(&projected).saturating_add(1);
-        if options.chat_preview {
-            size = size.saturating_add(serialized_bytes(&groups));
-            if !omitted.deferred.is_empty() {
-                size = size.saturating_add(
-                    serialized_bytes(&entry.id) + serialized_bytes(&omitted.deferred) + 2,
-                );
-            }
-            if !changes.is_empty() {
-                size = size
-                    .saturating_add(serialized_bytes(&entry.id) + serialized_bytes(&changes) + 2);
-            }
-            for (id, stat) in &omitted.stats {
-                size = size.saturating_add(serialized_bytes(id) + serialized_bytes(stat) + 2);
-            }
-        }
-        let children = if full_messages && !options.chat_preview {
+        let children = if full_messages {
             let ids = entry.message.content.tool_call_ids().collect();
             frozen.child_call_indices(&ids, usize::MAX)
         } else {
@@ -232,18 +233,7 @@ pub(crate) fn build_load_page_result(
             break;
         }
         content_truncated |= truncated;
-        if let Some(chat) = &mut chat {
-            if !omitted.deferred.is_empty() {
-                chat.deferred_entries
-                    .insert(entry.id.clone(), omitted.deferred);
-            }
-            if !changes.is_empty() {
-                chat.entry_changes.insert(entry.id.clone(), changes);
-            }
-            chat.result_stats.extend(omitted.stats);
-            seen_parents.extend(groups.iter().map(|group| group.parent_tool_call_id.clone()));
-            chat.child_groups.extend(groups);
-        }
+        cursor = index;
         page_bytes = page_bytes.saturating_add(size);
         full_children.extend(children);
         entries.push(projected);
@@ -285,7 +275,7 @@ pub(crate) fn build_load_page_result(
             })
             .collect()
     };
-    let has_more = start > 0 || entries.len() < end.saturating_sub(start);
+    let has_more = cursor > 0;
     let mut redo_has_more = false;
     let mut redo_tip_entry_id = None;
     let redo_entries = match frozen.rewind_tail.as_deref() {
