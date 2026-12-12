@@ -447,6 +447,7 @@ mod tests {
                         status,
                         duration_ms: None,
                         diff: None,
+                        display: None,
                     },
                 },
                 state.entries.last().unwrap().id().to_owned(),
@@ -558,6 +559,7 @@ mod tests {
                     status,
                     duration_ms: None,
                     diff: None,
+                    display: None,
                 },
             });
         }

@@ -342,6 +342,7 @@ fn backgrounded_outcome(ctx: &ToolCtx, job_id: &str, log: &JobLog, after: u64) -
         .unwrap_or_else(|error| (format!("[E_JOB_LOG] failed to read log: {error}"), false, 0));
     // 预览尾部即「模型已见」：游标推进到 seen，之后 job wait/output 只报新输出。
     ctx.jobs.mark_output_read(job_id, seen);
+    let tail = super::terminal::model_string(tail);
     let tail = if tail.trim().is_empty() {
         "(no output yet)".to_owned()
     } else if elided {

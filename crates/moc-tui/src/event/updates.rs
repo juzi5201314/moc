@@ -582,6 +582,8 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             duration_ms,
             diff,
             prompt_id: _,
+            // TUI 不解析 ANSI，直接展示清理后的结果。
+            display: _,
         } => app.finish_tool_block(ToolCallFinish {
             id: tool_call_id,
             name,

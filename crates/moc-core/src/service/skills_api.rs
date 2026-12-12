@@ -136,6 +136,7 @@ mod tests {
             status: ToolStatus::Completed,
             duration_ms: None,
             diff: None,
+            display: None,
         }];
         assert_eq!(
             loaded_names(&messages, &children),

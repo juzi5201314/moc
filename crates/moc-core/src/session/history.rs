@@ -188,8 +188,17 @@ pub(crate) fn build_load_page_result(
         } else if full_messages {
             false
         } else {
-            let (message, truncated) = project_message(&entry.message, entry_budget);
+            let (message, mut truncated) = project_message(&entry.message, entry_budget);
             projected.message = message;
+            if let Some(display) = projected
+                .tool
+                .as_mut()
+                .and_then(|tool| tool.display.as_mut())
+            {
+                let (preview, cropped) = truncate_text(display, entry_budget);
+                *display = preview;
+                truncated |= cropped;
+            }
             truncated
         };
         let mut size = serialized_bytes(&projected).saturating_add(1);
@@ -269,6 +278,10 @@ pub(crate) fn build_load_page_result(
                 status: call.status,
                 duration_ms: call.duration_ms,
                 diff: call.diff.clone(),
+                display: call
+                    .display
+                    .as_ref()
+                    .map(|display| truncate_text(display, child_budget).0),
             })
             .collect()
     };

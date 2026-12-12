@@ -40,6 +40,7 @@ async fn finish_committed_tool(
         status,
         duration_ms,
         diff,
+        display,
         end_turn,
         result: tool_result,
         ..
@@ -65,6 +66,7 @@ async fn finish_committed_tool(
         arguments: call.arguments.clone(),
         status,
         result: tool_result,
+        display,
         duration_ms: Some(duration_ms),
         diff,
     });

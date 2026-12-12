@@ -73,11 +73,12 @@ impl JobManager {
         let job = jobs
             .get_mut(id)
             .ok_or_else(|| ToolError::new("E_JOB_NOT_FOUND", format!("unknown job `{id}`")))?;
-        let (mut text, elided, seen) = job
+        let (text, elided, seen) = job
             .log
             .read_tail_and_seen(lines)
             .map_err(|error| ToolError::new("E_JOB_LOG", error.to_string()))?;
         job.read_cursor = seen;
+        let mut text = super::super::terminal::model_string(text);
         if elided {
             text.insert_str(
                 0,
@@ -170,7 +171,8 @@ impl JobManager {
                             Step::Pending(job.info())
                         } else {
                             job.read_cursor = next;
-                            let (mut text, omitted) = truncate_to_lines(text, tail_lines);
+                            let (text, omitted) = truncate_to_lines(text, tail_lines);
+                            let mut text = super::super::terminal::model_string(text);
                             text.push_str(&job.diagnostics);
                             Step::Done(job.info(), text, skipped + omitted, reason)
                         }
@@ -329,7 +331,7 @@ impl JobManager {
     }
 
     pub(crate) fn suppress_wake(&self, suppressed: bool) {
+
         self.wake_suppressed.store(suppressed, Ordering::Release);
     }
-
 }

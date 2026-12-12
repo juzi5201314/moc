@@ -85,6 +85,7 @@ async fn rewind_truncates_user_message_and_keeps_tool_history_complete() {
                 status: ToolStatus::Completed,
                 duration_ms: Some(1),
                 diff: None,
+                display: None,
             }),
             None,
         )

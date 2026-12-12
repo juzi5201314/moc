@@ -31,9 +31,13 @@ pub(super) struct EntryPreview {
 }
 
 /// 保留 part 顺序；省略的图片用不参与展示的 phase 占位，避免错配已落盘的 block id。
+///
+/// 工具的展示原文与对应的结果块按同一规则截断；任一被截断，该块就记为省略，详情里取全文。
 pub(super) fn project_entry(entry: &mut TranscriptEntry) -> EntryPreview {
     let mut projection = EntryPreview::default();
     let mut remaining = ENTRY_CONTENT_BYTES;
+    let bash = entry.bash.is_some();
+    let mut display = entry.tool.as_mut().and_then(|tool| tool.display.take());
     let message = &mut entry.message;
     let parts = message.content.with_parts(|parts| {
         let mut preview = Vec::with_capacity(parts.len());
@@ -45,7 +49,12 @@ pub(super) fn project_entry(entry: &mut TranscriptEntry) -> EntryPreview {
                         (ContentPart::Text(stub), false)
                     } else {
                         let limit = remaining.clamp(128, ENTRY_CONTENT_BYTES);
-                        let (text, changed) = truncate_text(text, limit);
+                        let (text, mut changed) = truncate_text(text, limit);
+                        if bash && let Some(display) = display.as_mut() {
+                            let (preview, cropped) = truncate_text(display, limit);
+                            *display = preview;
+                            changed |= cropped;
+                        }
                         (ContentPart::Text(text), changed)
                     }
                 }
@@ -65,7 +74,12 @@ pub(super) fn project_entry(entry: &mut TranscriptEntry) -> EntryPreview {
                     (ContentPart::ToolCall(call), true)
                 }
                 ContentPart::ToolResult(result) => {
-                    let (content, changed) = output_preview(&result.content);
+                    let (content, mut changed) = output_preview(&result.content);
+                    if let Some(display) = display.as_mut() {
+                        let (preview, cropped) = output_preview(display);
+                        *display = preview;
+                        changed |= cropped;
+                    }
                     if changed {
                         projection
                             .stats
@@ -97,6 +111,9 @@ pub(super) fn project_entry(entry: &mut TranscriptEntry) -> EntryPreview {
         preview
     });
     message.content = parts.into();
+    if let Some(tool) = entry.tool.as_mut() {
+        tool.display = display;
+    }
     projection
 }
 
@@ -265,7 +282,12 @@ fn diff_preview(diff: &ToolDiff) -> (ToolDiff, bool) {
 }
 
 fn child_preview(call: &TranscriptChildCall) -> HistoryChildPreview {
-    let (result, result_deferred) = output_preview(&call.result);
+    let (result, result_cropped) = output_preview(&call.result);
+    let (display, display_cropped) = call.display.as_deref().map_or((None, false), |display| {
+        let (preview, cropped) = output_preview(display);
+        (Some(preview), cropped)
+    });
+    let result_deferred = result_cropped || display_cropped;
     let arguments_deferred = call.arguments.len() > ARGUMENT_BYTES;
     let (diff, diff_deferred) = call.diff.as_ref().map_or((None, false), |diff| {
         let (preview, deferred) = diff_preview(diff);
@@ -285,6 +307,7 @@ fn child_preview(call: &TranscriptChildCall) -> HistoryChildPreview {
             status: call.status,
             duration_ms: call.duration_ms,
             diff,
+            display,
         },
         deferred: result_deferred || arguments_deferred || diff_deferred,
         stat: result_deferred.then(|| result_stat(&call.result)),

@@ -241,7 +241,7 @@ impl JobManager {
             (job.info(), notify_model, job.announce.clone())
         };
         if notify_model {
-            let last = log.live_tail(1, LIVE_TAIL_LINE_CHARS);
+            let last = super::super::terminal::model_string(log.live_tail(1, LIVE_TAIL_LINE_CHARS));
             let last = if last.is_empty() {
                 "(no output yet)".to_owned()
             } else {

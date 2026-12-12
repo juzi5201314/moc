@@ -245,6 +245,7 @@ mod tests {
                     status,
                     duration_ms: None,
                     diff: None,
+                    display: None,
                 }),
             ));
         }
@@ -264,6 +265,7 @@ mod tests {
             status: ToolStatus::Completed,
             duration_ms: None,
             diff: None,
+            display: None,
         }];
         let history = [
             CompactionInfo {

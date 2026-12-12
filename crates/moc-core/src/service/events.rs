@@ -1277,8 +1277,16 @@ fn estimate_update_bytes(update: &SessionUpdate) -> usize {
         },
         SessionUpdate::ToolStarted { arguments, .. } => BASE + arguments.len(),
         SessionUpdate::ToolFinished {
-            arguments, result, ..
-        } => BASE + arguments.len() + result.content.len() + result.images.len() * 4096,
+            arguments,
+            result,
+            display,
+            ..
+        } => {
+            BASE + arguments.len()
+                + result.content.len()
+                + display.as_ref().map_or(0, String::len)
+                + result.images.len() * 4096
+        }
         SessionUpdate::ToolPreview { preview, .. } => {
             let extra = preview
                 .calls

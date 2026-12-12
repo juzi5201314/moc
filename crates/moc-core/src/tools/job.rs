@@ -181,7 +181,7 @@ fn read_notice_tail(log: &JobLog) -> (&'static str, String) {
     } else {
         ""
     };
-    (elided, tail)
+    (elided, super::terminal::model_string(tail))
 }
 
 fn user_killed_notice(info: &JobInfo, log: &JobLog) -> String {

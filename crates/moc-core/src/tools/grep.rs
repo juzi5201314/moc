@@ -469,6 +469,12 @@ fn collect_resource_matches(
     }
     let matcher = build_matcher(args)?;
     let budget = match_budget(args, config);
+    // 任务日志是终端原始输出：在清理后的文本上匹配，行号与 read 一致。
+    let text = if crate::tools::terminal::is_job_log(uri) {
+        crate::tools::terminal::model_text(text)
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
     let lines: Vec<&str> = text.lines().collect();
     let mut matched = vec![false; lines.len()];
     let mut hits = Vec::new();

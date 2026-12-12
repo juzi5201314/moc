@@ -87,17 +87,20 @@ pub(super) async fn run(
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let artifacts = crate::resources::ArtifactStore::new(record.paths.clone());
     let mut is_error = outcome.is_error;
-    let content = match crate::tools::output::prepare(
+    let (content, display) = match crate::tools::output::prepare_with_meta(
         outcome.content,
         &config.tools.output,
         &artifacts,
     )
     .await
     {
-        Ok(content) => content,
+        Ok(prepared) => (prepared.content, prepared.display),
         Err(error) => {
             is_error = true;
-            t!("core.err.artifact_save_failed", error = error).into_owned()
+            (
+                t!("core.err.artifact_save_failed", error = error).into_owned(),
+                None,
+            )
         }
     };
     let status = outcome.status.unwrap_or(if is_error {
@@ -125,6 +128,7 @@ pub(super) async fn run(
                     status,
                     duration_ms: Some(duration_ms),
                     diff: None,
+                    display: display.clone(),
                 },
             },
         )
@@ -138,6 +142,7 @@ pub(super) async fn run(
         arguments,
         status,
         result: result.clone(),
+        display,
         duration_ms: Some(duration_ms),
         diff: None,
     });

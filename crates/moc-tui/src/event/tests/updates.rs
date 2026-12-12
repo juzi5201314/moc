@@ -260,6 +260,7 @@ fn tool_preview_promotes_in_place_and_cleans_only_unstarted_calls() {
             },
             duration_ms: Some(20),
             diff: None,
+            display: None,
         },
     );
     assert_eq!(app.blocks.len(), exec_start + 3);

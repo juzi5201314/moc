@@ -170,6 +170,7 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
             status,
             duration_ms,
             diff,
+            display: _,
         }) = tool
             && let Some(&index) = call_index.get(tool_call_id)
             && let Some(entry) = blocks.get_mut(index)
@@ -366,6 +367,7 @@ mod tests {
                     status: ToolStatus::Completed,
                     duration_ms: Some(12),
                     diff: Some(diff.clone()),
+                    display: None,
                 }),
             ),
         ];
@@ -411,6 +413,7 @@ mod tests {
             status: ToolStatus::Completed,
             duration_ms: Some(3),
             diff: Some(diff.clone()),
+            display: None,
         }];
         let blocks = blocks_from_entries_with_children(&entries, &children);
         assert_eq!(blocks.len(), 2);

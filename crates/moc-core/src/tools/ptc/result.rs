@@ -61,7 +61,8 @@ pub(super) async fn script_result(
             if bytes.len() > limit {
                 return Err(oversized(result));
             }
-            result.content = decode_result_bytes(&bytes);
+            // JS 与模型一样只拿终端输出的正文，控制序列会干扰匹配与拼接。
+            result.content = crate::tools::terminal::model_string(decode_result_bytes(&bytes));
         }
     }
     let bytes = serde_json::to_vec(&result).expect("结果可序列化");

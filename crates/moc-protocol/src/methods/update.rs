@@ -311,6 +311,9 @@ pub enum SessionUpdate {
         status: ToolStatus,
         /// 工具回灌给模型的结果原文。
         result: ToolResult,
+        /// 界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<String>,
         /// 执行耗时毫秒；`None` 表示不计时。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
@@ -763,6 +766,7 @@ mod tests {
 
                         images: Vec::new(),
                     },
+                    display: None,
                     duration_ms: None,
                     diff: None,
                 },
@@ -782,6 +786,7 @@ mod tests {
                         is_error: false,
                         images: Vec::new(),
                     },
+                    display: None,
                     duration_ms: Some(12),
                     diff: Some(ToolDiff {
                         files: vec![super::super::diff::ToolFileDiff {

@@ -519,6 +519,7 @@ mod tests {
             },
             duration_ms: None,
             diff: None,
+            display: None,
         }));
         let report = collector.report();
         assert_eq!(report.num_turns, 1);

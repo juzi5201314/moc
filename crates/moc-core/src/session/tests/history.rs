@@ -534,6 +534,7 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
             status: ToolStatus::Completed,
             duration_ms: Some(index),
             diff: None,
+            display: None,
         };
         table
             .append(&info.id, EntryPayload::ChildTool { call: call.clone() })

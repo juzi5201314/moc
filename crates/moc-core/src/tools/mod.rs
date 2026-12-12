@@ -24,6 +24,7 @@ pub mod plugin;
 pub mod ptc;
 pub mod read;
 pub mod report;
+pub(crate) mod terminal;
 pub mod todo;
 pub mod webfetch;
 pub mod write;

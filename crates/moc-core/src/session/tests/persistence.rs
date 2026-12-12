@@ -316,6 +316,7 @@ async fn session_lifecycle_persists_transcript_and_true_truncation() {
                     status: ToolStatus::Completed,
                     duration_ms: None,
                     diff: None,
+                    display: None,
                 },
             },
         )

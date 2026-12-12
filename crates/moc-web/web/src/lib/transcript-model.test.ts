@@ -630,7 +630,7 @@ describe("applyUpdate", () => {
     ]);
   });
 
-  it("手动 !命令的 tool_finished 回填 bash 块，不产生重复行", () => {
+  it("手动 !命令的 tool_finished 回填 bash 块（优先着色原文），不产生重复行", () => {
     const view = createView(INFO);
     applyUpdate(view, {
       type: "bash_started",
@@ -645,12 +645,13 @@ describe("applyUpdate", () => {
       arguments: '{"command":"ls -la","exclude_from_context":false}',
       status: "completed",
       result: { tool_call_id: "bash_1", content: "total 8", is_error: false },
+      display: "\u001b[1mtotal 8\u001b[0m",
       duration_ms: 5,
     });
     expect(view.blocks.map((block) => block.kind)).toEqual(["bash"]);
     const bash = view.blocks[0];
     expect(bash.kind === "bash" && bash.command).toBe("ls -la");
-    expect(bash.kind === "bash" && bash.output).toBe("total 8");
+    expect(bash.kind === "bash" && bash.output).toBe("\u001b[1mtotal 8\u001b[0m");
     expect(bash.kind === "bash" && bash.isError).toBe(false);
   });
 

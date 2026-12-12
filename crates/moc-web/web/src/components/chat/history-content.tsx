@@ -93,7 +93,7 @@ export function FullHistoryTool({
     return render({
       ...tool,
       arguments: call.arguments,
-      result: call.result,
+      result: call.display ?? call.result,
       resultStat: undefined,
       diff: call.diff ?? undefined,
     });
@@ -110,11 +110,12 @@ export function FullHistoryTool({
     ...tool,
     arguments: call && "ToolCall" in call ? call.ToolCall.arguments : tool.arguments,
     result:
-      result && "ToolResult" in result
+      output.entry?.tool?.display ??
+      (result && "ToolResult" in result
         ? result.ToolResult.content
         : output.entry
           ? messageText(output.entry.message)
-          : tool.result,
+          : tool.result),
     resultStat: output.entry ? undefined : tool.resultStat,
     images: result && "ToolResult" in result ? (result.ToolResult.images ?? []) : tool.images,
     diff: output.entry?.tool?.diff ?? tool.diff,

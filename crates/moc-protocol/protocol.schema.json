@@ -10132,6 +10132,13 @@
               ],
               "description": "文件变更的结构化 diff；仅 `edit` / `write` 成功时由 core 给出，\n授权弹窗与 transcript 的 diff 渲染都以此为准。"
             },
+            "display": {
+              "description": "界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "duration_ms": {
               "description": "执行耗时毫秒；`None` 表示不计时。",
               "format": "uint64",
@@ -11818,6 +11825,13 @@
           ],
           "description": "工具产出的结构化 diff；随 transcript 持久化，历史回放据此显示改动。"
         },
+        "display": {
+          "description": "界面展示用的结果原文（保留终端着色等控制序列）；模型看到的是消息里清理后的结果。\n`None` 表示两者相同。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "duration_ms": {
           "description": "执行耗时毫秒；`None` 表示不计时（拒绝、取消等）。",
           "format": "uint64",
@@ -12215,6 +12229,13 @@
             }
           ],
           "description": "edit/write 的结构化 diff；旧会话日志没有此字段。"
+        },
+        "display": {
+          "description": "界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "duration_ms": {
           "format": "uint64",

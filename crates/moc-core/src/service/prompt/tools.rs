@@ -21,6 +21,8 @@ struct CommittedTool {
     status: ToolStatus,
     duration_ms: u64,
     diff: Option<moc_protocol::methods::ToolDiff>,
+    /// 界面展示用的结果原文；`None` 表示与模型看到的结果相同。
+    display: Option<String>,
     end_turn: bool,
     /// 工具因等待的活跃子代理全部上游挂起而暂停本轮。
     suspend_turn: bool,
@@ -161,34 +163,38 @@ async fn commit_prepared(
     observation: Option<(u128, bool, bool)>,
     anchor_scope: Option<crate::hashline::store::AnchorRollbackGuard<'_>>,
 ) -> Result<CommittedTool, CoreError> {
-    let (mut content, revoked_anchors) = match crate::tools::output::prepare_outcome_with_meta(
-        &outcome,
-        &ctx.config.tools.output,
-        &ctx.artifact_store(),
-    )
-    .await
-    {
-        Ok(prepared) => {
-            // execute 输出被预算截断时，中段可能裁掉了嵌套 read/grep 展示的行；
-            // 撤回本次 execute 新增的编辑锚点，保证未完整送达模型的行不可被编辑。
-            let revoked = if prepared.truncated {
-                anchor_scope.map_or(0, crate::hashline::store::AnchorRollbackGuard::rollback)
-            } else {
-                0
-            };
-            (prepared.content, revoked)
-        }
-        Err(error) => {
-            let revoked =
-                anchor_scope.map_or(0, crate::hashline::store::AnchorRollbackGuard::rollback);
-            outcome.is_error = true;
-            outcome.error_code = Some("E_ARTIFACT".into());
-            (
-                format!("[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}"),
-                revoked,
-            )
-        }
-    };
+    let (mut content, revoked_anchors, mut display) =
+        match crate::tools::output::prepare_outcome_with_meta(
+            &outcome,
+            &ctx.config.tools.output,
+            &ctx.artifact_store(),
+        )
+        .await
+        {
+            Ok(prepared) => {
+                // execute 输出被预算截断时，中段可能裁掉了嵌套 read/grep 展示的行；
+                // 撤回本次 execute 新增的编辑锚点，保证未完整送达模型的行不可被编辑。
+                let revoked = if prepared.truncated {
+                    anchor_scope.map_or(0, crate::hashline::store::AnchorRollbackGuard::rollback)
+                } else {
+                    0
+                };
+                (prepared.content, revoked, prepared.display)
+            }
+            Err(error) => {
+                let revoked =
+                    anchor_scope.map_or(0, crate::hashline::store::AnchorRollbackGuard::rollback);
+                outcome.is_error = true;
+                outcome.error_code = Some("E_ARTIFACT".into());
+                (
+                    format!(
+                        "[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}"
+                    ),
+                    revoked,
+                    None,
+                )
+            }
+        };
     if revoked_anchors > 0 {
         ctx.anchors.flush().await.map_err(|error| {
             CoreError::Tool(format!(
@@ -196,7 +202,11 @@ async fn commit_prepared(
             ))
         })?;
         if outcome.error_code.as_deref() != Some("E_ARTIFACT") {
-            content.push_str("\n[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]");
+            let note = "\n[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]";
+            content.push_str(note);
+            if let Some(display) = &mut display {
+                display.push_str(note);
+            }
         }
     }
     let status = outcome.status.unwrap_or(if outcome.is_error {
@@ -225,6 +235,7 @@ async fn commit_prepared(
                 status,
                 duration_ms: Some(duration_ms),
                 diff: outcome.diff.clone(),
+                display: display.clone(),
             }),
             finish_reason,
         )
@@ -234,6 +245,7 @@ async fn commit_prepared(
         status,
         duration_ms,
         diff: outcome.diff,
+        display,
         end_turn: outcome.control == ToolControl::EndTurn,
         suspend_turn,
         observation,
@@ -999,6 +1011,7 @@ pub(super) async fn persist_tool_result_with_images(
                 status,
                 duration_ms: Some(duration_ms),
                 diff: None,
+                display: None,
             }),
             None,
         )

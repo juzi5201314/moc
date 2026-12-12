@@ -20,6 +20,9 @@ pub struct TranscriptChildCall {
     /// edit/write 的结构化 diff；旧会话日志没有此字段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<ToolDiff>,
+    /// 界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
 }
 
 /// 一条运行时提醒里的一条目。
@@ -219,6 +222,10 @@ pub struct ToolExecution {
     /// 工具产出的结构化 diff；随 transcript 持久化，历史回放据此显示改动。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<ToolDiff>,
+    /// 界面展示用的结果原文（保留终端着色等控制序列）；模型看到的是消息里清理后的结果。
+    /// `None` 表示两者相同。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
 }
 
 /// 工具执行终态。

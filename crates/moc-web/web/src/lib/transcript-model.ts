@@ -753,7 +753,8 @@ export function entriesToBlocks(
         toolCallId: entry.tool?.tool_call_id,
         command: entry.bash.command,
         excludeFromContext: entry.bash.exclude_from_context || undefined,
-        output: messageText(message) || toolResultText(message),
+        // 终端输出的着色原文在 tool.display；消息里是交给模型的清理版。
+        output: entry.tool?.display ?? (messageText(message) || toolResultText(message)),
         status,
         isError:
           status !== undefined ? status !== "completed" && status !== "cancelled" : undefined,
@@ -944,7 +945,9 @@ export function entriesToBlocks(
             block.orphanResult = true;
             blocks.push(block);
           }
-          block.result = result.content;
+          block.result =
+            (entry.tool?.tool_call_id === result.tool_call_id ? entry.tool.display : undefined) ??
+            result.content;
           if (history || changes) block.historyResult = entry.id;
           block.resultStat = chat?.result_stats?.[result.tool_call_id];
           block.isError = result.is_error;
@@ -989,7 +992,7 @@ export function entriesToBlocks(
     const parent = tools.get(child.parent_tool_call_id);
     if (!parent) continue;
     const block = newTool(nextId(), child.id, child.name, child.arguments, parent.atMs);
-    block.result = child.result;
+    block.result = child.display ?? child.result;
     block.status = child.status;
     block.isError = child.status === "error";
     block.durationMs = child.duration_ms ?? undefined;
@@ -1039,7 +1042,7 @@ export function historyChildBlock(parent: ToolBlock, item: HistoryChildPreview):
     call.arguments,
     parent.atMs,
   );
-  block.result = call.result;
+  block.result = call.display ?? call.result;
   block.status = call.status;
   block.isError = call.status === "error";
   block.durationMs = call.duration_ms ?? undefined;
@@ -1984,7 +1987,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           }
         }
         if (bash?.kind === "bash") {
-          bash.output = update.result.content;
+          bash.output = update.display ?? update.result.content;
           if (!bash.job || jobActive(bash.job)) {
             bash.status = update.status;
             bash.isError = update.status === "cancelled" ? false : update.result.is_error;
@@ -2016,7 +2019,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       block.preview = undefined;
       block.planned = undefined;
       pruneToolPlannedChildren(block);
-      block.result = update.result.content;
+      block.result = update.display ?? update.result.content;
       block.images = update.result.images ?? [];
       block.awaitingPermission = false;
       // 后台/前台进程若已先落终态，迟到的 tool_finished 不能把已停止或异常状态覆写回去。

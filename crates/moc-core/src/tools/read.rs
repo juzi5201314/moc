@@ -129,8 +129,14 @@ impl Tool for ReadTool {
                 None => {}
             }
             let max_bytes = ctx.config.tools.output.max_file_bytes;
-            let snapshot =
+            let mut snapshot =
                 read_snapshot(&path, max_bytes).map_err(|error| map_read_error(&display, error))?;
+            if super::terminal::is_job_log(&display) {
+                // 任务日志是终端原始输出：按清理后的文本分行，`\r` 覆盖的进度只留最后一帧。
+                snapshot.lines = crate::hashline::served::split_file_lines(
+                    &super::terminal::model_text(&String::from_utf8_lossy(&snapshot.bytes)),
+                );
+            }
             let limit = args
                 .limit
                 .unwrap_or(ctx.config.tools.read.default_limit)

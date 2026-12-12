@@ -364,6 +364,7 @@ fn transcript(session_id: &str) -> Vec<TranscriptEntry> {
                 status: ToolStatus::Completed,
                 duration_ms: Some(12),
                 diff: None,
+                display: None,
             }),
             bash: None,
             agent: None,
@@ -512,6 +513,7 @@ impl ScriptedService {
                 },
                 duration_ms: Some(12),
                 diff: None,
+                display: None,
             },
         )
         .await?;

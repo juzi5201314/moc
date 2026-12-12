@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 26b635faf72a76c8
+// schema sha256: 51f1ce6a50e3e36c
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1170,6 +1170,10 @@ export type SessionUpdate =
        * 授权弹窗与 transcript 的 diff 渲染都以此为准。
        */
       diff?: ToolDiff | null;
+      /**
+       * 界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。
+       */
+      display?: string | null;
       /**
        * 执行耗时毫秒；`None` 表示不计时。
        */
@@ -3587,6 +3591,10 @@ export interface TranscriptChildCall {
    * edit/write 的结构化 diff；旧会话日志没有此字段。
    */
   diff?: ToolDiff | null;
+  /**
+   * 界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。
+   */
+  display?: string | null;
   duration_ms?: number | null;
   id: string;
   name: string;
@@ -3640,6 +3648,10 @@ export interface TranscriptChildCall1 {
    * edit/write 的结构化 diff；旧会话日志没有此字段。
    */
   diff?: ToolDiff | null;
+  /**
+   * 界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。
+   */
+  display?: string | null;
   duration_ms?: number | null;
   id: string;
   name: string;
@@ -3862,6 +3874,11 @@ export interface ToolExecution {
    * 工具产出的结构化 diff；随 transcript 持久化，历史回放据此显示改动。
    */
   diff?: ToolDiff | null;
+  /**
+   * 界面展示用的结果原文（保留终端着色等控制序列）；模型看到的是消息里清理后的结果。
+   * `None` 表示两者相同。
+   */
+  display?: string | null;
   /**
    * 执行耗时毫秒；`None` 表示不计时（拒绝、取消等）。
    */
@@ -7113,6 +7130,10 @@ export interface SessionUpdateParams {
          * 授权弹窗与 transcript 的 diff 渲染都以此为准。
          */
         diff?: ToolDiff | null;
+        /**
+         * 界面展示用的结果原文（保留终端着色等控制序列）；`None` 表示与 `result` 相同。
+         */
+        display?: string | null;
         /**
          * 执行耗时毫秒；`None` 表示不计时。
          */

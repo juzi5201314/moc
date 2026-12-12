@@ -177,6 +177,7 @@ fn out_of_order_tool_results_project_in_call_order() {
                     status: moc_protocol::ToolStatus::Completed,
                     duration_ms: None,
                     diff: None,
+                    display: None,
                 },
             },
             partial.last_entry_id.clone(),

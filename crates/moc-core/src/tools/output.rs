@@ -21,7 +21,8 @@ pub enum ToolOutput {
     Text(String),
     /// 已按工具自身预算截好的文本（read 的分页）：跳过共享输出预算的归档预览，原样交付模型。
     Verbatim(String),
-    /// 已写入文件的流式输出；`suffix` 是附在后面、不属于原始日志的说明，例如退出状态。
+    /// 命令写入文件的终端输出：模型看剥离控制序列后的文本，界面另得保留着色的原文；
+    /// `suffix` 是附在后面、不属于原始日志的说明，例如退出状态。
     File {
         path: PathBuf,
         suffix: String,
@@ -49,20 +50,12 @@ impl From<&str> for ToolOutput {
 pub(crate) struct PreparedOutput {
     pub content: String,
     pub truncated: bool,
+    /// 界面展示用的原文；只有终端输出清理掉了控制序列时才有值。
+    pub display: Option<String>,
 }
 
 /// 只在交给模型展示时格式化结构化数据；工具执行和 JS 读到的仍是原始值。
-pub(crate) async fn prepare_outcome(
-    outcome: &crate::tools::ToolOutcome,
-    config: &OutputConfig,
-    artifacts: &ArtifactStore,
-) -> Result<String, OutputError> {
-    Ok(prepare_outcome_with_meta(outcome, config, artifacts)
-        .await?
-        .content)
-}
-
-/// 同 [`prepare_outcome`]，同时精确报告输出是否被共享预算截断，供 `execute` 撤销未送达锚点。
+/// 同时精确报告输出是否被共享预算截断，供 `execute` 撤销未送达锚点。
 pub(crate) async fn prepare_outcome_with_meta(
     outcome: &crate::tools::ToolOutcome,
     config: &OutputConfig,
@@ -72,6 +65,7 @@ pub(crate) async fn prepare_outcome_with_meta(
         return Ok(PreparedOutput {
             content: text.clone(),
             truncated: false,
+            display: None,
         });
     }
     if matches!(outcome.content, ToolOutput::Excerpt { .. }) {
@@ -104,14 +98,6 @@ pub(crate) async fn prepare_outcome_with_meta(
 }
 
 /// 在持久化和发给模型之前调用；只处理文本，不改动错误、图片、diff 和提示控制。
-pub(crate) async fn prepare(
-    output: ToolOutput,
-    config: &OutputConfig,
-    artifacts: &ArtifactStore,
-) -> Result<String, OutputError> {
-    Ok(prepare_with_meta(output, config, artifacts).await?.content)
-}
-
 pub(crate) async fn prepare_with_meta(
     output: ToolOutput,
     config: &OutputConfig,
@@ -123,25 +109,32 @@ pub(crate) async fn prepare_with_meta(
                 return Ok(PreparedOutput {
                     content: text,
                     truncated: false,
+                    display: None,
                 });
             }
             let uri = artifacts.archive_text(&text).await?;
             Ok(PreparedOutput {
                 content: preview(&text, config, &uri),
                 truncated: true,
+                display: None,
             })
         }
         ToolOutput::Verbatim(text) => Ok(PreparedOutput {
             content: text,
             truncated: false,
+            display: None,
         }),
         ToolOutput::File { path, suffix } => {
             let uri = artifacts.uri_for_path(&path)?;
             let mut prepared = preview_file(&path, config, &uri).await?;
             if prepared.content.is_empty() {
                 prepared.content.push_str("(no output)");
+                prepared.display = None;
             }
             prepared.content.push_str(&suffix);
+            if let Some(display) = &mut prepared.display {
+                display.push_str(&suffix);
+            }
             Ok(prepared)
         }
         ToolOutput::Excerpt { text, path } => {
@@ -149,12 +142,14 @@ pub(crate) async fn prepare_with_meta(
                 Ok(PreparedOutput {
                     content: text,
                     truncated: false,
+                    display: None,
                 })
             } else {
                 let uri = artifacts.uri_for_path(&path)?;
                 Ok(PreparedOutput {
                     content: preview(&text, config, &uri),
                     truncated: true,
+                    display: None,
                 })
             }
         }
@@ -183,6 +178,10 @@ fn preview(text: &str, config: &OutputConfig, uri: &str) -> String {
     )
 }
 
+/// 整份读入、先清理再截断的终端日志上限（共享预算的倍数）：控制序列常占终端输出一半以上，
+/// 先清理模型才能拿到满预算的正文；更大的日志只读头尾两段。
+const TERMINAL_CLEAN_FACTOR: u64 = 4;
+
 async fn preview_file(
     path: &Path,
     config: &OutputConfig,
@@ -190,13 +189,14 @@ async fn preview_file(
 ) -> std::io::Result<PreparedOutput> {
     let mut file = tokio::fs::File::open(path).await?;
     let length = file.metadata().await?.len();
-    if length <= budget(config) as u64 {
+    if length <= (budget(config) as u64).saturating_mul(TERMINAL_CLEAN_FACTOR) {
         let mut bytes = Vec::with_capacity(length as usize);
         file.take(length).read_to_end(&mut bytes).await?;
-        return Ok(PreparedOutput {
-            content: String::from_utf8_lossy(&bytes).into_owned(),
-            truncated: false,
-        });
+        return Ok(terminal_preview(
+            &String::from_utf8_lossy(&bytes),
+            config,
+            uri,
+        ));
     }
     let mut head = vec![0; config.head_bytes];
     file.read_exact(&mut head).await?;
@@ -212,15 +212,40 @@ async fn preview_file(
     file.read_exact(&mut tail).await?;
     let skipped = tail.iter().take_while(|byte| **byte & 0xc0 == 0x80).count();
     let tail = &tail[skipped..];
+    let omitted = length - head.len() as u64 - tail.len() as u64;
+    let (head, tail) = (
+        String::from_utf8_lossy(&head),
+        String::from_utf8_lossy(tail),
+    );
+    let (clean_head, clean_tail) = (
+        crate::tools::terminal::model_text(&head),
+        crate::tools::terminal::model_text(&tail),
+    );
+    let display = (*clean_head != *head || *clean_tail != *tail)
+        .then(|| render_preview(&head, &tail, omitted, uri));
     Ok(PreparedOutput {
-        content: render_preview(
-            &String::from_utf8_lossy(&head),
-            &String::from_utf8_lossy(tail),
-            length - head.len() as u64 - tail.len() as u64,
-            uri,
-        ),
+        content: render_preview(&clean_head, &clean_tail, omitted, uri),
         truncated: true,
+        display,
     })
+}
+
+/// 终端输出的两种视图：模型拿清理后的文本（超预算再截断），界面拿同一范围的原文。
+fn terminal_preview(raw: &str, config: &OutputConfig, uri: &str) -> PreparedOutput {
+    let clean = crate::tools::terminal::model_text(raw);
+    let truncated = clean.len() > budget(config);
+    let view = |text: &str| {
+        if truncated {
+            preview(text, config, uri)
+        } else {
+            text.to_owned()
+        }
+    };
+    PreparedOutput {
+        content: view(&clean),
+        truncated,
+        display: (*clean != *raw).then(|| view(raw)),
+    }
 }
 
 fn render_preview(head: &str, tail: &str, omitted: impl std::fmt::Display, uri: &str) -> String {
@@ -236,6 +261,14 @@ mod tests {
 
     fn paths(root: &Path) -> SessionPaths {
         SessionPaths::new(root.join("session.jsonl"), root.join("session"))
+    }
+
+    async fn prepare(
+        output: ToolOutput,
+        config: &OutputConfig,
+        artifacts: &ArtifactStore,
+    ) -> Result<String, OutputError> {
+        Ok(prepare_with_meta(output, config, artifacts).await?.content)
     }
 
     #[tokio::test]
@@ -330,5 +363,39 @@ mod tests {
         assert!(!paths.outputs().exists(), "已有输出不再复制归档");
         assert!(!paths.artifacts().exists(), "已有输出不应写入 artifacts/");
         assert_eq!(tokio::fs::read_to_string(path).await.expect("原日志"), text);
+    }
+
+    #[tokio::test]
+    async fn terminal_log_is_cleaned_for_model_and_kept_raw_for_display() {
+        let root = tempfile::tempdir().expect("临时目录");
+        let paths = paths(root.path());
+        tokio::fs::create_dir_all(paths.jobs())
+            .await
+            .expect("job 目录");
+        let path = paths.jobs().join("job.log");
+        // 原文超出 14 字节预算，清理后的正文装得下：先清理再截断，模型拿到全文。
+        let raw = "\x1b[32m✓\x1b[39m ok\r\n\x1b[31mFAIL\x1b[39m\r\n";
+        tokio::fs::write(&path, raw).await.expect("日志");
+        let config = OutputConfig {
+            head_bytes: 7,
+            tail_bytes: 7,
+            ..Default::default()
+        };
+        let prepared = prepare_with_meta(
+            ToolOutput::File {
+                path,
+                suffix: "\n(exit 1)".into(),
+            },
+            &config,
+            &ArtifactStore::new(paths),
+        )
+        .await
+        .expect("日志交付");
+        assert_eq!(prepared.content, "✓ ok\nFAIL\n\n(exit 1)");
+        assert!(!prepared.truncated);
+        assert_eq!(
+            prepared.display.as_deref(),
+            Some(format!("{raw}\n(exit 1)").as_str())
+        );
     }
 }

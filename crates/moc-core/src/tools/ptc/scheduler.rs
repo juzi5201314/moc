@@ -142,18 +142,18 @@ async fn perform(
                 .await
                 .unwrap_or_else(|err| ToolOutcome::failure("E_TOOL", err.to_string()))
         };
-        let content = match crate::tools::output::prepare_outcome(
+        let (content, display) = match crate::tools::output::prepare_outcome_with_meta(
             &outcome,
             &ctx.config.tools.output,
             &ctx.artifact_store(),
         )
         .await
         {
-            Ok(content) => content,
+            Ok(prepared) => (prepared.content, prepared.display),
             Err(err) => {
                 outcome.is_error = true;
                 outcome.error_code = Some("E_ARTIFACT".into());
-                format!("[E_ARTIFACT] {err}")
+                (format!("[E_ARTIFACT] {err}"), None)
             }
         };
         let duration_ms = Some(started.elapsed().as_millis() as u64);
@@ -172,6 +172,7 @@ async fn perform(
                         status,
                         duration_ms,
                         diff: outcome.diff.clone(),
+                        display: display.clone(),
                     },
                 },
             )
@@ -189,6 +190,7 @@ async fn perform(
                 is_error: outcome.is_error,
                 images: outcome.images.clone(),
             },
+            display,
             duration_ms,
             diff: outcome.diff.clone(),
         });

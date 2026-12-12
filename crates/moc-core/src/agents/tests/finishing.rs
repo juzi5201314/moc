@@ -437,6 +437,7 @@ async fn terminal_results_include_recorded_file_changes() {
                             status: ToolStatus::Completed,
                             duration_ms: None,
                             diff: Some(diff),
+                            display: None,
                         },
                     },
                 )
