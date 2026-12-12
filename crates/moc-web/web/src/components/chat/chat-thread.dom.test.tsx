@@ -7,10 +7,12 @@ import { applyUpdate, createView, entriesToBlocks } from "@/lib/transcript-model
 import { rpc } from "@/protocol/client";
 import type { JobInfo, SessionInfo, TranscriptEntry } from "@/protocol/types";
 import * as actions from "@/store/actions";
+import { useConnection } from "@/store/connection";
 import * as fileActions from "@/store/files";
 import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
 import { useSessions } from "@/store/sessions";
+import { useSubscriptions } from "@/store/subscriptions";
 import {
   getThreadScroll,
   resolveInitialScrollOffset,
@@ -1926,6 +1928,8 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
     bySession: { [longInfo.id]: longView, [otherInfo.id]: otherView },
   });
 
+  const previousStatus = useConnection.getState().status;
+  useConnection.setState({ status: "online" });
   const thread = render(
     <TooltipProvider>
       <ChatThread sessionId={longInfo.id} />
@@ -2005,6 +2009,10 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
     expect(afterOffset - beforeOffset).toBe(2 * (240 + 32));
 
     // 2. 切回长会话：直接恢复到上次停住的阅读偏移，不被强行滚回底部。
+    useTranscript.getState().mutate(longInfo.id, (view) => {
+      view.running = true;
+    });
+    useSubscriptions.setState({ syncing: { [longInfo.id]: true } });
     thread.rerender(
       <TooltipProvider>
         <ChatThread sessionId={longInfo.id} />
@@ -2017,6 +2025,8 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
     if (!restoredScroller) throw new Error("missing restored scroller");
     expect(restoredScroller.scrollTop).toBe(saved.offset);
     expect(thread.queryByText("第 19 轮回答")).toBeNull();
+    act(() => useSubscriptions.setState({ syncing: {} }));
+    expect(restoredScroller.scrollTop).toBe(saved.offset);
 
     // 3. 滚回最底部再切走切回：恢复为贴底态并首帧直接呈现在末尾。
     let bottomScrollTop = 6600;
@@ -2042,6 +2052,9 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
       </TooltipProvider>,
     );
     expect(getThreadScroll(longInfo.id, false)?.atBottom).toBe(true);
+    expect(
+      getThreadScroll(longInfo.id, false)?.measurements.some((item) => item.key === "turn:u-19"),
+    ).toBe(false);
 
     thread.rerender(
       <TooltipProvider>
@@ -2050,8 +2063,43 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
     );
     expect(thread.getByText("第 19 轮回答")).toBeTruthy();
     expect(thread.queryByText("第 0 轮提问")).toBeNull();
+
+    // 4. 切回时仍在等 attach；旧的末尾不可见，迟到的工作快照直接从新末尾挂载。
+    thread.rerender(
+      <TooltipProvider>
+        <ChatThread sessionId={otherInfo.id} />
+      </TooltipProvider>,
+    );
+    useSubscriptions.setState({ syncing: { [longInfo.id]: true } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    thread.rerender(
+      <TooltipProvider>
+        <ChatThread sessionId={longInfo.id} />
+      </TooltipProvider>,
+    );
+    act(() => vi.advanceTimersByTime(650));
+    expect(thread.queryByText("第 19 轮回答")).toBeNull();
+    act(() => {
+      useTranscript.getState().mutate(longInfo.id, (view) => {
+        for (let i = 20; i < 100; i++) {
+          view.blocks.push({
+            kind: "user",
+            id: `u-${i}`,
+            text: `第 ${i} 轮提问`,
+            images: [],
+            atMs: i,
+          });
+          view.blocks.push({ kind: "text", id: `a-${i}`, text: `第 ${i} 轮回答` });
+        }
+      });
+      useSubscriptions.setState({ syncing: {} });
+    });
+    expect(thread.getByText("第 99 轮回答")).toBeTruthy();
+    expect(thread.queryByText("第 19 轮回答")).toBeNull();
   } finally {
     thread.unmount();
+    useSubscriptions.setState({ syncing: {} });
+    useConnection.setState({ status: previousStatus });
     if (origOffsetHeight) {
       Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
     } else {
@@ -2061,7 +2109,7 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
     useTranscript.getState().drop(otherInfo.id);
   }
 
-  // 4. drop 后清理会话滚动快照，不遗留内存。
+  // 5. drop 后清理会话滚动快照，不遗留内存。
   expect(getThreadScroll(longInfo.id, false)).toBeUndefined();
 });
 

@@ -69,6 +69,7 @@ import { ThreadViewport, ThreadWindow, useThreadRowState } from "@/components/ch
 import { CopyButton } from "@/components/chat/tool-views";
 import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
+import { useDelayedFlag } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
 import {
   AlertDialog,
@@ -109,10 +110,12 @@ import { cn } from "@/lib/utils";
 import type { ImageSource, PermissionRequestParams } from "@/protocol/types";
 import { approvePlan, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
+import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
 import { redo, rewind } from "@/store/lifecycle";
 import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { usePrefs } from "@/store/prefs";
+import { useSubscriptions } from "@/store/subscriptions";
 import {
   FALLBACK_VIEWPORT_HEIGHT,
   getThreadScroll,
@@ -486,7 +489,17 @@ function SessionConversation({
     getThreadScroll(sessionId, compact),
   );
   const startAtBottom = !initialSnapshot || initialSnapshot.atBottom;
-  const [settled, setSettled] = useState(!startAtBottom);
+  // 切回运行中的会话时，缓存末尾可能已经过时。只在本次挂载等首个快照，
+  // 避免以旧高度启动虚拟器；固定阅读位置和已挂载后的重同步仍保留原视图。
+  const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
+  const online = useConnection((state) => state.status === "online");
+  const [waiting, setWaiting] = useState(() =>
+    Boolean(initialSnapshot?.atBottom && context.running && syncing && online),
+  );
+  if (waiting && (!syncing || !online)) setWaiting(false);
+  const showSpinner = useDelayedFlag(waiting);
+  const settled =
+    useDelayedFlag(startAtBottom && !waiting, INITIAL_SCROLL_SETTLE_MS) || !startAtBottom;
   const tailTurnId = turnIds[turnIds.length - 1];
   const [initialTail] = useState(() => ({ tailTurnId, permCount: permissions.length }));
   const reducedMotion = useReducedMotion();
@@ -498,11 +511,15 @@ function SessionConversation({
       tailTurnId !== initialTail.tailTurnId ||
       permissions.length > initialTail.permCount);
 
-  useEffect(() => {
-    if (settled) return;
-    const timer = window.setTimeout(() => setSettled(true), INITIAL_SCROLL_SETTLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [settled]);
+  if (waiting) {
+    return (
+      <div className="flex flex-1 items-center justify-center" aria-busy="true">
+        {showSpinner && (
+          <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
+        )}
+      </div>
+    );
+  }
 
   return (
     <Conversation
@@ -759,6 +776,12 @@ function TranscriptRows({
           return nextKey === item.key ? item : { ...item, key: nextKey };
         })
       : snapshotMeasurements;
+    // 运行中的末轮会在离开期间增高。贴底返回时让虚拟器同步实测它，不等下一帧的 ResizeObserver。
+    if (atBottom && context.running && lastDialogueTurnId) {
+      const key = `turn:${lastDialogueTurnId}`;
+      const index = measurements.findLastIndex((item) => item.key === key);
+      if (index >= 0) measurements.splice(index, 1);
+    }
     const rawAnchorKey = anchor ? String(anchor.key) : undefined;
     saveThreadScroll(sessionId, compact, {
       atBottom,
