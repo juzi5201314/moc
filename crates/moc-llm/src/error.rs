@@ -8,7 +8,11 @@ use std::time::Duration;
 
 use moc_i18n::t;
 
+mod request;
 mod status;
+
+pub use request::RequestStage;
+pub(crate) use request::{RequestContext, redact_urls};
 
 /// 统一错误类型。
 ///
@@ -142,6 +146,31 @@ impl LlmError {
         self.api_error().and_then(|api| api.retry_after)
     }
 
+    pub(crate) fn with_inference_url(self, cfg: &crate::LlmConfig, url: &str) -> Self {
+        match reqwest::Url::parse(url) {
+            Ok(url) => self.with_context(RequestStage::Inference.context(cfg, &url)),
+            Err(_) => self,
+        }
+    }
+
+    pub(crate) fn with_context(mut self, context: RequestContext) -> Self {
+        self.attach_context(context);
+        self
+    }
+
+    pub(crate) fn attach_context(&mut self, context: RequestContext) {
+        match self {
+            Self::Api(api) => api.request = Some(context),
+            Self::Stream(message) | Self::Decode { message, .. } => {
+                if let std::borrow::Cow::Owned(clean) = redact_urls(message) {
+                    *message = clean;
+                }
+                message.push_str(&context.to_string());
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn with_request_diagnostics(
         mut self,
         diagnostics: crate::RequestDiagnostics,
@@ -244,7 +273,7 @@ impl From<reqwest::Error> for TransportError {
         };
         Self {
             kind,
-            message: error.to_string(),
+            message: error.without_url().to_string(),
         }
     }
 }
@@ -297,6 +326,7 @@ pub struct ApiError {
     pub request_diagnostics: Option<crate::RequestDiagnostics>,
     /// Cloudflare 返回的 cf-ray；与供应商 request_id 分开保留。
     pub gateway_id: Option<String>,
+    pub(crate) request: Option<RequestContext>,
 }
 
 impl ApiError {
@@ -317,6 +347,7 @@ impl ApiError {
             raw_body: raw_body.into(),
             request_diagnostics: None,
             gateway_id: None,
+            request: None,
         }
     }
 
@@ -384,9 +415,33 @@ fn is_redundant_message(status: Option<u16>, preview: &str) -> bool {
 }
 
 impl ApiError {
+    fn explanation(
+        &self,
+    ) -> (
+        std::borrow::Cow<'static, str>,
+        std::borrow::Cow<'static, str>,
+    ) {
+        if let Some(request) = &self.request
+            && self.status == Some(404)
+        {
+            use RequestStage::*;
+            let hint = match request.stage {
+                Inference => return status::explanation(self.status, self.kind),
+                VideoUpload => t!("llm.request.video_hint"),
+                AudioUpload | StartUpload => t!("llm.request.files_hint"),
+                FinishUpload | FileStatus => t!("llm.request.file_status_hint"),
+                GenerateImage | EditImage => t!("llm.request.image_hint"),
+                DownloadImage => t!("llm.request.download_hint"),
+                Models | Probe => t!("llm.request.models_hint"),
+            };
+            return (t!("llm.request.not_found"), hint);
+        }
+        status::explanation(self.status, self.kind)
+    }
+
     /// 面向 UI 首行与自动重试通知的单行简洁摘要。
     pub fn summary(&self) -> String {
-        let (title, _) = status::explanation(self.status, self.kind);
+        let (title, _) = self.explanation();
         self.build_summary(&title).0
     }
 
@@ -396,10 +451,18 @@ impl ApiError {
             Some(status) => format!("HTTP {status} {title}"),
             None => title.to_owned(),
         };
-        if self.message.is_empty() {
-            return (out, None, false);
+        if let Some(request) = &self.request {
+            out.push_str(" · ");
+            out.push_str(&request.stage.label());
         }
-        let preview = status::message_preview(&self.message);
+        if self.message.trim().is_empty() {
+            let empty = (self.request.is_some()
+                && self.status.is_some()
+                && self.raw_body.trim().is_empty())
+            .then(|| t!("llm.request.empty_body").into_owned());
+            return (out, empty, false);
+        }
+        let preview = status::message_preview(&redact_urls(&self.message));
         if status::is_html_page(&self.message) {
             return (out, Some(preview), false);
         }
@@ -417,19 +480,22 @@ impl ApiError {
 
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (title, hint) = status::explanation(self.status, self.kind);
+        let (title, hint) = self.explanation();
         let (summary, preview, included_full) = self.build_summary(&title);
         f.write_str(&summary)?;
+        if let Some(request) = &self.request {
+            write!(f, "{request}")?;
+        }
 
         let mut meta = Vec::new();
         if let Some(code) = &self.code {
-            meta.push(format!("code={code}"));
+            meta.push(format!("code={}", redact_urls(code)));
         }
         if let Some(request_id) = &self.request_id {
-            meta.push(format!("request_id={request_id}"));
+            meta.push(format!("request_id={}", redact_urls(request_id)));
         }
         if let Some(ray) = &self.gateway_id {
-            meta.push(format!("cf-ray={ray}"));
+            meta.push(format!("cf-ray={}", redact_urls(ray)));
         }
 
         if let Some(preview) = preview {

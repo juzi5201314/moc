@@ -1027,7 +1027,7 @@ pub async fn generate(
     let turn_error = TurnError {
         status: error.upstream_status(),
         message: error.to_string(),
-        raw_body: error.raw_body().map(str::to_owned),
+        raw_body: error.display_body(),
     };
     let turn = PlaygroundTurn {
         id: turn_id,

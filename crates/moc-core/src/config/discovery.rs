@@ -6,7 +6,7 @@ use super::model::{ProviderDocument, ResolvedProvider};
 use super::presets;
 use crate::CoreError;
 use moc_i18n::t;
-use moc_llm::{Auth, EndpointStyle, LlmConfig, Protocol};
+use moc_llm::{Auth, EndpointStyle, LlmConfig, Protocol, error::RequestStage};
 use moc_protocol::{CatalogModel, ModelPricing, ProviderTestResult};
 use serde_json::Value;
 
@@ -17,7 +17,7 @@ fn resolve_for_probe(id: &str, value: Value) -> Result<LlmConfig, CoreError> {
     // 即使供应商处于停用状态，仍允许先测试连接或拉取模型再启用。
     document.enabled = true;
     let resolved = ResolvedProvider::from_document(id, document)?;
-    Ok(resolved.catalog_config())
+    Ok(resolved.catalog_config(id))
 }
 
 fn build_client(
@@ -236,10 +236,16 @@ pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreErr
         let response = build_request(&client, &config, page)
             .send()
             .await
-            .map_err(failure)?
-            .error_for_status()
-            .map_err(failure)?;
-        let body: Value = response.json().await.map_err(failure)?;
+            .map_err(|error| failure(RequestStage::Models.transport(&config, error)))?;
+        if !response.status().is_success() {
+            return Err(failure(
+                RequestStage::Models.http_error(&config, response).await,
+            ));
+        }
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|e| failure(RequestStage::Models.transport(&config, e)))?;
         if is_gemini {
             if let Some(rows) = body.get("models").and_then(Value::as_array) {
                 for row in rows {
@@ -317,13 +323,14 @@ pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult,
             return Ok(ProviderTestResult {
                 ok: false,
                 latency_ms: 0,
-                endpoint,
+                endpoint: String::new(),
                 status: None,
                 models_count: None,
                 message: error.to_string(),
             });
         }
     };
+    let endpoint = RequestStage::Probe.endpoint(&url);
     let client = build_client(&config, Some(Duration::from_secs(15)))?;
     let started = Instant::now();
     let response = match build_request(&client, &config, url).send().await {
@@ -336,7 +343,11 @@ pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult,
                 endpoint,
                 status: error.status().map(|s| s.as_u16()),
                 models_count: None,
-                message: t!("core.provider_test.network_error", error = error).into_owned(),
+                message: t!(
+                    "core.provider_test.network_error",
+                    error = RequestStage::Probe.transport(&config, error)
+                )
+                .into_owned(),
             });
         }
     };
@@ -373,41 +384,60 @@ pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult,
             message,
         });
     }
-    if matches!(code, 401 | 403) {
-        return Ok(ProviderTestResult {
-            ok: false,
-            latency_ms,
-            endpoint,
-            status: Some(code),
-            models_count: None,
-            message: t!("core.provider_test.auth_failed", status = code).into_owned(),
-        });
-    }
-    if matches!(code, 404 | 405 | 501) {
-        return Ok(ProviderTestResult {
-            ok: true,
-            latency_ms,
-            endpoint,
-            status: Some(code),
-            models_count: None,
-            message: t!(
+    // 未开放目录并不代表推理不可用，保留已有探测语义及耗时。
+    let reachable = matches!(code, 404 | 405 | 501);
+    let detail = RequestStage::Probe.http_error(&config, response).await;
+    let message = if reachable {
+        format!(
+            "{}\n{detail}",
+            t!(
                 "core.provider_test.no_models_endpoint",
                 status = code,
                 ms = latency_ms
             )
-            .into_owned(),
-        });
-    }
+        )
+    } else {
+        detail.to_string()
+    };
     Ok(ProviderTestResult {
-        ok: false,
+        ok: reachable,
         latency_ms,
         endpoint,
         status: Some(code),
         models_count: None,
-        message: t!("core.provider_test.http_error", status = code).into_owned(),
+        message,
     })
 }
 
-fn failure(error: reqwest::Error) -> CoreError {
+fn failure(error: impl std::fmt::Display) -> CoreError {
     CoreError::Config(t!("core.err.fetch_models_failed", error = error).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+    #[tokio::test]
+    async fn unavailable_catalog_is_reachable_but_reports_the_failed_request() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("catalog disabled"))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let config = serde_json::json!({"api":"openai_responses", "base_url":server.uri()});
+        let probe = test_provider("relay", config.clone()).await.unwrap();
+        assert!(probe.ok);
+        assert_eq!(probe.status, Some(404));
+        let failure = models("relay", config).await.unwrap_err().detail();
+        for message in [&probe.message, &failure] {
+            assert!(
+                message.contains(&format!("GET {}/v1/models", server.uri())),
+                "{message}"
+            );
+            assert!(message.contains("catalog disabled"));
+            assert!(message.contains("relay"));
+        }
+    }
 }

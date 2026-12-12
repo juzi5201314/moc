@@ -423,6 +423,31 @@ async fn gateway_status_display_preserves_metadata_and_raw_response() {
 }
 
 #[tokio::test]
+async fn inference_error_shows_final_endpoint_without_redirect_credentials() {
+    let server = start().await;
+    Mock::given(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", "/relay/responses?key=private-value"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/relay/responses"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error":{"message":"missing route: https://user:pass@relay.test/path?key=private-value"}})))
+        .mount(&server).await;
+    let cfg = config(Protocol::OpenAiResponses, &server, fast_retry(1));
+    let error = Client::new().complete(&cfg, &request()).await.unwrap_err();
+    let display = error.to_string();
+    assert!(
+        display.contains(&format!("POST {}/relay/responses", server.uri())),
+        "{display}"
+    );
+    assert!(display.contains("missing route"));
+    assert!(!display.contains("private-value"));
+    assert!(!display.contains("Files API"));
+}
+
+#[tokio::test]
 async fn error_body_is_truncated_at_local_limit() {
     let server = start().await;
     // 上限 1 MiB，上游给两倍：错误体必须被截断，而不是整份读进内存。
@@ -474,6 +499,11 @@ async fn mid_stream_error_is_not_retried() {
         }
     }
     let error = stream.finish().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("POST {}/v1/messages", server.uri()))
+    );
     assert_eq!(text, "写到一半", "错误之前的增量已经交付");
     match error {
         moc_llm::LlmError::Api(api) => {

@@ -444,6 +444,7 @@ pub struct ChatStream {
     retry_after: Option<std::time::Duration>,
     request_id: Option<String>,
     gateway_id: Option<String>,
+    request: Option<crate::error::RequestContext>,
 }
 
 impl ChatStream {
@@ -468,6 +469,7 @@ impl ChatStream {
             retry_after: None,
             request_id: None,
             gateway_id: None,
+            request: None,
         }
     }
 
@@ -493,7 +495,12 @@ impl ChatStream {
             .collect()
     }
 
-    pub(crate) fn set_response_headers(&mut self, headers: &reqwest::header::HeaderMap) {
+    pub(crate) fn set_response_headers(
+        &mut self,
+        headers: &reqwest::header::HeaderMap,
+        context: crate::error::RequestContext,
+    ) {
+        self.request = Some(context);
         let mut metadata = crate::ApiError::new(None, crate::ApiErrorKind::Unknown, "", "");
         crate::codec::error_metadata(&mut metadata, headers);
         self.retry_after = metadata.retry_after;
@@ -603,7 +610,7 @@ impl ChatStream {
             }
             Poll::Ready(Some(Err(err))) => {
                 self.stop_with(LlmError::Stream(
-                    t!("llm.err.read_body_failed", err = err).into_owned(),
+                    t!("llm.err.read_body_failed", err = err.without_url()).into_owned(),
                 ));
                 Poll::Ready(())
             }
@@ -721,6 +728,11 @@ impl ChatStream {
             }
             api.gateway_id.clone_from(&self.gateway_id);
         }
+        if let Err(error) = &mut event
+            && let Some(context) = &self.request
+        {
+            error.attach_context(context.clone());
+        }
         if let Ok(stream_event) = &event
             && let Err(violation) = self.guard.observe(stream_event)
         {
@@ -736,7 +748,10 @@ impl ChatStream {
     }
 
     /// 以错误结束流。
-    fn stop_with(&mut self, error: LlmError) {
+    fn stop_with(&mut self, mut error: LlmError) {
+        if let Some(context) = self.request.take() {
+            error = error.with_context(context);
+        }
         self.finished = true;
         self.error = Some(error.clone());
         // 立即释放上游；即使调用方保留 ChatStream 也不继续下载。

@@ -405,8 +405,9 @@ impl ResolvedProvider {
         self.models.contains_key(model_id)
     }
 
-    pub(super) fn catalog_config(&self) -> LlmConfig {
+    pub(super) fn catalog_config(&self, provider_id: &str) -> LlmConfig {
         LlmConfig {
+            provider_id: provider_id.to_owned(),
             protocol: self.api.protocol(),
             base_url: self.base_url.clone(),
             auth: self.auth.clone(),
@@ -644,6 +645,7 @@ impl ResolvedProvider {
             .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
             .collect();
         let llm = LlmConfig {
+            provider_id: provider_id.to_owned(),
             protocol: self.api.protocol(),
             base_url: self.base_url.clone(),
             model: model_id.to_owned(),

@@ -328,6 +328,29 @@ hint = { zh = "该状态码可能由供应商或代理自定义；结合请求 I
 title = { zh = "非标准状态码", en = "Non-standard status code" }
 hint = { zh = "此状态码不属于标准 HTTP 状态范围；请检查代理转译和供应商文档。", en = "This status is outside the standard HTTP range; check proxy translation and provider docs." }
 
+[llm.request]
+inference = { zh = "模型推理", en = "Model inference" }
+video_upload = { zh = "视频上传", en = "Video upload" }
+audio_upload = { zh = "音频上传", en = "Audio upload" }
+start_upload = { zh = "初始化媒体上传", en = "Start media upload" }
+finish_upload = { zh = "上传媒体内容", en = "Upload media content" }
+file_status = { zh = "查询媒体处理状态", en = "Check media processing status" }
+generate_image = { zh = "图片生成", en = "Image generation" }
+edit_image = { zh = "图片编辑", en = "Image editing" }
+download_image = { zh = "下载生成图片", en = "Download generated image" }
+models = { zh = "获取模型列表", en = "List models" }
+probe = { zh = "测试供应商连接", en = "Test provider connection" }
+details = { zh = "\n请求阶段：%{stage}\n请求地址：%{method} %{url}", en = "\nStage: %{stage}\nEndpoint: %{method} %{url}" }
+provider = { zh = "\n供应商：%{name}", en = "\nProvider: %{name}" }
+model = { zh = "\n模型：%{name}", en = "\nModel: %{name}" }
+empty_body = { zh = "空响应体", en = "Empty response body" }
+not_found = { zh = "接口或资源未找到", en = "Endpoint or resource not found" }
+video_hint = { zh = "视频尚未提交给模型。请核对 base_url，并确认供应商或中转站支持 Files API 和 Responses 的 video_read 工具。若只需发送文件路径，可关闭该模型的 Video 输入。", en = "The video has not reached the model. Check base_url and confirm that your provider or gateway supports the Files API and the Responses video_read tool. Disable Video input to send only the path." }
+files_hint = { zh = "核对 base_url，并确认供应商或中转站开放了 Files API，且当前凭据有上传权限。", en = "Check base_url, Files API support on the provider or gateway, and upload permissions." }
+file_status_hint = { zh = "检查临时上传地址或文件引用是否过期，以及中转站是否支持分步上传和文件状态查询。", en = "Check whether the upload URL or file reference expired and whether the gateway supports resumable uploads and file status queries." }
+image_hint = { zh = "核对图片接口路径，确认供应商和模型支持所选的生成或编辑操作。", en = "Check the image endpoint and verify that the provider and model support the selected generation or edit operation." }
+download_hint = { zh = "检查生成图片的下载链接是否已过期，或图片是否已被删除。", en = "Check whether the image download URL expired or the image was removed." }
+models_hint = { zh = "核对 base_url 和模型列表接口；部分中转站只支持推理，可手动配置模型 ID。", en = "Check base_url and the model list endpoint. Some gateways only support inference; add model IDs manually." }
 [llm.err]
 encode = { zh = "构建请求失败：%{detail}", en = "Failed to build request: %{detail}" }
 transport = { zh = "网络传输失败：%{detail}", en = "Transport failed: %{detail}" }
@@ -420,7 +443,6 @@ download_failed = { zh = "下载生成图片失败：%{error}", en = "Failed to 
 too_many_redirects = { zh = "下载生成图片重定向次数超过上限（%{max}）", en = "Generated image download exceeded redirect limit (%{max})" }
 redirect_no_location = { zh = "下载生成图片收到重定向但缺少 Location 头", en = "Generated image redirect is missing Location header" }
 redirect_bad_target = { zh = "下载生成图片重定向目标无效：%{error}", en = "Generated image redirect target is invalid: %{error}" }
-download_http_status = { zh = "下载生成图片失败：HTTP %{status}", en = "Failed to download generated image: HTTP %{status}" }
 body_too_large = { zh = "图片响应体超过大小上限（%{mib} MiB）", en = "Image response body exceeded size limit (%{mib} MiB)" }
 gemini_no_image = { zh = "Gemini 响应未包含生成图片（%{detail}）", en = "Gemini response contained no generated image (%{detail})" }
 

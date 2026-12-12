@@ -321,6 +321,9 @@ pub struct CacheConfig {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LlmConfig {
+    /// 仅供错误诊断使用的本地供应商名称，不参与上游请求或配置序列化。
+    #[serde(skip)]
+    pub provider_id: String,
     /// 线上协议。
     pub protocol: Protocol,
     /// 接口根地址，含版本前缀，如 `https://api.openai.com/v1`。

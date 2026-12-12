@@ -1716,8 +1716,6 @@ timeout = { zh = "Git 命令执行超时", en = "Git command timed out" }
 ok_models = { zh = "连接成功（%{ms} ms），发现 %{count} 个可用 model", en = "Connected (%{ms} ms), found %{count} models" }
 ok_reachable = { zh = "连接可达（HTTP %{status}，%{ms} ms）", en = "Endpoint reachable (HTTP %{status}, %{ms} ms)" }
 no_models_endpoint = { zh = "服务可达（HTTP %{status}，%{ms} ms），但未开放 /models 接口，请手动添加 model ID", en = "Endpoint reachable (HTTP %{status}, %{ms} ms), but /models is unsupported; add model IDs manually" }
-auth_failed = { zh = "鉴权失败（HTTP %{status}），请检查 API Key 或请求头", en = "Authentication failed (HTTP %{status}); check API Key or headers" }
-http_error = { zh = "上游返回 HTTP %{status}", en = "Upstream returned HTTP %{status}" }
 network_error = { zh = "连接失败：%{error}", en = "Connection failed: %{error}" }
 
 [core.shell]

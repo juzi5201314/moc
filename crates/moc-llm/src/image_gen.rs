@@ -18,6 +18,7 @@ use tokio::time::Instant;
 
 use crate::client::Client;
 use crate::config::{Auth, LlmConfig, Protocol};
+use crate::error::{ApiError, RequestStage};
 use crate::traffic::{record_rx, record_tx};
 
 /// 响应体读取上限（允许单次返回多张高分辨率 base64 图片）。
@@ -30,8 +31,6 @@ const MAX_REMOTE_IMAGE_REDIRECTS: usize = 5;
 const DEFAULT_REMOTE_IMAGE_TIMEOUT_SECS: f64 = 60.0;
 /// 未配置 `connect_timeout_secs` 时，从响应 `url` 拉取图片的默认连接超时（秒）。
 const DEFAULT_REMOTE_IMAGE_CONNECT_TIMEOUT_SECS: f64 = 15.0;
-/// 上游错误响应体读取上限。
-const MAX_ERROR_BODY_BYTES: usize = 256 * 1024;
 
 /// `/v1/images/edits` 的请求编码方式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,12 +113,8 @@ pub struct ImageGenResponse {
 /// 图像生成错误。
 #[derive(Debug, thiserror::Error)]
 pub enum ImageGenError {
-    #[error("HTTP {status}: {message}")]
-    Upstream {
-        status: u16,
-        message: String,
-        raw_body: String,
-    },
+    #[error("{0}")]
+    Upstream(Box<ApiError>),
     #[error("{0}")]
     Transport(String),
     #[error("{0}")]
@@ -129,17 +124,40 @@ pub enum ImageGenError {
 impl ImageGenError {
     pub fn upstream_status(&self) -> Option<u16> {
         match self {
-            Self::Upstream { status, .. } => Some(*status),
+            Self::Upstream(api) => api.status,
             _ => None,
         }
     }
 
     pub fn raw_body(&self) -> Option<&str> {
         match self {
-            Self::Upstream { raw_body, .. } => Some(raw_body.as_str()),
+            Self::Upstream(api) => Some(&api.raw_body),
             _ => None,
         }
     }
+
+    /// 用于界面展示和落盘的副本，不将上游回显的临时链接存入会话。
+    pub fn display_body(&self) -> Option<String> {
+        self.raw_body()
+            .map(|body| crate::error::redact_urls(body).into_owned())
+    }
+}
+
+async fn send_image_request(
+    cfg: &LlmConfig,
+    stage: RequestStage,
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, ImageGenError> {
+    let response = request
+        .send()
+        .await
+        .map_err(|error| ImageGenError::Transport(stage.transport(cfg, error).to_string()))?;
+    if !response.status().is_success() {
+        return Err(ImageGenError::Upstream(Box::new(
+            stage.http_error(cfg, response).await,
+        )));
+    }
+    Ok(response)
 }
 
 impl Client {
@@ -161,20 +179,17 @@ impl Client {
             .http_for(cfg)
             .map_err(|error| ImageGenError::Transport(error.to_string()))?;
 
-        let response = if inputs.is_empty() {
+        let request = if inputs.is_empty() {
             let url = cfg.images_generations_url();
             let body = build_json_body(cfg, prompt, None, params);
             let encoded = serde_json::to_vec(&body)
                 .map_err(|error| ImageGenError::Decode(error.to_string()))?;
             record_tx(encoded.len() as u64);
-            let mut req = http
+            let req = http
                 .post(&url)
                 .header(CONTENT_TYPE, "application/json")
                 .body(encoded);
-            req = apply_common_headers(req, cfg);
-            req.send()
-                .await
-                .map_err(|error| ImageGenError::Transport(error.to_string()))?
+            apply_common_headers(req, cfg)
         } else {
             let url = cfg.images_edits_url();
             let encoding = params.edit_encoding.unwrap_or_default();
@@ -184,41 +199,28 @@ impl Client {
                     let encoded = serde_json::to_vec(&body)
                         .map_err(|error| ImageGenError::Decode(error.to_string()))?;
                     record_tx(encoded.len() as u64);
-                    let mut req = http
+                    let req = http
                         .post(&url)
                         .header(CONTENT_TYPE, "application/json")
                         .body(encoded);
-                    req = apply_common_headers(req, cfg);
-                    req.send()
-                        .await
-                        .map_err(|error| ImageGenError::Transport(error.to_string()))?
+                    apply_common_headers(req, cfg)
                 }
                 EditEncoding::Multipart | EditEncoding::MultipartRepeatImage => {
                     let repeat_plain = encoding == EditEncoding::MultipartRepeatImage;
                     let form = build_multipart_form(cfg, prompt, inputs, params, repeat_plain)?;
                     let approx_tx: u64 = inputs.iter().map(|item| item.bytes.len() as u64).sum();
                     record_tx(approx_tx);
-                    let mut req = http.post(&url).multipart(form);
-                    req = apply_common_headers(req, cfg);
-                    req.send()
-                        .await
-                        .map_err(|error| ImageGenError::Transport(error.to_string()))?
+                    apply_common_headers(http.post(&url).multipart(form), cfg)
                 }
             }
         };
 
-        let status = response.status();
-        if !status.is_success() {
-            let raw = read_limited(response, MAX_ERROR_BODY_BYTES).await;
-            let raw_body = String::from_utf8_lossy(&raw).into_owned();
-            let message = extract_upstream_message(&raw_body)
-                .unwrap_or_else(|| status.canonical_reason().unwrap_or("Upstream error").into());
-            return Err(ImageGenError::Upstream {
-                status: status.as_u16(),
-                message,
-                raw_body,
-            });
-        }
+        let stage = if inputs.is_empty() {
+            RequestStage::GenerateImage
+        } else {
+            RequestStage::EditImage
+        };
+        let response = send_image_request(cfg, stage, request).await?;
 
         let content_type = response
             .headers()
@@ -271,26 +273,16 @@ impl Client {
             .header(CONTENT_TYPE, "application/json")
             .body(encoded);
         req = apply_common_headers(req, cfg);
-        let response = req
-            .send()
-            .await
-            .map_err(|error| ImageGenError::Transport(error.to_string()))?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let raw = read_limited(response, MAX_ERROR_BODY_BYTES).await;
-            let raw_body = String::from_utf8_lossy(&raw).into_owned();
-            let message = extract_upstream_message(&raw_body)
-                .unwrap_or_else(|| status.canonical_reason().unwrap_or("Upstream error").into());
-            return Err(ImageGenError::Upstream {
-                status: status.as_u16(),
-                message,
-                raw_body,
-            });
-        }
-
+        let stage = if inputs.is_empty() {
+            RequestStage::GenerateImage
+        } else {
+            RequestStage::EditImage
+        };
+        let response = send_image_request(cfg, stage, req).await?;
+        let context = stage.context(cfg, response.url());
+        let headers = response.headers().clone();
         let bytes = read_limited_checked(response, MAX_RESPONSE_BYTES).await?;
-        parse_gemini_image_response(&bytes)
+        parse_gemini_image_response(cfg, &bytes, context, &headers)
     }
 }
 
@@ -382,9 +374,15 @@ fn build_gemini_image_body(
     body
 }
 
-fn parse_gemini_image_response(body: &[u8]) -> Result<ImageGenResponse, ImageGenError> {
+fn parse_gemini_image_response(
+    cfg: &LlmConfig,
+    body: &[u8],
+    context: crate::error::RequestContext,
+    headers: &reqwest::header::HeaderMap,
+) -> Result<ImageGenResponse, ImageGenError> {
     let value: Value = serde_json::from_slice(body).map_err(|error| {
         let preview = String::from_utf8_lossy(&body[..body.len().min(512)]);
+        let preview = crate::error::redact_urls(&preview);
         ImageGenError::Decode(
             moc_i18n::t!("llm.image_gen.json_parse", error = error, preview = preview).into_owned(),
         )
@@ -394,19 +392,14 @@ fn parse_gemini_image_response(body: &[u8]) -> Result<ImageGenResponse, ImageGen
         .and_then(|arr| arr.first())
         .unwrap_or(&value);
     if root.get("error").is_some_and(|err| !err.is_null()) {
-        let raw_body = String::from_utf8_lossy(body).into_owned();
         let status = root
             .pointer("/error/code")
             .and_then(Value::as_u64)
             .and_then(|n| u16::try_from(n).ok())
             .unwrap_or(500);
-        let message =
-            extract_upstream_message(&raw_body).unwrap_or_else(|| "Upstream error".into());
-        return Err(ImageGenError::Upstream {
-            status,
-            message,
-            raw_body,
-        });
+        let mut error = crate::codec::decode_error(cfg, status, headers, body);
+        error.request = Some(context);
+        return Err(ImageGenError::Upstream(Box::new(error)));
     }
 
     let mut images = Vec::new();
@@ -675,6 +668,7 @@ async fn parse_json_response(
 ) -> Result<ImageGenResponse, ImageGenError> {
     let wire: WireResponse = serde_json::from_slice(body).map_err(|error| {
         let preview = String::from_utf8_lossy(&body[..body.len().min(512)]);
+        let preview = crate::error::redact_urls(&preview);
         ImageGenError::Decode(
             moc_i18n::t!("llm.image_gen.json_parse", error = error, preview = preview).into_owned(),
         )
@@ -1049,7 +1043,11 @@ async fn download_remote_image_inner(
             .await
             .map_err(|error| {
                 ImageGenError::Transport(
-                    moc_i18n::t!("llm.image_gen.download_failed", error = error).into_owned(),
+                    moc_i18n::t!(
+                        "llm.image_gen.download_failed",
+                        error = RequestStage::DownloadImage.transport(cfg, error)
+                    )
+                    .into_owned(),
                 )
             })?;
         let status = response.status();
@@ -1080,9 +1078,9 @@ async fn download_remote_image_inner(
             continue;
         }
         if !status.is_success() {
-            return Err(ImageGenError::Transport(
-                moc_i18n::t!("llm.image_gen.download_http_status", status = status).into_owned(),
-            ));
+            return Err(ImageGenError::Upstream(Box::new(
+                RequestStage::DownloadImage.http_error(cfg, response).await,
+            )));
         }
         let mime = response
             .headers()
@@ -1116,34 +1114,6 @@ fn format_to_mime(format: &str) -> Option<&'static str> {
     }
 }
 
-fn extract_upstream_message(raw: &str) -> Option<String> {
-    let json: Value = serde_json::from_str(raw).ok()?;
-    let root = json.as_array().and_then(|arr| arr.first()).unwrap_or(&json);
-    root.get("error")
-        .and_then(|err| err.get("message").or(Some(err)))
-        .and_then(Value::as_str)
-        .or_else(|| root.get("message").and_then(Value::as_str))
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-}
-
-async fn read_limited(mut response: reqwest::Response, limit: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    while let Ok(Some(chunk)) = response.chunk().await {
-        record_rx(chunk.len() as u64);
-        let room = limit.saturating_sub(out.len());
-        if room == 0 {
-            break;
-        }
-        let take = chunk.len().min(room);
-        out.extend_from_slice(&chunk[..take]);
-        if take < chunk.len() {
-            break;
-        }
-    }
-    out
-}
-
 async fn read_limited_checked(
     mut response: reqwest::Response,
     limit: usize,
@@ -1152,7 +1122,7 @@ async fn read_limited_checked(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| ImageGenError::Transport(error.to_string()))?
+        .map_err(|error| ImageGenError::Transport(error.without_url().to_string()))?
     {
         record_rx(chunk.len() as u64);
         if out.len() + chunk.len() > limit {
@@ -1271,6 +1241,12 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.upstream_status(), Some(400));
+        let display = err.to_string();
+        assert!(
+            display.contains(&format!("POST {}/v1/images/edits", server.uri())),
+            "{display}"
+        );
+        assert!(display.contains("model does not support edits"));
         assert!(
             err.raw_body()
                 .unwrap()

@@ -15,7 +15,7 @@ use moc_i18n::t;
 
 use crate::codec::{self, EncodedRequest};
 use crate::config::LlmConfig;
-use crate::error::{ApiError, ApiErrorKind, LlmError};
+use crate::error::{ApiError, ApiErrorKind, LlmError, RequestContext, RequestStage};
 use crate::retry::RetryBudget;
 use crate::stream::ChatStream;
 use crate::traffic::{record_rx, record_tx};
@@ -102,9 +102,12 @@ impl Client {
                         .execute(cfg, encoded, None, prepared.diagnostics)
                         .await?;
                     let headers = response.headers().clone();
-                    let body = read_body(response).await?;
+                    let context = RequestStage::Inference.context(cfg, response.url());
+                    let body = read_body(response)
+                        .await
+                        .map_err(|e| e.with_context(context.clone()))?;
                     let response = codec::decode_response(cfg, req, &body)
-                        .map_err(|error| response_metadata(error, &headers))?;
+                        .map_err(|error| response_metadata(error, &headers, context))?;
                     crate::guard::StreamGuard::new(guard).check_response(&response)?;
                     Ok(response)
                 },
@@ -112,7 +115,9 @@ impl Client {
             ),
         )
         .await
-        .map_err(|_| deadline_error("nonstream", deadline_secs))
+        .map_err(|_| {
+            deadline_error("nonstream", deadline_secs).with_inference_url(cfg, &encoded.url)
+        })
         .and_then(|result| result)
         .map_err(|error| diagnose(error, prepared.diagnostics, started))
     }
@@ -173,7 +178,10 @@ impl Client {
             self.send_stream_attempt(cfg, req, &prepared.prepared, turn),
         )
         .await
-        .map_err(|_| deadline_error("stream", deadline_secs))
+        .map_err(|_| {
+            deadline_error("stream", deadline_secs)
+                .with_inference_url(cfg, &prepared.prepared.encoded.url)
+        })
         .and_then(|result| result)
         .map_err(|error| diagnose(error, prepared.prepared.diagnostics, started))
     }
@@ -189,20 +197,25 @@ impl Client {
             .execute(cfg, &prepared.encoded, Some(turn), prepared.diagnostics)
             .await?;
         let headers = response.headers().clone();
+        let context = RequestStage::Inference.context(cfg, response.url());
         if headers
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.contains("application/json"))
         {
-            let body = read_body(response).await?;
+            let body = read_body(response)
+                .await
+                .map_err(|e| e.with_context(context.clone()))?;
             codec::decode_response(cfg, req, &body)
-                .map_err(|error| response_metadata(error, &headers))?;
-            return Err(LlmError::Stream(t!("llm.err.stream_json").into_owned()));
+                .map_err(|error| response_metadata(error, &headers, context.clone()))?;
+            return Err(
+                LlmError::Stream(t!("llm.err.stream_json").into_owned()).with_context(context)
+            );
         }
         let body: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>> =
             Box::pin(CountingStream::new(response.bytes_stream()));
         let mut stream = ChatStream::new(body, cfg, req);
-        stream.set_response_headers(&headers);
+        stream.set_response_headers(&headers, context);
         stream.prime().await?;
         Ok(stream)
     }
@@ -234,7 +247,9 @@ impl Client {
             ),
         )
         .await
-        .map_err(|_| deadline_error("stream", deadline_secs))
+        .map_err(|_| {
+            deadline_error("stream", deadline_secs).with_inference_url(cfg, &prepared.encoded.url)
+        })
         .and_then(|result| result)
         .map_err(|error| diagnose(error, prepared.diagnostics, started))
     }
@@ -378,7 +393,7 @@ impl Client {
         }
 
         tracing::debug!(
-            url = %encoded.url,
+            url = ?reqwest::Url::parse(&encoded.url).ok().map(|url|RequestStage::Inference.endpoint(&url)),
             protocol = ?cfg.protocol,
             model = %cfg.model,
             stream,
@@ -400,21 +415,22 @@ impl Client {
                             t!("llm.err.no_headers", secs = secs).into_owned(),
                             "",
                         )))
-                    })??
+                        .with_inference_url(cfg, &encoded.url)
+                    })?
             }
-            None => builder.send().await?,
-        };
+            None => builder.send().await,
+        }
+        .map_err(|e| LlmError::Transport(RequestStage::Inference.transport(cfg, e)))?;
         let status = response.status();
         if !status.is_success() {
-            let headers = response.headers().clone();
-            let body = error_body(response).await;
+            let mut error = RequestStage::Inference.http_error(cfg, response).await;
             tracing::warn!(
                 status = status.as_u16(),
-                body_bytes = body.len(),
+                body_bytes = error.raw_body.len(),
                 "上游返回错误状态"
             );
             diagnostics.elapsed_ms = started.elapsed().as_millis() as u64;
-            let mut error = codec::decode_error(cfg, status.as_u16(), &headers, &body);
+
             error.request_diagnostics = Some(diagnostics);
             return Err(LlmError::Api(Box::new(error)));
         }
@@ -434,11 +450,15 @@ impl Client {
     }
 }
 
-fn response_metadata(mut error: LlmError, headers: &reqwest::header::HeaderMap) -> LlmError {
+fn response_metadata(
+    mut error: LlmError,
+    headers: &reqwest::header::HeaderMap,
+    context: RequestContext,
+) -> LlmError {
     if let LlmError::Api(api) = &mut error {
         codec::error_metadata(api, headers);
     }
-    error
+    error.with_context(context)
 }
 
 fn diagnose(
@@ -450,25 +470,19 @@ fn diagnose(
     error.with_request_diagnostics(diagnostics)
 }
 
-/// 非 2xx 响应体的读取上限。
-///
-/// 错误体只用于分类与排障，不进会话上下文，因此单独设界：
-/// 异常上游或代理可以用错误响应把整份响应体塞进来，读到底只会白占内存。
-const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
-
 /// 非流式成功响应体的读取上限。
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
-/// 读取非 2xx 响应体，最多 [`MAX_ERROR_BODY_BYTES`] 字节。
+/// 读取非 2xx 响应体，最多读取调用点指定的字节数。
 ///
 /// 达到上限即停止读取（状态码与已读部分足以分类），读取中途失败也按已读内容
 /// 继续：真正重要的是不要丢掉带状态码的 [`crate::ApiError`]。
-pub(crate) async fn error_body(mut response: reqwest::Response) -> Vec<u8> {
+pub(crate) async fn error_body(mut response: reqwest::Response, limit: usize) -> Vec<u8> {
     let mut body = Vec::new();
     loop {
-        let room = MAX_ERROR_BODY_BYTES.saturating_sub(body.len());
+        let room = limit.saturating_sub(body.len());
         if room == 0 {
-            tracing::warn!(limit = MAX_ERROR_BODY_BYTES, "错误响应体达到上限，停止读取");
+            tracing::warn!(limit, "错误响应体达到上限，停止读取");
             break;
         }
         match response.chunk().await {
@@ -476,14 +490,14 @@ pub(crate) async fn error_body(mut response: reqwest::Response) -> Vec<u8> {
                 record_rx(chunk.len() as u64);
                 if chunk.len() > room {
                     body.extend_from_slice(&chunk[..room]);
-                    tracing::warn!(limit = MAX_ERROR_BODY_BYTES, "错误响应体超过上限，已截断");
+                    tracing::warn!(limit, "错误响应体超过上限，已截断");
                     break;
                 }
                 body.extend_from_slice(&chunk);
             }
             Ok(None) => break,
             Err(error) => {
-                tracing::warn!(error = %error, "读取错误响应体失败，按已读内容继续");
+                tracing::warn!(error = %error.without_url(), "读取错误响应体失败，按已读内容继续");
                 break;
             }
         }
@@ -512,7 +526,7 @@ pub(crate) async fn read_body_with_limit(
 ) -> Result<Vec<u8>, LlmError> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        LlmError::Stream(t!("llm.err.read_body_failed", err = error).into_owned())
+        LlmError::Stream(t!("llm.err.read_body_failed", err = error.without_url()).into_owned())
     })? {
         record_rx(chunk.len() as u64);
         let room = limit.saturating_sub(body.len());

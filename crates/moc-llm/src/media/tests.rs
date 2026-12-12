@@ -136,3 +136,45 @@ async fn gemini_uses_files_when_video_exceeds_inline_budget() {
     );
     std::fs::remove_file(file(&req)).unwrap();
 }
+
+#[tokio::test]
+async fn empty_upload_failure_identifies_files_api_before_inference() {
+    moc_i18n::set_locale("zh");
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/files"))
+        .respond_with(ResponseTemplate::new(404).insert_header("x-request-id", "upload-1"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cfg = LlmConfig {
+        protocol: Protocol::OpenAiResponses,
+        base_url: server.uri(),
+        provider_id: "gateway".into(),
+        model: "astra".into(),
+        ..Default::default()
+    };
+    let req = request("mov").await;
+    let err = Client::new().complete(&cfg, &req).await.unwrap_err();
+    std::fs::remove_file(file(&req)).unwrap();
+    assert_eq!(err.status(), Some(404));
+    assert!(!err.is_retryable());
+    assert!(err.summary().contains("视频上传"));
+    assert!(!err.summary().contains('\n'));
+    let text = err.to_string();
+    for part in [
+        "空响应体",
+        "request_id=upload-1",
+        "Files API",
+        "video_read",
+        "gateway",
+        "astra",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(
+        text.contains(&format!("POST {}/v1/files", server.uri())),
+        "{text}"
+    );
+    assert!(!text.contains("/responses"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}

@@ -2,33 +2,43 @@
 use super::Media;
 use crate::{
     Client, LlmConfig, LlmError, Protocol,
-    client::{error_body, read_body_with_limit},
-    codec,
+    client::read_body_with_limit,
     config::{normalize_base_url, normalize_gemini_base_url},
+    error::RequestStage,
 };
 use reqwest::{RequestBuilder, Response, multipart};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
-async fn checked(cfg: &LlmConfig, request: RequestBuilder) -> Result<Response, LlmError> {
-    let response = request.send().await.map_err(reqwest::Error::without_url)?;
-    let status = response.status();
-    if !status.is_success() {
-        let headers = response.headers().clone();
-        let body = error_body(response).await;
-        return Err(LlmError::Api(Box::new(codec::decode_error(
-            cfg,
-            status.as_u16(),
-            &headers,
-            &body,
-        ))));
+async fn checked(
+    cfg: &LlmConfig,
+    stage: RequestStage,
+    request: RequestBuilder,
+) -> Result<Response, LlmError> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| LlmError::Transport(stage.transport(cfg, e)))?;
+    if !response.status().is_success() {
+        return Err(LlmError::Api(Box::new(
+            stage.http_error(cfg, response).await,
+        )));
     }
     Ok(response)
 }
 
-async fn json_body(cfg: &LlmConfig, request: RequestBuilder) -> Result<Value, LlmError> {
-    let body = read_body_with_limit(checked(cfg, request).await?, 1024 * 1024).await?;
-    serde_json::from_slice(&body).map_err(|e| LlmError::Encode(format!("文件服务响应无效：{e}")))
+async fn json_body(
+    cfg: &LlmConfig,
+    stage: RequestStage,
+    request: RequestBuilder,
+) -> Result<Value, LlmError> {
+    let response = checked(cfg, stage, request).await?;
+    let context = stage.context(cfg, response.url());
+    let body = read_body_with_limit(response, 1024 * 1024)
+        .await
+        .map_err(|error| error.with_context(context.clone()))?;
+    serde_json::from_slice(&body)
+        .map_err(|e| LlmError::Encode(format!("文件服务响应无效：{e}{context}")))
 }
 
 fn field<'a>(obj: &'a Value, key: &str) -> Result<&'a str, LlmError> {
@@ -72,7 +82,12 @@ pub(super) async fn send(
                 .text("expires_after[seconds]", "86400")
                 .part("file", file);
             crate::record_tx(media.size);
-            let obj = json_body(cfg, authorize(http.post(url)).multipart(form)).await?;
+            let stage = if media.is_video() {
+                RequestStage::VideoUpload
+            } else {
+                RequestStage::AudioUpload
+            };
+            let obj = json_body(cfg, stage, authorize(http.post(url)).multipart(form)).await?;
             return Ok(field(&obj, "id")?.to_owned());
         }
         let base = normalize_gemini_base_url(&cfg.base_url);
@@ -82,6 +97,7 @@ pub(super) async fn send(
         let url = format!("{root}/upload/{version}/files");
         let response = checked(
             cfg,
+            RequestStage::StartUpload,
             authorize(http.post(&url))
                 .header("x-goog-upload-protocol", "resumable")
                 .header("x-goog-upload-command", "start")
@@ -100,6 +116,7 @@ pub(super) async fn send(
         crate::record_tx(media.size);
         let mut file = json_body(
             cfg,
+            RequestStage::FinishUpload,
             http.post(target)
                 .header("x-goog-upload-offset", "0")
                 .header("x-goog-upload-command", "upload, finalize")
@@ -110,7 +127,12 @@ pub(super) async fn send(
         while file["state"] == "PROCESSING" {
             let name = field(&file, "name")?;
             tokio::time::sleep(Duration::from_secs(2)).await;
-            file = json_body(cfg, authorize(http.get(format!("{base}/{name}")))).await?;
+            file = json_body(
+                cfg,
+                RequestStage::FileStatus,
+                authorize(http.get(format!("{base}/{name}"))),
+            )
+            .await?;
         }
         if file["state"] != "ACTIVE" {
             return Err(LlmError::Encode(format!(
