@@ -1460,7 +1460,18 @@ impl SettingsPanel {
                     mid.clone(),
                     key.into(),
                 ];
-                panel.put(&path, value.clone());
+                let mut next = value.clone();
+                if key == "input"
+                    && let Some(Value::Array(inputs)) = &mut next
+                    && let Some(previous) = panel.value(&path).and_then(Value::as_array)
+                {
+                    for item in previous {
+                        if !inputs.contains(item) {
+                            inputs.push(item.clone());
+                        }
+                    }
+                }
+                panel.put(&path, next);
             }
             Ok(Store::Core)
         });

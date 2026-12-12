@@ -192,6 +192,8 @@ on_true = { zh = "On (true)", en = "On (true)" }
 off_false = { zh = "Off (false)", en = "Off (false)" }
 input_text = { zh = "text", en = "text" }
 input_image = { zh = "image", en = "image" }
+input_audio = { zh = "audio", en = "audio" }
+input_video = { zh = "video", en = "video" }
 price_input = { zh = "Input", en = "Input" }
 price_output = { zh = "Output", en = "Output" }
 price_cache_read = { zh = "Cache read", en = "Cache read" }

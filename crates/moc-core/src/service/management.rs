@@ -59,7 +59,7 @@ pub(super) async fn steer(
     let runtime = inner.runtime(&params.session_id).await;
     let message = super::prompt::request::project_input(
         params.input,
-        model.capabilities.image,
+        model.capabilities,
         Path::new(&snapshot.session.cwd),
         &runtime.anchors,
         &config,

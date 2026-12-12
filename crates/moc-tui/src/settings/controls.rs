@@ -198,6 +198,8 @@ pub fn control(field: &ConfigField) -> Control {
             presets: pairs(&[
                 ("text", "tui.ctrl.input_text"),
                 ("image", "tui.ctrl.input_image"),
+                ("audio", "tui.ctrl.input_audio"),
+                ("video", "tui.ctrl.input_video"),
             ]),
             custom: None,
             ordered: false,

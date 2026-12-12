@@ -2550,6 +2550,19 @@
         },
         {
           "additionalProperties": false,
+          "description": "用户明确附加的本地音视频；请求准备时才读取，不持久化上游文件凭据。",
+          "properties": {
+            "Media": {
+              "$ref": "#/$defs/Media"
+            }
+          },
+          "required": [
+            "Media"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "思维链块；只允许出现在 assistant 消息中。",
           "properties": {
             "Reasoning": {
@@ -4463,7 +4476,7 @@
           "type": "object"
         },
         {
-          "description": "按路径引用的文件（上传到会话目录或从 core 所在机器选取）：core 不内联内容，\n只把绝对路径与大小告诉模型，由模型按需用工具读取；正文用 `#<name>` 指代它。",
+          "description": "按路径引用文件，正文用 `#<name>` 指代；模型启用对应音视频输入时附带媒体内容。",
           "properties": {
             "name": {
               "description": "本条消息内的引用名（不含 `#`），正文以 `#<name>` 引用。",
@@ -5356,8 +5369,29 @@
       ],
       "type": "object"
     },
+    "Media": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "sha256"
+      ],
+      "type": "object"
+    },
     "Message": {
-      "description": "一条对话消息。\n\n角色与内容块合法组合（编码器在历史完整性校验中强制执行）：\n\n| 角色 | 允许的内容块 |\n|---|---|\n| `System` / `Developer` | `Text` |\n| `User` | `Text`、`Image` |\n| `Assistant` | `Text`、`Reasoning`、`ToolCall` |\n| `Tool` | 恰好一个 `ToolResult` |\n| `Custom` | `Text` |",
+      "description": "一条对话消息。\n\n角色与内容块合法组合（编码器在历史完整性校验中强制执行）：\n\n| 角色 | 允许的内容块 |\n|---|---|\n| `System` / `Developer` | `Text` |\n| `User` | `Text`、`Image`、`Media` |\n| `Assistant` | `Text`、`Reasoning`、`ToolCall` |\n| `Tool` | 恰好一个 `ToolResult` |\n| `Custom` | `Text` |",
       "properties": {
         "content": {
           "description": "内容块，顺序即线上顺序（Anthropic 下与线上块顺序一致）。",
@@ -5458,6 +5492,16 @@
         {
           "const": "image",
           "description": "图片输入。",
+          "type": "string"
+        },
+        {
+          "const": "audio",
+          "description": "原生音频输入。",
+          "type": "string"
+        },
+        {
+          "const": "video",
+          "description": "原生视频输入。",
           "type": "string"
         }
       ]

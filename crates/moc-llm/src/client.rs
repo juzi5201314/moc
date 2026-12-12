@@ -46,6 +46,7 @@ struct ClientInner {
     /// 按完整 Duration 分组，最多缓存 8 个连接池，热路径点查。
     transports: Mutex<HashMap<Duration, reqwest::Client>>,
     images: crate::images::ImageCache,
+    media: crate::media::UploadCache,
     image_workers: Arc<tokio::sync::Semaphore>,
 }
 
@@ -59,6 +60,7 @@ impl Client {
                 transports: Mutex::new(HashMap::new()),
                 images: crate::images::ImageCache::default(),
                 image_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+                media: Default::default(),
             }),
         }
     }
@@ -254,13 +256,15 @@ impl Client {
         req: &ChatRequest,
         stream: bool,
     ) -> Result<crate::images::PreparedRequest, LlmError> {
+        let mut req = req.clone();
+        self.inner.media.prepare(self, cfg, &mut req).await?;
         let permit = Arc::clone(&self.inner.image_workers)
             .acquire_owned()
             .await
             .map_err(|error| LlmError::Encode(error.to_string()))?;
         let inner = Arc::clone(&self.inner);
         let cfg = cfg.clone();
-        let req = req.clone();
+
         tokio::task::spawn_blocking(move || {
             // 取消网络等待后也由实际压缩任务持有名额，避免遗留后台任务突破并发限制。
             let _permit = permit;
@@ -459,7 +463,7 @@ const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 ///
 /// 达到上限即停止读取（状态码与已读部分足以分类），读取中途失败也按已读内容
 /// 继续：真正重要的是不要丢掉带状态码的 [`crate::ApiError`]。
-async fn error_body(mut response: reqwest::Response) -> Vec<u8> {
+pub(crate) async fn error_body(mut response: reqwest::Response) -> Vec<u8> {
     let mut body = Vec::new();
     loop {
         let room = MAX_ERROR_BODY_BYTES.saturating_sub(body.len());
@@ -502,7 +506,7 @@ async fn read_body(response: reqwest::Response) -> Result<Vec<u8>, LlmError> {
     read_body_with_limit(response, MAX_RESPONSE_BODY_BYTES).await
 }
 
-async fn read_body_with_limit(
+pub(crate) async fn read_body_with_limit(
     mut response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, LlmError> {
@@ -601,6 +605,7 @@ impl ClientBuilder {
                 transports: Mutex::new(HashMap::new()),
                 images: crate::images::ImageCache::default(),
                 image_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+                media: Default::default(),
             }),
         })
     }

@@ -244,7 +244,10 @@ async fn format_ask_answers(
 
         match crate::service::prompt::request::project_input(
             parts,
-            run_ctx.accepts_image,
+            crate::ModelCapabilities {
+                image: run_ctx.accepts_image,
+                ..Default::default()
+            },
             run_ctx.cwd,
             run_ctx.anchors,
             run_ctx.config,

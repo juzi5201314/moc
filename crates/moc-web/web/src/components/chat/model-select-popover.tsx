@@ -222,6 +222,8 @@ function ModelCard({
     model.context_window ? t("mp.ctx", { n: compactTokens(model.context_window) }) : "",
     model.max_output_tokens ? t("mp.out", { n: compactTokens(model.max_output_tokens) }) : "",
     model.inputs?.includes("image") ? t("mp.images") : "",
+    model.inputs?.includes("audio") ? "Audio" : "",
+    model.inputs?.includes("video") ? "Video" : "",
   ].filter(Boolean);
   return (
     <>

@@ -88,16 +88,28 @@ pub(super) fn encode_inspected(
             body.insert("tool_choice".into(), choice);
         }
     }
+    let video = req.messages.iter().any(|m| {
+        m.content.has_media()
+            && m.content.with_parts(|parts| {
+                parts
+                    .iter()
+                    .any(|p| matches!(p, ContentPart::Media(media) if media.is_video()))
+            })
+    });
     if persistent {
         body.remove("truncation");
     }
-    if native {
+    if native || video {
         let tools = body
             .entry("tools")
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .ok_or_else(|| LlmError::Encode(t!("llm.err.persistent_tools").into_owned()))?;
-        if !tools.iter().any(|tool| tool["type"] == "clock") {
+        if video {
+            tools.retain(|tool| tool["type"] != "video_read");
+            tools.push(json!({"type":"video_read", "execution":"server"}));
+        }
+        if native && !tools.iter().any(|tool| tool["type"] == "clock") {
             tools.push(json!({"type": "clock"}));
         }
     }
@@ -407,6 +419,7 @@ fn encode_message_item(
                 ContentPart::Image { source, detail } => {
                     blocks.push(encode_image(source, *detail)?);
                 }
+                ContentPart::Media(media) => blocks.push(media.block()),
                 other => return Err(unsupported_part(message.role, other)),
             }
         }
@@ -574,6 +587,7 @@ fn unsupported_part(role: Role, part: &ContentPart) -> LlmError {
         ContentPart::Text(_) => "Text",
         ContentPart::ResponsePhase(_) => "ResponsePhase",
         ContentPart::Image { .. } => "Image",
+        ContentPart::Media(_) => "Media",
         ContentPart::Reasoning(_) => "Reasoning",
         ContentPart::ToolCall(_) => "ToolCall",
         ContentPart::ToolResult(_) => "ToolResult",

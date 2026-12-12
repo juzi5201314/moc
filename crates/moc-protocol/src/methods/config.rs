@@ -97,6 +97,10 @@ pub enum ModelInput {
     Text,
     /// 图片输入。
     Image,
+    /// 原生音频输入。
+    Audio,
+    /// 原生视频输入。
+    Video,
 }
 
 /// 一个可用模型。

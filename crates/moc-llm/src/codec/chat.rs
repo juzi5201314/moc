@@ -259,6 +259,7 @@ fn encode_user(_cfg: &LlmConfig, message: &Message, breakpoint: bool) -> Result<
             ContentPart::Image { source, detail } => {
                 blocks.push(encode_image(source, *detail)?);
             }
+            ContentPart::Media(media) => blocks.push(media.block()),
             other => return Err(unsupported_part(message.role, other)),
         }
     }
@@ -517,6 +518,7 @@ fn unsupported_part(role: Role, part: &ContentPart) -> LlmError {
         ContentPart::Text(_) => "Text",
         ContentPart::ResponsePhase(_) => "ResponsePhase",
         ContentPart::Image { .. } => "Image",
+        ContentPart::Media(_) => "Media",
         ContentPart::Reasoning(_) => "Reasoning",
         ContentPart::ToolCall(_) => "ToolCall",
         ContentPart::ToolResult(_) => "ToolResult",

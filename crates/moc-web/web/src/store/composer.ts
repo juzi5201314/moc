@@ -17,7 +17,7 @@ export type Attachment = {
   sketchUri?: string;
 };
 
-/** 按路径引用的文件：正文用 `#name` 指代；core 只拿到路径与大小，不内联内容。 */
+/** 正文用 `#name` 指代文件；core 按模型能力决定是否另发送音视频内容。 */
 export type ComposerFile = {
   id: string;
   /** 引用名（不含 `#`），本条消息内唯一。 */

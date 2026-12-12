@@ -290,13 +290,17 @@ pub use moc_shared::model::ThinkingLevel;
 pub enum ModelInput {
     Text,
     Image,
+    Audio,
+    Video,
 }
 
 /// 模型可用于请求前置校验的能力位。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModelCapabilities {
     pub text: bool,
     pub image: bool,
+    pub audio: bool,
+    pub video: bool,
     pub reasoning: bool,
 }
 
@@ -674,6 +678,13 @@ impl ResolvedProvider {
             capabilities: ModelCapabilities {
                 text: model.input.contains(&ModelInput::Text),
                 image: model.input.contains(&ModelInput::Image),
+                audio: model.input.contains(&ModelInput::Audio)
+                    && llm.protocol != Protocol::AnthropicMessages,
+                video: model.input.contains(&ModelInput::Video)
+                    && matches!(
+                        llm.protocol,
+                        Protocol::OpenAiResponses | Protocol::GeminiGenerateContent
+                    ),
                 reasoning: model.reasoning,
             },
             context_window: model.context_window,

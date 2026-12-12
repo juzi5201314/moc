@@ -352,15 +352,6 @@ export function renameProviderInDoc(
   return { doc: next, updatedRefs };
 }
 
-/**
- * 模型 `input` 在 catalog 里是 choice（`text` / `text, image`），文档里却存成字符串数组；
- * 与 core `catalog.rs` 的特判保持一致。
- */
-export function choiceValue(path: string[], option: string): unknown {
-  const modelInput = path.at(-1) === "input" && path.includes("models");
-  return modelInput ? option.split(",").map((item) => item.trim()) : option;
-}
-
 /** 递归合并普通对象（对齐 core `editor::merge_json`），不修改入参。 */
 export function mergeJson(base: unknown, overlay: unknown): unknown {
   if (!isObject(base) || !isObject(overlay)) {

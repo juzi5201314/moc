@@ -86,10 +86,6 @@ deny = { zh = "Deny", en = "Deny" }
 persistent = { zh = "Persistent", en = "Persistent" }
 ephemeral = { zh = "Ephemeral", en = "Ephemeral" }
 
-[core.config.opt.model_input]
-text = { zh = "Text", en = "Text" }
-text_image = { zh = "Text + Image", en = "Text + Image" }
-
 [core.config.fields.features_clm]
 label = { zh = "CLM Engine", en = "CLM Engine" }
 desc = { zh = "启用实验性 CLM session 引擎，由 model 自主维护工作 context。", en = "Enable the experimental CLM session engine, letting the model manage its working context." }
@@ -585,7 +581,7 @@ desc = { zh = "可选思考强度；首项为默认等级，off 始终可用。"
 
 [core.config.keys.input]
 label = { zh = "Input", en = "Input" }
-desc = { zh = "支持的输入模态。", en = "Supported input modalities." }
+desc = { zh = "开启音视频输入会将对应附件内容发送给供应商。视频需 Responses 或 Gemini 协议。", en = "Enabled audio and video attachments are sent to the provider. Video requires Responses or Gemini." }
 
 [core.config.keys.fast_mode]
 label = { zh = "Fast Mode", en = "Fast Mode" }

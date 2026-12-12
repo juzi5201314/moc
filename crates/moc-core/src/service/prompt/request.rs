@@ -13,7 +13,7 @@ use tokio::io::AsyncReadExt;
 
 pub(crate) async fn project_input(
     input: Vec<InputPart>,
-    accepts_image: bool,
+    capabilities: crate::ModelCapabilities,
     cwd: &Path,
     anchors: &crate::hashline::AnchorStore,
     config: &crate::ResolvedConfig,
@@ -28,14 +28,14 @@ pub(crate) async fn project_input(
                     &mut content,
                     &text,
                     cwd,
-                    accepts_image,
+                    capabilities,
                     anchors,
                     config,
                 )
                 .await?;
             }
             InputPart::Image { source, detail } => {
-                if !accepts_image {
+                if !capabilities.image {
                     return Err(crate::CoreError::UnsupportedImageInput);
                 }
                 images += 1;
@@ -59,14 +59,10 @@ pub(crate) async fn project_input(
                             path.display()
                         ))
                     })?;
-                if !accepts_image && image_media_type(&path.to_string_lossy()).is_some() {
+                if !capabilities.image && image_media_type(&path.to_string_lossy()).is_some() {
                     return Err(crate::CoreError::UnsupportedImageInput);
                 }
-                content.push(ContentPart::Text(crate::resources::attach::wrap_reference(
-                    &path.display().to_string(),
-                    &name,
-                    metadata.len(),
-                )));
+                append_file(&mut content, &path, &name, metadata.len(), capabilities).await?;
             }
         }
     }
@@ -74,6 +70,35 @@ pub(crate) async fn project_input(
         role: Role::User,
         content: content.into(),
     })
+}
+
+async fn append_file(
+    content: &mut Vec<ContentPart>,
+    path: &Path,
+    name: &str,
+    size: u64,
+    capabilities: crate::ModelCapabilities,
+) -> Result<(), crate::CoreError> {
+    let enabled = moc_llm::media::mime(path).is_some_and(|mime| {
+        if mime.starts_with("video/") {
+            capabilities.video
+        } else {
+            capabilities.audio
+        }
+    });
+    content.push(ContentPart::Text(crate::resources::attach::wrap_reference(
+        &path.display().to_string(),
+        name,
+        size,
+        enabled,
+    )));
+    if enabled {
+        let media = moc_llm::media::Media::local(path, size)
+            .await
+            .map_err(crate::CoreError::Llm)?;
+        content.push(ContentPart::Media(Box::new(media)));
+    }
+    Ok(())
 }
 
 /// 用户按路径引用的文件即是授权：给会话记一条读授权，受限权限下模型也能直接读取。
@@ -112,7 +137,7 @@ async fn append_text_with_references(
     content: &mut Vec<ContentPart>,
     text: &str,
     cwd: &Path,
-    accepts_image: bool,
+    capabilities: crate::ModelCapabilities,
     anchors: &crate::hashline::AnchorStore,
     config: &crate::ResolvedConfig,
 ) -> Result<(), crate::CoreError> {
@@ -144,12 +169,22 @@ async fn append_text_with_references(
         index = end;
         let token = &text[start..end];
         // 图片附件沿用原逻辑：token 从正文移除，换成图片块。
-        if let Some(image) = load_local_image(token, cwd, accepts_image).await? {
+        if let Some(image) = load_local_image(token, cwd, capabilities.image).await? {
             push_text(content, &text[cursor..start]);
             content.push(ContentPart::Image {
                 source: image,
                 detail: None,
             });
+            cursor = end;
+            continue;
+        }
+        if moc_llm::media::mime(Path::new(&token[1..])).is_some()
+            && let path = crate::tools::normalized(&resolve_reference_path(&token[1..], cwd))
+            && let Ok(metadata) = tokio::fs::metadata(&path).await
+            && metadata.is_file()
+        {
+            push_text(content, &text[cursor..end]);
+            append_file(content, &path, &token[1..], metadata.len(), capabilities).await?;
             cursor = end;
             continue;
         }
@@ -406,11 +441,26 @@ pub(crate) struct CacheAnchors<'a> {
 pub(crate) fn build_request(
     model: &crate::ResolvedModel,
     config: &crate::ResolvedConfig,
-    messages: Vec<Message>,
+    mut messages: Vec<Message>,
     tools: Vec<moc_llm::ToolDef>,
     session_id: &str,
     anchors: CacheAnchors<'_>,
 ) -> ChatRequest {
+    // 用户原始消息保持不变；目标模型不接受媒体时仍能看到相邻的路径引用。
+    let supported = |part: &ContentPart| match part {
+        ContentPart::Media(media) if media.is_video() => model.capabilities.video,
+        ContentPart::Media(_) => model.capabilities.audio,
+        _ => true,
+    };
+    for message in messages.iter_mut().filter(|m| m.role == Role::User) {
+        if message.content.has_media()
+            && message
+                .content
+                .with_parts(|parts| !parts.iter().all(supported))
+        {
+            message.content.retain(supported);
+        }
+    }
     let echo_reasoning = if model.requires_reasoning_content_for_tool_calls
         || model.requires_reasoning_content_for_all_assistant_turns
     {
@@ -763,6 +813,43 @@ thinkingBudget = 0
     }
 
     #[tokio::test]
+    async fn media_is_opt_in_for_file_and_path_inputs() {
+        let (dir, anchors, config) = attach_fixture();
+        let cwd = dir.path().join("repo");
+        std::fs::write(cwd.join("clip.MP4"), b"media contents").unwrap();
+        let inputs = vec![
+            InputPart::File {
+                path: "clip.MP4".into(),
+                name: "clip.MP4".into(),
+            },
+            InputPart::Text {
+                text: "@clip.MP4".into(),
+            },
+        ];
+        for video in [false, true] {
+            let caps = crate::ModelCapabilities {
+                video,
+                audio: true,
+                ..Default::default()
+            };
+            let msg = project_input(inputs.clone(), caps, &cwd, &anchors, &config)
+                .await
+                .unwrap();
+            let json = serde_json::to_string(&msg).unwrap();
+            assert!(!json.contains("media contents"));
+            let replay: Message = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                replay
+                    .content
+                    .iter()
+                    .filter(|part| matches!(part, ContentPart::Media(_)))
+                    .count(),
+                if video { 2 } else { 0 }
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn unsupported_images_are_rejected_and_local_paths_become_base64() {
         let image = || InputPart::Image {
             source: ImageSource::Url("https://example.invalid/image.png".into()),
@@ -770,7 +857,7 @@ thinkingBudget = 0
         };
         let (dir, anchors, config) = attach_fixture();
         let cwd = dir.path().join("repo");
-        let unsupported = project_input(vec![image()], false, &cwd, &anchors, &config)
+        let unsupported = project_input(vec![image()], Default::default(), &cwd, &anchors, &config)
             .await
             .expect_err("不支持图片时应拒绝输入");
         assert!(matches!(
@@ -779,9 +866,18 @@ thinkingBudget = 0
         ));
         // 每张图前面紧挨一个 `#N` 标签块，正文里的 `#N` 由此对上第 N 张图。
         let label = crate::resources::attach::wrap_image_label(1);
-        let supported = project_input(vec![image(), image()], true, &cwd, &anchors, &config)
-            .await
-            .expect("图片投影成功");
+        let supported = project_input(
+            vec![image(), image()],
+            crate::ModelCapabilities {
+                image: true,
+                ..Default::default()
+            },
+            &cwd,
+            &anchors,
+            &config,
+        )
+        .await
+        .expect("图片投影成功");
         assert!(matches!(&supported.content[0], ContentPart::Text(text) if *text == label));
         assert!(matches!(supported.content[1], ContentPart::Image { .. }));
         assert!(matches!(
@@ -796,7 +892,10 @@ thinkingBudget = 0
             vec![InputPart::Text {
                 text: "请查看 @shot.png".into(),
             }],
-            true,
+            crate::ModelCapabilities {
+                image: true,
+                ..Default::default()
+            },
             &cwd,
             &anchors,
             &config,
@@ -829,7 +928,10 @@ thinkingBudget = 0
             vec![InputPart::Text {
                 text: "查看 @large.png".into(),
             }],
-            true,
+            crate::ModelCapabilities {
+                image: true,
+                ..Default::default()
+            },
             &cwd,
             &anchors,
             &config,
@@ -856,7 +958,7 @@ thinkingBudget = 0
             vec![InputPart::Text {
                 text: "看 @note.txt 和 @pkg 还有 @missing 与 @@literal".into(),
             }],
-            false,
+            Default::default(),
             &cwd,
             &anchors,
             &config,
@@ -917,7 +1019,7 @@ thinkingBudget = 0
                 path: upload.display().to_string(),
                 name: "report.pdf".into(),
             }],
-            false,
+            Default::default(),
             &cwd,
             &anchors,
             &config,
@@ -946,7 +1048,7 @@ thinkingBudget = 0
                 path: dir.path().join("gone.txt").display().to_string(),
                 name: "gone.txt".into(),
             }],
-            false,
+            Default::default(),
             &cwd,
             &anchors,
             &config,
@@ -968,7 +1070,7 @@ thinkingBudget = 0
             vec![InputPart::Text {
                 text: "看 @design notes.md 这一段".into(),
             }],
-            false,
+            Default::default(),
             &cwd,
             &anchors,
             &config,
@@ -1010,7 +1112,7 @@ thinkingBudget = 0
             vec![InputPart::Text {
                 text: format!("看 @{filename} 这一段"),
             }],
-            false,
+            Default::default(),
             &cwd,
             &anchors,
             &config,

@@ -128,6 +128,7 @@ import {
   type Suggestion,
   SuggestionMenu,
 } from "./composer-parts";
+import { MediaPreview } from "./media-preview";
 import { ModelPicker } from "./model-select-popover";
 
 import { PastePreviews } from "./paste-previews";
@@ -907,12 +908,15 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         addFileRef({ size: file.size, blob: file }, file.name, targetKey);
         continue;
       }
-      const id = addFileRef({ size: file.size, uploading: true }, file.name, targetKey);
+      const id = addFileRef({ size: file.size, blob: file, uploading: true }, file.name, targetKey);
       uploadSessionFile(sessionId, file)
         .then((stored) =>
-          useComposer
-            .getState()
-            .updateFile(targetKey, id, { path: stored.path, size: stored.size, uploading: false }),
+          useComposer.getState().updateFile(targetKey, id, {
+            path: stored.path,
+            size: stored.size,
+            uploading: false,
+            blob: undefined,
+          }),
         )
         .catch((error) => {
           useComposer.getState().removeFile(targetKey, id);
@@ -2004,6 +2008,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                         )
                       }
                     />
+                    <MediaPreview file={file} inputs={askExpanded ? [] : model?.inputs} />
                     <AttachmentInfo />
                     <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                       {formatBytes(file.size)}

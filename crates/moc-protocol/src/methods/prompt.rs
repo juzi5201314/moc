@@ -125,8 +125,7 @@ pub enum InputPart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<ImageDetail>,
     },
-    /// 按路径引用的文件（上传到会话目录或从 core 所在机器选取）：core 不内联内容，
-    /// 只把绝对路径与大小告诉模型，由模型按需用工具读取；正文用 `#<name>` 指代它。
+    /// 按路径引用文件，正文用 `#<name>` 指代；模型启用对应音视频输入时附带媒体内容。
     File {
         /// core 所在机器上的绝对路径（可用 `~` 开头）。
         path: String,

@@ -876,6 +876,8 @@ fn model_meta_lines(theme: &Theme, entry: &ModelEntry, width: usize) -> Vec<Line
             .map(|input| match input {
                 moc_protocol::methods::ModelInput::Text => "text",
                 moc_protocol::methods::ModelInput::Image => "image",
+                moc_protocol::methods::ModelInput::Audio => "audio",
+                moc_protocol::methods::ModelInput::Video => "video",
             })
             .collect();
         rows.push(("input", inputs.join(" · ")));

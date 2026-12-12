@@ -665,6 +665,7 @@ pub(super) fn unsupported_part(role: Role, part: &ContentPart) -> LlmError {
         ContentPart::Text(_) => "Text",
         ContentPart::ResponsePhase(_) => "ResponsePhase",
         ContentPart::Image { .. } => "Image",
+        ContentPart::Media(_) => "Media",
         ContentPart::Reasoning(_) => "Reasoning",
         ContentPart::ToolCall(_) => "ToolCall",
         ContentPart::ToolResult(_) => "ToolResult",

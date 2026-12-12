@@ -506,6 +506,7 @@ fn encode_user_parts(message: &Message) -> Result<Vec<Value>, LlmError> {
         match part {
             ContentPart::Text(text) => parts.push(json!({"text": text})),
             ContentPart::Image { source, .. } => parts.push(encode_image_part(source)),
+            ContentPart::Media(media) => parts.push(media.block()),
             other => return Err(unsupported_part(message.role, other)),
         }
     }
@@ -682,6 +683,7 @@ fn unsupported_part(role: Role, part: &ContentPart) -> LlmError {
         ContentPart::Text(_) => "Text",
         ContentPart::ResponsePhase(_) => "ResponsePhase",
         ContentPart::Image { .. } => "Image",
+        ContentPart::Media(_) => "Media",
         ContentPart::Reasoning(_) => "Reasoning",
         ContentPart::ToolCall(_) => "ToolCall",
         ContentPart::ToolResult(_) => "ToolResult",

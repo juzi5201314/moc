@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: b1f78a8e0239cb1b
+// schema sha256: 71d2e27d1ef4ebe5
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -102,6 +102,9 @@ export type ContentPart =
               };
             };
       };
+    }
+  | {
+      Media: Media;
     }
   | {
       Reasoning: ReasoningBlock;
@@ -467,7 +470,7 @@ export type FieldKind =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ModelInput".
  */
-export type ModelInput = "text" | "image";
+export type ModelInput = "text" | "image" | "audio" | "video";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ConfigReply".
@@ -1901,7 +1904,7 @@ export interface AgentWaitEntry {
  * | 角色 | 允许的内容块 |
  * |---|---|
  * | `System` / `Developer` | `Text` |
- * | `User` | `Text`、`Image` |
+ * | `User` | `Text`、`Image`、`Media` |
  * | `Assistant` | `Text`、`Reasoning`、`ToolCall` |
  * | `Tool` | 恰好一个 `ToolResult` |
  * | `Custom` | `Text` |
@@ -1918,6 +1921,15 @@ export interface Message {
    * 消息角色。
    */
   role: "System" | "Developer" | "User" | "Assistant" | "Tool" | "Custom";
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Media".
+ */
+export interface Media {
+  path: string;
+  sha256: string;
+  size: number;
 }
 /**
  * Responses reasoning 的持久化表示。flatten 保持既有会话的 Item JSON 可读，
@@ -3778,7 +3790,7 @@ export interface JobInfo {
  * | 角色 | 允许的内容块 |
  * |---|---|
  * | `System` / `Developer` | `Text` |
- * | `User` | `Text`、`Image` |
+ * | `User` | `Text`、`Image`、`Media` |
  * | `Assistant` | `Text`、`Reasoning`、`ToolCall` |
  * | `Tool` | 恰好一个 `ToolResult` |
  * | `Custom` | `Text` |
@@ -4893,7 +4905,7 @@ export interface PromptResult {
  * | 角色 | 允许的内容块 |
  * |---|---|
  * | `System` / `Developer` | `Text` |
- * | `User` | `Text`、`Image` |
+ * | `User` | `Text`、`Image`、`Media` |
  * | `Assistant` | `Text`、`Reasoning`、`ToolCall` |
  * | `Tool` | 恰好一个 `ToolResult` |
  * | `Custom` | `Text` |
@@ -6787,7 +6799,7 @@ export interface ToolResult1 {
  * | 角色 | 允许的内容块 |
  * |---|---|
  * | `System` / `Developer` | `Text` |
- * | `User` | `Text`、`Image` |
+ * | `User` | `Text`、`Image`、`Media` |
  * | `Assistant` | `Text`、`Reasoning`、`ToolCall` |
  * | `Tool` | 恰好一个 `ToolResult` |
  * | `Custom` | `Text` |

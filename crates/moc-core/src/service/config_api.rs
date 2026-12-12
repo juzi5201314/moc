@@ -41,6 +41,8 @@ pub(super) async fn config_get(
             inputs: [
                 (model.capabilities.text, ModelInput::Text),
                 (model.capabilities.image, ModelInput::Image),
+                (model.capabilities.audio, ModelInput::Audio),
+                (model.capabilities.video, ModelInput::Video),
             ]
             .into_iter()
             .filter_map(|(supported, input)| supported.then_some(input))

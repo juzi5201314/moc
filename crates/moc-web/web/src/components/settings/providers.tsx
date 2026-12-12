@@ -973,7 +973,15 @@ function ProviderDetail({
       let next = current;
       for (const modelId of ids) {
         for (const [k, v] of Object.entries(patch)) {
-          next = setPath(next, ["providers", id, "models", modelId, k], v);
+          const path = ["providers", id, "models", modelId, k];
+          const previous = getPath(next, path) ?? getPath(doc.effective, path);
+          next = setPath(
+            next,
+            path,
+            k === "input" && Array.isArray(v) && Array.isArray(previous)
+              ? [...new Set([...v, ...previous])]
+              : v,
+          );
         }
       }
       return next;

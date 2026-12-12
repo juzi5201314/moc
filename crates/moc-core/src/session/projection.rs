@@ -70,6 +70,8 @@ pub(super) fn project_parts(role: Role, parts: &[ContentPart], budget: usize) ->
                 remaining = remaining.saturating_sub(text.len());
                 ContentPart::Text(text)
             }
+            // 前一块的文件引用已包含展示所需的信息。
+            ContentPart::Media(_) => continue,
             ContentPart::Image { .. } => {
                 truncated = true;
                 ContentPart::Text("[image omitted]".into())

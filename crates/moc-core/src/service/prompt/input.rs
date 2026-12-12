@@ -66,7 +66,7 @@ pub(super) async fn prepare(
             input_image_names = super::title::collect_image_names(&params.input);
             let message = project_input(
                 std::mem::take(&mut params.input),
-                model.capabilities.image,
+                model.capabilities,
                 std::path::Path::new(&state_snapshot.session.cwd),
                 &runtime.anchors,
                 &project_config,

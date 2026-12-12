@@ -225,6 +225,11 @@ export const en: Record<MsgKey, string> = {
   "cb.remove_image": "Remove {name}",
   "cb.remove_file": "Remove {name}",
   "cb.file_pending": "Uploaded when the message is sent",
+  "cb.native_media": "Native",
+  "cb.send_media": "The media content will be sent to the current provider.",
+  "cb.path_only": "Path only",
+  "cb.path_only_hint":
+    "This media input is disabled for the current model. Only the file path and size will be sent.",
   "cb.uploading": "Uploading…",
   "cb.input": "Send message",
   "cb.stop_gen": "Stop",

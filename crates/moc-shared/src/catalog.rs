@@ -571,11 +571,6 @@ fn walk(
                 .map(|(value, label)| ChoiceOption::new(value, &t!(*label)))
                 .collect(),
         )
-    } else if key == "input" && path.iter().any(|part| part == "models") {
-        FieldKind::Choice(vec![
-            ChoiceOption::new("text", &t!("core.config.opt.model_input.text")),
-            ChoiceOption::new("text, image", &t!("core.config.opt.model_input.text_image")),
-        ])
     } else if matches!(key, "api_key") {
         FieldKind::Secret
     } else if object_editor {

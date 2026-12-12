@@ -137,6 +137,8 @@ impl TokenCounter {
             ContentPart::Image { source, detail } => {
                 images::image_tokens(source, *detail, self.protocol)
             }
+            // 供应商按时长和采样计费，无法从压缩字节推算；用实际响应锚点校准。
+            ContentPart::Media(_) => 0,
             ContentPart::Reasoning(reasoning) => self.reasoning_part_tokens(reasoning),
             ContentPart::ToolCall(call) => {
                 serde_json::to_string(call).map_or(0, |text| self.count(&text))

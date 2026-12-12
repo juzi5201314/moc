@@ -24,6 +24,7 @@ struct Archive {
     // 两类 ID 同生同死且归档后不追加：一个紧凑切片，calls_len 为分界。
     ids: Box<[String]>,
     calls_len: usize,
+    has_media: bool,
 }
 
 impl Clone for Archive {
@@ -33,6 +34,7 @@ impl Clone for Archive {
             parsed: OnceLock::new(),
             ids: self.ids.clone(),
             calls_len: self.calls_len,
+            has_media: self.has_media,
         }
     }
 }
@@ -66,10 +68,12 @@ impl MessageContent {
         let parts: Vec<ContentPart> = serde_json::from_slice(&bytes)?;
         let mut call_ids = Vec::new();
         let mut result_ids = Vec::new();
+        let mut has_media = false;
         for part in &parts {
             match part {
                 ContentPart::ToolCall(call) => call_ids.push(call.id.clone()),
                 ContentPart::ToolResult(result) => result_ids.push(result.tool_call_id.clone()),
+                ContentPart::Media(_) => has_media = true,
                 _ => {}
             }
         }
@@ -81,6 +85,7 @@ impl MessageContent {
             parsed: OnceLock::new(),
             ids: call_ids.into_boxed_slice(),
             calls_len,
+            has_media,
         })))))
     }
 
@@ -92,6 +97,16 @@ impl MessageContent {
                 Some(parts) => read(parts),
                 None => read(&archive.parse()),
             },
+        }
+    }
+
+    /// 请求准备与切换模型时跳过不含媒体的冷消息，避免为判断附件反序列化整段历史。
+    pub fn has_media(&self) -> bool {
+        match self.0.as_ref() {
+            Storage::Resident(parts) => parts
+                .iter()
+                .any(|part| matches!(part, ContentPart::Media(_))),
+            Storage::Archived(archive) => archive.has_media,
         }
     }
 
@@ -200,6 +215,9 @@ fn part_heap_capacity_bytes(part: &ContentPart) -> usize {
 
     match part {
         Part::Text(text) | Part::ResponsePhase(text) => text.capacity(),
+        Part::Media(media) => {
+            std::mem::size_of_val(media.as_ref()) + media.path.capacity() + media.sha256.capacity()
+        }
         Part::Image { source, .. } => match source {
             ImageSource::Url(url) => url.capacity(),
             ImageSource::Base64 { media_type, data } => {

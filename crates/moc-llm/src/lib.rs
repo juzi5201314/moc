@@ -107,6 +107,7 @@ pub mod error;
 pub mod guard;
 pub mod image_gen;
 mod images;
+pub mod media;
 pub mod retry;
 pub mod stream;
 pub mod traffic;

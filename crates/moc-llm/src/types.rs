@@ -72,7 +72,7 @@ macro_rules! message_content {
 /// | 角色 | 允许的内容块 |
 /// |---|---|
 /// | `System` / `Developer` | `Text` |
-/// | `User` | `Text`、`Image` |
+/// | `User` | `Text`、`Image`、`Media` |
 /// | `Assistant` | `Text`、`Reasoning`、`ToolCall` |
 /// | `Tool` | 恰好一个 `ToolResult` |
 /// | `Custom` | `Text` |
@@ -235,6 +235,8 @@ pub enum ContentPart {
         /// 精度提示，仅 Chat / Responses 支持。
         detail: Option<ImageDetail>,
     },
+    /// 用户明确附加的本地音视频；请求准备时才读取，不持久化上游文件凭据。
+    Media(Box<crate::media::Media>),
     /// 思维链块；只允许出现在 assistant 消息中。
     Reasoning(ReasoningBlock),
     /// 工具调用；只允许出现在 assistant 消息中，一条消息内可出现多个（并行调用）。

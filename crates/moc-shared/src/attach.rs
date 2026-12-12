@@ -22,12 +22,17 @@ pub fn wrap_attachment(path: &str, kind: &str, body: &str) -> String {
     format!("{ATTACHMENT_OPEN} path=\"{escaped}\" kind=\"{kind}\">\n{body}\n{ATTACHMENT_CLOSE}")
 }
 
-/// 按路径引用的文件：不内联内容，只告诉模型 `#name` 指向的路径与大小。
-pub fn wrap_reference(path: &str, name: &str, size: u64) -> String {
+/// 文件引用标签；媒体原文只在对应的内容块中提供。
+pub fn wrap_reference(path: &str, name: &str, size: u64, media: bool) -> String {
     let path = path.replace('"', "");
     let name = name.replace('"', "");
+    let note = if media {
+        ""
+    } else {
+        "Attached by reference and not inlined; read it with tools if needed.\n"
+    };
     format!(
-        "{ATTACHMENT_OPEN} path=\"{path}\" kind=\"file\" ref=\"#{name}\">\n[#{name}] {path} ({size} bytes)\nAttached by reference and not inlined; read it with tools if needed.\n{ATTACHMENT_CLOSE}"
+        "{ATTACHMENT_OPEN} path=\"{path}\" kind=\"file\" ref=\"#{name}\">\n[#{name}] {path} ({size} bytes)\n{note}{ATTACHMENT_CLOSE}"
     )
 }
 

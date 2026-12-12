@@ -541,7 +541,7 @@ fn strip_models_prefix(model: &str) -> &str {
     model.strip_prefix("models/").unwrap_or(model)
 }
 
-fn normalize_base_url(raw: &str) -> String {
+pub(crate) fn normalize_base_url(raw: &str) -> String {
     let skip_version = raw.ends_with('#');
     let base = raw.trim_end_matches('#').trim_end_matches('/');
     if skip_version || base.ends_with("/v1") {
@@ -551,7 +551,7 @@ fn normalize_base_url(raw: &str) -> String {
     }
 }
 
-fn normalize_gemini_base_url(raw: &str) -> String {
+pub(crate) fn normalize_gemini_base_url(raw: &str) -> String {
     let skip_version = raw.ends_with('#');
     let base = raw.trim_end_matches('#').trim_end_matches('/');
     if skip_version

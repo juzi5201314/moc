@@ -7,7 +7,7 @@
 // - 高级选项严格位于按钮正下方，通过 FoldPanel 原地丝滑展开，绝不向已滚过区域插入。
 
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, Loader2Icon } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { FoldPanel } from "@/components/common/motion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,6 @@ import { type MsgKey, useT } from "@/lib/i18n";
 import { navigate } from "@/lib/route";
 import {
   choiceLabel,
-  choiceValue,
   formatField,
   getPath,
   isByteField,
@@ -728,6 +727,7 @@ export function FieldRow({
   const t = useT();
   const scope = useSettings((state) => state.scope);
   const [error, setError] = useState<string | null>(null);
+  const fieldId = useId();
   const { explicit, fallback } = fieldValues(doc, field.path);
   const overridden = isFieldOverridden(explicit, fallback, scope);
   const reset = () => {
@@ -783,6 +783,45 @@ export function FieldRow({
     wide = true;
     editor = (
       <PricingEditor path={field.path} explicit={explicit} fallback={fallback} onError={setError} />
+    );
+  } else if (isModelField && leaf === "input") {
+    const inputs = ["text", "image", "audio", "video"];
+    const current = explicit ?? fallback;
+    const selected = Array.isArray(current) ? current : ["text"];
+    const api =
+      field.path[0] === "providers"
+        ? getPath(doc.effective, ["providers", field.path[1], "api"])
+        : undefined;
+    wide = true;
+    editor = (
+      <div className="flex flex-wrap gap-x-5 gap-y-2">
+        {inputs.map((key) => {
+          const checked = selected.includes(key);
+          const unsupported =
+            (key === "video" && api === "openai_chat") ||
+            ((key === "video" || key === "audio") && api === "anthropic_messages");
+          return (
+            <label
+              key={key}
+              htmlFor={`${fieldId}-${key}`}
+              className="flex items-center gap-2 text-ui capitalize"
+            >
+              <Switch
+                id={`${fieldId}-${key}`}
+                checked={checked}
+                disabled={checked ? selected.length === 1 : unsupported}
+                onCheckedChange={(on) =>
+                  void writeField(
+                    field.path,
+                    inputs.filter((item) => (item === key ? on : selected.includes(item))),
+                  )
+                }
+              />
+              {key}
+            </label>
+          );
+        })}
+      </div>
     );
   } else if (isThinkingLevels) {
     wide = true;
@@ -908,7 +947,7 @@ export function FieldRow({
           ariaLabel={field.label}
           onChange={(next) => {
             const shouldClear = scope === "global" && next === fallbackText;
-            void writeField(field.path, shouldClear ? undefined : choiceValue(field.path, next));
+            void writeField(field.path, shouldClear ? undefined : next);
           }}
           options={options.map((opt) => ({
             value: opt.value,
@@ -924,7 +963,7 @@ export function FieldRow({
           value={effectiveText || undefined}
           onValueChange={(value) => {
             const shouldClear = scope === "global" && value === fallbackText;
-            void writeField(field.path, shouldClear ? undefined : choiceValue(field.path, value));
+            void writeField(field.path, shouldClear ? undefined : value);
           }}
         >
           <SelectTrigger
