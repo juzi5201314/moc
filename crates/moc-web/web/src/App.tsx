@@ -81,7 +81,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!active && needsDraft) createQuickSession();
+    if (!active && needsDraft) createQuickSession(undefined, "init");
   }, [active, needsDraft]);
 
   useEffect(() => {

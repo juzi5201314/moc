@@ -440,11 +440,13 @@ async function loadSession(
     }
   } catch (error) {
     if (signal.aborted) return;
-    // 连接中断/尚未初始化属于瞬时状态，重连后会自动重同步，不撤掉用户的持久化标签。
+    // 冷启动也走重同步。只有服务确认目标已不存在才放弃恢复，断线保留选择和已有视图。
+    const missing =
+      !existingView && error instanceof RpcError && error.code === ErrorCode.SessionNotFound;
     const transient =
       error instanceof RpcError &&
       (error.code === ErrorCode.ConnectionClosed || error.code === ErrorCode.ServerNotInitialized);
-    if (!transient && !isResync) {
+    if (missing || (!transient && !isResync)) {
       useTabs.getState().close(sessionId);
       if (notify) {
         toast.error(
@@ -791,7 +793,10 @@ export async function newSession(options: NewSessionOptions = {}): Promise<Sessi
  * 新建会话：先建本地空白草稿（draft），首条提示发出时才向 core 创建真实会话；
  * 草稿离开即丢弃，不在会话列表里留下空会话。
  */
-export function createQuickSession(targetCwd?: string): SessionInfo {
+export function createQuickSession(
+  targetCwd?: string,
+  source: "user" | "init" = "user",
+): SessionInfo {
   const activeId = useTabs.getState().active;
   const activeInfo =
     activeId && activeId !== "draft-session"
@@ -838,7 +843,8 @@ export function createQuickSession(targetCwd?: string): SessionInfo {
   });
   useTranscript.getState().drop(draftInfo.id);
   useTranscript.getState().ensureView(draftInfo);
-  useTabs.getState().add(draftInfo.id);
+  // 自动初始化或补齐草稿目录不代表用户切回欢迎页，不能覆盖其他页面的选择。
+  useTabs.getState().add(draftInfo.id, source === "user");
   requestComposerFocus();
   if (useConnection.getState().status === "online") {
     void useConnection
@@ -1439,6 +1445,7 @@ clientListeners.ready.add(() => {
         task.catch(() => undefined),
       ),
     );
+    useTabs.getState().finishRestore();
     const { active } = useTabs.getState();
     const toResync = new Set<string>();
     if (active && active !== "draft-session") {
@@ -1468,7 +1475,7 @@ clientListeners.ready.add(() => {
     }
     // 首屏草稿建于连上之前，那时没有会话列表与 config.cwd 可选默认目录；连上后按同一规则重建。
     if (active === "draft-session" && !useSessions.getState().draftSession?.cwd) {
-      createQuickSession();
+      createQuickSession(undefined, "init");
     }
   })();
 });

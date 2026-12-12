@@ -40,6 +40,7 @@ vi.mock("./prefs", () => ({
 }));
 
 import { rpc } from "@/protocol/client";
+import { ErrorCode, RpcError } from "@/protocol/errors";
 import { useBtw } from "./btw";
 import { useConnection } from "./connection";
 import { loadOlder, openSession, resyncSession } from "./lifecycle";
@@ -160,6 +161,18 @@ afterEach(() => {
 });
 
 describe("2.0 订阅同步与断线恢复", () => {
+  it("首次恢复时仅在会话已不存在时清除选择，断线保留恢复目标", async () => {
+    const id = "ses_removed";
+    useTabs.getState().add(id);
+    const disconnected = new RpcError(ErrorCode.ConnectionClosed, "连接已断开");
+    const removed = new RpcError(ErrorCode.SessionNotFound, "会话已删除");
+    vi.mocked(rpc.call).mockRejectedValueOnce(disconnected).mockRejectedValueOnce(removed);
+    await expect(resyncSession(id)).rejects.toBe(disconnected);
+    expect(useTabs.getState().active).toBe(id);
+    await expect(resyncSession(id)).rejects.toBe(removed);
+    expect(useTabs.getState().active).toBeNull();
+  });
+
   it("切回未变化的会话保留已补齐的轮次，快照更新后以新历史为准", async () => {
     const session = makeSession("ses_long_turn");
     const other = makeSession("ses_other");

@@ -1,36 +1,39 @@
-// 顶部标签页：打开的会话与当前会话，持久化到 localStorage，重连后按顺序重开。
+// 每个页面独立维护打开的会话；跨页面只共享下次启动的目标，不保存历史标签列表。
 
 import { create } from "zustand";
 import { routeOf } from "@/lib/route";
 
-const TABS_KEY = "moc-web-tabs";
+const LAST_SESSION_KEY = "moc-web-last-session";
+const LEGACY_TABS_KEY = "moc-web-tabs";
+const DRAFT = "draft-session";
 
-type Persisted = { open: string[]; active: string | null };
-
-function loadTabs(): Persisted {
+function lastSession(): string | null {
   try {
-    const raw = localStorage.getItem(TABS_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    if (parsed && typeof parsed === "object" && "open" in parsed && Array.isArray(parsed.open)) {
-      const open = parsed.open.filter(
-        (item): item is string => typeof item === "string" && item !== "draft-session",
-      );
-      const active =
-        "active" in parsed &&
-        typeof parsed.active === "string" &&
-        parsed.active !== "draft-session" &&
-        open.includes(parsed.active)
-          ? parsed.active
-          : (open[0] ?? null);
-      return { open, active };
-    }
+    const saved = localStorage.getItem(LAST_SESSION_KEY);
+    if (saved !== null) return saved || null;
+
+    // 旧版的 open 是打开顺序，不是最近访问顺序。只迁移明确的选择，隔离仍在写旧键的页面。
+    const raw = localStorage.getItem(LEGACY_TABS_KEY);
+    if (!raw) return null;
+    const { active, open }: { active?: unknown; open?: unknown } = JSON.parse(raw);
+    const id =
+      typeof active === "string" && Array.isArray(open) && open.includes(active) ? active : DRAFT;
+    localStorage.setItem(LAST_SESSION_KEY, id);
+    return id;
   } catch {
-    // 损坏的持久化数据按空处理
+    return null;
   }
-  return { open: [], active: null };
 }
 
-export type TabsState = Persisted & {
+function loadTabs() {
+  const id = lastSession();
+  return id && id !== DRAFT ? { open: [id], active: id } : { open: [], active: null };
+}
+
+export type TabsState = {
+  open: string[];
+  active: string | null;
+  finishRestore: () => void;
   add: (id: string, activate?: boolean) => void;
   close: (id: string) => void;
   activate: (id: string) => void;
@@ -38,22 +41,25 @@ export type TabsState = Persisted & {
   move: (from: number, to: number) => void;
 };
 
-function save(state: Persisted) {
-  const open = state.open.filter((id) => id !== "draft-session");
-  const active = state.active === "draft-session" ? (open[0] ?? null) : state.active;
-  localStorage.setItem(TABS_KEY, JSON.stringify({ open, active }));
-}
-
 export const useTabs = create<TabsState>()((set, get) => {
-  const update = (next: Persisted) => {
-    save(next);
-    set(next);
+  const initial = loadTabs();
+  let restoring = initial.active !== null;
+  const select = (id: string) => {
+    restoring = false;
+    localStorage.setItem(LAST_SESSION_KEY, id);
   };
   return {
-    ...loadTabs(),
+    ...initial,
+    finishRestore: () => {
+      // 首次握手期间其他页面可能更新选择；当前页已主动切换或断线重连时不再跟随。
+      if (!restoring) return;
+      restoring = false;
+      set(loadTabs());
+    },
     add: (id, activate = true) => {
       const { open, active } = get();
-      update({
+      if (activate) select(id);
+      set({
         open: open.includes(id) ? open : [...open, id],
         active: activate ? id : (active ?? id),
       });
@@ -64,23 +70,27 @@ export const useTabs = create<TabsState>()((set, get) => {
       if (index < 0) return;
       const next = open.filter((item) => item !== id);
       const nextActive = active === id ? (next[Math.min(index, next.length - 1)] ?? null) : active;
-      update({ open: next, active: nextActive });
+      if (active === id && id !== DRAFT && lastSession() === id) select(nextActive ?? DRAFT);
+      set({ open: next, active: nextActive });
     },
     activate: (id) => {
-      if (get().open.includes(id)) update({ open: get().open, active: id });
+      if (!get().open.includes(id)) return;
+      select(id);
+      set({ active: id });
     },
     replace: (oldId, newId) => {
       const { open, active } = get();
       const replaced = open.map((item) => (item === oldId ? newId : item));
       const deduped = replaced.filter((item, index) => replaced.indexOf(item) === index);
-      update({ open: deduped, active: active === oldId ? newId : active });
+      if (active === oldId && lastSession() === oldId) select(newId);
+      set({ open: deduped, active: active === oldId ? newId : active });
     },
     move: (from, to) => {
       const open = [...get().open];
       const [item] = open.splice(from, 1);
       if (item === undefined) return;
       open.splice(to, 0, item);
-      update({ open, active: get().active });
+      set({ open });
     },
   };
 });
