@@ -192,7 +192,7 @@ impl LlmError {
         self
     }
 
-    /// 面向 UI 首行与自动重试通知的单行简洁摘要（不含多行诊断与排查建议）。
+    /// 面向 UI 首行的单行简洁摘要（不含多行诊断与排查建议）。
     pub fn summary(&self) -> String {
         match self {
             Self::Encode(detail) => t!("llm.err.encode", detail = first_line(detail)).into_owned(),
@@ -213,6 +213,18 @@ impl LlmError {
             )
             .into_owned(),
         }
+    }
+
+    /// 退避期间可据此区分连接目标；不把地址附加到普通摘要或模型消息中。
+    pub fn retry_summary(&self) -> String {
+        let mut summary = self.summary();
+        if let Self::Transport(error) = self
+            && let Some(origin) = &error.connect_origin
+        {
+            summary.push_str(" · ");
+            summary.push_str(origin);
+        }
+        summary
     }
 
     /// 展开重试包装后的上游错误。
@@ -239,6 +251,8 @@ impl LlmError {
 pub struct TransportError {
     /// 失败原因分类。
     kind: TransportKind,
+    /// 只保留连接失败的来源，不含用户信息、路径、查询或片段。
+    connect_origin: Option<String>,
     /// 完整错误消息（含 `reqwest` 给出的底层原因）。
     message: String,
 }
@@ -273,6 +287,10 @@ impl From<reqwest::Error> for TransportError {
         };
         Self {
             kind,
+            connect_origin: error
+                .url()
+                .filter(|_| kind == TransportKind::Connect)
+                .map(|url| url.origin().ascii_serialization()),
             message: error.without_url().to_string(),
         }
     }

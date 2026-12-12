@@ -737,7 +737,7 @@ pub(super) async fn run_prompt_locked(
                                 notified_before_call = false;
                                 continue;
                             }
-                            let summary = error.summary();
+                            let summary = error.retry_summary();
                             match retry_budget.next_delay(&model.llm.retry, error) {
                                 Ok(delay) => {
                                     let next_attempt = retry_budget.attempts() + 1;
@@ -981,7 +981,7 @@ pub(super) async fn run_prompt_locked(
                             Some(&error.to_string()),
                         )
                         .await;
-                        let reason = error.summary();
+                        let reason = error.retry_summary();
                         let delay = match retry_budget.next_delay(&model.llm.retry, error) {
                             Ok(delay) => delay,
                             Err(error) => {

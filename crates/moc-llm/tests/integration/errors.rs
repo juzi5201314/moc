@@ -530,6 +530,10 @@ async fn transport_error_is_classified_and_retryable() {
         ..Default::default()
     };
     let error = Client::new().complete(&cfg, &request()).await.unwrap_err();
+    let retry = error.retry_summary();
+    assert!(retry.contains("localhost:1"), "{retry}");
+    assert!(!retry.contains("/v1") && !retry.contains('\n'));
+    assert!(!error.summary().contains("localhost:1"));
     match &error {
         moc_llm::LlmError::Transport(transport) => {
             assert_eq!(transport.kind(), TransportKind::Connect);
