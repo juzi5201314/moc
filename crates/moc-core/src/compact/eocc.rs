@@ -107,20 +107,15 @@ pub(super) fn carrier(summary: &str) -> Message {
 /// 原始任务与最新纠正优先；直接双向扫描请求，只为有界的保留后缀分配空间。
 pub(super) fn task_message(state: &SessionState, end: usize) -> Option<Message> {
     debug_assert!(state.reset_start <= end && end <= state.transcript.len());
-    let mut requests = state.transcript[state.reset_start..end]
-        .iter()
-        .filter(|entry| {
-            entry.message.role == Role::User
-                && entry.bash.is_none()
-                && entry.goal_round.is_none()
-                && entry.reminder.is_none()
-                && match &entry.agent {
-                    Some(agent) => {
-                        state.session.parent_session_id.as_deref() == Some(&agent.from_id)
-                    }
-                    None => !replay::is_injected_context(&entry.message),
-                }
-        });
+    let mut requests = replay::context_entries(state, state.reset_start..end)
+        .filter(|(index, entry)| match &entry.agent {
+            Some(agent) => {
+                entry.message.role == Role::User
+                    && state.session.parent_session_id.as_deref() == Some(&agent.from_id)
+            }
+            None => replay::user_request(state, *index),
+        })
+        .map(|(_, entry)| entry);
     let first = requests.next()?;
     let quote = |entry: &moc_protocol::TranscriptEntry| {
         let message = entry.context_message().expect("任务请求不会排除上下文");
@@ -179,9 +174,9 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
         budget,
     } = input;
     let visible_start = replay::visible_history_start(state);
-    let history: Vec<_> = state.transcript[visible_start..]
-        .iter()
-        .filter_map(|entry| entry.context_message())
+    let visible = || replay::context_entries(state, visible_start..state.transcript.len());
+    let history: Vec<_> = visible()
+        .filter_map(|(_, entry)| entry.context_message())
         .map(|message| replay::repair_tool_history(message, Some(model)))
         .collect();
     if history.is_empty() && state.summary.is_none() {
@@ -191,13 +186,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     }
     // 长度终止恢复可能发生在工具执行前；不能销毁尚未返回结果的调用所有者。
     let kept = super::tail::retained_start(&history, 0);
-    let kept_entry = state
-        .transcript
-        .iter()
-        .enumerate()
-        .skip(visible_start)
-        .filter(|(_, entry)| entry.in_context())
-        .nth(kept);
+    let kept_entry = visible().nth(kept);
     let kept_index = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
     let task = task_message(state, kept_index);
     let reminder = reminder::render(inner, state).await;

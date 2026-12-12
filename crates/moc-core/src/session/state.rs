@@ -226,6 +226,14 @@ impl SessionState {
             .collect()
     }
 
+    /// 用户输入来源只记在日志中；按投影下标取回，旧记录没有此字段。
+    pub(crate) fn user_input_source(&self, index: usize) -> Option<&super::entries::UserInput> {
+        match &self.entries[self.transcript_log_indices[index]] {
+            super::stored::StoredEntry::Message { user_input, .. } => user_input.as_ref(),
+            super::stored::StoredEntry::Other(_) => None,
+        }
+    }
+
     /// 当前可见历史在 `log_entries()` 中的最早下标；没有可见消息时返回 `None`。
     pub(crate) fn visible_log_start(&self) -> Option<usize> {
         let start = crate::compact::replay::visible_history_start(self);

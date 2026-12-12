@@ -401,6 +401,67 @@ async fn retry_resends_context_without_appending_user_message() {
     h.close().await;
 }
 
+#[tokio::test]
+async fn retry_keeps_completed_history_but_not_superseded_unanswered_prompts() {
+    let upstream = MockServer::builder().start().await;
+    let calls = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            move |_req: &Request| match calls.fetch_add(1, Ordering::SeqCst) {
+                1 | 2 => ResponseTemplate::new(401),
+                _ => ResponseTemplate::new(200)
+                    .set_body_raw(text_stream("收到"), "text/event-stream"),
+            },
+        )
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    h.prompt(&id, "已答复的请求").await;
+    for text in ["被替代的请求", "重试的目标"] {
+        h.client
+            .call::<SessionPrompt>(PromptParams {
+                session_id: id.clone(),
+                input: vec![InputPart::Text { text: text.into() }],
+                mode: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+            .expect_err("请求因未授权失败");
+    }
+    h.client
+        .call::<SessionRetry>(SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    for request in &requests[2..] {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let text = body["messages"].to_string();
+        assert!(text.contains("已答复的请求"));
+        assert!(!text.contains("被替代的请求"));
+        assert_eq!(text.matches("重试的目标").count(), 1);
+    }
+    assert!(
+        h.load(&id)
+            .await
+            .entries
+            .iter()
+            .any(|e| e.message.text() == "被替代的请求")
+    );
+    h.close().await;
+}
+
 /// 正常结束的回合没有可重试的内容：`session/retry` 必须在任何模型请求
 /// 之前就拒绝（InvalidParams）。
 #[tokio::test]

@@ -210,10 +210,9 @@ pub(crate) async fn compact(
     let mut history_tokens: Vec<u64> = Vec::new();
     let mut bash_flags: Vec<bool> = Vec::new();
     let counter = super::TokenCounter::for_model(model);
-    for (index, entry) in state.transcript.iter().enumerate().skip(visible_start) {
-        let Some(message) = entry.context_message() else {
-            continue;
-        };
+    let visible = || super::replay::context_entries(state, visible_start..state.transcript.len());
+    for (index, entry) in visible() {
+        let message = entry.context_message().expect("已筛选模型可见的记录");
         history.push(super::replay::repair_tool_history(message, Some(model)));
         history_tokens.push(super::entry_tokens_for(state, index, counter));
         bash_flags.push(entry.bash.is_some());
@@ -392,13 +391,7 @@ pub(crate) async fn compact(
             digest::fallback_checkpoint(state, &history, previous_summary, plan)
         }
     };
-    let kept_entry = state
-        .transcript
-        .iter()
-        .enumerate()
-        .skip(visible_start)
-        .filter(|(_, entry)| entry.in_context())
-        .nth(start);
+    let kept_entry = visible().nth(start);
     let kept_index = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
     let first_kept = kept_entry.map(|(_, entry)| entry.id.clone());
     let pinned_tokens =

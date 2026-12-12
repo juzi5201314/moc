@@ -218,7 +218,7 @@ pub(crate) fn entry_tokens_for(
     let Some(entry) = state.transcript.get(index) else {
         return 0;
     };
-    if !entry.in_context() {
+    if !entry.in_context() || replay::superseded(state, index) {
         return 0;
     }
     if state.transcript_token_encoding == counter.encoding

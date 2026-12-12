@@ -11,13 +11,12 @@ pub(crate) mod reminder;
 use std::time::Duration;
 
 use crate::service::operation::OperationContext;
-use moc_llm::{Message, Role, ToolDef};
+use moc_llm::{Message, ToolDef};
 
 use crate::ResolvedModel;
 use crate::config::ResolvedConfig;
 use crate::error::CoreError;
 use crate::service::CoreInner;
-use crate::session::entries::Entry;
 use crate::session::state::SessionState;
 
 use super::sample::{PromptSkeleton, Sampler};
@@ -312,40 +311,16 @@ pub(crate) fn carrier_from_raw(raw: &str) -> String {
     carrier(&prompt::clean_summary(raw))
 }
 
-/// 回放时要重注入的最后一条真实用户消息（压缩点之前）。
+/// 只重注入已经离开保留尾部的最后一条真实用户消息，避免切回 moc 裁剪后重复。
 pub(crate) fn last_user_message(state: &SessionState) -> Option<Message> {
-    let boundary = state
-        .entries
-        .iter()
-        .rposition(|entry| matches!(entry, crate::session::stored::StoredEntry::Other(entry) if matches!(entry.as_ref(), Entry::Compaction { .. })))?;
-    last_user_message_before(state, boundary)
+    super::replay::latest_user_request(state, super::replay::visible_history_start(state))
+        .map(|(_, message)| message.clone())
 }
 
 /// 本次压缩提交后会被重注入的最后一条真实用户消息。
 pub(crate) fn pending_last_query(state: &SessionState) -> Option<Message> {
-    last_user_message_before(state, state.entries.len())
-}
-
-fn last_user_message_before(state: &SessionState, boundary: usize) -> Option<Message> {
-    state.entries[..boundary]
-        .iter()
-        .rev()
-        .find_map(|entry| match entry.message_entry() {
-            Some(moc_protocol::TranscriptEntry {
-                message,
-                bash,
-                agent,
-                ..
-            }) if message.role == Role::User
-                && bash.is_none()
-                && agent.is_none()
-                && !super::replay::is_injected_context(message)
-                && !message.text().trim().is_empty() =>
-            {
-                Some(message.clone())
-            }
-            _ => None,
-        })
+    super::replay::latest_user_request(state, state.transcript.len())
+        .map(|(_, message)| message.clone())
 }
 
 #[cfg(test)]
@@ -354,7 +329,7 @@ mod tests {
     use moc_protocol::methods::{SessionEngine, SessionPermission};
 
     use super::*;
-    use crate::session::entries::{EntryPayload, SessionOrigin};
+    use crate::session::entries::{Entry, EntryPayload, SessionOrigin};
 
     fn header() -> Entry {
         Entry::header(
@@ -423,6 +398,14 @@ mod tests {
             last_user_message(&state).map(|message| message.text()),
             Some("第一句".to_owned()),
             "回放取压缩点之前的最后一条用户消息"
+        );
+
+        // 切回 moc 后若只做本地裁剪，压缩点前的「第二句」仍留在原文尾部。
+        state.compact_end = state.transcript.len();
+        let replayed = super::super::replay::model_messages(&state, None, None);
+        assert_eq!(
+            replayed.iter().filter(|msg| msg.text() == "第二句").count(),
+            1
         );
 
         compaction(&mut state, "grok_build", "再摘要");

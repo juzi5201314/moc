@@ -56,6 +56,51 @@ fn checkpoint(state: &mut SessionState, kept: Option<String>) {
 }
 
 #[test]
+fn cancelled_and_failed_requests_are_superseded_only_by_new_user_input() {
+    use moc_llm::FinishReason;
+    let mut state = state();
+    let terminal = |reason| EntryPayload::Message {
+        message: Message::custom(""),
+        tool: None,
+        finish_reason: Some(reason),
+        agent: None,
+        goal: None,
+    };
+    user(&mut state, "首问取消");
+    append(&mut state, terminal(FinishReason::Cancelled));
+    checkpoint(&mut state, None);
+    let boundary = state.compact_end;
+    assert!(
+        task_message(&state, boundary)
+            .unwrap()
+            .text()
+            .contains("首问取消")
+    );
+    user(&mut state, "旧请求失败");
+    append(&mut state, terminal(FinishReason::Other("error".into())));
+    user(&mut state, "当前请求");
+    append(&mut state, terminal(FinishReason::Other("error".into())));
+    let state = SessionState::from_entries(state.log_entries()).unwrap();
+    assert!(task_message(&state, boundary).is_none());
+    assert!(replay::pinned_user_request(&state, boundary, boundary).is_none());
+    assert!(super::super::grok_build::last_user_message(&state).is_none());
+    let text: String = replay::model_messages(&state, None, None)
+        .iter()
+        .map(Message::text)
+        .collect();
+    assert!(!text.contains("首问取消") && !text.contains("旧请求失败"));
+    assert_eq!(text.matches("当前请求").count(), 1);
+    assert_eq!(
+        state
+            .transcript
+            .iter()
+            .filter(|entry| entry.message.role == Role::User)
+            .count(),
+        3
+    );
+}
+
+#[test]
 fn task_budget_keeps_original_and_latest_correction_without_utf8_damage() {
     let mut state = state();
     user(

@@ -126,21 +126,63 @@ pub(crate) fn synthetic_messages(state: &SessionState, system: Option<&[Message]
     messages
 }
 
+pub(super) fn user_request(state: &SessionState, index: usize) -> bool {
+    use crate::session::entries::UserInput;
+    let entry = &state.transcript[index];
+    entry.message.role == Role::User
+        && entry.bash.is_none()
+        && entry.agent.is_none()
+        && entry.reminder.is_none()
+        && entry.goal_round.is_none()
+        && match state.user_input_source(index) {
+            Some(UserInput::Generated) => false,
+            Some(UserInput::Manual | UserInput::BeforeSkill(_)) => true,
+            None => !is_injected_context(&entry.message),
+        }
+}
+
+/// 仅当下一条真实输入已经到达，才从模型视图撤下明确失败且没有产出的旧请求。
+/// 每个候选最多看到下一个请求或首条模型产出，总扫描量为线性；不改历史及工具副作用。
+pub(super) fn superseded(state: &SessionState, index: usize) -> bool {
+    use moc_llm::FinishReason;
+    if !user_request(state, index) {
+        return false;
+    }
+    let mut failed = false;
+    for next in index + 1..state.transcript.len() {
+        let entry = &state.transcript[next];
+        if user_request(state, next) {
+            return failed;
+        }
+        if matches!(entry.message.role, Role::Assistant | Role::Tool) {
+            return false;
+        }
+        if entry.message.role == Role::Custom
+            && let Some(reason) = &entry.finish_reason
+        {
+            failed = matches!(reason, FinishReason::Cancelled | FinishReason::Interrupted)
+                || matches!(reason, FinishReason::Other(code) if code == "error");
+        }
+    }
+    false
+}
+
+/// 摘要、保留边界与实际请求必须在相同的消息序列上取下标。归档仍使用完整原文。
+pub(super) fn context_entries(
+    state: &SessionState,
+    range: std::ops::Range<usize>,
+) -> impl DoubleEndedIterator<Item = (usize, &moc_protocol::TranscriptEntry)> {
+    range.filter_map(move |index| {
+        let entry = state.transcript[index].as_ref();
+        (entry.in_context() && !superseded(state, index)).then_some((index, entry))
+    })
+}
+
 /// 从当前重置边界之后取真实用户消息；不把压缩摘要、计划注入或手动命令当成用户要求。
 pub(super) fn latest_user_request(state: &SessionState, end: usize) -> Option<(usize, &Message)> {
-    let reset_start = state.reset_start;
-    state.transcript[..end]
-        .iter()
-        .enumerate()
+    context_entries(state, state.reset_start..end)
         .rev()
-        .take_while(|(index, _)| *index >= reset_start)
-        .find(|(_, entry)| {
-            entry.in_context()
-                && entry.bash.is_none()
-                && entry.agent.is_none()
-                && entry.message.role == Role::User
-                && !is_injected_context(&entry.message)
-        })
+        .find(|(index, _)| user_request(state, *index))
         .map(|(index, entry)| (index, &entry.message))
 }
 
@@ -283,10 +325,8 @@ pub(crate) fn model_messages_traced(
     }
     messages.extend(synthetic);
     let start = visible_history_start(state);
-    for (index, entry) in state.transcript.iter().enumerate().skip(start) {
-        let Some(message) = entry.context_message() else {
-            continue;
-        };
+    for (index, entry) in context_entries(state, start..state.transcript.len()) {
+        let message = entry.context_message().expect("已筛选模型可见的记录");
         let (message, stripped_reasoning) =
             if index < state.reasoning_start && message.role == Role::Assistant {
                 strip_reasoning(message)
