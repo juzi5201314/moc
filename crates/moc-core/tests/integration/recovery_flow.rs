@@ -1384,6 +1384,78 @@ const PRUNABLE_MOC: &str = "[compaction]\nmethod='moc'\nthreshold={mode='tokens'
     protect_recent_tool_tokens=0\n[compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n";
 
 #[tokio::test]
+async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
+    let upstream = MockServer::builder().start().await;
+    let round = AtomicUsize::new(0);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "长输出".repeat(300)).unwrap();
+    let path = file.path().to_owned();
+    Mock::given(method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            if body["stream"] != true {
+                return ResponseTemplate::new(200)
+                    .set_body_json(complete(&support::soft_checkpoint("归档验证")));
+            }
+            let step = round.fetch_add(1, Ordering::SeqCst);
+            let stream = if step % 2 == 0 {
+                tool_stream(vec![
+                    (
+                        "todos",
+                        "todo",
+                        json!({"op":"init","items":[format!("第{step}次任务"), "检查"]}),
+                    ),
+                    ("read", "read", json!({"path":path})),
+                ])
+            } else {
+                text_stream("完成")
+            };
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", PRUNABLE_MOC).await;
+    let id = h.session(SessionEngine::Standard).await;
+    let store = moc_core::session::store::SessionStore::new(h.root.path().join("sessions"));
+    let mut durable = None;
+    for index in 0..3 {
+        h.prompt(&id, "归档验证").await;
+        let result = h
+            .client
+            .call::<SessionCompact>(SessionCompactParams {
+                session_id: id.clone(),
+                instructions: (index == 0).then(|| "保留当前任务".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.full, index == 0);
+        assert_eq!(result.method, "soft");
+        let paths = store.find(&id).await.unwrap().unwrap();
+        let state = store.read_state(&paths).await.unwrap();
+        if index == 0 {
+            durable.clone_from(&state.summary);
+        }
+        assert_eq!(state.summary, durable);
+        let text: String = moc_core::compact::replay::model_messages(&state, None, None)
+            .iter()
+            .map(moc_llm::Message::text)
+            .collect();
+        assert_eq!(text.matches("<compaction-history>").count(), 1);
+        assert_eq!(text.matches("<compaction-runtime>").count(), 1);
+        let runtime = text
+            .split_once("<compaction-runtime>")
+            .unwrap()
+            .1
+            .split_once("</compaction-runtime>")
+            .unwrap()
+            .0;
+        assert!(runtime.contains(&format!("第{}次任务", index * 2)));
+        assert_eq!(runtime.matches("次任务").count(), 1);
+    }
+    h.close().await;
+}
+
+#[tokio::test]
 async fn shake_archives_the_full_pre_compaction_history() {
     let (h, id, upstream) = prunable_session(PRUNABLE_MOC, "压缩摘要").await;
     // 模拟归档介质不可写，不能改写 transcript、提交成功 checkpoint 或改走模型摘要。

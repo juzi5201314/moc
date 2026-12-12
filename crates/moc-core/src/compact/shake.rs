@@ -19,7 +19,6 @@ pub(crate) struct Pruned {
     model: Option<String>,
     first_kept_id: Option<String>,
     pub(crate) tokens_after: u64,
-    archive_uri: Option<String>,
     pruned_tokens: u64,
 }
 
@@ -38,7 +37,6 @@ impl Pruned {
             model,
             first_kept_id,
             tokens_after,
-            archive_uri,
             pruned_tokens,
         } = self;
         record_compaction(
@@ -49,7 +47,6 @@ impl Pruned {
                 method,
                 model,
                 summary,
-                // 沿用上一份 checkpoint 时连提醒一起保留，回放时才不会丢掉运行时状态快照。
                 reminder,
                 first_kept_id,
                 tokens_before: budget.tokens_before,
@@ -57,7 +54,6 @@ impl Pruned {
                 full: false,
                 stages: budget.stages.clone(),
                 instructions: None,
-                archive: super::HistoryArchive::Precomputed(archive_uri),
                 pruned_tokens: Some(pruned_tokens),
             },
         )
@@ -78,7 +74,7 @@ pub(crate) async fn prune_session(
     let counter = TokenCounter::for_model(model);
     // 在追加锁内重新取状态，裁剪、归档和重写共用同一快照；后台子代理结果只能在
     // 事务前或事务后追加，不能被压缩入口的旧快照覆盖。
-    let (state, archive_uri, freed_before_anchor) = inner
+    let (archive_uri, freed_before_anchor) = inner
         .sessions
         .rewrite_current(session_id, move |state| async move {
             let Some(visible_start) = state.visible_log_start() else {
@@ -96,7 +92,7 @@ pub(crate) async fn prune_session(
             }
             // 归档必须先于重写，保留本次真正裁剪的完整原文。
             let archive_uri = super::archive::write(&paths, &state).await?;
-            Ok((entries, (state, archive_uri, outcome.freed_before_anchor)))
+            Ok((entries, (archive_uri, outcome.freed_before_anchor)))
         })
         .await?;
     let mut snapshot = record.state.lock().await.clone();
@@ -108,34 +104,35 @@ pub(crate) async fn prune_session(
             .rewritten_tokens_removed
             .saturating_add(freed_before_anchor);
     }
+    // 长期摘要沿用原有载体；归档入口、待办和后台任务只取这次的快照。
+    let method = snapshot
+        .summary
+        .as_ref()
+        .map_or("shake", |(method, _)| method.as_str());
+    snapshot.summary_reminder =
+        super::checkpoint::snapshot(inner, &snapshot, method, archive_uri).await?;
+    snapshot
+        .summary
+        .get_or_insert_with(|| ("shake".into(), String::new()));
+    snapshot.compact_end = snapshot.transcript.len();
     let replayed = super::replay::model_messages(&snapshot, None, Some(model));
     let tokens_after =
         super::context_tokens(&snapshot, &replayed, budget.fixed_tokens, Some(model));
-    let first_kept = state.first_kept_id.clone().or_else(|| {
-        state
+    let first_kept = snapshot.first_kept_id.clone().or_else(|| {
+        snapshot
             .transcript
-            .get(super::replay::visible_history_start(&state))
+            .get(super::replay::visible_history_start(&snapshot))
             .map(|entry| entry.id.clone())
     });
-    // 沿用上一份 checkpoint 的 summary 时，必须保留它原本的方法名和生成它的模型：
-    // `grok_build` 摘要写成 `shake` 会让回放丢掉「查询+载体+提醒」的整体替换形状。
-    let (method, model) = match state.summary.as_ref() {
-        Some((method, _)) => (method.clone(), state.summary_model.clone()),
-        None => ("shake".to_owned(), None),
-    };
+    let (method, summary) = snapshot.summary.expect("上面已设置裁剪后的摘要载体");
     Ok(Pruned {
-        session_id: state.session.id.clone(),
-        summary: state
-            .summary
-            .as_ref()
-            .map(|(_, summary)| summary.clone())
-            .unwrap_or_default(),
-        reminder: state.summary_reminder.clone(),
+        session_id: session_id.to_owned(),
+        summary,
+        reminder: snapshot.summary_reminder,
         method,
-        model,
+        model: snapshot.summary_model,
         first_kept_id: first_kept,
         tokens_after,
-        archive_uri,
         pruned_tokens: freed_before_anchor,
     })
 }

@@ -20,7 +20,7 @@ use crate::service::CoreInner;
 use crate::session::state::SessionState;
 
 use super::sample::{PromptSkeleton, Sampler};
-use super::{CompactionBudget, HistoryArchive, record_compaction};
+use super::{CompactionBudget, record_compaction};
 
 /// 摘要请求最多尝试几次（含输出退化后的重试）。
 const MAX_ATTEMPTS: u32 = 3;
@@ -267,7 +267,9 @@ async fn finish(
     summary: String,
     budget: CompactionBudget,
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
-    let reminder = reminder::render(sampler.inner, state).await;
+    let record = sampler.inner.sessions.get(&state.session.id).await?;
+    let archive = super::archive::write(&record.paths, state).await?;
+    let reminder = super::checkpoint::snapshot(sampler.inner, state, "grok_build", archive).await?;
     let counter = super::TokenCounter::for_model(sampler.model);
     let mut tokens_after = budget.fixed_tokens;
     if let Some(query) = pending_last_query(state) {
@@ -277,7 +279,7 @@ async fn finish(
         tokens_after.saturating_add(counter.message_tokens(&Message::user_text(carrier(&summary))));
     if let Some(reminder) = &reminder {
         tokens_after =
-            tokens_after.saturating_add(counter.message_tokens(&Message::user_text(reminder.clone())));
+            tokens_after.saturating_add(counter.message_tokens(&Message::custom(reminder)));
     }
     record_compaction(
         sampler.inner,
@@ -294,7 +296,6 @@ async fn finish(
             full: true,
             stages: budget.stages.clone(),
             instructions: instructions.map(str::to_owned),
-            archive: HistoryArchive::WriteWithoutRuntime,
             pruned_tokens: None,
         },
     )

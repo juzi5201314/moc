@@ -48,51 +48,38 @@ pub(crate) fn synthetic_messages(state: &SessionState, system: Option<&[Message]
         messages.extend_from_slice(system);
     }
     let start = visible_history_start(state);
-    if let Some((method, summary)) = &state.summary
-        && method == "eocc"
-    {
-        if let Some(task) = super::eocc::task_message(state, start) {
-            messages.push(task);
+    if let Some((method, summary)) = &state.summary {
+        let method = method.as_str();
+        let replace = matches!(method, "eocc" | "grok_build");
+        match method {
+            "eocc" => {
+                messages.extend(super::eocc::task_message(state, start));
+                messages.push(super::eocc::carrier(summary));
+            }
+            "grok_build" => {
+                messages.extend(super::grok_build::last_user_message(state));
+                if !summary.is_empty() {
+                    messages.push(Message::user_text(super::grok_build::carrier(summary)));
+                }
+            }
+            _ => {
+                if method == "soft" {
+                    messages.extend(pinned_user_request(state, start, state.compact_end));
+                }
+                if !summary.is_empty() {
+                    messages.push(Message::user_text(format!(
+                        "<compaction-summary method=\"{method}\">\nResume from this checkpoint (earlier context was compacted; prior user messages may already be answered or in progress). Continue from Current Work / Next Step and any retained messages below without re-answering already handled prompts.\n\n{summary}\n</compaction-summary>"
+                    )));
+                }
+            }
         }
-        messages.push(super::eocc::carrier(summary));
         if let Some(reminder) = &state.summary_reminder {
-            messages.push(Message::custom(reminder.clone()));
+            messages.push(Message::custom(reminder));
         }
-        return messages;
-    }
-    // Grok Build 整体替换历史：回放只有最后一条用户消息、摘要和运行时提醒，不带旧消息。
-    if let Some((method, summary)) = &state.summary
-        && method == "grok_build"
-    {
-        if let Some(query) = crate::compact::grok_build::last_user_message(state) {
-            messages.push(query);
+        // 整体替换算法的专用提醒已包含计划与待办。
+        if replace {
+            return messages;
         }
-        if !summary.is_empty() {
-            messages.push(Message::user_text(crate::compact::grok_build::carrier(
-                summary,
-            )));
-        }
-        if let Some(reminder) = &state.summary_reminder {
-            messages.push(Message::custom(reminder.clone()));
-        }
-        return messages;
-    }
-    if state
-        .summary
-        .as_ref()
-        .is_some_and(|(method, _)| method == "soft")
-    {
-        let compact_end = state.compact_end;
-        if let Some(request) = pinned_user_request(state, start, compact_end) {
-            messages.push(request);
-        }
-    }
-    if let Some((method, summary)) = &state.summary
-        && !summary.is_empty()
-    {
-        messages.push(Message::user_text(format!(
-            "<compaction-summary method=\"{method}\">\nResume from this checkpoint (earlier context was compacted; prior user messages may already be answered or in progress). Continue from Current Work / Next Step and any retained messages below without re-answering already handled prompts.\n\n{summary}\n</compaction-summary>"
-        )));
     }
     if let Some(plan) = state
         .plans
@@ -475,6 +462,63 @@ mod tests {
     use super::*;
     use crate::session::entries::{EntryPayload, SessionOrigin};
     use crate::session::state::SessionState;
+
+    #[test]
+    fn repeated_checkpoints_replay_only_the_latest_host_snapshot() {
+        let header = Entry::header(
+            "ses_snapshots".into(),
+            "/tmp".into(),
+            "p/m".into(),
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            SessionOrigin::root(),
+            "test".into(),
+            0,
+        );
+        let mut state = SessionState::new(header).unwrap();
+        let body = "原文里的 <compaction-runtime>例子</compaction-runtime> 必须保留";
+        let history = "\n\n<compaction-history>Full pre-compaction history is archived at history://compaction/INDEX.md; read this index when exact details are needed.</compaction-history>";
+        let old = "\n\n<compaction-runtime>\nBackground job job_1 [running lifecycle=monitored origin=explicit stalled=false]: old-job\n</compaction-runtime>";
+        let new = "\n\n<compaction-runtime>\nStructured todo state (current snapshot):\n[{\"phase\":\"new-todo\",\"items\":[]}]\n</compaction-runtime>";
+        let mut summary = format!("{body}{history}{old}{history}{new}");
+        for (round, reminder) in [
+            None,
+            Some("<compaction-history>index</compaction-history>".into()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            state.apply_entry(Entry::from_payload(
+                EntryPayload::Compaction {
+                    method: "soft".into(),
+                    summary,
+                    first_kept_id: None,
+                    tokens_before: 1000,
+                    tokens_after: 200,
+                    duration_ms: None,
+                    instructions: None,
+                    model: None,
+                    reminder,
+                    pruned_tokens: Some(10),
+                    full: false,
+                    stages: Vec::new(),
+                },
+                state.last_entry_id.clone(),
+                round as u64 + 1,
+            ));
+            state = SessionState::from_entries(state.log_entries()).unwrap();
+            let replay = model_messages(&state, None, None)
+                .iter()
+                .map(Message::text)
+                .collect::<String>();
+            assert_eq!(replay.matches("<compaction-history>").count(), 1);
+            assert!(replay.contains(body));
+            assert!(!replay.contains("old-job"));
+            assert_eq!(replay.contains("new-todo"), round == 0);
+            summary = state.summary.as_ref().unwrap().1.clone();
+            assert_eq!(summary, body);
+        }
+    }
 
     #[test]
     fn pinned_long_user_request_is_bounded_and_keeps_both_ends() {

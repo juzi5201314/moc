@@ -28,7 +28,7 @@ use super::{CompactionBudget, messages_tokens, record_compaction};
 // 摘要请求也是模型可见文本，按 `system_prompt` 模块的提示词编写规范编写。
 const SUMMARY_SYSTEM: &str = "You are compressing an agent conversation into a handoff checkpoint. Output only the checkpoint in concise engineering English; no tool calls or meta-commentary.";
 const SUMMARY_CONTRACT: &str = "\
-Successor receives this checkpoint, the latest user request, and a bounded recent suffix. Older details remain in history://compaction/INDEX.md.
+Successor receives this checkpoint, the latest user request, and a bounded recent suffix. Use history://compaction/INDEX.md to locate archived text. Do not copy host-generated archive links or runtime snapshots into the checkpoint.
 - Record current state (done, in flight, blocked, next), not a chronological log. Separate last verified state from later unverified edits.
 - Check whether the latest user message was already answered or acknowledged by the assistant. If the assistant already replied and moved on to tool work, record that active execution state in `## Current Work` and `## Next Step` — never mark active work as paused or tell the successor to re-acknowledge an already-answered user message.
 - Preserve active user constraints/corrections, open decisions, key paths/symbols, and target values verbatim. Omit patch syntax, line numbers, incidental literals, and old logs; keep retrieval pointers instead.
@@ -398,8 +398,16 @@ pub(crate) async fn compact(
         super::replay::pinned_user_request(state, kept_index, state.transcript.len())
             .as_ref()
             .map_or(0, |msg| counter.message_tokens(msg));
+    let record = inner.sessions.get(&state.session.id).await?;
+    let archive = super::archive::write(&record.paths, state).await?;
+    let reminder = super::checkpoint::snapshot(inner, state, "soft", archive).await?;
     let tokens_after = fixed_tokens
         .saturating_add(counter.count(&summary))
+        .saturating_add(
+            reminder
+                .as_ref()
+                .map_or(0, |text| counter.message_tokens(&Message::custom(text))),
+        )
         .saturating_add(retained)
         .saturating_add(pinned_tokens);
     tracing::info!(session = %state.session.id, attempts, selected_attempt,
@@ -415,14 +423,13 @@ pub(crate) async fn compact(
             method: "soft".to_owned(),
             model: Some(model.selector.clone()),
             summary,
-            reminder: None,
+            reminder,
             first_kept_id: first_kept,
             tokens_before,
             tokens_after,
             full: true,
             stages,
             instructions: instructions.map(str::to_owned),
-            archive: super::HistoryArchive::Write,
             pruned_tokens: None,
         },
     )

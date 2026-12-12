@@ -4,6 +4,7 @@
 //! 用任务原文与有界交接状态替换历史。
 
 pub mod archive;
+pub(crate) mod checkpoint;
 mod digest;
 mod eocc;
 pub mod grok_build;
@@ -920,19 +921,6 @@ async fn summarize(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
     }
 }
 
-/// checkpoint 的历史归档方式。
-pub(crate) enum HistoryArchive {
-    /// 记录 checkpoint 时按当前状态写出压缩前的历史，并把运行状态（todos/jobs）
-    /// 一并追加进摘要。
-    Write,
-    /// 调用方已追加归档指引并核算最终预算，不再改写摘要。
-    Prepared,
-    /// 归档并追加历史指引，但不追加运行状态块；全替换算法单独携带提醒。
-    WriteWithoutRuntime,
-    /// 调用方已在改写 transcript 前完成归档，直接用它的结果。
-    Precomputed(Option<String>),
-}
-
 pub(crate) struct Checkpoint {
     pub started_at: std::time::Instant,
     /// 生成 checkpoint 的方法；沿用摘要时保留它，以维持对应的回放形状。
@@ -940,7 +928,7 @@ pub(crate) struct Checkpoint {
     /// 生成 checkpoint 的模型；沿用摘要时保留原来的来源。
     pub model: Option<String>,
     pub summary: String,
-    /// 全替换算法附带的运行时状态提醒；其它方法为 `None`。
+    /// 本次归档入口与运行时快照；下次裁剪不能继承。
     pub reminder: Option<String>,
     pub first_kept_id: Option<String>,
     pub tokens_before: u64,
@@ -950,7 +938,6 @@ pub(crate) struct Checkpoint {
     /// 之前步骤已完成的阶段；`record_compaction` 在此基础上追加本步骤。
     pub stages: Vec<CompactStage>,
     pub instructions: Option<String>,
-    pub archive: HistoryArchive,
     /// `shake` 局部裁剪在当前锚点之前释放的本地 token 数；完整摘要压缩为 `None`。
     pub pruned_tokens: Option<u64>,
 }
@@ -964,7 +951,7 @@ pub(crate) async fn record_compaction(
         started_at,
         method,
         model,
-        mut summary,
+        summary,
         reminder,
         first_kept_id,
         tokens_before,
@@ -972,7 +959,6 @@ pub(crate) async fn record_compaction(
         full,
         mut stages,
         instructions,
-        archive,
         pruned_tokens,
     } = checkpoint;
     // 本步骤接在已完成阶段之后：阶段链首尾相接，末段终点就是整次压缩的终点。
@@ -986,7 +972,6 @@ pub(crate) async fn record_compaction(
     });
     debug_assert!(stages.first().is_some_and(|stage| stage.tokens_before == tokens_before));
     debug_assert!(stages.windows(2).all(|pair| pair[0].tokens_after == pair[1].tokens_before));
-    append_runtime_checkpoint(inner, session_id, &mut summary, archive).await?;
     inner.reset_loaded_skills(session_id).await;
     let summary_chars = summary.chars().count().min(u32::MAX as usize) as u32;
     let duration_ms = Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
@@ -1022,66 +1007,6 @@ pub(crate) async fn record_compaction(
         summary_chars,
         stages,
     })
-}
-
-async fn append_runtime_checkpoint(
-    inner: &CoreInner,
-    session_id: &str,
-    summary: &mut String,
-    archive: HistoryArchive,
-) -> Result<(), CoreError> {
-    if matches!(archive, HistoryArchive::Prepared) {
-        return Ok(());
-    }
-    let record = inner.sessions.get(session_id).await?;
-    let state = record.state.lock().await.clone();
-    let write_runtime = !matches!(archive, HistoryArchive::WriteWithoutRuntime);
-    let archive_uri = match archive {
-        HistoryArchive::Write | HistoryArchive::WriteWithoutRuntime => {
-            archive::write(&record.paths, &state).await?
-        }
-        HistoryArchive::Precomputed(uri) => uri,
-        HistoryArchive::Prepared => unreachable!("已准备的 checkpoint 在入口返回"),
-    };
-    let jobs = inner.runtime(session_id).await.jobs.background();
-    if archive_uri.is_none() && (!write_runtime || (state.todos.is_empty() && jobs.is_empty())) {
-        return Ok(());
-    }
-    if let Some(uri) = archive_uri {
-        summary.push_str("\n\n<compaction-history>Full pre-compaction history is archived at ");
-        summary.push_str(&uri);
-        summary.push_str("; read this index when exact details are needed.</compaction-history>");
-    }
-    let has_runtime_state = write_runtime && (!state.todos.is_empty() || !jobs.is_empty());
-    if has_runtime_state {
-        summary.push_str("\n\n<compaction-runtime>\n");
-        if !state.todos.is_empty() {
-            summary.push_str("Structured todo state (current snapshot):\n");
-            summary.push_str(&serde_json::to_string(&state.todos).map_err(|error| {
-                CoreError::Session(format!(
-                    "failed to serialize compaction todo state: {error}"
-                ))
-            })?);
-            summary.push('\n');
-        }
-        for job in jobs {
-            let status = match job.exit_code {
-                Some(code) => format!("{}({code})", crate::tools::job::wire(job.status)),
-                None => crate::tools::job::wire(job.status),
-            };
-            summary.push_str(&format!(
-                "Background job {} [{} lifecycle={} origin={} stalled={}]: {}\n",
-                job.job_id,
-                status,
-                crate::tools::job::wire(job.lifecycle),
-                crate::tools::job::wire(job.origin),
-                job.stalled,
-                job.command
-            ));
-        }
-        summary.push_str("</compaction-runtime>");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

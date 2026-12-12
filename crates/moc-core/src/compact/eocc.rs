@@ -6,9 +6,7 @@ use moc_protocol::CompactResult;
 
 use super::grok_build::{fit, reminder};
 use super::sample::{PromptSkeleton, Sampler};
-use super::{
-    Checkpoint, HistoryArchive, SoftInput, guard, message_tokens, replay,
-};
+use super::{Checkpoint, SoftInput, guard, message_tokens, replay};
 use crate::error::CoreError;
 use crate::session::state::SessionState;
 use moc_i18n::t;
@@ -191,12 +189,13 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     let task = task_message(state, kept_index);
     let reminder = reminder::render(inner, state).await;
     let counter = super::TokenCounter::for_model(model);
+    let reminder_tokens = reminder
+        .as_ref()
+        .map_or(0, |text| counter.message_tokens(&Message::custom(text)));
     let base = budget.fixed_tokens
         + counter.messages_tokens(&history[kept..])
         + task.as_ref().map_or(0, |msg| counter.message_tokens(msg))
-        + reminder
-            .as_ref()
-            .map_or(0, |text| counter.message_tokens(&Message::custom(text)))
+        + reminder_tokens
         + counter.message_tokens(&carrier(""));
     // 简报上限与模型窗口/恢复线同时约束；额外 256 tokens 留给归档指引。
     let target = super::recovery_band(config, model.context_window).min(model.context_window);
@@ -259,16 +258,15 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
             .sample(&op.cancel, &messages, &prompt, Some(output_tokens))
             .await?;
         match accept(&raw, recap_budget) {
-            Ok(mut summary) => {
-                super::append_runtime_checkpoint(
-                    inner,
-                    &state.session.id,
-                    &mut summary,
-                    HistoryArchive::WriteWithoutRuntime,
-                )
-                .await?;
-                let tokens_after = base - counter.message_tokens(&carrier(""))
-                    + counter.message_tokens(&carrier(&summary));
+            Ok(summary) => {
+                let record = inner.sessions.get(&state.session.id).await?;
+                let archive = super::archive::write(&record.paths, state).await?;
+                let reminder = super::checkpoint::with_history(reminder, archive);
+                let tokens_after = base - counter.message_tokens(&carrier("")) - reminder_tokens
+                    + counter.message_tokens(&carrier(&summary))
+                    + reminder
+                        .as_ref()
+                        .map_or(0, |text| counter.message_tokens(&Message::custom(text)));
                 if tokens_after > target {
                     return Err(CoreError::ContextOverflow(
                         moc_i18n::t!("core.err.eocc_handoff_overflow").into_owned(),
@@ -289,7 +287,6 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
                         full: true,
                         stages: budget.stages.clone(),
                         instructions: instructions.map(str::to_owned),
-                        archive: HistoryArchive::Prepared,
                         pruned_tokens: None,
                     },
                 )

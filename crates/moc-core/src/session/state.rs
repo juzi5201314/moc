@@ -173,7 +173,7 @@ pub struct SessionState {
     pub summary: Option<(String, String)>,
     /// 当前 checkpoint 的生成模型。
     pub summary_model: Option<String>,
-    /// 全替换算法附带的运行时状态提醒；其它 checkpoint 为 `None`。
+    /// 当前 checkpoint 的归档指引与运行时快照，独立于长期摘要。
     pub summary_reminder: Option<String>,
     pub first_kept_id: Option<String>,
     /// 与 transcript 索引同口径的上下文边界；回放/重写时重建。
@@ -504,8 +504,10 @@ impl SessionState {
                 } else {
                     self.first_kept_id.clone_from(first_kept_id);
                     self.summary_model.clone_from(model);
-                    self.summary_reminder.clone_from(reminder);
-                    self.summary = Some((method.clone(), summary.clone()));
+                    let (body, snapshot) =
+                        crate::compact::checkpoint::restore(summary, reminder.as_deref());
+                    self.summary_reminder = snapshot;
+                    self.summary = Some((method.clone(), body.to_owned()));
                 }
             }
             Entry::ResetBoundary { .. } => {

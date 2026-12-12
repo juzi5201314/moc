@@ -191,7 +191,7 @@ pub enum Entry {
         /// 生成该 checkpoint 的模型；旧记录没有这个字段。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// 全替换算法附带的运行时状态提醒；其它压缩方法为 `None`。
+        /// 本次压缩的归档入口及运行时快照；旧版可内嵌在 `summary` 中。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reminder: Option<String>,
         /// `shake` 局部裁剪在当前锚点之前释放的本地 token 数；`Some` 表示保留锚点并做影子扣减，
@@ -434,7 +434,7 @@ pub enum EntryPayload {
         instructions: Option<String>,
         /// 生成该 checkpoint 的模型；沿用上一份 checkpoint 时保留原来的来源。
         model: Option<String>,
-        /// 全替换算法压缩时快照的运行时状态提醒；其它方法为 `None`。
+        /// 与长期摘要分开保存的归档入口及运行时快照。
         reminder: Option<String>,
         /// `shake` 局部裁剪在锚点之前释放的本地 token 差值；完整摘要压缩为 `None`。
         pruned_tokens: Option<u64>,
