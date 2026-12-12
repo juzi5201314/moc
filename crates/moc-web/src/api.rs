@@ -1,5 +1,5 @@
 //! WebUI 的进程内 JSON 端点：数据只在 `moc web` 进程里现取（procstats 环形
-//! 缓冲、特性注册表、平台探测、工具报告），不进 JSON-RPC 协议表。端点均受令牌保护。
+//! 缓冲、特性注册表、平台探测、工具报告），不进 JSON-RPC 协议表。端点统一经过本机访问或令牌校验。
 
 use std::sync::Arc;
 use std::time::Instant;

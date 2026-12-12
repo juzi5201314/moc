@@ -1,9 +1,9 @@
 //! WebUI 用户自定义字体管理：`{config_home}/web-fonts/`。
 //!
-//! - `GET /fonts`（需令牌）：列出已上传字体族清单（每项可包含单字面、可变字体或一组多字重静态字面）。
-//! - `PUT /fonts?name=<filename>`（需令牌 + 同源）：支持单字体（TTF/OTF/WOFF/WOFF2）与 `.zip` 字体包上传；
+//! - `GET /fonts`：列出已上传字体族清单（每项可包含单字面、可变字体或一组多字重静态字面）。
+//! - `PUT /fonts?name=<filename>`：支持单字体（TTF/OTF/WOFF/WOFF2）与 `.zip` 字体包上传；
 //!   自动解析 OpenType `name`/`OS/2`/`fvar` 元数据，ZIP 包智能优先提取可变字体，否则按字重/斜体归组去重。
-//! - `DELETE /fonts/{id}`（需令牌 + 同源）：删除指定字体族并清理不再被引用的字面文件。
+//! - `DELETE /fonts/{id}`：删除指定字体族并清理不再被引用的字面文件。
 //! - `GET /fonts/file/{id}`（内容寻址公开只读 + CORS）：供页面与 `/widget-host` 沙盒 `@font-face` 加载，
 //!   避免把访问令牌暴露到 CSS / `localStorage` / 沙盒 iframe。
 

@@ -1,7 +1,6 @@
 // 全应用唯一的 RPC 连接与访问令牌。
 //
-// 令牌只在首次打开时从地址栏读取，随即存进 sessionStorage 并从 URL 去掉，
-// 避免出现在历史记录、截图与 Referer 里。
+// 默认直接连接本机。显式启用 --token 时，令牌只保存在当前标签页并从地址栏移除。
 
 import pkg from "../../package.json";
 import type { RpcError } from "./errors";
@@ -22,9 +21,19 @@ function takeToken(): string | null {
   return sessionStorage.getItem(TOKEN_KEY);
 }
 
-export const accessToken = takeToken();
+const accessToken = takeToken();
 
-const wsProtocol = window.location.protocol === "https:" ? "wss" : "ws";
+/** HTTP 与 WebSocket 共用参数编码；默认连接不附加空令牌。 */
+export function authedUrl(path: string, params?: Record<string, string>): string {
+  const query = new URLSearchParams(params);
+  if (accessToken) query.set("token", accessToken);
+  return query.size ? `${path}?${query}` : path;
+}
+
+export function wsUrl(path: string): string {
+  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${protocol}://${window.location.host}${authedUrl(path)}`;
+}
 
 /** 连接生命周期监听；store 在模块加载时注册，晚于 client 构造。 */
 export type ClientListeners = {
@@ -40,7 +49,7 @@ export const clientListeners: ClientListeners = {
 };
 
 export const rpc = new RpcClient({
-  url: `${wsProtocol}://${window.location.host}/ws?token=${encodeURIComponent(accessToken ?? "")}`,
+  url: wsUrl("/ws"),
   clientVersion: pkg.version,
   onReady: (result) => {
     for (const listener of clientListeners.ready) listener(result);

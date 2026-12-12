@@ -18,9 +18,9 @@ import {
   useFiles,
 } from "./files";
 
-vi.mock("@/protocol/client", () => ({
+vi.mock("@/protocol/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/protocol/client")>()),
   rpc: { on: vi.fn(), onRequest: vi.fn(), call: vi.fn() },
-  accessToken: () => "",
   clientListeners: { ready: new Set(), status: new Set(), handshakeError: new Set() },
 }));
 

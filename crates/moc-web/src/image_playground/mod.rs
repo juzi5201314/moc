@@ -14,7 +14,7 @@ use crate::AppState;
 
 pub use routes::ImagePlaygroundService;
 
-/// 构建挂在 `/image-playground/api` 下的全部受令牌保护路由。
+/// 构建挂在 `/image-playground/api` 下的路由，由上层统一校验访问权限。
 pub fn router() -> Router<AppState> {
     let upload_limit = DefaultBodyLimit::max(128 * 1024 * 1024);
     Router::new()

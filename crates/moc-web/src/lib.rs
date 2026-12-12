@@ -46,8 +46,8 @@ pub struct WebOptions {
     /// 端口被占用时是否退回系统分配的随机端口。
     /// 显式 `--port` 为 `false`：调用方指定了端口，换了就不算兑现。
     pub fallback: bool,
-    /// 访问令牌：浏览器必须用 `?token=` 带上它才能建立 WebSocket。
-    pub token: String,
+    /// 仅显式指定 `--token` 时要求客户端携带访问令牌。
+    pub token: Option<String>,
     /// 启动后用系统默认浏览器打开 WebUI。
     pub open_browser: bool,
     /// 后台运行日志文件路径；存在时启动横幅会提示日志落盘位置。
@@ -71,14 +71,23 @@ pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<
     let server = core.server(bridge::options());
     let state = AppState {
         core,
-        token: Arc::new(options.token.clone()),
         server,
         terminals: terminal::Terminals::default(),
         fonts: fonts::FontStore::default(),
         image_playground: image_playground::ImagePlaygroundService::default(),
     };
 
-    let url = format!("http://{addr}/?token={}", options.token);
+    let mut url = format!("http://{addr}/");
+    if let Some(token) = &options.token {
+        url.push_str("?token=");
+        for byte in token.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                url.push(byte as char);
+            } else {
+                url.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
     println!("{}", t!("web.err.started", url = url));
     if let Some(log_path) = &options.log_path {
         println!(
@@ -94,7 +103,7 @@ pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<
         }
     }
     println!("{}", t!("web.err.stop_hint"));
-    axum::serve(listener, routes(state)).await?;
+    axum::serve(listener, routes(state, options.token.map(Arc::from))).await?;
     Ok(())
 }
 
@@ -114,7 +123,6 @@ async fn listen(port: u16, fallback: bool) -> std::io::Result<(TcpListener, bool
 struct AppState {
     /// 进程内端点（`api` 模块）直读 core 数据：procstats、沙盒能力、特性开关。
     pub(crate) core: Arc<dyn WebHost>,
-    token: Arc<String>,
     server: CoreServerHandle,
     /// 终端分页的进程内 PTY 表；条目经 DELETE 显式杀进程，进程退出时
     /// master fd 关闭、shell 收 SIGHUP 结束。
@@ -125,75 +133,44 @@ struct AppState {
     pub(crate) image_playground: image_playground::ImagePlaygroundService,
 }
 
-impl AppState {
-    fn authorized(&self, token: Option<&str>) -> bool {
-        token.is_some_and(|token| constant_time_eq(token.as_bytes(), self.token.as_bytes()))
-    }
-}
-
-fn routes(state: AppState) -> Router {
-    let authed = axum::middleware::from_fn_with_state(state.clone(), require_token);
+fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
+    // 敏感接口统一在升级 WebSocket、读取请求体之前检查访问权限。
     let app = Router::new()
-        .route("/ws", get(ws_handler).route_layer(authed.clone()))
-        .route("/commands.json", get(commands_handler))
-        // 进程内部数据统一走令牌保护；/commands.json 是公开元数据（见 handler 注释）。
-        .route(
-            "/features.json",
-            get(api::features).route_layer(authed.clone()),
-        )
-        .route("/doctor.json", get(api::doctor).route_layer(authed.clone()))
-        .route(
-            "/reports.json",
-            get(api::reports).route_layer(authed.clone()),
-        )
-        .route(
-            "/procstats.json",
-            get(api::procstats).route_layer(authed.clone()),
-        )
-        // 文件管理器/终端面板的服务端能力；非 GET 与 WS 升级在 handler 内过 origin_allowed。
+        .route("/ws", get(ws_handler))
+        .route("/features.json", get(api::features))
+        .route("/doctor.json", get(api::doctor))
+        .route("/reports.json", get(api::reports))
+        .route("/procstats.json", get(api::procstats))
         .route(
             "/fs/raw",
             get(fsraw::read)
                 .put(fsraw::write)
                 // 上传单独放宽 body 上限；超限在 handler 流式计数里兜底拦截。
-                .route_layer(DefaultBodyLimit::max(512 * 1024 * 1024))
-                .route_layer(authed.clone()),
+                .route_layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
         )
         .route(
             "/uploads",
             get(uploads::lookup)
                 .put(uploads::store)
-                .route_layer(DefaultBodyLimit::max(uploads::UPLOAD_MAX_BYTES as usize))
-                .route_layer(authed.clone()),
+                .route_layer(DefaultBodyLimit::max(uploads::UPLOAD_MAX_BYTES as usize)),
         )
         .route(
             "/fonts",
             get(fonts::list)
                 .put(fonts::upload)
-                .route_layer(DefaultBodyLimit::max(fonts::FONT_UPLOAD_MAX_BYTES as usize))
-                .route_layer(authed.clone()),
+                .route_layer(DefaultBodyLimit::max(fonts::FONT_UPLOAD_MAX_BYTES as usize)),
         )
-        .route(
-            "/fonts/{id}",
-            delete(fonts::remove).route_layer(authed.clone()),
-        )
-        // 内容寻址只读字体：与 `/assets/*` 同级，不带访问令牌以便首帧加载与 `/widget-host` 沙盒跨域读取。
+        .route("/fonts/{id}", delete(fonts::remove))
+        .route("/pty", post(terminal::create))
+        .route("/pty/list", get(terminal::list))
+        .route("/pty/{id}", delete(terminal::remove))
+        .route("/pty/{id}/ws", get(terminal::attach))
+        .route("/browser/{session_id}/ws", get(browser_ws::attach))
+        .merge(image_playground::router())
+        .route_layer(axum::middleware::from_fn_with_state(token, require_access))
+        // 公开元数据和内容寻址的只读字体不需要令牌，允许首帧与沙盒加载。
+        .route("/commands.json", get(commands_handler))
         .route("/fonts/file/{id}", get(fonts::serve_file))
-        .route("/pty", post(terminal::create).route_layer(authed.clone()))
-        .route("/pty/list", get(terminal::list).route_layer(authed.clone()))
-        .route(
-            "/pty/{id}",
-            delete(terminal::remove).route_layer(authed.clone()),
-        )
-        .route(
-            "/pty/{id}/ws",
-            get(terminal::attach).route_layer(authed.clone()),
-        )
-        .route(
-            "/browser/{session_id}/ws",
-            get(browser_ws::attach).route_layer(authed.clone()),
-        )
-        .merge(image_playground::router().route_layer(authed))
         .fallback(get(static_handler))
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(state);
@@ -343,22 +320,59 @@ struct AuthQuery {
     token: Option<String>,
 }
 
-/// 令牌校验放在 `WebSocketUpgrade` 提取之前：否则缺 Upgrade 头的未授权请求
-/// 会先被判成 400，掩盖真正的 401。
-async fn require_token(
-    State(state): State<AppState>,
+async fn require_access(
+    State(token): State<Option<Arc<str>>>,
     Query(query): Query<AuthQuery>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if !state.authorized(query.token.as_deref()) {
-        return (
+    match check_access(request.headers(), token.as_deref(), query.token.as_deref()) {
+        Ok(()) => next.run(request).await,
+        Err(error) => error.into_response(),
+    }
+}
+
+fn check_access(
+    headers: &HeaderMap,
+    required: Option<&str>,
+    supplied: Option<&str>,
+) -> Result<(), (StatusCode, String)> {
+    if let Some(token) = required {
+        if supplied.is_some_and(|s| constant_time_eq(s.as_bytes(), token.as_bytes())) {
+            return Ok(());
+        }
+        return Err((
             StatusCode::UNAUTHORIZED,
             t!("web.err.unauthorized").into_owned(),
-        )
-            .into_response();
+        ));
     }
-    next.run(request).await
+    if !local_request(headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            t!("web.err.csrf_denied").into_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// 默认无令牌时限制目标主机，拒绝跨源页面（包括其他本机端口）和沙盒的 null 来源。
+/// 浏览器的 GET 可能不带 Origin，此时检查 Fetch Metadata；本机非浏览器客户端可省略两者。
+fn local_request(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    if !matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]") {
+        return false;
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        return origin.as_bytes().strip_prefix(b"http://") == Some(host.as_bytes());
+    }
+    headers
+        .get("sec-fetch-site")
+        .is_none_or(|site| site == "same-origin" || site == "none")
 }
 
 async fn ws_handler(
@@ -373,9 +387,7 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| bridge::serve(socket, server))
 }
 
-/// 浏览器会带 `Origin`；只接受本机来源，防 DNS rebinding 与跨站页面连入。
-///
-/// 非浏览器客户端通常不带这个头，放行交给 token 校验。
+/// 写操作和 WebSocket 即便启用了令牌，也只允许本机浏览器来源。
 fn origin_allowed(headers: &HeaderMap) -> bool {
     let Some(origin) = headers
         .get(header::ORIGIN)
@@ -412,6 +424,29 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_access_requires_loopback_host_and_same_origin_unless_token_is_configured() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:7432".parse().unwrap());
+        assert!(check_access(&headers, None, None).is_ok());
+        headers.insert(header::ORIGIN, "http://127.0.0.1:7432".parse().unwrap());
+        assert!(check_access(&headers, None, None).is_ok());
+        assert!(check_access(&headers, Some("secret"), None).is_err());
+        assert!(check_access(&headers, Some("secret"), Some("wrong")).is_err());
+        assert!(check_access(&headers, Some("secret"), Some("secret")).is_ok());
+
+        for origin in ["null", "http://127.0.0.1:8000", "https://example.org"] {
+            headers.insert(header::ORIGIN, origin.parse().unwrap());
+            assert!(check_access(&headers, None, None).is_err());
+        }
+        headers.remove(header::ORIGIN);
+        headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(check_access(&headers, None, None).is_err());
+        headers.remove("sec-fetch-site");
+        headers.insert(header::HOST, "example.org:7432".parse().unwrap());
+        assert!(check_access(&headers, None, None).is_err());
+    }
 
     fn accept_encoding(value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();

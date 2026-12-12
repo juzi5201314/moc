@@ -1,6 +1,6 @@
-// Image Playground HTTP API 类型定义与请求封装（令牌经 ?token= 传递）。
+// Image Playground HTTP API 类型定义与请求封装。
 
-import { accessToken } from "@/protocol/client";
+import { authedUrl } from "@/protocol/client";
 
 export type EditEncoding = "multipart" | "multipart_repeat_image" | "json";
 
@@ -188,18 +188,14 @@ export type GenerateResponse = {
 };
 
 function pgUrl(path: string, params?: Record<string, string>): string {
-  const query = new URLSearchParams({ token: accessToken ?? "", ...params });
-  return `/image-playground/api${path}?${query.toString()}`;
+  return authedUrl(`/image-playground/api${path}`, params);
 }
 
 export function pgImageUrl(id: string, download = false, cacheKey?: string): string {
   const params: Record<string, string> = {};
   if (download) params.download = "1";
   if (cacheKey) params.v = cacheKey;
-  return pgUrl(
-    `/images/${encodeURIComponent(id)}/file`,
-    Object.keys(params).length > 0 ? params : undefined,
-  );
+  return pgUrl(`/images/${encodeURIComponent(id)}/file`, params);
 }
 
 export function pgUploadUrl(uploadId: string): string {

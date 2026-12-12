@@ -57,7 +57,7 @@ hide_thinking = { zh = "行式或 --print 输出中不打印思考过程（TUI �
 detail = { zh = "启动时的显示详细程度（full 展开思考，工具仍为简略）。", en = "Initial detail level (full expands thinking; tools stay brief)." }
 session_dir = { zh = "指定会话保存目录。", en = "Override the session storage directory." }
 port = { zh = "moc web 监听端口（默认优先 7432，被占用时改用随机端口，仅绑定 127.0.0.1）。", en = "Port for moc web (defaults to 7432, falls back to a random port; binds 127.0.0.1 only)." }
-token = { zh = "moc web 访问 token（默认随机生成并在启动时打印）。", en = "Access token for moc web (randomly generated and printed at startup by default)." }
+token = { zh = "为 moc web 启用访问令牌校验（默认本机免令牌）。", en = "Require an access token for moc web (local access is token-free by default)." }
 no_open = { zh = "启动 moc web 后不自动打开浏览器。", en = "Do not open a browser when moc web starts." }
 
 [cli.repl]

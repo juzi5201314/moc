@@ -8,6 +8,24 @@ beforeEach(() => {
   useI18n.setState({ locale: "en" });
 });
 
+it("本机连接默认使用裸地址，仅显式启用令牌时给 HTTP 和 WebSocket 附加凭据", async () => {
+  const local = await import("./client");
+  expect(local.wsUrl("/ws")).toBe(`ws://${location.host}/ws`);
+  expect(local.authedUrl("/fs/raw", { path: "a b" })).toBe("/fs/raw?path=a+b");
+  vi.resetModules();
+  history.replaceState(null, "", "/?token=a%2Bb&x=1");
+  try {
+    const secured = await import("./client");
+    expect(location.search).toBe("?x=1");
+    expect(secured.wsUrl("/ws")).toBe(`ws://${location.host}/ws?token=a%2Bb`);
+    expect(secured.authedUrl("/pty")).toBe("/pty?token=a%2Bb");
+  } finally {
+    history.replaceState(null, "", "/");
+    sessionStorage.removeItem("moc-token");
+    vi.resetModules();
+  }
+});
+
 class FakeSocket implements SocketLike {
   readyState = 0;
   sent: Record<string, unknown>[] = [];

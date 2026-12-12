@@ -153,10 +153,6 @@ async fn run_frontend(
         .await;
     }
     if frontend == crate::Frontend::Web {
-        let token = args
-            .token
-            .clone()
-            .unwrap_or_else(|| uuid::Uuid::now_v7().simple().to_string());
         let (port, fallback) = match args.port {
             Some(port) => (port, false),
             None => (moc_web::DEFAULT_PORT, true),
@@ -167,7 +163,7 @@ async fn run_frontend(
             moc_web::WebOptions {
                 port,
                 fallback,
-                token,
+                token: args.token,
                 open_browser,
                 log_path: web_log_path,
             },

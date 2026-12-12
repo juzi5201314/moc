@@ -85,7 +85,7 @@ pub struct WriteQuery {
 
 /// `PUT /fs/raw`：请求体流式写入文件；已存在且未带 `overwrite=1` 报 409。
 ///
-/// 跨站写必须带本机 Origin（token 在 query 里，浏览器可跨站发带 query 的 PUT）。
+/// 即使启用了访问令牌，浏览器写请求也必须来自本机。
 pub async fn write(
     Query(query): Query<WriteQuery>,
     headers: HeaderMap,

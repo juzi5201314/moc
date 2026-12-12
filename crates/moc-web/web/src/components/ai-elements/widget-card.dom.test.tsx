@@ -9,7 +9,8 @@ const { rpcCallMock, rpcListeners } = vi.hoisted(() => ({
   rpcListeners: new Map<string, Set<(params: unknown) => void>>(),
 }));
 
-vi.mock("@/protocol/client", () => ({
+vi.mock("@/protocol/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/protocol/client")>()),
   rpc: {
     call: (...args: unknown[]) => rpcCallMock(...args),
     onRequest: vi.fn(),
@@ -23,7 +24,6 @@ vi.mock("@/protocol/client", () => ({
       return () => set.delete(handler);
     },
   },
-  accessToken: () => "",
   clientListeners: { ready: new Set(), status: new Set(), handshakeError: new Set() },
 }));
 

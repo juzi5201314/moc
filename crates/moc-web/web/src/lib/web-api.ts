@@ -1,7 +1,6 @@
-// `moc web` 进程内 JSON 端点的类型化读取：这些路由不进 JSON-RPC，
-// 令牌经 ?token= 传递（与 /ws 握手同一套校验）。
+// `moc web` 进程内 JSON 端点的类型化读取：这些路由不进 JSON-RPC。
 
-import { accessToken } from "@/protocol/client";
+import { authedUrl, wsUrl } from "@/protocol/client";
 
 async function apiFetch<T>(
   path: string,
@@ -99,13 +98,7 @@ export function fetchReportMonth(month: string, signal: AbortSignal): Promise<Re
   return apiFetch<ReportMonth>("/reports.json", month ? { month } : {}, signal);
 }
 
-// ---------- /fs/raw 与 /pty：令牌拼 query，与 /ws 同一套校验 ----------
-
-/** 拼上令牌的 HTTP 地址；path 之外的参数调用方给。 */
-export function authedUrl(path: string, params: Record<string, string>): string {
-  const query = new URLSearchParams({ token: accessToken ?? "", ...params });
-  return `${path}?${query.toString()}`;
-}
+// ---------- /fs/raw 与 /pty ----------
 
 /** `/fs/raw` 下载/预览地址。 */
 export function rawFileUrl(path: string, download = false): string {
@@ -147,14 +140,12 @@ export async function deletePty(id: number): Promise<void> {
 
 /** `/pty/{id}/ws` 的 ws(s) 地址。 */
 export function ptyWsUrl(id: number): string {
-  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-  return `${protocol}://${window.location.host}/pty/${id}/ws?token=${encodeURIComponent(accessToken ?? "")}`;
+  return wsUrl(`/pty/${id}/ws`);
 }
 
 /** `/browser/{sessionId}/ws` 的 ws(s) 地址。 */
 export function browserWsUrl(sessionId: string): string {
-  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-  return `${protocol}://${window.location.host}/browser/${encodeURIComponent(sessionId)}/ws?token=${encodeURIComponent(accessToken ?? "")}`;
+  return wsUrl(`/browser/${encodeURIComponent(sessionId)}/ws`);
 }
 
 /** `PUT /fs/raw` 流式上传；409 返回 false，其余错误抛出。 */
