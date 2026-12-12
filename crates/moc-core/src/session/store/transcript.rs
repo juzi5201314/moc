@@ -291,7 +291,7 @@ impl SessionFile {
 }
 
 /// 逐条解析日志，保留行号与压缩帧的错误语义。
-pub(super) fn read_entries_sync(
+pub fn read_entries_sync(
     path: &Path,
     on_entry: &mut dyn FnMut(Entry) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {

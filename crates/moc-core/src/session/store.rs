@@ -160,7 +160,7 @@ mod listing;
 mod transcript;
 pub(super) use listing::CachedListing;
 use listing::read_session_info;
-use transcript::read_entries_sync;
+pub use transcript::read_entries_sync;
 
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
 const LISTING_CACHE: &str = ".session-list-v7.json";

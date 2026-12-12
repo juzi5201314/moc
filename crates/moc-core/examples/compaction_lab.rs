@@ -3,6 +3,8 @@
 //! 用法：cargo run -p moc-core --example compaction_lab -- /absolute/spec.json
 //! 录制网关、模型配置与语料规范化由外层脚本负责。本例不改写压缩策略。
 
+#[path = "compaction_lab/cache_cost.rs"]
+mod cache_cost;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -554,9 +556,13 @@ async fn run(spec: &Spec, client: &ClientHandle, sink: &EventSink) -> Result<()>
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let path = std::env::args_os()
-        .nth(1)
-        .context("需要一个绝对 spec.json 路径")?;
+    let mut args = std::env::args_os().skip(1);
+    let path = args
+        .next()
+        .context("需要一个绝对 spec.json 路径或 --cache-cost 会话日志…")?;
+    if path == "--cache-cost" {
+        return cache_cost::run(args.map(PathBuf::from));
+    }
     let spec: Spec = serde_json::from_reader(File::open(path)?)?;
     for path in [&spec.home, &spec.cwd, &spec.session_dir, &spec.output] {
         ensure!(

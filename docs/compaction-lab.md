@@ -42,6 +42,21 @@ python3 scripts/compaction_lab.py \
 
 实验文件包含真实任务内容，应按原会话同等对待。凭据不会专门写入，但源会话本身若含敏感内容，快照同样会保留。
 
+## 纯裁剪的缓存与时延
+
+已有真实会话可直接离线统计，不需要启动服务或连接供应商。命令只读指定的 JSONL 或 `.jsonl.zst`，按参数顺序输出每份日志的 JSON 报告；不保存消息、模型名、会话 ID、缓存键、凭据或命令参数。
+
+```bash
+cargo run --locked -p moc-core --example compaction_lab -- --cache-cost \
+  /tmp/baseline.jsonl.zst /tmp/candidate.jsonl.zst
+```
+
+只对明确标记 `full=false` 的检查点配对，不按 `method` 猜测。`legacy_unknown` 统计缺少标志的旧记录。`before`、`first`、`second` 分别是紧邻的前一次、后一次和后两次请求；`input_tokens` 取上游归一化完整输入，`uncached_input_tokens` 为输入减去缓存读取（含缓存新写入），`cache_hit_ratio` 为缓存读取除以输入，`ttft_ms` 为首 token 时延。字段缺失不当作零；切换模型、跨用户轮次、重置、非一一对应的响应与用量、相邻用量时间倒退或相隔超过 120 秒均不能跨过。
+
+- `pairs` 只计 `pair_excluded` 为空的完整三元组。按相同样本比较每个位置的未缓存输入总数、逐次命中占比和首 token 时延中位数；不要用总命中率代替逐次分布。
+- `after` 累计从检查点后到下一次压缩前的请求数、输入、未命中输入与首 token 时延之和，不重复计入 `before`。只有 `cycle_excluded` 为空才计入 `closed_cycles` 和 `closed_totals`。日志结束或中途失去可比性的周期仅展示可观测前缀，已成立的三元组仍有效。
+- 比较基线与候选时用相同语料、工具结果、模型、窗口和恢复阈值，按相同工作进度对齐，分别汇总闭合周期并报告排除数量，再用下文的相同记忆探针对比回查质量。不能把未命中 token 直接换算为账单金额，也不能把离线 HTTP 重放的时延当作真实上游时延。
+
 ## 离线重放
 
 ```bash

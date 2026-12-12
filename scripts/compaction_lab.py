@@ -371,7 +371,8 @@ def main() -> None:
         previous = None
     implementation = {}
     for relative in ("scripts/compaction_lab.py", "scripts/compaction_lab_corpus.py",
-                     "crates/moc-core/examples/compaction_lab.rs"):
+                     "crates/moc-core/examples/compaction_lab.rs",
+                     "crates/moc-core/examples/compaction_lab/cache_cost.rs"):
         path = REPO / relative
         if path.exists():
             destination = root / "implementation" / relative

@@ -14,6 +14,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 - 用户导出（TUI / Web / 行式 CLI）：`/export [path]` 共用 `session/export`，将历史脱敏写为 Markdown，不覆盖已有文件；Web 在正文的 JSON 编码不超过 8 MiB 时同时下载，超限仅提示文件路径。不调用模型或改变会话。
 - 休眠暂停与统一恢复（TUI / Web / 行式 CLI）：`/pause` 共用 `session/pause` 将当前会话工作树（主提示与子代理）按可恢复挂起落盘，进程退出（`Core::shutdown`）默认同样执行休眠保存；重新打开会话时不自动发起后台付费调用，通过 `SessionSnapshot.recoverable` 展示可恢复摘要，由用户触发 `/retry`（或 Web `Resume`）按供应商自适应并发门禁错峰拉起整棵工作树。
 - Web 工具报告：`Settings → Tools → Report → View reports` 打开 `/reports`，按 UTC 月份查看本地去重报告和累计上报次数。读取历史与 `tools.report.enabled` 采集开关独立。
+- 纯裁剪用量诊断：`cargo run --locked -p moc-core --example compaction_lab -- --cache-cost <会话日志>…` 离线对比压缩前后未缓存输入、命中占比及首 token 时延，详见 `docs/compaction-lab.md`。
 
 ## 环境要求
 
