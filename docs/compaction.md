@@ -1,6 +1,6 @@
 # 上下文压缩
 
-长对话接近模型窗口上限或你手动执行 `/compact` 时，moc 会对历史进行压缩，同时把完整原文归档到会话历史空间（模型可按需通过 `read history://compaction/INDEX.md` 回查）。
+长对话接近模型窗口上限或你手动执行 `/compact` 时，moc 会对历史进行压缩。压缩前的模型可见消息会归档到会话历史空间，图片沿用占位处理，排除在上下文之外的手动命令不归档。通过 `history://compaction/INDEX.md` 按消息 ID 检索分段、起始行和结束字节位置，使用 `read history://compaction/segment-0000.md` 等地址读取。
 
 目前内置三种压缩算法，可在「设置 → 上下文」或配置文件 `[compaction].method` 中选择：
 

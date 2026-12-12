@@ -705,6 +705,8 @@ pub(crate) async fn compact(
                             pending_shake = Some(pruned);
                             state = record.state.lock().await.clone();
                         }
+                        // 存储失败不是「无内容可裁剪」；不能在归档失败后继续花费模型请求。
+                        Err(error @ (CoreError::Io(_) | CoreError::Session(_))) => return Err(error),
                         Err(error) => {
                             tracing::warn!(session_id, step = ?step, %error, "压缩步骤失败，改用下一步");
                             failures.push(format!("{step:?}: {error}"));

@@ -1385,7 +1385,29 @@ const PRUNABLE_MOC: &str = "[compaction]\nmethod='moc'\nthreshold={mode='tokens'
 
 #[tokio::test]
 async fn shake_archives_the_full_pre_compaction_history() {
-    let (h, id, _upstream) = prunable_session(PRUNABLE_MOC, "压缩摘要").await;
+    let (h, id, upstream) = prunable_session(PRUNABLE_MOC, "压缩摘要").await;
+    // 模拟归档介质不可写，不能改写 transcript、提交成功 checkpoint 或改走模型摘要。
+    let store = moc_core::session::store::SessionStore::new(h.root.path().join("sessions"));
+    let paths = store.find(&id).await.unwrap().unwrap();
+    std::fs::create_dir_all(&paths.sidecar).unwrap();
+    std::fs::write(paths.compaction(), "不是目录").unwrap();
+    let before = h.load(&id).await;
+    let requests = upstream.received_requests().await.unwrap().len();
+    h.client
+        .call::<SessionCompact>(SessionCompactParams {
+            session_id: id.clone(),
+            instructions: None,
+        })
+        .await
+        .expect_err("不能归档时必须停止裁剪");
+    let failed = h.load(&id).await;
+    assert_eq!(
+        support::tool_result_texts(&failed),
+        support::tool_result_texts(&before)
+    );
+    assert_eq!(failed.entries.len(), before.entries.len());
+    assert_eq!(upstream.received_requests().await.unwrap().len(), requests);
+    std::fs::remove_file(paths.compaction()).unwrap();
     let compacted = h
         .client
         .call::<SessionCompact>(SessionCompactParams {
@@ -1417,8 +1439,6 @@ async fn shake_archives_the_full_pre_compaction_history() {
     );
 
     // 归档承诺给模型的是完整压缩前历史，不能是剪枝后的内容。
-    let store = moc_core::session::store::SessionStore::new(h.root.path().join("sessions"));
-    let paths = store.find(&id).await.unwrap().unwrap();
     let mut segments: Vec<_> = std::fs::read_dir(paths.compaction())
         .expect("归档目录")
         .filter_map(|entry| entry.ok())
