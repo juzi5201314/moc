@@ -73,7 +73,7 @@ pub const FUSION_ALIAS: &str = "fusion";
 /// 显式 Fusion 选择器前缀：`fusion:<lead>+<sidekick>`。
 ///
 /// `+` 两侧各是一个普通的 供应商/模型[:等级] selector，用 `split_once('+')` 切开；
-/// 因此模型 id 本身带 `+` 的写法不能在 Fusion 中使用。
+/// 因此 Lead 的模型 ID 不能含 `+`，Sidekick 的 ID 则完整保留。
 pub use moc_shared::model::FUSION_PREFIX;
 
 /// selector 是否是 Fusion 选择器（别名或显式组合）。
@@ -1066,6 +1066,11 @@ pub(super) fn validate_models(
 ) -> Result<(), CoreError> {
     // `[models.fusion]` 逐字段编辑：/config 先配一侧再配另一侧，所以只配一侧
     // 算「未配置」而不是错误；每个非空侧本身必须可解析。
+    if catalog.fusion.lead.contains('+') {
+        return Err(CoreError::Config(
+            t!("core.err.fusion_lead_plus").into_owned(),
+        ));
+    }
     for (label, selector) in [
         ("models.fusion.lead", catalog.fusion.lead.as_str()),
         ("models.fusion.sidekick", catalog.fusion.sidekick.as_str()),

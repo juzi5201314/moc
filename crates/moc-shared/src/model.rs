@@ -2,10 +2,79 @@
 
 use moc_i18n::t;
 use moc_llm::Effort;
+use moc_protocol::methods::{
+    ModelInfo, ModelPricing, ModelUsageSummary, SessionUsageResult, UsageSource,
+};
 use serde::Deserialize;
 
 /// Fusion 组合选择器的规范前缀。
 pub const FUSION_PREFIX: &str = "fusion:";
+
+/// 先匹配完整 ID，再去掉思考等级；模型名本身可以包含冒号。
+pub fn selected_model<'a>(models: &'a [ModelInfo], selector: &str) -> Option<&'a ModelInfo> {
+    let base = selector.rsplit_once(':').map(|(id, _)| id);
+    models
+        .iter()
+        .filter(|model| model.id == selector || Some(model.id.as_str()) == base)
+        .max_by_key(|model| model.id.len())
+}
+
+/// 输入统计已包含缓存读取和写入；两者从普通输入中扣除后分别按每百万 token 计费。
+pub fn model_cost(
+    pricing: &ModelPricing,
+    input: u64,
+    cached: u64,
+    written: u64,
+    output: u64,
+) -> f64 {
+    let regular = input.saturating_sub(cached).saturating_sub(written);
+    (regular as f64 * pricing.input
+        + cached as f64 * pricing.cache_read.unwrap_or(pricing.input)
+        + written as f64 * pricing.cache_write.unwrap_or(pricing.input)
+        + output as f64 * pricing.output)
+        / 1e6
+}
+
+pub fn usage_cost(models: &[ModelInfo], row: &ModelUsageSummary) -> Option<f64> {
+    let pricing = selected_model(models, &row.model)?.pricing.as_ref()?;
+    Some(model_cost(
+        pricing,
+        row.input_tokens,
+        row.cached_input_tokens.unwrap_or(0),
+        row.cache_creation_input_tokens.unwrap_or(0),
+        row.output_tokens,
+    ))
+}
+
+/// 仅对有搭档调用的会话展示两侧估算。按来源合计，换模型不丢历史、同模型不合并；
+/// 普通子代理不归给任一侧。任一侧的价格不完整就不显示该侧的部分金额。
+pub fn fusion_cost_line(models: &[ModelInfo], usage: &SessionUsageResult) -> Option<String> {
+    if !usage
+        .models
+        .iter()
+        .any(|row| row.source == UsageSource::Sidekick)
+    {
+        return None;
+    }
+    let cost = |source| {
+        let total = usage
+            .models
+            .iter()
+            .filter(|row| row.source == source)
+            .map(|row| usage_cost(models, row))
+            .sum::<Option<f64>>();
+        match total {
+            None => "—".to_owned(),
+            Some(value) if value > 0.0 && value < 0.01 => "<$0.01".to_owned(),
+            Some(value) => format!("${value:.2}"),
+        }
+    };
+    Some(format!(
+        "Lead ≈ {} · Sidekick ≈ {}",
+        cost(UsageSource::Session),
+        cost(UsageSource::Sidekick)
+    ))
+}
 
 /// `[plugins]` 下由宿主占用的键；插件名不得与这些键冲突。
 pub const HOST_PLUGIN_KEYS: &[&str] = &[

@@ -215,6 +215,7 @@ async fn agent_result_requires_parent_write_lease() {
             agent_id: "ses_child".into(),
             title: "子代理".into(),
             status: moc_protocol::methods::AgentStatus::Completed,
+            sidekick_status: None,
         },
         report: "完整交付报告".into(),
     };

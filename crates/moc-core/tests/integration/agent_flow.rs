@@ -131,6 +131,7 @@ fn text_response(text: &str) -> ResponseTemplate {
 
 mod behavior;
 mod configuration;
+mod fusion;
 mod lifecycle;
 mod messaging;
 mod suspension;

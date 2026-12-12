@@ -22,7 +22,8 @@ pub fn default_level(levels: &[String]) -> Option<String> {
 
 /// 解析规范 Fusion selector（`fusion:<lead>+<sidekick>`）的两侧；非法形式返回 `None`。
 pub fn parse_fusion(selector: &str) -> Option<(&str, &str)> {
-    selector.strip_prefix("fusion:")?.split_once('+')
+    let (lead, sidekick) = selector.strip_prefix("fusion:")?.split_once('+')?;
+    (!lead.is_empty() && !sidekick.is_empty()).then_some((lead, sidekick))
 }
 
 /// 把两侧 selector 拼成规范 Fusion selector。
@@ -37,18 +38,47 @@ pub(super) fn split_selector(selector: &str) -> (&str, Option<&str>) {
         .map_or((selector, None), |(id, level)| (id, Some(level)))
 }
 
-/// Fusion 草稿一侧 selector 对应的候选条目（去掉 `:level` 后按 selector 查）。
+/// 优先匹配完整 ID，再拆等级，以免把本地模型的 :8b 等后缀误当成等级。
 pub fn side_entry<'a>(entries: &'a [ModelEntry], selector: &str) -> Option<&'a ModelEntry> {
     let (id, _) = split_selector(selector);
-    entries.iter().find(|entry| entry.selector == id)
+    entries
+        .iter()
+        .filter(|entry| {
+            !entry.provider().is_empty() && (entry.selector == selector || entry.selector == id)
+        })
+        .max_by_key(|entry| entry.selector.len())
+}
+
+impl FusionDraft {
+    /// 两个应用入口都按当前目录检查组合，避免沿用已下线的预设或思考等级。
+    pub fn invalid_row(&self, entries: &[ModelEntry]) -> Option<DetailRow> {
+        for (row, side) in [
+            (DetailRow::Lead, &self.lead),
+            (DetailRow::Sidekick, &self.sidekick),
+        ] {
+            let Some(entry) = side_entry(entries, side) else {
+                return Some(row);
+            };
+            let invalid_level = side != &entry.selector
+                && side.rsplit_once(':').is_some_and(|(_, level)| {
+                    level != "off" && !entry.levels.iter().any(|item| item == level)
+                });
+            if invalid_level || (row == DetailRow::Lead && side.contains('+')) {
+                return Some(row);
+            }
+        }
+        None
+    }
 }
 
 /// Fusion 草稿一侧的生效等级：显式等级仍在该模型 levels 内就用它，
 /// 否则取 `default_level`；侧边模型或 levels 缺失时为 `None`。
 pub fn side_level(entries: &[ModelEntry], selector: &str) -> Option<String> {
-    let (_, level) = split_selector(selector);
-    let levels = side_entry(entries, selector)?.levels.as_slice();
-    level
+    let entry = side_entry(entries, selector)?;
+    let levels = entry.levels.as_slice();
+    selector
+        .strip_prefix(&entry.selector)?
+        .strip_prefix(':')
         .filter(|level| levels.iter().any(|candidate| candidate == level))
         .map(str::to_owned)
         .or_else(|| default_level(levels))
@@ -66,9 +96,9 @@ pub fn fusion_side_pick(current: &str, entry: &ModelEntry) -> String {
 }
 
 /// 改侧边等级：只替换 `:level` 部分。
-pub fn fusion_side_level(current: &str, level: &str) -> String {
-    let (id, _) = split_selector(current);
-    format!("{id}:{level}")
+pub fn fusion_side_level(entries: &[ModelEntry], current: &str, level: &str) -> String {
+    let entry = side_entry(entries, current).expect("只有匹配的模型才会列出思考等级");
+    entry.selector_with(Some(level))
 }
 
 /// 详情卡控制行列表：普通模型给思考等级与 Fast Mode，Fusion 特殊项给两侧
@@ -145,20 +175,24 @@ pub fn menu_items<'a>(
             MenuItems::Levels { levels, current }
         }
         DetailRow::Lead | DetailRow::Sidekick => {
-            let (side, _) = split_selector(if row == DetailRow::Lead {
-                &fusion.lead
-            } else {
-                &fusion.sidekick
-            });
+            let side = side_entry(
+                entries,
+                if row == DetailRow::Lead {
+                    &fusion.lead
+                } else {
+                    &fusion.sidekick
+                },
+            );
             let candidates: Vec<(usize, &ModelEntry)> = filtered_entries(entries, query)
                 .into_iter()
                 .filter(|(_, entry)| {
-                    entry.selector != FUSION_ENTRY_SELECTOR && !entry.provider().is_empty()
+                    !entry.provider().is_empty()
+                        && (row != DetailRow::Lead || !entry.selector.contains('+'))
                 })
                 .collect();
             let current = candidates
                 .iter()
-                .position(|(_, entry)| entry.selector == side);
+                .position(|(_, entry)| side.is_some_and(|model| entry.selector == model.selector));
             MenuItems::Models {
                 entries: candidates,
                 current,

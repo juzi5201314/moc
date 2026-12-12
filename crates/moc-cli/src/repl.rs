@@ -609,11 +609,11 @@ async fn run_repl(
     );
     // 特性快照与 TUI 同一来源：config/get 返回的 FeatureStates；拉取失败按默认处理。
     let registry = crate::commands::registry();
-    let features = client
+    let (features, models) = client
         .call::<ConfigGet>(ConfigGetParams {})
         .await
-        .map(|config| config.features)
-        .unwrap_or_else(|_| FeatureStates::defaults());
+        .map(|config| (config.features, config.models))
+        .unwrap_or_else(|_| (FeatureStates::defaults(), Vec::new()));
     loop {
         print!("\n> ");
         std::io::stdout().flush()?;
@@ -643,7 +643,17 @@ async fn run_repl(
         }
         if let Some(command) = line.strip_prefix('/') {
             let prev_id = session.id.clone();
-            match run_command(client, &registry, &features, command, &mut session, input).await {
+            match run_command(
+                client,
+                &registry,
+                &features,
+                &models,
+                command,
+                &mut session,
+                input,
+            )
+            .await
+            {
                 Ok(CommandResult::Continue) => {
                     if session.id != prev_id {
                         if let Some((old_sid, old_sub)) = attached_subscription.take() {

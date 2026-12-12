@@ -359,6 +359,13 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changes: Vec<String>,
     },
+    /// Lead 尚未收回的异步交接；只记录引用，不复制任务、报告或模型上下文。
+    FusionPending {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        agent_id: Option<String>,
+    },
     /// 会话挂起或休眠原因与被终止的后台命令清单；不进入模型对话，供前端展示与续跑提醒。
     SessionSuspend {
         id: String,
@@ -514,6 +521,10 @@ pub enum EntryPayload {
         result: Option<serde_json::Value>,
         changes: Vec<String>,
     },
+    /// `None` 表示已由显式等待或后续阻塞交接收回。
+    FusionPending {
+        agent_id: Option<String>,
+    },
     /// 会话挂起或休眠原因与被终止的后台命令清单。
     SessionSuspend {
         reason: SuspendReasonKind,
@@ -665,6 +676,13 @@ mod constructors;
 pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<String> {
     let mut ids = std::collections::BTreeSet::new();
     for entry in entries {
+        if let Entry::FusionPending {
+            agent_id: Some(id), ..
+        } = entry
+        {
+            ids.insert(id.clone());
+            continue;
+        }
         let Entry::Message {
             message,
             agent,

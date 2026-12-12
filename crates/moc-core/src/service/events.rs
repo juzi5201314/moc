@@ -778,6 +778,7 @@ fn apply_update_to_projection(
                     pending_blocks: Vec::new(),
                     reasoning_started_at_ms: None,
                     mcp_connecting: Vec::new(),
+                    fusion_wait: None,
                     compacting: *kind == OperationKind::Compact,
                     retry_notice: None,
                     guard_notice: None,
@@ -827,6 +828,7 @@ fn apply_update_to_projection(
         SessionUpdate::GenerationStarted { .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.mcp_connecting.clear();
+                op.fusion_wait = None;
                 op.retry_notice = None;
                 if op.guard_notice.as_ref().is_some_and(|g| g.transient) {
                     op.guard_notice = None;
@@ -860,6 +862,11 @@ fn apply_update_to_projection(
         SessionUpdate::McpConnecting { servers, .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.mcp_connecting = servers.clone();
+            }
+        }
+        SessionUpdate::FusionWait { agent_id, .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.fusion_wait.clone_from(agent_id);
             }
         }
         SessionUpdate::AssistantDelta {
@@ -1186,6 +1193,7 @@ fn apply_update_to_projection(
                 op.reasoning_started_at_ms = None;
                 op.active_tools.clear();
                 op.mcp_connecting.clear();
+                op.fusion_wait = None;
                 op.retry_notice = None;
             }
         }

@@ -92,6 +92,11 @@ impl Renderer {
                     )
                 );
             }
+            SessionUpdate::FusionWait { agent_id, .. } => {
+                if let Some(id) = agent_id {
+                    let _ = writeln!(out, "{}", t!("cli.render.fusion_wait", id = id));
+                }
+            }
             SessionUpdate::ToolProgress { .. } => {}
             SessionUpdate::ToolBatchStarted { .. } => {}
             SessionUpdate::McpConnecting { servers, .. } if !servers.is_empty() => {

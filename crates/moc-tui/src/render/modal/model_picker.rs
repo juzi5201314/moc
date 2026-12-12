@@ -672,12 +672,40 @@ pub(super) fn detail_lines(
             lines.push(Line::default());
             push_controls(&mut lines, &mut hits);
         }
-        if let Some(lead) = crate::modal::side_entry(entries, &detail.fusion.lead) {
-            let specs = model_meta_lines(theme, lead, width);
-            if !specs.is_empty() {
-                lines.push(Line::default());
-                lines.extend(specs);
+        for (role, selector) in [
+            ("Lead", &detail.fusion.lead),
+            ("Sidekick", &detail.fusion.sidekick),
+        ] {
+            let Some(model) = crate::modal::side_entry(entries, selector) else {
+                continue;
+            };
+            let mut specs = vec![model.provider().to_owned()];
+            if let Some(context) = model.context_window {
+                specs.push(format!("{} ctx", crate::render::format_tokens(context)));
             }
+            specs.extend(
+                model
+                    .inputs
+                    .iter()
+                    .map(input_label)
+                    .filter(|&label| label != "text")
+                    .map(str::to_owned),
+            );
+            let price = model
+                .pricing
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), price_label);
+            lines.push(Line::default());
+            lines.extend(wrapped_lines(
+                &format!("{role} · {}", specs.join(" · ")),
+                width,
+                Style::new().fg(theme.text_secondary),
+            ));
+            lines.extend(wrapped_lines(
+                &format!("in → out  {price}"),
+                width,
+                Style::new().fg(theme.gray),
+            ));
         }
     } else if entry.provider().is_empty() {
         // 角色伪值只有一行标签。
@@ -757,7 +785,12 @@ fn control_line(
             theme.accent_model,
         ),
         DetailRow::Fast => (
-            "Fast Mode".to_owned(),
+            if entry.selector == FUSION_ENTRY_SELECTOR {
+                "Lead Fast Mode"
+            } else {
+                "Fast Mode"
+            }
+            .to_owned(),
             if fast {
                 t!("tui.picker.fast_on").into_owned()
             } else {
@@ -859,8 +892,26 @@ fn side_label(entries: &[ModelEntry], selector: &str) -> (String, bool) {
     )
 }
 
+fn input_label(input: &moc_protocol::methods::ModelInput) -> &'static str {
+    use moc_protocol::methods::ModelInput;
+    match input {
+        ModelInput::Text => "text",
+        ModelInput::Image => "image",
+        ModelInput::Audio => "audio",
+        ModelInput::Video => "video",
+    }
+}
+
+fn price_label(price: &moc_protocol::methods::ModelPricing) -> String {
+    format!(
+        "{} → {}/M",
+        meta_price(price.input),
+        meta_price(price.output)
+    )
+}
+
 /// 规格键值行：context / output / input / price / cache，只出现有值的项；
-/// 标签灰、值次要色，普通模型与 Fusion 的 lead 共用。
+/// 标签灰、值次要色；Fusion 用更紧凑的两侧对照。
 fn model_meta_lines(theme: &Theme, entry: &ModelEntry, width: usize) -> Vec<Line<'static>> {
     let mut rows: Vec<(&'static str, String)> = Vec::with_capacity(5);
     if let Some(window) = entry.context_window {
@@ -870,27 +921,11 @@ fn model_meta_lines(theme: &Theme, entry: &ModelEntry, width: usize) -> Vec<Line
         rows.push(("output", crate::render::format_tokens(u64::from(tokens))));
     }
     if !entry.inputs.is_empty() {
-        let inputs: Vec<&str> = entry
-            .inputs
-            .iter()
-            .map(|input| match input {
-                moc_protocol::methods::ModelInput::Text => "text",
-                moc_protocol::methods::ModelInput::Image => "image",
-                moc_protocol::methods::ModelInput::Audio => "audio",
-                moc_protocol::methods::ModelInput::Video => "video",
-            })
-            .collect();
+        let inputs: Vec<&str> = entry.inputs.iter().map(input_label).collect();
         rows.push(("input", inputs.join(" · ")));
     }
     if let Some(pricing) = &entry.pricing {
-        rows.push((
-            "price",
-            format!(
-                "{} → {}/M",
-                meta_price(pricing.input),
-                meta_price(pricing.output)
-            ),
-        ));
+        rows.push(("price", price_label(pricing)));
         // 缓存读写各自选填，只把配置了的那一项画出来。
         let cache: Vec<String> = [pricing.cache_read, pricing.cache_write]
             .into_iter()

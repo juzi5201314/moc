@@ -194,7 +194,12 @@ pub enum SessionUpdate {
         meta: super::agent::AgentResultMeta,
         body: String,
     },
-    /// 运行中工具的进度快照（目前仅 `wait_agent` 推送）。
+    /// Fusion Lead 正在收回未显式等待的异步交接；`None` 表示恢复工作。
+    FusionWait {
+        prompt_id: String,
+        agent_id: Option<String>,
+    },
+    /// 运行中工具的进度快照（`wait_agent` 和阻塞 `sidekick`）。
     ToolProgress {
         /// 提示 ID。
         prompt_id: String,

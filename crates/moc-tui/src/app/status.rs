@@ -1,36 +1,26 @@
 use super::App;
 use super::engine_label;
-use super::model_cost;
 use super::model_selector_label;
 use crate::transcript::Block;
 use moc_protocol::SessionUsageResult;
 use moc_protocol::Usage;
-
+use moc_shared::model::{model_cost, selected_model, usage_cost};
 impl App {
-    /// 计费与上下文窗口对应的模型 id：普通会话是 `provider/model`；
-    /// Fusion 会话真实发请求的是 lead 侧，取其模型并去等级。
-    pub(super) fn billed_model_id(&self) -> Option<&str> {
+    /// 定价与上下文窗口均对应实际发出请求的模型，Fusion 取 Lead 侧。
+    fn billed_model(&self) -> Option<&moc_protocol::methods::ModelInfo> {
         let model = self.session.as_ref()?.model.as_str();
         let lead = crate::modal::parse_fusion(model).map_or(model, |(lead, _)| lead);
-        lead.split(':').next()
+        selected_model(&self.models, lead)
     }
 
     /// 当前模型的定价（从模型目录按 selector 匹配）。
     pub fn current_pricing(&self) -> Option<&moc_protocol::methods::ModelPricing> {
-        let base = self.billed_model_id()?;
-        self.models
-            .iter()
-            .find(|candidate| candidate.id == base)
-            .and_then(|info| info.pricing.as_ref())
+        self.billed_model()?.pricing.as_ref()
     }
 
     /// 当前模型的上下文窗口。
     pub fn context_window(&self) -> Option<u64> {
-        let base = self.billed_model_id()?;
-        self.models
-            .iter()
-            .find(|candidate| candidate.id == base)
-            .and_then(|info| info.context_window)
+        self.billed_model()?.context_window
     }
 
     /// 当前上下文占用：请求实测值优先，未请求时使用 core 估算值。
@@ -54,10 +44,17 @@ impl App {
             .cached_input_tokens
             .unwrap_or(0)
             .saturating_sub(previous.cached_input_tokens.unwrap_or(0));
-        if (delta_in > 0 || delta_out > 0)
-            && let Some(pricing) = self.current_pricing()
-        {
-            self.cost_usd += model_cost(delta_in, delta_cached, delta_out, pricing);
+        let delta_written = usage
+            .cache_creation_input_tokens
+            .unwrap_or(0)
+            .saturating_sub(previous.cache_creation_input_tokens.unwrap_or(0));
+        if delta_in > 0 || delta_out > 0 {
+            if let Some(pricing) = self.current_pricing() {
+                self.cost_usd +=
+                    model_cost(pricing, delta_in, delta_cached, delta_written, delta_out);
+            } else {
+                self.cost_incomplete = true;
+            }
         }
         self.usage = usage;
         // reasoning_tokens 属于本次响应：没有思考块的响应（上游可能报 0）
@@ -89,32 +86,21 @@ impl App {
 
     /// 应用一次会话用量回执：比已应用结果更旧的（乱序或跨会话迟到）直接丢弃。
     /// 成本按快照整体重算——每一行（含 sidekick/子代理）按各自模型定价折算，
-    /// 无定价信息的行按 0 计；在飞请求仍由 `apply_usage` 继续累加，
-    /// 下一次快照到来时再整体覆盖。
+    /// 无定价信息只累计已知部分，不展示不完整总价。
     pub fn apply_session_usage(&mut self, request: u64, usage: SessionUsageResult) {
         if request <= self.usage_applied {
             return;
         }
         self.usage_applied = request;
-        self.cost_usd = usage
-            .models
-            .iter()
-            .map(|summary| {
-                let base = summary.model.split(':').next().unwrap_or_default();
-                self.models
-                    .iter()
-                    .find(|model| model.id == base)
-                    .and_then(|info| info.pricing.as_ref())
-                    .map_or(0.0, |pricing| {
-                        model_cost(
-                            summary.input_tokens,
-                            summary.cached_input_tokens.unwrap_or(0),
-                            summary.output_tokens,
-                            pricing,
-                        )
-                    })
-            })
-            .sum();
+        self.cost_usd = 0.0;
+        self.cost_incomplete = false;
+        for row in &usage.models {
+            if let Some(cost) = usage_cost(&self.models, row) {
+                self.cost_usd += cost;
+            } else {
+                self.cost_incomplete = true;
+            }
+        }
         self.session_usage = Some(usage);
     }
 

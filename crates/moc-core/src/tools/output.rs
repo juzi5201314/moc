@@ -75,6 +75,16 @@ pub(crate) async fn prepare_outcome_with_meta(
     let Some(structured) = &outcome.structured_content else {
         return prepare_with_meta(outcome.content.clone(), config, artifacts).await;
     };
+    // wait_agent 的正文就是完整 JSON；仍给 PTC 和插件提供结构化值，但交给模型
+    // 和结果卡片时只展示一份。严格比对，保留插件独立改写的正文或补充字段。
+    if let ToolOutput::Text(text) = &outcome.content
+        && text.starts_with(['{', '['])
+    {
+        let json = structured.to_string();
+        if json == *text {
+            return prepare_with_meta(ToolOutput::Text(json), config, artifacts).await;
+        }
+    }
     let json = serde_json::to_string_pretty(structured).expect("JSON Value 可序列化");
     let (mut text, file_truncated) = match &outcome.content {
         ToolOutput::Text(text) | ToolOutput::Verbatim(text) => (text.clone(), false),

@@ -28,6 +28,8 @@ pub mod key {
     pub const CYCLE: &str = "cycle";
     pub const THINKING: &str = "thinking";
     pub const NOTICE: &str = "notice";
+    /// 内核收回异步交接的报告；与待收回引用在同一条消息上完成状态转换。
+    pub const FUSION_REVIEW: &str = "fusion-review";
     /// 持久目标上下文（目标存在期间每轮注入）。
     pub const GOAL: &str = "goal";
 }

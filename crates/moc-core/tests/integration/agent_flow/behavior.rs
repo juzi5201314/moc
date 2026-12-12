@@ -568,6 +568,13 @@ async fn fusion_sidekick_busy_rejects_compact_fresh_and_retry() {
                 "text/event-stream",
             );
         }
+        if body["messages"]
+            .to_string()
+            .contains("Sidekick report collected")
+        {
+            assert!(body["messages"].to_string().contains("stopped"));
+            return text_response("LEAD_DONE");
+        }
         let last = body["messages"]
             .as_array()
             .and_then(|messages| messages.last());
@@ -577,7 +584,7 @@ async fn fusion_sidekick_busy_rejects_compact_fresh_and_retry() {
                 1 => json!({"message": "H2", "mode": "compact"}),
                 2 => json!({"message": "H3", "mode": "fresh"}),
                 3 => json!({"mode": "retry"}),
-                _ => return text_response("LEAD_DONE"),
+                _ => return text_response("LEAD_ATTEMPTS_TO_FINISH"),
             };
             return ResponseTemplate::new(200).set_body_raw(
                 support::tool_stream(vec![("call", "sidekick", next)]),
@@ -598,10 +605,36 @@ async fn fusion_sidekick_busy_rejects_compact_fresh_and_retry() {
     .await;
     let harness = fusion_harness(&upstream).await;
     let lead_id = harness.session(moc_protocol::SessionEngine::Standard).await;
-    assert_eq!(
-        harness.prompt(&lead_id, "开工").await.message.text(),
-        "LEAD_DONE"
-    );
+    // Lead 不得把仍在运行的长任务留在后台。等进入自动收回，再由用户停止子任务。
+    let mut updates = harness.events.subscribe();
+    let stop = async {
+        use moc_protocol::methods::{AgentStop, AgentStopParams, SessionUpdate};
+        loop {
+            if let SessionUpdate::FusionWait {
+                agent_id: Some(agent_id),
+                ..
+            } = updates.recv().await.unwrap()
+            {
+                let stopped = harness
+                    .client
+                    .call::<AgentStop>(AgentStopParams {
+                        session_id: lead_id.clone(),
+                        agent_id,
+                        reason: None,
+                    })
+                    .await
+                    .unwrap();
+                assert!(stopped.stopped);
+                break;
+            }
+        }
+    };
+    let (answer, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(harness.prompt(&lead_id, "开工"), stop)
+    })
+    .await
+    .expect("自动等待应响应用户停止");
+    assert_eq!(answer.message.text(), "LEAD_DONE");
 
     let loaded = harness.load(&lead_id).await;
     let texts: Vec<String> = loaded

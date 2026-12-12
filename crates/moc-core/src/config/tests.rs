@@ -343,6 +343,19 @@ fn fusion_alias_and_nested_or_half_configured_pairs_are_rejected() {
         error.to_string().contains("models.fusion.sidekick"),
         "{error}"
     );
+    // 别名不能生成一个按第一个加号切开后已不再指向原模型的 selector。
+    fs::write(
+        home.join("config.toml"),
+        fusion_provider_config(
+            "default='p/model'",
+            "[models.fusion]\nlead='p/model+'\nsidekick='p/model2'\n",
+        ),
+    )
+    .unwrap();
+    let Err(error) = ResolvedConfig::load(&core_config(&home, &cwd, vec![])) else {
+        panic!("无法往返的组合必须报错");
+    };
+    assert!(error.to_string().contains("Fusion 分隔符"), "{error}");
 }
 
 #[test]

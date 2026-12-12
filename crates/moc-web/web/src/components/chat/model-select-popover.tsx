@@ -146,15 +146,17 @@ function LevelSelect({
 }
 
 function FastModeRow({
+  label = "Fast Mode",
   enabled,
   onChange,
 }: {
+  label?: string;
   enabled: boolean;
   onChange: (next: boolean) => void;
 }) {
   return (
-    <CardRow label="Fast Mode">
-      <Switch checked={enabled} onCheckedChange={onChange} aria-label="Fast Mode" />
+    <CardRow label={label}>
+      <Switch checked={enabled} onCheckedChange={onChange} aria-label={label} />
     </CardRow>
   );
 }
@@ -188,6 +190,17 @@ function PriceGrid({ pricing }: { pricing: ModelPricing }) {
   );
 }
 
+function modelSpecs(model: ModelInfo) {
+  return [
+    providerOf(model.id),
+    model.context_window ? t("mp.ctx", { n: compactTokens(model.context_window) }) : "",
+    model.max_output_tokens ? t("mp.out", { n: compactTokens(model.max_output_tokens) }) : "",
+    model.inputs?.includes("image") ? t("mp.images") : "",
+    model.inputs?.includes("audio") ? "Audio" : "",
+    model.inputs?.includes("video") ? "Video" : "",
+  ].filter(Boolean);
+}
+
 function ModelCard({
   model,
   level,
@@ -217,14 +230,7 @@ function ModelCard({
     preferOff && reasoningLevels(model).length > 0 && !baseLevels.includes("off")
       ? ["off", ...baseLevels]
       : baseLevels;
-  const meta = [
-    providerOf(model.id),
-    model.context_window ? t("mp.ctx", { n: compactTokens(model.context_window) }) : "",
-    model.max_output_tokens ? t("mp.out", { n: compactTokens(model.max_output_tokens) }) : "",
-    model.inputs?.includes("image") ? t("mp.images") : "",
-    model.inputs?.includes("audio") ? "Audio" : "",
-    model.inputs?.includes("video") ? "Video" : "",
-  ].filter(Boolean);
+  const meta = modelSpecs(model);
   return (
     <>
       <div className="px-4 pt-3 pb-2">
@@ -265,6 +271,22 @@ function ModelCard({
 
 type FusionDraft = { lead: string; sidekick: string };
 
+/** 最近组合和草稿都可能引用已下线的模型。不能静默改用另一个模型或等级。 */
+function validSlot(side: ReturnType<typeof parseSelector>): boolean {
+  return Boolean(
+    side.model &&
+      (!side.level || side.level === "off" || side.model.thinking_levels?.includes(side.level)),
+  );
+}
+
+function validPair({ lead, sidekick }: FusionDraft, models: ModelInfo[]): boolean {
+  return (
+    !lead.includes("+") &&
+    validSlot(parseSelector(lead, models)) &&
+    validSlot(parseSelector(sidekick, models))
+  );
+}
+
 /** Fusion 组合的一侧：模型下拉（按供应商分组）+ 思考强度下拉（模型不支持时省略）。 */
 function FusionSlotRow({
   label,
@@ -273,7 +295,7 @@ function FusionSlotRow({
   rememberedLevels,
   onChange,
 }: {
-  label: string;
+  label: "Lead" | "Sidekick";
   value: string;
   models: ModelInfo[];
   rememberedLevels: Record<string, string>;
@@ -283,60 +305,81 @@ function FusionSlotRow({
   const parsed = parseSelector(value, models);
   const levels = parsed.model?.thinking_levels ?? [];
   const hasReasoning = reasoningLevels(parsed.model).length > 0;
+  const choices = label === "Lead" ? models.filter((model) => !model.id.includes("+")) : models;
+  const valid = validSlot(parsed) && (label !== "Lead" || !value.includes("+"));
+  const pricing = parsed.model?.pricing;
   return (
-    <div className="flex items-center gap-2">
-      <span className="w-16 shrink-0 text-ui text-muted-foreground">{label}</span>
-      <Select
-        value={parsed.id || undefined}
-        onValueChange={(id) => {
-          const next = models.find((model) => model.id === id);
-          const remembered = rememberedLevels[id];
-          const level =
-            remembered && next?.thinking_levels?.includes(remembered)
-              ? remembered
-              : parsed.level && next?.thinking_levels?.includes(parsed.level)
-                ? parsed.level
-                : undefined;
-          onChange(level ? `${id}:${level}` : id);
-        }}
-      >
-        <SelectTrigger size="sm" className="h-8 min-w-0 flex-1 rounded-lg text-ui shadow-none">
-          <SelectValue placeholder={t("mp.unselected")} />
-        </SelectTrigger>
-        <SelectContent>
-          {groupByProvider(models).map(([provider, list]) => (
-            <SelectGroup key={provider}>
-              <SelectLabel className="text-2xs">{provider}</SelectLabel>
-              {list.map((model) => (
-                <SelectItem key={model.id} value={model.id}>
-                  {modelName(model.id)}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          ))}
-        </SelectContent>
-      </Select>
-      {hasReasoning && (
+    <div className="space-y-1">
+      <div className="flex items-center gap-2">
+        <span className="w-16 shrink-0 text-ui text-muted-foreground">{label}</span>
         <Select
-          value={parsed.level ?? ""}
-          onValueChange={(level) => onChange(`${parsed.id}:${level}`)}
+          value={parsed.id || undefined}
+          onValueChange={(id) => {
+            const next = models.find((model) => model.id === id);
+            const remembered = rememberedLevels[id];
+            const level =
+              remembered && next?.thinking_levels?.includes(remembered)
+                ? remembered
+                : parsed.level && next?.thinking_levels?.includes(parsed.level)
+                  ? parsed.level
+                  : undefined;
+            onChange(level ? `${id}:${level}` : id);
+          }}
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-[84px] shrink-0 rounded-lg text-ui shadow-none"
-            aria-label={t("mp.level")}
+            aria-label={label}
+            className="h-8 min-w-0 flex-1 rounded-lg text-ui shadow-none"
           >
-            <SelectValue placeholder={t("mp.level_short")} />
+            <SelectValue placeholder={t("mp.unselected")} />
           </SelectTrigger>
           <SelectContent>
-            {levels.map((level) => (
-              <SelectItem key={level} value={level}>
-                {level}
-              </SelectItem>
+            {groupByProvider(choices).map(([provider, list]) => (
+              <SelectGroup key={provider}>
+                <SelectLabel className="text-2xs">{provider}</SelectLabel>
+                {list.map((model) => (
+                  <SelectItem key={model.id} value={model.id}>
+                    {modelName(model.id)}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
             ))}
           </SelectContent>
         </Select>
-      )}
+        {hasReasoning && (
+          <Select
+            value={parsed.level ?? ""}
+            onValueChange={(level) => onChange(`${parsed.id}:${level}`)}
+          >
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-[84px] shrink-0 rounded-lg text-ui shadow-none"
+              aria-label={`${label} ${t("mp.level")}`}
+            >
+              <SelectValue placeholder={t("mp.level_short")} />
+            </SelectTrigger>
+            <SelectContent>
+              {levels.map((level) => (
+                <SelectItem key={level} value={level}>
+                  {level}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
+      {value && !valid ? (
+        <div className="text-xs text-destructive">{t("mp.fusion_unavailable")}</div>
+      ) : parsed.model ? (
+        <div className="flex flex-wrap justify-between gap-x-2 text-2xs text-text-tertiary">
+          <span className="break-words">{modelSpecs(parsed.model).join(" · ")}</span>
+          <span className="tabular-nums" title={t("mp.fusion_price")}>
+            {pricing
+              ? `in ${price(pricing.input)} · out ${price(pricing.output)} / 1M`
+              : t("mp.fusion_no_price")}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -362,7 +405,7 @@ function FusionCard({
 }) {
   const t = useT();
   const lead = parseSelector(draft.lead, models).model;
-  const ready = Boolean(draft.lead && draft.sidekick);
+  const ready = validPair(draft, models);
   return (
     <>
       <div className="px-4 pt-3.5 pb-2">
@@ -384,7 +427,9 @@ function FusionCard({
           rememberedLevels={rememberedLevels}
           onChange={(selector) => onDraft({ ...draft, sidekick: selector })}
         />
-        {lead?.fast_mode && onFast && <FastModeRow enabled={fast} onChange={onFast} />}
+        {lead?.fast_mode && onFast && (
+          <FastModeRow label="Lead Fast Mode" enabled={fast} onChange={onFast} />
+        )}
       </div>
       <div className="px-4 pt-1 pb-3.5">
         <Button
@@ -512,7 +557,10 @@ function PickerPanel({
 
   // 非 Fusion 场景过滤掉最近使用里的 Fusion；preferOff 角色去掉会话最近记录的思考等级并去重，避免误带高思考等级。
   const visibleRecents = useMemo(() => {
-    const filtered = allowFusion ? recents : recents.filter((item) => !parseFusion(item));
+    const filtered = recents.filter((item) => {
+      const pair = parseFusion(item);
+      return !pair || (allowFusion && validPair(pair, models));
+    });
     if (!preferOff) return filtered;
     const seen = new Set<string>();
     const bare: string[] = [];
@@ -594,7 +642,7 @@ function PickerPanel({
   };
 
   const applyFusion = () => {
-    if (draft.lead && draft.sidekick) pick(fusionSelector(draft.lead, draft.sidekick));
+    if (validPair(draft, models)) pick(fusionSelector(draft.lead, draft.sidekick));
   };
 
   const toggleFast = (next: boolean) => {
@@ -855,7 +903,7 @@ function PickerPanel({
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
-        className="w-80 max-w-[calc(100vw-2rem)] overflow-hidden p-0 pb-1"
+        className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-0 pb-1"
       >
         {activeModel ? (
           <ModelCard

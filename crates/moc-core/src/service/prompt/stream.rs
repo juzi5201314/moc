@@ -121,6 +121,37 @@ pub(super) fn forward_event(
     }
 }
 
+/// 并行交接时只补发确定包含工具调用的过程块。复用上游已累积的完整响应，
+/// 不额外缓存逐 token 事件，块 ID 与普通流式转发保持一致。
+pub(super) fn forward_deferred(
+    op: &crate::service::operation::OperationContext,
+    prompt_id: &str,
+    response_id: &str,
+    response: &moc_llm::ChatResponse,
+) {
+    for (part, &index) in response
+        .message
+        .content
+        .iter()
+        .zip(&response.content_indices)
+    {
+        let event = match part {
+            moc_llm::ContentPart::Text(text) => StreamEvent::TextDelta {
+                index,
+                text: text.clone(),
+            },
+            moc_llm::ContentPart::Reasoning(block) => {
+                let Some(text) = block.display_text() else {
+                    continue;
+                };
+                StreamEvent::ReasoningDelta { index, text }
+            }
+            _ => continue,
+        };
+        forward_event(op, prompt_id, response_id, event);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

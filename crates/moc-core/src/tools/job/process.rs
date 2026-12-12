@@ -258,6 +258,7 @@ impl JobManager {
                 .notices
                 .push(crate::session::state::SessionNotice {
                     text: notice,
+                    agent_id: None,
                     job: Some(job.clone()),
                 });
         }
@@ -416,6 +417,7 @@ impl JobManager {
                                 .retain(|notice| !notice.text.starts_with(&prefix));
                             state.notices.push(crate::session::state::SessionNotice {
                                 text: notice,
+                                agent_id: None,
                                 job: Some(info.clone()),
                             });
                             false
@@ -433,6 +435,7 @@ impl JobManager {
                                 .retain(|notice| !notice.text.starts_with(&prefix));
                             state.notices.push(crate::session::state::SessionNotice {
                                 text: notice,
+                                agent_id: None,
                                 job: Some(info.clone()),
                             });
                             self.unreported.lock().insert(id.to_owned());

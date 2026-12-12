@@ -131,6 +131,7 @@ pub(super) fn handle(
                                 DetailRow::Sidekick => detail.fusion.sidekick = chosen,
                                 DetailRow::LeadLevel => {
                                     let next = crate::modal::fusion_side_level(
+                                        entries,
                                         &detail.fusion.lead,
                                         &chosen,
                                     );
@@ -138,6 +139,7 @@ pub(super) fn handle(
                                 }
                                 DetailRow::SidekickLevel => {
                                     let next = crate::modal::fusion_side_level(
+                                        entries,
                                         &detail.fusion.sidekick,
                                         &chosen,
                                     );
@@ -188,7 +190,7 @@ pub(super) fn handle(
                             if picker.loading {
                                 return false;
                             }
-                            if detail.fusion.lead.is_empty() || detail.fusion.sidekick.is_empty() {
+                            if detail.fusion.invalid_row(entries).is_some() {
                                 picker.error =
                                     Some(t!("tui.event.pick_lead_sidekick").into_owned());
                             } else {
@@ -303,14 +305,8 @@ pub(super) fn handle(
                             return false;
                         };
                         if entry.selector == FUSION_ENTRY_SELECTOR {
-                            // Fusion 特殊项：两侧都已选则应用；否则聚焦到第一个
-                            // 空槽位行并直接展开它的模型下拉。
-                            if detail.fusion.lead.is_empty() || detail.fusion.sidekick.is_empty() {
-                                let row = if detail.fusion.lead.is_empty() {
-                                    DetailRow::Lead
-                                } else {
-                                    DetailRow::Sidekick
-                                };
+                            // 先引导修正失效的槽位，不自动替换用户指定的模型。
+                            if let Some(row) = detail.fusion.invalid_row(entries) {
                                 detail.focus = Some(row);
                                 let items = crate::modal::menu_items(
                                     row,

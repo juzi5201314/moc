@@ -97,6 +97,7 @@ fn parent_error_preserves_delivered_agent_results() {
                     agent_id: id.into(),
                     title: id.into(),
                     status: AgentStatus::Completed,
+                    sidekick_status: None,
                 },
                 body: format!("报告 {id}"),
             },

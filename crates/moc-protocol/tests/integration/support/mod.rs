@@ -1209,6 +1209,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::AgentStatusChanged { .. } => "agent_status_changed",
         SessionUpdate::AgentMessage { .. } => "agent_message",
         SessionUpdate::AgentResult { .. } => "agent_result",
+        SessionUpdate::FusionWait { .. } => "fusion_wait",
         SessionUpdate::ToolProgress { .. } => "tool_progress",
         SessionUpdate::ToolBatchStarted { .. } => "tool_batch_started",
         SessionUpdate::PromptStarted { .. } => "prompt_started",

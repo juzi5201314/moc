@@ -659,6 +659,19 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
     );
     // 会话行 0.6M*2 + 0.4M*0.2 + 0.1M*10 = 2.28；sidekick 行 0.5M*2 + 0.05M*10 = 1.5。
     assert!((app.cost_usd - 3.78).abs() < 1e-9, "{}", app.cost_usd);
+    assert!(app.cost_incomplete, "含未知定价时不能展示不完整总价");
+    let mut usage = app.session_usage.clone().unwrap();
+    app.models[0].pricing.as_mut().unwrap().cache_write = Some(3.0);
+    usage.models[0].cache_creation_input_tokens = Some(200_000);
+    assert_eq!(
+        moc_shared::model::fusion_cost_line(&app.models, &usage).as_deref(),
+        Some("Lead ≈ $2.48 · Sidekick ≈ $1.50")
+    );
+    usage.models[1].model = "p/missing".into();
+    assert_eq!(
+        moc_shared::model::fusion_cost_line(&app.models, &usage).as_deref(),
+        Some("Lead ≈ $2.48 · Sidekick ≈ —")
+    );
 }
 
 /// 会话选择器应按 `app.model_levels` 恢复非当前模型上次选择的思考等级，而不是回落到最高等级；

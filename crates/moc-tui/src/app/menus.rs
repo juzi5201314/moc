@@ -66,21 +66,6 @@ pub fn initial_fusion_draft(app: &App, current: &str) -> crate::modal::FusionDra
     }
 }
 
-/// 单份模型用量折算美元成本：`input_tokens` 已折入缓存命中，非命中部分按全价、
-/// 命中部分按缓存价（无缓存价时退回输入价）计费。
-pub(super) fn model_cost(
-    input_tokens: u64,
-    cached_tokens: u64,
-    output_tokens: u64,
-    pricing: &moc_protocol::methods::ModelPricing,
-) -> f64 {
-    let uncached = input_tokens.saturating_sub(cached_tokens);
-    let cache_price = pricing.cache_read.unwrap_or(pricing.input);
-    uncached as f64 / 1e6 * pricing.input
-        + output_tokens as f64 / 1e6 * pricing.output
-        + cached_tokens as f64 / 1e6 * cache_price
-}
-
 /// 模型展示名：选择串即 `供应商/模型:等级`，思考关闭时省掉 `:off` 后缀；
 /// 规范 Fusion selector 展示为 `Fusion · lead + sidekick`。
 pub fn model_selector_label(selector: &str) -> String {

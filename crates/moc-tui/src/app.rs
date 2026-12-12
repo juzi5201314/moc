@@ -322,6 +322,8 @@ pub struct App {
     pub retry_wait: Option<RetryWait>,
     /// 本次提示正在等首次握手的 MCP server；生成开始或提示收尾时清空。
     pub mcp_connecting: Vec<String>,
+    /// Lead 等待后台 Sidekick 交付；显式等待走工具进度。
+    pub fusion_wait: Option<String>,
     /// 已确认的持续推理截止时间，按本地时间展示。
     pub persistent_deadline: Option<String>,
     /// 当前工作区的实时 MCP 状态快照；空闲时用于状态栏慢/失败预警及 `/mcp` 展示。
@@ -339,6 +341,8 @@ pub struct App {
     usage_applied: u64,
     /// 会话累计费用（美元；需要模型 pricing 配置）。
     pub cost_usd: f64,
+    /// 明细存在未定价模型时，不把已知金额当成总价。
+    pub cost_incomplete: bool,
     /// git 分支（异步刷新）。
     pub git_branch: Option<String>,
     /// 独立 tui.toml 的 statusline 模板。
@@ -661,6 +665,7 @@ impl App {
             compaction_progress: None,
             retry_wait: None,
             mcp_connecting: Vec::new(),
+            fusion_wait: None,
             persistent_deadline: None,
             mcp_status: None,
             thinking_started_at: None,
@@ -670,6 +675,7 @@ impl App {
             usage_request: 0,
             usage_applied: 0,
             cost_usd: 0.0,
+            cost_incomplete: false,
             git_branch: None,
             statusline_template: None,
             scrollback_area: Rect::default(),
@@ -1038,7 +1044,6 @@ const TODO_DRAG_THRESHOLD: u16 = 2;
 mod menus;
 mod todo_hud;
 pub use menus::initial_fusion_draft;
-use menus::model_cost;
 pub use menus::model_selector_label;
 
 /// 把拖选的两个端点归一成阅读顺序：先上后下，同一行从左到右。

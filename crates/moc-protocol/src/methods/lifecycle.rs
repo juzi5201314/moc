@@ -157,6 +157,9 @@ pub struct LiveOperationSnapshot {
     pub reasoning_started_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_connecting: Vec<String>,
+    /// 自动收回异步交接时等待的 Sidekick；显式等待仍走工具进度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fusion_wait: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compacting: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -98,6 +98,35 @@ it("最近使用置顶；详情卡是独立浮层，不在列表弹层里留下�
   expect(detail.textContent).toContain("first");
 });
 
+it("Fusion 对照两侧能力与单价，失效组合不能直接应用", async () => {
+  state.selector = "fusion:provider/first:off+local/second:8b:high";
+  state.models = [
+    {
+      id: "provider/first",
+      display_name: "First",
+      context_window: 128000,
+      pricing: { input: 2, output: 10 },
+      fast_mode: true,
+    },
+    {
+      id: "local/second:8b",
+      display_name: "Second",
+      thinking_levels: ["off", "high"],
+      inputs: ["image"],
+      pricing: { input: 0.2, output: 1 },
+    },
+  ];
+  const view = render(<ModelPicker sessionId="mobile-picker" />);
+  const detail = within(view.getAllByRole("dialog")[1]);
+  expect(detail.getByText(/in \$2 · out \$10/)).toBeTruthy();
+  expect(detail.getByText(/in \$0.2 · out \$1/)).toBeTruthy();
+  expect(detail.getByRole("switch", { name: "Lead Fast Mode" })).toBeTruthy();
+  expect(detail.getByRole("combobox", { name: "Sidekick" }).textContent).toContain("second:8b");
+  state.models = state.models.slice(0, 1);
+  view.rerender(<ModelPicker sessionId="mobile-picker" />);
+  expect(detail.getByText(/思考等级不可用/)).toBeTruthy();
+  expect(detail.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(true);
+});
 it("空模型列表仍显示搜索和模型管理入口", () => {
   state.models = [];
   const view = render(<ModelPicker sessionId="mobile-picker" />);

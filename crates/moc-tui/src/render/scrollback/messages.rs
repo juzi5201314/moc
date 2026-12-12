@@ -373,8 +373,20 @@ pub(super) fn agent_result_block(
         moc_protocol::methods::AgentStatus::Failed => theme.accent_error,
         moc_protocol::methods::AgentStatus::Suspended => theme.accent_warning,
         moc_protocol::methods::AgentStatus::Stopped => theme.gray_bright,
+        _ if meta
+            .sidekick_status
+            .as_deref()
+            .is_some_and(|status| status != "done") =>
+        {
+            theme.accent_warning
+        }
         _ => theme.accent_tool,
     };
+    let mut status = agent_status_label(meta.status).to_string();
+    if let Some(outcome) = &meta.sidekick_status {
+        status.push_str(labels::SEP);
+        status.push_str(outcome);
+    }
     agent_card(
         Line::from(vec![
             Span::raw(" ".repeat(TITLE_INDENT)),
@@ -386,10 +398,7 @@ pub(super) fn agent_result_block(
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(meta.title.clone(), Style::new().fg(theme.text_primary)),
-            Span::styled(
-                format!("{}{}", labels::SEP, agent_status_label(meta.status)),
-                Style::new().fg(color),
-            ),
+            Span::styled(format!("{}{status}", labels::SEP), Style::new().fg(color)),
         ]),
         body,
         width,

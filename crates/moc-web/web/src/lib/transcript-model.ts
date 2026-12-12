@@ -298,6 +298,8 @@ export type LiveTurn = {
   previewBatchId?: string;
   /** 正在等首次握手的 MCP server；生成开始即清空。 */
   mcpConnecting?: string[];
+  /** Lead 收回异步交接时等待的 Sidekick。 */
+  fusionWait?: string;
   persistentDeadline?: string;
   persistentLocal?: boolean;
 };
@@ -1799,6 +1801,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         ? update.servers
         : undefined;
       break;
+    case "fusion_wait":
+      ensureLive(view, update.prompt_id, now).fusionWait = update.agent_id ?? undefined;
+      break;
     case "generation_started": {
       clearRetryNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
@@ -1806,6 +1811,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       closeReasoning(view, now);
       const live = ensureLive(view, update.prompt_id, now);
       live.mcpConnecting = undefined;
+      live.fusionWait = undefined;
       live.reasoningId = undefined;
       live.reasoningIndex = undefined;
       live.reasoningSourceId = undefined;
@@ -2498,6 +2504,7 @@ export function hydrateLiveOperation(
     batchOf: {},
     persistentDeadline: op.persistent_deadline ?? undefined,
     persistentLocal: op.persistent_local,
+    fusionWait: op.fusion_wait ?? undefined,
     mcpConnecting:
       op.mcp_connecting && op.mcp_connecting.length > 0 ? op.mcp_connecting : undefined,
   };

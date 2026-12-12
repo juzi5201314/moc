@@ -492,6 +492,15 @@ impl Tool for WaitAgentTool {
                 }
                 crate::agents::WaitOutcome::Ready(result) => result,
             };
+            if result.settled && crate::config::model::is_fusion_selector(&ctx.model) {
+                crate::agents::sidekick::collection::acknowledge(
+                    &ctx.core,
+                    &ctx.session_id,
+                    &result,
+                )
+                .await
+                .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?;
+            }
             let json = serde_json::to_value(&result).expect("AgentWaitResult 可序列化");
             let mut outcome = ToolOutcome::success(json.to_string());
             outcome.structured_content = Some(json);
@@ -506,7 +515,7 @@ impl Tool for SidekickTool {
         "sidekick"
     }
     fn description(&self) -> &'static str {
-        "Delegate to your persistent sidekick (Fusion only). mode (default \"keep\"): keep=continue context; compact=compact then deliver; fresh=new sidekick; retry=resume interrupted run without message. compact/fresh/retry require idle sidekick. block=true (default) waits for report; block=false returns immediately (collect via wait_agent). Calling while running interrupts it."
+        "Delegate a scoped task to your persistent Fusion partner. Give the objective, boundaries and acceptance checks. keep (default) continues or adds guidance to running work; compact summarizes first; fresh starts a new session; retry resumes an interrupted run without a message. block=true (default) returns the report; use block=false only for independent parallel work, then wait_agent for its ID. Review result.status and verification, not just the run status."
     }
     fn tier(&self) -> Tier {
         Tier::Write

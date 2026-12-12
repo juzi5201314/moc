@@ -1601,7 +1601,15 @@ function AgentReportRow({
             {/* 子代理结果/投递失败不是工具失败，沿用行内静态告警图标。 */}
             {failed && <CircleAlertIcon className="size-3.5 text-destructive" />}
             {result ? (
-              <span className="text-xs">{block.meta.status}</span>
+              <span className="text-xs">
+                {block.meta.status}
+                {block.meta.sidekick_status && (
+                  <span className={cn(block.meta.sidekick_status !== "done" && "text-warn")}>
+                    {" · "}
+                    {block.meta.sidekick_status}
+                  </span>
+                )}
+              </span>
             ) : delivery ? (
               <span
                 className={cn(

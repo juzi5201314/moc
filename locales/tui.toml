@@ -927,7 +927,7 @@ slash_hint = { zh = "输入 / 查看全部斜杠命令", en = "Type / to see all
 group_mode = { zh = "Modes", en = "Modes" }
 group_inherit = { zh = "Inherit", en = "Inherit" }
 group_recent = { zh = "Recent", en = "Recent" }
-fusion_desc = { zh = "前沿 model 负责规划、调查与评审，高性价比 model 负责实现与验证。", en = "A frontier model handles planning, research, and review while a cost-effective model handles implementation and verification." }
+fusion_desc = { zh = "Lead 主导任务，按需委派给 Sidekick，收回结果后复核。两侧分别计费。", en = "Lead owns the task and reviews work delegated to Sidekick as needed. Each model is billed separately." }
 thinking_level = { zh = "Effort", en = "Effort" }
 thinking_side = { zh = "  effort", en = "  effort" }
 fast_on = { zh = "● On", en = "● On" }
@@ -1129,7 +1129,7 @@ thinking_failed_fmt = { zh = "切换 effort 失败：%{err}", en = "Failed to sw
 fast_mode_failed_fmt = { zh = "切换 Fast Mode 失败：%{err}", en = "Failed to switch Fast Mode: %{err}" }
 denied_unauthorized = { zh = "未授权，已按拒绝处理。", en = "Not authorized; treated as denied." }
 session_load_failed_fmt = { zh = "加载 session 失败：%{err}", en = "Failed to load session: %{err}" }
-pick_lead_sidekick = { zh = "请先选择 Lead 与 Sidekick。", en = "Select both a Lead and a Sidekick first." }
+pick_lead_sidekick = { zh = "请选择可用的 Lead、Sidekick 和思考等级。", en = "Select an available Lead, Sidekick and effort for each." }
 option_copied = { zh = "已复制选项内容。", en = "Option copied." }
 no_model_hint = { zh = "请先用 /model 选择 model；若无候选项，请到 /config 添加 provider。", en = "Select a model with /model first; if none are listed, add a provider in /config." }
 clm_notice = { zh = "CLM 实验模式已启用：model 将自主维护实时 context。", en = "CLM experimental mode enabled: the model maintains live context." }
@@ -1222,6 +1222,7 @@ running = { zh = "Running", en = "Running" }
 thinking = { zh = "Thinking", en = "Thinking" }
 responding = { zh = "Responding", en = "Responding" }
 mcp_connecting = { zh = "Connecting MCP: %{servers}", en = "Connecting MCP: %{servers}" }
+fusion_wait = { zh = "等待 Sidekick 交付", en = "Waiting for Sidekick" }
 mcp_slow = { zh = "MCP connecting: %{servers} (%{secs}s)", en = "MCP connecting: %{servers} (%{secs}s)" }
 mcp_unhealthy = { zh = "⚠ MCP 异常：%{servers}", en = "⚠ MCP issue: %{servers}" }
 mcp_config_error = { zh = "⚠ MCP 配置错误", en = "⚠ MCP config error" }

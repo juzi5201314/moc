@@ -194,6 +194,7 @@ pub(super) async fn trim_failed_tail(
             | Entry::ChildTool { .. }
             | Entry::PtcState { .. }
             | Entry::SessionSuspend { .. }
+            | Entry::FusionPending { .. }
             | Entry::AgentYield { .. } => tail_start -= 1,
             Entry::Message {
                 agent_result: Some(_),
@@ -241,6 +242,7 @@ pub(super) async fn trim_failed_tail(
                 | Entry::ChildTool { .. }
                 | Entry::PtcState { .. }
                 | Entry::SessionSuspend { .. }
+                | Entry::FusionPending { .. }
                 | Entry::AgentYield { .. } => {
                     assistant_idx -= 1;
                 }

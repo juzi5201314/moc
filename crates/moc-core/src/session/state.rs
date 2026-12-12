@@ -50,12 +50,26 @@ pub struct SessionNotice {
     pub text: String,
     /// 任务来源的快照；非任务通知为 `None`。投递时据此渲染任务卡片。
     pub job: Option<moc_protocol::methods::JobInfo>,
+    /// 子代理结果预览的来源；Fusion 收到完整交付时按身份撤回，不解析正文。
+    pub agent_id: Option<String>,
 }
 
 impl SessionNotice {
     /// 与具体任务无关的通知。
     pub fn new(text: String) -> Self {
-        Self { text, job: None }
+        Self {
+            text,
+            job: None,
+            agent_id: None,
+        }
+    }
+
+    pub fn agent(id: &str, text: String) -> Self {
+        Self {
+            text,
+            job: None,
+            agent_id: Some(id.to_owned()),
+        }
     }
 }
 
@@ -207,6 +221,8 @@ pub struct SessionState {
     pub last_finish_reason: Option<FinishReason>,
     /// 最近一次已落盘的子代理 `yield` 交付物；新一轮用户/代理输入写入时清零。
     pub last_yield: Option<PersistedYield>,
+    /// 顶层 Fusion 同时只允许一个执行搭档。异步交接直到报告送达 Lead 才收回。
+    pub pending_sidekick: Option<String>,
     /// 最近一次已落盘的挂起/休眠记录；新一轮输入或重置时清零。
     pub last_suspend: Option<PersistedSuspend>,
     /// 回放阶段收集的尚未送达父模型的 `AgentResult` 通知；仅在 `finalize_replay` 转入 `notices`。
@@ -215,6 +231,12 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    pub(crate) fn discard_agent_preview(&mut self, id: &str) {
+        let keep = |notice: &SessionNotice| notice.agent_id.as_deref() != Some(id);
+        self.notices.retain(keep);
+        self.pending_agent_result_notices.retain(keep);
+    }
+
     pub(crate) fn retired_actor(&self) -> bool {
         self.agent.as_ref().is_some_and(|meta| meta.retired_actor())
     }
@@ -350,6 +372,7 @@ impl SessionState {
             goal_rounds_started: 0,
             last_finish_reason: None,
             last_yield: None,
+            pending_sidekick: None,
             last_suspend: None,
             pending_agent_result_notices: Vec::new(),
             notices: Vec::new(),
@@ -429,7 +452,9 @@ impl SessionState {
                     }
                 }
                 if let Some(meta) = agent_result {
-                    if let Some(notice) = replay_agent_result_notice(meta, &message.text()) {
+                    if self.pending_sidekick.as_deref() != Some(&meta.agent_id)
+                        && let Some(notice) = replay_agent_result_notice(meta, &message.text())
+                    {
                         self.pending_agent_result_notices.push(notice);
                     }
                 } else if message.role == Role::Assistant
@@ -453,6 +478,9 @@ impl SessionState {
                 }
                 if let Some(stamp) = reminder {
                     for item in &stamp.items {
+                        if item.key == crate::system_prompt::reminder::key::FUSION_REVIEW {
+                            self.pending_sidekick = None;
+                        }
                         self.reminder_digests
                             .insert(item.key.clone(), item.digest.clone());
                     }
@@ -528,6 +556,7 @@ impl SessionState {
                 self.last_finish_reason = None;
                 self.last_suspend = None;
                 self.last_yield = None;
+                self.pending_sidekick = None;
                 self.pending_agent_result_notices.clear();
             }
             Entry::ReasoningBoundary { .. } => {
@@ -591,6 +620,9 @@ impl SessionState {
             Entry::ModelChange { model, .. } => {
                 // 真实发请求的模型（Fusion 的 lead 侧）没变时，用量基线仍然有效，
                 // 只换 sidekick 不应重置它。
+                if !crate::config::model::is_fusion_selector(model) {
+                    self.pending_sidekick = None;
+                }
                 let lead_changed = crate::config::model::request_selector(&self.model)
                     != crate::config::model::request_selector(model);
                 self.model.clone_from(model);
@@ -781,6 +813,12 @@ impl SessionState {
                     result: result.clone(),
                     changes: changes.clone(),
                 });
+            }
+            Entry::FusionPending { agent_id, .. } => {
+                if let Some(id) = agent_id {
+                    self.discard_agent_preview(id);
+                }
+                self.pending_sidekick.clone_from(agent_id);
             }
             Entry::SessionSuspend {
                 reason,
@@ -1004,10 +1042,13 @@ fn replay_agent_result_notice(
     } else {
         format!(": {trimmed}")
     };
-    Some(SessionNotice::new(format!(
-        "Subagent \"{}\" ({}) {label}{suffix}",
-        meta.title, meta.agent_id
-    )))
+    Some(SessionNotice::agent(
+        &meta.agent_id,
+        format!(
+            "Subagent \"{}\" ({}) {label}{suffix}",
+            meta.title, meta.agent_id
+        ),
+    ))
 }
 
 #[cfg(test)]

@@ -95,7 +95,7 @@ pub struct AgentMessageMeta {
     pub delivery: AgentMessageOutcome,
 }
 
-/// 子代理终态结果的来源；完整报告只供前端展示，模型仍消费原有结果提醒。
+/// 子代理终态结果的来源。进程结束不代表验收通过，搭档的交付结论单独展示。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -103,6 +103,9 @@ pub struct AgentResultMeta {
     pub agent_id: String,
     pub title: String,
     pub status: AgentStatus,
+    /// 仅 Sidekick 交付结构化报告时存在，取自内置结果 schema 的 status 字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidekick_status: Option<String>,
 }
 
 /// 单个目标的投递回执。

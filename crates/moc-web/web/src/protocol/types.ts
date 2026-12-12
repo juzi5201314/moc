@@ -72,6 +72,7 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   prompt_started: true,
   assistant_delta: true,
   mcp_connecting: true,
+  fusion_wait: true,
   generation_started: true,
   generation_retry: true,
   bash_started: true,

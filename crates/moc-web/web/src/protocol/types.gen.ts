@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 720e3b89d93845c7
+// schema sha256: 61496a95f882f6b9
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1037,6 +1037,11 @@ export type SessionUpdate =
       type: "agent_result";
     }
   | {
+      agent_id?: string | null;
+      prompt_id: string;
+      type: "fusion_wait";
+    }
+  | {
       /**
        * 提示 ID。
        */
@@ -1821,13 +1826,17 @@ export interface AgentProgressSnapshot {
   summary: string;
 }
 /**
- * 子代理终态结果的来源；完整报告只供前端展示，模型仍消费原有结果提醒。
+ * 子代理终态结果的来源。进程结束不代表验收通过，搭档的交付结论单独展示。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentResultMeta".
  */
 export interface AgentResultMeta {
   agent_id: string;
+  /**
+   * 仅 Sidekick 交付结构化报告时存在，取自内置结果 schema 的 status 字段。
+   */
+  sidekick_status?: string | null;
   status: AgentStatus;
   title: string;
 }
@@ -4302,6 +4311,10 @@ export interface LiveGuardNotice {
 export interface LiveOperationSnapshot {
   active_tools?: LiveToolSnapshot[];
   compacting?: boolean;
+  /**
+   * 自动收回异步交接时等待的 Sidekick；显式等待仍走工具进度。
+   */
+  fusion_wait?: string | null;
   guard_notice?: LiveGuardNotice | null;
   kind: OperationKind;
   mcp_connecting?: string[];
@@ -7052,6 +7065,11 @@ export interface SessionUpdateParams {
         entry_id: string;
         meta: AgentResultMeta;
         type: "agent_result";
+      }
+    | {
+        agent_id?: string | null;
+        prompt_id: string;
+        type: "fusion_wait";
       }
     | {
         /**

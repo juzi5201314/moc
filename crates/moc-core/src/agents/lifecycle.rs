@@ -471,7 +471,7 @@ async fn finish(
     inner.supervisor.clear_episode(&agent_id);
     let finish_for_event = finish_reason.clone();
     let changes = recorded_changes(&record).await;
-    let (message, last_message, title, notify, notice, persisted_yield) = {
+    let (message, last_message, meta, notify, notice, persisted_yield) = {
         let mut registry = inner.agents.lock().await;
         let Some(runtime) = registry.items.get_mut(&agent_id) else {
             return;
@@ -492,9 +492,19 @@ async fn finish(
         runtime.info.last_message = last_message.clone();
         runtime.message = message.clone();
         runtime.finish_reason = finish_reason;
-        let title = runtime.info.title.clone();
+        let meta = moc_protocol::methods::AgentResultMeta {
+            agent_id: agent_id.clone(),
+            title: runtime.info.title.clone(),
+            status,
+            sidekick_status: runtime
+                .structured
+                .as_ref()
+                .filter(|_| super::roles::is_sidekick(runtime.info.preset.as_deref()))
+                .and_then(|value| value.get("status")?.as_str())
+                .map(str::to_owned),
+        };
         let notify = Arc::clone(&runtime.notify);
-        (message, last_message, title, notify, notice, persisted_yield)
+        (message, last_message, meta, notify, notice, persisted_yield)
     };
     if let Some((report, structured)) = persisted_yield
         && let Err(error) = inner
@@ -513,16 +523,8 @@ async fn finish(
     }
     // 阻塞中的 `sidekick` 调用已把报告放在工具结果里，完成通知不再重复投递。
     if let Some(notice) = notice
-        && let Err(error) = deliver_result(
-            &inner,
-            &parent_id,
-            &agent_id,
-            &title,
-            status,
-            message.as_ref(),
-            &notice,
-        )
-        .await
+        && let Err(error) =
+            deliver_result(&inner, &parent_id, meta, message.as_ref(), &notice).await
     {
         tracing::error!(agent_id, %error, "子代理结果投递失败");
     }
@@ -581,13 +583,12 @@ async fn finish(
 async fn deliver_result(
     inner: &CoreInner,
     parent_id: &str,
-    agent_id: &str,
-    title: &str,
-    status: AgentStatus,
+    meta: moc_protocol::methods::AgentResultMeta,
     message: Option<&Message>,
     notice_suffix: &str,
 ) -> Result<(), CoreError> {
-    let label = match status {
+    let agent_id = meta.agent_id.as_str();
+    let label = match meta.status {
         AgentStatus::Completed => "completed",
         AgentStatus::Stopped => "stopped",
         AgentStatus::Failed => "failed",
@@ -604,13 +605,11 @@ async fn deliver_result(
         return Ok(());
     }
     let parent = inner.sessions.get(parent_id).await?;
-    let notice = format!("Subagent \"{title}\" ({agent_id}) {label}{notice_suffix}");
+    let notice = format!(
+        "Subagent \"{}\" ({agent_id}) {label}{notice_suffix}",
+        meta.title
+    );
     let body = message.map_or_else(String::new, Message::text);
-    let meta = moc_protocol::methods::AgentResultMeta {
-        agent_id: agent_id.to_owned(),
-        title: title.to_owned(),
-        status,
-    };
     let entry = inner
         .sessions
         .append(
@@ -621,12 +620,17 @@ async fn deliver_result(
             },
         )
         .await?;
-    parent
-        .state
-        .lock()
-        .await
-        .notices
-        .push(crate::session::state::SessionNotice::new(notice));
+    // 异步 Fusion 完整交付走专用收回路径；保留人类可见的结果卡，不再塞一份截断预览。
+    {
+        let mut state = parent.state.lock().await;
+        if state.pending_sidekick.as_deref() != Some(agent_id) {
+            state
+                .notices
+                .push(crate::session::state::SessionNotice::agent(
+                    agent_id, notice,
+                ));
+        }
+    }
     inner.publish_session_update(
         parent_id,
         None,

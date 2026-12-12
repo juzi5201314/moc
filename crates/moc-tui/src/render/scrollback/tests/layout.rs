@@ -565,6 +565,7 @@ fn result_card_folding_keeps_report_and_scroll_height_in_sync() {
             agent_id: "ses_child".into(),
             title: "探查者".into(),
             status: moc_protocol::methods::AgentStatus::Completed,
+            sidekick_status: None,
         },
         body: "第一行\n第二行\n第三行\n报告末尾".into(),
     });

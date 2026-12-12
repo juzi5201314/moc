@@ -66,6 +66,7 @@ async fn shake_preserves_concurrent_appends_and_replayed_state() {
                             agent_id: "ses_child".into(),
                             title: "子代理".into(),
                             status: AgentStatus::Completed,
+                            sidekick_status: None,
                         },
                         report: "完整交付报告".into(),
                     },

@@ -379,7 +379,14 @@ async fn event_loop(
                     }) => {
                         // 表格按当前转写区宽度排版，免得 80 列终端里被折行拆散。
                         let width = usize::from(app.scrollback_area.width);
-                        let note = show.then(|| format_usage(&result, width));
+                        let note = show.then(|| {
+                            let mut note = format_usage(&result, width);
+                            if let Some(line) = moc_shared::model::fusion_cost_line(&app.models, &result) {
+                                note.push('\n');
+                                note.push_str(&line);
+                            }
+                            note
+                        });
                         app.apply_session_usage(request, result);
                         if let Some(note) = note {
                             app.push_note(note, NoteTone::Info);

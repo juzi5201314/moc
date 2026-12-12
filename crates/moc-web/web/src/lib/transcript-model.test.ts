@@ -517,6 +517,17 @@ describe("entriesToBlocks", () => {
 });
 
 describe("applyUpdate", () => {
+  it("Fusion 自动等待可被新消息打断，下一轮不残留等待状态", () => {
+    const view = createView(INFO);
+    const start = { type: "fusion_wait", prompt_id: "p", agent_id: "child" } as const;
+    applyUpdate(view, start);
+    expect(view.live?.fusionWait).toBe("child");
+    applyUpdate(view, { ...start, agent_id: null });
+    expect(view.live?.fusionWait).toBeUndefined();
+    applyUpdate(view, start);
+    applyUpdate(view, { type: "generation_started", prompt_id: "p" });
+    expect(view.live?.fusionWait).toBeUndefined();
+  });
   it("工具执行后请求重试，取消、成功和耗尽失败均保留已提交正文与思考且不重复", () => {
     const cases: [boolean, "error" | "tool" | "cancel" | "success"][] = [
       [false, "error"],

@@ -429,6 +429,7 @@ export function UsageTab({
 
   const total = data.total;
   const cost = sessionCost(data, models);
+  const fusion = data.models.some((row) => row.source === "sidekick");
   const tpsVal = outputTpsValue(total);
   const tokens = (value: number | undefined) => (value == null ? "—" : value.toLocaleString());
   const ttft = total.ttft_calls ? formatDuration((total.ttft_ms ?? 0) / total.ttft_calls) : null;
@@ -471,6 +472,15 @@ export function UsageTab({
 
         {/* 精简键值明细：省去大量空值占位方块 */}
         <div className="px-0.5">
+          {fusion && (
+            <>
+              <UsageRow label="Lead" value={formatCost(sessionCost(data, models, "session"))} />
+              <UsageRow
+                label="Sidekick"
+                value={formatCost(sessionCost(data, models, "sidekick"))}
+              />
+            </>
+          )}
           <UsageRow label={t("mp.input")} value={tokens(total.input_tokens)} />
           <UsageRow label={t("mp.output")} value={tokens(total.output_tokens)} />
           <UsageRow
@@ -508,6 +518,9 @@ export function UsageTab({
               <span className="font-mono tabular-nums">{t("it.calls", { n: total.calls })}</span>
             </div>
             {data.models.map((summary) => {
+              const sourceLabel = { session: "Lead", sidekick: "Sidekick", subagent: "subagent" }[
+                summary.source ?? "session"
+              ];
               const rowCost = modelCost(summary, models);
               return (
                 <div
@@ -517,11 +530,11 @@ export function UsageTab({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-xs font-medium text-foreground">
-                        {modelName(summary.model)}
+                        {fusion ? summary.model : modelName(summary.model)}
                       </span>
-                      {summary.source && summary.source !== "session" && (
+                      {(fusion || (summary.source && summary.source !== "session")) && (
                         <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-2xs text-text-tertiary">
-                          {summary.source}
+                          {sourceLabel}
                         </span>
                       )}
                     </div>
@@ -532,7 +545,7 @@ export function UsageTab({
                     </div>
                   </div>
                   <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-foreground">
-                    {rowCost !== null ? formatCost(rowCost) : outputTps(summary)}
+                    {rowCost !== null || fusion ? formatCost(rowCost) : outputTps(summary)}
                   </span>
                 </div>
               );

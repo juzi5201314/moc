@@ -84,7 +84,10 @@ export function compactTokens(value: number | undefined): string {
 
 /** 单行模型调用估算费用（美元）；未配置价格时返回 null。 */
 export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number | null {
-  const pricing = parseSelector(row.model, models).model?.pricing;
+  // 目录移除 p/name:8b 后，历史 p/name:8b:low 不能按 p/name 的单价估算。
+  const { model, level } = parseSelector(row.model, models);
+  if (level?.includes(":")) return null;
+  const pricing = model?.pricing;
   if (!pricing) return null;
   const cached = row.cached_input_tokens ?? 0;
   const written = row.cache_creation_input_tokens ?? 0;
@@ -98,10 +101,15 @@ export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number |
 }
 
 /** 会话估算费用（美元）；有调用的任一模型未配置价格时不显示不完整总价。 */
-export function sessionCost(usage: SessionUsageResult, models: ModelInfo[]): number | null {
+export function sessionCost(
+  usage: SessionUsageResult,
+  models: ModelInfo[],
+  source?: ModelUsageSummary["source"],
+): number | null {
   if (usage.models.length === 0) return null;
   let total = 0;
   for (const row of usage.models) {
+    if (source && (row.source ?? "session") !== source) continue;
     const cost = modelCost(row, models);
     if (cost === null) return null;
     total += cost;

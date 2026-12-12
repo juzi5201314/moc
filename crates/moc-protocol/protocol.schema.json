@@ -312,10 +312,17 @@
     },
     "AgentResultMeta": {
       "additionalProperties": false,
-      "description": "子代理终态结果的来源；完整报告只供前端展示，模型仍消费原有结果提醒。",
+      "description": "子代理终态结果的来源。进程结束不代表验收通过，搭档的交付结论单独展示。",
       "properties": {
         "agent_id": {
           "type": "string"
+        },
+        "sidekick_status": {
+          "description": "仅 Sidekick 交付结构化报告时存在，取自内置结果 schema 的 status 字段。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "status": {
           "$ref": "#/$defs/AgentStatus"
@@ -5172,6 +5179,13 @@
         },
         "compacting": {
           "type": "boolean"
+        },
+        "fusion_wait": {
+          "description": "自动收回异步交接时等待的 Sidekick；显式等待仍走工具进度。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "guard_notice": {
           "anyOf": [
@@ -10045,7 +10059,30 @@
           "type": "object"
         },
         {
-          "description": "运行中工具的进度快照（目前仅 `wait_agent` 推送）。",
+          "description": "Fusion Lead 正在收回未显式等待的异步交接；`None` 表示恢复工作。",
+          "properties": {
+            "agent_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prompt_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "fusion_wait",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "prompt_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "运行中工具的进度快照（`wait_agent` 和阻塞 `sidekick`）。",
           "properties": {
             "prompt_id": {
               "description": "提示 ID。",

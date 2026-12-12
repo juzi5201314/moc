@@ -63,6 +63,7 @@ pub(super) async fn run_command(
     client: &ClientHandle,
     registry: &Registry,
     features: &FeatureStates,
+    models: &[moc_protocol::methods::ModelInfo],
     command: &str,
     session: &mut SessionInfo,
     input: &Input,
@@ -380,6 +381,9 @@ pub(super) async fn run_command(
                 })
                 .await?;
             print_usage(&result);
+            if let Some(line) = moc_shared::model::fusion_cost_line(models, &result) {
+                println!("{line}");
+            }
         }
         CommandId::Export => {
             let result = client

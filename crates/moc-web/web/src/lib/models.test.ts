@@ -67,6 +67,14 @@ describe("sessionCost", () => {
       pricing: { input: 2, output: 10, cache_read: 0.2, cache_write: 3 },
     };
     expect(sessionCost(usage, [model])).toBeCloseTo(2.48);
+    const paired = {
+      ...usage,
+      models: [{ ...summary, source: undefined }, row("p/m:off", "sidekick", 500_000, 0, 50_000)],
+    };
+    expect(sessionCost(paired, [model], "session")).toBeCloseTo(2.48);
+    expect(sessionCost(paired, [model], "sidekick")).toBeCloseTo(1.5);
+    const removed = row("p/m:8b:low", "sidekick", 20, 0, 10);
+    expect(sessionCost({ ...usage, models: [removed] }, [model])).toBeNull();
     expect(
       sessionCost({ ...usage, models: [...usage.models, row("p/missing", "subagent", 10, 0, 1)] }, [
         model,

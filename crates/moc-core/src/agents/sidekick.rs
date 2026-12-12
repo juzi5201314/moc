@@ -5,6 +5,8 @@
 //! 运行中注入、空闲时唤醒。`mode` 改写这条路径：keep 沿用、compact 先压缩、
 //! fresh 换新会话、retry 无消息重放。
 
+pub(crate) mod collection;
+
 use std::sync::Arc;
 
 use moc_protocol::methods::{
@@ -14,7 +16,7 @@ use moc_protocol::methods::{
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{SpawnProfile, SpawnSpec, WaitProgress, live, peers, preset, status_word, terminal};
+use super::{SpawnProfile, SpawnSpec, WaitProgress, live, peers, preset, status_word};
 use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
@@ -88,7 +90,13 @@ async fn status_of(inner: &CoreInner, agent_id: &str) -> AgentStatus {
         .await
         .items
         .get(agent_id)
-        .map_or(AgentStatus::Idle, |runtime| runtime.info.status)
+        .map_or(AgentStatus::Idle, |runtime| {
+            if runtime.info.auto_recovering {
+                AgentStatus::Queued
+            } else {
+                runtime.info.status
+            }
+        })
 }
 
 /// sidekick 会话头里的当前模型（结果 JSON 的 `model` 字段）。
@@ -192,6 +200,31 @@ async fn deliver_handoff(
     let target = super::MessageTarget {
         session: target.clone(),
     };
+    // 旧报告未收回时只允许原地补充；绝不能在收尾窗口把补充变成下一轮唤醒，覆盖待审报告。
+    if inner
+        .sessions
+        .get(&lead.id)
+        .await?
+        .state
+        .lock()
+        .await
+        .pending_sidekick
+        .is_some()
+    {
+        let runtime = inner.runtime(&target.session.id).await;
+        let mut inbox = runtime.agent_inbox.lock().await;
+        if !inbox.accepting {
+            return Err(CoreError::Session(
+                "Collect the pending sidekick report with wait_agent before starting new work."
+                    .into(),
+            ));
+        }
+        let receipt = super::messaging::push_inbox(&mut inbox, Some(&from), message, &target);
+        if let Some(error) = receipt.error {
+            return Err(CoreError::Session(error));
+        }
+        return Ok(Delivery::Word("injected"));
+    }
     let mut receipt = super::deliver(inner, capabilities, Some(&from), &target, message).await;
     if receipt.outcome == AgentMessageOutcome::Failed {
         // 「正在收尾」窗口：注册表里还是运行态。等它落定后再投一次；
@@ -257,6 +290,19 @@ pub(crate) async fn handoff(
         .filter(|entry| entry.session.agent_preset.as_deref() == Some(preset::SIDEKICK_PRESET))
         .max_by_key(|entry| entry.session.created_at_ms)
         .map(|entry| entry.session.clone());
+    if !matches!(mode, HandoffMode::Keep)
+        && inner
+            .sessions
+            .get(session_id)
+            .await?
+            .state
+            .lock()
+            .await
+            .pending_sidekick
+            .is_some()
+    {
+        return Err(busy_error());
+    }
 
     let mut notes: Vec<String> = Vec::new();
     let (agent_id, delivery) = match mode {
@@ -420,20 +466,15 @@ pub(crate) async fn handoff(
     let agent_model = model_of(inner, &agent_id).await;
 
     if !block {
-        let status = status_of(inner, &agent_id).await;
-        notes.push(
-            "Handoff delivered. Collect the report with wait_agent before ending your turn."
-                .to_owned(),
-        );
-        return Ok(Handoff::Json(outcome_json(
+        return collection::pending_receipt(
+            inner,
+            session_id,
             &agent_id,
             delivery,
-            status,
             &agent_model,
-            None,
-            None,
-            Some(notes.join(" ")),
-        )));
+            notes,
+        )
+        .await;
     }
 
     await_handoff(
@@ -490,33 +531,18 @@ async fn await_handoff(
             runtime.awaited = true;
         }
     }
-    let result = loop {
-        match super::wait_checked(
-            inner,
-            session_id,
-            Some(vec![agent_id.clone()]),
-            None,
-            Some(progress),
-            cancel,
-        )
-        .await?
-        {
-            super::WaitOutcome::AllSuspended(_) => {
-                // 清回 awaited：若用户绕过主会话 /retry 直接单独唤醒 sidekick，结果仍可回传父会话。
-                let mut registry = inner.agents.lock().await;
-                if let Some(runtime) = registry.items.get_mut(&agent_id) {
-                    runtime.awaited = false;
-                }
-                return Ok(Handoff::Suspended { agent_id });
-            }
-            super::WaitOutcome::Ready(result) => {
-                if !result.timed_out {
-                    break result;
-                }
-            }
-        }
+    let result =
+        collection::wait_for_report(inner, session_id, &agent_id, Some(progress), cancel).await;
+    if !matches!(&result, Ok(super::WaitOutcome::Ready(r)) if r.settled)
+        && let Some(runtime) = inner.agents.lock().await.items.get_mut(&agent_id)
+    {
+        runtime.awaited = false;
+    }
+    let super::WaitOutcome::Ready(result) = result? else {
+        return Ok(Handoff::Suspended { agent_id });
     };
     if result.settled {
+        collection::acknowledge(inner, session_id, &result).await?;
         let entry = result.agents.into_iter().next().expect("等待目标只有一个");
         return Ok(Handoff::Json(outcome_json(
             &agent_id,
@@ -528,56 +554,16 @@ async fn await_handoff(
             (!notes.is_empty()).then(|| notes.join(" ")),
         )));
     }
-    // 提前返回：要么有新消息进 lead 的收件箱，要么目标恰好在间隙落了终态。
-    let settled = {
-        let mut registry = inner.agents.lock().await;
-        registry.items.get_mut(&agent_id).and_then(|runtime| {
-            runtime.awaited = false;
-            terminal(runtime.info.status).then(|| {
-                (
-                    runtime.info.status,
-                    runtime.message.clone(),
-                    runtime.structured.clone(),
-                )
-            })
-        })
-    };
-    if let Some((status, report, structured)) = settled {
-        return Ok(Handoff::Json(outcome_json(
-            &agent_id,
-            delivery,
-            status,
-            &agent_model,
-            structured,
-            report.map(|message| message.text()),
-            (!notes.is_empty()).then(|| notes.join(" ")),
-        )));
-    }
+
     if cancel.is_cancelled() {
         if inner.is_hibernating(session_id) {
-            let mut registry = inner.agents.lock().await;
-            if let Some(runtime) = registry.items.get_mut(&agent_id) {
-                runtime.awaited = false;
-            }
             return Ok(Handoff::Suspended { agent_id });
         }
         let _ = super::stop(inner, session_id.to_owned(), agent_id, None).await;
         return Ok(Handoff::Cancelled);
     }
-    let status = status_of(inner, &agent_id).await;
-    notes.push(
-        "New messages arrived for you while the sidekick is still working. Handle them, then collect its report with wait_agent."
-            .to_owned(),
-    );
-    Ok(Handoff::Json(outcome_json(
-        &agent_id,
-        delivery,
-        status,
-        &agent_model,
-        None,
-        None,
-        Some(notes.join(" ")),
-    )))
+    notes.push("New messages arrived for you during the handoff.".to_owned());
+    collection::pending_receipt(inner, session_id, &agent_id, delivery, &agent_model, notes).await
 }
 
 /// lead 的提示被用户取消后，停掉仍在后台运行的 sidekick。
@@ -586,15 +572,29 @@ async fn await_handoff(
 /// 留下继续跑的会话——lead 提示都没了，它的工作不应继续计费。
 /// 只针对 sidekick：普通 `spawn_agent` 子代理行为不变。
 pub(crate) async fn stop_running(inner: &CoreInner, lead_id: &str) {
-    let mut registry = inner.agents.lock().await;
-    for runtime in registry.items.values_mut() {
-        if runtime.info.parent_id == lead_id
-            && runtime.info.preset.as_deref() == Some(preset::SIDEKICK_PRESET)
-            && live(runtime.info.status)
-        {
-            runtime.user_cancelled = true;
-            inner.supervisor.remove(&runtime.info.id);
-            runtime.cancel.cancel();
+    let mut recovering = None;
+    {
+        let mut registry = inner.agents.lock().await;
+        for runtime in registry.items.values_mut() {
+            if runtime.info.parent_id != lead_id
+                || !super::roles::is_sidekick(runtime.info.preset.as_deref())
+            {
+                continue;
+            }
+            if live(runtime.info.status) {
+                runtime.user_cancelled = true;
+                inner.supervisor.remove(&runtime.info.id);
+                runtime.cancel.cancel();
+            } else if runtime.info.auto_recovering {
+                // 同一 Lead 只允许一个活跃搭档。冷却期间没有活跃请求，必须撤销监督器任务并持久化停止。
+                debug_assert!(recovering.is_none());
+                recovering = Some(runtime.info.id.clone());
+            }
         }
+    }
+    if let Some(id) = recovering
+        && let Err(error) = super::stop(inner, lead_id.to_owned(), id, None).await
+    {
+        tracing::warn!(%error, "停止自动恢复中的 Sidekick 失败");
     }
 }

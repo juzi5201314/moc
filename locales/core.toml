@@ -1443,6 +1443,7 @@ image_model_unknown_model = { zh = "图片 model `%{selector}` 引用了不存�
 image_model_not_flagged = { zh = "model `%{selector}` 未启用 Image Gen", en = "Model `%{selector}` does not have Image Gen enabled" }
 fusion_not_configured = { zh = "尚未配置 Fusion 组合：请在 models.fusion 中同时设置 lead 与 sidekick model", en = "Fusion is not configured: set both lead and sidekick models under models.fusion" }
 fusion_fmt_bad = { zh = "Fusion 写法「%{selector}」无效，应为 fusion:<lead>+<sidekick>", en = "Fusion selector \"%{selector}\" is invalid; expected fusion:<lead>+<sidekick>" }
+fusion_lead_plus = { zh = "models.fusion.lead 的模型 ID 不能包含 Fusion 分隔符 +", en = "models.fusion.lead cannot contain the Fusion separator +" }
 fusion_no_nesting = { zh = "Fusion 两侧必须是普通 model selector，不能嵌套 Fusion：%{side}", en = "Both sides of Fusion must be plain model selectors; nesting is not allowed: %{side}" }
 no_shell_keys = { zh = "没有可用的 shell，无法解析以 ! 开头的 API Key 命令", en = "No shell available to resolve `!` API Key commands" }
 env_missing = { zh = "%{label} 环境变量 %{name} 不存在", en = "%{label} environment variable %{name} does not exist" }

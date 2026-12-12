@@ -265,6 +265,13 @@ impl Tool for UpdateGoalTool {
                 },
                 "pause" => crate::goal::ToolUpdate::Pause,
                 "resume" => crate::goal::ToolUpdate::Resume,
+                // 自主轮 complete 可以直接结束提示；不能绕过 Fusion 的最终答复检查。
+                "complete" if ctx.state.lock().await.pending_sidekick.is_some() => {
+                    return Err(ToolError::new(
+                        "E_FUSION_PENDING",
+                        "Collect and review the pending sidekick report before completing the goal.",
+                    ));
+                }
                 "complete" => crate::goal::ToolUpdate::Complete,
                 "blocked" => {
                     let reason = args.blocked_reason.unwrap_or_default();

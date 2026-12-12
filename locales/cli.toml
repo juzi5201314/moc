@@ -239,6 +239,7 @@ agent_status = { zh = "\n[Subagent %{id}: %{status}]", en = "\n[Subagent %{id}: 
 agent_message = { zh = "\n[Agent message ◀ %{from}: %{body}]", en = "\n[Agent message ◀ %{from}: %{body}]" }
 retry = { zh = "\n[自动重试：本次生成之前的输出已丢弃。%{message}]", en = "\n[Auto-retry: previous output of this generation discarded. %{message}]" }
 mcp_connecting = { zh = "\n[Connecting MCP: %{servers}]", en = "\n[Connecting MCP: %{servers}]" }
+fusion_wait = { zh = "\n[Fusion 正在等待 Sidekick 交付：%{id}]", en = "\n[Fusion: waiting for Sidekick %{id}]" }
 guard = { zh = "\n[Guard: %{message}]", en = "\n[Guard: %{message}]" }
 plugin_disabled = { zh = "\n[Plugin disabled: %{plugin} (%{code}) %{message}]", en = "\n[Plugin disabled: %{plugin} (%{code}) %{message}]" }
 usage = { zh = "\n[Usage: %{input} input, %{output} output tokens]", en = "\n[Usage: %{input} input, %{output} output tokens]" }

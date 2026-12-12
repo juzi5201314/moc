@@ -7,6 +7,10 @@ use moc_protocol::methods::diff::DiffLineKind;
 
 use super::{RESULT_PREVIEW_CHARS, preview_text};
 use crate::session::SessionRecord;
+use crate::session::entries::Entry;
+use crate::session::stored::StoredEntry;
+
+const CHANGES_HEADER: &str = "Recorded file changes:";
 
 /// 文件摘要有独立预算；完整清单随报告保留，模型通知只截在文件之间。
 const CHANGES_PREVIEW_BYTES: usize = 4096;
@@ -18,19 +22,40 @@ struct LineCounts {
     partial: bool,
 }
 
-/// 只用当前子会话已提交的 diff；共享工作区中其他代理的写入不属于它。
+/// 按提交次序逆扫，原生工具与 PTC 子调用共用同一个交接边界。运行中注入和
+/// 原地重试都属于本次交接；唤醒持久 Sidekick 才开启下一次，不能累计旧 diff。
 pub(super) async fn recorded_changes(record: &SessionRecord) -> String {
-    let (transcript, child_calls) = {
+    let (entries, sidekick) = {
         let state = record.state.lock().await;
         (
-            Arc::clone(&state.transcript),
-            Arc::clone(&state.child_calls),
+            Arc::clone(&state.entries),
+            super::roles::is_sidekick(state.session.agent_preset.as_deref()),
         )
     };
-    let diffs = transcript
+    let diffs = entries
         .iter()
-        .filter_map(|entry| entry.tool.as_ref()?.diff.as_ref())
-        .chain(child_calls.iter().filter_map(|call| call.diff.as_ref()));
+        .rev()
+        .take_while(|item| {
+            !sidekick
+                || match item {
+                    StoredEntry::Message { entry, .. } => {
+                        !entry.agent.as_ref().is_some_and(|meta| {
+                            meta.delivery == moc_protocol::methods::AgentMessageOutcome::Woken
+                        })
+                    }
+                    StoredEntry::Other(entry) => !matches!(
+                        entry.as_ref(),
+                        Entry::AgentYield { .. } | Entry::ResetBoundary { .. }
+                    ),
+                }
+        })
+        .filter_map(|item| match item {
+            StoredEntry::Message { entry, .. } => entry.tool.as_ref()?.diff.as_ref(),
+            StoredEntry::Other(entry) => match entry.as_ref() {
+                Entry::ChildTool { call, .. } => call.diff.as_ref(),
+                _ => None,
+            },
+        });
     let mut files = BTreeMap::<&str, LineCounts>::new();
     for diff in diffs {
         for file in &diff.files {
@@ -48,7 +73,7 @@ pub(super) async fn recorded_changes(record: &SessionRecord) -> String {
     if files.is_empty() {
         return String::new();
     }
-    let mut changes = String::from("Recorded file changes:");
+    let mut changes = String::from(CHANGES_HEADER);
     for (path, counts) in files {
         changes.push('\n');
         for ch in path.chars() {
@@ -70,6 +95,22 @@ pub(super) async fn recorded_changes(record: &SessionRecord) -> String {
         }
     }
     changes
+}
+
+/// 落盘时正文和清单分开存；恢复时还原为实时交付的同一份报告。
+pub(super) fn restored_report(yielded: &crate::session::state::PersistedYield) -> Message {
+    let mut text = yielded.report.clone();
+    if !yielded.changes.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(CHANGES_HEADER);
+        for line in &yielded.changes {
+            text.push('\n');
+            text.push_str(line);
+        }
+    }
+    Message::assistant_text(text)
 }
 
 /// 在保留消息其余内容块的前提下追加清单，同时从原报告独立生成模型通知预览。

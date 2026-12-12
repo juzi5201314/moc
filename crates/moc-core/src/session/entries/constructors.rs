@@ -384,6 +384,12 @@ impl Entry {
                 result,
                 changes,
             },
+            EntryPayload::FusionPending { agent_id } => Self::FusionPending {
+                id,
+                parent_id,
+                at_ms,
+                agent_id,
+            },
             EntryPayload::SessionSuspend {
                 reason,
                 detail,
@@ -422,6 +428,7 @@ impl Entry {
             | Self::ReasoningBoundary { id, .. }
             | Self::GoalChange { id, .. }
             | Self::AgentYield { id, .. }
+            | Self::FusionPending { id, .. }
             | Self::SessionSuspend { id, .. } => id,
         }
     }
@@ -450,6 +457,7 @@ impl Entry {
             | Self::ReasoningBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
+            | Self::FusionPending { parent_id, .. }
             | Self::SessionSuspend { parent_id, .. } => parent_id.as_deref(),
         }
     }
@@ -479,6 +487,7 @@ impl Entry {
             | Self::ReasoningBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
+            | Self::FusionPending { parent_id, .. }
             | Self::SessionSuspend { parent_id, .. } => *parent_id = Some(parent),
         }
     }
@@ -506,6 +515,7 @@ impl Entry {
             | Self::ReasoningBoundary { at_ms, .. }
             | Self::GoalChange { at_ms, .. }
             | Self::AgentYield { at_ms, .. }
+            | Self::FusionPending { at_ms, .. }
             | Self::SessionSuspend { at_ms, .. } => *at_ms,
         }
     }

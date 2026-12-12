@@ -142,6 +142,10 @@ describe("formatToolFocus & resolveLiveFocus", () => {
 
     // 无来源、未闭合首行标题、或块均已收尾时回退到默认 Working。
     expect(resolveLiveFocus([])).toMatchObject({ text: "Working", fallback: true });
+    expect(resolveLiveFocus([], { fusionWait: "child", replying: true })).toMatchObject({
+      text: "Waiting for Sidekick",
+      key: "fusion:child",
+    });
     expect(
       resolveLiveFocus([{ kind: "reasoning", id: "r3", text: "**Prepa", startedAt: 0 }]),
     ).toMatchObject({ text: "Working", fallback: true });

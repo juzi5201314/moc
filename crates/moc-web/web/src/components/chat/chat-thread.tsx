@@ -1385,9 +1385,10 @@ function LiveWorkTitle({
 }) {
   const now = useNow(true);
   const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
+  const fusionWait = useTranscript((state) => state.bySession[sessionId]?.live?.fusionWait);
   const focus = useMemo(
-    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp }),
-    [run.blocks, mcp],
+    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp, fusionWait }),
+    [run.blocks, mcp, fusionWait],
   );
   const origin = run.startMs ?? startedAt;
   const elapsedMs = origin !== undefined ? Math.max(0, now - origin) : undefined;
@@ -1579,9 +1580,10 @@ function LiveStatusLine({
 }) {
   const now = useNow(true);
   const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
+  const fusionWait = useTranscript((state) => state.bySession[sessionId]?.live?.fusionWait);
   const focus = useMemo(
-    () => resolveLiveFocus([], { mcpConnecting: mcp, replying }),
-    [mcp, replying],
+    () => resolveLiveFocus([], { mcpConnecting: mcp, fusionWait, replying }),
+    [mcp, fusionWait, replying],
   );
   return (
     <div className="flex h-7 max-w-full items-center gap-1.5 text-ui text-muted-foreground">

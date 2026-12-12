@@ -20,6 +20,7 @@ use super::tools::persist_tool_result;
 use super::turn_inputs;
 use super::warnings::emit_fatal;
 use super::warnings::emit_request_retry;
+use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
 use crate::service::CoreInner;
@@ -293,6 +294,9 @@ pub(super) async fn run_prompt_locked(
     // 同一轮内的重试与溢出重发不算新一轮；重放 `/retry` 剪掉的批次不占轮次。
     let mut model_turns = 0u32;
     let mut suspend_meta: Option<crate::service::SuspendExecutionMeta> = None;
+    // 恢复只续等已派发的工作；平时先允许 Lead 并行，准备收尾才强制等齐。
+    let mut join_sidekick = run == PromptRun::Retry;
+    let mut waiting_on_children = false;
     'turns: loop {
         if cancel.is_cancelled() {
             final_reason = FinishReason::Cancelled;
@@ -303,6 +307,37 @@ pub(super) async fn run_prompt_locked(
             // 也不注入新的尾部提醒；`is_first_turn` 留给紧接着那次真实请求。
             Some(calls) => calls,
             None => {
+                let mut parallel = false;
+                if model.fusion.is_some() && !subagent {
+                    // 最后一轮额度留给复核，而不是生成一份注定不能交付的答复。
+                    let join = std::mem::take(&mut join_sidekick)
+                        || params
+                            .max_turns
+                            .is_some_and(|max| model_turns.saturating_add(1) >= max);
+                    match collection::before_request(
+                        &inner,
+                        &record,
+                        op,
+                        &prompt_id,
+                        &project_config,
+                        join,
+                    )
+                    .await
+                    .map_err(to_rpc)?
+                    {
+                        collection::Next::Ready => {}
+                        collection::Next::Parallel => parallel = true,
+                        collection::Next::Suspended => {
+                            waiting_on_children = true;
+                            final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                            break 'turns;
+                        }
+                        collection::Next::Cancelled => {
+                            final_reason = FinishReason::Cancelled;
+                            break 'turns;
+                        }
+                    }
+                }
                 if params.max_turns.is_some_and(|max| model_turns >= max) {
                     final_reason = FinishReason::MaxTurns;
                     break 'turns;
@@ -857,7 +892,10 @@ pub(super) async fn run_prompt_locked(
                                             local: false,
                                         });
                                     }
-                                    forward_event(op, &prompt_id, &response_id, event);
+                                    // 直到整轮结束才能区分并行工具调用与抢先给出的最终答复。
+                                    if !parallel || matches!(event, moc_llm::StreamEvent::Usage(_)) {
+                                        forward_event(op, &prompt_id, &response_id, event);
+                                    }
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation)))
                                     if violation.kind == moc_llm::LoopChannel::Reasoning
@@ -1114,7 +1152,12 @@ pub(super) async fn run_prompt_locked(
                 } else {
                     response.finish_reason.clone()
                 };
-                last_message = response.message.clone();
+                let discard_answer = parallel && response.message.tool_calls().next().is_none();
+                last_message = if discard_answer {
+                    Message::default()
+                } else {
+                    response.message.clone()
+                };
                 if guard.violation().is_some() {
                     final_reason = guard.reason();
                     crate::service::plugin_events::after_model_call(
@@ -1132,75 +1175,85 @@ pub(super) async fn run_prompt_locked(
                     .await;
                     break 'turns;
                 }
-                // 完整响应先落库，再发通知和记用量：辅助步骤失败不能吞掉已经完整收到的模型响应。
-                // 可见思考决定展示耗时；只要消息包含任意思考块（含 Anthropic Redacted 或无摘要
-                // Responses Item），就必须保留上游 `reasoning_tokens` 供上下文精确计费。
-                let has_visible_reasoning = response.message.content.iter().any(|part| {
-                    matches!(
-                        part,
-                        moc_llm::ContentPart::Reasoning(block)
-                            if block
-                                .display_text()
-                                .is_some_and(|text| !text.trim().is_empty())
-                    )
-                });
-                let has_any_reasoning = response
-                    .message
-                    .content
-                    .iter()
-                    .any(|part| matches!(part, moc_llm::ContentPart::Reasoning(_)));
-                let reasoning_duration_ms = has_visible_reasoning
-                    .then(|| reasoning_timing.into_duration_ms(crate::session::store::now_ms()))
-                    .flatten();
-                let reasoning_tokens = has_any_reasoning
-                    .then(|| response.usage.reasoning_tokens.filter(|&tokens| tokens > 0))
-                    .flatten();
-                let context_anchor = (response.usage.input_tokens > 0 && !interrupted).then(|| {
-                    crate::session::entries::PersistedContextAnchor {
-                        model: crate::config::model::request_selector(&model.selector).to_owned(),
-                        input_tokens: response.usage.input_tokens,
-                        replayed_output_tokens: replayed_output_tokens_for(
-                            &model,
-                            &request,
-                            &response.message,
-                            response.usage,
-                        ),
-                        fixed_tokens: inputs.fixed_tokens,
-                        estimated_input_tokens: inputs.estimated_input_tokens,
+                // 未复核的候选答复不写入历史、CLM 或缓存锚点，但与正常响应一样计费。
+                if !discard_answer {
+                    if parallel {
+                        super::stream::forward_deferred(op, &prompt_id, &response_id, &response);
                     }
-                });
-                inner
-                    .sessions
-                    .append_response(
-                        &params.session_id,
-                        response.message.clone(),
-                        final_reason.clone(),
-                        moc_protocol::ResponseMeta {
-                            model: model.selector.clone(),
-                            block_ids: response
-                                .message
-                                .content
-                                .iter()
-                                .zip(&response.content_indices)
-                                .map(|(part, index)| match part {
-                                    moc_llm::ContentPart::Text(_) => {
-                                        Some(format!("{response_id}:text:{index}"))
-                                    }
-                                    moc_llm::ContentPart::Reasoning(_) => {
-                                        Some(format!("{response_id}:reasoning:{index}"))
-                                    }
-                                    moc_llm::ContentPart::ToolCall(_) => previews.block_id(*index),
-                                    _ => None,
-                                })
-                                .collect(),
-                            text_spans: text_spans.into_spans(),
-                            reasoning_duration_ms,
-                            reasoning_tokens,
-                        },
-                        context_anchor,
-                    )
-                    .await
-                    .map_err(to_rpc)?;
+                    // 完整响应先落库，再发通知和记用量：辅助步骤失败不能吞掉已经完整收到的模型响应。
+                    // 可见思考决定展示耗时；只要消息包含任意思考块（含 Anthropic Redacted 或无摘要
+                    // Responses Item），就必须保留上游 `reasoning_tokens` 供上下文精确计费。
+                    let has_visible_reasoning = response.message.content.iter().any(|part| {
+                        matches!(
+                            part,
+                            moc_llm::ContentPart::Reasoning(block)
+                                if block
+                                    .display_text()
+                                    .is_some_and(|text| !text.trim().is_empty())
+                        )
+                    });
+                    let has_any_reasoning = response
+                        .message
+                        .content
+                        .iter()
+                        .any(|part| matches!(part, moc_llm::ContentPart::Reasoning(_)));
+                    let reasoning_duration_ms = has_visible_reasoning
+                        .then(|| reasoning_timing.into_duration_ms(crate::session::store::now_ms()))
+                        .flatten();
+                    let reasoning_tokens = has_any_reasoning
+                        .then(|| response.usage.reasoning_tokens.filter(|&tokens| tokens > 0))
+                        .flatten();
+                    let context_anchor =
+                        (response.usage.input_tokens > 0 && !interrupted).then(|| {
+                            crate::session::entries::PersistedContextAnchor {
+                                model: crate::config::model::request_selector(&model.selector)
+                                    .to_owned(),
+                                input_tokens: response.usage.input_tokens,
+                                replayed_output_tokens: replayed_output_tokens_for(
+                                    &model,
+                                    &request,
+                                    &response.message,
+                                    response.usage,
+                                ),
+                                fixed_tokens: inputs.fixed_tokens,
+                                estimated_input_tokens: inputs.estimated_input_tokens,
+                            }
+                        });
+                    inner
+                        .sessions
+                        .append_response(
+                            &params.session_id,
+                            response.message.clone(),
+                            final_reason.clone(),
+                            moc_protocol::ResponseMeta {
+                                model: model.selector.clone(),
+                                block_ids: response
+                                    .message
+                                    .content
+                                    .iter()
+                                    .zip(&response.content_indices)
+                                    .map(|(part, index)| match part {
+                                        moc_llm::ContentPart::Text(_) => {
+                                            Some(format!("{response_id}:text:{index}"))
+                                        }
+                                        moc_llm::ContentPart::Reasoning(_) => {
+                                            Some(format!("{response_id}:reasoning:{index}"))
+                                        }
+                                        moc_llm::ContentPart::ToolCall(_) => {
+                                            previews.block_id(*index)
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect(),
+                                text_spans: text_spans.into_spans(),
+                                reasoning_duration_ms,
+                                reasoning_tokens,
+                            },
+                            context_anchor,
+                        )
+                        .await
+                        .map_err(to_rpc)?;
+                }
                 let mismatches = upstream_mismatches(&model, &request, &response);
                 if !mismatches.is_empty() {
                     op.emit(SessionUpdate::UpstreamMismatch {
@@ -1239,6 +1292,14 @@ pub(super) async fn run_prompt_locked(
                     .output_tokens
                     .saturating_add(response.usage.output_tokens);
                 usage.total_tokens = Some(usage.input_tokens.saturating_add(usage.output_tokens));
+                if discard_answer {
+                    previews.resolve(op, &prompt_id, &[]);
+                    if interrupted {
+                        break 'turns;
+                    }
+                    join_sidekick = true;
+                    continue 'turns;
+                }
                 if engine == moc_protocol::methods::SessionEngine::ClmExperimental {
                     crate::tools::clm::append_message(
                         &inner.sessions,
@@ -1384,29 +1445,7 @@ pub(super) async fn run_prompt_locked(
         };
         let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls).await?;
         if batch.suspend_turn {
-            let reason = inner
-                .hibernate_reason(&params.session_id)
-                .unwrap_or(moc_protocol::methods::SuspendReasonKind::WaitingOnChildren);
-            if !subagent && reason == moc_protocol::methods::SuspendReasonKind::WaitingOnChildren {
-                op.emit(SessionUpdate::GuardNotice {
-                    prompt_id: prompt_id.clone(),
-                    message: t!("core.err.suspended_wait_notice").into_owned(),
-                    terminal: true,
-                    transient: false,
-                });
-            } else if subagent {
-                last_message = Message::assistant_text("Waiting for suspended child subagents");
-            }
-            suspend_meta = Some(crate::service::SuspendExecutionMeta {
-                reason,
-                detail: None,
-                provider_id: model.provider_id.clone(),
-                retry_after: None,
-                max_attempts: model.llm.retry.max_attempts,
-                max_backoff_secs: model.llm.retry.max_backoff_secs,
-                max_concurrency: (model.max_concurrency > 0).then_some(model.max_concurrency),
-                auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
-            });
+            waiting_on_children = true;
             final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
             break 'turns;
         }
@@ -1447,6 +1486,31 @@ pub(super) async fn run_prompt_locked(
             };
             break;
         }
+    }
+    if waiting_on_children {
+        let reason = inner
+            .hibernate_reason(&params.session_id)
+            .unwrap_or(moc_protocol::methods::SuspendReasonKind::WaitingOnChildren);
+        if !subagent && reason == moc_protocol::methods::SuspendReasonKind::WaitingOnChildren {
+            op.emit(SessionUpdate::GuardNotice {
+                prompt_id: prompt_id.clone(),
+                message: t!("core.err.suspended_wait_notice").into_owned(),
+                terminal: true,
+                transient: false,
+            });
+        } else if subagent {
+            last_message = Message::assistant_text("Waiting for suspended child subagents");
+        }
+        suspend_meta = Some(crate::service::SuspendExecutionMeta {
+            reason,
+            detail: None,
+            provider_id: model.provider_id.clone(),
+            retry_after: None,
+            max_attempts: model.llm.retry.max_attempts,
+            max_backoff_secs: model.llm.retry.max_backoff_secs,
+            max_concurrency: (model.max_concurrency > 0).then_some(model.max_concurrency),
+            auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+        });
     }
 
     // 休眠（进程级关闭或 `/pause`）触发的取消按可恢复挂起落盘，不污染为人工终止。

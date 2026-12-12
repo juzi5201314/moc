@@ -196,7 +196,7 @@ pub(super) fn statusline_data(app: &App) -> StatuslineData {
     } else {
         None
     };
-    let cost = (app.cost_usd > 0.0).then_some(app.cost_usd);
+    let cost = (!app.cost_incomplete && app.cost_usd > 0.0).then_some(app.cost_usd);
     // 右下角统计是整个会话的累计值（与 `/usage` 同源），不是单次调用。
     let (tokens_in, tokens_out) = app.session_tokens();
     StatuslineData {
@@ -336,6 +336,12 @@ pub(super) fn activity(app: &App) -> Option<Activity> {
         return Some(Activity {
             label: t!("tui.status.waiting"),
             color: app.theme.accent_warning,
+        });
+    }
+    if app.fusion_wait.is_some() {
+        return Some(Activity {
+            label: t!("tui.status.fusion_wait"),
+            color: app.theme.accent_running,
         });
     }
     if !app.mcp_connecting.is_empty() {

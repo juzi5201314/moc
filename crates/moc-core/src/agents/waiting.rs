@@ -174,18 +174,34 @@ async fn hydrate_fallback_entries(inner: &CoreInner, rows: &mut [WaitRow]) {
             continue;
         };
         let state = record.state.lock().await;
-        if let Some(yielded) = &state.last_yield {
-            row.entry.message = Some(moc_llm::Message::assistant_text(yielded.report.clone()));
-            row.entry.structured_result = yielded.result.clone();
-        } else if let Some(assistant) = state
-            .transcript
-            .iter()
-            .rev()
-            .find(|entry| entry.message.role == moc_llm::Role::Assistant)
-        {
-            row.entry.message = Some(assistant.message.clone());
-        }
+        let sidekick = super::roles::is_sidekick(state.session.agent_preset.as_deref());
         row.entry.finish_reason = state.last_finish_reason.clone();
+        if let Some(yielded) = &state.last_yield {
+            if sidekick && row.entry.status == AgentStatus::Idle {
+                row.entry.status = AgentStatus::Completed;
+            }
+            row.entry.message = Some(super::result::restored_report(yielded));
+            row.entry.structured_result = yielded.result.clone();
+        } else {
+            // 未能 yield 的搭档也可能已写文件。只看本次交接，不能从上次成功的任务借用结论。
+            row.entry.message = state
+                .transcript
+                .iter()
+                .rev()
+                .take_while(|entry| {
+                    !sidekick
+                        || !entry.agent.as_ref().is_some_and(|agent| {
+                            agent.delivery == moc_protocol::methods::AgentMessageOutcome::Woken
+                        })
+                })
+                .find(|entry| entry.message.role == moc_llm::Role::Assistant)
+                .map(|entry| entry.message.clone());
+            if sidekick {
+                drop(state);
+                let changes = super::result::recorded_changes(&record).await;
+                super::result::prepare_result(&mut row.entry.message, &changes, true);
+            }
+        }
     }
 }
 

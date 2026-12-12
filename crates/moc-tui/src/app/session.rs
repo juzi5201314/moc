@@ -65,6 +65,7 @@ impl App {
         self.session_usage = None;
         self.usage_applied = self.usage_request;
         self.cost_usd = 0.0;
+        self.cost_incomplete = false;
         self.todos.clear();
         self.todo_hud.reset();
         self.goal = None;
@@ -109,6 +110,7 @@ impl App {
         // 提示收尾或切会话：在途的重试倒数先定稿，不留悬挂状态。
         self.finish_retry_wait();
         self.mcp_connecting.clear();
+        self.fusion_wait = None;
         self.persistent_deadline = None;
         self.thinking_started_at = None;
         self.thinking_has_block = false;

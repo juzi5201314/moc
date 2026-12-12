@@ -178,55 +178,79 @@ async fn suspended_children_resume_in_place_with_wait_replay_after_restart() {
 
 #[tokio::test]
 async fn suspended_sidekick_resumes_wait_without_duplicate_handoff() {
-    let upstream = MockServer::builder().start().await;
-    let recovered = Arc::new(AtomicBool::new(false));
-    let ready = recovered.clone();
-    let parent_calls = Arc::new(AtomicUsize::new(0));
-    let calls = parent_calls.clone();
-    mount_router(&upstream, move |body| {
-        if body["model"] == "gpt-cheap" {
-            return if ready.load(Ordering::SeqCst) {
-                sidekick_yield_call("SIDEKICK_RESUMED")
-            } else {
-                ResponseTemplate::new(503)
-            };
-        }
-        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            return ResponseTemplate::new(200).set_body_raw(
-                support::tool_stream(vec![(
-                    "handoff",
-                    "sidekick",
-                    json!({"message":"HANDOFF_ONCE"}),
-                )]),
-                "text/event-stream",
+    for block in [true, false] {
+        let upstream = MockServer::builder().start().await;
+        let recovered = Arc::new(AtomicBool::new(false));
+        let ready = recovered.clone();
+        let parent_calls = Arc::new(AtomicUsize::new(0));
+        let calls = parent_calls.clone();
+        mount_router(&upstream, move |body| {
+            if body["model"] == "gpt-cheap" {
+                return if ready.load(Ordering::SeqCst) {
+                    sidekick_yield_call("SIDEKICK_RESUMED")
+                } else {
+                    ResponseTemplate::new(503)
+                };
+            }
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return ResponseTemplate::new(200).set_body_raw(
+                    support::tool_stream(vec![(
+                        "handoff",
+                        "sidekick",
+                        json!({"message":"HANDOFF_ONCE", "block":block}),
+                    )]),
+                    "text/event-stream",
+                );
+            }
+            if !block && !ready.load(Ordering::SeqCst) {
+                return text_response("NOT_YET_REVIEWED");
+            }
+            assert_eq!(
+                body["messages"]
+                    .to_string()
+                    .matches("SIDEKICK_RESUMED")
+                    .count(),
+                1
             );
+            text_response("LEAD_RESUMED")
+        })
+        .await;
+        let h = Harness::with_roles(&upstream.uri(), "openai_chat", "fusion", "fusion",
+            "[providers.test.models.gpt-cheap]\ncontext_window=1000000\nmax_output_tokens=4096\n[models.fusion]\nlead='test/gpt-test'\nsidekick='test/gpt-cheap'\n[agents]\nauto_resume_window_secs=0\n").await;
+        let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+        assert_eq!(h.prompt(&parent, "委托").await.finish_reason, suspended());
+        let child = agents(&h, &parent).await.remove(0);
+        let calls_before_resume = parent_calls.load(Ordering::SeqCst);
+        if block {
+            assert_eq!(calls_before_resume, 1);
         }
-        assert!(body["messages"].to_string().contains("SIDEKICK_RESUMED"));
-        text_response("LEAD_RESUMED")
-    })
-    .await;
-    let h = Harness::with_roles(&upstream.uri(), "openai_chat", "fusion", "fusion",
-        "[providers.test.models.gpt-cheap]\ncontext_window=1000000\nmax_output_tokens=4096\n[models.fusion]\nlead='test/gpt-test'\nsidekick='test/gpt-cheap'\n[agents]\nauto_resume_window_secs=0\n").await;
-    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
-    assert_eq!(h.prompt(&parent, "委托").await.finish_reason, suspended());
-    let child = agents(&h, &parent).await.remove(0);
-    recovered.store(true, Ordering::SeqCst);
-    assert_eq!(
-        retry_parent(&h, &parent).await.message.text(),
-        "LEAD_RESUMED"
-    );
-    assert_eq!(parent_calls.load(Ordering::SeqCst), 2);
-    assert_eq!(agents(&h, &parent).await.len(), 1);
-    assert_eq!(
-        h.load(&child.id)
-            .await
-            .entries
-            .iter()
-            .filter(|e| e.message.role == Role::User && e.message.text().contains("HANDOFF_ONCE"))
-            .count(),
-        1
-    );
-    h.close().await;
+        let h = if block {
+            h
+        } else {
+            let restarted = h.restart().await;
+            support::attach_control(&restarted.client, &parent).await;
+            restarted
+        };
+        recovered.store(true, Ordering::SeqCst);
+        assert_eq!(
+            retry_parent(&h, &parent).await.message.text(),
+            "LEAD_RESUMED"
+        );
+        assert_eq!(parent_calls.load(Ordering::SeqCst), calls_before_resume + 1);
+        assert_eq!(agents(&h, &parent).await.len(), 1);
+        assert_eq!(
+            h.load(&child.id)
+                .await
+                .entries
+                .iter()
+                .filter(
+                    |e| e.message.role == Role::User && e.message.text().contains("HANDOFF_ONCE")
+                )
+                .count(),
+            1
+        );
+        h.close().await;
+    }
 }
 
 #[tokio::test]
