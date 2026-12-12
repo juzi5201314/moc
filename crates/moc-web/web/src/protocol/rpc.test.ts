@@ -9,19 +9,49 @@ beforeEach(() => {
 });
 
 it("本机连接默认使用裸地址，仅显式启用令牌时给 HTTP 和 WebSocket 附加凭据", async () => {
-  const local = await import("./client");
-  expect(local.wsUrl("/ws")).toBe(`ws://${location.host}/ws`);
-  expect(local.authedUrl("/fs/raw", { path: "a b" })).toBe("/fs/raw?path=a+b");
-  vi.resetModules();
-  history.replaceState(null, "", "/?token=a%2Bb&x=1");
+  const request = vi.fn().mockImplementation(async () => Response.json(true));
+  vi.stubGlobal("fetch", request);
+  vi.stubEnv("DEV", false);
+  const marker = document.createElement("meta");
+  marker.name = "moc-token-required";
   try {
+    localStorage.setItem("moc-token", "old");
+    const local = await import("./client");
+    expect(await local.initialAccess()).toBe("granted");
+    expect(request).not.toHaveBeenCalled();
+    expect(local.wsUrl("/ws")).toBe(`ws://${location.host}/ws`);
+    expect(local.authedUrl("/fs/raw", { path: "a b" })).toBe("/fs/raw?path=a+b");
+
+    vi.resetModules();
+    document.head.append(marker);
+    history.replaceState(null, "", "/reports?token=a%2Bb&x=1#day");
     const secured = await import("./client");
+    expect(location.pathname + location.search + location.hash).toBe("/reports?x=1#day");
+    expect(await secured.initialAccess()).toBe("granted");
+    expect(request).toHaveBeenCalledWith("/auth", expect.objectContaining({ body: "a+b" }));
+    expect(localStorage.getItem("moc-token")).toBe("a+b");
     expect(location.search).toBe("?x=1");
     expect(secured.wsUrl("/ws")).toBe(`ws://${location.host}/ws?token=a%2Bb`);
     expect(secured.authedUrl("/pty")).toBe("/pty?token=a%2Bb");
+
+    // 模拟浏览器进程被回收：重新加载模块，不带 URL 令牌，也没有标签页存储。
+    vi.resetModules();
+    sessionStorage.clear();
+    const reopened = await import("./client");
+    expect(await reopened.initialAccess()).toBe("granted");
+    expect(request).toHaveBeenLastCalledWith("/auth", expect.objectContaining({ body: "a+b" }));
+    expect(reopened.wsUrl("/ws")).toBe(`ws://${location.host}/ws?token=a%2Bb`);
+
+    localStorage.setItem("moc-token", "new");
+    request.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    expect(await secured.signIn()).toBe("invalid");
+    expect(localStorage.getItem("moc-token")).toBe("new");
   } finally {
+    marker.remove();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     history.replaceState(null, "", "/");
-    sessionStorage.removeItem("moc-token");
+    localStorage.removeItem("moc-token");
     vi.resetModules();
   }
 });

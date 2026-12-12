@@ -1035,6 +1035,11 @@ export const zh = {
   "rpc.failed": "请求失败。",
   "rpc.no_method": "不支持的操作：{method}",
   "main.no_root": "index.html 缺少 #root 挂载节点。",
+  "login.prompt": "请输入 moc web 启动链接中的访问令牌。",
+  "login.invalid": "令牌无效，请检查后重试。",
+  "login.unavailable": "无法连接到 moc，请稍后重试。",
+  "login.submit": "Sign in",
+  "login.pending": "Signing in…",
 
   // ---------- 后台任务 ----------
   "job.copy_log": "Copy log",

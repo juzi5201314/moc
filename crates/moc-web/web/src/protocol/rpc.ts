@@ -54,7 +54,8 @@ type RequestMap = {
 type Pending = { resolve: (value: unknown) => void; reject: (error: RpcError) => void };
 
 export type RpcClientOptions = {
-  url: string;
+  /** 重新登录后沿用同一个客户端，建连时才读取当前令牌。 */
+  url: string | (() => string);
   clientVersion: string;
   createSocket?: (url: string) => SocketLike;
   /** 握手完成（含重连后）调用。 */
@@ -148,7 +149,8 @@ export class RpcClient {
   private open(): void {
     this.setStatus("connecting");
     const create = this.options.createSocket ?? ((url: string) => new WebSocket(url) as SocketLike);
-    const socket = create(this.options.url);
+    const { url } = this.options;
+    const socket = create(typeof url === "function" ? url() : url);
     this.socket = socket;
 
     socket.onopen = () => {

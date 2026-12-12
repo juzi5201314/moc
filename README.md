@@ -78,6 +78,7 @@ cargo build --release
 ```bash
 moc                           # 启动终端界面（默认）
 moc web                       # 启动浏览器界面（默认 127.0.0.1:7432，占用则改用随机端口）
+moc web --token               # 启用令牌登录；默认随机生成，也可用 --token <值> 指定
 moc acp                       # 作为 ACP 代理供 Zed 等编辑器接入
 moc --print "问题"            # 一次性非交互输出
 moc --list                    # 查看历史会话

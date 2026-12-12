@@ -1062,6 +1062,11 @@ export const en: Record<MsgKey, string> = {
   "rpc.failed": "Request failed.",
   "rpc.no_method": "Unsupported action: {method}",
   "main.no_root": "index.html is missing #root.",
+  "login.prompt": "Enter the access token from the moc web startup link.",
+  "login.invalid": "Invalid token. Check the token and try again.",
+  "login.unavailable": "Could not reach moc. Try again in a moment.",
+  "login.submit": "Sign in",
+  "login.pending": "Signing in…",
 
   // ---------- background jobs ----------
   "job.copy_log": "Copy log",

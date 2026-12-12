@@ -38,6 +38,11 @@ use tokio::net::TcpListener;
 /// 未指定 `--port` 时优先尝试的端口。
 pub const DEFAULT_PORT: u16 = 7432;
 
+/// 仅在显式传入无值的 `--token` 时生成，随机值只用于本次运行。
+pub fn generate_token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// `moc web` 的启动参数。
 #[derive(Debug, Clone)]
 pub struct WebOptions {
@@ -133,7 +138,15 @@ struct AppState {
     pub(crate) image_playground: image_playground::ImagePlaygroundService,
 }
 
+/// 受保护的入口页只包含登录标记，不含令牌。免登录时直接复用预压缩资源。
+fn login_page() -> bytes::Bytes {
+    let html = assets::index().body();
+    let html = std::str::from_utf8(&html).expect("入口页使用 UTF-8");
+    bytes::Bytes::from(html.replacen("<head>", "<head><meta name=\"moc-token-required\">", 1))
+}
+
 fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
+    let login_page = token.is_some().then(login_page);
     // 敏感接口统一在升级 WebSocket、读取请求体之前检查访问权限。
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -167,11 +180,15 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
         .route("/pty/{id}/ws", get(terminal::attach))
         .route("/browser/{session_id}/ws", get(browser_ws::attach))
         .merge(image_playground::router())
-        .route_layer(axum::middleware::from_fn_with_state(token, require_access))
+        .route_layer(axum::middleware::from_fn_with_state(
+            token.clone(),
+            require_access,
+        ))
+        .route("/auth", post(login).with_state(token))
         // 公开元数据和内容寻址的只读字体不需要令牌，允许首帧与沙盒加载。
         .route("/commands.json", get(commands_handler))
         .route("/fonts/file/{id}", get(fonts::serve_file))
-        .fallback(get(static_handler))
+        .fallback(get(static_handler).with_state(login_page))
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(state);
 
@@ -245,18 +262,33 @@ async fn commands_handler() -> Response {
 /// 静态资源：精确命中嵌入表；`/assets/` 下的文件名带内容哈希，可永久缓存。
 /// `/assets/` 下未命中回 404（旧版本的过期 chunk 不能拿到 HTML）；
 /// 其余未命中回 `index.html`（SPA 回退），且不缓存，保证升级后拿到新入口。
-async fn static_handler(uri: Uri, headers: HeaderMap) -> Response {
-    let accept_zstd = accepts_zstd(&headers);
-    match assets::lookup(uri.path()) {
-        Some(asset) => render(asset, cache_control(asset.path()), accept_zstd),
-        None if uri.path().starts_with("/assets/") => (
-            StatusCode::NOT_FOUND,
-            [(header::CACHE_CONTROL, "no-cache")],
-            t!("web.err.not_found").into_owned(),
+async fn static_handler(
+    State(login_page): State<Option<bytes::Bytes>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let asset = match assets::lookup(uri.path()) {
+        Some(asset) => asset,
+        None if uri.path().starts_with("/assets/") => {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CACHE_CONTROL, "no-cache")],
+                t!("web.err.not_found").into_owned(),
+            )
+                .into_response();
+        }
+        None => assets::index(),
+    };
+    if asset.path() == "/index.html"
+        && let Some(html) = login_page
+    {
+        return (
+            [(header::CACHE_CONTROL, "no-store")],
+            axum::response::Html(html),
         )
-            .into_response(),
-        None => render(assets::index(), "no-cache", accept_zstd),
+            .into_response();
     }
+    render(asset, cache_control(asset.path()), accepts_zstd(&headers))
 }
 
 fn cache_control(path: &str) -> &'static str {
@@ -313,6 +345,16 @@ fn accepts_zstd(headers: &HeaderMap) -> bool {
             });
             name.eq_ignore_ascii_case("zstd") && weight != Some(0.0)
         })
+}
+
+/// 表单和自动登录都在建立 WebSocket 前校验，避免把输入错误的令牌写进请求 URL。
+async fn login(
+    State(token): State<Option<Arc<str>>>,
+    headers: HeaderMap,
+    supplied: String,
+) -> Result<axum::Json<bool>, (StatusCode, String)> {
+    check_access(&headers, token.as_deref(), Some(&supplied))?;
+    Ok(axum::Json(token.is_some()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -446,6 +488,25 @@ mod tests {
         headers.remove("sec-fetch-site");
         headers.insert(header::HOST, "example.org:7432".parse().unwrap());
         assert!(check_access(&headers, None, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn token_protected_entry_and_login_share_the_api_credential() {
+        let token = generate_token();
+        assert_ne!(token, generate_token());
+        let page = login_page();
+        let html = std::str::from_utf8(&page).unwrap();
+        assert!(html.contains("<meta name=\"moc-token-required\">"));
+        assert!(!html.contains(&token));
+
+        let state = State(Some(Arc::<str>::from(token.as_str())));
+        for supplied in ["", "wrong"] {
+            let error = login(state.clone(), HeaderMap::new(), supplied.into())
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::UNAUTHORIZED);
+        }
+        assert!(login(state, HeaderMap::new(), token).await.unwrap().0);
     }
 
     fn accept_encoding(value: &str) -> HeaderMap {

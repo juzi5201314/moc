@@ -163,7 +163,9 @@ async fn run_frontend(
             moc_web::WebOptions {
                 port,
                 fallback,
-                token: args.token,
+                token: args
+                    .token
+                    .map(|value| value.unwrap_or_else(moc_web::generate_token)),
                 open_browser,
                 log_path: web_log_path,
             },

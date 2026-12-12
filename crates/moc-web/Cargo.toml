@@ -30,7 +30,7 @@ bytes.workspace = true
 tempfile.workspace = true
 libc.workspace = true
 sha2.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 trash.workspace = true
 # Image Playground 图像编解码（与 workspace image 统一 feature 集合；AVIF 走独立 ravif）。
 image.workspace = true

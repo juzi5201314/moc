@@ -68,9 +68,9 @@ pub struct CliArgs {
     /// `moc web` 的监听端口；缺省优先 7432，被占用时改用随机端口。只绑定 127.0.0.1。
     #[arg(long, help = t!("cli.args.port").into_owned())]
     pub port: Option<u16>,
-    /// 显式启用 `moc web` 的访问令牌校验；默认本机免令牌。
+    /// 不传时免登录；单独传 `--token` 时随机生成，带值时使用指定令牌。
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new(), help = t!("cli.args.token").into_owned())]
-    pub token: Option<String>,
+    pub token: Option<Option<String>>,
     /// `moc web` 启动后不自动打开浏览器。
     #[arg(long, help = t!("cli.args.no_open").into_owned())]
     pub no_open: bool,
@@ -121,5 +121,23 @@ impl From<EngineArg> for SessionEngine {
             EngineArg::Ptc => Self::Ptc,
             EngineArg::ClmExperimental => Self::ClmExperimental,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_token_distinguishes_omitted_generated_and_explicit() {
+        assert_eq!(CliArgs::parse_from(["moc"]).token, None);
+        let args = CliArgs::parse_from(["moc", "--token", "--no-open"]);
+        assert_eq!(args.token, Some(None));
+        assert!(args.no_open);
+        assert_eq!(
+            CliArgs::parse_from(["moc", "--token", "a+b"]).token,
+            Some(Some("a+b".into()))
+        );
+        assert!(CliArgs::try_parse_from(["moc", "--token="]).is_err());
     }
 }
