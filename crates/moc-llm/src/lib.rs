@@ -112,7 +112,7 @@ pub mod stream;
 pub mod traffic;
 pub mod types;
 
-pub use client::{Client, ClientBuilder, PreparedStream};
+pub use client::{Client, ClientBuilder, PreparedStream, ResponsesTurn};
 pub use codec::{RequestInspection, RequestSource, inspect_request};
 pub use config::{
     Auth, CacheConfig, CacheTtl, EndpointStyle, InstructionBlock, LlmConfig, MaxTokensField,

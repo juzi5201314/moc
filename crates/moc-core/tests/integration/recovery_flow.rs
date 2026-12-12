@@ -710,17 +710,23 @@ async fn persistent_codex_uses_local_clock_and_keeps_turn_deadline() {
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
         .respond_with(move |_: &wiremock::Request| {
-            let stream = if step.fetch_add(1, Ordering::SeqCst) == 0 {
+            let index = step.fetch_add(1, Ordering::SeqCst);
+            let stream = if index < 2 {
                 let done = json!({"type":"response.completed","response":{
                     "status":"completed", "reasoning":{"effort":"disabled"},
                     "output":[{"type":"function_call", "namespace":"clock", "name":"curr_time",
-                        "arguments":"{}", "call_id":"clock-1"}]
+                        "arguments":"{}", "call_id":format!("clock-{}", index + 1)}]
                 }});
                 format!("data: {done}\n\n")
             } else {
                 responses_stream("完成")
             };
-            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "x-codex-turn-state",
+                    if index == 0 { "first" } else { "later" },
+                )
+                .set_body_raw(stream, "text/event-stream")
         })
         .mount(&upstream)
         .await;
@@ -748,7 +754,10 @@ async fn persistent_codex_uses_local_clock_and_keeps_turn_deadline() {
         })
         .unwrap();
     let requests = upstream.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
+    let header = "x-codex-turn-state";
+    assert!(!requests[0].headers.contains_key(header));
+    let mut prefix = Vec::new();
     for request in &requests {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["reasoning"]["effort"], "disabled");
@@ -762,6 +771,11 @@ async fn persistent_codex_uses_local_clock_and_keeps_turn_deadline() {
         assert_eq!(clock["tools"][0]["name"], "curr_time");
         assert_eq!(clock["tools"][1]["name"], "sleep");
         let input = body["input"].as_array().unwrap();
+        if !prefix.is_empty() {
+            assert_eq!(request.headers[header], "first");
+            assert!(input.len() > prefix.len() && input.starts_with(&prefix));
+        }
+        prefix.clone_from(input);
         assert!(
             input.last().unwrap()["content"][0]["text"]
                 .as_str()
@@ -781,6 +795,9 @@ async fn persistent_codex_uses_local_clock_and_keeps_turn_deadline() {
         .find(|item| item["type"] == "function_call_output" && item["call_id"] == "clock-1")
         .unwrap();
     assert!(chrono::DateTime::parse_from_rfc3339(result["output"].as_str().unwrap()).is_ok());
+    assert_eq!(h.prompt(&id, "再报时").await.message.text(), "完成");
+    let next = upstream.received_requests().await.unwrap();
+    assert!(!next[3].headers.contains_key(header));
     h.close().await;
 }
 

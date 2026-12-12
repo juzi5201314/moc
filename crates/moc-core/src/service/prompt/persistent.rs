@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::future::BoxFuture;
-use moc_llm::{Message, PersistentProtocol, ToolDef};
+use moc_llm::{PersistentProtocol, ToolDef};
 use serde_json::{Value, json};
 
 use crate::tools::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
@@ -32,15 +32,18 @@ impl CodexTurn {
         tools.push(Arc::new(Clock::Sleep(self)));
     }
 
-    pub(super) fn reminder(self) -> Message {
-        Message::custom(format!(
-            "Persistent mode is active for this turn. Current UTC time: {}. Finish by {}. \
+    pub(super) fn instructions(self) -> String {
+        format!(
+            "Persistent mode is active for this turn only. Finish by {}. \
              Work toward the user's goal, verify results and try another approach when a check fails. \
              The deadline is a limit, not a target. Finish early when done. If blocked, report what remains. \
              Use the clock tools when available to check time or wait for pending work. Reserve time for verification and a final answer.",
-            now(),
             self.deadline()
-        ))
+        )
+    }
+
+    pub(super) fn time(self) -> String {
+        format!("Current UTC time: {}. Finish by {}.", now(), self.deadline())
     }
 }
 

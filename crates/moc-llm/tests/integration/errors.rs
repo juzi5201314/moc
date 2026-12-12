@@ -597,6 +597,7 @@ async fn startup_sse_error_and_http_failure_share_budget() {
                 Protocol::GeminiGenerateContent => "data: {\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"exceeded token rate limit\"}}\n\n",
             };
             ResponseTemplate::new(200).insert_header("x-request-id", "retry-stream")
+                .insert_header("x-codex-turn-state", "sticky")
                 .insert_header("retry-after", "0").set_body_raw(frame, "text/event-stream")
         }).mount(&server).await;
         let cfg = config(protocol, &server, fast_retry(3));
@@ -615,5 +616,12 @@ async fn startup_sse_error_and_http_failure_share_budget() {
             Some("retry-stream")
         );
         assert_eq!(request_count(&server).await, 3);
+        let requests = server.received_requests().await.unwrap();
+        let header = "x-codex-turn-state";
+        assert!(!requests[1].headers.contains_key(header));
+        assert_eq!(
+            requests[2].headers.get(header).map(|v| v.to_str().unwrap()),
+            (protocol == Protocol::OpenAiResponses).then_some("sticky")
+        );
     }
 }

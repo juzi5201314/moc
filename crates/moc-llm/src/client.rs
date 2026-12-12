@@ -22,6 +22,11 @@ use crate::traffic::{record_rx, record_tx};
 use crate::types::{ChatRequest, ChatResponse};
 
 const MAX_CACHED_TRANSPORTS: usize = 8;
+const TURN_STATE: &str = "x-codex-turn-state";
+
+/// 一个用户提示内的 Responses 路由状态。不能跨提示或上游复用，也不进入请求快照。
+#[derive(Default)]
+pub struct ResponsesTurn(OnceLock<reqwest::header::HeaderValue>);
 
 /// HTTP 客户端。
 #[derive(Debug, Clone)]
@@ -92,7 +97,7 @@ impl Client {
                 &mut RetryBudget::default(),
                 || async {
                     let response = self
-                        .execute(cfg, encoded, false, prepared.diagnostics)
+                        .execute(cfg, encoded, None, prepared.diagnostics)
                         .await?;
                     let headers = response.headers().clone();
                     let body = read_body(response).await?;
@@ -146,12 +151,24 @@ impl Client {
         req: &ChatRequest,
         prepared: &PreparedStream,
     ) -> Result<ChatStream, LlmError> {
+        self.stream_once_in_turn(cfg, req, prepared, &ResponsesTurn::default())
+            .await
+    }
+
+    /// 同一提示内的工具续跑和重试共享路由状态，即使重建了请求体。
+    pub async fn stream_once_in_turn(
+        &self,
+        cfg: &LlmConfig,
+        req: &ChatRequest,
+        prepared: &PreparedStream,
+        turn: &ResponsesTurn,
+    ) -> Result<ChatStream, LlmError> {
         let started = Instant::now();
         let deadline_secs = req.options.connect_deadline_secs;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
         tokio::time::timeout_at(
             deadline,
-            self.send_stream_attempt(cfg, req, &prepared.prepared),
+            self.send_stream_attempt(cfg, req, &prepared.prepared, turn),
         )
         .await
         .map_err(|_| deadline_error("stream", deadline_secs))
@@ -164,9 +181,10 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
         prepared: &crate::images::PreparedRequest,
+        turn: &ResponsesTurn,
     ) -> Result<ChatStream, LlmError> {
         let response = self
-            .execute(cfg, &prepared.encoded, true, prepared.diagnostics)
+            .execute(cfg, &prepared.encoded, Some(turn), prepared.diagnostics)
             .await?;
         let headers = response.headers().clone();
         if headers
@@ -200,6 +218,7 @@ impl Client {
         Fut: Future<Output = ()>,
     {
         let prepared = self.prepare(cfg, req, true).await?;
+        let turn = ResponsesTurn::default();
         let started = Instant::now();
         let deadline_secs = req.options.connect_deadline_secs;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
@@ -208,7 +227,7 @@ impl Client {
             self.with_retry(
                 cfg,
                 budget,
-                || self.send_stream_attempt(cfg, req, &prepared),
+                || self.send_stream_attempt(cfg, req, &prepared, &turn),
                 on_retry,
             ),
         )
@@ -328,14 +347,26 @@ impl Client {
         &self,
         cfg: &LlmConfig,
         encoded: &EncodedRequest,
-        stream: bool,
+        turn: Option<&ResponsesTurn>,
         mut diagnostics: crate::RequestDiagnostics,
     ) -> Result<reqwest::Response, LlmError> {
+        let stream = turn.is_some();
+        // 显式配置的同名头优先，避免重复发送。
+        let turn = turn.filter(|_| {
+            cfg.protocol == crate::Protocol::OpenAiResponses
+                && !encoded
+                    .headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(TURN_STATE))
+        });
         let started = Instant::now();
         let mut builder = self.post(cfg, &encoded.url)?.body(encoded.body.clone());
         record_tx(encoded.body.len() as u64);
         for (name, value) in &encoded.headers {
             builder = builder.header(name.as_str(), value.as_str());
+        }
+        if let Some(state) = turn.and_then(|turn| turn.0.get()) {
+            builder = builder.header(TURN_STATE, state.clone());
         }
         if !stream && let Some(timeout) = cfg.timeout_secs {
             // 非流式：`timeout_secs` 是整请求总时长（连接 + 响应体）。
@@ -382,6 +413,17 @@ impl Client {
             let mut error = codec::decode_error(cfg, status.as_u16(), &headers, &body);
             error.request_diagnostics = Some(diagnostics);
             return Err(LlmError::Api(Box::new(error)));
+        }
+        // 首帧前就可能失败并重试，必须在消费 SSE 前记住首个有效值。
+        if let Some(turn) = turn
+            && let Some(state) = response.headers().get(TURN_STATE)
+            && state.to_str().is_ok_and(|value| !value.trim().is_empty())
+        {
+            turn.0.get_or_init(|| {
+                let mut state = state.clone();
+                state.set_sensitive(true);
+                state
+            });
         }
         tracing::debug!(status = status.as_u16(), "收到响应头");
         Ok(response)

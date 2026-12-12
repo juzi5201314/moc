@@ -31,6 +31,7 @@ pub(super) struct Scope<'a> {
     pub(super) mcp_state: &'a Option<crate::tools::declarations::McpStateReminder>,
     pub(super) cycle_redirect: Option<String>,
     pub(super) thinking_redirect: Option<String>,
+    pub(super) codex: Option<super::persistent::CodexTurn>,
     pub(super) first_turn: bool,
 }
 
@@ -52,6 +53,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         mcp_state,
         mut cycle_redirect,
         mut thinking_redirect,
+        codex,
         first_turn,
     } = scope;
     let mut candidates = Vec::new();
@@ -243,6 +245,22 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
                 text.to_owned(),
             ));
         }
+    }
+    // 报时和历史一起追加，后续请求不再替换上一轮的尾部。压缩后两项都能补回。
+    if let Some(turn) = codex {
+        candidates.push(Reminder::durable(
+            reminder::key::PERSISTENT,
+            turn.instructions(),
+        ));
+        candidates.push(Reminder::durable(
+            reminder::key::PERSISTENT_TIME,
+            turn.time(),
+        ));
+    } else {
+        candidates.push(Reminder::retract(
+            reminder::key::PERSISTENT,
+            "The previous persistent mode deadline no longer applies.",
+        ));
     }
     flush_reminders(inner, session_id, record, engine, &candidates, true).await?;
     Ok(candidates)

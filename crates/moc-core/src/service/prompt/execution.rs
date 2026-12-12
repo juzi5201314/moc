@@ -134,6 +134,7 @@ pub(super) async fn run_prompt_locked(
         user_entry_id,
     });
     let codex = super::persistent::CodexTurn::new(&model);
+    let responses_turn = moc_llm::ResponsesTurn::default();
     if let Some(turn) = codex {
         op.emit(SessionUpdate::PersistentDeadline {
             prompt_id: prompt_id.clone(),
@@ -360,6 +361,7 @@ pub(super) async fn run_prompt_locked(
                     mcp_state: &mcp_state,
                     cycle_redirect: cycle_redirect.take(),
                     thinking_redirect: thinking_redirect.take(),
+                    codex: codex.filter(|_| !clm_active),
                     first_turn,
                 })
                 .await?;
@@ -434,10 +436,14 @@ pub(super) async fn run_prompt_locked(
                         }
                     }
                 }
-                // 同轮所有请求（包括压缩重发）只刷新报时，不重置期限。
                 let make_request = |mut messages: Vec<Message>| {
-                    if let Some(turn) = codex {
-                        messages.push(turn.reminder());
+                    // CLM 用整块实时上下文替代历史消息，时钟仍须直接送达。
+                    if let Some(turn) = codex.filter(|_| clm_active) {
+                        messages.push(Message::custom(format!(
+                            "{} {}",
+                            turn.instructions(),
+                            turn.time()
+                        )));
                     }
                     build_request(
                         &model,
@@ -447,7 +453,7 @@ pub(super) async fn run_prompt_locked(
                         &params.session_id,
                         CacheAnchors {
                             instruction_static: &system.static_prefix,
-                            trailing_reminders: usize::from(codex.is_some()),
+                            trailing_reminders: usize::from(clm_active && codex.is_some()),
                         },
                     )
                 };
@@ -546,7 +552,9 @@ pub(super) async fn run_prompt_locked(
                             final_reason = FinishReason::Cancelled;
                             break 'turns;
                         }
-                        result = inner.client.stream_once(&model.llm, &request, &prepared) => result,
+                        result = inner.client.stream_once_in_turn(
+                            &model.llm, &request, &prepared, &responses_turn,
+                        ) => result,
                     };
                     if let Err(error) = &streamed {
                         if error.is_rate_limit() {

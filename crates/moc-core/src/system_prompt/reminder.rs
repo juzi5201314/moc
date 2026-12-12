@@ -23,6 +23,8 @@ pub mod key {
     pub const ROSTER: &str = "roster";
     pub const TODO_STALL: &str = "todo-stall";
     pub const LOCAL_TIME: &str = "local-time";
+    pub const PERSISTENT: &str = "persistent";
+    pub const PERSISTENT_TIME: &str = "persistent-time";
     pub const CYCLE: &str = "cycle";
     pub const THINKING: &str = "thinking";
     pub const NOTICE: &str = "notice";
