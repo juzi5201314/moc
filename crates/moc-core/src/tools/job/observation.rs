@@ -3,7 +3,7 @@ use super::Job;
 use super::JobManager;
 use super::StopOrigin;
 use super::WaitOutcome;
-use super::WaitReason;
+use super::monitor::Warning;
 use super::notice_prefix;
 use super::truncate_to_lines;
 use moc_protocol::SessionUpdate;
@@ -106,7 +106,8 @@ impl JobManager {
         if let Some((info, announce)) = self.terminate(id, origin)? {
             announce.send(SessionUpdate::JobUpdated { job: info }).await;
         }
-        Ok(self.wait_terminal(id, None).await.unwrap_or(JobInfo {
+        self.wait_for_job(id, false).await;
+        Ok(self.info(id).unwrap_or(JobInfo {
             status: JobStatus::Killed,
             exit_code: None,
             signal: None,
@@ -114,116 +115,62 @@ impl JobManager {
         }))
     }
 
-    /// 等任务结束、等到新输出，或超时；返回快照与自上次展示以来的增量文本。
+    /// 任务结束、等待超时或首次收到停滞提醒时读取自上次展示以来的增量。
     pub(crate) async fn wait(
         &self,
         id: &str,
         timeout: Duration,
         tail_lines: usize,
     ) -> Result<WaitOutcome, ToolError> {
-        enum Step {
-            Done(JobInfo, String, u64, WaitReason),
-            Pending(JobInfo),
+        // 到期和任务结束可能同时发生，返回原因以读取增量时的任务状态为准。
+        let warning = tokio::time::timeout(timeout, self.wait_for_job(id, true))
+            .await
+            .ok()
+            .flatten();
+        let mut jobs = self.jobs.lock();
+        let job = jobs.get_mut(id).ok_or_else(|| super::unknown_job(id))?;
+        let (text, next, skipped) = if job.stalled {
+            job.log.read_stalled_tail(job.read_cursor)
+        } else {
+            job.log.read_since(job.read_cursor)
         }
-        let deadline = tokio::time::Instant::now() + timeout;
-        let log = {
-            let jobs = self.jobs.lock();
-            jobs.get(id)
-                .map(|job| job.log.clone())
-                .ok_or_else(|| super::unknown_job(id))?
-        };
-        loop {
-            // 先挂号再检查，免得把「检查后、入睡前」到达的输出或终态睡过去。
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let output = log.output_notified();
-            tokio::pin!(output);
-            output.as_mut().enable();
-            let step = {
-                let mut jobs = self.jobs.lock();
-                let Some(job) = jobs.get_mut(id) else {
-                    return Err(super::unknown_job(id));
-                };
-                let reason = if job.status.is_terminal() {
-                    Some(WaitReason::Finished)
-                } else if job.log.bytes_seen() > job.read_cursor {
-                    Some(WaitReason::NewOutput)
-                } else {
-                    None
-                };
-                match reason {
-                    Some(reason) => {
-                        let (text, next, skipped) = job
-                            .log
-                            .read_since(job.read_cursor)
-                            .map_err(|error| ToolError::new("E_JOB_LOG", error.to_string()))?;
-                        if next == job.read_cursor && matches!(reason, WaitReason::NewOutput) {
-                            // 只收到 UTF-8 字符的前半段：继续等补齐或终态，不返回空增量。
-                            Step::Pending(job.info())
-                        } else {
-                            job.read_cursor = next;
-                            let (text, omitted) = truncate_to_lines(text, tail_lines);
-                            let mut text = super::super::terminal::model_string(text);
-                            text.push_str(&job.diagnostics);
-                            Step::Done(job.info(), text, skipped + omitted, reason)
-                        }
-                    }
-                    None => Step::Pending(job.info()),
-                }
-            };
-            let (info, text, skipped, reason) = match step {
-                Step::Done(info, text, skipped, reason) => (info, text, skipped, reason),
-                Step::Pending(info) => {
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if !remaining.is_zero() {
-                        tokio::select! {
-                            _ = changed => continue,
-                            _ = output => continue,
-                            _ = tokio::time::sleep(remaining) => {}
-                        }
-                    }
-                    return Ok(WaitOutcome {
-                        info,
-                        reason: WaitReason::TimedOut,
-                        text: String::new(),
-                        log_path: log.path().to_owned(),
-                        skipped_bytes: 0,
-                    });
-                }
-            };
-            return Ok(WaitOutcome {
-                info,
-                reason,
-                text,
-                log_path: log.path().to_owned(),
-                skipped_bytes: skipped,
-            });
-        }
+        .map_err(|error| ToolError::new("E_JOB_LOG", error.to_string()))?;
+        job.read_cursor = next;
+        let info = job.info();
+        let log_path = job.log.path().to_owned();
+        let diagnostics = job.diagnostics.clone();
+        drop(jobs);
+
+        let (text, omitted) = truncate_to_lines(text, tail_lines);
+        let mut text = super::super::terminal::model_string(text);
+        text.push_str(&diagnostics);
+        Ok(WaitOutcome {
+            info,
+            warning,
+            text,
+            log_path,
+            skipped_bytes: skipped + omitted,
+        })
     }
 
-    /// 任务已被驱逐时返回 `None`（说明早已结束）。
-    pub(super) async fn wait_terminal(
-        &self,
-        id: &str,
-        deadline: Option<tokio::time::Instant>,
-    ) -> Option<JobInfo> {
+    /// kill 必须等到终态。只有 wait 能消费异常，并发等待者中仅一个提前返回。
+    async fn wait_for_job(&self, id: &str, report_stall: bool) -> Option<Warning> {
         loop {
+            // 先注册再检查，避免错过任务结束通知。
             let notified = self.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let info = self.info(id)?;
-            if info.status.is_terminal() {
-                return Some(info);
-            }
-            match deadline {
-                Some(deadline) => {
-                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                        return self.info(id);
-                    }
+            {
+                let mut jobs = self.jobs.lock();
+                let job = jobs.get_mut(id)?;
+                if job.status.is_terminal() {
+                    return None;
                 }
-                None => notified.await,
+                if report_stall && job.status == JobStatus::Running && job.pending_stall.is_some() {
+                    return job.pending_stall.take();
+                }
             }
+            notified.await;
         }
     }
 
@@ -316,6 +263,13 @@ impl JobManager {
         // 以实际交付顺序入队；批次超过历史上限时，不能让哈希表的遍历顺序决定淘汰谁。
         for job in notices.iter().filter_map(|notice| notice.job.as_ref()) {
             let id = job.job_id.as_str();
+            if job.stalled {
+                // 停滞提醒已随本轮提示送达，保留停滞状态，不再打断后续 wait。
+                if let Some(job) = jobs.get_mut(id) {
+                    job.pending_stall = None;
+                }
+                continue;
+            }
             if !history.unreported.remove(id) {
                 continue;
             }

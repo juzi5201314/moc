@@ -8,11 +8,10 @@ use super::ForegroundResult;
 use super::Job;
 use super::JobManager;
 use super::JobSpec;
-use super::LIVE_TAIL_LINE_CHARS;
-use super::LIVE_TAIL_LINES;
 use super::OBSERVE_INTERVAL;
 use super::StopOrigin;
 use super::finished_notice;
+use super::monitor::{Change, Monitor};
 use super::notice_prefix;
 use super::user_killed_notice;
 use futures_util::future::BoxFuture;
@@ -133,6 +132,7 @@ impl JobManager {
             lifecycle: spec.lifecycle,
             origin,
             stalled: false,
+            pending_stall: None,
             started_at,
             started_at_ms: crate::session::store::now_ms(),
             duration_ms: None,
@@ -176,8 +176,7 @@ impl JobManager {
         let stall_after = Duration::from_secs(ctx.config.tools.bash.stall_after_secs);
         let mut ticker = tokio::time::interval(OBSERVE_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut seen = 0u64;
-        let mut last_growth = Instant::now();
+        let mut monitor = Monitor::new(stall_after, Instant::now());
         loop {
             tokio::select! {
                 result = &mut completion => return result,
@@ -190,78 +189,72 @@ impl JobManager {
                     return result;
                 }
                 _ = ticker.tick() => {
-                    let now = log.bytes_seen();
-                    if now != seen {
-                        seen = now;
-                        last_growth = Instant::now();
-                        self.on_output(ctx, id, log).await;
-                    } else if last_growth.elapsed() >= stall_after {
-                        self.on_stall(ctx, id, log, last_growth.elapsed()).await;
+                    let (tail, change) = monitor.sample(log, Instant::now());
+                    if let Some(change) = change {
+                        self.update_stall(&ctx.state, id, change).await;
+                    }
+                    if let Some(tail) = tail {
+                        self.on_output(id, tail).await;
                     }
                 }
             }
         }
     }
 
-    pub(super) async fn on_output(&self, ctx: &ToolCtx, id: &str, log: &JobLog) {
-        let (output, resumed, announce) = {
-            let mut jobs = self.jobs.lock();
-            let Some(job) = jobs.get_mut(id) else { return };
-            let resumed = std::mem::take(&mut job.stalled).then(|| job.info());
+    async fn on_output(&self, id: &str, tail: String) {
+        let (output, announce) = {
+            let jobs = self.jobs.lock();
+            let Some(job) = jobs.get(id) else { return };
             let output = SessionUpdate::JobOutput {
                 job_id: job.id.clone(),
                 tool_call_id: job.tool_call_id.clone(),
-                tail: log.live_tail(LIVE_TAIL_LINES, LIVE_TAIL_LINE_CHARS),
+                tail,
             };
-            (output, resumed, job.announce.clone())
+            (output, job.announce.clone())
         };
-        if let Some(job) = resumed {
-            // 恢复输出后撤掉还没送达的停滞提醒：模型只该看到最新事实。
-            let prefix = notice_prefix(id);
-            ctx.state
-                .lock()
-                .await
-                .notices
-                .retain(|notice| !notice.text.starts_with(&prefix));
-            announce.send(SessionUpdate::JobUpdated { job }).await;
-        }
         announce.send(output).await;
     }
 
-    pub(super) async fn on_stall(&self, ctx: &ToolCtx, id: &str, log: &JobLog, silent: Duration) {
-        let (job, notify_model, announce) = {
+    pub(super) async fn update_stall(
+        &self,
+        state: &tokio::sync::Mutex<crate::session::state::SessionState>,
+        id: &str,
+        change: Change,
+    ) {
+        let (job, announce) = {
+            // 与通知送达使用同一锁序，先登记异常再唤醒等待者。
+            let mut state = state.lock().await;
             let mut jobs = self.jobs.lock();
             let Some(job) = jobs.get_mut(id) else { return };
-            if job.stalled || job.status != JobStatus::Running {
+            if job.status != JobStatus::Running {
                 return;
             }
-            job.stalled = true;
-            // persistent 服务安静是常态；前台命令的模型正等着结果，停滞只给界面看。
-            let notify_model =
-                job.lifecycle == JobLifecycle::Monitored && job.origin.is_background();
-            (job.info(), notify_model, job.announce.clone())
-        };
-        if notify_model {
-            let last = super::super::terminal::model_string(log.live_tail(1, LIVE_TAIL_LINE_CHARS));
-            let last = if last.is_empty() {
-                "(no output yet)".to_owned()
-            } else {
-                last
+            let prefix = notice_prefix(id);
+            state.notices.retain(|n| !n.text.starts_with(&prefix));
+            job.pending_stall = match change {
+                Change::Stalled(mut warning) => {
+                    warning.message.insert_str(0, &prefix);
+                    Some(warning)
+                }
+                Change::Resumed => None,
             };
-            let notice = format!(
-                "{}has produced no output for {}s (last line: {last}). It may be blocked on the network, a lock, or stdin input. Check `job output`, or kill it and rerun with a narrower or non-interactive command.",
-                notice_prefix(id),
-                silent.as_secs()
-            );
-            ctx.state
-                .lock()
-                .await
-                .notices
-                .push(crate::session::state::SessionNotice {
-                    text: notice,
+            job.stalled = job.pending_stall.is_some();
+            let info = job.info();
+            // 前台命令和常驻服务不主动打扰模型，显式 wait 仍可看到异常。
+            if let Some(warning) = &job.pending_stall
+                && job.lifecycle == JobLifecycle::Monitored
+                && job.origin.is_background()
+            {
+                state.notices.push(crate::session::state::SessionNotice {
+                    text: warning.message.clone(),
                     agent_id: None,
-                    job: Some(job.clone()),
+                    job: Some(info.clone()),
                 });
+            }
+            (info, job.announce.clone())
+        };
+        if job.stalled {
+            self.changed.notify_waiters();
         }
         announce.send(SessionUpdate::JobUpdated { job }).await;
     }
@@ -336,6 +329,7 @@ impl JobManager {
                 job.duration_ms = duration_ms;
                 job.permit = None;
                 job.stalled = false;
+                job.pending_stall = None;
                 self.history.lock().retain_finished(&mut jobs, id);
                 SettlePlan::Done {
                     info,
@@ -458,6 +452,7 @@ impl JobManager {
                         job.duration_ms = duration_ms;
                         job.permit = None;
                         job.stalled = false;
+                        job.pending_stall = None;
                         if advance_cursor {
                             job.read_cursor = job.log.bytes_seen();
                         }

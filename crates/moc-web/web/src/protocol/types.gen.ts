@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: af36b1060b77b4f4
+// schema sha256: 9e992d0df859016c
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -3906,7 +3906,7 @@ export interface JobInfo {
    */
   signal?: string | null;
   /**
-   * monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。
+   * 连续无输出或重复输出达到 `tools.bash.stall_after_secs`，任务可能停滞。
    */
   stalled: boolean;
   started_at_ms: number;
@@ -7082,7 +7082,7 @@ export interface JobInfo1 {
    */
   signal?: string | null;
   /**
-   * monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。
+   * 连续无输出或重复输出达到 `tools.bash.stall_after_secs`，任务可能停滞。
    */
   stalled: boolean;
   started_at_ms: number;

@@ -75,7 +75,7 @@ pub struct JobInfo {
     pub signal: Option<String>,
     pub lifecycle: JobLifecycle,
     pub origin: JobOrigin,
-    /// monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。
+    /// 连续无输出或重复输出达到 `tools.bash.stall_after_secs`，任务可能停滞。
     pub stalled: bool,
     /// 输出超过日志上限，中段被丢弃（保留开头与结尾）。
     pub output_elided: bool,

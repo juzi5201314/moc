@@ -171,7 +171,7 @@ pub struct BashConfig {
     pub shell: String,
     pub foreground_after_secs: u64,
     pub monitored_timeout_secs: u64,
-    /// monitored 后台任务多久没有新输出就提醒模型可能卡住。
+    /// 连续无输出或重复输出达到该时长后提醒任务可能停滞。
     pub stall_after_secs: u64,
     pub max_timeout_secs: u64,
     pub max_output_bytes: u64,

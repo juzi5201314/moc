@@ -994,8 +994,7 @@ async fn background_pipes_and_pty_reap_killed_jobs_and_keep_logs() {
             1 => tool_stream(vec![
                 ("pipe_stop", "job", json!({"op":"kill","job_id":"job_1"})),
                 ("pty_stop", "job", json!({"op":"kill","job_id":"job_2"})),
-                // 回收在慢平台/高负载下可能超过几秒：wait 窗口放宽到 30s，
-                // 否则 wait 先于回收返回 "still running"，断言只能靠运气。
+                // 等待窗口覆盖整轮提示的时限，允许慢平台完成进程回收。
                 ("pipe_wait", "job", json!({"op":"wait","job_id":"job_1","timeout_secs":30})),
                 ("pty_wait", "job", json!({"op":"wait","job_id":"job_2","timeout_secs":30})),
             ]),
@@ -1050,14 +1049,12 @@ async fn background_pipes_and_pty_reap_killed_jobs_and_keep_logs() {
     })
     .await
     .expect("job_1/job_2 必须被杀并回收");
-    for (call, marker) in [("pipe_wait", "pipe-ready"), ("pty_wait", "pty-ready")] {
+    for call in ["pipe_wait", "pty_wait"] {
         let text = output(call);
-        // 同一批里的 kill 与 wait 并发执行：wait 可能赶在回收完成前拿到
-        // Killing 过渡态和 "Killing\n^D" 增量，这也是合法返回；终态与回收
-        // 已由上面的 JobFinished 事件佐证。
+        // 同批 kill 与 wait 并发执行，启动日志和停杀期间的输出都不能提前结束等待。
         assert!(
-            text.contains("job finished") || text.contains(marker) || text.starts_with("Killing\n"),
-            "{call} 应返回终态或增量输出：{text}"
+            text.starts_with("Killed\njob finished"),
+            "{call} 应等到任务被回收：{text}"
         );
     }
     assert_eq!(output("pipe_stop"), "Killed");

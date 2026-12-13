@@ -4928,7 +4928,7 @@
           ]
         },
         "stalled": {
-          "description": "monitored 后台任务超过 `tools.bash.stall_after_secs` 没有新输出。",
+          "description": "连续无输出或重复输出达到 `tools.bash.stall_after_secs`，任务可能停滞。",
           "type": "boolean"
         },
         "started_at_ms": {

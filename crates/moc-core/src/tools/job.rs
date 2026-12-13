@@ -80,6 +80,8 @@ struct Job {
     lifecycle: JobLifecycle,
     origin: JobOrigin,
     stalled: bool,
+    /// 只有等待者或会话通知尚未送达本次异常时才有值。
+    pending_stall: Option<monitor::Warning>,
     started_at: Instant,
     started_at_ms: u64,
     duration_ms: Option<u64>,
@@ -140,6 +142,7 @@ pub struct JobManager {
     wake_suppressed: AtomicBool,
 }
 
+mod monitor;
 mod observation;
 mod process;
 
@@ -317,21 +320,11 @@ impl Drop for Foreground {
     }
 }
 
-/// `job wait` 返回的原因。
-pub(crate) enum WaitReason {
-    /// 任务进入终态。
-    Finished,
-    /// 等到了自上次展示以来的新输出。
-    NewOutput,
-    /// 超时；期间没有新输出、任务仍在运行。
-    TimedOut,
-}
-
-/// `job wait` 的结果：状态快照、返回原因、增量文本与被折叠的字节数。
+/// `job wait` 的结果：状态快照、增量文本与被折叠的字节数。
 pub(crate) struct WaitOutcome {
     pub info: JobInfo,
-    pub reason: WaitReason,
-    /// 自游标以来的增量文本（按 `tail_lines` 截断）；超时为空。
+    warning: Option<monitor::Warning>,
+    /// 自游标以来的增量文本（按 `tail_lines` 截断），等待超时也会返回。
     pub text: String,
     pub log_path: PathBuf,
     /// 增量范围里没有展示的字节数：日志容量丢弃 + 行数截断省略。
@@ -340,11 +333,14 @@ pub(crate) struct WaitOutcome {
 
 /// 增量文本按行截断：保留末尾 `max_lines` 行；返回展示文本与被省略的前缀字节数。
 fn truncate_to_lines(text: String, max_lines: usize) -> (String, u64) {
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= max_lines {
+    // 一次等待可能积累大量短行，只为需要展示的尾部保留行引用。
+    let mut lines = text.lines().rev();
+    let mut tail: Vec<_> = lines.by_ref().take(max_lines).collect();
+    if lines.next().is_none() {
         return (text, 0);
     }
-    let tail = lines[lines.len() - max_lines..].join("\n");
+    tail.reverse();
+    let tail = tail.join("\n");
     let omitted = u64::try_from(text.len() - tail.len()).unwrap_or(u64::MAX);
     (tail, omitted)
 }
@@ -393,7 +389,7 @@ impl Tool for JobTool {
         "job"
     }
     fn description(&self) -> &'static str {
-        "Manage background shell jobs: list, output (recent tail), kill, or wait (returns early on finish or unseen output)."
+        "Manage background shell jobs. Use list, output (recent logs immediately), kill, or wait (return new logs on completion, timeout, or a new stall warning)."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -409,7 +405,7 @@ impl Tool for JobTool {
                     "op":{"type":"string","enum":["list","output","kill","wait"]},
                     "job_id":{"type":"string","description":"Exact job ID from bash, list or a notice in this session (e.g. job_1)"},
                     "tail_lines":{"type":"integer","minimum":1,"maximum":2000,"description":"Log lines to return; default 200"},
-                    "timeout_secs":{"type":"integer","minimum":1,"description":"wait only: max seconds to wait (default 60, capped by tools.job.max_wait_secs)"}
+                    "timeout_secs":{"type":"integer","minimum":1,"description":"Seconds to wait (default 60, capped by tools.job.max_wait_secs). Normal output does not end the wait. Silence or repetitive output can return a warning once per stall. Neither a warning nor a wait timeout stops the job."}
                 }),
                 &["op"],
             ),
@@ -473,27 +469,29 @@ impl Tool for JobTool {
                         .jobs
                         .wait(&id, Duration::from_secs(timeout), tail_lines)
                         .await?;
-                    let reason = match waited.reason {
-                        WaitReason::Finished => "finished",
-                        WaitReason::NewOutput => "new_output",
-                        WaitReason::TimedOut => "timeout",
-                    };
-                    let message = match waited.reason {
-                        WaitReason::Finished => {
-                            ctx.jobs.mark_reported(&ctx.state, &id).await;
-                            "job finished".to_owned()
+                    let (reason, message) = if waited.info.status.is_terminal() {
+                        ctx.jobs.mark_reported(&ctx.state, &id).await;
+                        ("finished", "job finished")
+                    } else if let Some(warning) = &waited.warning {
+                        // 嵌套调用的结果只交给脚本，保留给模型的通知，避免脚本忽略警告。
+                        if !ctx.nested {
+                            ctx.state
+                                .lock()
+                                .await
+                                .notices
+                                .retain(|n| n.text != warning.message);
                         }
-                        WaitReason::NewOutput => {
-                            "still running; it produced new output since you last saw it (below); wait again to keep watching".to_owned()
-                        }
-                        WaitReason::TimedOut => {
-                            if waited.info.lifecycle == JobLifecycle::Persistent {
-                                "persistent job will not auto-complete; use output or kill"
-                                    .to_owned()
-                            } else {
-                                "monitored job is still running and produced no new output; its completion will be reported automatically, so continue with other work instead of waiting again".to_owned()
+                        (warning.reason, warning.message.as_str())
+                    } else {
+                        let message = match waited.info.lifecycle {
+                            JobLifecycle::Persistent => {
+                                "Wait timed out. Use output or kill for persistent jobs."
                             }
-                        }
+                            JobLifecycle::Monitored => {
+                                "Wait timed out. Completion will be reported automatically. Continue independent work when possible."
+                            }
+                        };
+                        ("timeout", message)
                     };
                     let structured = serde_json::json!({
                         "status": format!("{:?}", waited.info.status),
@@ -510,7 +508,7 @@ impl Tool for JobTool {
                     let mut header = format!("{:?}\n{message}\n", waited.info.status);
                     if waited.skipped_bytes > 0 {
                         header.push_str(&format!(
-                            "[... {} earlier bytes of new output are not shown; the log keeps full output ...]\n",
+                            "[... {} earlier bytes omitted. Use the job log for retained output ...]\n",
                             waited.skipped_bytes
                         ));
                     }
@@ -542,6 +540,143 @@ fn require_id(id: Option<String>) -> Result<String, ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn running_job(directory: &tempfile::TempDir, id: &str) -> (JobManager, JobLog) {
+        let log = JobLog::create(directory.path().join("job.log"), 1024).unwrap();
+        let manager = JobManager::new();
+        let job = Job {
+            id: id.into(),
+            command: "cargo build".into(),
+            description: None,
+            tool_call_id: "call".into(),
+            log_uri: "artifact://jobs/job.log".into(),
+            status: JobStatus::Running,
+            exit_code: None,
+            signal: None,
+            stop_origin: None,
+            diagnostics: String::new(),
+            lifecycle: JobLifecycle::Monitored,
+            origin: JobOrigin::Explicit,
+            stalled: false,
+            pending_stall: None,
+            started_at: Instant::now(),
+            started_at_ms: crate::session::store::now_ms(),
+            duration_ms: None,
+            pid: None,
+            group: None,
+            permit: None,
+            attached: None,
+            announce: Announce {
+                events: crate::service::events::SessionEventHub::new(
+                    "ses".into(),
+                    1,
+                    Arc::new(|_| {}),
+                ),
+                tool_display: None,
+            },
+            log: log.clone(),
+            read_cursor: 0,
+        };
+        manager.jobs.lock().insert(id.into(), job);
+        (manager, log)
+    }
+
+    #[tokio::test]
+    async fn wait_collects_output_until_deadline_or_completion() {
+        tokio::time::pause();
+        let directory = tempfile::tempdir().unwrap();
+        let id = "job_1";
+        let (manager, log) = running_job(&directory, id);
+        let timeout = Duration::from_secs(20);
+        log.append(b"Starting\nCompiling a\n").unwrap();
+        let start = tokio::time::Instant::now();
+        let waiting = manager.wait(id, timeout, 2);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        tokio::time::advance(Duration::from_secs(19)).await;
+        log.append(b"Compiling b\n").unwrap();
+        manager.changed.notify_waiters(); // 其他任务结束也不能重置本次期限。
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        let result = waiting.await.unwrap();
+        assert!((timeout..Duration::from_secs(21)).contains(&start.elapsed()));
+        assert_eq!(result.info.status, JobStatus::Running);
+        assert_eq!(result.text, "Compiling a\nCompiling b");
+        assert!(result.skipped_bytes > 0);
+
+        let waiting = manager.wait(id, timeout, 10);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        log.append(b"Finished\n").unwrap();
+        manager.jobs.lock().get_mut(id).unwrap().status = JobStatus::Exited;
+        manager.changed.notify_waiters();
+        let result = waiting.await.unwrap();
+        assert!(start.elapsed() < Duration::from_secs(21));
+        assert_eq!(result.info.status, JobStatus::Exited);
+        assert_eq!(result.text, "Finished\n");
+    }
+
+    #[tokio::test]
+    async fn stalls_interrupt_wait_once_and_rearm_after_progress() {
+        use crate::session::entries::{Entry, SessionOrigin};
+        use crate::session::state::SessionState;
+
+        tokio::time::pause();
+        let directory = tempfile::tempdir().unwrap();
+        let id = "job_1";
+        let (manager, log) = running_job(&directory, id);
+        let header = Entry::header(
+            "ses".into(),
+            directory.path().display().to_string(),
+            "p/m".into(),
+            moc_protocol::SessionEngine::Standard,
+            moc_protocol::SessionPermission::Full,
+            SessionOrigin::root(),
+            "停滞提醒".into(),
+            0,
+        );
+        let state = tokio::sync::Mutex::new(SessionState::new(header).unwrap());
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut monitor = monitor::Monitor::new(Duration::from_secs(3), start);
+        let timeout = Duration::from_secs(60);
+        let waiting = manager.wait(id, timeout, 5);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+
+        // 跨过日志容量，且采样恰好落在不同的周期位置。
+        log.append(&b"hi\n".repeat(500)).unwrap();
+        assert!(monitor.sample(&log, start).1.is_none());
+        log.append(b"h").unwrap();
+        assert!(monitor.sample(&log, at(2)).1.is_none());
+        log.append(b"i\nhi\n").unwrap();
+        let change = monitor.sample(&log, at(3)).1.unwrap();
+        manager.update_stall(&state, id, change).await;
+        let before = tokio::time::Instant::now();
+        let result = waiting.await.unwrap();
+        assert_eq!(before.elapsed(), Duration::ZERO);
+        assert_eq!(result.info.status, JobStatus::Running);
+        let warning = result.warning.unwrap();
+        assert_eq!(warning.reason, "repeated_output");
+        assert!(warning.message.contains("hi") && warning.message.contains("2 B/s"));
+        log.append(b"hi\n").unwrap();
+        assert!(monitor.sample(&log, at(4)).1.is_none());
+        let waiting = manager.wait(id, timeout, 5);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+
+        log.append(b"Compiling next\n").unwrap();
+        let change = monitor.sample(&log, at(5)).1.unwrap();
+        manager.update_stall(&state, id, change).await;
+        assert!(state.lock().await.notices.is_empty());
+        assert!(!manager.info(id).unwrap().stalled);
+        let change = monitor.sample(&log, at(8)).1.unwrap();
+        manager.update_stall(&state, id, change).await;
+        let warning = waiting.await.unwrap().warning.unwrap();
+        assert_eq!(warning.reason, "no_output");
+        assert!(warning.message.contains("Compiling next"));
+        assert!(monitor.sample(&log, at(9)).1.is_none());
+        assert!(before.elapsed().is_zero());
+    }
 
     #[test]
     fn a_long_job_enters_retention_only_after_delivery() {

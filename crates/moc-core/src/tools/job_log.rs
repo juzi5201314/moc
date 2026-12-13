@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tokio::sync::Notify;
 
-/// `read_tail` 最多回看的字节数；只用于取最后几行，不需要整份日志。
+/// 尾部预览和停滞反馈最多回看的字节数。
 const TAIL_WINDOW: u64 = 1024 * 1024;
 const MAX_UTF8_FRAGMENT: usize = 3;
 
@@ -99,8 +98,6 @@ pub(crate) struct JobLog {
     /// 溢出后保留的开头字节数；结尾保留 `capacity - head_cap`。
     head_cap: u64,
     state: Arc<Mutex<JobLogState>>,
-    /// 每次追加后唤醒；`job wait` 据此实现「出新输出即返回」。
-    output_notify: Arc<Notify>,
 }
 
 impl JobLog {
@@ -132,7 +129,6 @@ impl JobLog {
                 finished_gap: None,
                 finished: false,
             })),
-            output_notify: Arc::new(Notify::new()),
         })
     }
 
@@ -161,7 +157,6 @@ impl JobLog {
             let excess = state.ring.len().saturating_sub(cap);
             state.ring.drain(..excess);
         }
-        self.output_notify.notify_waiters();
         Ok(())
     }
 
@@ -224,11 +219,6 @@ impl JobLog {
         Ok(bytes)
     }
 
-    /// 有新输出时完成的 future；等待方要先 `enable` 再检查 `bytes_seen`，避免睡过已到的输出。
-    pub(crate) fn output_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.output_notify.notified()
-    }
-
     /// `read_tail` 同时返回已展示的逻辑字节位置；运行中不消费末尾尚未完整的 UTF-8 字符。
     pub(crate) fn read_tail_and_seen(
         &self,
@@ -259,11 +249,22 @@ impl JobLog {
     /// 返回增量文本、新游标与请求范围内因容量被丢弃的字节数；运行中残缺的 UTF-8 尾缀留待下次读取。
     /// 溢出日志的中间一段不保留：请求穿过丢弃段时返回两端保留内容并计入丢弃数。
     pub(crate) fn read_since(&self, offset: u64) -> std::io::Result<(String, u64, u64)> {
+        self.read_increment(offset, u64::MAX)
+    }
+
+    /// 停滞时即使输出没有换行，也只读预览窗口，避免超长单行挤掉给脚本的异常原因。
+    pub(crate) fn read_stalled_tail(&self, offset: u64) -> std::io::Result<(String, u64, u64)> {
+        self.read_increment(offset, TAIL_WINDOW)
+    }
+
+    fn read_increment(&self, offset: u64, window: u64) -> std::io::Result<(String, u64, u64)> {
         let state = self.state.lock();
         let seen = state.seen;
         if offset >= seen {
             return Ok((String::new(), seen, 0));
         }
+        let omitted = (seen - offset).saturating_sub(window);
+        let offset = offset + omitted;
         // 保留区间：逻辑位置 [0, head_end) 存于文件开头，[tail_start, seen) 存于尾部；
         // 运行中尾部在 ring，定稿溢出后尾部是文件末段（中段标记不算数据，跳过）。
         let finished_gap = state.finished_gap.as_ref();
@@ -293,7 +294,12 @@ impl JobLog {
             let skip = (from - state.ring_start()) as usize;
             bytes.extend(state.ring.iter().skip(skip).copied());
         }
-        let skipped = tail_start.saturating_sub(offset.max(head_end));
+        let mut skipped = omitted + tail_start.saturating_sub(offset.max(head_end));
+        if omitted > 0 {
+            let fragment = utf8_prefix_fragment(bytes.iter().copied());
+            bytes.drain(..fragment);
+            skipped += len64(fragment);
+        }
         let pending = if state.finished {
             0
         } else {
@@ -314,16 +320,28 @@ impl JobLog {
 
     /// 界面用的实时尾部：最后 `max_lines` 行，`\r` 覆盖的进度行只取最终显示，单行截到 `line_chars` 字符。
     pub(crate) fn live_tail(&self, max_lines: usize, line_chars: usize) -> String {
+        self.live_sample(max_lines, line_chars).2
+    }
+
+    /// 同一次采样提供输出位置、原始尾部与界面预览，避免刷屏时分两次读取导致位置错位。
+    pub(crate) fn live_sample(
+        &self,
+        max_lines: usize,
+        line_chars: usize,
+    ) -> (u64, Vec<u8>, String) {
         // UTF-8 单字符至多 4 字节；窗口刚好装下 `max_lines` 个截断后的整行。
         let window =
             len64(max_lines.saturating_mul(line_chars.saturating_mul(4).saturating_add(1)));
-        let bytes = match self.tail_bytes(&self.state.lock(), window) {
+        let state = self.state.lock();
+        let seen = state.seen;
+        let bytes = match self.tail_bytes(&state, window) {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::debug!(path = %self.path.display(), %error, "读取实时尾部失败");
-                return String::new();
+                return (seen, Vec::new(), String::new());
             }
         };
+        drop(state);
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text
             .lines()
@@ -334,11 +352,12 @@ impl JobLog {
             })
             .filter(|line| !line.trim().is_empty())
             .collect();
-        lines[lines.len().saturating_sub(max_lines)..]
+        let tail = lines[lines.len().saturating_sub(max_lines)..]
             .iter()
             .map(|line| line.chars().take(line_chars).collect::<String>())
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        (seen, bytes, tail)
     }
 
     /// 累计收到的字节数；监视器据此判断有没有新输出。
@@ -423,6 +442,9 @@ mod tests {
         let tail = log.read_tail(1).unwrap().0;
         assert_eq!(tail.len(), input.len() - 4);
         assert!(tail.starts_with('a') && tail.ends_with("tail"));
+        let (stalled, next, skipped) = log.read_stalled_tail(0).unwrap();
+        assert_eq!(stalled, tail);
+        assert_eq!((next, skipped), (len64(input.len()), 4));
 
         let log = JobLog::create(directory.path().join("live.log"), 64).unwrap();
         log.append("🚀tail".as_bytes()).expect("写入");

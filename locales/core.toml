@@ -677,7 +677,7 @@ desc = { zh = "普通命令默认运行 600 秒（10 分钟）后终止。转后
 
 [core.config.keys.stall_after_secs]
 label = { zh = "Stall Reminder (s)", en = "Stall Reminder (s)" }
-desc = { zh = "连续无新输出超过该秒数后提醒 model 检查状态；每次停滞仅提醒一次。", en = "Remind the model to check status after this many seconds without new output; fires once per stall." }
+desc = { zh = "连续无输出或重复输出达到该秒数时，job wait 提前返回一次并报告原因。恢复后可再次提醒，提醒不会终止命令。", en = "After this many seconds of silence or repetitive output, job wait returns early once with a warning. Recovery resets the warning. The command keeps running." }
 
 [core.config.keys.max_timeout_secs]
 label = { zh = "Max Timeout (s)", en = "Max Timeout (s)" }
