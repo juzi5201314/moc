@@ -182,6 +182,9 @@ pub(super) struct Tx {
     pub posts: Vec<Post>,
     pub call: Option<String>,
     pub staged: StagedSessions,
+    /// 只有恢复意图成功落盘后才重新布防、解除相关供应商熔断。
+    pub recovery: Option<ClientCapabilitySnapshot>,
+    pub recovered_providers: HashSet<String>,
     fresh: bool,
 }
 
@@ -237,6 +240,8 @@ impl Tx {
             posts: Vec::new(),
             call: None,
             staged,
+            recovery: None,
+            recovered_providers: HashSet::new(),
             fresh,
         })
     }
@@ -266,7 +271,16 @@ impl Tx {
             .sessions
             .ensure_write_lease(&self.root, &self.record, "moc-core")
             .await?;
+        self.state.refresh_pulse();
         let summary = &mut self.state.view.summary;
+        // 旧界面上确认的批量操作不能恢复确认后才中断的其它工作。
+        if let Some(old) = self.store.commit.as_ref().map(|c| &c.summary)
+            && old.swarm_id == summary.swarm_id
+            && old.version == summary.version
+            && old.pulse.interrupted != summary.pulse.interrupted
+        {
+            summary.version += 1;
+        }
         summary.revision += 1;
         let summary = summary.clone();
         let file_path = path(&self.record, &summary)?;
@@ -331,6 +345,12 @@ impl Tx {
             self.store.running.retain(|id| id == &self.root);
         }
         self.store.posts.extend(delta.posts);
+        let resumed = self.recovery.is_some();
+        if let Some(caps) = self.recovery {
+            self.store.submitted_by = None;
+            self.store.live = Some(caps);
+            super::recovery::pace(&self.inner, self.recovered_providers);
+        }
         self.store.calls.extend(delta.call);
         if summary.phase == SwarmPhase::Off || summary.paused {
             self.store.disarm();
@@ -339,7 +359,8 @@ impl Tx {
         {
             timer.cancel();
         }
-        let dispatch = self.store.live.is_some() && !state.mail.is_empty() && !summary.paused;
+        let dispatch =
+            self.store.live.is_some() && (resumed || !state.mail.is_empty()) && !summary.paused;
         self.store.data = Some(state);
         for id in &commit.sessions {
             self.inner.publish_session_update(

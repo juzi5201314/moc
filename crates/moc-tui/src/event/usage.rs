@@ -64,6 +64,93 @@ pub(super) fn format_usage(result: &moc_protocol::SessionUsageResult, area_width
     lines.join("\n")
 }
 
+/// 两端均使用实际请求的价格，缺少任意一行价格就不能展示不完整合计。
+/// 看板与 `/usage` 复用同一份快照；先报本群小计，再按成员和实际模型展开。
+pub(super) fn swarm_lines(
+    swarm: &moc_protocol::methods::SwarmUsage,
+    models: &[moc_protocol::methods::ModelInfo],
+    width: usize,
+) -> Vec<String> {
+    use moc_protocol::ModelUsageSummary;
+    let tokens = |r: &ModelUsageSummary| r.input_tokens.saturating_add(r.output_tokens);
+    let cost = |price: Option<f64>| match price {
+        None => "—".to_owned(),
+        Some(p) if p > 0.0 && p < 0.01 => "<$0.01".to_owned(),
+        Some(p) => format!("${p:.2}"),
+    };
+    let details = |row: &ModelUsageSummary, prices: &[ModelUsageSummary]| {
+        let cache = if row.input_tokens > 0
+            && prices
+                .iter()
+                .all(|m| m.input_tokens == 0 || m.cached_input_tokens.is_some())
+        {
+            format!(
+                "{:.1}%",
+                row.cached_input_tokens.unwrap_or_default() as f64 * 100.0
+                    / row.input_tokens as f64
+            )
+        } else {
+            "—".into()
+        };
+        format!(
+            "{} {}  ↑{}  ↓{}  {} {cache}",
+            t!("tui.usage.col_calls"),
+            row.calls,
+            row.input_tokens,
+            row.output_tokens,
+            t!("tui.usage.col_cache")
+        )
+    };
+    let total = tokens(&swarm.total);
+    let mut subtotal = Some(0.0);
+    let mut lines = vec![String::new(), t!("tui.swarm.usage_hint").into_owned()];
+    for m in &swarm.members {
+        let amount = tokens(&m.total);
+        let share = amount as f64 / total.max(1) as f64;
+        let bar = if width >= 60 {
+            let filled = (share * 10.0).round() as usize;
+            format!("{}{} ", "━".repeat(filled), "─".repeat(10 - filled))
+        } else {
+            String::new()
+        };
+        let price = m
+            .models
+            .iter()
+            .map(|row| moc_shared::model::usage_cost(models, row))
+            .sum::<Option<f64>>();
+        subtotal = subtotal.zip(price).map(|(a, b)| a + b);
+        lines.push(format!(
+            "{bar}@{}  {amount} tokens  {:.1}%  {}",
+            m.name,
+            share * 100.0,
+            cost(price)
+        ));
+        lines.push(format!("  {}", details(&m.total, &m.models)));
+        for row in &m.models {
+            let info = if m.models.len() > 1 {
+                format!(
+                    "  {}  {}",
+                    details(row, std::slice::from_ref(row)),
+                    cost(moc_shared::model::usage_cost(models, row))
+                )
+            } else {
+                String::new()
+            };
+            lines.push(format!("  ↳ {}{info}", row.model));
+        }
+    }
+    lines[0] = format!(
+        "{}  {total} tokens  ↑{}  ↓{}  {} {}  {}",
+        t!("tui.swarm.subtotal"),
+        swarm.total.input_tokens,
+        swarm.total.output_tokens,
+        t!("tui.usage.col_calls"),
+        swarm.total.calls,
+        cost(subtotal)
+    );
+    lines
+}
+
 /// 会话级统计：模型用时（生成 + 网络等待）、工具调用用时、平均 TTFT 与输出速度。
 ///
 /// 没有模型调用（新会话）时不输出整块，表格自己会给出零值。

@@ -235,6 +235,10 @@ pub(super) fn handle_mouse_with_connection(
             focus_agent(app, connection, agent_id);
             return;
         }
+        if app.modal.is_none() && app.swarm.badge_area.contains(position.into()) {
+            super::swarm::command(app, connection, "");
+            return;
+        }
         if app.modal.is_none() && app.engine_area.contains(position.into()) {
             app.open_engine_menu();
             return;

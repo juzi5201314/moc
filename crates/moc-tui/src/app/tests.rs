@@ -373,6 +373,7 @@ fn session_usage_is_authoritative_and_ordered() {
         models: Vec::new(),
         total: summary(output, active_ms),
         tool_ms: 0,
+        swarm: None,
     };
 
     let first = app.begin_usage_request();
@@ -655,6 +656,7 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
             ],
             total: summary("total", UsageSource::Session, 0, 0, 0),
             tool_ms: 0,
+            swarm: None,
         },
     );
     // 会话行 0.6M*2 + 0.4M*0.2 + 0.1M*10 = 2.28；sidekick 行 0.5M*2 + 0.05M*10 = 1.5。

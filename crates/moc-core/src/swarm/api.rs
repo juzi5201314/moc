@@ -80,6 +80,7 @@ pub(crate) async fn start(
             return Err(invalid(moc_i18n::t!("core.swarm.paused")));
         }
         tx.state.view.goal = goal;
+        tx.state.view.summary.version += 1;
         tx.state.view.summary.phase = SwarmPhase::Running;
         tx.state.view.decisions.clear();
         tx.state.watch = Default::default();
@@ -88,7 +89,10 @@ pub(crate) async fn start(
     };
     tx.arm(op.capabilities.clone());
     tx.store.running.insert(root.clone());
-    tx.state.member_mut(COORDINATOR)?.status = SwarmStatus::Working;
+    let lead = tx.state.member_mut(COORDINATOR)?;
+    lead.status = SwarmStatus::Working;
+    lead.suspended = false;
+    lead.reason = None;
     tx.commit().await
 }
 
@@ -100,22 +104,17 @@ pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSu
     if summary.phase == SwarmPhase::Off || summary.root_id != sid {
         return (Some(summary), 0);
     }
-    let Ok(tx) = Tx::open(inner, sid).await else {
+    let Ok(mut tx) = Tx::open(inner, sid).await else {
         return (Some(summary), 0);
     };
+    tx.project_recovery();
     summary = tx.state.view.summary.clone();
-    let dormant = tx.store.live.is_none() && summary.phase == SwarmPhase::Running;
-    summary.paused |= dormant;
     let count = tx
         .state
         .view
         .members
         .iter()
-        .filter(|m| {
-            active(m)
-                && m.kind.is_some()
-                && (m.suspended || (dormant && m.status == SwarmStatus::Working))
-        })
+        .filter(|m| active(m) && m.kind.is_some() && m.suspended)
         .count() as u32;
     let recoverable = count.max(u32::from(
         summary.paused && summary.phase == SwarmPhase::Running,
@@ -271,12 +270,28 @@ pub(crate) async fn view(
             tx.state.view.error = Some(e.to_string());
         }
     }
-    if tx.store.live.is_none() && summary.phase == SwarmPhase::Running {
-        tx.state.view.summary.paused = true;
-    }
+    tx.project_recovery();
+    tx.state.view.recent = tx
+        .store
+        .posts
+        .iter()
+        .rev()
+        .take(3)
+        .map(|p| {
+            let m = &p.message;
+            moc_protocol::methods::SwarmEvidence {
+                seq: m.seq,
+                text: format!(
+                    "@{} · {}",
+                    m.author,
+                    m.text.chars().take(150).collect::<String>()
+                ),
+            }
+        })
+        .collect();
     drop(tx.store);
     for m in &mut tx.state.view.members {
-        if m.status == SwarmStatus::Working
+        if (m.status == SwarmStatus::Working || m.kind.is_none())
             && let Some(id) = &m.session_id
         {
             if let Some(rt) = inner.agents.lock().await.items.get(id) {
@@ -398,6 +413,19 @@ pub(crate) async fn control(
         || inner.shutdown.is_cancelled()
     {
         return Err(to_rpc(stale()));
+    }
+    if let SwarmAction::Batch {
+        names,
+        model,
+        resume,
+    } = &p.action
+    {
+        tx.batch(names, model.as_deref(), *resume, caps)
+            .await
+            .map_err(to_rpc)?;
+        tx.state.view.summary.version += 1;
+        tx.commit().await.map_err(to_rpc)?;
+        return view(inner, ctx, &p.session_id).await;
     }
     let exiting = matches!(p.action, SwarmAction::Off | SwarmAction::Cancel);
     if !exiting

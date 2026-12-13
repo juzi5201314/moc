@@ -16,6 +16,7 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { IconButton } from "@/components/common/icon-button";
 import { PlainLines } from "@/components/common/plain-lines";
+import { SwarmBreakdown } from "@/components/swarm/usage";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -511,6 +512,7 @@ export function UsageTab({
           />
         </div>
 
+        {data.swarm && <SwarmBreakdown usage={data.swarm} />}
         {data.models.length > 1 && (
           <div className="space-y-1.5 border-t border-border-subtle pt-2.5">
             <div className="flex items-center justify-between px-0.5 text-2xs text-text-tertiary">

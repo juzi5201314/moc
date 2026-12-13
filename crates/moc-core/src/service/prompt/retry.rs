@@ -154,11 +154,15 @@ pub(crate) fn turn_completed(entries: &[Entry]) -> bool {
     false
 }
 
-/// 重试只能剪失败轮；成员可能在此期间独立发布过新进展，不能让群指针倒退。
+/// 重试只能剪失败轮；保留已计费用量、后选模型和成员在此期间提交的新进展。
 fn trim_preserving_board(entries: &mut Vec<Entry>, start: usize) {
     let mut index = 0;
     entries.retain(|entry| {
-        let keep = index < start || matches!(entry, Entry::SwarmCommit { .. });
+        let keep = index < start
+            || matches!(
+                entry,
+                Entry::SwarmCommit { .. } | Entry::ModelChange { .. } | Entry::Usage { .. }
+            );
         index += 1;
         keep
     });
@@ -211,6 +215,7 @@ pub(super) async fn trim_failed_tail(
     while tail_start > 0 {
         match &entries[tail_start - 1] {
             Entry::Usage { .. }
+            | Entry::ModelChange { .. }
             | Entry::ChildTool { .. }
             | Entry::PtcState { .. }
             | Entry::SessionSuspend { .. }
@@ -260,6 +265,7 @@ pub(super) async fn trim_failed_tail(
         while assistant_idx > 0 {
             match &entries[assistant_idx - 1] {
                 Entry::Usage { .. }
+                | Entry::ModelChange { .. }
                 | Entry::ChildTool { .. }
                 | Entry::PtcState { .. }
                 | Entry::SessionSuspend { .. }

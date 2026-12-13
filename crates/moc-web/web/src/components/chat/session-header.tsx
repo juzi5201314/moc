@@ -10,7 +10,6 @@ import {
   LockIcon,
   Minimize2Icon,
   MoreHorizontalIcon,
-  NetworkIcon,
   PanelRightIcon,
   PencilIcon,
   RefreshCwIcon,
@@ -22,6 +21,7 @@ import {
 import { Fragment, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -83,16 +83,49 @@ export function SidebarReveal() {
 
 function SwarmButton({ sessionId }: { sessionId: string }) {
   const t = useT();
-  const visible = useTranscript((state) => Boolean(state.bySession[sessionId]?.swarm));
-  if (!visible) return null;
+  const swarm = useTranscript((state) => state.bySession[sessionId]?.swarm);
+  if (!swarm) return null;
+  const { phase, paused, pulse } = swarm;
+  const history = phase === "off";
+  const label = history ? t("sw.history") : t("sw.title");
+  const attention = paused || phase === "pending" || !!pulse?.interrupted;
+  let detail = t(`sw.${phase}`);
+  if (pulse?.interrupted) detail = t("sw.interruptions", { n: pulse.interrupted });
+  else if (paused) detail = t("sw.paused");
+  else if (phase === "running" && pulse?.members) {
+    detail = t("sw.working_count", { working: pulse.working, members: pulse.members });
+  }
+  const title = `${t("sw.open")} · ${label} · ${detail} · #${swarm.head}`;
+  const variant = {
+    off: "secondary",
+    complete: "success",
+    running: "brand",
+    pending: "warn",
+    planning: "brand",
+  } as const;
   return (
-    <IconButton
-      label={t("sw.open")}
-      size="sm"
-      onClick={() => usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false })}
-    >
-      <NetworkIcon />
-    </IconButton>
+    <Badge asChild variant={attention ? "warn" : variant[phase]}>
+      <button
+        type="button"
+        title={title}
+        aria-label={title}
+        className="mr-1 h-6 cursor-pointer tabular-nums hover:underline focus-visible:underline"
+        onClick={() =>
+          usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false })
+        }
+      >
+        {!history && (
+          <span aria-hidden className={cn(!!pulse?.working && "motion-safe:animate-pulse")}>
+            ⬢
+          </span>
+        )}
+        {label}
+        {!history && <span className="hidden @min-[26rem]/session:inline">· {detail}</span>}
+        {!history && !!pulse?.interrupted && (
+          <span className="@min-[26rem]/session:hidden">!{pulse.interrupted}</span>
+        )}
+      </button>
+    </Badge>
   );
 }
 export function InspectorToggle({ sessionId }: { sessionId: string }) {
@@ -238,7 +271,7 @@ export function SubagentFocusHeader({
   };
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 px-4">
+    <header className="@container/session flex h-12 shrink-0 items-center gap-2 px-4">
       <SidebarReveal />
 
       <nav
@@ -447,7 +480,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
   };
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 px-4">
+    <header className="@container/session flex h-12 shrink-0 items-center gap-2 px-4">
       <SidebarReveal />
 
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -496,7 +529,12 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
         )}
 
         {/* 目录与分支各自封顶宽度且不让位：空间不足时先截断标题，免得两枚 chip 被挤成「m…」。 */}
-        <div className="hidden shrink-0 items-center gap-2.5 text-xs text-muted-foreground md:flex">
+        <div
+          className={cn(
+            "hidden shrink-0 items-center gap-2.5 text-xs text-muted-foreground",
+            view.swarm ? "md:@min-[34rem]/session:flex" : "md:flex",
+          )}
+        >
           <span className="flex min-w-0 items-center gap-1" title={view.info.cwd}>
             <FolderIcon className="size-3.5 shrink-0" />
             <span className="max-w-[160px] truncate">{workspaceName(view.info.cwd)}</span>

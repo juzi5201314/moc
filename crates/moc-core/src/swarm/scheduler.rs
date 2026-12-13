@@ -2,19 +2,17 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use moc_protocol::methods::{
     AgentStatus, InputPart, OperationKind, PromptParams, SessionAutonomy,
     SessionModelOverflowAction, SwarmPhase, SwarmStatus,
 };
 
-use super::board::active;
 use super::journal::{Delivery, Tx};
 use super::{COORDINATOR, invalid, stale, supported};
 use crate::CoreError;
 use crate::service::CoreInner;
-use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
+use crate::service::operation::OperationContext;
 use crate::service::prompt::PromptRun;
 use crate::session::SessionRecord;
 
@@ -73,6 +71,8 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
         };
         // 切换模型落盘和名册展示必须一起提交，不能只更新子会话。
         changed |= m.next_model.is_some();
+        // 已写入的在途输入先续跑；并发到达的新投递仍留在邮箱，不能追加为重试输入。
+        let retry = matches!(delivery, Delivery::Retry) || tx.state.delivering.contains_key(&name);
         let text = match delivery {
             Delivery::Brief => super::roster::brief(m),
             Delivery::Task(text) => text,
@@ -83,18 +83,21 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
             Delivery::Job => "A background job finished. Inspect the job notification.".into(),
             Delivery::Retry => String::new(),
         };
-        let retry = text.is_empty();
         if let Err(e) = tx.switch_locked(&name, &record).await {
             let m = tx.state.member_mut(&name)?;
             m.suspended = true;
-            m.reason = Some(e.to_string());
+            m.reason = Some(crate::service::export::redact(&e.to_string()));
             changed = true;
             continue;
         }
         if name == COORDINATOR {
             let Ok(guard) = inner.operations.try_admit_main_internal(
                 id.clone(),
-                OperationKind::Prompt,
+                if retry {
+                    OperationKind::Retry
+                } else {
+                    OperationKind::Prompt
+                },
                 &inner.shutdown,
             ) else {
                 tx.defer(id.clone(), record, inner.operations.main_release(&id));
@@ -114,7 +117,11 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
                 guard,
                 PromptParams {
                     session_id: id,
-                    input: vec![InputPart::Text { text }],
+                    input: if retry {
+                        Vec::new()
+                    } else {
+                        vec![InputPart::Text { text }]
+                    },
                     mode: None,
                     agent_message: None,
                     goal_round: None,
@@ -122,7 +129,11 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
                 },
                 record,
                 lock,
-                PromptRun::SwarmWake,
+                if retry {
+                    PromptRun::SwarmRetry
+                } else {
+                    PromptRun::SwarmWake
+                },
             )
             .await;
         } else {
@@ -139,7 +150,7 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
                 }
                 let m = tx.state.member_mut(&name)?;
                 m.suspended = true;
-                m.reason = Some(e.to_string());
+                m.reason = Some(crate::service::export::redact(&e.to_string()));
                 changed = true;
             }
         }
@@ -208,22 +219,20 @@ impl Tx {
             .sessions
             .ensure_write_lease(id, record, &caps.frontend)
             .await?;
-        let outcome = crate::service::model::switch(
+        // 群锁下只落盘换模；必要的压缩由下轮提示在锁外处理，不能因换模本身向上游付费。
+        crate::service::model::switch(
             &self.inner,
             caps,
             &self.inner.shutdown,
             id,
             &model,
-            SessionModelOverflowAction::Compact,
+            SessionModelOverflowAction::Switch,
             false,
         )
         .await?;
         let m = self.state.member_mut(name)?;
         m.model = model.selector;
         m.next_model = None;
-        if let Some(error) = outcome.compaction_error {
-            m.reason = Some(error);
-        }
         Ok(())
     }
 }
@@ -249,7 +258,7 @@ pub(crate) async fn begin(
         {
             (id.clone(), COORDINATOR.into(), c.summary.swarm_id.clone())
         } else {
-            return if run == PromptRun::SwarmWake {
+            return if matches!(run, PromptRun::SwarmWake | PromptRun::SwarmRetry) {
                 Err(stale())
             } else {
                 Ok(())
@@ -272,7 +281,7 @@ pub(crate) async fn begin(
     {
         return Err(invalid(moc_i18n::t!("core.swarm.paused")));
     }
-    if run == PromptRun::SwarmWake
+    if matches!(run, PromptRun::SwarmWake | PromptRun::SwarmRetry)
         && (!tx.store.running.contains(id) || !tx.state.mail.contains_key(&actor))
     {
         return Err(stale());
@@ -295,7 +304,8 @@ pub(crate) async fn begin(
         tx.state
             .delivering
             .insert(actor.clone(), (before, delivery));
-    } else if run == PromptRun::Retry && matches!(tx.state.mail.get(&actor), Some(Delivery::Retry))
+    } else if matches!(run, PromptRun::Retry | PromptRun::SwarmRetry)
+        && matches!(tx.state.mail.get(&actor), Some(Delivery::Retry))
     {
         tx.state.mail.remove(&actor);
     }
@@ -311,9 +321,13 @@ pub(super) fn stats(
     m: &mut moc_protocol::methods::SwarmMember,
     state: &crate::session::state::SessionState,
 ) {
-    m.steps = state.model_usage.values().map(|u| u.calls).sum();
-    m.tokens = state
-        .model_usage
+    let usage = if m.kind.is_none() {
+        &state.swarm_usage
+    } else {
+        &state.model_usage
+    };
+    m.steps = usage.values().map(|u| u.calls).sum();
+    m.tokens = usage
         .values()
         .map(|u| u64::from(u.usage.input_tokens) + u64::from(u.usage.output_tokens))
         .sum();
@@ -323,6 +337,7 @@ pub(crate) async fn after_root(
     inner: &Arc<CoreInner>,
     op: &OperationContext,
     normal: bool,
+    interrupted: bool,
     error: Option<String>,
 ) -> Result<(), CoreError> {
     let root = &op.session_id;
@@ -337,21 +352,29 @@ pub(crate) async fn after_root(
     } else {
         SwarmStatus::Stopped
     };
-    m.suspended = paused && !normal;
+    m.suspended = (paused || interrupted) && !normal;
     m.reason = error.as_deref().map(crate::service::export::redact);
     let unattended = {
         let state = tx.record.state.lock().await;
         stats(m, &state);
+        if interrupted && m.reason.is_none() {
+            m.reason = state
+                .last_suspend
+                .as_ref()
+                .and_then(|s| s.detail.as_deref())
+                .map(crate::service::export::redact);
+        }
         state.session.autonomy == SessionAutonomy::Unattended
     };
-    if !paused || normal {
+    if !m.suspended || tx.state.view.summary.phase == SwarmPhase::Pending {
         tx.state.delivering.remove(COORDINATOR);
     }
     if tx.state.view.summary.phase == SwarmPhase::Pending {
         // 提交后只需人工处理草案，即便取消恰好发生在工具收尾窗口也不能卡死为待恢复。
+        tx.state.member_mut(COORDINATOR)?.suspended = false;
         tx.state.view.summary.paused = false;
     }
-    if !normal && !paused {
+    if !normal && !paused && !interrupted {
         tx.state.mail.remove(COORDINATOR);
     }
     let submitted = tx.store.submitted_by.take().as_deref() == Some(&op.operation_id);
@@ -429,34 +452,27 @@ pub(crate) async fn after_child(
     let state = record.state.lock().await;
     stats(m, &state);
     m.activity = None;
-    m.suspended = status == AgentStatus::Suspended;
+    m.suspended = matches!(status, AgentStatus::Suspended | AgentStatus::Failed);
     m.status = if matches!(status, AgentStatus::Stopped | AgentStatus::Failed) {
         SwarmStatus::Stopped
     } else {
         SwarmStatus::Waiting
     };
-    m.reason = if m.suspended {
+    m.reason = if status == AgentStatus::Suspended {
         state
             .last_suspend
             .as_ref()
             .and_then(|s| s.detail.as_deref().map(crate::service::export::redact))
-            .or(reason)
+            .or_else(|| reason.as_deref().map(crate::service::export::redact))
     } else if m.status == SwarmStatus::Stopped {
         reason.as_deref().map(crate::service::export::redact)
     } else {
         None
     };
     drop(state);
-    if m.status == SwarmStatus::Stopped {
+    if status == AgentStatus::Stopped {
         tx.state.mail.remove(actor);
         tx.state.delivering.remove(actor);
-        if status == AgentStatus::Failed && tx.state.view.summary.phase == SwarmPhase::Running {
-            tx.state.mail.entry(COORDINATOR.into()).or_insert_with(|| {
-                Delivery::Task(format!(
-                    "@{actor} stopped with an error. Check swarm status before reassigning work."
-                ))
-            });
-        }
     } else if !m.suspended {
         if tx.state.view.summary.phase == SwarmPhase::Running
             && inner.runtime(id).await.jobs.wants_wake()
@@ -554,80 +570,10 @@ pub(crate) async fn pause(inner: &Arc<CoreInner>, root: &str) -> Result<(), Core
     if tx.state.view.summary.phase == SwarmPhase::Running || !tx.store.running.is_empty() {
         tx.store.submitted_by = None;
         tx.state.view.summary.paused = tx.state.view.summary.phase != SwarmPhase::Pending;
-        for m in tx.state.view.members.iter_mut().filter(|m| active(m)) {
-            if m.status == SwarmStatus::Working {
-                m.suspended = true;
-            }
-        }
+        tx.project_recovery();
         tx.commit().await?;
     } else {
         tx.store.disarm();
     }
     Ok(())
-}
-
-/// 统一恢复只唤醒真正中断的工作；已停驻的成员仍在等待，绝不重发首批简报。
-pub(crate) async fn resume(
-    inner: &Arc<CoreInner>,
-    root: &str,
-    caps: &ClientCapabilitySnapshot,
-) -> Result<usize, CoreError> {
-    if !supported(&caps.frontend) {
-        return Ok(0);
-    }
-    let record = inner.sessions.get(root).await?;
-    if record
-        .state
-        .lock()
-        .await
-        .swarm
-        .as_ref()
-        .is_none_or(|c| c.summary.phase == SwarmPhase::Off)
-    {
-        return Ok(0);
-    }
-    let mut tx = Tx::open(inner, root).await?;
-    let restarted = tx.store.live.is_none();
-    let was_paused = tx.state.view.summary.paused
-        || (restarted && tx.state.view.summary.phase == SwarmPhase::Running);
-    tx.arm(caps.clone());
-    tx.state.view.summary.paused = false;
-    tx.store.submitted_by = None;
-    let mut count = 0;
-    for m in &mut tx.state.view.members {
-        if !active(m) || m.status == SwarmStatus::Stopped {
-            continue;
-        }
-        if m.suspended || (restarted && m.status == SwarmStatus::Working) {
-            if let Some((before, delivery)) = tx.state.delivering.remove(&m.name) {
-                let record = inner
-                    .sessions
-                    .get(m.session_id.as_deref().ok_or_else(stale)?)
-                    .await?;
-                if record.state.lock().await.transcript.len() == before {
-                    tx.state.mail.insert(m.name.clone(), delivery);
-                }
-            }
-            m.suspended = false;
-            if m.kind.is_some() {
-                let provider = m.model.split('/').next().unwrap_or_default();
-                let gate = inner.provider_gate(provider);
-                gate.clear_quota_block();
-                gate.enable_burst_pacing(Duration::from_secs(10));
-                tx.state
-                    .mail
-                    .entry(m.name.clone())
-                    .or_insert(Delivery::Retry);
-                count += 1;
-            }
-        }
-    }
-    if was_paused || count != 0 || !tx.state.mail.is_empty() {
-        if tx.state.view.summary.phase == SwarmPhase::Running {
-            tx.start_monitor();
-        }
-        tx.commit().await?;
-        return Ok(count.max(1));
-    }
-    Ok(0)
 }

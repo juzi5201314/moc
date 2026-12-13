@@ -10,13 +10,15 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/lib/i18n";
 import type { SwarmBoard, SwarmMessage } from "@/protocol/types";
-import { retrySession } from "@/store/actions";
 import { type BoardProps, errorText, isWorker, queryBoard, useBoard, useHistory } from "./data";
+import { LiveHive } from "./live-hive";
 import { CitedText, Messages, Screenshot } from "./messages";
+import { Recovery } from "./recovery";
 import { MemberStatus, Roster } from "./roster";
+import { UsagePage } from "./usage";
 
 const Replay = lazy(() => import("./replay"));
-const views = ["overview", "messages", "members", "graph", "raw"] as const;
+const views = ["overview", "messages", "members", "graph", "usage", "raw"] as const;
 type Page = (typeof views)[number];
 
 function Raw({ board }: { board: SwarmBoard }) {
@@ -230,7 +232,7 @@ function Narrator({ board, commit, readOnly, busy, jump }: BoardProps) {
   );
 }
 
-function Overview(props: BoardProps) {
+function Overview(props: BoardProps & { usage: () => void }) {
   const { board, jump } = props;
   const t = useT();
   const workers = board.members.filter(isWorker);
@@ -246,6 +248,7 @@ function Overview(props: BoardProps) {
   const coordinator = board.members[0];
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3 text-ui [overflow-wrap:anywhere]">
+      <LiveHive board={board} jump={jump} usage={props.usage} />
       <section className="flex flex-col gap-1.5">
         <h3 className="text-xs font-medium text-muted-foreground">{t("sw.goal")}</h3>
         <p className="whitespace-pre-wrap leading-relaxed">
@@ -315,7 +318,7 @@ function Overview(props: BoardProps) {
           ))}
         </section>
       )}
-      <Timeline board={board} jump={jump} />
+      {board.summary.head > 0 && <Timeline board={board} jump={jump} />}
       {board.summary.phase !== "planning" && board.summary.phase !== "pending" && (
         <Narrator {...props} />
       )}
@@ -333,7 +336,14 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
     setPage("messages");
   }, []);
   const props = { board, readOnly: readOnly || summary.paused, busy, commit, jump };
-  const recoverable = summary.paused || board.members.some((m) => m.kind && m.suspended);
+  const [managing, setManaging] = useState(false);
+  const interrupted = board.members.filter((m) => m.suspended && m.status !== "killed").length;
+  const recoverable = summary.paused || interrupted > 0;
+  const canManage =
+    !readOnly &&
+    summary.phase !== "pending" &&
+    (recoverable || board.members.some((m) => m.kind && m.session_id && m.status !== "killed"));
+  const showManager = managing && canManage;
   return (
     <>
       <header className="flex shrink-0 flex-col gap-2 px-3 pt-3 pb-1">
@@ -341,7 +351,9 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
           {summary.title}
         </h2>
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-          <Badge variant="secondary">
+          <Badge
+            variant={recoverable ? "warn" : summary.phase === "running" ? "brand" : "secondary"}
+          >
             {t(summary.paused ? "sw.paused" : `sw.${summary.phase}`)}
           </Badge>
           {summary.automatic && (
@@ -354,13 +366,15 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
           <span className="ml-auto text-2xs tabular-nums text-text-tertiary">
             {t("sw.revision", { version: summary.version })} · #{summary.head}
           </span>
-          {recoverable && !readOnly && (
+          {canManage && !showManager && (
             <Button
-              variant="secondary"
+              variant={recoverable ? "success" : "secondary"}
               size="xs"
-              onClick={() => void retrySession(summary.root_id)}
+              disabled={busy}
+              onClick={() => setManaging(true)}
             >
-              {t("sw.resume")}
+              {t(recoverable ? "sw.resume" : "sw.manage")}
+              {interrupted > 0 && ` · ${interrupted}`}
             </Button>
           )}
         </div>
@@ -369,23 +383,32 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
             <AlertDescription>{board.error}</AlertDescription>
           </Alert>
         )}
-        <SegmentedControl
-          size="xs"
-          value={page}
-          options={views.map((value) => ({ value, label: t(`sw.${value}`) }))}
-          onChange={setPage}
-          ariaLabel={t("sw.title")}
-        />
+        {!showManager && (
+          <SegmentedControl
+            size="xs"
+            value={page}
+            options={views.map((value) => ({ value, label: t(`sw.${value}`) }))}
+            onChange={setPage}
+            ariaLabel={t("sw.title")}
+          />
+        )}
       </header>
-      {page === "overview" && <Overview {...props} />}
-      {page === "members" && <Roster {...props} />}
-      {page === "messages" && <Messages board={board} jump={jump} target={target} />}
-      {page === "graph" && (
-        <Suspense fallback={null}>
-          <Replay board={board} />
-        </Suspense>
+      {showManager ? (
+        <Recovery board={board} busy={busy} commit={commit} close={() => setManaging(false)} />
+      ) : (
+        <>
+          {page === "overview" && <Overview {...props} usage={() => setPage("usage")} />}
+          {page === "members" && <Roster {...props} />}
+          {page === "messages" && <Messages board={board} jump={jump} target={target} />}
+          {page === "graph" && (
+            <Suspense fallback={null}>
+              <Replay board={board} />
+            </Suspense>
+          )}
+          {page === "usage" && <UsagePage board={board} />}
+          {page === "raw" && <Raw board={board} />}
+        </>
       )}
-      {page === "raw" && <Raw board={board} />}
     </>
   );
 }

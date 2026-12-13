@@ -208,6 +208,8 @@ pub struct SessionState {
     /// 最近一次有效主对话响应建立的上游上下文锚点；失效边界触发时清空。
     pub anchor: Option<ContextAnchor>,
     pub model_usage: BTreeMap<String, ModelUsage>,
+    /// 只记协调者在当前群存续期间的调用；按日志顺序回放，退出冻结，新群重新累计。
+    pub(crate) swarm_usage: BTreeMap<String, ModelUsage>,
     /// 工具执行耗时之和（毫秒）；手动 bash 与嵌套子调用不计入。
     pub tool_ms: u64,
     /// CLM 实验模式当前的工作上下文；原始 transcript 始终保留。
@@ -359,6 +361,7 @@ impl SessionState {
             job_sequence: 0,
             anchor: None,
             model_usage: BTreeMap::new(),
+            swarm_usage: BTreeMap::new(),
             tool_ms: 0,
             summary: None,
             summary_model: None,
@@ -562,6 +565,7 @@ impl SessionState {
                 self.last_yield = None;
                 self.pending_sidekick = None;
                 self.swarm = None;
+                self.swarm_usage.clear();
                 self.pending_agent_result_notices.clear();
             }
             Entry::ReasoningBoundary { .. } => {
@@ -608,6 +612,13 @@ impl SessionState {
             Entry::WorkflowActivated { .. } => {}
             Entry::SwarmCommit { commit, .. } => {
                 if commit.summary.root_id == self.session.id {
+                    if self
+                        .swarm
+                        .as_ref()
+                        .is_none_or(|prior| prior.summary.swarm_id != commit.summary.swarm_id)
+                    {
+                        self.swarm_usage.clear();
+                    }
                     self.swarm = Some(commit.clone());
                 }
             }
@@ -752,19 +763,27 @@ impl SessionState {
                 ttft_ms,
                 ..
             } => {
-                let model_usage = self.model_usage.entry(model.clone()).or_default();
-                model_usage.calls = model_usage.calls.saturating_add(1);
-                add_usage(&mut model_usage.usage, *usage);
-                model_usage.active_ms = model_usage.active_ms.saturating_add(*active_ms);
-                // 只有看到过首 token 的请求才能拆分网络等待与生成耗时；失败请求与
-                // 非流式请求（压缩摘要）没有首 token，只计入总用时。
-                if let Some(ttft_ms) = *ttft_ms {
-                    let ttft_ms = ttft_ms.min(*active_ms);
-                    model_usage.ttft_ms = model_usage.ttft_ms.saturating_add(ttft_ms);
-                    model_usage.ttft_calls = model_usage.ttft_calls.saturating_add(1);
-                    model_usage.gen_ms = model_usage
-                        .gen_ms
-                        .saturating_add(active_ms.saturating_sub(ttft_ms));
+                // 只有流式请求上报首 token，失败请求和压缩摘要只计总时间。
+                let first = ttft_ms.map(|ms| ms.min(*active_ms));
+                let request = ModelUsage {
+                    calls: 1,
+                    usage: *usage,
+                    active_ms: *active_ms,
+                    ttft_ms: first.unwrap_or_default(),
+                    ttft_calls: u64::from(first.is_some()),
+                    gen_ms: first.map_or(0, |ms| active_ms - ms),
+                };
+                self.model_usage
+                    .entry(model.clone())
+                    .or_default()
+                    .merge(&request);
+                if self.swarm.as_ref().is_some_and(|commit| {
+                    commit.summary.phase != moc_protocol::methods::SwarmPhase::Off
+                }) {
+                    self.swarm_usage
+                        .entry(model.clone())
+                        .or_default()
+                        .merge(&request);
                 }
                 // 兼容旧日志（无 `context_anchor` 字段）：仅当紧邻前一条是未带锚点的
                 // 主对话成功响应且模型一致时，才用紧随其后的 `Entry::Usage` 恢复锚点，

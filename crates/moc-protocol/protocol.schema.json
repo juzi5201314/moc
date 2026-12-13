@@ -11575,6 +11575,17 @@
           },
           "type": "array"
         },
+        "swarm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwarmUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "根会话当前蜂群明细，包含已经移除的成员，不重复计入 total。"
+        },
         "tool_ms": {
           "default": 0,
           "description": "工具执行耗时之和，单位为毫秒；手动 bash 与嵌套子调用不计入。",
@@ -12062,6 +12073,37 @@
         },
         {
           "additionalProperties": false,
+          "description": "精确成员名，不展开组名。先整批登记下轮模型，再仅恢复选中的中断工作。",
+          "properties": {
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "names": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "resume": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "batch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "names",
+            "resume"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "$ref": "#/$defs/SwarmKind"
@@ -12220,6 +12262,13 @@
         },
         "preferences": {
           "type": "string"
+        },
+        "recent": {
+          "description": "只读投影的最近几条消息摘要，不参与已读游标。",
+          "items": {
+            "$ref": "#/$defs/SwarmEvidence"
+          },
+          "type": "array"
         },
         "summary": {
           "$ref": "#/$defs/SwarmSummary"
@@ -12391,6 +12440,10 @@
             "null"
           ]
         },
+        "queued": {
+          "default": false,
+          "type": "boolean"
+        },
         "reason": {
           "type": [
             "string",
@@ -12462,6 +12515,29 @@
         "processed",
         "waiting_since",
         "mentions_only"
+      ],
+      "type": "object"
+    },
+    "SwarmMemberUsage": {
+      "properties": {
+        "models": {
+          "description": "按实际计费模型分开，换模前的请求仍按原价计算。",
+          "items": {
+            "$ref": "#/$defs/ModelUsageSummary"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "total": {
+          "$ref": "#/$defs/ModelUsageSummary"
+        }
+      },
+      "required": [
+        "name",
+        "total",
+        "models"
       ],
       "type": "object"
     },
@@ -12684,6 +12760,38 @@
       ],
       "type": "string"
     },
+    "SwarmPulse": {
+      "description": "随会话通知一起下发；关闭看板时不需要再拉名册。人数包含协调者和辅助成员。",
+      "properties": {
+        "interrupted": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "members": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "members",
+        "working",
+        "queued",
+        "interrupted"
+      ],
+      "type": "object"
+    },
     "SwarmReplay": {
       "additionalProperties": false,
       "properties": {
@@ -12759,6 +12867,15 @@
         "phase": {
           "$ref": "#/$defs/SwarmPhase"
         },
+        "pulse": {
+          "$ref": "#/$defs/SwarmPulse",
+          "default": {
+            "interrupted": 0,
+            "members": 0,
+            "queued": 0,
+            "working": 0
+          }
+        },
         "revision": {
           "format": "uint64",
           "minimum": 0,
@@ -12789,6 +12906,29 @@
         "head",
         "paused",
         "automatic"
+      ],
+      "type": "object"
+    },
+    "SwarmUsage": {
+      "description": "本群的会话用量子集，不与整棵会话树的合计相加。",
+      "properties": {
+        "members": {
+          "items": {
+            "$ref": "#/$defs/SwarmMemberUsage"
+          },
+          "type": "array"
+        },
+        "swarm_id": {
+          "type": "string"
+        },
+        "total": {
+          "$ref": "#/$defs/ModelUsageSummary"
+        }
+      },
+      "required": [
+        "swarm_id",
+        "total",
+        "members"
       ],
       "type": "object"
     },

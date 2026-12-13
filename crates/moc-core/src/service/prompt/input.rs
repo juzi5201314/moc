@@ -98,7 +98,7 @@ pub(super) async fn prepare(
             super::request::grant_referenced_files(&message, &runtime.sandbox_grants);
             Some(message)
         }
-        PromptRun::Retry => {
+        PromptRun::Retry | PromptRun::SwarmRetry => {
             if !state_snapshot.has_history {
                 return Err(crate::service::invalid_params(
                     moc_i18n::t!("core.err.retry_no_context").into_owned(),
@@ -145,13 +145,17 @@ pub(super) async fn prepare(
                     )));
             }
             // 在重放等待或请求模型前唤醒挂起子代理；每个子代理在自己的提示入口继续恢复后代。
-            let mut resumed = crate::agents::resume_suspended_descendants(
-                Arc::clone(inner),
-                op.capabilities.clone(),
-                params.session_id.clone(),
-            )
-            .await
-            .map_err(to_rpc)?;
+            let mut resumed = if run == PromptRun::SwarmRetry {
+                Vec::new()
+            } else {
+                crate::agents::resume_suspended_descendants(
+                    Arc::clone(inner),
+                    op.capabilities.clone(),
+                    params.session_id.clone(),
+                )
+                .await
+                .map_err(to_rpc)?
+            };
             // 自动收回会直接提交报告，不要再用过期的「仍在运行」提醒诱导重复等待。
             if let Some(id) = &record.state.lock().await.pending_sidekick {
                 resumed.retain(|agent| agent.id != *id);

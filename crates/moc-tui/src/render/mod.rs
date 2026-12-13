@@ -292,6 +292,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, view: &mut ScrollbackView) {
                 app.usage_area,
                 app.context_area,
                 app.header_back_area,
+                app.swarm.badge_area,
                 app.jump_bottom_area,
             ] {
                 if !area.is_empty() && area.contains(position) {

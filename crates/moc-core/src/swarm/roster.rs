@@ -51,6 +51,7 @@ fn member(name: String, kind: Option<SwarmKind>, model: String) -> SwarmMember {
         status: SwarmStatus::Waiting,
         reason: None,
         suspended: false,
+        queued: false,
         activity: None,
         steps: 0,
         tokens: 0,
@@ -77,6 +78,7 @@ impl State {
             phase: SwarmPhase::Planning,
             paused: false,
             automatic: false,
+            pulse: Default::default(),
         };
         Self {
             view: SwarmBoard {
@@ -90,6 +92,7 @@ impl State {
                 models: BTreeMap::new(),
                 warnings: Vec::new(),
                 decisions: Vec::new(),
+                recent: Vec::new(),
                 max_members: limit,
                 preferences,
                 feedback: String::new(),
@@ -338,7 +341,7 @@ impl State {
     }
 }
 
-fn resolve(config: &ResolvedConfig, selector: &str) -> Result<String, CoreError> {
+pub(super) fn resolve(config: &ResolvedConfig, selector: &str) -> Result<String, CoreError> {
     let resolved = config.resolve_model(selector)?;
     if resolved.fusion.is_some() || resolved.image_gen {
         return Err(invalid(moc_i18n::t!("core.swarm.invalid_model")));

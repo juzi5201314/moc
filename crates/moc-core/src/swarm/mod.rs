@@ -4,6 +4,7 @@ mod api;
 mod board;
 mod journal;
 mod monitor;
+mod recovery;
 mod replay;
 mod roster;
 mod scheduler;
@@ -22,8 +23,8 @@ pub(crate) use api::{
     reject_control, start, summary, view,
 };
 pub(crate) use journal::{Commit, Store};
-pub(crate) use scheduler::kick;
-pub(crate) use scheduler::{after_child, after_root, begin, job_done, pause, resume, stop_runtime};
+pub(crate) use recovery::resume;
+pub(crate) use scheduler::{after_child, after_root, begin, job_done, kick, pause, stop_runtime};
 pub(crate) use tools::{BoardTool, NAMES as TOOLS};
 
 pub(crate) fn is_member(session: &moc_protocol::methods::SessionInfo) -> bool {
@@ -36,7 +37,7 @@ pub(crate) fn is_member_preset(preset: Option<&str>) -> bool {
         .is_some_and(|s| SwarmKind::ALL.iter().any(|k| k.key() == s))
 }
 
-const COORDINATOR: &str = "coordinator";
+pub(crate) const COORDINATOR: &str = "coordinator";
 const MAIN: &str = "main";
 
 pub(crate) fn supported(frontend: &str) -> bool {

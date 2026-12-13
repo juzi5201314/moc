@@ -767,10 +767,230 @@ async fn quota_rejection_keeps_the_brief_and_waits_for_explicit_recovery() {
     assert_eq!(blocked.members[1].session_id, ready.members[1].session_id);
     assert_eq!(ready.members[1].model, "test/replacement:off");
     assert!(!ready.members[1].suspended);
+    assert!(
+        h.client
+            .call::<SessionRetry>(SessionRetryParams {
+                session_id: id.clone()
+            })
+            .await
+            .is_err()
+    );
+    let idle = board(&h, &id).await;
+    assert_eq!(
+        idle.summary.pulse.interrupted, 0,
+        "拒绝空重试不应把协调者标记为失败"
+    );
+    assert_eq!(idle.members[0].status, ready.members[0].status);
     assert_eq!(calls.load(Ordering::SeqCst), 5);
     h.close().await;
 }
 
+#[tokio::test]
+async fn batch_recovery_is_scoped_durable_and_accounts_for_actual_models() {
+    let upstream = MockServer::start().await;
+    let lead = AtomicUsize::new(0);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let wrote = AtomicUsize::new(0);
+    let log = requests.clone();
+    mount_router(&upstream, move |body| {
+        let model = body["model"].as_str().unwrap();
+        log.lock().push(model.to_owned());
+        match model {
+            "gpt-test" => match lead.fetch_add(1, Ordering::SeqCst) {
+                0 => text_response("before swarm"),
+                1 => add("author", "execute"),
+                2 => add("reader", "review"),
+                3 => add("parked", "verify"),
+                4 => call("submit", "swarm", json!({"action":"submit"})),
+                _ => text_response("unexpected"),
+            },
+            "park" => call("wait", "swarm_wait", json!({})),
+            "writer" if wrote.fetch_add(1, Ordering::SeqCst) == 0 => {
+                call("checkpoint", "post_message", json!({"text":"phase-one-evidence"}))
+            }
+            "writer" => ResponseTemplate::new(400).set_body_json(json!({"error":{"message":"model retired"}})),
+            "backup" => {
+                let messages = body["messages"].to_string();
+                assert_eq!(messages.matches(" assignment").count(), 1, "只沿用原简报");
+                if messages.contains("author assignment") {
+                    assert!(messages.contains("phase-one-evidence"), "保留已完成的工具调用");
+                    assert!(body["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool"), "保留工具结果");
+                }
+                ResponseTemplate::new(200).set_body_raw(
+                    "data: {\"id\":\"response\",\"model\":\"backup\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3,\"total_tokens\":13}}\n\ndata: [DONE]\n\n",
+                    "text/event-stream",
+                )
+            }
+            _ => ResponseTemplate::new(429).set_body_json(json!({"error":{
+                "code":"insufficient_quota", "message":"quota exceeded"
+            }})),
+        }
+    }).await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), &format!(
+        "[providers.test.models.park]\n[providers.test.models.backup]\n[providers.test.models.writer]\n\
+         [providers.old]\napi='openai_chat'\nbase_url='{}/v1'\nretry={{max_attempts=1}}\n\
+         [providers.old.models.failed]\n[swarm.models]\nexecute='test/writer:off'\nreview='old/failed:off'\nverify='test/park:off'",
+        upstream.uri(),
+    )).await;
+    let id = h.session(SessionEngine::Standard).await;
+    h.prompt(&id, "普通对话").await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let draft = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&draft, SwarmAction::Approve))
+        .await
+        .unwrap();
+    let blocked = wait_for(&h, &id, |b| {
+        b.summary.pulse.interrupted == 2
+            && b.members[3].steps > 0
+            && b.summary.pulse.working == 0
+            && b.summary.pulse.queued == 0
+    })
+    .await;
+    let h = h.restart_for("tui").await;
+    support::attach_control(&h.client, &id).await;
+    let paused = board(&h, &id).await;
+    let before = requests.lock().len();
+    let batch = |names: &[&str], resume| SwarmAction::Batch {
+        names: names.iter().map(|n| n.to_string()).collect(),
+        model: Some("test/backup:off".into()),
+        resume,
+    };
+    assert!(
+        h.client
+            .call::<SwarmControl>(control(&paused, batch(&["author", "missing"], true)))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        board(&h, &id).await,
+        paused,
+        "整批校验，失败不能部分切模或开工"
+    );
+    let staged = h
+        .client
+        .call::<SwarmControl>(control(
+            &paused,
+            batch(&["author", "reader", "parked"], false),
+        ))
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    assert!(staged.summary.paused);
+    assert_eq!(requests.lock().len(), before);
+    let first = control(&staged, batch(&["author"], true));
+    h.client.call::<SwarmControl>(first.clone()).await.unwrap();
+    assert!(h.client.call::<SwarmControl>(first).await.is_err());
+    let partial = wait_for(&h, &id, |b| {
+        b.members[1].tokens == 13 && b.summary.pulse.working == 0
+    })
+    .await;
+    assert!(partial.members[2].suspended);
+    assert_eq!(partial.summary.pulse.interrupted, 1);
+    h.client
+        .call::<SwarmControl>(control(
+            &partial,
+            SwarmAction::Batch {
+                names: vec!["reader".into()],
+                model: None,
+                resume: true,
+            },
+        ))
+        .await
+        .unwrap();
+    let done = wait_for(&h, &id, |b| {
+        b.members[2].tokens == 13 && b.summary.pulse.working == 0
+    })
+    .await;
+    assert_eq!(&requests.lock()[before..], ["backup", "backup"]);
+    assert_eq!(done.summary.head, blocked.summary.head);
+    assert_eq!(done.members[1].posts, 1, "恢复不能重复发帖");
+    assert!(
+        done.recent
+            .iter()
+            .any(|item| item.text.contains("phase-one-evidence"))
+    );
+    for (old, new) in blocked.members.iter().zip(&done.members) {
+        assert_eq!(
+            (&old.session_id, old.processed),
+            (&new.session_id, new.processed)
+        );
+    }
+    assert_eq!(
+        done.members[3].next_model.as_deref(),
+        Some("test/backup:off")
+    );
+    let usage = h
+        .client
+        .call::<SessionUsage>(SessionUsageParams { session_id: id })
+        .await
+        .unwrap();
+    let swarm = usage.swarm.unwrap();
+    assert_eq!(swarm.members.len(), 4);
+    assert_eq!(
+        swarm.total.calls + 1,
+        usage.total.calls,
+        "开群前的对话不计入本群"
+    );
+    assert_eq!(
+        (swarm.total.input_tokens, swarm.total.output_tokens),
+        (20, 6)
+    );
+    assert_eq!(
+        swarm.total.calls,
+        swarm.members.iter().map(|m| m.total.calls).sum::<u64>()
+    );
+    assert!(swarm.members.iter().any(|m| m.models.len() == 2));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn planning_failure_recovers_coordinator_without_resubmitting_the_task() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    mount_router(&upstream, move |body| {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => ResponseTemplate::new(400)
+                .set_body_json(json!({"error":{"message":"Model retired"}})),
+            1 => {
+                assert_eq!(body["model"], "backup");
+                assert_eq!(
+                    body["messages"]
+                        .to_string()
+                        .matches("修复解析器并独立验收")
+                        .count(),
+                    1
+                );
+                add("worker", "execute")
+            }
+            2 => call("submit", "swarm", json!({"action":"submit"})),
+            _ => text_response("unexpected"),
+        }
+    })
+    .await;
+    let h = Harness::for_frontend("tui", &upstream.uri(), "[providers.test.models.backup]").await;
+    let id = h.session(SessionEngine::Standard).await;
+    let _ = h.client.call::<SwarmStart>(task(&id)).await;
+    let failed = board(&h, &id).await;
+    assert_eq!(failed.summary.pulse.interrupted, 1);
+    let action = control(
+        &failed,
+        SwarmAction::Batch {
+            names: vec!["coordinator".into()],
+            model: Some("test/backup:off".into()),
+            resume: true,
+        },
+    );
+    h.client.call::<SwarmControl>(action).await.unwrap();
+    let draft = wait_for(&h, &id, |b| b.summary.phase == SwarmPhase::Pending).await;
+    assert_eq!(draft.summary.swarm_id, failed.summary.swarm_id);
+    assert_eq!(draft.summary.pulse.interrupted, 0);
+    assert!(draft.members[1].session_id.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    h.close().await;
+}
 #[cfg(unix)]
 #[tokio::test]
 async fn parked_member_wakes_once_for_its_own_background_job() {

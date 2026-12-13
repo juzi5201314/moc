@@ -38,12 +38,21 @@ function Picker({
   );
 }
 
-export function MemberStatus({ member: m }: { member: SwarmMember }) {
+export function memberState(m: SwarmMember) {
+  if (m.status === "killed") return "killed";
+  if (m.suspended) return "interrupted";
+  if (m.reason === "waiting_for_user" || m.proposed_model) return "user";
+  if (m.queued) return "queued";
+  return m.status;
+}
+
+export function MemberStatus({ member }: { member: SwarmMember }) {
   const t = useT();
-  const waiting = m.reason === "waiting_for_user" || m.proposed_model;
+  const state = memberState(member);
+  const highlight = state === "interrupted" || state === "user";
   return (
-    <Badge variant={m.reason && !waiting ? "destructive" : "secondary"}>
-      {t(waiting ? "sw.user" : m.suspended ? "sw.paused" : `sw.${m.status}`)}
+    <Badge variant={highlight ? "warn" : state === "working" ? "brand" : "secondary"}>
+      {t(`sw.${state}`)}
     </Badge>
   );
 }

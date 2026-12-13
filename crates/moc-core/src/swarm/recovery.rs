@@ -1,0 +1,230 @@
+//! 看板续跑与 `/retry` 共用同一份持久邮箱。换模只登记意图，投递时才切换会话模型。
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use moc_protocol::methods::{SwarmKind, SwarmPhase, SwarmPulse, SwarmStatus};
+
+use super::board::active;
+use super::journal::{Delivery, State, Tx};
+use super::{COORDINATOR, roster, stale, supported};
+use crate::CoreError;
+use crate::service::CoreInner;
+use crate::service::operation::ClientCapabilitySnapshot;
+
+impl State {
+    /// 从同一版名册和邮箱计算互斥状态，避免关着看板时也得不断拉取全部简报。
+    pub fn refresh_pulse(&mut self) {
+        let mut pulse = SwarmPulse::default();
+        let phase = self.view.summary.phase;
+        for m in &mut self.view.members {
+            m.queued = false;
+            if !active(m) || m.session_id.is_none() || phase == SwarmPhase::Off {
+                continue;
+            }
+            pulse.members += 1;
+            // 已验收的任务不能被整群恢复重新拉起；协调者的最终汇报和讲解仍可续接。
+            if m.suspended
+                && phase == SwarmPhase::Complete
+                && m.kind.is_some_and(|k| k != SwarmKind::Narrator)
+            {
+                m.suspended = false;
+                m.status = SwarmStatus::Waiting;
+                m.reason = None;
+                self.delivering.remove(&m.name);
+                self.mail.remove(&m.name);
+            }
+            if m.suspended {
+                pulse.interrupted += 1;
+            } else if m.status == SwarmStatus::Working {
+                pulse.working += 1;
+            } else if m.status == SwarmStatus::Waiting && self.mail.contains_key(&m.name) {
+                m.queued = true;
+                pulse.queued += 1;
+            }
+        }
+        self.view.summary.pulse = pulse;
+    }
+}
+
+impl Tx {
+    /// 进程重启后，原来在途或排队的工作也须等待明确授权。只改事务副本，查看不落盘。
+    pub fn project_recovery(&mut self) {
+        let view = &mut self.state.view;
+        if !matches!(view.summary.phase, SwarmPhase::Off | SwarmPhase::Pending)
+            && (view.summary.paused || self.store.live.is_none())
+        {
+            for m in &mut view.members {
+                if m.status == SwarmStatus::Working
+                    || (m.status == SwarmStatus::Waiting && self.state.mail.contains_key(&m.name))
+                {
+                    m.suspended = true;
+                    view.summary.paused = true;
+                }
+            }
+            view.summary.paused |= view.summary.phase == SwarmPhase::Running;
+        }
+        self.state.refresh_pulse();
+    }
+
+    /// 严格使用用户看见并选中的名字，不按前缀、组名或新加入的成员扩展目标。
+    pub async fn batch(
+        &mut self,
+        names: &[String],
+        model: Option<&str>,
+        resume: bool,
+        caps: ClientCapabilitySnapshot,
+    ) -> Result<(), CoreError> {
+        self.project_recovery();
+        let summary = &self.state.view.summary;
+        if matches!(summary.phase, SwarmPhase::Pending | SwarmPhase::Off)
+            || (!resume && model.is_none())
+            || (names.is_empty()
+                && !(resume && model.is_none() && summary.paused && summary.pulse.interrupted == 0))
+            || names.len() > summary.pulse.members
+        {
+            return Err(stale());
+        }
+        let mut selected = HashSet::with_capacity(names.len());
+        let mut interrupted = false;
+        for name in names {
+            let m = self.state.member(name)?;
+            interrupted |= m.suspended;
+            if !selected.insert(name.as_str())
+                || m.session_id.is_none()
+                || (m.kind.is_none() && !(m.suspended && resume))
+                || (model.is_none() && !m.suspended)
+            {
+                return Err(stale());
+            }
+        }
+        if resume && !names.is_empty() && !interrupted {
+            return Err(stale());
+        }
+        if let Some(model) = model {
+            let cwd = self.record.state.lock().await.session.cwd.clone();
+            let config = self.inner.project_config(Path::new(&cwd))?;
+            for name in names {
+                if name == COORDINATOR {
+                    // 只有显式选中已中断的协调者并确认续跑，才会更改主会话模型。
+                    self.state.member_mut(name)?.next_model =
+                        Some(roster::resolve(&config, model)?);
+                } else {
+                    self.state.select(&config, name, model, true)?;
+                }
+            }
+        }
+        if resume {
+            self.restore(Some(&selected)).await?;
+            self.rearm(caps);
+        }
+        Ok(())
+    }
+
+    /// 只有输入还未写入会话时才补送原始投递。其余情况走原生重试剪尾，保留工具结果。
+    /// `/retry` 的协调者由调用方直接接管，看板操作则经邮箱排队，避免两路重复启动。
+    async fn restore(&mut self, selection: Option<&HashSet<&str>>) -> Result<usize, CoreError> {
+        let mut count = 0;
+        let mut providers = HashSet::new();
+        for m in &mut self.state.view.members {
+            if !m.suspended
+                || !active(m)
+                || selection.is_some_and(|set| !set.contains(m.name.as_str()))
+            {
+                continue;
+            }
+            let id = m.session_id.as_deref().ok_or_else(stale)?;
+            if self.store.running.contains(id) {
+                return Err(stale());
+            }
+            let record = self.inner.sessions.get(id).await?;
+            let state = record.state.lock().await;
+            // 不能让上一轮在途时收到的点名覆盖重试。保留已投递标记到成功收尾，
+            // 恢复时先接着原轮跑；轮中若读过新帖，read_board 会正常撤掉下一次唤醒。
+            let finished = matches!(
+                state.last_finish_reason,
+                Some(moc_llm::FinishReason::Stop | moc_llm::FinishReason::StopSequence)
+            );
+            if let Some((before, delivery)) = self.state.delivering.remove(&m.name) {
+                if state.transcript.len() == before {
+                    self.state.mail.insert(m.name.clone(), delivery);
+                } else if !finished {
+                    self.state
+                        .delivering
+                        .insert(m.name.clone(), (before, delivery));
+                }
+            }
+            m.suspended = false;
+            m.reason = None;
+            m.status = SwarmStatus::Waiting;
+            if selection.is_none() && m.kind.is_none() {
+                continue;
+            }
+            // 进程可能恰在写完停轮标记、尚未提交名册时退出。已完成轮不能平白再请求一次。
+            if !self.state.mail.contains_key(&m.name) {
+                if finished {
+                    if m.kind.is_none() {
+                        m.next_model = None;
+                    }
+                    continue;
+                }
+                self.state.mail.insert(m.name.clone(), Delivery::Retry);
+            }
+            let model = m.next_model.as_ref().unwrap_or(&state.model);
+            if let Some((provider, _)) = model.split_once('/') {
+                providers.insert(provider.to_owned());
+            }
+            count += 1;
+        }
+        self.recovered_providers = providers;
+        Ok(count)
+    }
+
+    fn rearm(&mut self, caps: ClientCapabilitySnapshot) {
+        self.state.view.summary.paused = false;
+        self.recovery = Some(caps);
+    }
+}
+
+/// 统一恢复不动已停驻成员，不重发简报，也不让旧审批自动生效。
+pub(crate) async fn resume(
+    inner: &Arc<CoreInner>,
+    root: &str,
+    caps: &ClientCapabilitySnapshot,
+) -> Result<usize, CoreError> {
+    if !supported(&caps.frontend) {
+        return Ok(0);
+    }
+    let record = inner.sessions.get(root).await?;
+    if record
+        .state
+        .lock()
+        .await
+        .swarm
+        .as_ref()
+        .is_none_or(|c| matches!(c.summary.phase, SwarmPhase::Off | SwarmPhase::Pending))
+    {
+        return Ok(0);
+    }
+    let mut tx = Tx::open(inner, root).await?;
+    tx.project_recovery();
+    let paused = tx.state.view.summary.paused;
+    let count = tx.restore(None).await?;
+    if !paused && count == 0 && tx.state.mail.is_empty() {
+        return Ok(0);
+    }
+    tx.rearm(caps.clone());
+    tx.state.view.summary.version += 1;
+    tx.commit().await?;
+    Ok(count.max(1))
+}
+
+pub(super) fn pace(inner: &CoreInner, providers: HashSet<String>) {
+    for provider in providers {
+        let gate = inner.provider_gate(&provider);
+        gate.clear_quota_block();
+        gate.enable_burst_pacing(Duration::from_secs(10));
+    }
+}

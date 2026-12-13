@@ -90,4 +90,7 @@ pub struct SessionUsageResult {
     /// 工具执行耗时之和，单位为毫秒；手动 bash 与嵌套子调用不计入。
     #[serde(default)]
     pub tool_ms: u64,
+    /// 根会话当前蜂群明细，包含已经移除的成员，不重复计入 total。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<crate::methods::SwarmUsage>,
 }

@@ -1,6 +1,7 @@
 //! 原生蜂群看板。只保留当前会话的投影；关窗不提交，回放与翻页不改变成员游标。
 
 mod input;
+mod recovery;
 mod render;
 
 use std::collections::BTreeSet;
@@ -28,14 +29,16 @@ enum Tab {
     Members,
     Graph,
     Raw,
+    Usage,
 }
 
-const TABS: [Tab; 5] = [
+const TABS: [Tab; 6] = [
     Tab::Overview,
     Tab::Messages,
     Tab::Members,
     Tab::Graph,
     Tab::Raw,
+    Tab::Usage,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +58,10 @@ pub(crate) struct Board {
     /// 附着先于 Loaded 到达，独立记住将要切入的会话。
     attached: Option<(String, Option<SwarmSummary>)>,
     summary: Option<SwarmSummary>,
+    pub(crate) badge_area: Rect,
+    batch: Option<recovery::Batch>,
+    can_manage: bool,
+    blink: bool,
     view: Option<SwarmBoard>,
     read_only: bool,
     flight: bool,
@@ -103,6 +110,7 @@ pub enum Fetch {
     Preview(u64),
     Gif,
     Off,
+    Batch,
 }
 
 pub enum Reply {
@@ -142,6 +150,19 @@ impl Board {
         self.members().nth(self.members_index)
     }
 
+    pub(crate) fn active_summary(&self) -> Option<&SwarmSummary> {
+        self.summary.as_ref().filter(|s| s.phase != SwarmPhase::Off)
+    }
+
+    pub(super) fn live(&self) -> bool {
+        self.tab == Tab::Overview
+            && self.batch.is_none()
+            && self.preview.is_none()
+            && self
+                .active_summary()
+                .is_some_and(|summary| summary.pulse.working > 0)
+    }
+
     fn replay(&self) -> SwarmReplay {
         SwarmReplay {
             speed: self.speed.max(1),
@@ -154,6 +175,14 @@ impl Board {
 
     pub(super) fn tick(&mut self) -> bool {
         let now = Instant::now();
+        if self.live() {
+            if self.due.is_some_and(|t| t > now) {
+                return false;
+            }
+            self.due = Some(now + Duration::from_millis(650));
+            self.blink = !self.blink;
+            return true;
+        }
         if !self.playing || self.due.is_some_and(|t| t > now) {
             return false;
         }
@@ -508,7 +537,7 @@ fn fetch(app: &mut App, c: &EmbeddedConnection, kind: Fetch, action: Option<Swar
                     .await?;
                 return Ok((view, None));
             }
-            if kind == Fetch::View {
+            if matches!(kind, Fetch::View | Fetch::Batch) {
                 return Ok((view, None));
             }
             let mut page = client.call::<SwarmMessages>(q.clone()).await?;
@@ -593,8 +622,31 @@ pub(super) fn apply(app: &mut App, c: &EmbeddedConnection, reply: Reply) {
     s.read_only =
         view.read_only || app.read_only || view.board.as_ref().is_some_and(|b| b.summary.paused);
     let previous = s.view.as_ref().map(|b| b.summary.phase);
+    let calls = |v: &SwarmBoard| v.members.iter().map(|m| m.steps).sum::<u64>();
+    let usage_changed =
+        s.tab == Tab::Usage && s.view.as_ref().map(calls) != view.board.as_ref().map(calls);
+    s.can_manage = !view.read_only
+        && !app.read_only
+        && view.board.as_ref().is_some_and(|v| {
+            !matches!(v.summary.phase, SwarmPhase::Pending | SwarmPhase::Off)
+                && (v.summary.paused || v.members.iter().any(recovery::eligible))
+        });
+    if kind == Fetch::Batch || !s.can_manage {
+        s.batch = None;
+    }
+    if kind == Fetch::Batch {
+        s.tab = Tab::Overview;
+        s.scroll = 0;
+    }
     s.view = view.board;
     if let Some(v) = s.view.as_ref() {
+        if s.batch
+            .as_ref()
+            .is_some_and(|batch| batch.version != v.summary.version)
+        {
+            s.batch = None;
+            s.error = Some(t!("core.swarm.stale").into_owned());
+        }
         if v.summary.phase == SwarmPhase::Pending && previous != Some(SwarmPhase::Pending) {
             s.tab = Tab::Members;
             s.members_index = 1;
@@ -660,6 +712,9 @@ pub(super) fn apply(app: &mut App, c: &EmbeddedConnection, reply: Reply) {
     }
     if s.tab == Tab::Raw {
         s.raw = s.raw();
+    }
+    if usage_changed {
+        super::refresh_usage(app, c, false);
     }
     if kind == Fetch::Off {
         app.set_notice(t!("tui.swarm.ended"));

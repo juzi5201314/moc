@@ -12,6 +12,26 @@ messages = { zh = "消息板", en = "Board" }
 members = { zh = "成员", en = "Members" }
 graph = { zh = "图谱", en = "Graph" }
 raw = { zh = "数据", en = "Raw" }
+usage = { zh = "用量", en = "Usage" }
+subtotal = { zh = "本群小计", en = "Swarm subtotal" }
+usage_hint = { zh = "本群含开群后的协调者和全部成员（含已移除），已计入会话总量。费用按实际模型估算，缺价显示 —。", en = "Includes coordinator calls since activation and all members, even those removed. Already in session totals. Estimates use actual models; — means missing prices." }
+live = { zh = "实时蜂巢", en = "Live hive" }
+queued = { zh = "排队中", en = "Queued" }
+interrupted = { zh = "待恢复", en = "Interrupted" }
+recover = { zh = "恢复蜂群", en = "Resume swarm" }
+manage = { zh = "批量换模", en = "Batch model" }
+recover_title = { zh = "换模与恢复", en = "Models and recovery" }
+toggle = { zh = "勾选", en = "Select" }
+same_model = { zh = "同模型", en = "Same model" }
+all_bees = { zh = "全部成员", en = "All members" }
+failed_only = { zh = "仅中断", en = "Interrupted" }
+keep_models = { zh = "沿用各自模型", en = "Keep each model" }
+stage = { zh = "仅设置下轮", en = "Set next only" }
+selected = { zh = "已选", en = "Selected" }
+confirm_resume = { zh = "确认续跑", en = "Confirm resume" }
+recover_hint = { zh = "仅设置模型不发请求。续跑只恢复已选的中断任务，保留原会话和工具结果。", en = "Setting a model alone makes no requests. Resume only selected interruptions, keeping sessions and tool results." }
+recover_cost = { zh = "续跑或压缩可能计费，所选供应商会收到历史上下文。", en = "Resuming or compacting may incur charges. The selected provider receives existing context." }
+lead_warning = { zh = "同时更改主会话模型", en = "Also changes the main session model" }
 guide = { zh = "输入 /swarm 任务描述，先规划分工。共享当前工作区；写入范围不是文件锁。", en = "Use /swarm <task> to plan work. Members share this workspace. Scopes are not locks." }
 idle = { zh = "请回到空闲的协调会话启动蜂群", en = "Start from an idle coordinator session" }
 inherit = { zh = "继承上一级偏好", en = "Inherit preference" }
@@ -22,7 +42,7 @@ pending = { zh = "等待名单确认", en = "Awaiting approval" }
 running = { zh = "协作中", en = "Running" }
 complete = { zh = "已验收 · 休眠", en = "Accepted · resting" }
 off = { zh = "已退出", en = "Off" }
-paused = { zh = "已挂起 · /retry 恢复", en = "Paused · /retry to resume" }
+paused = { zh = "已挂起", en = "Paused" }
 automatic = { zh = "已自动批准", en = "Automatically approved" }
 working = { zh = "工作中", en = "Working" }
 waiting = { zh = "等帖", en = "Waiting" }

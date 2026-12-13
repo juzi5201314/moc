@@ -118,7 +118,7 @@ pub(crate) async fn run_prompt_with_lock(
         return Err(to_rpc(crate::CoreError::ArchivedActor));
     }
     let session_id = params.session_id.clone();
-    let op_kind = if run == PromptRun::Retry {
+    let op_kind = if matches!(run, PromptRun::Retry | PromptRun::SwarmRetry) {
         OperationKind::Retry
     } else {
         OperationKind::Prompt
@@ -405,7 +405,9 @@ pub(crate) async fn run_prompt_with_lock(
         && record.state.lock().await.swarm.is_some()
     {
         let failure = result.as_ref().err().map(|error| error.message.clone());
-        crate::swarm::after_root(&inner, &op_ctx, finished_normally, failure)
+        let interrupted = !op_ctx.cancel.is_cancelled()
+            && (failure.is_some() || super::is_suspended_reason(Some(&finish_reason)));
+        crate::swarm::after_root(&inner, &op_ctx, finished_normally, interrupted, failure)
             .await
             .map_err(to_rpc)?;
         // 释放旧操作后复查邮箱；交叉发帖可能恰好落在旧锁的最后一个窗口中。

@@ -113,6 +113,52 @@ it("打开与关闭看板不触发开工；重连显示原版本，并锁定重�
   });
 });
 
+it("挂起时可查看蜂巢和用量，只有确认后才恢复选中的中断成员", async () => {
+  useI18n.setState({ locale: "zh" });
+  const live = {
+    ...board,
+    summary: { ...summary, phase: "running", paused: true },
+    members: [
+      board.members[0],
+      { ...author, session_id: "1", suspended: true, reason: "429" },
+      { ...author, session_id: "2", name: "reader", suspended: true },
+      { ...author, session_id: "3", name: "tester" },
+    ],
+  };
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "swarm/view") return { board: live, read_only: false };
+    if (method === "session/usage") {
+      const total = { calls: 1, input_tokens: 10, output_tokens: 2, active_ms: 150 };
+      const member = { total, name: "author", models: [{ ...total, model: "demo/a:high" }] };
+      return { total, models: member.models, swarm: { swarm_id: "a", total, members: [member] } };
+    }
+    if (method === "swarm/control") return new Promise(() => {});
+    throw new Error(method);
+  });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+  expect(await view.findByRole("button", { name: "@author · 待恢复" })).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "用量" }));
+  expect((await view.findByRole("region", { name: "本群小计" })).textContent).toContain(
+    "12 tokens",
+  );
+  fireEvent.click(view.getByRole("button", { name: /恢复蜂群/ }));
+  fireEvent.click(view.getByRole("checkbox", { name: "@reader" }));
+  expect(call.mock.calls.map(([m]) => m)).toEqual(["swarm/view", "session/usage"]);
+  const submit = view.getByRole("button", { name: "恢复 1 个中断项" });
+  fireEvent.click(submit);
+  fireEvent.click(submit);
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(call).toHaveBeenLastCalledWith("swarm/control", {
+    session_id: "test",
+    swarm_id: "a",
+    version: 3,
+    action: { type: "batch", names: ["author"], model: null, resume: true },
+  });
+});
 it("长板按水位增量读取，点名统计独立于广播与回放方向", async () => {
   const posts: SwarmMessage[] = Array.from({ length: 715 }, (_, i) => ({
     seq: i + 1,

@@ -224,7 +224,7 @@ async fn event_loop(
         // 空闲（无 dirty）时完全 park 在事件上；dirty 但未到预算点才等待
         let need_frame_wait = dirty && tokio::time::Instant::now() < next_frame;
         let activity_tick_enabled = app.prompt_running
-            || (matches!(app.modal, Some(Modal::Swarm)) && app.swarm.playing)
+            || (matches!(app.modal, Some(Modal::Swarm)) && (app.swarm.playing || app.swarm.live()))
             || app.compaction_progress.is_some()
             || app.retry_wait.is_some()
             || app.has_rendering_charts()
@@ -384,6 +384,10 @@ async fn event_loop(
                         let width = usize::from(app.scrollback_area.width);
                         let note = show.then(|| {
                             let mut note = format_usage(&result, width);
+                            if let Some(swarm) = &result.swarm {
+                                note.push_str("\n\n");
+                                note.push_str(&usage::swarm_lines(swarm, &app.models, width.saturating_sub(3)).join("\n"));
+                            }
                             if let Some(line) = moc_shared::model::fusion_cost_line(&app.models, &result) {
                                 note.push('\n');
                                 note.push_str(&line);

@@ -70,6 +70,13 @@ fn submit_edit(app: &mut App, c: &EmbeddedConnection, mode: Edit) {
 }
 
 pub(in crate::event) fn picked(app: &mut App, c: &EmbeddedConnection, selected: Option<String>) {
+    if let Some(batch) = app.swarm.batch.as_mut() {
+        if let Some(model) = selected {
+            batch.model = (!model.is_empty()).then_some(model);
+        }
+        fetch(app, c, Fetch::View, None);
+        return;
+    }
     if let Some((name, kind, version)) = app.swarm.picker.take()
         && let Some(model) = selected
     {
@@ -105,6 +112,8 @@ fn select_tab(app: &mut App, c: &EmbeddedConnection, index: usize) {
             s.raw = s.raw();
         }
         fetch(app, c, Fetch::Full, None);
+    } else if s.tab == Tab::Usage {
+        super::super::refresh_usage(app, c, false);
     } else if s.tab == Tab::Messages && s.follow {
         fetch(app, c, Fetch::Recent, None);
     }
@@ -144,6 +153,10 @@ pub(in crate::event) fn key(
         }
         return;
     }
+    if s.batch.is_some() {
+        recovery::key(app, c, code);
+        return;
+    }
     if let Some(mode) = s.edit {
         match code {
             KeyCode::Esc => s.edit = None,
@@ -171,7 +184,7 @@ pub(in crate::event) fn key(
     let pending = b.summary.phase == SwarmPhase::Pending;
     let running = matches!(b.summary.phase, SwarmPhase::Running | SwarmPhase::Complete);
     match code {
-        KeyCode::Char(n @ '1'..='5') => select_tab(app, c, n as usize - '1' as usize),
+        KeyCode::Char(n @ '1'..='6') => select_tab(app, c, n as usize - '1' as usize),
         KeyCode::Tab | KeyCode::BackTab => {
             let by = if code == KeyCode::Tab {
                 1
@@ -187,6 +200,12 @@ pub(in crate::event) fn key(
         KeyCode::Down | KeyCode::Char('j') => move_cursor(s, 1),
         KeyCode::Char('a') if pending => control(app, c, SwarmAction::Approve),
         KeyCode::Char('r') if pending && !s.read_only => edit(s, Edit::Revise),
+        KeyCode::Char('r') if s.can_manage && !app.read_only => {
+            s.batch = Some(recovery::Batch::new(b));
+            s.scroll = 0;
+            s.playing = false;
+        }
+        KeyCode::Char('l') if s.tab == Tab::Usage => super::super::refresh_usage(app, c, false),
         KeyCode::Char('x') if pending && !s.read_only => edit(s, Edit::ConfirmCancel),
         KeyCode::Char('m' | 'b')
             if s.tab == Tab::Members && !s.read_only && (pending || running) =>
@@ -342,6 +361,20 @@ pub(in crate::event) fn key(
 pub(in crate::event) fn mouse(app: &mut App, c: &EmbeddedConnection, event: MouseEvent) {
     let p = (event.column, event.row).into();
     let s = &mut app.swarm;
+    if s.batch.is_some()
+        && matches!(
+            event.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        )
+    {
+        let code = if event.kind == MouseEventKind::ScrollUp {
+            KeyCode::Up
+        } else {
+            KeyCode::Down
+        };
+        recovery::key(app, c, code);
+        return;
+    }
     match event.kind {
         MouseEventKind::ScrollUp => move_cursor(s, -1),
         MouseEventKind::ScrollDown => move_cursor(s, 1),
@@ -358,7 +391,12 @@ pub(in crate::event) fn mouse(app: &mut App, c: &EmbeddedConnection, event: Mous
             if let Some((_, code)) = s.hits.iter().find(|(r, _)| r.contains(p)).copied() {
                 key(app, c, KeyModifiers::NONE, code);
             } else if let Some((_, i)) = s.rows.iter().find(|(r, _)| r.contains(p)) {
-                if s.tab == Tab::Members {
+                if let (Some(batch), Some(b)) = (&mut s.batch, &s.view) {
+                    if !batch.confirm {
+                        batch.cursor = *i;
+                        batch.toggle(b);
+                    }
+                } else if s.tab == Tab::Members {
                     s.members_index = *i;
                 } else {
                     s.selected = *i;

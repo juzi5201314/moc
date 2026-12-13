@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 5a8d1b1f5e61073a
+// schema sha256: af36b1060b77b4f4
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1588,6 +1588,12 @@ export type SwarmAction =
       model: string;
       name: string;
       type: "model";
+    }
+  | {
+      model?: string | null;
+      names: string[];
+      resume: boolean;
+      type: "batch";
     }
   | {
       kind: SwarmKind;
@@ -5639,11 +5645,21 @@ export interface SwarmSummary {
   head: number;
   paused: boolean;
   phase: SwarmPhase;
+  pulse?: SwarmPulse;
   revision: number;
   root_id: string;
   swarm_id: string;
   title: string;
   version: number;
+}
+/**
+ * 随会话通知一起下发；关闭看板时不需要再拉名册。人数包含协调者和辅助成员。
+ */
+export interface SwarmPulse {
+  interrupted: number;
+  members: number;
+  queued: number;
+  working: number;
 }
 /**
  * `session/cancel` 的参数。
@@ -7706,10 +7722,37 @@ export interface SessionUsageResult {
    */
   models: ModelUsageSummary[];
   /**
+   * 根会话当前蜂群明细，包含已经移除的成员，不重复计入 total。
+   */
+  swarm?: SwarmUsage | null;
+  /**
    * 工具执行耗时之和，单位为毫秒；手动 bash 与嵌套子调用不计入。
    */
   tool_ms?: number;
   total: ModelUsageSummary1;
+}
+/**
+ * 本群的会话用量子集，不与整棵会话树的合计相加。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmUsage".
+ */
+export interface SwarmUsage {
+  members: SwarmMemberUsage[];
+  swarm_id: string;
+  total: ModelUsageSummary;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmMemberUsage".
+ */
+export interface SwarmMemberUsage {
+  /**
+   * 按实际计费模型分开，换模前的请求仍按原价计算。
+   */
+  models: ModelUsageSummary[];
+  name: string;
+  total: ModelUsageSummary;
 }
 /**
  * 一个模型在当前会话中的累计用量。
@@ -7853,6 +7896,10 @@ export interface SwarmBoard {
   narration?: SwarmNarration | null;
   narrator_error?: string | null;
   preferences: string;
+  /**
+   * 只读投影的最近几条消息摘要，不参与已读游标。
+   */
+  recent?: SwarmEvidence[];
   summary: SwarmSummary;
   warnings: string[];
 }
@@ -7895,6 +7942,7 @@ export interface SwarmMember {
   posts: number;
   processed: number;
   proposed_model?: string | null;
+  queued?: boolean;
   reason?: string | null;
   recruiter: string;
   session_id?: string | null;
@@ -7984,6 +8032,18 @@ export interface SwarmMessagesResult {
    */
   preview?: string | null;
   summary: SwarmSummary;
+}
+/**
+ * 随会话通知一起下发；关闭看板时不需要再拉名册。人数包含协调者和辅助成员。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmPulse".
+ */
+export interface SwarmPulse1 {
+  interrupted: number;
+  members: number;
+  queued: number;
+  working: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

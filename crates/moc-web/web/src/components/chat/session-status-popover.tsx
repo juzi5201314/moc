@@ -1,7 +1,7 @@
 // 会话状态单浮层（原地钻取）：`xx tps` 触发器 → 总览 → Usage / MCP / Skills（及 /agents）二级视图。
 
 import { ChevronDownIcon, ChevronRightIcon, Loader2Icon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { AnimatedHeight, DrillView, useFrozenValue } from "@/components/common/motion";
 import { AgentsTab, UsageTab } from "@/components/panels/inspector-tabs";
 import { Badge } from "@/components/ui/badge";
@@ -50,13 +50,18 @@ export function SessionStatusPopover({
   const isDraft = sessionId === "draft-session";
   // 复用上下文的合并刷新，覆盖工具完成、轮次结束、压缩、回退和模型切换。
   const revision = useTranscript((state) => state.bySession[sessionId]?.context);
+  // 成员的请求不会改动协调者上下文；仅在浮层打开时跟随蜂群提交刷新明细。
+  const swarmRevision = useTranscript((state) =>
+    open ? state.bySession[sessionId]?.swarm?.revision : undefined,
+  );
+  const usageRevision = useMemo(() => [revision, swarmRevision], [revision, swarmRevision]);
   const usage = useFetch(
     sessionId,
     () =>
       isDraft
         ? Promise.resolve(null)
         : rpc.call<SessionUsageResult>("session/usage", { session_id: sessionId }),
-    revision,
+    usageRevision,
   );
   const mcp = useMcpStatus(sessionId, cwd);
 

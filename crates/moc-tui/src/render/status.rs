@@ -21,6 +21,7 @@ use ratatui::widgets::Paragraph;
 /// 顶部信息条：左＝品牌 · git 分支 · 工作目录，右＝上下文进度 · 累计费用。
 pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     app.context_area = Rect::default();
+    app.swarm.badge_area = Rect::default();
     if area.is_empty() {
         return;
     }
@@ -32,6 +33,48 @@ pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
             .fg(theme.text_primary)
             .add_modifier(Modifier::BOLD),
     )];
+    if let Some(summary) = app.swarm.active_summary() {
+        use moc_protocol::methods::SwarmPhase;
+        let pulse = &summary.pulse;
+        let (state, color) = if pulse.interrupted > 0 {
+            (
+                format!("{} {}", pulse.interrupted, t!("tui.swarm.interrupted")),
+                theme.accent_warning,
+            )
+        } else if summary.paused {
+            (t!("tui.swarm.paused").into_owned(), theme.accent_warning)
+        } else {
+            match summary.phase {
+                SwarmPhase::Planning => {
+                    (t!("tui.swarm.planning").into_owned(), theme.accent_thinking)
+                }
+                SwarmPhase::Pending => (t!("tui.swarm.pending").into_owned(), theme.accent_warning),
+                SwarmPhase::Running => (
+                    format!(
+                        "{}/{} {}",
+                        pulse.working,
+                        pulse.members,
+                        t!("tui.swarm.working")
+                    ),
+                    theme.accent_running,
+                ),
+                SwarmPhase::Complete => {
+                    (t!("tui.swarm.complete").into_owned(), theme.accent_success)
+                }
+                SwarmPhase::Off => unreachable!(),
+            }
+        };
+        let mut badge = format!("⬢ {} · {state}", t!("tui.swarm.settings_title"));
+        if area.width >= 80 {
+            badge.push_str(&format!("  #{}  /swarm", summary.head));
+        }
+        let badge = wrap::truncate(badge, usize::from(area.width.saturating_sub(5))).into_owned();
+        app.swarm.badge_area = Rect::new(area.x + 5, area.y, str_width(&badge) as u16, 1);
+        spans.push(Span::styled(
+            format!("  {badge}"),
+            Style::new().fg(color).add_modifier(Modifier::BOLD),
+        ));
+    }
     if let Some(branch) = &data.branch {
         spans.push(Span::styled(
             "  ⎇ ".to_owned(),

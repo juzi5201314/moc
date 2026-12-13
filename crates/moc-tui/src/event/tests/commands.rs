@@ -89,6 +89,7 @@ fn usage_table_aligns_columns_with_units() {
         ],
         total: summary("total", 15),
         tool_ms: 248_000,
+        swarm: None,
     };
     let table = format_usage(&result, 74);
     let lines: Vec<&str> = table.lines().collect();
@@ -184,6 +185,7 @@ fn usage_table_aligns_columns_with_units() {
                 gen_ms: 0,
             },
             tool_ms: 0,
+            swarm: None,
         },
         74,
     );
@@ -264,6 +266,7 @@ async fn statusline_usage_click_runs_usage_command() {
             models: Vec::new(),
             total: summary(),
             tool_ms: 0,
+            swarm: None,
         },
     );
 
@@ -671,6 +674,7 @@ async fn swarm_guide_and_busy_attachment_preserve_the_current_session() {
         head: 0,
         paused: false,
         automatic: false,
+        pulse: Default::default(),
     };
     crate::event::swarm::attached(&mut app, &connection, &id, Some(draft));
     // Loaded 会先关旧模态；不得吞掉同一会话先到的待审快照。
@@ -678,9 +682,19 @@ async fn swarm_guide_and_busy_attachment_preserve_the_current_session() {
     crate::event::swarm::loaded(&mut app, &connection, &id);
     assert!(matches!(app.modal, Some(Modal::Swarm)));
     app.set_modal(None);
+    // 收起看板后徽标仍然可点；切到没有群的快照时不能留下过期的点击区域。
+    let mut view = crate::render::scrollback::ScrollbackView::new();
+    terminal
+        .draw(|frame| crate::render::draw(frame, &mut app, &mut view))
+        .unwrap();
+    assert!(!app.swarm.badge_area.is_empty());
     crate::event::swarm::attached(&mut app, &connection, &id, None);
     crate::event::swarm::loaded(&mut app, &connection, &id);
     assert!(app.modal.is_none() && !app.prompt_running);
+    terminal
+        .draw(|frame| crate::render::draw(frame, &mut app, &mut view))
+        .unwrap();
+    assert!(app.swarm.badge_area.is_empty());
     app.prompt_running = true;
     app.prompt.insert_str_raw("/swarm 核查 ");
     app.prompt.insert_image("image/png".into(), "AA==".into());

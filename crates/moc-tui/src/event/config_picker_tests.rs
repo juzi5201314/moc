@@ -820,6 +820,7 @@ fn usage_table_marks_descendant_sources() {
             ],
             total: summary("total", UsageSource::Session),
             tool_ms: 0,
+            swarm: None,
         },
         100,
     );

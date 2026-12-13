@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{InputPart, PromptResult};
+use super::{InputPart, ModelUsageSummary, PromptResult};
 use crate::method::{ClientRequest, Method};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -120,6 +120,16 @@ pub enum SwarmStatus {
     Killed,
 }
 
+/// 随会话通知一起下发；关闭看板时不需要再拉名册。人数包含协调者和辅助成员。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SwarmPulse {
+    pub members: usize,
+    pub working: usize,
+    pub queued: usize,
+    pub interrupted: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SwarmSummary {
@@ -132,6 +142,8 @@ pub struct SwarmSummary {
     pub head: u64,
     pub paused: bool,
     pub automatic: bool,
+    #[serde(default)]
+    pub pulse: SwarmPulse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,15 +161,39 @@ pub struct SwarmControlParams {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SwarmAction {
     Approve,
-    Revise { feedback: String },
+    Revise {
+        feedback: String,
+    },
     Cancel,
     Off,
-    Model { name: String, model: String },
-    KindModel { kind: SwarmKind, model: String },
-    DecideModel { name: String, accept: bool },
-    Kill { name: String },
-    Narrator { enabled: bool },
-    Feedback { text: String, save_default: bool },
+    Model {
+        name: String,
+        model: String,
+    },
+    /// 精确成员名，不展开组名。先整批登记下轮模型，再仅恢复选中的中断工作。
+    Batch {
+        names: Vec<String>,
+        model: Option<String>,
+        resume: bool,
+    },
+    KindModel {
+        kind: SwarmKind,
+        model: String,
+    },
+    DecideModel {
+        name: String,
+        accept: bool,
+    },
+    Kill {
+        name: String,
+    },
+    Narrator {
+        enabled: bool,
+    },
+    Feedback {
+        text: String,
+        save_default: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +221,9 @@ pub struct SwarmBoard {
     pub models: BTreeMap<String, String>,
     pub warnings: Vec<String>,
     pub decisions: Vec<SwarmEvidence>,
+    /// 只读投影的最近几条消息摘要，不参与已读游标。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<SwarmEvidence>,
     pub max_members: usize,
     pub preferences: String,
     pub feedback: String,
@@ -222,6 +261,8 @@ pub struct SwarmMember {
     pub status: SwarmStatus,
     pub reason: Option<String>,
     pub suspended: bool,
+    #[serde(default)]
+    pub queued: bool,
     pub activity: Option<String>,
     pub steps: u64,
     pub tokens: u64,
@@ -230,6 +271,24 @@ pub struct SwarmMember {
     pub processed: u64,
     pub waiting_since: u64,
     pub mentions_only: bool,
+}
+
+/// 本群的会话用量子集，不与整棵会话树的合计相加。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SwarmUsage {
+    pub swarm_id: String,
+    pub total: ModelUsageSummary,
+    pub members: Vec<SwarmMemberUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SwarmMemberUsage {
+    pub name: String,
+    pub total: ModelUsageSummary,
+    /// 按实际计费模型分开，换模前的请求仍按原价计算。
+    pub models: Vec<ModelUsageSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
