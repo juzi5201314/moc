@@ -170,6 +170,10 @@ fn register_all(
     client::<SessionRewind>(generator, client_map);
     client::<SessionCompact>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
+    client::<SwarmStart>(generator, client_map);
+    client::<SwarmControl>(generator, client_map);
+    client::<SwarmView>(generator, client_map);
+    client::<SwarmMessages>(generator, client_map);
     client::<SessionSetModel>(generator, client_map);
     client::<SessionSetEngine>(generator, client_map);
     client::<SessionSetPermission>(generator, client_map);

@@ -350,6 +350,7 @@ pub(super) fn dispatch_command(
         CommandId::Permission => set_permission(app, connection, rest),
         CommandId::Plan => plan_command(app, connection, rest),
         CommandId::Goal => goal_command(app, connection, rest),
+        CommandId::Swarm => super::swarm::command(app, connection, rest),
         CommandId::Ask => ask_once(app, connection, rest),
         CommandId::Pause => {
             if app.read_only {

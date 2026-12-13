@@ -165,6 +165,8 @@ pub struct ToolPreviewResolution {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionUpdate {
+    /// 增量只传可比较的版本和水位，按需补读名册、消息。
+    SwarmChanged { summary: super::SwarmSummary },
     /// 父会话中的子代理卡片已创建。
     AgentStarted { agent: super::agent::AgentInfo },
     /// 子代理运行状态或最新输出变化。

@@ -47,6 +47,8 @@ pub struct SkillIndex {
     skills: BTreeMap<String, SkillMeta>,
     order: Vec<String>,
     pub(crate) hints: BTreeMap<String, String>,
+    /// 仅在匹配的蜂群阶段按需展开，退出时随会话索引一起丢弃。
+    pub(crate) swarm_instructions: String,
 }
 
 impl SkillIndex {

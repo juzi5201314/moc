@@ -135,17 +135,20 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     match outcome {
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
-                let (pending, recoverable) = match attached.snapshot {
-                    SessionAttachSnapshotPayload::Inline { snapshot } => {
-                        (snapshot.pending_interactions, snapshot.recoverable)
-                    }
-                    SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None),
+                let (pending, recoverable, swarm) = match attached.snapshot {
+                    SessionAttachSnapshotPayload::Inline { snapshot } => (
+                        snapshot.pending_interactions,
+                        snapshot.recoverable,
+                        snapshot.swarm,
+                    ),
+                    SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None, None),
                 };
                 let _ = app.events.send(AppEvent::SessionAttached {
                     session_id: info.id.clone(),
                     subscription_id: attached.subscription_id.clone(),
                     pending_interactions: pending,
                     recoverable,
+                    swarm,
                 });
                 app.attached_sessions
                     .insert(info.id.clone(), attached.subscription_id);
@@ -200,17 +203,20 @@ pub(crate) async fn attach_and_notify(
     read_only: bool,
 ) -> Result<(), moc_protocol::RpcCallError> {
     let attached = attach_session(client, session_id, read_only).await?;
-    let (pending_interactions, recoverable) = match attached.snapshot {
-        SessionAttachSnapshotPayload::Inline { snapshot } => {
-            (snapshot.pending_interactions, snapshot.recoverable)
-        }
-        SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None),
+    let (pending_interactions, recoverable, swarm) = match attached.snapshot {
+        SessionAttachSnapshotPayload::Inline { snapshot } => (
+            snapshot.pending_interactions,
+            snapshot.recoverable,
+            snapshot.swarm,
+        ),
+        SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None, None),
     };
     let _ = events.send(AppEvent::SessionAttached {
         session_id: session_id.to_owned(),
         subscription_id: attached.subscription_id,
         pending_interactions,
         recoverable,
+        swarm,
     });
     Ok(())
 }

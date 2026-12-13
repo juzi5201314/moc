@@ -100,6 +100,7 @@ pub struct ResolvedConfig {
     pub plugins: PluginsConfig,
     pub web_fetch: ResolvedWebFetch,
     pub agents: schema::AgentsConfig,
+    pub swarm: schema::SwarmConfig,
     /// 用户界面语言（`auto`/`zh`/`en`）；`auto` 由前端按系统环境解析。
     pub language: String,
     /// 特性开关状态快照：`[features]` 覆盖与各段 `enabled` 合成，加载时定死。
@@ -376,6 +377,22 @@ impl ResolvedConfig {
         })?;
         let providers = resolve_catalog(&document.providers)?;
         validate_models(&document.models, &providers)?;
+        if document.swarm.max_members == 0 {
+            return Err(CoreError::Config(t!("core.swarm.limit").into_owned()));
+        }
+        for (kind, selector) in &document.swarm.models {
+            if selector != "inherit" {
+                let model = resolve_selector(&providers, &document.models.fusion, selector)
+                    .map_err(|e| CoreError::Config(format!("swarm.models.{}: {e}", kind.key())))?;
+                if model.fusion.is_some() || model.image_gen {
+                    return Err(CoreError::Config(format!(
+                        "swarm.models.{}: {}",
+                        kind.key(),
+                        t!("core.swarm.invalid_model")
+                    )));
+                }
+            }
+        }
         if !matches!(document.language.as_str(), "" | "auto" | "zh" | "en") {
             return Err(CoreError::Config(t!("core.config.invalid_language").into()));
         }
@@ -407,6 +424,7 @@ impl ResolvedConfig {
             cwd,
             user_home,
             roles: document.models.roles,
+            swarm: document.swarm,
             fusion: document.models.fusion,
             recent_limit: document.models.recent,
             tools: document.tools,

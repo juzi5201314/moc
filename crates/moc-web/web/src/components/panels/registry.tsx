@@ -10,6 +10,7 @@ import {
   ListChecksIcon,
   ListTodoIcon,
   MessagesSquareIcon,
+  NetworkIcon,
   PencilIcon,
   SquareTerminalIcon,
 } from "lucide-react";
@@ -41,6 +42,7 @@ import { useTerminals } from "@/store/terminal";
 import { useTranscript } from "@/store/transcript";
 import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts";
 
+const SwarmPanel = lazy(() => import("@/components/swarm/swarm-panel"));
 // 终端整页懒加载：xterm 依赖大，不进主包。
 const TerminalTabView = lazy(() =>
   import("@/components/terminal/terminal-tab").then((module) => ({
@@ -314,6 +316,12 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
           <span className="size-1.5 animate-pulse rounded-full bg-brand" />
         ) : undefined,
       };
+    case "swarm":
+      return {
+        icon: <NetworkIcon className="size-3.5 shrink-0" />,
+        title: t("sw.title"),
+        tooltip: t("sw.title"),
+      };
     case "jobs":
       return {
         icon: <ListTodoIcon className="size-3.5 shrink-0" />,
@@ -380,6 +388,12 @@ export function TabContent({ sessionId, tab }: { sessionId: string; tab: PanelTa
       return <BtwTab key={sessionId} sessionId={sessionId} />;
     case "jobs":
       return <JobsPanel key={sessionId} sessionId={sessionId} />;
+    case "swarm":
+      return (
+        <Suspense fallback={null}>
+          <SwarmPanel key={sessionId} sessionId={sessionId} />
+        </Suspense>
+      );
     case "agent":
       return (
         <AgentTabView

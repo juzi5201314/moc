@@ -29,6 +29,10 @@ pub(super) fn handle_mouse_with_connection(
 ) {
     use crossterm::event::{MouseButton, MouseEventKind};
     let position = (mouse.column, mouse.row);
+    if matches!(app.modal, Some(Modal::Swarm)) {
+        super::swarm::mouse(app, connection, mouse);
+        return;
+    }
     app.scrollbar_pointer = Some(position);
     // 已抓住滑块后，拖动与松开优先于 BTW、HUD 等区域，横向移出也不丢捕获。
     if matches!(app.modal, None | Some(Modal::Ask { .. }))

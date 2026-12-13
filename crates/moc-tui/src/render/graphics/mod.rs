@@ -372,7 +372,7 @@ fn image_covered(app: &App) -> bool {
         && app.image_slots.iter().any(|slot| {
             Rect::new(slot.x, slot.y, slot.cols, slot.rows).intersects(app.todo_hud.card_area)
         });
-    app.modal.is_some()
+    (app.modal.is_some() && !matches!(app.modal, Some(crate::modal::Modal::Swarm)))
         || app.notice_visible()
         || app.warning_visible()
         || app.selection.is_some()

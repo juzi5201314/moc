@@ -45,6 +45,7 @@ import { dispatchPaused, useUi } from "./ui";
 
 export type SendOptions = {
   mode?: PromptMode;
+  swarm?: boolean;
   echo?: boolean;
   /** 计划执行等自动生成的提示不算用户手动发送的新消息。 */
   automatic?: boolean;
@@ -267,11 +268,12 @@ export async function sendPrompt(
   ensureListed(target);
   if (!options.automatic) useSessions.getState().bumpSession(target);
   await ownPrompt(target, async (reportError) => {
+    if (options.swarm) usePanel.getState().openTab(target, { kind: "swarm" }, { preview: false });
     try {
-      await rpc.call<PromptResult>("session/prompt", {
+      await rpc.call<PromptResult>(options.swarm ? "swarm/start" : "session/prompt", {
         session_id: target,
         input,
-        ...(options.mode ? { mode: options.mode } : {}),
+        ...(!options.swarm && options.mode ? { mode: options.mode } : {}),
       });
     } catch (error) {
       if (isTransportClosed(error)) throw error;

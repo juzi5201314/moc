@@ -329,6 +329,12 @@ fn pricing_record_requires_input_and_output() {
 #[test]
 fn model_role_fields_carry_their_own_specials() {
     let path = |segments: [&str; 3]| segments.map(str::to_owned).to_vec();
+    for kind in moc_protocol::methods::SwarmKind::ALL {
+        let key = path(["swarm", "models", kind.key()]);
+        assert_eq!(tab_of(&key), "swarm");
+        assert_eq!(model_role(&key), Some("swarm"));
+    }
+    assert_eq!(role_specials("swarm")[0].0, "inherit");
     assert_eq!(model_role(&path(["models", "roles", "plan"])), None);
     assert_eq!(model_role(&path(["models", "roles", "default"])), None);
     assert_eq!(

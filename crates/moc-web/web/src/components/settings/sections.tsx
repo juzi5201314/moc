@@ -482,9 +482,12 @@ export function ModelSelectorRow({
   const browserRole = field.path[1] === "roles" && field.path[2] === "browser";
   const titleRole = field.path[1] === "roles" && field.path[2] === "title";
   const isFusion = field.path[1] === "fusion";
+  const swarm = field.path[0] === "swarm";
 
   let fallbackLabel = isFusion ? t("sf.unset") : t("common.default");
-  if ((explorer || browserRole) && fallbackText === "inherit") fallbackLabel = t("ss.use_parent");
+  if (swarm && fallbackText === "inherit") fallbackLabel = t("sw.inherit");
+  else if ((explorer || browserRole) && fallbackText === "inherit")
+    fallbackLabel = t("ss.use_parent");
   else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
   else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.disable_browser");
   else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.title_inherit");
@@ -494,7 +497,13 @@ export function ModelSelectorRow({
   const specials: SpecialModelOption[] = [
     { value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] },
   ];
-  if (explorer) {
+  if (swarm && fallbackText !== "inherit") {
+    specials.push({
+      value: "inherit",
+      label: t("sw.inherit"),
+      keywords: ["inherit", "coordinator"],
+    });
+  } else if (explorer) {
     if (fallbackText !== "inherit") {
       specials.push({
         value: "inherit",
@@ -545,6 +554,8 @@ export function ModelSelectorRow({
   let displayLevel: string | undefined;
   if (!selector) {
     displayLabel = fallbackLabel;
+  } else if (swarm && selector === "inherit") {
+    displayLabel = t("sw.inherit");
   } else if ((explorer || browserRole) && selector === "inherit") {
     displayLabel = t("ss.use_parent");
   } else if (explorer && selector === "none") {
@@ -634,6 +645,21 @@ export function RolesSection({ doc }: { doc: SettingsDocument }) {
         </section>
       )}
     </div>
+  );
+}
+
+export function SwarmSection({ doc, fields }: { doc: SettingsDocument; fields?: ConfigField[] }) {
+  const rows = fields ?? doc.fields.filter((f) => f.path[0] === "swarm");
+  return (
+    <Card>
+      {rows.map((field) =>
+        field.path[1] === "models" ? (
+          <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
+        ) : (
+          <FieldRow key={field.path.join(".")} field={field} doc={doc} />
+        ),
+      )}
+    </Card>
   );
 }
 

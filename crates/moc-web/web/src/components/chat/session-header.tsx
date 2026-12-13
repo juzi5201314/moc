@@ -10,6 +10,7 @@ import {
   LockIcon,
   Minimize2Icon,
   MoreHorizontalIcon,
+  NetworkIcon,
   PanelRightIcon,
   PencilIcon,
   RefreshCwIcon,
@@ -80,6 +81,20 @@ export function SidebarReveal() {
   );
 }
 
+function SwarmButton({ sessionId }: { sessionId: string }) {
+  const t = useT();
+  const visible = useTranscript((state) => Boolean(state.bySession[sessionId]?.swarm));
+  if (!visible) return null;
+  return (
+    <IconButton
+      label={t("sw.open")}
+      size="sm"
+      onClick={() => usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false })}
+    >
+      <NetworkIcon />
+    </IconButton>
+  );
+}
 export function InspectorToggle({ sessionId }: { sessionId: string }) {
   const t = useT();
   const open = usePanel((state) => selectSessionPanel(state, sessionId).open);
@@ -190,8 +205,9 @@ export function SubagentFocusHeader({
   const rootTitle = rootInfo?.title || t("hd.untitled");
   const cwd = rootInfo?.cwd || currentView?.info.cwd;
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
-  const canStop = isSubagentStoppable(agentInfo?.status, currentView?.running);
-  const canRetry = isSubagentRetryable(agentInfo?.status, currentView?.running);
+  const swarm = Boolean(currentView?.swarm || agentInfo?.preset?.startsWith("swarm-"));
+  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, currentView?.running);
+  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, currentView?.running);
   const model = agentInfo?.model || currentView?.info.model;
 
   const titleOf = (id: string, idx: number): string => {
@@ -397,6 +413,7 @@ export function SubagentFocusHeader({
         >
           <Minimize2Icon />
         </IconButton>
+        <SwarmButton sessionId={rootSessionId} />
         <OverviewPanel sessionId={rootSessionId} />
         <InspectorToggle sessionId={rootSessionId} />
       </div>
@@ -598,6 +615,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
+        {!isDraft && <SwarmButton sessionId={sessionId} />}
         {!isDraft && <OverviewPanel sessionId={sessionId} />}
         <InspectorToggle sessionId={sessionId} />
       </div>

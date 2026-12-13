@@ -29,6 +29,7 @@ impl SessionRuntime {
             .and_then(|_| crate::sandbox::SandboxScratch::new().ok())
             .map(Arc::new);
         Self {
+            swarm: Default::default(),
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
             context_files: Mutex::new(None),
@@ -123,6 +124,7 @@ impl CoreInner {
 pub(crate) struct BuiltinSkillFlags {
     pub web_widgets: bool,
     pub web_sketches: bool,
+    pub swarm: Option<crate::swarm::Role>,
 }
 
 impl CoreInner {
@@ -897,6 +899,7 @@ impl CoreInner {
         BuiltinSkillFlags {
             web_widgets: self.effective_web_widgets_enabled(caps, subagent),
             web_sketches: self.effective_web_sketches_enabled(caps, subagent),
+            swarm: None,
         }
     }
 
@@ -919,13 +922,13 @@ impl CoreInner {
         flags: BuiltinSkillFlags,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let index = self.project_skills(cwd)?;
-        if !flags.web_widgets && !flags.web_sketches {
+        if !flags.web_widgets && !flags.web_sketches && flags.swarm.is_none() {
             return Ok(index);
         }
         let config = self.project_config(cwd)?;
         let inject_widgets = flags.web_widgets && config.skills.enabled;
         let inject_sketches = flags.web_sketches && config.skills.enabled;
-        if !inject_widgets && !inject_sketches {
+        if !inject_widgets && !inject_sketches && flags.swarm.is_none() {
             return Ok(index);
         }
         let mut cloned = (*index).clone();
@@ -934,6 +937,12 @@ impl CoreInner {
         }
         if inject_sketches {
             crate::skills::builtin::inject_vector_sketch(&mut cloned, &config.home);
+        }
+        if let Some(role) = flags.swarm {
+            crate::skills::builtin::inject_swarm(&mut cloned, &config.home, role);
+            if inject_widgets && matches!(role, crate::swarm::Role::Coordinator(_)) {
+                cloned.swarm_instructions.push_str("Only for a user-requested custom visualization, load generative-ui and write a session widget. Keep the native board as the source of truth.\n");
+            }
         }
         crate::skills::cache::Cache::load(&config.home)?.apply(&mut cloned);
         Ok(Arc::new(cloned))

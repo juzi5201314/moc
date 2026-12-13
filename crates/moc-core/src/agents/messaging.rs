@@ -45,6 +45,7 @@ pub(super) fn resolve_targets(
             .siblings_or_children()
             .iter()
             .filter(|entry| live(entry.status))
+            .filter(|entry| !crate::swarm::is_member(&entry.session))
             .filter(|entry| from_subagent || !is_sidekick(entry))
             .map(|entry| MessageTarget {
                 session: entry.session.clone(),
@@ -73,6 +74,9 @@ pub(super) fn resolve_targets(
         .chain(peers.children.iter())
         .find(|entry| entry.session.id == target);
     match matched {
+        Some(entry) if crate::swarm::is_member(&entry.session) => {
+            Err(invalid("Use the swarm board to contact this member."))
+        }
         Some(entry) if !from_subagent && is_sidekick(&entry) => Err(invalid(
             "Address the sidekick through the sidekick tool (available only in Fusion sessions).",
         )),
@@ -98,6 +102,9 @@ pub(crate) async fn message(
         return Err(invalid("from_user requires a specific subagent target"));
     }
     let peers = peers(&inner, &session_id).await?;
+    if crate::swarm::is_member(&peers.me) {
+        return Err(invalid("Use post_message for swarm communication."));
+    }
     // 调用方自己已被父会话回退孤立：它发出的一切消息都属于死时间线。
     if let Some(parent_id) = peers.me.parent_session_id.as_deref()
         && inner

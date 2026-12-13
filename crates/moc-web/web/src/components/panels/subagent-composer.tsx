@@ -36,6 +36,7 @@ export function SubagentComposer({
   );
   const agentInfo = useTranscript((state) => state.bySession[parentSessionId]?.agents[agentId]);
   const childRunning = useTranscript((state) => Boolean(state.bySession[agentId]?.running));
+  const swarm = useTranscript((state) => Boolean(state.bySession[agentId]?.swarm));
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -45,7 +46,9 @@ export function SubagentComposer({
   const statusStyle = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const actionLabel = active ? t("ag.inject") : t("ag.wake");
   let blockedReason: string | null = null;
-  if (agentInfo?.status === "archived") {
+  if (swarm || agentInfo?.preset?.startsWith("swarm-")) {
+    blockedReason = t("sw.via_coordinator");
+  } else if (agentInfo?.status === "archived") {
     blockedReason = t("ag.msg_archived");
   } else if (parentReadOnly) {
     blockedReason = t("ag.msg_readonly");

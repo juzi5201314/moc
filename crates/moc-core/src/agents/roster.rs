@@ -256,6 +256,9 @@ pub(crate) async fn stop(
         .iter()
         .find(|entry| entry.session.id == agent_id)
         .ok_or_else(|| invalid("target is not a direct child of the caller"))?;
+    if crate::swarm::is_member(&child.session) {
+        return Err(invalid("Use swarm/control to manage this member."));
+    }
     inner.supervisor.remove(&agent_id);
     let status = {
         let mut registry = inner.agents.lock().await;
@@ -341,6 +344,29 @@ async fn mark_suspended_stopped(
 
 /// 子代理提示：固定角色契约与尾部通信名册。
 pub(crate) async fn subagent_prompt(inner: &CoreInner, session_id: &str) -> Option<SubagentPrompt> {
+    if let Ok(record) = inner.sessions.get(session_id).await {
+        let state = record.state.lock().await;
+        if let Some(identity) = state.swarm_member() {
+            if identity.kind.auxiliary() {
+                return Some(SubagentPrompt {
+                    block: format!(
+                        "<swarm-member>You are @{} ({}). Follow only your board role. Do not implement or delegate tasks, or contact the user.</swarm-member>",
+                        identity.name,
+                        identity.kind.key()
+                    ),
+                    roster: String::new(),
+                });
+            }
+            return Some(SubagentPrompt {
+                block: format!(
+                    "<swarm-member>\nYou are @{} ({}). Work only on your brief in this shared workspace. Preserve others' edits. Scope is not a lock. Do not create worktrees, branches, clones or commits, merge or push. Read relevant posts on wake. Hand off directly on the board with @name and #seq; send user decisions to @coordinator. Reviewers report defects to the author, who fixes them. Report evidence with @coordinator [done]. Wait with swarm_wait instead of polling. Never yield to the parent.\n</swarm-member>",
+                    identity.name,
+                    identity.kind.key()
+                ),
+                roster: String::new(),
+            });
+        }
+    }
     let peers = peers(inner, session_id).await.ok()?;
     let parent = peers.parent.as_ref()?;
     let meta = inner

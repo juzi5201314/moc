@@ -183,6 +183,7 @@ mod spawn;
 pub(crate) use spawn::spawn;
 mod lifecycle;
 mod result;
+pub(crate) use lifecycle::activate_swarm;
 pub(crate) use lifecycle::child_cancel;
 pub(crate) use lifecycle::count_recoverable_descendants;
 pub(crate) use lifecycle::note_activity;

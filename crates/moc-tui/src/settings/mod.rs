@@ -30,6 +30,7 @@ pub use render::draw;
 /// 选项卡 ID（locale 键后缀）；字段归属按路径推断，与 core 字段目录一致。
 pub const TABS: &[&str] = &[
     "models",
+    "swarm",
     "providers",
     "instructions",
     "skills",
@@ -51,6 +52,7 @@ fn tab_of(path: &[String]) -> &'static str {
         Some("compaction" | "limits") => "context",
         Some("context_files" | "system_prompt" | "git") => "instructions",
         Some("defaults" | "agents" | "models") => "models",
+        Some("swarm") => "swarm",
         Some("skills") => "skills",
         Some("mcp") => "mcp",
         Some("plugins") => "plugins",
@@ -64,6 +66,8 @@ fn tab_of(path: &[String]) -> &'static str {
 pub(super) fn tab_title(tab: &str) -> &str {
     match tab {
         "models" => "Models",
+        "swarm" => moc_i18n::try_translate(moc_i18n::locale(), "core.config.tabs.swarm")
+            .expect("蜂群标签已注册"),
         "providers" => "Providers",
         "instructions" => "Instructions",
         "skills" => "Skills",
@@ -369,9 +373,10 @@ mod navigation;
 
 impl SettingsPanel {}
 
-/// 走共用模型选择器的字段（`models.roles.*`）的名字；其余路径返回 `None`。
+/// 普通代理角色与蜂群偏好共用模型选择器，但各自保留可选伪值。
 fn model_role(path: &[String]) -> Option<&str> {
     match path {
+        [root, models, _] if root == "swarm" && models == "models" => Some("swarm"),
         [root, roles, role]
             if root == "models"
                 && roles == "roles"
@@ -386,6 +391,7 @@ fn model_role(path: &[String]) -> Option<&str> {
 /// 角色伪值选项：排在真实模型前面；Fusion 选择不受影响。
 fn role_specials(role: &str) -> Vec<(&'static str, String)> {
     match role {
+        "swarm" => vec![("inherit", t!("tui.swarm.inherit").into_owned())],
         "explore" => vec![
             ("inherit", t!("tui.settings.role_inherit").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),

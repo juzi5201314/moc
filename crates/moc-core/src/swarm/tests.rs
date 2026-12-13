@@ -1,0 +1,287 @@
+//! 本地事务级测试：不启动供应商、不要求本机安装技能，也不等待真实计时器。
+
+use super::journal::{State, Tx};
+use super::roster::Assignment;
+use super::*;
+use crate::service::operation::ClientCapabilitySnapshot;
+use crate::session::entries::SessionOrigin;
+use moc_protocol::methods::{SessionEngine, SessionPermission, SwarmMessagesParams, SwarmStatus};
+use serde_json::json;
+
+fn assignment(name: &str, n: Option<usize>, channel: &str) -> Assignment {
+    serde_json::from_value(json!({
+        "name": name, "n": n, "task":"Test this shard", "kind":"execute", "writes":["parser/mod.rs"],
+        "dependencies":"parse()", "acceptance":"Unit tests pass", "group":"parser", "channels":[channel]
+    })).unwrap()
+}
+
+#[tokio::test]
+async fn frozen_recipients_sparse_reads_and_atomic_batch_survive_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.toml"), "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n[providers.other]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.other.models.test]\n[swarm]\nmax_members=3\n").unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let inner = &core.inner;
+    let cfg = inner.project_config(tmp.path()).unwrap();
+    let root = inner
+        .sessions
+        .create(
+            tmp.path(),
+            "demo/main:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let record = inner.sessions.get(&root).await.unwrap();
+    inner
+        .sessions
+        .ensure_write_lease(&root, &record, "tui")
+        .await
+        .unwrap();
+    inner
+        .sessions
+        .append_message(&root, moc_llm::Message::user_text("prefix"), None, None)
+        .await
+        .unwrap();
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(
+            &root,
+            "Test".into(),
+            "demo/main:off".into(),
+            3,
+            String::new(),
+        )),
+    )
+    .await
+    .unwrap();
+    for channel in ["api", "ui"] {
+        tx.channel(COORDINATOR, "create", channel, COORDINATOR)
+            .unwrap();
+    }
+    let mut draft = assignment("worker", Some(2), "api");
+    draft.fork = Some(COORDINATOR.into());
+    tx.state.add(COORDINATOR, draft, &cfg).unwrap();
+    assert!(
+        tx.state
+            .add(COORDINATOR, assignment("overflow", Some(2), "ui"), &cfg)
+            .is_err()
+    );
+    assert_eq!(tx.state.view.members.len(), 3);
+    assert_eq!(tx.state.view.warnings.len(), 1);
+    tx.state
+        .add(COORDINATOR, assignment("viewer", None, "ui"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "tui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    let id = tx
+        .state
+        .member("worker-1")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
+    let child = inner.sessions.get(&id).await.unwrap();
+    let state = child.state.lock().await;
+    assert_eq!(
+        state.session.parent_session_id.as_deref(),
+        Some(root.as_str())
+    );
+    assert!(state.session.forked_from.is_none());
+    assert_eq!(state.transcript[0].message.text(), "prefix");
+    drop(state);
+    tx.store.disarm();
+    tx.state.mail.clear();
+    let start = tx.state.view.summary.head;
+    assert_eq!(tx.state.member("viewer").unwrap().processed, start);
+    tx.commit().await.unwrap();
+    let mut tx = Tx::open(inner, &root).await.unwrap();
+    assert!(!tx.duplicate("first".into()));
+    for (text, targets) in [
+        ("mail@worker-1.io @worker-x @worker-1b", vec![]),
+        ("@WORKER-1, check!", vec!["worker-1"]),
+        ("@worker check", vec!["worker-1", "worker-2"]),
+        ("@#api", vec![COORDINATOR, "worker-1", "worker-2"]),
+        ("@all", vec![COORDINATOR, "worker-1", "worker-2"]),
+        ("@#unknown", vec![]),
+    ] {
+        tx.post("viewer", None, text.into(), None, false).unwrap();
+        assert_eq!(
+            tx.posts.last().unwrap().message.recipients,
+            targets,
+            "{text}"
+        );
+    }
+    assert!(
+        tx.post("viewer", None, "@#main".into(), None, false)
+            .is_err()
+    );
+    assert!(!tx.state.mail.contains_key("viewer"));
+    tx.channel(COORDINATOR, "subscribe", "ui", "worker-1")
+        .unwrap();
+    let visible = tx
+        .post("viewer", None, "unaddressed".into(), None, false)
+        .unwrap();
+    tx.channel(COORDINATOR, "unsubscribe", "ui", "worker-1")
+        .unwrap();
+    tx.channel(COORDINATOR, "archive", "api", COORDINATOR)
+        .unwrap();
+    tx.post("viewer", None, "@#api".into(), None, false)
+        .unwrap();
+    assert!(tx.posts.last().unwrap().message.recipients.is_empty());
+    assert_eq!(tx.state.member("worker-1").unwrap().unread, 5);
+    tx.commit().await.unwrap();
+    let mut tx = Tx::open(inner, &root).await.unwrap();
+    assert!(tx.duplicate("first".into()));
+    assert_eq!(
+        tx.wait("worker-1", Some(u64::MAX), true).unwrap(),
+        Some(start + 2)
+    );
+    let q = SwarmMessagesParams {
+        since: Some(start),
+        ..Default::default()
+    };
+    let page = tx.messages(&q, Some("worker-1"), 1);
+    assert!(page.more && page.messages.is_empty());
+    let page = tx.messages(&q, Some("worker-1"), usize::MAX);
+    assert!(!page.messages.iter().any(|m| m.seq == start + 1));
+    assert!(page.messages.iter().any(|m| m.seq == visible));
+    assert_eq!(
+        tx.state.member("worker-1").unwrap().unread,
+        5,
+        "前端阅读不可推进模型游标"
+    );
+    tx.mark_read("worker-1", &page.messages[1..2]).unwrap();
+    assert_eq!(tx.state.member("worker-1").unwrap().processed, start + 1);
+    tx.mark_read("worker-1", &page.messages[..4]).unwrap();
+    assert_eq!(tx.wait("worker-1", None, true).unwrap(), None);
+    assert_eq!(tx.wait("worker-1", None, false).unwrap(), Some(visible));
+    tx.mark_read("worker-1", &page.messages).unwrap();
+    assert_eq!(tx.state.member("worker-1").unwrap().unread, 0);
+    assert_eq!(tx.wait("worker-1", None, false).unwrap(), None);
+    tx.state
+        .select(&cfg, "worker-1", "other/test:off", false)
+        .unwrap();
+    assert!(
+        tx.state
+            .member("worker-1")
+            .unwrap()
+            .proposed_model
+            .is_some()
+    );
+    assert!(tx.state.member("worker-1").unwrap().next_model.is_none());
+    assert!(tx.state.kill("viewer", "worker").is_err());
+    assert_eq!(tx.state.kill(COORDINATOR, "worker").unwrap().len(), 2);
+    assert!(
+        tx.state
+            .add(COORDINATOR, assignment("worker", Some(1), "ui"), &cfg)
+            .is_err()
+    );
+    let mut helper = assignment("helper", None, "ui");
+    helper.channels = None;
+    tx.state.add("viewer", helper, &cfg).unwrap();
+    assert_eq!(tx.state.member("helper").unwrap().channels, ["ui"]);
+    tx.state.kill(COORDINATOR, "viewer").unwrap();
+    assert_eq!(
+        tx.state.member("helper").unwrap().status,
+        SwarmStatus::Waiting
+    );
+    tx.commit().await.unwrap();
+    let rt = inner.runtime(&root).await;
+    *rt.swarm.get().unwrap().lock().await = Store::default();
+    let file = record.paths.sidecar.join("swarm").join(format!(
+        "{}.jsonl",
+        record
+            .state
+            .lock()
+            .await
+            .swarm
+            .as_ref()
+            .unwrap()
+            .summary
+            .swarm_id
+    ));
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .unwrap()
+        .write_all(b"uncommitted tail")
+        .unwrap();
+    let mut replay = Tx::open(inner, &root).await.unwrap();
+    assert_eq!(
+        replay.state.view.summary.head as usize,
+        replay.store.posts.len()
+    );
+    assert!(replay.duplicate("first".into()));
+    assert!(replay.store.live.is_none());
+    drop(replay);
+    core.shutdown().await;
+}
+
+#[test]
+fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut plain = crate::tools::ToolScope::top();
+    for tool in TOOLS {
+        assert!(!plain.permits(tool));
+    }
+    let mut all = std::collections::BTreeSet::new();
+    for role in [
+        Role::Coordinator(SwarmPhase::Planning),
+        Role::Coordinator(SwarmPhase::Running),
+        Role::Member(SwarmKind::Monitor),
+        Role::Member(SwarmKind::Narrator),
+        Role::Member(SwarmKind::Review),
+    ] {
+        let mut index = crate::skills::SkillIndex::empty();
+        crate::skills::builtin::inject_swarm(&mut index, tmp.path(), role);
+        assert_eq!(index.list().count(), role.skills().len());
+        for &name in role.skills() {
+            let skill = index.get(name).unwrap();
+            all.insert(name);
+            assert!(skill.skill_file().is_file());
+            assert_eq!(skill.model_invocable, name != "swarm");
+            assert!(
+                crate::skills::tool::render_for_invocation(&index, name, &mut Default::default())
+                    .is_err()
+            );
+            assert!(
+                index
+                    .swarm_instructions
+                    .contains(&format!("name=\"{name}\""))
+            );
+        }
+        plain.swarm = Some(role);
+        assert!(plain.permits("swarm"));
+        assert!(
+            !plain.permits("spawn_agent") && !plain.permits("yield") && !plain.permits("sidekick")
+        );
+        if role == Role::Member(SwarmKind::Narrator) {
+            assert!(
+                !plain.permits("post_message") && !plain.permits("write") && !plain.permits("bash")
+            );
+        }
+    }
+    assert_eq!(all.len(), 4);
+}

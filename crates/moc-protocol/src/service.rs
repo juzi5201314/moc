@@ -198,6 +198,38 @@ pub trait AgentService: Send + Sync + 'static {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 
+    fn swarm_start(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::methods::SwarmStartParams,
+    ) -> impl Future<Output = Result<crate::methods::PromptResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    fn swarm_control(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::methods::SwarmControlParams,
+    ) -> impl Future<Output = Result<crate::methods::SwarmViewResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    fn swarm_view(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::methods::SwarmViewParams,
+    ) -> impl Future<Output = Result<crate::methods::SwarmViewResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    fn swarm_messages(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::methods::SwarmMessagesParams,
+    ) -> impl Future<Output = Result<crate::methods::SwarmMessagesResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
     /// 定向取消一条运行中的旁路问答。
     fn session_btw_cancel(
         &self,

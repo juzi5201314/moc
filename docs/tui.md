@@ -69,6 +69,7 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
 | `/autonomy` | 切换自主程度：`default`（逐项确认）、`dont_ask`（自动代答提问）、`unattended`（同时自动批准计划并压缩执行） |
 | `/btw [question]` | 打开或追问旁路问答面板 |
 | `/goal [subcommand]` | 设定会话持久目标，自动多轮推进直到完成或遇阻；支持 `pause` / `resume` / `edit` / `clear` |
+| `/swarm [任务或 off]` | 启动共享工作区分工、打开原生看板或退出；支持附件。`default` / `dont_ask` 手动确认，`unattended` 自动批准新提交。详见[蜂群与键位](swarm.md)。 |
 | `/retry` | 从当前 context 继续执行；若上一轮被中断或出错，会先自动清理半截回复后再续跑 |
 | `/compact` | 手动压缩 context |
 | `/context` | 打开 context 占用明细面板 |

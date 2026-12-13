@@ -18,6 +18,7 @@ pub enum CommandId {
     Plan,
     ConfirmPlan,
     Goal,
+    Swarm,
     Autonomy,
     Permission,
     Ask,
@@ -189,6 +190,20 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         available_in_side: false,
         hidden: false,
         args: ArgCompletion::Choices(&["edit", "pause", "resume", "clear"]),
+        flag: None,
+    },
+    CommandSpec {
+        id: CommandId::Swarm,
+        name: "swarm",
+        aliases: &[],
+        usage: "[<task>|off]",
+        description: "web.commands.swarm.desc",
+        group: CommandGroup::Session,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        hidden: false,
+        args: ArgCompletion::Choices(&["off"]),
         flag: None,
     },
     CommandSpec {
@@ -574,6 +589,23 @@ const GOAL_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     dynamic: None,
 }];
 
+const SWARM_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "task",
+    kind: ParamKind::Choice,
+    required: false,
+    accepts_text: true,
+    description: "web.commands.swarm.param.task.desc",
+    placeholder: "web.commands.swarm.param.task.placeholder",
+    default_behavior: "web.commands.swarm.param.task.default",
+    choices: &[ParamChoiceSpec {
+        value: "off",
+        label: "",
+        description: "web.commands.swarm.choice.off.desc",
+        params: &[],
+    }],
+    dynamic: None,
+}];
+
 const AUTONOMY_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     name: "level",
     kind: ParamKind::Choice,
@@ -757,6 +789,7 @@ fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
         CommandId::Export => EXPORT_PARAMS,
         CommandId::Plan => PLAN_PARAMS,
         CommandId::Goal => GOAL_PARAMS,
+        CommandId::Swarm => SWARM_PARAMS,
         CommandId::Autonomy => AUTONOMY_PARAMS,
         CommandId::Permission => PERMISSION_PARAMS,
         CommandId::Ask => ASK_PARAMS,

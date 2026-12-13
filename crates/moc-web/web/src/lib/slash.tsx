@@ -20,6 +20,7 @@ import type {
   SessionInspectResult,
   SessionPermission,
   SkillsCompactAction,
+  SwarmViewResult,
 } from "@/protocol/types";
 import { pauseSession, retrySession, sendPrompt } from "@/store/actions";
 import { useBtw } from "@/store/btw";
@@ -213,6 +214,16 @@ export function runSlash(
   // `/goal edit` 缺少新目标原文时保留草稿，避免用户输入被清空。
   if (!command.plugin && command.name === "goal" && args.trim() === "edit") {
     toast(t("slash.usage", { usage: "/goal edit <objective>" }));
+    return true;
+  }
+  if (
+    !command.plugin &&
+    command.name === "swarm" &&
+    args &&
+    args !== "off" &&
+    (view?.running || view?.readOnly)
+  ) {
+    toast(t("sw.idle"));
     return true;
   }
   composer.clearDraft(sessionId);
@@ -455,6 +466,32 @@ export function runSlash(
     case "clm-experimental":
       applySessionEngine(sessionId, "clm_experimental");
       break;
+    case "swarm": {
+      if (args && args !== "off") {
+        void sendPrompt(sessionId, toInput(args, [], []), { swarm: true });
+        break;
+      }
+      usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false });
+      if (args === "off" && sessionId !== "draft-session") {
+        void rpc
+          .call<SwarmViewResult>("swarm/view", { session_id: sessionId })
+          .then(({ board, read_only }) => {
+            if (!board || board.summary.phase === "off") return;
+            if (read_only) {
+              toast(t("sw.readonly"));
+              return;
+            }
+            return rpc.call("swarm/control", {
+              session_id: sessionId,
+              swarm_id: board.summary.swarm_id,
+              version: board.summary.version,
+              action: { type: "off" },
+            });
+          })
+          .catch((error) => toast.error(errorText(error)));
+      }
+      break;
+    }
     case "goal": {
       // 与 cli/tui 同一套解析：空=查看，edit <objective> 改原文，其余整段当新目标建。
       const rest = args.trim();

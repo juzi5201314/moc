@@ -77,7 +77,10 @@ pub(super) async fn run_prompt_locked(
     let mut tool_cycles = ToolCycles::default();
     let mut state = record.state.lock().await;
     state.todo_reminders_sent = 0;
-    if !matches!(run, PromptRun::Normal | PromptRun::AgentUserWake) {
+    if !matches!(
+        run,
+        PromptRun::Normal | PromptRun::AgentUserWake | PromptRun::Swarm | PromptRun::SwarmWake
+    ) {
         // 重试与后台唤醒不落库用户消息，`prompt_sequence` 不会随 append 自增；
         // 这里显式推进一位，保证本次 `prompt_id` 与上一条提示不撞号（该计数由
         // transcript 推导、不落盘，协议层也不解释它，重启后重新计数即可）。
@@ -178,6 +181,12 @@ pub(super) async fn run_prompt_locked(
     if let Some(turn) = codex {
         turn.register(&mut plugin_tools);
     }
+    let subagent = state_snapshot.session.is_subagent();
+    let effective_caps = inner
+        .effective_session_capabilities(&params.session_id, &op.capabilities)
+        .await;
+    let mut skill_flags = inner.builtin_skill_flags_for_caps(&effective_caps, subagent);
+    skill_flags.swarm = state_snapshot.swarm;
     let tool_scope = crate::tools::ToolScope::for_metadata(
         &state_snapshot,
         &project_config,
@@ -187,6 +196,11 @@ pub(super) async fn run_prompt_locked(
             &plugins,
             state_snapshot.session.agent_preset.as_deref(),
         ),
+    )
+    .with_swarm_widgets(
+        skill_flags.web_widgets
+            && project_config.skills.enabled
+            && effective_caps.frontend == "webui",
     );
     let catalog = Arc::new(
         inner
@@ -198,16 +212,6 @@ pub(super) async fn run_prompt_locked(
                 tool_scope.clone(),
             )
             .map_err(|error| to_rpc(crate::CoreError::Tool(error.to_string())))?,
-    );
-    // 会话身份只看会话头。系统提示、工具可见性和代理列表都必须以它为准，
-    // 否则会出现「系统提示说我是子代理，工具表里却没有 yield」这类矛盾。
-    let subagent = state_snapshot.session.is_subagent();
-    let effective_caps = inner
-        .effective_session_capabilities(&params.session_id, &op.capabilities)
-        .await;
-    let skill_flags = inner.builtin_skill_flags_for_caps(
-        &effective_caps,
-        subagent,
     );
     let skills = inner
         .session_skills(std::path::Path::new(&state_snapshot.session.cwd), skill_flags)
@@ -308,7 +312,7 @@ pub(super) async fn run_prompt_locked(
             Some(calls) => calls,
             None => {
                 let mut parallel = false;
-                if model.fusion.is_some() && !subagent {
+                if model.fusion.is_some() && !subagent && state_snapshot.swarm.is_none() {
                     // 最后一轮额度留给复核，而不是生成一份注定不能交付的答复。
                     let join = std::mem::take(&mut join_sidekick)
                         || params
@@ -508,8 +512,16 @@ pub(super) async fn run_prompt_locked(
                 } else {
                     crate::concurrency::RequestPriority::Subagent
                 };
+                // 蜂群角色不能静默换供应商。不可退避自愈的拒绝也保留现场，等用户修正配置后恢复。
+                let suspend_member = |error: &moc_llm::LlmError| {
+                    subagent
+                        && (error.is_transient_upstream()
+                            || (state_snapshot.swarm.is_some() && error.is_quota_or_auth()))
+                };
                 let make_suspend_meta = |error: &moc_llm::LlmError| {
-                    let reason = if error.is_rate_limit() {
+                    let reason = if error.is_quota_or_auth() {
+                        moc_protocol::methods::SuspendReasonKind::Escalated
+                    } else if error.is_rate_limit() {
                         moc_protocol::methods::SuspendReasonKind::RateLimited
                     } else {
                         moc_protocol::methods::SuspendReasonKind::TransientUpstream
@@ -668,9 +680,7 @@ pub(super) async fn run_prompt_locked(
                                     ));
                                 }
                                 Err(crate::CoreError::Llm(error))
-                                    if subagent
-                                        && error.is_transient_upstream()
-                                        && !cancel.is_cancelled() =>
+                                    if suspend_member(&error) && !cancel.is_cancelled() =>
                                 {
                                     emit_fatal(op, &prompt_id, &error.to_string());
                                     last_message = Message::assistant_text(error.summary());
@@ -809,7 +819,7 @@ pub(super) async fn run_prompt_locked(
                                     )
                                     .await;
                                     emit_fatal(op, &prompt_id, &error.to_string());
-                                    if subagent && error.is_transient_upstream() {
+                                    if suspend_member(&error) {
                                         last_message = Message::assistant_text(error.summary());
                                         suspend_meta = Some(make_suspend_meta(&error));
                                         final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
@@ -1024,7 +1034,7 @@ pub(super) async fn run_prompt_locked(
                             Ok(delay) => delay,
                             Err(error) => {
                                 emit_fatal(op, &prompt_id, &error.to_string());
-                                if subagent && error.is_transient_upstream() {
+                                if suspend_member(&error) {
                                     last_message = Message::assistant_text(error.summary());
                                     suspend_meta = Some(make_suspend_meta(&error));
                                     final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
@@ -1090,9 +1100,7 @@ pub(super) async fn run_prompt_locked(
                         {
                             Ok(report) => report,
                             Err(crate::CoreError::Llm(error))
-                                if subagent
-                                    && error.is_transient_upstream()
-                                    && !cancel.is_cancelled() =>
+                                if suspend_member(&error) && !cancel.is_cancelled() =>
                             {
                                 emit_fatal(op, &prompt_id, &error.to_string());
                                 last_message = Message::assistant_text(error.summary());
@@ -1361,6 +1369,7 @@ pub(super) async fn run_prompt_locked(
                         // 子代理必须用 `yield` 交付结果；如果只用普通文本结束回合，父代理拿到的
                         // 只是一段正文而不是交付结果。所以先提醒几次，仍然没有再退回用最后一条消息。
                         if subagent
+                            && state_snapshot.swarm.is_none()
                             && yield_reminders < crate::agents::MAX_YIELD_REMINDERS
                             && !crate::agents::has_yielded(&inner, &params.session_id).await
                         {

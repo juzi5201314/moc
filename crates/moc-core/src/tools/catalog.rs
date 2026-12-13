@@ -343,6 +343,10 @@ impl ToolCatalog {
         self.scope.permits(name)
     }
 
+    pub(crate) fn widget_only(&self) -> bool {
+        self.scope.widget_only
+    }
+
     pub(crate) fn role_instructions(&self) -> String {
         if !self.scope.control_agents
             || self

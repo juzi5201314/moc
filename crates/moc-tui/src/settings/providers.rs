@@ -46,12 +46,20 @@ pub const APIS: [(&str, &str); 4] = [
 ];
 
 /// 可能引用 `provider/model[:level]` 选择器的配置路径。
-const MODEL_REF_PATHS: [(&str, &[&str]); 5] = [
+const MODEL_REF_PATHS: [(&str, &[&str]); 13] = [
     ("models.roles.explore", &["models", "roles", "explore"]),
     ("models.roles.title", &["models", "roles", "title"]),
     ("models.roles.browser", &["models", "roles", "browser"]),
     ("models.fusion.lead", &["models", "fusion", "lead"]),
     ("models.fusion.sidekick", &["models", "fusion", "sidekick"]),
+    ("swarm.models.explore", &["swarm", "models", "explore"]),
+    ("swarm.models.execute", &["swarm", "models", "execute"]),
+    ("swarm.models.review", &["swarm", "models", "review"]),
+    ("swarm.models.verify", &["swarm", "models", "verify"]),
+    ("swarm.models.docs", &["swarm", "models", "docs"]),
+    ("swarm.models.browser", &["swarm", "models", "browser"]),
+    ("swarm.models.monitor", &["swarm", "models", "monitor"]),
+    ("swarm.models.narrator", &["swarm", "models", "narrator"]),
 ];
 
 fn rewrite_single_selector(

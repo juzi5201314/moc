@@ -1,0 +1,842 @@
+//! 只用本机模拟供应商，验证跨会话派单、按角色选模与真实停轮。
+
+use super::*;
+use moc_protocol::methods::*;
+
+fn call(id: &str, name: &str, args: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(
+        support::tool_stream(vec![(id, name, args)]),
+        "text/event-stream",
+    )
+}
+
+fn add(name: &str, kind: &str) -> ResponseTemplate {
+    call(
+        name,
+        "swarm",
+        json!({"action":"add","name":name,"kind":kind,"group":"parser",
+        "task":format!("{name} assignment"),"writes":[],"dependencies":"AST contract","acceptance":"independent evidence"}),
+    )
+}
+
+async fn board(h: &Harness, id: &str) -> SwarmBoard {
+    h.client
+        .call::<SwarmView>(SwarmViewParams {
+            session_id: id.into(),
+        })
+        .await
+        .unwrap()
+        .board
+        .unwrap()
+}
+
+fn control(b: &SwarmBoard, action: SwarmAction) -> SwarmControlParams {
+    SwarmControlParams {
+        session_id: b.summary.root_id.clone(),
+        swarm_id: b.summary.swarm_id.clone(),
+        version: b.summary.version,
+        action,
+    }
+}
+
+fn task(id: &str) -> SwarmStartParams {
+    SwarmStartParams {
+        session_id: id.into(),
+        input: vec![InputPart::Text {
+            text: "修复解析器并独立验收".into(),
+        }],
+    }
+}
+
+async fn wait_for(h: &Harness, id: &str, done: impl Fn(&SwarmBoard) -> bool) -> SwarmBoard {
+    let mut events = h.events.subscribe();
+    let mut b = board(h, id).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !done(&b) {
+            let _ = events.recv().await.unwrap();
+            b = board(h, id).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("蜂群未达到预期：{b:?}"));
+    b
+}
+
+#[tokio::test]
+async fn paused_worker_resumes_alone_and_new_groups_cannot_use_old_history() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let busy = Arc::new(tokio::sync::Notify::new());
+    let started = busy.clone();
+    mount_router(&upstream, move |_| {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 | 4 => add("author", "execute"),
+            1 | 5 => call("submit", "swarm", json!({"action":"submit"})),
+            2 => {
+                started.notify_one();
+                text_response("not delivered").set_delay(Duration::from_secs(30))
+            }
+            3 => call("rest", "swarm_wait", json!({})),
+            _ => text_response("unexpected"),
+        }
+    })
+    .await;
+    let h = Harness::for_frontend("tui", &upstream.uri(), "").await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let pending = board(&h, &id).await;
+    let live = h
+        .client
+        .call::<SwarmControl>(control(&pending, SwarmAction::Approve))
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), busy.notified())
+        .await
+        .unwrap();
+    let result = h
+        .client
+        .call::<SessionPause>(SessionPauseParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.paused_agents, 1);
+    let paused = board(&h, &id).await;
+    assert!(paused.summary.paused && paused.members[1].suspended);
+    let h = h.restart_for("webui").await;
+    let attached = support::attach_control(&h.client, &id).await;
+    let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("测试快照过大")
+    };
+    assert_eq!(snapshot.recoverable.unwrap().suspended_agents, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "重连不主动请求供应商");
+    h.client
+        .call::<SessionRetry>(SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let ready = wait_for(&h, &id, |b| {
+        !b.members[1].suspended
+            && b.members[1].steps > 0
+            && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert_eq!(ready.members[1].session_id, live.members[1].session_id);
+    assert_eq!(ready.summary.head, 1, "不重发简报");
+    assert_eq!(calls.load(Ordering::SeqCst), 4, "不重跑协调者");
+    let old = ready.members[1].session_id.clone().unwrap();
+    h.client
+        .call::<SwarmControl>(control(&ready, SwarmAction::Off))
+        .await
+        .unwrap();
+    assert_eq!(board(&h, &old).await.summary.phase, SwarmPhase::Off);
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let fresh = board(&h, &id).await;
+    assert_ne!(fresh.summary.swarm_id, live.summary.swarm_id);
+    assert!(fresh.members[1].session_id.is_none());
+    assert_eq!(fresh.summary.head, 0);
+    assert!(
+        h.client
+            .call::<SwarmMessages>(SwarmMessagesParams {
+                session_id: id.clone(),
+                swarm_id: live.summary.swarm_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        h.client
+            .call::<SwarmControl>(control(&live, SwarmAction::Off))
+            .await
+            .is_err()
+    );
+    let first = h
+        .load(&id)
+        .await
+        .entries
+        .into_iter()
+        .find(|e| e.message.role == moc_protocol::Role::User)
+        .unwrap();
+    h.client
+        .call::<SessionRewind>(SessionRewindParams {
+            session_id: id.clone(),
+            entry_id: first.id,
+            omit_auxiliary: false,
+            max_entries: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        h.client
+            .call::<SwarmView>(SwarmViewParams {
+                session_id: id.clone()
+            })
+            .await
+            .unwrap()
+            .board
+            .is_none()
+    );
+    assert!(
+        h.client
+            .call::<SwarmView>(SwarmViewParams { session_id: old })
+            .await
+            .unwrap()
+            .board
+            .is_none()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn nested_ptc_and_clm_keep_role_gates_and_stop_on_submission() {
+    for engine in [
+        moc_protocol::SessionEngine::Ptc,
+        moc_protocol::SessionEngine::ClmExperimental,
+    ] {
+        let upstream = MockServer::start().await;
+        let counter = Arc::new(AtomicUsize::new(0));
+        let calls = counter.clone();
+        mount_router(&upstream,move |_| {
+            let n = calls.fetch_add(1,Ordering::SeqCst);
+            if engine==moc_protocol::SessionEngine::Ptc {
+                return match n {
+                    0 => call("draft", "execute", json!({"description":"校验权限并提交蜂群初始分工", "code":r#"
+                        try { await tools.spawn_agent({task:'no',role:'explore'}); throw new Error('agent scope bypassed'); }
+                        catch(e) { if (!e.code) throw e; }
+                        await tools.swarm({action:'add',name:'author',kind:'execute',group:'parser',task:'verify',writes:[],dependencies:'AST',acceptance:'tests'});
+                        await tools.swarm({action:'submit'});
+                    "#})),
+                    1 => call("rest", "execute", json!({"description":"等待板上下一次点名", "code":"await tools.swarm_wait({});"})),
+                    _ => text_response("unexpected"),
+                };
+            }
+            match n {
+                0=>add("author","execute"),
+                1=>call("submit","swarm",json!({"action":"submit"})),
+                2=>call("rest","swarm_wait",json!({})),
+                _=>text_response("unexpected"),
+            }
+        }).await;
+        let h = Harness::for_frontend("tui", &upstream.uri(), "").await;
+        let id = h.session(engine).await;
+        h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+        let pending = board(&h, &id).await;
+        assert_eq!(
+            pending.summary.phase,
+            SwarmPhase::Pending,
+            "{engine:?}: {:?}",
+            support::tool_result_texts(&h.load(&id).await)
+        );
+        h.client
+            .call::<SwarmControl>(control(&pending, SwarmAction::Approve))
+            .await
+            .unwrap();
+        let live = wait_for(&h, &id, |b| {
+            b.members[1].steps > 0 && b.members[1].status == SwarmStatus::Waiting
+        })
+        .await;
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            if engine == moc_protocol::SessionEngine::Ptc {
+                2
+            } else {
+                3
+            }
+        );
+        h.client
+            .call::<SwarmControl>(control(&live, SwarmAction::Off))
+            .await
+            .unwrap();
+        h.close().await;
+    }
+}
+#[tokio::test]
+async fn approvals_survive_restart_and_only_fresh_unattended_submission_autostarts() {
+    for mode in [
+        SessionAutonomy::Default,
+        SessionAutonomy::DontAsk,
+        SessionAutonomy::Unattended,
+    ] {
+        let upstream = MockServer::start().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let requests = seen.clone();
+        mount_router(&upstream, move |body| {
+            requests.lock().push(body.clone());
+            match counter.fetch_add(1, Ordering::SeqCst) {
+                0 => add("author", "execute"),
+                1 => call("submit", "swarm", json!({"action":"submit"})),
+                2 => call("sleep", "swarm_wait", json!({})),
+                _ => text_response("unexpected"),
+            }
+        })
+        .await;
+        let h = Harness::for_frontend("tui", &upstream.uri(), "[providers.test.models.worker]\n[providers.test.models.override]\n[swarm.models]\nexecute='test/worker:off'").await;
+        let id = h.session(moc_protocol::SessionEngine::Standard).await;
+        h.client
+            .call::<SessionSetAutonomy>(SessionSetAutonomyParams {
+                session_id: id.clone(),
+                autonomy: mode,
+            })
+            .await
+            .unwrap();
+        assert!(
+            h.client
+                .call::<SwarmView>(SwarmViewParams {
+                    session_id: id.clone()
+                })
+                .await
+                .unwrap()
+                .board
+                .is_none()
+        );
+        h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+        let draft = board(&h, &id).await;
+        assert_eq!(
+            draft.members.len(),
+            2,
+            "{:?}",
+            support::tool_result_texts(&h.load(&id).await)
+        );
+        assert_eq!(draft.members[1].source, "settings");
+        let h = if mode != SessionAutonomy::Unattended {
+            assert_eq!(draft.summary.phase, SwarmPhase::Pending);
+            assert!(draft.members[1].session_id.is_none());
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            h.client
+                .call::<SessionSetAutonomy>(SessionSetAutonomyParams {
+                    session_id: id.clone(),
+                    autonomy: SessionAutonomy::Unattended,
+                })
+                .await
+                .unwrap();
+            let h = h.restart_for("webui").await;
+            support::attach_control(&h.client, &id).await;
+            assert_eq!(board(&h, &id).await.summary, draft.summary);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            let per_kind = h
+                .client
+                .call::<SwarmControl>(control(
+                    &draft,
+                    SwarmAction::KindModel {
+                        kind: SwarmKind::Execute,
+                        model: "test/worker:off".into(),
+                    },
+                ))
+                .await
+                .unwrap()
+                .board
+                .unwrap();
+            assert_eq!(per_kind.members[1].source, "group");
+            assert!(
+                h.client
+                    .call::<SwarmControl>(control(
+                        &per_kind,
+                        SwarmAction::Model {
+                            name: "author".into(),
+                            model: "test/missing:off".into()
+                        }
+                    ))
+                    .await
+                    .is_err()
+            );
+            let updated = h
+                .client
+                .call::<SwarmControl>(control(
+                    &per_kind,
+                    SwarmAction::Model {
+                        name: "author".into(),
+                        model: "test/override:off".into(),
+                    },
+                ))
+                .await
+                .unwrap()
+                .board
+                .unwrap();
+            assert_eq!(updated.members[1].source, "member");
+            assert!(
+                h.client
+                    .call::<SwarmControl>(control(&draft, SwarmAction::Approve))
+                    .await
+                    .is_err()
+            );
+            let approve = control(&updated, SwarmAction::Approve);
+            let (a, b) = tokio::join!(
+                h.client.call::<SwarmControl>(approve.clone()),
+                h.client.call::<SwarmControl>(approve)
+            );
+            assert_ne!(
+                a.is_ok(),
+                b.is_ok(),
+                "重复确认只有一个请求可以成功：{a:?} {b:?}"
+            );
+            h
+        } else {
+            h
+        };
+        let running = wait_for(&h, &id, |b| {
+            b.members[1].steps == 1 && b.members[1].status == SwarmStatus::Waiting
+        })
+        .await;
+        assert_eq!(
+            running.summary.automatic,
+            mode == SessionAutonomy::Unattended
+        );
+        assert_eq!(running.summary.head, 1);
+        let child = running.members[1].session_id.as_ref().unwrap();
+        assert_eq!(
+            board(&h, child).await.summary.swarm_id,
+            running.summary.swarm_id
+        );
+        assert!(
+            h.client
+                .call::<AgentMessage>(AgentMessageParams {
+                    session_id: id.clone(),
+                    target: child.clone(),
+                    message: "bypass".into(),
+                    from_user: true
+                })
+                .await
+                .is_err()
+        );
+        let off = h
+            .client
+            .call::<SwarmControl>(control(&running, SwarmAction::Off))
+            .await
+            .unwrap();
+        assert!(off.read_only);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let skills = h
+            .client
+            .call::<SkillsList>(SkillsListParams {
+                session_id: Some(id.clone()),
+                cwd: None,
+            })
+            .await
+            .unwrap();
+        assert!(!skills.skills.iter().any(|s| s.name.starts_with("swarm")));
+        {
+            let requests = seen.lock();
+            assert_eq!(
+                requests[2]["model"],
+                if mode == SessionAutonomy::Unattended {
+                    "worker"
+                } else {
+                    "override"
+                }
+            );
+            assert!(requests[0].to_string().contains("swarm-pane"));
+            assert!(!tool_names(&requests[0]).contains(&"post_message"));
+            assert!(
+                !tool_names(&requests[2])
+                    .iter()
+                    .any(|n| matches!(*n, "yield" | "spawn_agent" | "ask"))
+            );
+        }
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn direct_review_handoff_wakes_coordinator_without_agent_results() {
+    let upstream = MockServer::start().await;
+    let lead = AtomicUsize::new(0);
+    let author = AtomicUsize::new(0);
+    let review = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        match body["model"].as_str().unwrap() {
+            "author" => match author.fetch_add(1, Ordering::SeqCst) {
+                0 => call(
+                    "request",
+                    "post_message",
+                    json!({"text":"@REVIEWER [review] check #1"}),
+                ),
+                _ => call("park-author", "swarm_wait", json!({})),
+            },
+            "reviewer" => match review.fetch_add(1, Ordering::SeqCst) {
+                0 => call("park", "swarm_wait", json!({})),
+                1 => call("inspect", "read_board", json!({})),
+                2 => call(
+                    "answer",
+                    "post_message",
+                    json!({"text":"@coordinator [done] verified #3"}),
+                ),
+                _ => call("park-again", "swarm_wait", json!({})),
+            },
+            _ => match lead.fetch_add(1, Ordering::SeqCst) {
+                0 => add("author", "execute"),
+                1 => add("reviewer", "review"),
+                2 => call("submit", "swarm", json!({"action":"submit"})),
+                3 => call("results", "read_board", json!({})),
+                4 => call("done", "post_message", json!({"text":"[done] accepted #4"})),
+                _ => text_response("已独立验收"),
+            },
+        }
+    })
+    .await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), &format!("[providers.test.models.author]\n[providers.audit]\napi='openai_chat'\nbase_url='{}/v1'\n[providers.audit.models.reviewer]\n[swarm.models]\nexecute='test/author:off'\nreview='audit/reviewer:off'",upstream.uri())).await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let pending = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&pending, SwarmAction::Approve))
+        .await
+        .unwrap();
+    let complete = wait_for(&h, &id, |b| {
+        b.summary.phase == SwarmPhase::Complete
+            && b.members.iter().all(|m| m.status == SwarmStatus::Waiting)
+    })
+    .await;
+    let page = h
+        .client
+        .call::<SwarmMessages>(SwarmMessagesParams {
+            session_id: id.clone(),
+            swarm_id: complete.summary.swarm_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.messages.len(), 5);
+    assert_eq!(page.messages[2].recipients, ["reviewer"]);
+    assert_eq!(page.messages[3].recipients, ["coordinator"]);
+    assert_eq!(complete.members[2].processed, 3);
+    assert!(
+        !h.updates
+            .lock()
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::AgentResult { .. }))
+    );
+    assert!(
+        h.load(&id)
+            .await
+            .entries
+            .iter()
+            .any(|e| e.message.text() == "已独立验收")
+    );
+    h.close().await;
+}
+
+/// 只在推进定时器时冻结时钟；模拟供应商的本机 HTTP 与超时仍使用正常时钟。
+async fn advance_watch() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(181)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn monitor_checks_silently_and_escalates_an_unanswered_nudge() {
+    let upstream = MockServer::start().await;
+    let monitor = Arc::new(AtomicUsize::new(0));
+    let calls = monitor.clone();
+    let lead = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        match body["model"].as_str().unwrap() {
+            "watch" => {
+                assert!(body.to_string().contains("swarm-monitor"));
+                assert!(
+                    !tool_names(body)
+                        .iter()
+                        .any(|n| matches!(*n, "bash" | "write" | "spawn_agent"))
+                );
+                match calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => call(
+                        "nudge",
+                        "post_message",
+                        json!({"text":"[stall] @worker check #1"}),
+                    ),
+                    2 => call(
+                        "escalate",
+                        "post_message",
+                        json!({"text":"[stall] @coordinator unanswered #2"}),
+                    ),
+                    _ => text_response("idle"),
+                }
+            }
+            "worker" => text_response("idle"),
+            _ => match lead.fetch_add(1, Ordering::SeqCst) {
+                0 => add("worker", "execute"),
+                1 => call("submit", "swarm", json!({"action":"submit"})),
+                2 => call("done", "post_message", json!({"text":"[done] reviewed #3"})),
+                _ => text_response("已确认"),
+            },
+        }
+    })
+    .await;
+    let h = Harness::for_frontend("tui",&upstream.uri(),"[providers.test.models.worker]\n[providers.test.models.watch]\n[swarm]\nmax_members=1\n[swarm.models]\nexecute='test/worker:off'\nmonitor='test/watch:off'").await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let draft = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&draft, SwarmAction::Approve))
+        .await
+        .unwrap();
+    wait_for(&h, &id, |b| {
+        b.members[1].steps == 1 && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert_eq!(monitor.load(Ordering::SeqCst), 0);
+    advance_watch().await;
+    let mut last = wait_for(&h, &id, |b| {
+        b.summary.head == 2
+            && b.members[1].steps == 2
+            && b.members.iter().all(|m| m.status == SwarmStatus::Waiting)
+    })
+    .await;
+    for _ in 0..2 {
+        advance_watch().await;
+        last = wait_for(&h, &id, |b| b.summary.revision > last.summary.revision).await;
+        assert_eq!(
+            monitor.load(Ordering::SeqCst),
+            2,
+            "两次静默检查不应请求模型"
+        );
+    }
+    advance_watch().await;
+    let done = wait_for(&h, &id, |b| {
+        b.summary.phase == SwarmPhase::Complete
+            && b.members.iter().all(|m| m.status == SwarmStatus::Waiting)
+    })
+    .await;
+    assert_eq!(done.summary.head, 4);
+    assert_eq!(done.members.len(), 3, "辅助角色不占任务名额");
+    advance_watch().await;
+    assert_eq!(board(&h, &id).await.summary, done.summary);
+    assert_eq!(monitor.load(Ordering::SeqCst), 4);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn narrator_is_opt_in_and_retains_the_last_sourced_view() {
+    let upstream = MockServer::start().await;
+    let lead = AtomicUsize::new(0);
+    let voice = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| match body["model"].as_str().unwrap() {
+        "voice" => {
+            assert!(body.to_string().contains("swarm-narrator"));
+            assert!(!tool_names(body).iter().any(|n| matches!(*n,"post_message"|"bash"|"write"|"edit")));
+            match voice.fetch_add(1,Ordering::SeqCst) {
+                0 => call("read","read_board",json!({"all":true})),
+                1 => call("view","swarm",json!({"action":"narrate","narration":{"through":1,"overview":"解析器","threads":[{"seq":1,"text":"分工"}],"receipt":""}})),
+                3 => call("prefs","swarm",json!({"action":"status"})),
+                4 => {
+                    assert!(body.to_string().contains("突出验收"));
+                    call("updated","swarm",json!({"action":"narrate","narration":{"through":1,"overview":"验收","threads":[{"seq":1,"text":"条件"}],"receipt":"已调整"}}))
+                }
+                5 => call("bad","swarm",json!({"action":"narrate","narration":{"through":1,"overview":"无效","threads":[{"seq":99,"text":"错误引用"}],"receipt":"已调整"}})),
+                _ => text_response("idle"),
+            }
+        }
+        _ => match lead.fetch_add(1,Ordering::SeqCst) {
+            0 | 3 => add("worker","execute"),
+            1 | 4 => call("submit","swarm",json!({"action":"submit"})),
+            _ => text_response("idle"),
+        },
+    }).await;
+    let h = Harness::for_frontend(
+        "webui",
+        &upstream.uri(),
+        "[providers.test.models.voice]\n[swarm.models]\nnarrator='test/voice:off'",
+    )
+    .await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let draft = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&draft, SwarmAction::Approve))
+        .await
+        .unwrap();
+    let live = wait_for(&h, &id, |b| {
+        b.members[1].steps == 1 && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert_eq!(live.members.len(), 2);
+    h.client
+        .call::<SwarmControl>(control(&live, SwarmAction::Narrator { enabled: true }))
+        .await
+        .unwrap();
+    let first = wait_for(&h, &id, |b| {
+        b.narration.is_some() && b.members[2].status == SwarmStatus::Waiting
+    })
+    .await;
+    h.client
+        .call::<SwarmControl>(control(
+            &first,
+            SwarmAction::Feedback {
+                text: "突出验收".into(),
+                save_default: true,
+            },
+        ))
+        .await
+        .unwrap();
+    let last = wait_for(&h, &id, |b| {
+        b.narration.as_ref().is_some_and(|n| n.receipt == "已调整")
+            && b.members[2].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert!(last.narrator_error.is_some());
+    assert_eq!(last.narration.as_ref().unwrap().overview, "验收");
+    assert_eq!(last.summary.head, 1, "讲解不能向板上发帖");
+    h.client
+        .call::<SwarmControl>(control(&last, SwarmAction::Off))
+        .await
+        .unwrap();
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let fresh = board(&h, &id).await;
+    assert_eq!(fresh.preferences, "突出验收");
+    assert!(fresh.narration.is_none() && fresh.feedback.is_empty());
+    h.client
+        .call::<SwarmControl>(control(&fresh, SwarmAction::Cancel))
+        .await
+        .unwrap();
+    h.close().await;
+}
+
+#[tokio::test]
+async fn quota_rejection_keeps_the_brief_and_waits_for_explicit_recovery() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    mount_router(&upstream, move |body| {
+        match counter.fetch_add(1, Ordering::SeqCst) {
+            0 => add("worker", "execute"),
+            1 => call("submit", "swarm", json!({"action":"submit"})),
+            2 => ResponseTemplate::new(429).set_body_json(json!({"error":{
+                "type":"insufficient_quota", "code":"insufficient_quota", "message":"quota exceeded"
+            }})),
+            3 => {
+                assert_eq!(body["model"], "replacement");
+                call("ready", "post_message", json!({"text":"resumed"}))
+            }
+            _ => text_response("idle"),
+        }
+    })
+    .await;
+    let h = Harness::for_frontend(
+        "webui",
+        &upstream.uri(),
+        "[providers.test.models.replacement]",
+    )
+    .await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let draft = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&draft, SwarmAction::Approve))
+        .await
+        .unwrap();
+    let blocked = wait_for(&h, &id, |b| b.members[1].suspended).await;
+    assert!(
+        blocked.members[1]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("429")
+    );
+    h.client
+        .call::<SwarmControl>(control(
+            &blocked,
+            SwarmAction::Model {
+                name: "worker".into(),
+                model: "test/replacement:off".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "未恢复前不能自动切换供应商或重试"
+    );
+    h.client
+        .call::<SessionRetry>(SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let ready = wait_for(&h, &id, |b| {
+        b.summary.head == 2 && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert_eq!(blocked.members[1].session_id, ready.members[1].session_id);
+    assert_eq!(ready.members[1].model, "test/replacement:off");
+    assert!(!ready.members[1].suspended);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    h.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn parked_member_wakes_once_for_its_own_background_job() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    mount_router(&upstream,move |body| match count.fetch_add(1, Ordering::SeqCst) {
+        0 => add("worker", "execute"),
+        1 => call("submit","swarm",json!({"action":"submit"})),
+        2 => call("start-job","bash",json!({"description":"Wait for the test signal", "command":"read -r signal < gate; printf 'job-%s' \"$signal\"", "async":true})),
+        3 => call("park","swarm_wait",json!({})),
+        4 => {
+            assert!(body.to_string().contains("job-delivered"));
+            assert!(body.to_string().contains("@worker"));
+            text_response("idle")
+        }
+        _ => text_response("unexpected"),
+    }).await;
+    let h = Harness::for_frontend("tui", &upstream.uri(), "").await;
+    let gate = h.root.path().join("work/gate");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let draft = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&draft, SwarmAction::Approve))
+        .await
+        .unwrap();
+    let waiting = wait_for(&h, &id, |b| {
+        b.members[1].steps == 2 && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    let child = waiting.members[1].session_id.as_ref().unwrap();
+    let history = h.load(child).await;
+    assert!(history.entries.iter().any(|e| {
+        e.message
+            .tool_results()
+            .any(|r| r.tool_call_id == "start-job" && !r.is_error)
+    }));
+    tokio::fs::write(gate, "delivered\n").await.unwrap();
+    let ready = wait_for(&h, &id, |b| {
+        b.members[1].steps == 3 && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert_eq!(ready.members[0].steps, waiting.members[0].steps);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    h.close().await;
+}
+#[tokio::test]
+async fn non_primary_frontends_cannot_create_or_discover_swarms() {
+    let upstream = MockServer::start().await;
+    let h = Harness::for_frontend("acp", &upstream.uri(), "").await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    assert!(h.client.call::<SwarmStart>(task(&id)).await.is_err());
+    assert!(
+        h.client
+            .call::<SwarmView>(SwarmViewParams { session_id: id })
+            .await
+            .is_err()
+    );
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    h.close().await;
+}

@@ -20,6 +20,7 @@ mod sessions;
 struct Actions {
     close: bool,
     config_pick: Option<(Vec<String>, String, String)>,
+    swarm_pick: Option<String>,
     session_apply: Option<(Option<String>, String)>,
     /// 计划审阅「新会话模型」芯片的选中结果：写回停放的审阅状态，不走会话通道。
     plan_model_pick: Option<String>,
@@ -61,6 +62,7 @@ pub(super) fn handle_modal_key(
     app.ctrl_c_pending = None;
     let proceed = match app.modal.as_ref() {
         Some(Modal::Permission { .. }) => permission::handle(app, modifiers, code, &mut actions),
+        Some(Modal::Swarm) => return super::swarm::key(app, connection, modifiers, code),
         Some(Modal::Ask { .. }) => ask::handle(app, modifiers, code, &mut actions),
         Some(Modal::Rewind { .. }) => {
             rewind::handle(app, connection, modifiers, code, &mut actions)
@@ -85,12 +87,26 @@ pub(super) fn handle_modal_key(
     let Actions {
         close,
         config_pick,
+        swarm_pick,
         session_apply,
         plan_model_pick,
         fast_mode_apply,
         subagent_focus,
         subagent_stop,
     } = actions;
+    if close
+        && matches!(
+            app.modal,
+            Some(Modal::Model {
+                target: crate::modal::ModelTarget::Swarm,
+                ..
+            })
+        )
+    {
+        app.set_modal(Some(Modal::Swarm));
+        super::swarm::picked(app, connection, swarm_pick);
+        return;
+    }
     if let Some((id, selector)) = session_apply {
         request_session_model(app, connection, id, selector);
     }

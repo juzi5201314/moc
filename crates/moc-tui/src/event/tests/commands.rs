@@ -646,6 +646,50 @@ async fn every_slash_command_has_an_execution_branch() {
     core.shutdown().await;
 }
 
+#[tokio::test]
+async fn swarm_guide_and_busy_attachment_preserve_the_current_session() {
+    let (core, connection, mut app, _root) = setup_test_app_keeping_root().await;
+    app.prompt.insert_str_raw("/swarm");
+    commit_prompt(&mut app, &connection);
+    assert!(matches!(app.modal, Some(Modal::Swarm)));
+    assert!(!app.prompt_running);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(32, 10)).unwrap();
+    terminal
+        .draw(|frame| crate::render::modal::draw_modal(frame, &mut app))
+        .unwrap();
+    assert!(app.modal_drawn);
+    crate::event::swarm::key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    let id = app.session.as_ref().unwrap().id.clone();
+    let draft = moc_protocol::methods::SwarmSummary {
+        root_id: id.clone(),
+        swarm_id: "draft".into(),
+        title: "验收".into(),
+        phase: moc_protocol::methods::SwarmPhase::Pending,
+        revision: 2,
+        version: 2,
+        head: 0,
+        paused: false,
+        automatic: false,
+    };
+    crate::event::swarm::attached(&mut app, &connection, &id, Some(draft));
+    // Loaded 会先关旧模态；不得吞掉同一会话先到的待审快照。
+    app.set_modal(None);
+    crate::event::swarm::loaded(&mut app, &connection, &id);
+    assert!(matches!(app.modal, Some(Modal::Swarm)));
+    app.set_modal(None);
+    crate::event::swarm::attached(&mut app, &connection, &id, None);
+    crate::event::swarm::loaded(&mut app, &connection, &id);
+    assert!(app.modal.is_none() && !app.prompt_running);
+    app.prompt_running = true;
+    app.prompt.insert_str_raw("/swarm 核查 ");
+    app.prompt.insert_image("image/png".into(), "AA==".into());
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.has_attached_images());
+    assert!(app.prompt_text().starts_with("/swarm 核查"));
+    connection.shutdown().await;
+    core.shutdown().await;
+}
 /// `/retry` 只重发上下文：不往转写里塞用户块，但占用提示通道。
 #[tokio::test]
 async fn retry_starts_a_prompt_without_adding_a_user_block() {

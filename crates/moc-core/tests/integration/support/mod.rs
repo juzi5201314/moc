@@ -176,6 +176,16 @@ impl Harness {
     }
 
     async fn build(root: tempfile::TempDir, core: Arc<Core>) -> Self {
+        Self::build_for(root, core, "test").await
+    }
+
+    pub async fn for_frontend(frontend: &str, url: &str, extra: &str) -> Self {
+        let (root, core) =
+            Self::core_with(url, "openai_chat", "test/gpt-test:off", "inherit", extra);
+        Self::build_for(root, core, frontend).await
+    }
+
+    async fn build_for(root: tempfile::TempDir, core: Arc<Core>, frontend: &str) -> Self {
         let server = core.server(moc_protocol::ServerOptions::default());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);
@@ -186,7 +196,7 @@ impl Harness {
         let (client, _) = ClientBuilder::new(ClientInfo {
             name: "验收".into(),
             version: "1".into(),
-            frontend: "test".into(),
+            frontend: frontend.into(),
         })
         .capabilities(ClientCapabilities {
             permission_requests: false,
@@ -296,6 +306,10 @@ impl Harness {
 
     /// 重建 Core 与连接，保留会话目录，验证恢复不依赖内存注册表。
     pub async fn restart(self) -> Self {
+        self.restart_for("test").await
+    }
+
+    pub async fn restart_for(self, frontend: &str) -> Self {
         self.server.shutdown();
         self.connection.wait().await;
         self.core.shutdown().await;
@@ -314,7 +328,7 @@ impl Harness {
             ..Default::default()
         })
         .unwrap();
-        Self::build(self.root, core).await
+        Self::build_for(self.root, core, frontend).await
     }
     pub async fn close(self) {
         self.server.shutdown();

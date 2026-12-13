@@ -38,6 +38,9 @@ pub(crate) async fn wake_for_jobs(
         .parent_session_id
         .is_some()
     {
+        if let Err(error) = crate::swarm::job_done(&inner, &session_id).await {
+            tracing::warn!(%session_id, %error, "蜂群后台任务唤醒失败");
+        }
         return;
     }
     let runtime = inner.runtime(&session_id).await;
@@ -81,7 +84,7 @@ pub(crate) async fn wake_for_jobs(
     .await;
 }
 
-pub(super) async fn run_prompt_entry(
+pub(crate) async fn run_prompt_entry(
     inner: Arc<CoreInner>,
     op_ctx: OperationContext,
     guard: OperationGuard,
@@ -395,6 +398,24 @@ pub(crate) async fn run_prompt_with_lock(
     let effective_caps = inner
         .effective_session_capabilities(&session_id, &op_ctx.capabilities)
         .await;
+
+    if !is_subagent
+        && (plugin_state.swarm.is_some() || run == PromptRun::Swarm)
+        && crate::swarm::supported(&op_ctx.capabilities.frontend)
+        && record.state.lock().await.swarm.is_some()
+    {
+        let failure = result.as_ref().err().map(|error| error.message.clone());
+        crate::swarm::after_root(&inner, &op_ctx, finished_normally, failure)
+            .await
+            .map_err(to_rpc)?;
+        // 释放旧操作后复查邮箱；交叉发帖可能恰好落在旧锁的最后一个窗口中。
+        drop(prompt_lock);
+        drop(op_guard);
+        if let Some(summary) = crate::swarm::summary(&inner, &session_id).await {
+            crate::swarm::kick(&inner, &session_id, &summary.swarm_id);
+        }
+        return result;
+    }
 
     // 优先级 1：Unattended 自动批准最新待审计划并原子衔接执行。
     if finished_normally

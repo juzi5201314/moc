@@ -329,10 +329,11 @@ pub(crate) async fn model_context(
     let effective_caps = inner
         .effective_session_capabilities(&state.session.id, caps)
         .await;
-    let skill_flags = inner.builtin_skill_flags_for_caps(
-        &effective_caps,
-        state.session.is_subagent(),
-    );
+    let mut skill_flags =
+        inner.builtin_skill_flags_for_caps(&effective_caps, state.session.is_subagent());
+    if crate::swarm::supported(&effective_caps.frontend) {
+        skill_flags.swarm = state.swarm_role();
+    }
     let skills = inner.session_skills(cwd, skill_flags)?;
     let summary = inner.mcp_summary(config).await?;
     let plugins = inner.project_plugins(cwd).await?;
@@ -345,6 +346,9 @@ pub(crate) async fn model_context(
             &plugins,
             state.session.agent_preset.as_deref(),
         ),
+    )
+    .with_swarm_widgets(
+        skill_flags.web_widgets && config.skills.enabled && effective_caps.frontend == "webui",
     );
     let ask_supported = inner.ask_available_for_caps(&effective_caps, state.session.autonomy);
     let tool_declarations = inner

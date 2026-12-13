@@ -186,6 +186,7 @@ pub struct App {
     pub todos: Vec<TodoPhase>,
     /// 当前会话目标（`GoalChanged` 最新快照）；无目标为 `None`。
     pub goal: Option<moc_protocol::methods::GoalView>,
+    pub(crate) swarm: crate::event::swarm::Board,
     /// 右上角 todo HUD 的交互与命中状态。
     pub todo_hud: TodoHudState,
     /// 思考块的显示档位（ctrl+t 循环）。
@@ -601,6 +602,7 @@ impl App {
             scroll_max_offset: 0,
             todos: Vec::new(),
             goal: None,
+            swarm: Default::default(),
             todo_hud: TodoHudState::default(),
             thinking_detail: DetailLevel::default(),
             tool_detail: DetailLevel::default(),

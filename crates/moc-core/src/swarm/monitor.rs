@@ -1,0 +1,213 @@
+//! 检测停滞不请求模型。计数按同一条工作进展去重，监控员自己的提醒不会重置窗口。
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use moc_protocol::methods::{SwarmKind, SwarmPhase, SwarmStatus};
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use super::board::active;
+use super::journal::{Delivery, State, Tx};
+use super::{COORDINATOR, invalid};
+use crate::CoreError;
+use crate::service::CoreInner;
+
+const PERIOD: Duration = Duration::from_secs(180);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Watch {
+    progress: u64,
+    unchanged: u8,
+    attempts: u8,
+    last_check: u8,
+    pending_alert: bool,
+    posted: bool,
+}
+
+impl Watch {
+    pub fn progress(&mut self, seq: u64) {
+        *self = Self {
+            progress: seq,
+            ..Self::default()
+        };
+    }
+
+    fn check(&mut self) -> bool {
+        self.unchanged = self.unchanged.saturating_add(1);
+        if self.attempts >= 3 || (self.attempts != 0 && self.unchanged - self.last_check < 3) {
+            return false;
+        }
+        self.attempts += 1;
+        self.last_check = self.unchanged;
+        self.posted = false;
+        true
+    }
+
+    fn dormant(&self) -> bool {
+        self.unchanged >= 5 && (!self.pending_alert || self.attempts >= 3)
+    }
+}
+
+impl State {
+    pub(super) fn monitor_enabled(&self) -> bool {
+        self.view.summary.phase == SwarmPhase::Running
+            && !self.view.summary.paused
+            && !self.watch.dormant()
+            && !self.view.members.iter().any(|m| {
+                active(m)
+                    && (m.suspended
+                        || (m.status == SwarmStatus::Stopped
+                            && matches!(m.kind, None | Some(SwarmKind::Monitor))))
+            })
+    }
+}
+impl Tx {
+    pub fn start_monitor(&mut self) {
+        if self.store.timer.is_some() || self.store.live.is_none() || !self.state.monitor_enabled()
+        {
+            return;
+        }
+        let cancel = self.inner.shutdown.child_token();
+        self.store.timer = Some(cancel.clone());
+        let inner = Arc::downgrade(&self.inner);
+        let root = self.root.clone();
+        let group = self.state.view.summary.swarm_id.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(PERIOD) => {}
+                }
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                match tick(&inner, &root, &group, &cancel).await {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => tracing::warn!(%root, %error, "检查蜂群停滞失败"),
+                }
+            }
+        });
+    }
+
+    pub fn check_stall(&mut self, text: &str, tokens: &BTreeSet<String>) -> Result<(), CoreError> {
+        let cited = text.split('#').skip(1).any(|tail| {
+            let n = tail
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or_default();
+            n.parse::<u64>()
+                .is_ok_and(|seq| seq > 0 && seq <= self.state.view.summary.head)
+        });
+        let watch = &mut self.state.watch;
+        let target = tokens.first().and_then(|t| {
+            self.state.view.members.iter().find(|m| {
+                m.status == SwarmStatus::Waiting
+                    && !m.suspended
+                    && !m.kind.is_some_and(SwarmKind::auxiliary)
+                    && m.name == *t
+            })
+        });
+        if !cited
+            || tokens.len() != 1
+            || target.is_none()
+            || !text.contains("[stall]")
+            || watch.posted
+            || watch.attempts == 0
+            || (watch.pending_alert && !tokens.contains(COORDINATOR))
+        {
+            return Err(invalid(
+                "Send one [stall] with #seq to one active member; escalate unanswered alerts to @coordinator.",
+            ));
+        }
+        watch.posted = true;
+        watch.pending_alert = true;
+        Ok(())
+    }
+}
+
+async fn tick(
+    inner: &Arc<CoreInner>,
+    root: &str,
+    group: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, CoreError> {
+    let mut tx = Tx::open(inner, root).await?;
+    if cancel.is_cancelled()
+        || inner.is_hibernating(root)
+        || tx.store.live.is_none()
+        || tx.state.view.summary.swarm_id != group
+        || !tx.state.monitor_enabled()
+    {
+        return Ok(false);
+    }
+    if !tx.store.running.is_empty() || !tx.state.mail.is_empty() {
+        return Ok(true);
+    }
+    let mut ids = Vec::new();
+    for m in tx.state.view.members.iter().filter(|m| active(m)) {
+        if m.proposed_model.is_some() {
+            return Ok(true);
+        }
+        if let Some(id) = &m.session_id {
+            if inner.operations.is_session_busy(id)
+                || inner
+                    .session_hub_if_present(id)
+                    .is_some_and(|h| h.has_pending_interactions())
+            {
+                return Ok(true);
+            }
+            ids.push(id.clone());
+        }
+    }
+    if !crate::service::pause::snapshot_running_jobs(inner, &ids)
+        .await
+        .is_empty()
+    {
+        return Ok(true);
+    }
+    if tx.state.watch.check() {
+        let cwd = tx.record.state.lock().await.session.cwd.clone();
+        let config = inner.project_config(std::path::Path::new(&cwd))?;
+        let name = tx.state.auxiliary(SwarmKind::Monitor, &config)?;
+        if tx.state.member(&name)?.session_id.is_none() {
+            tx.launch(None).await?;
+        }
+        let task = if tx.state.watch.pending_alert {
+            "The earlier nudge appears unanswered. Verify and escalate only to @coordinator."
+        } else {
+            "Check the board for a possible stall and cite #seq if action is needed."
+        };
+        tx.state
+            .mail
+            .entry(name)
+            .or_insert_with(|| Delivery::Task(task.into()));
+    }
+    let keep = !tx.state.watch.dormant();
+    if !keep {
+        tx.store.timer = None;
+    }
+    tx.commit().await?;
+    Ok(keep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limits_repeated_alerts_without_counting_monitor_activity_as_progress() {
+        let mut w = Watch::default();
+        let checks: Vec<_> = (1..=12).filter(|_| w.check()).collect();
+        assert_eq!(checks, [1, 4, 7]);
+        assert!(w.dormant());
+        w.progress(42);
+        assert!(w.check());
+        assert!(!w.dormant());
+        for _ in 0..4 {
+            w.check();
+        }
+        assert!(w.dormant(), "五次静默检查且无告警时停表");
+    }
+}

@@ -30,7 +30,24 @@ pub(super) struct ConfigDocument {
     pub plugins: PluginsConfig,
     pub web_fetch: WebFetchConfig,
     pub agents: AgentsConfig,
+    pub swarm: SwarmConfig,
     pub features: FeaturesConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwarmConfig {
+    pub max_members: usize,
+    pub models: BTreeMap<moc_protocol::methods::SwarmKind, String>,
+}
+
+impl Default for SwarmConfig {
+    fn default() -> Self {
+        Self {
+            max_members: 16,
+            models: BTreeMap::new(),
+        }
+    }
 }
 
 /// `[features]` 段：特性注册表自有开关的覆盖值；键=bool。

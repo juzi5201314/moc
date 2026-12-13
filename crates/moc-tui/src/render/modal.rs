@@ -80,6 +80,10 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
     if area.width < 20 || area.height < 6 {
         return;
     }
+    if matches!(app.modal, Some(Modal::Swarm)) {
+        crate::event::swarm::draw(frame, app);
+        return;
+    }
     if matches!(app.modal, Some(Modal::Model { .. })) {
         // 从计划模型芯片打开的选择器：停放的审阅卡照常画在底下（递归走
         // 计划分支，含压暗），画完清掉它登记的命中区，避免与选择器抢事件。
@@ -730,7 +734,7 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
             (lines, footer)
         }
         // 回退视图与统一上下文面板自带布局，`draw_modal` 在此之前就已分派走。
-        Modal::Rewind { .. } | Modal::ContextContent { .. } => {
+        Modal::Swarm | Modal::Rewind { .. } | Modal::ContextContent { .. } => {
             (Vec::new(), overlay::Footer::default())
         }
         Modal::Sessions {

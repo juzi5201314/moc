@@ -2735,6 +2735,7 @@ dependencies = [
  "fs4",
  "futures-core",
  "futures-util",
+ "gif",
  "globset",
  "grep-matcher",
  "grep-regex",

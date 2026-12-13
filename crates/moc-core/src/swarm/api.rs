@@ -1,0 +1,558 @@
+//! 只有一级前端可以从用户输入进入规划。查看接口不布防、不消费信箱、不触发模型。
+
+use std::path::Path;
+use std::sync::Arc;
+
+use moc_protocol::methods::{
+    GoalPhase, SwarmAction, SwarmControlParams, SwarmKind, SwarmMessagesParams,
+    SwarmMessagesResult, SwarmPhase, SwarmStatus, SwarmSummary, SwarmViewResult,
+};
+use moc_protocol::{RequestContext, RpcError};
+
+use super::board::active;
+use super::journal::{Delivery, State, Tx};
+use super::{COORDINATOR, invalid, scheduler, stale, supported};
+use crate::service::operation::OperationContext;
+use crate::service::{CoreInner, invalid_params, to_rpc};
+use crate::session::state::SessionState;
+use crate::{CoreError, ResolvedConfig};
+
+pub(crate) fn check_start(state: &SessionState) -> Result<(), CoreError> {
+    if state.session.is_subagent()
+        || state.plan_active
+        || state.pending_sidekick.is_some()
+        || state
+            .goal
+            .as_ref()
+            .is_some_and(|g| g.phase == GoalPhase::Active)
+    {
+        return Err(invalid(moc_i18n::t!("core.swarm.conflict")));
+    }
+    if state.swarm.as_ref().is_some_and(|c| {
+        matches!(c.summary.phase, SwarmPhase::Pending | SwarmPhase::Planning) || c.summary.paused
+    }) {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+pub(crate) async fn start(
+    inner: &Arc<CoreInner>,
+    op: &OperationContext,
+    goal: String,
+    config: &ResolvedConfig,
+) -> Result<(), CoreError> {
+    let root = &op.session_id;
+    let record = inner.sessions.get(root).await?;
+    let (model, fresh) = {
+        let state = record.state.lock().await;
+        check_start(&state)?;
+        (
+            config
+                .resolve_model(&state.model)?
+                .actual_selector()
+                .to_owned(),
+            state.swarm_role().is_none(),
+        )
+    };
+    let mut tx = if fresh {
+        let preferences =
+            match tokio::fs::read_to_string(config.home.join("swarm-preferences.txt")).await {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e.into()),
+            };
+        Tx::lock(
+            inner,
+            root,
+            Some(State::new(
+                root,
+                goal,
+                model,
+                config.swarm.max_members,
+                preferences,
+            )),
+        )
+        .await?
+    } else {
+        let mut tx = Tx::open(inner, root).await?;
+        if tx.store.live.is_none() && tx.state.view.summary.phase == SwarmPhase::Running {
+            return Err(invalid(moc_i18n::t!("core.swarm.paused")));
+        }
+        tx.state.view.goal = goal;
+        tx.state.view.summary.phase = SwarmPhase::Running;
+        tx.state.view.decisions.clear();
+        tx.state.watch = Default::default();
+        tx.state.member_mut(COORDINATOR)?.model = model;
+        tx
+    };
+    tx.arm(op.capabilities.clone());
+    tx.store.running.insert(root.clone());
+    tx.state.member_mut(COORDINATOR)?.status = SwarmStatus::Working;
+    tx.commit().await
+}
+
+/// 只查看会话时投影可恢复摘要，绝不布防。
+pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSummary>, u32) {
+    let Some(mut summary) = summary(inner, sid).await else {
+        return (None, 0);
+    };
+    if summary.phase == SwarmPhase::Off || summary.root_id != sid {
+        return (Some(summary), 0);
+    }
+    let Ok(tx) = Tx::open(inner, sid).await else {
+        return (Some(summary), 0);
+    };
+    summary = tx.state.view.summary.clone();
+    let dormant = tx.store.live.is_none() && summary.phase == SwarmPhase::Running;
+    summary.paused |= dormant;
+    let count = tx
+        .state
+        .view
+        .members
+        .iter()
+        .filter(|m| {
+            active(m)
+                && m.kind.is_some()
+                && (m.suspended || (dormant && m.status == SwarmStatus::Working))
+        })
+        .count() as u32;
+    let recoverable = count.max(u32::from(
+        summary.paused && summary.phase == SwarmPhase::Running,
+    ));
+    (Some(summary), recoverable)
+}
+
+pub(crate) async fn reject_control(
+    inner: &CoreInner,
+    sid: &str,
+    root_too: bool,
+) -> Result<(), RpcError> {
+    let record = inner.sessions.get(sid).await.map_err(to_rpc)?;
+    let state = record.state.lock().await;
+    if state.swarm_member().is_some() {
+        return Err(invalid_params(
+            moc_i18n::t!("core.swarm.member").into_owned(),
+        ));
+    }
+    if root_too && state.swarm_role().is_some() {
+        return Err(invalid_params(
+            moc_i18n::t!("core.swarm.exit_first").into_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn summary(inner: &CoreInner, sid: &str) -> Option<SwarmSummary> {
+    let record = inner.sessions.get(sid).await.ok()?;
+    let (parent, group) = {
+        let state = record.state.lock().await;
+        if !state.session.is_subagent() {
+            return state.swarm.as_ref().map(|c| c.summary.clone());
+        }
+        (
+            state.session.parent_session_id.clone()?,
+            state.swarm_member()?.swarm_id.clone(),
+        )
+    };
+    let root = inner.sessions.get(&parent).await.ok()?;
+    let state = root.state.lock().await;
+    let commit = state.swarm.as_ref()?;
+    (group == commit.summary.swarm_id && commit.sessions.iter().any(|id| id == sid))
+        .then(|| commit.summary.clone())
+}
+
+/// 活动是瞬时投影。用同一修订号通知正在浏览的根看板刷新，不为每次工具调用追加快照。
+pub(crate) async fn activity_changed(inner: &CoreInner, sid: &str) {
+    if let Some(summary) = summary(inner, sid).await
+        && summary.phase == SwarmPhase::Running
+    {
+        let root = summary.root_id.clone();
+        inner.publish_session_update(
+            &root,
+            None,
+            moc_protocol::methods::SessionUpdate::SwarmChanged { summary },
+        );
+    }
+}
+
+/// 只读检查不会进入提示生命周期。历史成员不可继续发现该角色的工具或内置技能。
+pub(crate) async fn inspect_role(
+    inner: &Arc<CoreInner>,
+    sid: &str,
+    frontend: &str,
+    role: Option<super::Role>,
+) -> Option<super::Role> {
+    if !supported(frontend) {
+        return None;
+    }
+    if let Some(super::Role::Member(_)) = role {
+        let summary = summary(inner, sid).await?;
+        if summary.phase == SwarmPhase::Off {
+            return None;
+        }
+        let tx = Tx::open(inner, &summary.root_id).await.ok()?;
+        if !tx
+            .state
+            .view
+            .members
+            .iter()
+            .any(|m| active(m) && m.session_id.as_deref() == Some(sid))
+        {
+            return None;
+        }
+    }
+    role
+}
+pub(crate) fn check_frontend(ctx: &RequestContext) -> Result<(), RpcError> {
+    if supported(&ctx.client().frontend) {
+        Ok(())
+    } else {
+        Err(invalid_params(
+            moc_i18n::t!("core.swarm.unsupported").into_owned(),
+        ))
+    }
+}
+
+/// 看板允许只读订阅查看。开工或治理必须由根会话的在线控制连接发起；
+/// 已提交的自动批准与后台调度不依赖连接是否仍在线。
+pub(crate) fn controller(
+    inner: &CoreInner,
+    ctx: &RequestContext,
+    id: &str,
+) -> Result<(), RpcError> {
+    check_frontend(ctx)?;
+    if inner.session_hub_if_present(id).is_some_and(|h| {
+        h.active_control_connections()
+            .contains(&ctx.connection_id())
+    }) {
+        Ok(())
+    } else {
+        Err(RpcError::new(
+            moc_protocol::RpcErrorCode::SessionLocked.code(),
+            "Attach as controller before managing this swarm",
+        ))
+    }
+}
+pub(crate) async fn view(
+    inner: &Arc<CoreInner>,
+    ctx: &RequestContext,
+    sid: &str,
+) -> Result<SwarmViewResult, RpcError> {
+    check_frontend(ctx)?;
+    inner.sessions.get(sid).await.map_err(to_rpc)?;
+    let Some(summary) = summary(inner, sid).await else {
+        return Ok(SwarmViewResult {
+            read_only: controller(inner, ctx, sid).is_err(),
+            board: None,
+        });
+    };
+    let mut tx = Tx::open(inner, &summary.root_id).await.map_err(to_rpc)?;
+    if tx.state.view.summary.swarm_id != summary.swarm_id {
+        return Err(to_rpc(stale()));
+    }
+    let read_only = sid != tx.root
+        || summary.phase == SwarmPhase::Off
+        || controller(inner, ctx, &tx.root).is_err()
+        || inner.sessions.external_lock(&tx.root, &tx.record).is_some();
+    if tx.state.view.summary.phase != SwarmPhase::Off {
+        let (cwd, model) = {
+            let state = tx.record.state.lock().await;
+            (state.session.cwd.clone(), state.model.clone())
+        };
+        if let Err(e) = inner.project_config(Path::new(&cwd)).and_then(|config| {
+            tx.state.member_mut(COORDINATOR)?.model =
+                config.resolve_model(&model)?.actual_selector().into();
+            if summary.phase == SwarmPhase::Pending {
+                tx.state.refresh_draft(&config)?;
+            }
+            Ok(())
+        }) {
+            tx.state.view.error = Some(e.to_string());
+        }
+    }
+    if tx.store.live.is_none() && summary.phase == SwarmPhase::Running {
+        tx.state.view.summary.paused = true;
+    }
+    drop(tx.store);
+    for m in &mut tx.state.view.members {
+        if m.status == SwarmStatus::Working
+            && let Some(id) = &m.session_id
+        {
+            if let Some(rt) = inner.agents.lock().await.items.get(id) {
+                m.activity = rt
+                    .active_tools
+                    .values()
+                    .max_by_key(|a| a.started_at)
+                    .map(|a| a.summary.clone());
+            }
+            if let Ok(record) = inner.sessions.get(id).await {
+                let state = record.state.lock().await;
+                scheduler::stats(m, &state);
+            }
+        }
+        if let Some(id) = &m.session_id
+            && inner
+                .session_hub_if_present(id)
+                .is_some_and(|h| h.has_pending_interactions())
+        {
+            m.reason = Some("waiting_for_user".into());
+        }
+    }
+    Ok(SwarmViewResult {
+        read_only,
+        board: Some(tx.state.view),
+    })
+}
+
+pub(crate) async fn messages(
+    inner: &Arc<CoreInner>,
+    ctx: &RequestContext,
+    q: SwarmMessagesParams,
+) -> Result<SwarmMessagesResult, RpcError> {
+    check_frontend(ctx)?;
+    let summary = summary(inner, &q.session_id)
+        .await
+        .ok_or_else(|| to_rpc(stale()))?;
+    let tx = Tx::open(inner, &summary.root_id).await.map_err(to_rpc)?;
+    if q.swarm_id != summary.swarm_id || tx.state.view.summary.swarm_id != q.swarm_id {
+        return Err(to_rpc(stale()));
+    }
+    let mut page = tx.messages(&q, None, 4 * 1024 * 1024);
+    if let Some(options) = q.export {
+        let frames = super::replay::frames(&tx, &options);
+        drop(tx);
+        page.messages.clear();
+        page.gif = Some(
+            tokio::task::spawn_blocking(move || super::replay::encode(frames, &options))
+                .await
+                .map_err(|e| invalid_params(e.to_string()))?
+                .map_err(to_rpc)?,
+        );
+    } else if q.screenshots
+        && q.seq.is_some()
+        && let Some(post) = page.messages.first()
+    {
+        use base64::Engine;
+        let id = tx
+            .state
+            .view
+            .members
+            .iter()
+            .find(|m| m.name == post.author)
+            .and_then(|m| m.session_id.clone())
+            .ok_or_else(|| to_rpc(stale()))?;
+        drop(tx);
+        let uri = post.screenshot.as_deref().ok_or_else(|| to_rpc(stale()))?;
+        let author = inner.sessions.get(&id).await.map_err(to_rpc)?;
+        let path = super::tools::screenshot(&author.paths, uri)
+            .await
+            .map_err(to_rpc)?;
+        let media = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("jpg" | "jpeg") => "jpeg",
+            Some("webp") => "webp",
+            Some("gif") => "gif",
+            _ => "png",
+        };
+        if tokio::fs::metadata(&path)
+            .await
+            .map_err(|e| to_rpc(e.into()))?
+            .len()
+            > 8 * 1024 * 1024
+        {
+            return Err(invalid_params("Image exceeds the 8 MiB preview limit."));
+        }
+        let bytes = tokio::fs::read(path).await.map_err(|e| to_rpc(e.into()))?;
+        page.preview = Some(format!(
+            "data:image/{media};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ));
+    }
+    Ok(page)
+}
+
+pub(crate) async fn control(
+    inner: &Arc<CoreInner>,
+    ctx: &RequestContext,
+    p: SwarmControlParams,
+) -> Result<SwarmViewResult, RpcError> {
+    controller(inner, ctx, &p.session_id)?;
+    let record = inner.sessions.get(&p.session_id).await.map_err(to_rpc)?;
+    if record.state.lock().await.session.is_subagent() {
+        return Err(to_rpc(stale()));
+    }
+    inner
+        .sessions
+        .ensure_write_lease(&p.session_id, &record, &ctx.client().frontend)
+        .await
+        .map_err(to_rpc)?;
+    let caps =
+        inner.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+    let _epoch = inner.config_epoch.read().await;
+    let mut tx = Tx::open(inner, &p.session_id).await.map_err(to_rpc)?;
+    let summary = &tx.state.view.summary;
+    if summary.swarm_id != p.swarm_id
+        || summary.version != p.version
+        || summary.phase == SwarmPhase::Off
+        || inner.is_hibernating(&tx.root)
+        || inner.shutdown.is_cancelled()
+    {
+        return Err(to_rpc(stale()));
+    }
+    let exiting = matches!(p.action, SwarmAction::Off | SwarmAction::Cancel);
+    if !exiting
+        && (summary.paused || (tx.store.live.is_none() && summary.phase == SwarmPhase::Running))
+    {
+        return Err(to_rpc(invalid(moc_i18n::t!("core.swarm.paused"))));
+    }
+    let pending = summary.phase == SwarmPhase::Pending;
+    if !exiting && summary.phase == SwarmPhase::Planning {
+        return Err(to_rpc(stale()));
+    }
+    let cwd = record.state.lock().await.session.cwd.clone();
+    // 无论模型配置当前是否有效，用户都必须能撤销草案或退出。
+    let config = || inner.project_config(Path::new(&cwd)).map_err(to_rpc);
+    tx.arm(caps);
+    let mut stop = Vec::new();
+    let cancel_root = exiting && tx.store.running.contains(&p.session_id);
+    tx.state.view.error = None;
+    match p.action {
+        SwarmAction::Approve if pending => {
+            if let Err(error) = tx.launch(Some(false)).await {
+                // 启动校验失败不提交部分名册；仍保留可修正的同一份草案。
+                drop(tx);
+                scheduler::approval_error(inner, &p.session_id, &p.swarm_id, p.version, &error)
+                    .await;
+                return Err(to_rpc(error));
+            }
+        }
+        SwarmAction::Revise { feedback } if pending => {
+            tx.state.view.summary.phase = SwarmPhase::Planning;
+            tx.state.member_mut(COORDINATOR).map_err(to_rpc)?.status = SwarmStatus::Waiting;
+            tx.state.view.members.truncate(1);
+            tx.state.view.warnings.clear();
+            tx.state.overrides.clear();
+            tx.store.submitted_by = None;
+            tx.state.mail.insert(
+                COORDINATOR.into(),
+                Delivery::Task(format!(
+                    "Revise the proposed roster and submit a new draft. User feedback: {feedback}"
+                )),
+            );
+        }
+        SwarmAction::Cancel | SwarmAction::Off => {
+            if matches!(p.action, SwarmAction::Cancel)
+                && !matches!(
+                    tx.state.view.summary.phase,
+                    SwarmPhase::Planning | SwarmPhase::Pending
+                )
+            {
+                return Err(to_rpc(stale()));
+            }
+            tx.state.view.summary.phase = SwarmPhase::Off;
+            tx.state.view.summary.paused = false;
+            tx.state.mail.clear();
+            tx.state.delivering.clear();
+            tx.store.submitted_by = None;
+            for m in tx.state.view.members.iter_mut().filter(|m| active(m)) {
+                m.status = SwarmStatus::Stopped;
+                m.suspended = false;
+                if m.kind.is_some() {
+                    stop.extend(m.session_id.clone());
+                }
+            }
+            tx.control_post(COORDINATOR, "off".into());
+        }
+        SwarmAction::Model { name, model } => {
+            tx.state
+                .select(config()?.as_ref(), &name, &model, true)
+                .map_err(to_rpc)?;
+            tx.switch_idle(&name).await.map_err(to_rpc)?;
+        }
+        SwarmAction::KindModel { kind, model } => {
+            let config = config()?;
+            if model == "inherit" {
+                tx.state.view.models.remove(kind.key());
+            } else {
+                let resolved = config.resolve_model(&model).map_err(to_rpc)?;
+                if resolved.image_gen || resolved.fusion.is_some() {
+                    return Err(to_rpc(invalid(moc_i18n::t!("core.swarm.invalid_model"))));
+                }
+                tx.state
+                    .view
+                    .models
+                    .insert(kind.key().into(), resolved.selector);
+            }
+            tx.state.refresh_draft(&config).map_err(to_rpc)?;
+        }
+        SwarmAction::DecideModel { name, accept } => {
+            let model = tx
+                .state
+                .member_mut(&name)
+                .map_err(to_rpc)?
+                .proposed_model
+                .take()
+                .ok_or_else(|| to_rpc(stale()))?;
+            if accept {
+                tx.state
+                    .select(config()?.as_ref(), &name, &model, true)
+                    .map_err(to_rpc)?;
+                tx.switch_idle(&name).await.map_err(to_rpc)?;
+            }
+        }
+        SwarmAction::Kill { name } if !pending => {
+            stop = tx.state.kill(COORDINATOR, &name).map_err(to_rpc)?;
+            tx.control_post(COORDINATOR, format!("kill {name}"));
+        }
+        SwarmAction::Narrator { enabled } if !pending => {
+            if enabled {
+                let name = tx
+                    .state
+                    .auxiliary(SwarmKind::Narrator, config()?.as_ref())
+                    .map_err(to_rpc)?;
+                tx.launch(None).await.map_err(to_rpc)?;
+                tx.state.mail.entry(name).or_insert(Delivery::Board);
+            } else {
+                stop = tx.state.kill(COORDINATOR, "narrator").map_err(to_rpc)?;
+            }
+        }
+        SwarmAction::Feedback { text, save_default } if !pending => {
+            if text.trim().is_empty() {
+                return Err(invalid_params(
+                    moc_i18n::t!("core.swarm.empty_feedback").into_owned(),
+                ));
+            }
+            let name = tx
+                .state
+                .view
+                .members
+                .iter()
+                .find(|m| active(m) && m.kind == Some(SwarmKind::Narrator))
+                .ok_or_else(|| to_rpc(stale()))?
+                .name
+                .clone();
+            if save_default {
+                tokio::fs::write(
+                    config()?.home.join("swarm-preferences.txt"),
+                    text.as_bytes(),
+                )
+                .await
+                .map_err(|e| to_rpc(e.into()))?;
+                tx.state.view.preferences = text.clone();
+            }
+            tx.state.view.feedback = text;
+            tx.state.view.narrator_error =
+                Some(moc_i18n::t!("core.swarm.feedback_pending").into_owned());
+            tx.state.mail.insert(name, Delivery::Task("Read the latest preferences and feedback via status; update the view and receipt.".into()));
+        }
+        _ => return Err(to_rpc(stale())),
+    }
+    tx.state.view.summary.version += 1;
+    tx.commit().await.map_err(to_rpc)?;
+    if cancel_root {
+        inner.operations.cancel_main(&p.session_id, None);
+        inner.interactions.cancel_all_for_session(&p.session_id);
+    }
+    scheduler::cancel_sessions(inner, &stop).await;
+    view(inner, ctx, &p.session_id).await
+}

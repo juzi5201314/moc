@@ -37,6 +37,7 @@ import type {
   SessionUpdate,
   SessionUpdateParams,
 } from "@/protocol/types";
+import { usePanel } from "./panel";
 import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
 import { subscribeSessionUpdate } from "./subscriptions";
@@ -475,6 +476,12 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
     return;
   }
   if (update.type === "btw_event") return;
+  if (update.type === "swarm_changed" && sessionId === update.summary.root_id) {
+    const previous = useTranscript.getState().bySession[sessionId]?.swarm;
+    if (update.summary.phase === "pending" && previous?.phase !== "pending") {
+      usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false });
+    }
+  }
 
   useTranscript.setState(
     withBlockChanges((state: TranscriptState) => {

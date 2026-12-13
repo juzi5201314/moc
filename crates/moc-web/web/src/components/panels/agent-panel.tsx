@@ -144,8 +144,9 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [autoRecovering]);
-  const canStop = isSubagentStoppable(agentInfo?.status, view?.running);
-  const canRetry = isSubagentRetryable(agentInfo?.status, view?.running);
+  const swarm = Boolean(view?.swarm || agentInfo?.preset?.startsWith("swarm-"));
+  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, view?.running);
+  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, view?.running);
   const title = agentInfo?.title || view?.info.title || agentId;
   const model = agentInfo?.model || view?.info.model;
   const rosterCovering = rosterOpen && !wide;

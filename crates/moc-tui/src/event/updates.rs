@@ -185,6 +185,12 @@ pub(super) fn apply_update_and_refresh(
         .session
         .as_ref()
         .is_some_and(|session| session.id == session_id);
+    if let SessionUpdate::SwarmChanged { summary } = &update {
+        if is_current {
+            super::swarm::changed(app, connection, summary.clone());
+        }
+        return;
+    }
     // 旁路问答事件不区分是否当前会话：切走后仍需更新在飞 flight 与取消握手。
     if let SessionUpdate::BtwEvent {
         operation_id,
@@ -406,6 +412,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
     use crate::transcript::Block;
     match update {
         SessionUpdate::AgentStarted { .. } | SessionUpdate::AgentStatusChanged { .. } => {}
+        SessionUpdate::SwarmChanged { .. } => {}
         // 在主循环的 apply_update_and_refresh 里单独处理（需要会话上下文）。
         SessionUpdate::SteeringApplied { .. } => {}
         SessionUpdate::AgentMessage { meta, body } => {
@@ -585,16 +592,25 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             prompt_id: _,
             // TUI 不解析 ANSI，直接展示清理后的结果。
             display: _,
-        } => app.finish_tool_block(ToolCallFinish {
-            id: tool_call_id,
-            name,
-            parent_id: parent_tool_call_id,
-            arguments,
-            status,
-            result,
-            duration_ms,
-            diff,
-        }),
+        } => {
+            if name == "swarm"
+                && !result.is_error
+                && app.modal.is_none()
+                && result.content.contains("\"open_board\":")
+            {
+                app.set_notice(t!("tui.swarm.open_board"));
+            }
+            app.finish_tool_block(ToolCallFinish {
+                id: tool_call_id,
+                name,
+                parent_id: parent_tool_call_id,
+                arguments,
+                status,
+                result,
+                duration_ms,
+                diff,
+            });
+        }
         SessionUpdate::PromptStarted { .. } => {
             app.persistent_deadline = None;
             app.prompt_running = true;

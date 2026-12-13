@@ -1,0 +1,550 @@
+//! 分工、配模与启动都在同一根会话提交锁下完成。先整批校验，后创建子会话，最后发布简报。
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use moc_protocol::methods::{
+    SessionEngine, SwarmBoard, SwarmChannel, SwarmKind, SwarmMember, SwarmPhase, SwarmStatus,
+    SwarmSummary,
+};
+use serde::Deserialize;
+
+use super::board::{active, matches, valid_name};
+use super::journal::{Delivery, State, Tx};
+use super::{COORDINATOR, MAIN, MemberRef, invalid, stale};
+use crate::agents::{ToolPolicy, preset};
+use crate::session::entries::{AgentSessionMeta, SessionOrigin};
+use crate::{CoreError, ResolvedConfig};
+
+#[derive(Deserialize)]
+pub(super) struct Assignment {
+    pub name: String,
+    pub kind: SwarmKind,
+    pub group: String,
+    pub writes: Vec<String>,
+    pub dependencies: String,
+    pub acceptance: String,
+    pub task: Option<String>,
+    pub tasks: Option<Vec<String>>,
+    pub n: Option<usize>,
+    pub channels: Option<Vec<String>>,
+    pub fork: Option<String>,
+}
+
+fn member(name: String, kind: Option<SwarmKind>, model: String) -> SwarmMember {
+    SwarmMember {
+        name,
+        kind,
+        model,
+        session_id: None,
+        recruiter: String::new(),
+        group: String::new(),
+        brief: String::new(),
+        writes: Vec::new(),
+        dependencies: String::new(),
+        acceptance: String::new(),
+        fork: None,
+        channels: Vec::new(),
+        source: "coordinator".into(),
+        next_model: None,
+        proposed_model: None,
+        status: SwarmStatus::Waiting,
+        reason: None,
+        suspended: false,
+        activity: None,
+        steps: 0,
+        tokens: 0,
+        posts: 0,
+        unread: 0,
+        processed: 0,
+        waiting_since: 0,
+        mentions_only: true,
+    }
+}
+
+impl State {
+    pub fn new(root: &str, goal: String, model: String, limit: usize, preferences: String) -> Self {
+        let mut lead = member(COORDINATOR.into(), None, model);
+        lead.session_id = Some(root.into());
+        lead.status = SwarmStatus::Working;
+        let summary = SwarmSummary {
+            root_id: root.into(),
+            swarm_id: uuid::Uuid::new_v4().to_string(),
+            title: goal.chars().take(72).collect(),
+            revision: 0,
+            version: 1,
+            head: 0,
+            phase: SwarmPhase::Planning,
+            paused: false,
+            automatic: false,
+        };
+        Self {
+            view: SwarmBoard {
+                summary,
+                goal,
+                members: vec![lead],
+                channels: vec![SwarmChannel {
+                    name: MAIN.into(),
+                    archived: false,
+                }],
+                models: BTreeMap::new(),
+                warnings: Vec::new(),
+                decisions: Vec::new(),
+                max_members: limit,
+                preferences,
+                feedback: String::new(),
+                narration: None,
+                narrator_error: None,
+                error: None,
+            },
+            overrides: BTreeMap::new(),
+            mail: BTreeMap::new(),
+            ahead: BTreeMap::new(),
+            delivering: BTreeMap::new(),
+            watch: Default::default(),
+        }
+    }
+
+    pub fn selected(
+        &self,
+        config: &ResolvedConfig,
+        name: &str,
+        kind: SwarmKind,
+    ) -> Result<(String, String), CoreError> {
+        let (selector, source) = [
+            (self.overrides.get(name), "member"),
+            (self.view.models.get(kind.key()), "group"),
+            (config.swarm.models.get(&kind), "settings"),
+        ]
+        .into_iter()
+        .find_map(|(sel, src)| sel.filter(|s| *s != "inherit").map(|s| (s, src)))
+        .unwrap_or((&self.member(COORDINATOR)?.model, "coordinator"));
+        Ok((resolve(config, selector)?, source.into()))
+    }
+
+    pub fn refresh_draft(&mut self, config: &ResolvedConfig) -> Result<(), CoreError> {
+        self.view.max_members = config.swarm.max_members;
+        if self.count() > self.view.max_members {
+            return Err(invalid("swarm.max_members exceeded"));
+        }
+        for i in 1..self.view.members.len() {
+            let m = &self.view.members[i];
+            if m.session_id.is_some() || !active(m) {
+                continue;
+            }
+            let kind = m.kind.ok_or_else(stale)?;
+            if kind == SwarmKind::Browser && !config.tools.browser.enabled {
+                return Err(invalid("Browser tools are disabled."));
+            }
+            let (model, source) = self.selected(config, &m.name, kind)?;
+            let m = &mut self.view.members[i];
+            m.model = model;
+            m.source = source;
+        }
+        Ok(())
+    }
+
+    fn count(&self) -> usize {
+        self.view
+            .members
+            .iter()
+            .filter(|m| active(m) && m.kind.is_some_and(|k| !k.auxiliary()))
+            .count()
+    }
+
+    pub fn add(
+        &mut self,
+        actor: &str,
+        a: Assignment,
+        config: &ResolvedConfig,
+    ) -> Result<(), CoreError> {
+        let name = a.name.to_lowercase();
+        if !valid_name(&name)
+            || matches!(name.as_str(), "coordinator" | "all")
+            || matches(&name, "monitor")
+            || matches(&name, "narrator")
+            || a.kind.auxiliary()
+            || a.group.trim().is_empty()
+            || a.acceptance.trim().is_empty()
+            || a.dependencies.trim().is_empty()
+        {
+            return Err(invalid(
+                "Provide a unique worker name, task kind, group, interface dependencies and acceptance criteria.",
+            ));
+        }
+        let count = match (&a.task, &a.tasks, a.n) {
+            (Some(_), None, n) => n.unwrap_or(1),
+            (None, Some(tasks), None) => tasks.len(),
+            _ => return Err(invalid("Provide task with optional n, or tasks alone.")),
+        };
+        if count == 0 || count > config.swarm.max_members.saturating_sub(self.count()) {
+            return Err(invalid("Batch exceeds swarm.max_members or is empty."));
+        }
+        let channels = match a.channels {
+            Some(channels) => channels,
+            None => self.member(actor)?.channels.clone(),
+        };
+        if channels.iter().any(|c| !self.channel_active(c)) {
+            return Err(invalid("Create channels before assigning members."));
+        }
+        if let Some(source) = &a.fork
+            && self.member(source)?.session_id.is_none()
+        {
+            return Err(invalid("Fork an existing member or coordinator only."));
+        }
+        let numbered = a.tasks.is_some() || a.n.is_some();
+        for i in 0..count {
+            let id = if numbered {
+                format!("{name}-{}", i + 1)
+            } else {
+                name.clone()
+            };
+            if !valid_name(&id) || self.view.members.iter().any(|m| m.name == id) {
+                return Err(invalid(format!("Invalid or previously used name: {id}")));
+            }
+            let brief = a
+                .task
+                .as_ref()
+                .or_else(|| a.tasks.as_ref()?.get(i))
+                .ok_or_else(stale)?;
+            if brief.trim().is_empty() || brief.len() > 16_384 {
+                return Err(invalid("Brief must be 1–16384 bytes."));
+            }
+            let mut m = member(id, Some(a.kind), String::new());
+            m.brief = brief.clone();
+            m.recruiter = actor.into();
+            m.group = a.group.clone();
+            m.dependencies = a.dependencies.clone();
+            m.writes = a.writes.clone();
+            m.acceptance = a.acceptance.clone();
+            m.channels = channels.clone();
+            m.fork = a.fork.clone();
+            for other in self.view.members.iter().filter(|m| active(m)) {
+                for path in &m.writes {
+                    let prefix = Path::new(path.split(['*', '?', '[']).next().unwrap_or_default());
+                    if other.writes.iter().any(|p| {
+                        let p = Path::new(p.split(['*', '?', '[']).next().unwrap_or_default());
+                        p.starts_with(prefix) || prefix.starts_with(p)
+                    }) {
+                        self.view
+                            .warnings
+                            .push(format!("{} ↔ {}: {path}", other.name, m.name));
+                    }
+                }
+            }
+            self.view.members.push(m);
+        }
+        self.refresh_draft(config)
+    }
+
+    pub fn auxiliary(
+        &mut self,
+        kind: SwarmKind,
+        config: &ResolvedConfig,
+    ) -> Result<String, CoreError> {
+        debug_assert!(kind.auxiliary());
+        if let Some(m) = self
+            .view
+            .members
+            .iter()
+            .find(|m| active(m) && m.kind == Some(kind))
+        {
+            return Ok(m.name.clone());
+        }
+        let n = self
+            .view
+            .members
+            .iter()
+            .filter(|m| m.kind == Some(kind))
+            .count();
+        let name = if n == 0 {
+            kind.key().to_owned()
+        } else {
+            format!("{}-{}", kind.key(), n + 1)
+        };
+        let mut m = member(name.clone(), Some(kind), String::new());
+        m.recruiter = COORDINATOR.into();
+        m.mentions_only = kind == SwarmKind::Monitor;
+        m.brief = match kind {
+            SwarmKind::Narrator => "Read the board and maintain the sourced overview.",
+            _ => "Check the suspected stall. Inspect swarm status and the relevant board posts.",
+        }
+        .into();
+        self.view.members.push(m);
+        self.refresh_draft(config)?;
+        Ok(name)
+    }
+
+    pub fn select(
+        &mut self,
+        config: &ResolvedConfig,
+        name: &str,
+        model: &str,
+        user: bool,
+    ) -> Result<(), CoreError> {
+        let m = self.member(name)?;
+        let kind = m
+            .kind
+            .ok_or_else(|| invalid("Change the coordinator through the session model picker."))?;
+        let previous = m.model.clone();
+        let selected = if model == "inherit" {
+            self.overrides.remove(name);
+            self.selected(config, name, kind)?
+        } else {
+            let selector = resolve(config, model)?;
+            if !user
+                && selector != self.selected(config, name, kind)?.0
+                && selector.split_once('/').map(|p| p.0) != previous.split_once('/').map(|p| p.0)
+            {
+                self.member_mut(name)?.proposed_model = Some(selector);
+                return Ok(());
+            }
+            self.overrides.insert(name.into(), selector.clone());
+            (selector, "member".into())
+        };
+        let m = self.member_mut(name)?;
+        m.proposed_model = None;
+        m.source = selected.1;
+        if m.session_id.is_some() {
+            m.next_model = (selected.0 != previous).then_some(selected.0);
+        } else {
+            m.model = selected.0;
+        }
+        Ok(())
+    }
+
+    pub fn kill(&mut self, actor: &str, name: &str) -> Result<Vec<String>, CoreError> {
+        let targets: Vec<_> = self
+            .view
+            .members
+            .iter()
+            .filter(|m| active(m) && m.kind.is_some() && matches(&m.name, name))
+            .map(|m| m.name.clone())
+            .collect();
+        if targets.is_empty() {
+            return Err(invalid("No matching active member."));
+        }
+        let mut ids = Vec::new();
+        for target in targets {
+            self.allowed(actor, &target, false)?;
+            let m = self.member_mut(&target)?;
+            m.status = SwarmStatus::Killed;
+            m.suspended = false;
+            ids.extend(m.session_id.clone());
+            self.mail.remove(&target);
+            self.delivering.remove(&target);
+        }
+        Ok(ids)
+    }
+}
+
+fn resolve(config: &ResolvedConfig, selector: &str) -> Result<String, CoreError> {
+    let resolved = config.resolve_model(selector)?;
+    if resolved.fusion.is_some() || resolved.image_gen {
+        return Err(invalid(moc_i18n::t!("core.swarm.invalid_model")));
+    }
+    Ok(resolved.selector)
+}
+
+pub(super) fn brief(m: &SwarmMember) -> String {
+    if m.kind.is_some_and(SwarmKind::auxiliary) {
+        return m.brief.clone();
+    }
+    format!(
+        "@{} [{}] {}\nWrite scope (not a lock): {:?}\nDependencies: {}\nAcceptance: {}",
+        m.name, m.group, m.brief, m.writes, m.dependencies, m.acceptance
+    )
+}
+
+impl Tx {
+    pub async fn launch(&mut self, automatic: Option<bool>) -> Result<(), CoreError> {
+        let parent = self.record.state.lock().await.metadata();
+        let config = self.inner.project_config(Path::new(&parent.session.cwd))?;
+        if parent.plan_active
+            || self.inner.is_hibernating(&self.root)
+            || self.inner.shutdown.is_cancelled()
+        {
+            return Err(stale());
+        }
+        if automatic.is_some()
+            && (self.state.view.summary.phase != SwarmPhase::Pending || self.state.count() == 0)
+        {
+            return Err(stale());
+        }
+        self.state.member_mut(COORDINATOR)?.model = config
+            .resolve_model(&parent.model)?
+            .actual_selector()
+            .into();
+        if automatic.is_some() {
+            let coordinator = self.state.member_mut(COORDINATOR)?;
+            coordinator.suspended = false;
+            if coordinator.status == SwarmStatus::Stopped {
+                coordinator.status = SwarmStatus::Waiting;
+            }
+        }
+        self.state.refresh_draft(&config)?;
+        let mut batch = Vec::new();
+        let mut prefixes = BTreeMap::new();
+        for m in self
+            .state
+            .view
+            .members
+            .iter()
+            .filter(|m| active(m) && m.session_id.is_none())
+        {
+            if m.proposed_model.is_some() {
+                return Err(invalid("A provider change requires confirmation."));
+            }
+            let fork = m
+                .fork
+                .as_ref()
+                .map(|source| {
+                    self.state
+                        .member(source)?
+                        .session_id
+                        .clone()
+                        .ok_or_else(stale)
+                })
+                .transpose()?;
+            if let Some(channel) = m.channels.first()
+                && !self.state.channel_active(channel)
+            {
+                return Err(invalid("Choose an active channel for the brief."));
+            }
+            if let Some(id) = &fork
+                && !prefixes.contains_key(id)
+            {
+                let source = self.inner.sessions.get(id).await?;
+                let mut prefix = {
+                    let state = source.state.lock().await;
+                    crate::compact::replay::model_messages(&state, None, None)
+                };
+                let mut pending = std::collections::HashSet::new();
+                let mut complete = 0;
+                for (i, message) in prefix.iter().enumerate() {
+                    pending.extend(message.tool_calls().map(|c| c.id.as_str()));
+                    for result in message.tool_results() {
+                        pending.remove(result.tool_call_id.as_str());
+                    }
+                    if pending.is_empty() {
+                        complete = i + 1;
+                    }
+                }
+                prefix.truncate(complete);
+                prefix.retain(|m| m.role != moc_llm::Role::System);
+                prefixes.insert(id.clone(), prefix);
+            }
+            batch.push((m.clone(), fork));
+        }
+        let caps = self.store.live.as_ref().ok_or_else(stale)?.clone();
+        for (m, source) in &batch {
+            let kind = m.kind.ok_or_else(stale)?;
+            let mut meta = AgentSessionMeta {
+                preset: Some(format!("swarm-{}", kind.key())),
+                swarm: Some(MemberRef {
+                    swarm_id: self.state.view.summary.swarm_id.clone(),
+                    name: m.name.clone(),
+                    kind,
+                }),
+                ..Default::default()
+            };
+            let mut engine = parent.engine;
+            if kind == SwarmKind::Browser {
+                engine = SessionEngine::Standard;
+                let mut policy = self
+                    .inner
+                    .agent_presets
+                    .get(preset::BROWSER_ROLE)
+                    .expect("浏览器角色已注册")
+                    .tools
+                    .clone();
+                if let ToolPolicy::Allow(tools) = &mut policy {
+                    tools.extend(super::tools::NAMES.map(str::to_owned));
+                }
+                meta.tool_policy = Some(policy);
+            } else if matches!(kind, SwarmKind::Explore | SwarmKind::Review) {
+                meta.tool_policy = Some(ToolPolicy::Deny(["write".into(), "edit".into()].into()));
+            }
+            let child = self
+                .inner
+                .sessions
+                .create(
+                    &parent.session.cwd,
+                    &m.model,
+                    engine,
+                    parent.permission,
+                    Some(&m.name),
+                    SessionOrigin::spawned(
+                        &self.root,
+                        parent.session.delegation_depth + 1,
+                        Some(meta),
+                    ),
+                    config.session.compress,
+                )
+                .await?;
+            self.staged.ids.push(child.id.clone());
+            let record = self.inner.sessions.get(&child.id).await?;
+            self.inner
+                .sessions
+                .ensure_write_lease(&child.id, &record, &caps.frontend)
+                .await?;
+            self.inner
+                .sessions
+                .ensure_transcript_header(&record)
+                .await?;
+            if let Some(id) = source {
+                for message in &prefixes[id] {
+                    self.inner
+                        .sessions
+                        .append_message(&child.id, message.clone(), None, None)
+                        .await?;
+                }
+            }
+            self.state.member_mut(&m.name)?.session_id = Some(child.id);
+        }
+        for (m, _) in &batch {
+            if !m.kind.is_some_and(SwarmKind::auxiliary) {
+                self.post(
+                    &m.recruiter,
+                    m.channels.first().map(String::as_str),
+                    brief(m),
+                    None,
+                    true,
+                )?;
+            }
+        }
+        let head = self.state.view.summary.head;
+        for (m, _) in &batch {
+            let target = self.state.member_mut(&m.name)?;
+            if !m.kind.is_some_and(SwarmKind::auxiliary) {
+                target.processed = head;
+                target.waiting_since = head;
+                target.unread = 0;
+            } else {
+                target.unread = self
+                    .store
+                    .posts
+                    .iter()
+                    .filter(|p| !p.message.control)
+                    .count() as u64;
+            }
+            self.state.mail.insert(m.name.clone(), Delivery::Brief);
+        }
+        if automatic.is_none()
+            && batch
+                .iter()
+                .any(|(m, _)| m.kind.is_some_and(|k| !k.auxiliary()))
+        {
+            self.state.view.summary.phase = SwarmPhase::Running;
+            self.state.watch = Default::default();
+        }
+        if let Some(automatic) = automatic {
+            self.state.view.summary.automatic = automatic;
+            self.state.view.summary.phase = SwarmPhase::Running;
+            self.store.submitted_by = None;
+            self.state.view.error = None;
+        }
+        self.state.view.summary.version += 1;
+        Ok(())
+    }
+}

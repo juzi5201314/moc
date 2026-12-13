@@ -100,7 +100,8 @@ import type { HistoryFileStat, ImageSource, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
 import { openFile, targetKey, useFiles } from "@/store/files";
 import { HISTORY_CHILD_ROWS, useHistoryView } from "@/store/history-view";
-import { navigateToSubagent } from "@/store/panel-actions";
+import { usePanel } from "@/store/panel";
+import { navigateToSubagent, rootSessionOf } from "@/store/panel-actions";
 import { usePrefs } from "@/store/prefs";
 import { sketchArtifactKey, useSketchArtifacts } from "@/store/sketch-artifacts";
 import { useTranscript } from "@/store/transcript";
@@ -939,9 +940,19 @@ function ToolRow({
     }
     return null;
   })();
+  const boardEntry =
+    tool.name === "swarm" &&
+    !failed &&
+    !tool.preview &&
+    (args.action === "status" || args.action === "add");
   // 会话可视化工件点击直达侧栏预览；Skill 点击打开 SKILL.md；普通 read/edit/write 打开文件分页。
   const targetClick = (() => {
     if (targetAgentId) return () => openAgent(targetAgentId);
+    if (boardEntry)
+      return () =>
+        usePanel
+          .getState()
+          .openTab(rootSessionOf(sessionId), { kind: "swarm" }, { preview: false });
     if (tool.preview) return undefined;
     if (artifactInfo) {
       return () => openFile(sessionId, { kind: "resource", uri: artifactInfo.uri }, { pin: true });
@@ -1019,14 +1030,16 @@ function ToolRow({
           : "Updated"
         : "Read"
     : (headline.verb ?? toolDisplayName(tool.name, args));
-  const displayTarget = artifactInfo
-    ? artifactInfo.title
-    : isFileTool && headline.target
-      ? headline.target
-          .replace(/[\\/]+$/, "")
-          .split(/[\\/]/)
-          .pop() || headline.target
-      : target;
+  const displayTarget = boardEntry
+    ? t("sw.open")
+    : artifactInfo
+      ? artifactInfo.title
+      : isFileTool && headline.target
+        ? headline.target
+            .replace(/[\\/]+$/, "")
+            .split(/[\\/]/)
+            .pop() || headline.target
+        : target;
   return (
     <div>
       <RowHeader

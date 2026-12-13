@@ -113,6 +113,7 @@ pub(crate) async fn pause_session_tree(
     // 先挂上休眠标记并撤下自动恢复监督器，防止收尾竞态把任何任务误标为 Stopped 或重新唤醒。
     let _guard = HibernateGuard::enter(inner, tree_ids.clone());
     inner.supervisor.remove_sessions(&tree_ids);
+    crate::swarm::pause(inner, session_id).await?;
 
     // 撤除目标自动续跑武装位，防止主提示落盘后立即被 goal 接力。
     if let Some(root_runtime) = inner.runtimes.lock().await.get(session_id).cloned() {

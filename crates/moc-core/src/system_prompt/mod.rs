@@ -238,7 +238,14 @@ pub fn pieces(
         });
     }
     // Fusion lead 的分工契约：只注入 Fusion 顶层会话，静态片段保持前缀连续。
-    if model.fusion.is_some() && subagent.is_none() {
+    if !skills.swarm_instructions.is_empty() {
+        sections.push(PromptPiece {
+            title: "skills",
+            name: "swarm",
+            scope: PieceScope::Project,
+            text: skills.swarm_instructions.clone(),
+        });
+    } else if model.fusion.is_some() && subagent.is_none() {
         sections.push(PromptPiece {
             title: "system",
             name: PIECE_FUSION,

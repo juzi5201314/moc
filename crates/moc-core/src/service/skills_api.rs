@@ -46,7 +46,7 @@ pub(super) async fn list(
             source: skill.source.clone(),
             path: skill.skill_file().to_string_lossy().into_owned(),
             model_invocable: skill.model_invocable,
-            loaded: loaded.contains(&skill.name),
+            loaded: crate::skills::builtin::swarm_skill(skill) || loaded.contains(&skill.name),
         })
         .collect();
     Ok(SkillsListResult { skills })

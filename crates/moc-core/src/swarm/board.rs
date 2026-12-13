@@ -1,0 +1,445 @@
+//! 收件人和可见性在发布时冻结。界面分页与模型的连续已读前缀互不影响。
+
+use std::collections::BTreeSet;
+
+use moc_protocol::methods::{
+    SwarmChannel, SwarmEvidence, SwarmKind, SwarmMember, SwarmMessage, SwarmMessagesParams,
+    SwarmMessagesResult, SwarmPhase, SwarmStatus,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::journal::{Delivery, State, Tx};
+use super::{COORDINATOR, MAIN, invalid, stale};
+use crate::CoreError;
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Post {
+    pub message: SwarmMessage,
+    visible: Vec<String>,
+}
+
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-')
+}
+
+pub(super) fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.chars().all(word)
+}
+
+fn addresses(text: &str) -> BTreeSet<String> {
+    text.match_indices('@')
+        .filter_map(|(i, _)| {
+            if text[..i].chars().next_back().is_some_and(word) {
+                return None;
+            }
+            let suffix = &text[i + 1..];
+            let token = suffix.strip_prefix('#').unwrap_or(suffix);
+            let name = token.split(|c| !word(c)).next()?;
+            (!name.is_empty())
+                .then(|| suffix[..suffix.len() - token.len() + name.len()].to_lowercase())
+        })
+        .collect()
+}
+
+pub(super) fn matches(name: &str, target: &str) -> bool {
+    name == target
+        || name
+            .strip_prefix(target)
+            .and_then(|s| s.strip_prefix('-'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(super) fn active(m: &SwarmMember) -> bool {
+    m.status != SwarmStatus::Killed
+}
+
+fn sees_all(m: &SwarmMember) -> bool {
+    m.kind.is_none_or(SwarmKind::auxiliary)
+}
+
+impl Post {
+    fn visible_to(&self, name: &str) -> bool {
+        matches(name, "monitor")
+            || matches(name, "narrator")
+            || self.visible.iter().any(|n| n == name)
+    }
+    fn incoming(&self, name: &str) -> bool {
+        !self.message.control && self.message.author != name && self.visible_to(name)
+    }
+
+    fn addressed(&self, name: &str, mentions_only: bool) -> bool {
+        self.incoming(name) && (!mentions_only || self.message.recipients.iter().any(|n| n == name))
+    }
+}
+
+impl State {
+    pub fn member(&self, name: &str) -> Result<&SwarmMember, CoreError> {
+        self.view
+            .members
+            .iter()
+            .find(|m| m.name == name && active(m))
+            .ok_or_else(stale)
+    }
+
+    pub fn member_mut(&mut self, name: &str) -> Result<&mut SwarmMember, CoreError> {
+        self.view
+            .members
+            .iter_mut()
+            .find(|m| m.name == name && active(m))
+            .ok_or_else(stale)
+    }
+
+    pub fn allowed(&self, actor: &str, target: &str, self_allowed: bool) -> Result<(), CoreError> {
+        let m = self.member(target)?;
+        if actor == COORDINATOR || (self_allowed && actor == target) || m.recruiter == actor {
+            Ok(())
+        } else {
+            Err(invalid(
+                "Only the coordinator or recruiter can manage this member.",
+            ))
+        }
+    }
+
+    pub fn channel_active(&self, name: &str) -> bool {
+        self.view
+            .channels
+            .iter()
+            .any(|c| c.name == name && !c.archived)
+    }
+}
+
+impl Tx {
+    pub fn control_post(&mut self, actor: &str, text: String) {
+        self.state.view.summary.head += 1;
+        self.posts.push(Post {
+            message: SwarmMessage {
+                seq: self.state.view.summary.head,
+                at_ms: crate::session::store::now_ms(),
+                author: actor.into(),
+                channel: MAIN.into(),
+                control: true,
+                text,
+                recipients: Vec::new(),
+                broadcast: false,
+                screenshot: None,
+            },
+            visible: Vec::new(),
+        });
+    }
+
+    pub fn channel(
+        &mut self,
+        actor: &str,
+        op: &str,
+        channel: &str,
+        target: &str,
+    ) -> Result<(), CoreError> {
+        if !valid_name(channel) || channel == MAIN {
+            return Err(invalid("Choose a valid non-main channel."));
+        }
+        if op != "create" && !self.state.channel_active(channel) {
+            return Err(invalid("Unknown or archived channel."));
+        }
+        match op {
+            "create" if actor == COORDINATOR => {
+                if self.state.view.channels.iter().any(|c| c.name == channel) {
+                    return Err(invalid("Channel names cannot be reused."));
+                }
+                self.state.view.channels.push(SwarmChannel {
+                    name: channel.into(),
+                    archived: false,
+                });
+            }
+            "archive" if actor == COORDINATOR => {
+                for c in &mut self.state.view.channels {
+                    if c.name == channel {
+                        c.archived = true;
+                    }
+                }
+                for m in &mut self.state.view.members {
+                    m.channels.retain(|c| c != channel);
+                }
+            }
+            "subscribe" | "unsubscribe" => {
+                self.state.allowed(actor, target, true)?;
+                let m = self.state.member_mut(target)?;
+                m.channels.retain(|c| c != channel);
+                if op == "subscribe" {
+                    m.channels.push(channel.into());
+                }
+            }
+            _ => {
+                return Err(invalid(
+                    "Only the coordinator can create or archive channels.",
+                ));
+            }
+        }
+        self.control_post(actor, format!("{op} #{channel} {target}"));
+        Ok(())
+    }
+
+    pub fn post(
+        &mut self,
+        actor: &str,
+        channel: Option<&str>,
+        text: String,
+        screenshot: Option<String>,
+        brief: bool,
+    ) -> Result<u64, CoreError> {
+        let sender = self.state.member(actor)?;
+        let channel = channel
+            .or_else(|| sender.channels.first().map(String::as_str))
+            .unwrap_or(MAIN)
+            .to_lowercase();
+        if !self.state.channel_active(&channel) || text.trim().is_empty() {
+            return Err(invalid("Post nonempty text to an active channel."));
+        }
+        let tokens = if brief {
+            text.split_once(' ')
+                .map_or_else(BTreeSet::new, |(target, _)| addresses(target))
+        } else {
+            addresses(&text)
+        };
+        if tokens.contains("#main") {
+            return Err(invalid("Use @all, not @#main."));
+        }
+        let broadcast = tokens.contains("all");
+        let channels: Vec<&str> = tokens
+            .iter()
+            .filter_map(|s| s.strip_prefix('#'))
+            .filter(|c| self.state.channel_active(c))
+            .collect();
+        if sender.kind == Some(SwarmKind::Monitor) {
+            self.check_stall(&text, &tokens)?;
+        }
+        let mut recipients = Vec::new();
+        let mut visible = Vec::new();
+        let seq = self.state.view.summary.head + 1;
+        for m in self.state.view.members.iter_mut().filter(|m| active(m)) {
+            if m.name == actor {
+                if !brief {
+                    m.posts += 1;
+                }
+                visible.push(m.name.clone());
+                continue;
+            }
+            let addressed = broadcast
+                || tokens.iter().any(|t| matches(&m.name, t))
+                || channels
+                    .iter()
+                    .any(|c| sees_all(m) || m.channels.iter().any(|s| s == c));
+            if addressed {
+                recipients.push(m.name.clone());
+            }
+            if addressed || sees_all(m) || channel == MAIN || m.channels.contains(&channel) {
+                visible.push(m.name.clone());
+                m.unread += 1;
+                if (addressed || !m.mentions_only)
+                    && !brief
+                    && !m.suspended
+                    && (actor == COORDINATOR
+                        || self.state.view.summary.phase == SwarmPhase::Running
+                        || m.kind == Some(SwarmKind::Narrator))
+                    && m.status != SwarmStatus::Stopped
+                    && m.kind != Some(SwarmKind::Monitor)
+                {
+                    self.state
+                        .mail
+                        .entry(m.name.clone())
+                        .or_insert(Delivery::Board);
+                }
+            }
+        }
+        let view = &mut self.state.view;
+        if !brief {
+            if [
+                "[done]",
+                "[review]",
+                "[risk]",
+                "[blocked]",
+                "[user]",
+                "[stall]",
+            ]
+            .iter()
+            .any(|tag| text.contains(tag))
+            {
+                view.decisions.push(SwarmEvidence {
+                    seq,
+                    text: format!("{actor}: {}", text.chars().take(300).collect::<String>()),
+                });
+                if view.decisions.len() > 64 {
+                    view.decisions.remove(0);
+                }
+            }
+            if actor == COORDINATOR && text.trim_start().starts_with("[done]") && tokens.is_empty()
+            {
+                view.summary.phase = SwarmPhase::Complete;
+                self.state.mail.retain(|name, _| {
+                    view.members
+                        .iter()
+                        .any(|m| m.name == *name && m.kind == Some(SwarmKind::Narrator))
+                });
+            } else if actor == COORDINATOR && !recipients.is_empty() {
+                view.summary.phase = SwarmPhase::Running;
+            }
+            if view
+                .members
+                .iter()
+                .any(|m| active(m) && m.name == actor && m.kind != Some(SwarmKind::Monitor))
+            {
+                self.state.watch.progress(seq);
+            }
+        }
+        view.summary.head = seq;
+        self.posts.push(Post {
+            message: SwarmMessage {
+                seq,
+                author: actor.into(),
+                channel,
+                text,
+                screenshot,
+                recipients,
+                broadcast,
+                at_ms: crate::session::store::now_ms(),
+                control: false,
+            },
+            visible,
+        });
+        Ok(seq)
+    }
+
+    /// 只有模型实际收到的完整帖子可进入已读集合。跳读和频道筛选都不能跨过未读缺口。
+    pub fn mark_read(&mut self, actor: &str, posts: &[SwarmMessage]) -> Result<(), CoreError> {
+        let ahead = self.state.ahead.entry(actor.into()).or_default();
+        let m = self
+            .state
+            .view
+            .members
+            .iter_mut()
+            .find(|m| m.name == actor)
+            .ok_or_else(stale)?;
+        for post in posts {
+            if post.seq > m.processed
+                && self.store.posts[(post.seq - 1) as usize].incoming(actor)
+                && ahead.insert(post.seq)
+            {
+                m.unread -= 1;
+            }
+        }
+        for post in &self.store.posts[m.processed as usize..] {
+            if post.incoming(actor) && !ahead.remove(&post.message.seq) {
+                break;
+            }
+            m.processed = post.message.seq;
+        }
+        if matches!(self.state.mail.get(actor), Some(Delivery::Board))
+            && !self.store.posts[m.processed as usize..]
+                .iter()
+                .any(|p| p.addressed(actor, m.mentions_only) && !ahead.contains(&p.message.seq))
+        {
+            self.state.mail.remove(actor);
+        }
+        Ok(())
+    }
+
+    pub fn wait(
+        &mut self,
+        actor: &str,
+        since: Option<u64>,
+        mentions_only: bool,
+    ) -> Result<Option<u64>, CoreError> {
+        let m = self.state.member(actor)?;
+        let cursor = since.unwrap_or(m.processed).min(m.processed);
+        let ahead = self.state.ahead.get(actor);
+        if let Some(post) = self.store.posts[cursor as usize..].iter().find(|p| {
+            p.message.seq > m.processed
+                && p.addressed(actor, mentions_only)
+                && !ahead.is_some_and(|read| read.contains(&p.message.seq))
+        }) {
+            return Ok(Some(post.message.seq));
+        }
+        let head = self.state.view.summary.head;
+        let m = self.state.member_mut(actor)?;
+        m.mentions_only = mentions_only;
+        m.waiting_since = head;
+        if matches!(self.state.mail.get(actor), Some(Delivery::Board)) {
+            self.state.mail.remove(actor);
+        }
+        Ok(None)
+    }
+
+    pub fn messages(
+        &self,
+        q: &SwarmMessagesParams,
+        actor: Option<&str>,
+        budget: usize,
+    ) -> SwarmMessagesResult {
+        let limit = q.limit.unwrap_or(200).clamp(1, 500);
+        let start = q.seq.map(|n| n.saturating_sub(1)).or(q.since).unwrap_or(0);
+        let end = q
+            .seq
+            .or_else(|| q.before.map(|n| n.saturating_sub(1)))
+            .unwrap_or(u64::MAX);
+        let posts = &self.store.posts;
+        let end = end.min(posts.len() as u64) as usize;
+        let slice = &posts[(start.min(end as u64) as usize)..end];
+        let filter = q.search.as_ref().map(|s| s.to_lowercase());
+        let matches = |p: &&Post| {
+            let m = &p.message;
+            (q.seq.is_some() || m.control || actor.is_none_or(|a| p.visible_to(a)))
+                && (!q.screenshots || m.screenshot.is_some())
+                && q.channel.as_ref().is_none_or(|c| *c == m.channel)
+                && q.author.as_ref().is_none_or(|a| *a == m.author)
+                && q.recipient
+                    .as_ref()
+                    .is_none_or(|r| m.recipients.contains(r))
+                && filter
+                    .as_deref()
+                    .is_none_or(|s| m.text.to_lowercase().contains(s))
+        };
+        let backwards = q.since.is_none();
+        let mut items = slice.iter().filter(matches);
+        let mut result = SwarmMessagesResult {
+            summary: self.state.view.summary.clone(),
+            messages: Vec::new(),
+            more: false,
+            gif: None,
+            preview: None,
+        };
+        let mut remaining = budget;
+        while let Some(post) = if backwards {
+            items.next_back()
+        } else {
+            items.next()
+        } {
+            if result.messages.len() == limit {
+                result.more = true;
+                break;
+            }
+            let bytes = serde_json::to_vec(&post.message)
+                .expect("消息可序列化")
+                .len()
+                + 1;
+            if bytes > remaining {
+                result.more = true;
+                break;
+            }
+            remaining -= bytes;
+            result.messages.push(post.message.clone());
+        }
+        if backwards {
+            result.messages.reverse();
+        }
+        result
+    }
+
+    pub fn status(&self, offset: usize, limit: usize) -> Value {
+        let view = &self.state.view;
+        json!({"summary": view.summary, "goal":view.goal, "channels": view.channels,
+            "members": view.members.iter().skip(offset).take(limit).collect::<Vec<_>>(),
+            "total":view.members.len(), "warnings":view.warnings, "error":view.error,
+            "preferences":view.preferences, "feedback":view.feedback,
+            "open_board":{"command":"/swarm", "session_id":self.root,"swarm_id":view.summary.swarm_id}})
+    }
+}

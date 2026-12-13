@@ -449,6 +449,8 @@ pub struct SessionSnapshot {
     /// 挂起/中断后的可恢复工作摘要；无可恢复项或当前仍在运行时为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recoverable: Option<RecoverableWorkSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<super::SwarmSummary>,
 }
 
 /// 冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。

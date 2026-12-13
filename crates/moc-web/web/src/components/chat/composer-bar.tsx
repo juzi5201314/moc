@@ -69,7 +69,7 @@ import {
 import { useRefInfo } from "@/lib/ref-inspect";
 import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
-import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
+import { fromMeta, parseSlash, runSlash, type SlashCommand } from "@/lib/slash";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -1200,17 +1200,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const dispatch = trimmed === "." ? "/retry" : trimmed;
     if (!attached && runSlash(sessionId, dispatch, commands, features)) return;
 
-    const input = toInput(trimmed, sendingImages, files);
+    const slash = attached ? parseSlash(trimmed) : null;
+    const swarm =
+      slash?.name === "swarm" && commands.some((cmd) => !cmd.plugin && cmd.name === "swarm");
+    if (swarm && (running || slash.args === "off")) {
+      toast(t(running ? "sw.idle" : "sw.no_off_files"));
+      return;
+    }
+    const input = toInput(swarm ? slash.args : trimmed, sendingImages, files);
     useComposer.getState().restore(sessionId, outgoing.keep);
     if (!running) {
       const uploads = files.filter((file) => !file.path);
-      void sendPrompt(
-        sessionId,
-        input,
-        uploads.length > 0
+      void sendPrompt(sessionId, input, {
+        swarm,
+        ...(uploads.length > 0
           ? { uploads: { files: uploads, draft: { text, images, files, pastes } } }
-          : {},
-      );
+          : {}),
+      });
       return;
     }
 

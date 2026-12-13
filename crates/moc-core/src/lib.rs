@@ -36,6 +36,7 @@ pub mod service;
 pub mod session;
 pub use moc_shared::shell;
 pub mod skills;
+mod swarm;
 pub mod system_prompt;
 mod tips;
 pub mod tools;

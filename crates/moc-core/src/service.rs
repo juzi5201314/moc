@@ -42,6 +42,8 @@ pub(crate) struct SuspendExecutionMeta {
 
 /// 已加载会话的运行时状态，只在内存里，不写入 JSONL。
 pub(crate) struct SessionRuntime {
+    /// 仅蜂群根会话按需创建；所有成员共用这一把串行提交锁。
+    pub swarm: std::sync::OnceLock<Arc<Mutex<crate::swarm::Store>>>,
     pub anchors: Arc<crate::hashline::AnchorStore>,
     pub jobs: Arc<JobManager>,
     pub context_files: Mutex<Option<CachedContextFiles>>,

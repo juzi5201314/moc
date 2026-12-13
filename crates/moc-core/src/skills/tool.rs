@@ -101,7 +101,7 @@ async fn load_skill_text(
         }
         description.push_str(word);
     }
-    if loaded.read().contains(&skill.name) {
+    if loaded.read().contains(&skill.name) || super::builtin::swarm_skill(skill) {
         return Ok(ToolOutcome::success(format!(
             "Skill description: {description}\nSkill `{}` is already loaded in this session; its content is still in context.",
             skill.name
@@ -177,6 +177,11 @@ pub fn render_for_invocation(
     let Some(skill) = skills.get(name) else {
         return Err(format!("Unknown skill `{name}`"));
     };
+    if super::builtin::swarm_skill(skill) {
+        return Err(format!(
+            "Skill `{name}` cannot be invoked via /skill:. Use /swarm."
+        ));
+    }
     let text = std::fs::read_to_string(skill.skill_file())
         .map_err(|error| format!("Failed to read skill: {error}"))?;
     let parsed = super::frontmatter::parse(&text).map_err(|error| error.to_string())?;

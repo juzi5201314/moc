@@ -718,6 +718,20 @@ async fn execute_tool(
             diff: None,
         });
     }
+    if name == "write"
+        && ctx.catalog.widget_only()
+        && (caps.frontend != "webui"
+            || !inner.effective_web_widgets_enabled(&caps, false)
+            || !args
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(crate::resources::is_widget_artifact_uri))
+    {
+        return Ok(ToolOutcome::failure(
+            "E_MODE",
+            "Swarm coordinators may only write enabled WebUI widget artifacts.",
+        ));
+    }
     // bash 执行前先过方言感知安全护栏，并把命令里没加引号的内部 URI 换成 urlfs 目录里的路径：
     // 明确语法陷阱直接硬拒退回模型重写；高危操作弹窗确认（盘根删除禁止会话级豁免）；
     // 沙盒判定和审批提示看到的都是真实路径，URI 交给 shell 也不会悄悄失效。

@@ -92,6 +92,8 @@ struct ActiveMainOp {
     #[allow(dead_code)]
     kind: OperationKind,
     cancel: CancellationToken,
+    // 只有确实存在待交付消息时才分配通道，槽位释放或交接都会关闭旧发送端。
+    released: Option<tokio::sync::watch::Sender<()>>,
 }
 
 struct ActiveBtwOp {
@@ -214,6 +216,7 @@ impl OperationRegistry {
                 operation_id: operation_id.clone(),
                 kind,
                 cancel: cancel.clone(),
+                released: None,
             },
         );
         drop(inner);
@@ -249,6 +252,7 @@ impl OperationRegistry {
                     operation_id: operation_id.clone(),
                     kind: new_kind,
                     cancel: cancel.clone(),
+                    released: None,
                 },
             );
         }
@@ -344,6 +348,7 @@ impl OperationRegistry {
                     operation_id: operation_id.clone(),
                     kind: OperationKind::SkillsCompact,
                     cancel: cancel.clone(),
+                    released: None,
                 },
             );
         }
@@ -447,6 +452,20 @@ impl OperationRegistry {
             .map(|op| op.operation_id.clone())
     }
 
+    /// 原子地观察当前主操作并订阅其释放，避免在检查忙碌和登记等待之间漏掉通知。
+    pub(crate) fn main_release(
+        &self,
+        session_id: &str,
+    ) -> Option<tokio::sync::watch::Receiver<()>> {
+        let mut inner = self.inner.lock();
+        let active = inner.main_ops.get_mut(session_id)?;
+        Some(
+            active
+                .released
+                .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
+                .subscribe(),
+        )
+    }
     /// 该会话当前是否存在任何运行中的主操作或旁路操作（供 `unload`/`delete` 忙碌判定）。
     pub(crate) fn is_session_busy(&self, session_id: &str) -> bool {
         let inner = self.inner.lock();

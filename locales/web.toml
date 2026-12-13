@@ -18,6 +18,11 @@ plan.param.prompt.placeholder = { zh = "输入计划任务描述…", en = "Desc
 plan.param.prompt.default = { zh = "切换进入或退出 plan 模式", en = "Toggle plan mode on or off" }
 confirm_plan.desc = { zh = "重新审阅当前待审批计划", en = "Re-review the pending plan" }
 goal.desc = { zh = "查看或设置 session 目标，开启后自动续跑直至完成或停止", en = "View or set the session goal; auto-continues until completed or stopped" }
+swarm.desc = { zh = "规划蜂群任务或打开共享看板", en = "Plan a swarm task or open the shared board" }
+swarm.param.task.desc = { zh = "输入任务描述，协调者会先规划分工。", en = "Describe the task. The coordinator will draft assignments first." }
+swarm.param.task.placeholder = { zh = "任务描述，或 off…", en = "Task description or off…" }
+swarm.param.task.default = { zh = "查看当前会话的蜂群看板，不发起模型请求", en = "View the current board without calling a model" }
+swarm.choice.off.desc = { zh = "停止该群的调度和在途工作，保留只读历史与工作区改动", en = "Stop scheduling and running work, preserving history and workspace edits" }
 goal.param.action.desc = { zh = "直接输入新目标文本，或选择子命令管理当前目标", en = "Enter a new objective directly, or choose a subcommand to manage the current goal" }
 goal.param.action.placeholder = { zh = "输入新的 session 目标，或选择子命令…", en = "Enter a new session goal, or pick a subcommand..." }
 goal.param.action.default = { zh = "查看当前 session 目标与续跑状态", en = "View current session goal and auto-continue status" }

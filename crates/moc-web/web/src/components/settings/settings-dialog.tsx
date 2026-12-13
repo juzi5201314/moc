@@ -13,6 +13,7 @@ import {
   ImageIcon,
   LayersIcon,
   Loader2Icon,
+  NetworkIcon,
   PlugIcon,
   SearchIcon,
   ServerIcon,
@@ -46,6 +47,7 @@ import {
   PluginsOverview,
   RolesSection,
   ShortcutsSection,
+  SwarmSection,
 } from "./sections";
 import { SegmentedControl } from "./settings-controls";
 import { flushSettings, loadSettings, useSettings } from "./settings-store";
@@ -105,6 +107,13 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         description: "sd.roles_desc",
         icon: <SparklesIcon />,
         fields: isRoleField,
+      },
+      {
+        id: "swarm",
+        label: "sw.title",
+        description: "sw.settings_desc",
+        icon: <NetworkIcon />,
+        fields: byPath("swarm"),
       },
     ],
   },
@@ -563,7 +572,11 @@ function SearchResults({
         groups.map(({ section, fields }) => (
           <section key={section.id} className="space-y-1.5">
             <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t(section.label)}</h3>
-            <FieldList fields={fields} doc={doc} includeAdvanced />
+            {section.id === "swarm" ? (
+              <SwarmSection doc={doc} fields={fields} />
+            ) : (
+              <FieldList fields={fields} doc={doc} includeAdvanced />
+            )}
           </section>
         ))}
     </div>
@@ -650,6 +663,7 @@ export function SettingsDialog() {
     }
     if (section === "providers") return <ProvidersSection doc={doc} />;
     if (section === "roles") return <RolesSection doc={doc} />;
+    if (section === "swarm") return <SwarmSection doc={doc} />;
     if (section === "browser") return <BrowserSection doc={doc} />;
     const fields = meta.fields ? doc.fields.filter(meta.fields) : [];
     return (

@@ -57,6 +57,7 @@ pub mod prompt;
 pub mod resources;
 pub mod session;
 pub mod skills;
+pub mod swarm;
 pub mod todo;
 pub mod update;
 pub mod web;
@@ -196,6 +197,7 @@ pub use skills::{
     SkillsCompactResult, SkillsList, SkillsListParams, SkillsListResult, SkillsProgress,
     SkillsProgressParams,
 };
+pub use swarm::*;
 pub use todo::{TodoItem, TodoPhase, TodoStatus, parse_todos, render_todos};
 pub use update::{
     AssistantDelta, SessionUpdate, SessionUpdateMethod, SessionUpdateParams, ToolBatchCall,

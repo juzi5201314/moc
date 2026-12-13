@@ -26,7 +26,7 @@ mod retry;
 pub(crate) use retry::run_reask;
 pub(crate) use retry::turn_completed;
 mod lifecycle;
-use lifecycle::run_prompt_entry;
+pub(crate) use lifecycle::run_prompt_entry;
 pub(crate) use lifecycle::run_prompt_with_lock;
 pub(crate) use lifecycle::wake_for_jobs;
 mod warnings;
@@ -36,6 +36,10 @@ mod warnings;
 pub(crate) enum PromptRun {
     /// 普通提示：解析并校验新输入，写入用户消息。
     Normal,
+    /// 前端显式 /swarm 任务；只有这个入口可以建立新群。
+    Swarm,
+    /// 群内唤醒投递，不允许被解析成用户斜杠命令。
+    SwarmWake,
     /// 用户经 `agent/message`（`from_user = true`）唤醒空闲子代理：写入普通用户消息并回显 `SteeringApplied`。
     AgentUserWake,
     /// 重试提示：剪掉失败尾部并按需重放工具，不追加用户消息。
@@ -99,6 +103,9 @@ pub(crate) async fn run_retry(
             if let Some((provider_id, _)) = model_selector.split_once('/') {
                 inner.provider_gate(provider_id).clear_quota_block();
             }
+            let resumed_swarm = crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities)
+                .await
+                .map_err(to_rpc)?;
             let resumed_agents = crate::agents::resume_suspended_descendants(
                 Arc::clone(&inner),
                 op_ctx.capabilities.clone(),
@@ -106,7 +113,7 @@ pub(crate) async fn run_retry(
             )
             .await
             .map_err(to_rpc)?;
-            if !resumed_agents.is_empty() {
+            if !resumed_agents.is_empty() || resumed_swarm != 0 {
                 let has_active_goal = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
                     goal.phase == moc_protocol::methods::GoalPhase::Active
                 });
@@ -125,7 +132,7 @@ pub(crate) async fn run_retry(
                     prompt_id: prompt_id.clone(),
                     message: moc_i18n::t!(
                         "core.err.resumed_background_summary",
-                        agents = resumed_agents.len()
+                        agents = resumed_agents.len() + resumed_swarm
                     )
                     .into_owned(),
                     terminal: true,
@@ -149,6 +156,11 @@ pub(crate) async fn run_retry(
                     },
                 });
                 drop(guard);
+                if resumed_swarm != 0
+                    && let Some(summary) = crate::swarm::summary(&inner, &session_id).await
+                {
+                    crate::swarm::kick(&inner, &session_id, &summary.swarm_id);
+                }
                 return Ok(PromptResult {
                     session_id,
                     prompt_id,

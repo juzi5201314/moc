@@ -1,4 +1,4 @@
-//! WebUI 内置可视化 skill：`generative-ui`（交互组件）与 `vector-sketch`（矢量画板）。
+//! 会话按能力与角色提供内置技能，不污染项目级发现结果。
 //!
 //! 仅在启用对应能力的顶层 WebUI 会话注入 `<skills>` 目录，随 `skill` 工具按需展开完整编写契约；
 //! TUI、子代理及在 `web.toml` 中关闭对应开关的会话保持零泄漏。
@@ -113,12 +113,22 @@ pub const VECTOR_SKETCH_BODY: &str = concat!(
 );
 
 /// 幂等物化内置 skill 到 `<home>/builtin-skills/<name>/SKILL.md`；内容未变时不重复写盘。
-fn materialize(home: &Path, name: &str, description: &str, when_to_use: &str, body: &str) -> PathBuf {
-    let dir = home.join("builtin-skills").join(name);
-    let skill_path = dir.join("SKILL.md");
+fn materialize(
+    home: &Path,
+    name: &str,
+    description: &str,
+    when_to_use: &str,
+    body: &str,
+) -> PathBuf {
     let skill_md = format!(
         "---\nname: {name}\ndescription: |\n  {description}\nwhen-to-use: |\n  {when_to_use}\n---\n{body}"
     );
+    materialize_markdown(home, name, &skill_md)
+}
+
+fn materialize_markdown(home: &Path, name: &str, skill_md: &str) -> PathBuf {
+    let dir = home.join("builtin-skills").join(name);
+    let skill_path = dir.join("SKILL.md");
     let needs_write = std::fs::read_to_string(&skill_path)
         .map(|existing| existing != skill_md)
         .unwrap_or(true);
@@ -126,6 +136,41 @@ fn materialize(home: &Path, name: &str, description: &str, when_to_use: &str, bo
         let _ = std::fs::write(&skill_path, skill_md);
     }
     dir
+}
+
+/// 内置正文编入二进制；路径只供资源查看，系统契约不从可编辑的磁盘副本读取。
+fn swarm_source(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "swarm" => include_str!("builtin/swarm/SKILL.md"),
+        "swarm-pane" => include_str!("builtin/swarm-pane/SKILL.md"),
+        "swarm-monitor" => include_str!("builtin/swarm-monitor/SKILL.md"),
+        "swarm-narrator" => include_str!("builtin/swarm-narrator/SKILL.md"),
+        _ => return None,
+    })
+}
+
+pub(crate) fn swarm_skill(skill: &SkillMeta) -> bool {
+    skill.source == "builtin" && swarm_source(&skill.name).is_some()
+}
+
+pub(crate) fn inject_swarm(index: &mut SkillIndex, home: &Path, role: crate::swarm::Role) {
+    for &name in role.skills() {
+        let md = swarm_source(name).expect("内置蜂群技能已登记");
+        let parsed = super::frontmatter::parse(md).expect("内置技能格式有效");
+        index.insert_builtin(SkillMeta {
+            name: name.into(),
+            description: parsed.frontmatter.description.expect("内置技能有描述"),
+            when_to_use: None,
+            globs: Vec::new(),
+            model_invocable: parsed.frontmatter.disable_model_invocation != Some(true),
+            base_dir: materialize_markdown(home, name, md),
+            source: "builtin".into(),
+        });
+        index.swarm_instructions.push_str(&format!(
+            "<skill_content name=\"{name}\">\n{}\n</skill_content>\n",
+            parsed.body.trim()
+        ));
+    }
 }
 
 /// 注入 `generative-ui` 内置 skill。

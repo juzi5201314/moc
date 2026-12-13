@@ -1253,6 +1253,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::Error { .. } => "error",
         SessionUpdate::PromptRewound { .. } => "prompt_rewound",
         SessionUpdate::GoalChanged { .. } => "goal_changed",
+        SessionUpdate::SwarmChanged { .. } => "swarm_changed",
         SessionUpdate::GoalRoundMessage { .. } => "goal_round_message",
         SessionUpdate::BrowserStateChanged { .. } => "browser_state_changed",
         SessionUpdate::BrowserActionHint { .. } => "browser_action_hint",

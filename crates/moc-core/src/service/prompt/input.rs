@@ -42,7 +42,20 @@ pub(super) async fn prepare(
     record: &Arc<crate::session::SessionRecord>,
     run: PromptRun,
 ) -> Result<Prepared, RpcError> {
-    let (state_snapshot, title_snapshot, has_plan) = {
+    if run == PromptRun::Swarm {
+        let state = record.state.lock().await;
+        crate::swarm::check_start(&state).map_err(to_rpc)?;
+    } else if crate::swarm::supported(&op.capabilities.frontend) {
+        if run == PromptRun::Retry && !record.state.lock().await.session.is_subagent() {
+            crate::swarm::resume(inner, &params.session_id, &op.capabilities)
+                .await
+                .map_err(to_rpc)?;
+        }
+        crate::swarm::begin(inner, op, record, run)
+            .await
+            .map_err(to_rpc)?;
+    }
+    let (mut state_snapshot, title_snapshot, has_plan) = {
         let state = record.state.lock().await;
         (
             state.metadata(),
@@ -50,6 +63,9 @@ pub(super) async fn prepare(
             !state.plans.is_empty(),
         )
     };
+    if !crate::swarm::supported(&op.capabilities.frontend) {
+        state_snapshot.swarm = None;
+    }
     let project_config = inner
         .project_config(std::path::Path::new(&state_snapshot.session.cwd))
         .map_err(to_rpc)?;
@@ -61,7 +77,7 @@ pub(super) async fn prepare(
     let mut replay_calls: Option<Vec<ReplayCall>> = None;
     let mut input_image_names = Vec::new();
     let user_message = match run {
-        PromptRun::Normal | PromptRun::AgentUserWake => {
+        PromptRun::Normal | PromptRun::AgentUserWake | PromptRun::Swarm | PromptRun::SwarmWake => {
             let runtime = inner.runtime(&params.session_id).await;
             input_image_names = super::title::collect_image_names(&params.input);
             let message = project_input(
@@ -208,7 +224,8 @@ pub(super) async fn prepare(
     let user_message = match user_message {
         Some(message) => {
             let original_text = message.text();
-            let generated = has_plan && super::title::is_generated_plan_prompt(&original_text);
+            let generated = run == PromptRun::SwarmWake
+                || (has_plan && super::title::is_generated_plan_prompt(&original_text));
             let rewrite = crate::service::plugin_events::message_received(
                 &plugins,
                 &plugin_context,
@@ -232,6 +249,7 @@ pub(super) async fn prepare(
                 && goal_meta.is_none()
                 && agent_meta.is_none()
                 && !state_snapshot.session.is_subagent()
+                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake)
             {
                 title_input = Some(super::title::TitleInput::from_message(
                     &message,
@@ -242,15 +260,17 @@ pub(super) async fn prepare(
             let before_skill = message.clone();
             let message = if agent_meta.is_none()
                 && goal_meta.is_none()
+                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake)
                 && message.text().starts_with("/skill:")
             {
                 let effective_caps = inner
                     .effective_session_capabilities(&params.session_id, &op.capabilities)
                     .await;
-                let skill_flags = inner.builtin_skill_flags_for_caps(
+                let mut skill_flags = inner.builtin_skill_flags_for_caps(
                     &effective_caps,
                     state_snapshot.session.is_subagent(),
                 );
+                skill_flags.swarm = state_snapshot.swarm;
                 apply_skill_invocation(inner, message, &state_snapshot.session.cwd, skill_flags)
                     .await?
             } else {
@@ -269,8 +289,10 @@ pub(super) async fn prepare(
         }
         None => None,
     };
-    let first_prompt = matches!(run, PromptRun::Normal | PromptRun::AgentUserWake)
-        && state_snapshot.prompt_sequence == 0;
+    let first_prompt = matches!(
+        run,
+        PromptRun::Normal | PromptRun::AgentUserWake | PromptRun::Swarm | PromptRun::SwarmWake
+    ) && state_snapshot.prompt_sequence == 0;
     let mut user_entry_id = None;
     if let Some(user_message) = &user_message {
         match &agent_meta {
@@ -314,6 +336,12 @@ pub(super) async fn prepare(
                     user_entry_id = Some(entry_id);
                 }
             },
+        }
+        if run == PromptRun::Swarm {
+            crate::swarm::start(inner, op, user_message.text(), &project_config)
+                .await
+                .map_err(to_rpc)?;
+            state_snapshot.swarm = record.state.lock().await.swarm_role();
         }
         if let Some(title_input) = title_input {
             super::title::apply_and_spawn(

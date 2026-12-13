@@ -38,10 +38,12 @@ use moc_protocol::methods::{
     SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
     SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
-    SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, UnsteerParams,
-    UnsteerResult, WebStateDocument, WebStateGetParams, WebStateSaveParams,
-    WorkspaceGitBranchParams, WorkspaceGitBranchResult, WorkspaceGitBranchesParams,
-    WorkspaceGitBranchesResult, WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
+    SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams,
+    SwarmMessagesParams, SwarmMessagesResult, SwarmStart, SwarmStartParams, SwarmViewParams,
+    SwarmViewResult, UnsteerParams, UnsteerResult, WebStateDocument, WebStateGetParams,
+    WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
+    WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
+    WorkspaceGitSwitchResult,
 };
 use moc_protocol::{Admission, AgentService, Method, RequestContext, RpcError, RpcErrorCode};
 use serde_json::{Value, json};
@@ -75,7 +77,9 @@ impl AgentService for Core {
             return Admission::NotOperation;
         }
         let main_kind = match method {
-            <SessionPrompt as Method>::NAME => Some(OperationKind::Prompt),
+            <SessionPrompt as Method>::NAME | <SwarmStart as Method>::NAME => {
+                Some(OperationKind::Prompt)
+            }
             <SessionRetry as Method>::NAME => Some(OperationKind::Retry),
             <SessionBash as Method>::NAME => Some(OperationKind::Bash),
             <SessionCompact as Method>::NAME => Some(OperationKind::Compact),
@@ -271,6 +275,7 @@ impl AgentService for Core {
     ) -> Result<moc_protocol::methods::SessionPauseResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         let record = self
             .inner
             .sessions
@@ -383,6 +388,7 @@ impl AgentService for Core {
     ) -> Result<moc_protocol::SteerResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         management::steer(&self.inner, params).await.map_err(to_rpc)
     }
 
@@ -498,6 +504,7 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: AgentWaitParams,
     ) -> Result<AgentWaitResult, RpcError> {
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         crate::agents::wait(
             &self.inner,
             &params.session_id,
@@ -915,6 +922,7 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionRewindParams,
     ) -> Result<SessionLoadResult, RpcError> {
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_api::session_rewind(self, ctx, params).await
     }
 
@@ -923,6 +931,7 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionReaskParams,
     ) -> Result<SessionLoadResult, RpcError> {
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_api::session_reask(self, ctx, params).await
     }
 
@@ -931,6 +940,7 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionRedoParams,
     ) -> Result<SessionLoadResult, RpcError> {
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_api::session_redo(self, ctx, params).await
     }
 
@@ -963,6 +973,7 @@ impl AgentService for Core {
         _ctx: RequestContext,
         params: SessionDeleteParams,
     ) -> Result<Empty, RpcError> {
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_api::session_delete(self, _ctx, params).await
     }
 
@@ -981,6 +992,7 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_config::session_set_permission(self, ctx, params).await
     }
 
@@ -991,6 +1003,7 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_config::session_set_engine(self, ctx, params).await
     }
 
@@ -1001,6 +1014,7 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_config::session_set_autonomy(self, ctx, params).await
     }
 
@@ -1011,6 +1025,7 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_config::session_set_fast_mode(self, ctx, params).await
     }
 
@@ -1022,6 +1037,7 @@ impl AgentService for Core {
         if !matches!(params.action, GoalAction::Show) {
             self.inner
                 .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+            crate::swarm::reject_control(&self.inner, &params.session_id, true).await?;
         }
         let caps = self
             .inner
@@ -1038,6 +1054,7 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, true).await?;
         mode::plan_mode(&self.inner, ctx, params).await
     }
 
@@ -1048,6 +1065,7 @@ impl AgentService for Core {
     ) -> Result<SessionSetModelResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         session_config::session_set_model(self, ctx, params).await
     }
 
@@ -1056,6 +1074,7 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionPlanApproveParams,
     ) -> Result<SessionPlanApproveResult, RpcError> {
+        crate::swarm::reject_control(&self.inner, &params.session_id, true).await?;
         session_api::session_plan_approve(self, ctx, params).await
     }
 
@@ -1066,6 +1085,7 @@ impl AgentService for Core {
     ) -> Result<SessionPlanReviseResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, true).await?;
         mode::revise_plan(&self.inner, ctx, params).await
     }
 
@@ -1322,6 +1342,80 @@ impl AgentService for Core {
             .await
     }
 
+    async fn swarm_start(
+        &self,
+        ctx: RequestContext,
+        params: SwarmStartParams,
+    ) -> Result<PromptResult, RpcError> {
+        crate::swarm::controller(&self.inner, &ctx, &params.session_id)?;
+        if params.input.is_empty() || params.input.iter().all(|part| matches!(part, moc_protocol::methods::InputPart::Text { text } if text.trim().is_empty())) {
+            return Err(invalid_params("Use swarm/view to open the board without starting a task."));
+        }
+        let guard = match ctx.take_admitted() {
+            Some(admitted) => OperationGuard::from_admitted(admitted),
+            None => self.inner.operations.try_admit_main_internal(
+                params.session_id.clone(),
+                OperationKind::Prompt,
+                &self.inner.shutdown,
+            )?,
+        };
+        let caps = self
+            .inner
+            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+        self.inner
+            .remember_control_capabilities(&params.session_id, caps.clone())
+            .await;
+        let op = OperationContext::new(
+            guard.operation_id.clone(),
+            params.session_id.clone(),
+            guard.cancel.clone(),
+            caps,
+            self.inner.session_hub(&params.session_id),
+        );
+        let prompt = moc_protocol::methods::PromptParams {
+            session_id: params.session_id,
+            input: params.input,
+            mode: None,
+            max_turns: None,
+            agent_message: None,
+            goal_round: None,
+        };
+        self.run_operation(
+            guard.cancel.clone(),
+            prompt::run_prompt_entry(
+                self.inner.clone(),
+                op,
+                guard,
+                prompt,
+                prompt::PromptRun::Swarm,
+            ),
+        )
+        .await
+    }
+
+    async fn swarm_view(
+        &self,
+        ctx: RequestContext,
+        params: SwarmViewParams,
+    ) -> Result<SwarmViewResult, RpcError> {
+        crate::swarm::view(&self.inner, &ctx, &params.session_id).await
+    }
+
+    async fn swarm_messages(
+        &self,
+        ctx: RequestContext,
+        params: SwarmMessagesParams,
+    ) -> Result<SwarmMessagesResult, RpcError> {
+        crate::swarm::messages(&self.inner, &ctx, params).await
+    }
+
+    async fn swarm_control(
+        &self,
+        ctx: RequestContext,
+        params: SwarmControlParams,
+    ) -> Result<SwarmViewResult, RpcError> {
+        crate::swarm::control(&self.inner, &ctx, params).await
+    }
     async fn session_prompt(
         &self,
         ctx: RequestContext,
@@ -1329,6 +1423,7 @@ impl AgentService for Core {
     ) -> Result<PromptResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
             None => self.inner.operations.try_admit_main_internal(
@@ -1366,6 +1461,7 @@ impl AgentService for Core {
     ) -> Result<PromptResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
             None => self.inner.operations.try_admit_main_internal(

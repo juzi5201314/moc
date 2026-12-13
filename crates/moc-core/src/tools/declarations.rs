@@ -182,10 +182,16 @@ pub fn render_signatures(
         } else {
             ("[\"", "\"]")
         };
+        let definition = catalog.definition(tool.as_ref());
         lines.push(format!(
             "tools{open}{name}{close}(args: {}): Promise<ToolResult> — {}",
-            ts_type(&catalog.definition(tool.as_ref()).parameters, TS_MAX_DEPTH),
-            short_description(tool.description()),
+            ts_type(&definition.parameters, TS_MAX_DEPTH),
+            short_description(
+                definition
+                    .description
+                    .as_deref()
+                    .unwrap_or_else(|| tool.description())
+            ),
         ));
     }
     if builtins > 0 {

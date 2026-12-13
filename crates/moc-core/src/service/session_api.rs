@@ -263,6 +263,7 @@ pub(super) async fn session_rewind(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let mut loaded = core
         .inner
         .sessions
@@ -444,11 +445,17 @@ pub(super) async fn session_attach(
         None
     };
 
+    let (swarm, swarm_recovery) = if crate::swarm::supported(&ctx.client().frontend) {
+        crate::swarm::attach(&core.inner, &params.session_id).await
+    } else {
+        (None, 0)
+    };
     let recoverable = if frozen_hub.active_operation.is_none() && !session_info.is_subagent() {
         let (prompt_suspended, goal_paused, last_suspend_reason, crash_prompt) =
             prompt_state_for_recovery;
         let (suspended_agents, first_agent_reason) =
             crate::agents::count_recoverable_descendants(&core.inner, &params.session_id).await;
+        let suspended_agents = suspended_agents.saturating_add(swarm_recovery);
         if prompt_suspended || suspended_agents > 0 || goal_paused {
             let reason = last_suspend_reason
                 .or_else(|| {
@@ -482,6 +489,7 @@ pub(super) async fn session_attach(
         agents,
         skills_compact,
         recoverable,
+        swarm,
     };
     let payload = match history::freeze_snapshot(core, &ctx, snapshot).await {
         Ok(payload) => payload,
@@ -571,6 +579,7 @@ pub(super) async fn session_reask(
             .ensure_write_lease(&params.session_id, &record, &op.capabilities.frontend)
             .await
             .map_err(|error| write_lease_error(&core_cloned, &params.session_id, &record, error))?;
+        crate::swarm::stop_runtime(&inner, &params.session_id).await;
         op.emit(SessionUpdate::OperationStarted {
             operation_id: op.operation_id.clone(),
             kind: OperationKind::Reask,
@@ -696,6 +705,7 @@ pub(super) async fn session_redo(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let mut loaded = core
         .inner
         .sessions
@@ -750,6 +760,7 @@ pub(super) async fn session_unload(
     // 而且这里会先杀掉提示正在用的后台任务。和其它修改类 RPC 一样，拿不到锁就返回 SESSION_BUSY。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let runtime = core.inner.runtime(&params.session_id).await;
+    crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let state = record.state.lock().await.metadata();
     if let Some(host) =
         plugin_events::host_for(&core.inner, std::path::Path::new(&state.session.cwd)).await
@@ -854,6 +865,7 @@ pub(super) async fn session_delete(
         .ensure_storage_lease(&params.session_id, &record, "moc-core")
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let state = record.state.lock().await.metadata();
     if let Some(host) =
         plugin_events::host_for(&core.inner, std::path::Path::new(&state.session.cwd)).await
@@ -901,6 +913,7 @@ pub(super) async fn session_unlock(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
+    crate::swarm::reject_control(&core.inner, &params.session_id, true).await?;
     if !core.inner.sessions.release_lease(&record)
         && let Some(info) = core.inner.sessions.lease_info(&params.session_id, &record)
     {

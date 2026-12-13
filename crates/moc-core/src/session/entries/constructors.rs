@@ -366,6 +366,12 @@ impl Entry {
                 parent_id,
                 at_ms,
             },
+            EntryPayload::SwarmCommit { commit } => Self::SwarmCommit {
+                id,
+                parent_id,
+                at_ms,
+                commit,
+            },
             EntryPayload::GoalChange { goal } => Self::GoalChange {
                 id,
                 parent_id,
@@ -427,6 +433,7 @@ impl Entry {
             | Self::ResetBoundary { id, .. }
             | Self::ReasoningBoundary { id, .. }
             | Self::GoalChange { id, .. }
+            | Self::SwarmCommit { id, .. }
             | Self::AgentYield { id, .. }
             | Self::FusionPending { id, .. }
             | Self::SessionSuspend { id, .. } => id,
@@ -456,6 +463,7 @@ impl Entry {
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
+            | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::SessionSuspend { parent_id, .. } => parent_id.as_deref(),
@@ -486,6 +494,7 @@ impl Entry {
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
+            | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::SessionSuspend { parent_id, .. } => *parent_id = Some(parent),
@@ -514,6 +523,7 @@ impl Entry {
             | Self::ResetBoundary { at_ms, .. }
             | Self::ReasoningBoundary { at_ms, .. }
             | Self::GoalChange { at_ms, .. }
+            | Self::SwarmCommit { at_ms, .. }
             | Self::AgentYield { at_ms, .. }
             | Self::FusionPending { at_ms, .. }
             | Self::SessionSuspend { at_ms, .. } => *at_ms,

@@ -28,7 +28,14 @@ pub(crate) async fn tools(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    let state = record.state.lock().await.metadata();
+    let mut state = record.state.lock().await.metadata();
+    state.swarm = crate::swarm::inspect_role(
+        inner,
+        &params.session_id,
+        &ctx.client().frontend,
+        state.swarm,
+    )
+    .await;
     let cwd = PathBuf::from(&state.session.cwd);
     let config = inner.project_config(&cwd).map_err(to_rpc)?;
     let plugins = inner.project_plugins(&cwd).await.map_err(to_rpc)?;
@@ -51,6 +58,11 @@ pub(crate) async fn tools(
                 &plugins,
                 state.session.agent_preset.as_deref(),
             ),
+        )
+        .with_swarm_widgets(
+            ctx.client().frontend == "webui"
+                && config.skills.enabled
+                && inner.web_widgets_enabled(&ctx, state.session.is_subagent()),
         ),
         &plugin_tools,
     ))
@@ -254,14 +266,12 @@ async fn snapshot(
         .resolve_model(&model_id)
         .map_err(to_rpc)?
         .with_fast_mode(fast_mode);
-    let skills = {
-        let state = record.state.lock().await;
-        let flags = inner.builtin_skill_flags(
-            ctx,
-            state.session.is_subagent(),
-        );
-        inner.session_skills(&cwd, flags).map_err(to_rpc)?
-    };
+    let mut state = record.state.lock().await.metadata();
+    state.swarm =
+        crate::swarm::inspect_role(inner, session_id, &ctx.client().frontend, state.swarm).await;
+    let mut flags = inner.builtin_skill_flags(ctx, state.session.is_subagent());
+    flags.swarm = state.swarm;
+    let skills = inner.session_skills(&cwd, flags).map_err(to_rpc)?;
     let context_files = inner.project_context_files(session_id, &cwd).await;
     let mcp_summary = inner.mcp_summary(&config).await.map_err(to_rpc)?;
     let subagent = crate::agents::subagent_prompt(inner, session_id).await;
@@ -277,10 +287,9 @@ async fn snapshot(
     plugin_context.writable = false;
     let plugin_prompt = plugins.prompt_text(&plugin_context).await;
     let (autonomy, tool_scope) = {
-        let state = record.state.lock().await;
         (
             state.session.autonomy,
-            crate::tools::ToolScope::for_session(
+            crate::tools::ToolScope::for_metadata(
                 &state,
                 &config,
                 crate::agents::roles::descriptions_for(
@@ -289,6 +298,12 @@ async fn snapshot(
                     &plugins,
                     state.session.agent_preset.as_deref(),
                 ),
+            )
+            .with_swarm_widgets(
+                state.swarm.is_some()
+                    && ctx.client().frontend == "webui"
+                    && config.skills.enabled
+                    && inner.web_widgets_enabled(ctx, state.session.is_subagent()),
             ),
         )
     };

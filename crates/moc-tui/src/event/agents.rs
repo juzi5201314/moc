@@ -267,9 +267,16 @@ pub(super) fn apply_focus_loaded(
     let before_entry_id = page.entries.first().map(|entry| entry.id.clone());
     let cwd = page.session.cwd.clone();
     let todos = page.todos;
-    let read_only = archived_subagent(app, &page.session.id);
+    let read_only = archived_subagent(app, &page.session.id)
+        || page
+            .session
+            .agent_preset
+            .as_deref()
+            .is_some_and(|p| p.starts_with("swarm-"));
+    let session_id = page.session.id.clone();
     app.switch_session(page.session, blocks);
     app.read_only = read_only;
+    super::swarm::loaded(app, connection, &session_id);
     super::bootstrap::detach_unused_subscriptions(app, connection);
     app.todos = todos;
     app.goal = page.goal;

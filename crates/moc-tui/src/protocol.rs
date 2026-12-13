@@ -31,6 +31,7 @@ pub enum UiUpdate {
 pub enum AppEvent {
     /// 长消息后台布局完成，唤醒下一帧读取其结果。
     LayoutReady,
+    Swarm(Box<crate::event::swarm::Reply>),
     SkillsCompacted(anyhow::Result<moc_protocol::SkillsCompactResult>),
     SkillsProgress(moc_protocol::SkillsCompactSnapshot),
     /// 会话 `session/attach` 订阅已建立；先于 `Loaded`/`FocusLoaded` 投递以登记订阅 ID。
@@ -39,6 +40,7 @@ pub enum AppEvent {
         subscription_id: String,
         pending_interactions: Vec<moc_protocol::PendingInteraction>,
         recoverable: Option<moc_protocol::methods::RecoverableWorkSummary>,
+        swarm: Option<moc_protocol::methods::SwarmSummary>,
     },
     BtwReturned {
         session_id: String,

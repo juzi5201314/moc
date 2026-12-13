@@ -1,0 +1,383 @@
+//! 原生与 PTC 共用的工具。参数面按身份裁剪；执行时再读取已提交身份，拒绝跨分支或迟到调用。
+
+use futures_util::future::BoxFuture;
+use moc_llm::ToolDef;
+use moc_protocol::methods::{SwarmKind, SwarmMessagesParams, SwarmNarration, SwarmPhase};
+use serde_json::{Value, json};
+
+use super::journal::Tx;
+use super::{COORDINATOR, Role, invalid, stale};
+use crate::CoreError;
+use crate::tools::{Tier, Tool, ToolCtx, ToolError, ToolOutcome};
+
+pub(crate) const NAMES: [&str; 4] = ["swarm", "post_message", "read_board", "swarm_wait"];
+pub(crate) struct BoardTool(pub &'static str);
+
+impl Role {
+    fn actions(self) -> &'static [&'static str] {
+        match self {
+            Self::Coordinator(SwarmPhase::Planning) => {
+                &["status", "models", "title", "add", "submit", "channel"]
+            }
+            Self::Coordinator(SwarmPhase::Pending) | Self::Member(SwarmKind::Monitor) => {
+                &["status", "models"]
+            }
+            Self::Member(SwarmKind::Narrator) => &["status", "narrate"],
+            Self::Coordinator(_) => &[
+                "status", "models", "title", "add", "model", "kill", "channel",
+            ],
+            Self::Member(_) => &["status", "models", "add", "model", "kill", "channel"],
+        }
+    }
+
+    pub(crate) fn define(self, def: &mut ToolDef) {
+        let actions = self.actions();
+        def.parameters["properties"]["action"]["enum"] = json!(actions);
+        if !actions.contains(&"add") {
+            def.description = Some("Read this swarm's roster and board status. Use only the actions listed for your role.".into());
+        }
+        if let Some(properties) = def.parameters["properties"].as_object_mut() {
+            properties.retain(|name, _| match name.as_str() {
+                "action" | "offset" | "limit" => true,
+                "name" => actions.contains(&"add"),
+                "channel" | "op" => actions.contains(&"channel"),
+                "title" | "model" => actions.contains(&name.as_str()),
+                "narration" => actions.contains(&"narrate"),
+                _ => actions.contains(&"add"),
+            });
+        }
+    }
+}
+
+impl Tool for BoardTool {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn description(&self) -> &'static str {
+        match self.0 {
+            "swarm" => {
+                "Manage this swarm. add requires name, kind, group, task (optional n) or tasks, writes, dependencies and acceptance. Use fork only to copy an existing member's conversation. submit ends planning; only the user or kernel can approve. Use status for the roster."
+            }
+            "post_message" => {
+                "Post to the board. Address @name, @group, @#channel or @all; cite #seq. Optional screenshot must be your own image artifact URI."
+            }
+            "read_board" => {
+                "Read visible posts since your processed cursor. Use seq for a reference, all or channel for explicit history, or members for roster pages. Follow more before waiting."
+            }
+            _ => {
+                "End this round until mentioned (mentions_only=false: any visible post). Returns immediately if relevant unread posts exist. Never poll."
+            }
+        }
+    }
+    fn tier(&self) -> Tier {
+        Tier::Read
+    }
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+    fn def(&self) -> ToolDef {
+        let string = json!({"type":"string"});
+        let strings = json!({"type":"array","items":string});
+        let number = json!({"type":"integer","minimum":0});
+        let boolean = json!({"type":"boolean"});
+        let (properties, required) = match self.0 {
+            "swarm" => (
+                json!({"action":string,"offset":number,"limit":number,"title":string,
+                "name":string,"kind":{"type":"string","enum":["explore","execute","review","verify","docs","browser"]},
+                "task":string,"tasks":strings,"n":number,"group":string,"writes":strings,"dependencies":string,
+                "acceptance":string,"channels":strings,"fork":string,"model":string,"channel":string,
+                "op":{"type":"string","enum":["list","create","subscribe","unsubscribe","archive"]},
+                "narration":{"type":"object","properties":{"through":number,"overview":string,"receipt":string,
+                    "threads":{"type":"array","items":{"type":"object","properties":{"seq":number,"text":string},"required":["seq","text"]}}},
+                    "required":["through","overview","threads","receipt"]}}),
+                vec!["action"],
+            ),
+            "post_message" => (
+                json!({"text":string,"channel":string,"screenshot":string}),
+                vec!["text"],
+            ),
+            "read_board" => (
+                json!({"since":number,"limit":number,"seq":number,"channel":string,"all":boolean,"members":boolean,"offset":number}),
+                vec![],
+            ),
+            _ => (json!({"since":number,"mentions_only":boolean}), vec![]),
+        };
+        ToolDef::new(
+            self.0,
+            json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+        )
+    }
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolCtx,
+        args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
+        Box::pin(async move {
+            invoke(ctx, self.0, args).await.map_err(|e| {
+                ToolError::new(
+                    "E_SWARM",
+                    match e {
+                        CoreError::Session(text) | CoreError::Config(text) => text,
+                        e => e.to_string(),
+                    },
+                )
+            })
+        })
+    }
+}
+
+fn output(value: Value, end: bool) -> ToolOutcome {
+    let text = value.to_string();
+    let mut result = if end {
+        ToolOutcome::end_prompt(text)
+    } else {
+        ToolOutcome::success(text)
+    };
+    result.structured_content = Some(value);
+    result
+}
+
+pub(super) async fn screenshot(
+    paths: &crate::session::store::SessionPaths,
+    uri: &str,
+) -> Result<std::path::PathBuf, CoreError> {
+    let (dir, name) = if let Some(name) = uri.strip_prefix("artifact://artifacts/") {
+        (paths.artifacts(), name)
+    } else if let Some(name) = uri.strip_prefix("artifact://browser/") {
+        (paths.browser(), name)
+    } else {
+        return Err(invalid("Expected a session screenshot artifact URI."));
+    };
+    if !crate::resources::is_valid_artifact_filename(name)
+        || !matches!(
+            name.rsplit('.').next(),
+            Some("png" | "jpg" | "jpeg" | "webp" | "gif")
+        )
+        || !tokio::fs::symlink_metadata(&dir).await?.is_dir()
+        || !tokio::fs::symlink_metadata(dir.join(name)).await?.is_file()
+    {
+        return Err(invalid("Invalid screenshot artifact."));
+    }
+    Ok(dir.join(name))
+}
+
+async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, CoreError> {
+    let (root, group, actor) = {
+        let state = ctx.state.lock().await;
+        if let Some(m) = state.swarm_member() {
+            (
+                state.session.parent_session_id.clone().ok_or_else(stale)?,
+                m.swarm_id.clone(),
+                m.name.clone(),
+            )
+        } else {
+            (
+                ctx.session_id.clone(),
+                state
+                    .swarm
+                    .as_ref()
+                    .ok_or_else(stale)?
+                    .summary
+                    .swarm_id
+                    .clone(),
+                COORDINATOR.into(),
+            )
+        }
+    };
+    let mut tx = Tx::open(&ctx.core, &root).await?;
+    let phase = tx.state.view.summary.phase;
+    let m = tx.state.member(&actor)?;
+    let processed = m.processed;
+    let role = m.kind.map_or(Role::Coordinator(phase), Role::Member);
+    if tx.state.view.summary.swarm_id != group
+        || phase == SwarmPhase::Off
+        || tx.state.view.summary.paused
+        || m.session_id.as_ref() != Some(&ctx.session_id)
+        || !role.permits(tool)
+        || !super::supported(&ctx.op.capabilities.frontend)
+        || ctx.cancel.is_cancelled()
+        || tx.store.live.is_none()
+        || ctx.core.is_hibernating(&root)
+    {
+        return Err(stale());
+    }
+    let string = |key: &str| {
+        args[key]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| invalid(format!("Missing {key}.")))
+    };
+    let action = args["action"].as_str().unwrap_or("");
+    let name = args["name"].as_str().unwrap_or(&actor).to_lowercase();
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = (args["limit"].as_u64().unwrap_or(32) as usize).clamp(1, 200);
+    let since = args["since"].as_u64();
+    if tool == "swarm" && !role.actions().contains(&action) {
+        return Err(invalid("Action unavailable for this role or phase."));
+    }
+    let mut budget = crate::tools::output::budget(&ctx.config.tools.output);
+    if ctx.nested {
+        // PTC 同时返回 JSON 文本和结构化值。文本再次转义至多翻倍，另留结果信封空间。
+        budget = budget.min(ctx.config.tools.ptc.max_result_bytes.saturating_sub(256) / 3);
+    }
+    let mut stop = Vec::new();
+    let mut end = false;
+    let cacheable =
+        !matches!(tool, "read_board" | "swarm_wait") && !matches!(action, "status" | "models");
+    if cacheable && tx.duplicate(format!("{}:{}", ctx.session_id, ctx.tool_call_id)) {
+        return Ok(output(json!({"committed":true}), action == "submit"));
+    }
+    let value = match tool {
+        "read_board" if args["members"] == true => {
+            return Ok(output(tx.status(offset, limit), false));
+        }
+        "read_board" => {
+            let channel = args["channel"].as_str().map(str::to_lowercase);
+            let explicit = args["all"] == true || channel.is_some();
+            let q = SwarmMessagesParams {
+                since: Some(since.unwrap_or(if explicit { 0 } else { processed })),
+                seq: args["seq"].as_u64(),
+                channel,
+                limit: Some(limit),
+                ..Default::default()
+            };
+            let page = tx.messages(
+                &q,
+                (!explicit).then_some(actor.as_str()),
+                budget.saturating_sub(512),
+            );
+            if page.messages.is_empty() && page.more {
+                return Err(invalid(
+                    "Next post exceeds the current output budget; it remains unread.",
+                ));
+            }
+            tx.mark_read(&actor, &page.messages)?;
+            let result = json!({"messages":page.messages,"more":page.more,"head":page.summary.head,
+                "processed":tx.state.member(&actor)?.processed, "unread":tx.state.member(&actor)?.unread});
+            if result.to_string().len() > budget {
+                return Err(invalid("Reduce the page limit."));
+            }
+            result
+        }
+        "swarm_wait" => {
+            if let Some(seq) = tx.wait(&actor, since, args["mentions_only"] != false)? {
+                return Ok(output(
+                    json!({"unread":seq,"read_with":"read_board"}),
+                    false,
+                ));
+            }
+            end = true;
+            json!({"waiting_since":tx.state.view.summary.head})
+        }
+        "post_message" => {
+            let shot = args["screenshot"].as_str().map(str::to_owned);
+            if role == Role::Member(SwarmKind::Monitor) && shot.is_some() {
+                return Err(invalid("Monitor posts may only cite board entries."));
+            }
+            if let Some(uri) = &shot {
+                screenshot(&ctx.paths, uri).await?;
+            }
+            let text = string("text")?;
+            if text.len() > (budget / 2).min(16_384) {
+                return Err(invalid("Split this post into shorter messages."));
+            }
+            let seq = tx.post(&actor, args["channel"].as_str(), text.into(), shot, false)?;
+            json!({"seq":seq, "recipients":tx.posts.last().map(|p| &p.message.recipients)})
+        }
+        _ => match action {
+            "status" => return Ok(output(tx.status(offset, limit), false)),
+            "models" => {
+                return Ok(output(
+                    json!({"models":ctx.config.available_models().into_iter().filter(|m| m.fusion.is_none() && !m.image_gen).map(|m| m.selector).collect::<Vec<_>>(), "preferences":ctx.config.swarm.models}),
+                    false,
+                ));
+            }
+            "title" => {
+                tx.state.view.summary.title = string("title")?.chars().take(128).collect();
+                json!({"title":tx.state.view.summary.title})
+            }
+            "add" => {
+                let a = serde_json::from_value(args.clone()).map_err(|e| invalid(e.to_string()))?;
+                tx.state.add(&actor, a, &ctx.config)?;
+                if phase != SwarmPhase::Planning {
+                    tx.launch(None).await?;
+                }
+                tx.status(offset, limit)
+            }
+            "submit" => {
+                if tx.state.view.members.len() < 2 {
+                    return Err(invalid("Draft the first assignments before submitting."));
+                }
+                tx.state.view.summary.phase = SwarmPhase::Pending;
+                tx.state.view.summary.version += 1;
+                tx.store.submitted_by = Some(ctx.op.operation_id.clone());
+                end = true;
+                json!({"submitted":tx.state.view.summary.version})
+            }
+            "channel" => {
+                let op = string("op")?;
+                if op == "list" {
+                    return Ok(output(json!(tx.state.view.channels), false));
+                }
+                tx.channel(&actor, op, &string("channel")?.to_lowercase(), &name)?;
+                json!(tx.state.view.channels)
+            }
+            "kill" => {
+                stop = tx.state.kill(&actor, &name)?;
+                tx.control_post(&actor, format!("kill {name}"));
+                json!({"removed":name})
+            }
+            "model" => {
+                tx.state.allowed(&actor, &name, true)?;
+                tx.state
+                    .select(&ctx.config, &name, string("model")?, false)?;
+                tx.switch_idle(&name).await?;
+                tx.state.view.summary.version += 1;
+                json!(tx.state.member(&name)?)
+            }
+            "narrate" => {
+                let parsed = serde_json::from_value::<SwarmNarration>(args["narration"].clone());
+                // 已在生成中的讲解看不到刚到的反馈，必须等下一次带反馈的唤醒再回执。
+                if matches!(
+                    tx.state.mail.get(&actor),
+                    Some(super::journal::Delivery::Task(_))
+                ) {
+                    return Err(invalid(
+                        "New feedback arrived. Wait for the next delivery before acknowledging it.",
+                    ));
+                }
+                let head = tx.state.view.summary.head;
+                let Some(n) = parsed.ok().filter(|n| {
+                    !n.overview.trim().is_empty()
+                        && n.through <= head
+                        && n.through <= processed
+                        && !n.threads.is_empty()
+                        && n.threads
+                            .iter()
+                            .all(|t| t.seq != 0 && t.seq <= n.through && !t.text.trim().is_empty())
+                        && tx
+                            .state
+                            .view
+                            .narration
+                            .as_ref()
+                            .is_none_or(|old| old.through <= n.through)
+                        && (tx.state.view.feedback.is_empty() || !n.receipt.is_empty())
+                }) else {
+                    tx.state.view.narrator_error =
+                        Some(moc_i18n::t!("core.swarm.citation").into_owned());
+                    tx.commit().await?;
+                    return Err(invalid(
+                        "Read the board and cite existing posts in a valid overview.",
+                    ));
+                };
+                tx.state.view.narration = Some(n);
+                tx.state.view.narrator_error = None;
+                json!({"saved":true})
+            }
+            _ => return Err(stale()),
+        },
+    };
+    tx.commit().await?;
+    super::scheduler::cancel_sessions(&ctx.core, &stop).await;
+    Ok(output(value, end))
+}

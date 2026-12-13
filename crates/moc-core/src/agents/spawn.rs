@@ -160,6 +160,9 @@ pub(crate) async fn spawn(
 ) -> Result<AgentSpawnResult, CoreError> {
     let task = validate_text(&spec.task, "task")?;
     let parent = parent_snapshot(&inner, &session_id).await?;
+    if parent.swarm_role().is_some() {
+        return Err(invalid("Use the board to recruit swarm members."));
+    }
     let config = inner.project_config(Path::new(&parent.session.cwd))?;
     let depth = parent.session.delegation_depth + 1;
     let max_depth = roles::max_depth_for(parent.session.agent_preset.as_deref(), &config);

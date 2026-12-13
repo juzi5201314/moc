@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 61496a95f882f6b9
+// schema sha256: 5a8d1b1f5e61073a
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -895,6 +895,11 @@ export type SkillsCompactStatePhase =
   | "cancelled"
   | "failed";
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmPhase".
+ */
+export type SwarmPhase = "planning" | "pending" | "running" | "complete" | "off";
+/**
  * 会话自主程度：哪些确认由系统代答而不打扰用户。
  *
  * 档位从低到高单向收紧人工介入；`session/set_autonomy` 随时可改，随会话持久化。
@@ -1008,6 +1013,10 @@ export type SessionPermission = ("full" | "workspace") | "workspace_only";
  * via the `definition` "SessionUpdate".
  */
 export type SessionUpdate =
+  | {
+      summary: SwarmSummary;
+      type: "swarm_changed";
+    }
   | {
       agent: AgentInfo;
       type: "agent_started";
@@ -1557,6 +1566,70 @@ export type SessionUpdate =
   | {
       type: "session_unloaded";
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmAction".
+ */
+export type SwarmAction =
+  | {
+      type: "approve";
+    }
+  | {
+      feedback: string;
+      type: "revise";
+    }
+  | {
+      type: "cancel";
+    }
+  | {
+      type: "off";
+    }
+  | {
+      model: string;
+      name: string;
+      type: "model";
+    }
+  | {
+      kind: SwarmKind;
+      model: string;
+      type: "kind_model";
+    }
+  | {
+      accept: boolean;
+      name: string;
+      type: "decide_model";
+    }
+  | {
+      name: string;
+      type: "kill";
+    }
+  | {
+      enabled: boolean;
+      type: "narrator";
+    }
+  | {
+      save_default: boolean;
+      text: string;
+      type: "feedback";
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmKind".
+ */
+export type SwarmKind =
+  | "explore"
+  | "execute"
+  | "review"
+  | "verify"
+  | "docs"
+  | "browser"
+  | "monitor"
+  | "narrator";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmStatus".
+ */
+export type SwarmStatus = "working" | "waiting" | "stopped" | "killed";
 /**
  * 可能被上游静默改写的请求字段。
  *
@@ -5380,6 +5453,7 @@ export interface SessionSnapshot {
   recoverable?: RecoverableWorkSummary | null;
   session: SessionInfo;
   skills_compact?: SkillsCompactSnapshot | null;
+  swarm?: SwarmSummary | null;
 }
 /**
  * `session/load_page` 的结果。
@@ -5555,6 +5629,21 @@ export interface SkillsCompactResult {
   tokens_after: number;
   tokens_before: number;
   warnings: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmSummary".
+ */
+export interface SwarmSummary {
+  automatic: boolean;
+  head: number;
+  paused: boolean;
+  phase: SwarmPhase;
+  revision: number;
+  root_id: string;
+  swarm_id: string;
+  title: string;
+  version: number;
 }
 /**
  * `session/cancel` 的参数。
@@ -7039,6 +7128,10 @@ export interface SessionUpdateParams {
    */
   update:
     | {
+        summary: SwarmSummary;
+        type: "swarm_changed";
+      }
+    | {
         agent: AgentInfo;
         type: "agent_started";
       }
@@ -7741,6 +7834,179 @@ export interface SteerResult {
    * 旧核心不返回该字段，新前端仍可正常处理；新核心的 accepted 结果总是带 ID。
    */
   id?: number | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmBoard".
+ */
+export interface SwarmBoard {
+  channels: SwarmChannel[];
+  decisions: SwarmEvidence[];
+  error?: string | null;
+  feedback: string;
+  goal: string;
+  max_members: number;
+  members: SwarmMember[];
+  models: {
+    [k: string]: string;
+  };
+  narration?: SwarmNarration | null;
+  narrator_error?: string | null;
+  preferences: string;
+  summary: SwarmSummary;
+  warnings: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmChannel".
+ */
+export interface SwarmChannel {
+  archived: boolean;
+  name: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmEvidence".
+ */
+export interface SwarmEvidence {
+  seq: number;
+  text: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmMember".
+ */
+export interface SwarmMember {
+  acceptance: string;
+  activity?: string | null;
+  brief: string;
+  channels: string[];
+  dependencies: string;
+  fork?: string | null;
+  group: string;
+  /**
+   * 协调者没有任务类型；首批草案的任务成员在批准前没有会话。
+   */
+  kind?: SwarmKind | null;
+  mentions_only: boolean;
+  model: string;
+  name: string;
+  next_model?: string | null;
+  posts: number;
+  processed: number;
+  proposed_model?: string | null;
+  reason?: string | null;
+  recruiter: string;
+  session_id?: string | null;
+  source: string;
+  status: SwarmStatus;
+  steps: number;
+  suspended: boolean;
+  tokens: number;
+  unread: number;
+  waiting_since: number;
+  writes: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmNarration".
+ */
+export interface SwarmNarration {
+  overview: string;
+  receipt: string;
+  threads: SwarmEvidence[];
+  through: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmControlParams".
+ */
+export interface SwarmControlParams {
+  action: SwarmAction;
+  session_id: string;
+  swarm_id: string;
+  version: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmMessage".
+ */
+export interface SwarmMessage {
+  at_ms: number;
+  author: string;
+  broadcast: boolean;
+  channel: string;
+  control: boolean;
+  recipients: string[];
+  screenshot?: string | null;
+  seq: number;
+  text: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmMessagesParams".
+ */
+export interface SwarmMessagesParams {
+  author?: string | null;
+  before?: number | null;
+  channel?: string | null;
+  export?: SwarmReplay | null;
+  limit?: number | null;
+  recipient?: string | null;
+  screenshots?: boolean;
+  search?: string | null;
+  seq?: number | null;
+  session_id?: string;
+  since?: number | null;
+  swarm_id?: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmReplay".
+ */
+export interface SwarmReplay {
+  broadcast: boolean;
+  hide_idle: boolean;
+  hive: boolean;
+  realtime: boolean;
+  speed: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmMessagesResult".
+ */
+export interface SwarmMessagesResult {
+  gif?: string | null;
+  messages: SwarmMessage[];
+  more: boolean;
+  /**
+   * 同时指定 screenshots 与 seq 才返回这条消息对应的已验证位图。
+   */
+  preview?: string | null;
+  summary: SwarmSummary;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmStartParams".
+ */
+export interface SwarmStartParams {
+  input: InputPart[];
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmViewParams".
+ */
+export interface SwarmViewParams {
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmViewResult".
+ */
+export interface SwarmViewResult {
+  board?: SwarmBoard | null;
+  read_only: boolean;
 }
 /**
  * 工具定义。

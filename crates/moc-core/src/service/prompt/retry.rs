@@ -154,6 +154,20 @@ pub(crate) fn turn_completed(entries: &[Entry]) -> bool {
     false
 }
 
+/// 重试只能剪失败轮；成员可能在此期间独立发布过新进展，不能让群指针倒退。
+fn trim_preserving_board(entries: &mut Vec<Entry>, start: usize) {
+    let mut index = 0;
+    entries.retain(|entry| {
+        let keep = index < start || matches!(entry, Entry::SwarmCommit { .. });
+        index += 1;
+        keep
+    });
+    for i in start..entries.len() {
+        let parent = entries[i - 1].id().to_owned();
+        entries[i].set_parent_id(parent);
+    }
+}
+
 /// 剪掉上一轮没跑完的尾巴，让重试「像什么都没发生」。
 ///
 /// 上一轮已正常结束（[`turn_completed`] 有正向标记）时直接拒绝——没有可重试的内容，
@@ -172,6 +186,12 @@ pub(super) async fn trim_failed_tail(
     inner: &Arc<CoreInner>,
     session_id: &str,
 ) -> Result<RetryTrim, RpcError> {
+    // 失败轮改写期间不要让并发成员在旧快照之后追加提交点。
+    let runtime = inner.runtime(session_id).await;
+    let _board = match runtime.swarm.get() {
+        Some(store) => Some(store.lock().await),
+        None => None,
+    };
     let mut entries = inner
         .sessions
         .read_entries(session_id)
@@ -195,6 +215,7 @@ pub(super) async fn trim_failed_tail(
             | Entry::PtcState { .. }
             | Entry::SessionSuspend { .. }
             | Entry::FusionPending { .. }
+            | Entry::SwarmCommit { .. }
             | Entry::AgentYield { .. } => tail_start -= 1,
             Entry::Message {
                 agent_result: Some(_),
@@ -243,6 +264,7 @@ pub(super) async fn trim_failed_tail(
                 | Entry::PtcState { .. }
                 | Entry::SessionSuspend { .. }
                 | Entry::FusionPending { .. }
+                | Entry::SwarmCommit { .. }
                 | Entry::AgentYield { .. } => {
                     assistant_idx -= 1;
                 }
@@ -329,7 +351,7 @@ pub(super) async fn trim_failed_tail(
     }
     let calls: Vec<moc_llm::ToolCall> = message.tool_calls().cloned().collect();
     if calls.is_empty() {
-        entries.truncate(tail_start - 1);
+        trim_preserving_board(&mut entries, tail_start - 1);
         inner
             .sessions
             .rewrite(session_id, entries)
@@ -342,7 +364,7 @@ pub(super) async fn trim_failed_tail(
     {
         return Ok(RetryTrim::Nothing);
     }
-    entries.truncate(tail_start);
+    trim_preserving_board(&mut entries, tail_start);
     inner
         .sessions
         .rewrite(session_id, entries)

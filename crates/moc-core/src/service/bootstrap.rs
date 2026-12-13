@@ -274,12 +274,15 @@ impl Core {
         RpcError,
     > {
         let record = self.inner.sessions.get(session_id).await.map_err(to_rpc)?;
-        let (cwd, subagent) = {
+        let (cwd, subagent, swarm) = {
             let state = record.state.lock().await;
             let cwd = PathBuf::from(&state.session.cwd);
-            (cwd, state.session.is_subagent())
+            (cwd, state.session.is_subagent(), state.swarm_role())
         };
-        let flags = self.inner.builtin_skill_flags(ctx, subagent);
+        let mut flags = self.inner.builtin_skill_flags(ctx, subagent);
+        flags.swarm =
+            crate::swarm::inspect_role(&self.inner, session_id, &ctx.client().frontend, swarm)
+                .await;
         let skills = self.inner.session_skills(&cwd, flags).map_err(to_rpc)?;
         Ok((record, cwd, skills))
     }
@@ -294,7 +297,14 @@ impl Core {
         if !uri.starts_with("tool://") {
             return Ok(None);
         }
-        let metadata = record.state.lock().await.metadata();
+        let mut metadata = record.state.lock().await.metadata();
+        metadata.swarm = crate::swarm::inspect_role(
+            &self.inner,
+            &metadata.session.id,
+            &ctx.client().frontend,
+            metadata.swarm,
+        )
+        .await;
         let cwd = Path::new(&metadata.session.cwd);
         let config = self.inner.project_config(cwd).map_err(to_rpc)?;
         let plugins = self.inner.project_plugins(cwd).await.map_err(to_rpc)?;
@@ -307,6 +317,14 @@ impl Core {
                 &plugins,
                 metadata.session.agent_preset.as_deref(),
             ),
+        )
+        .with_swarm_widgets(
+            metadata.swarm.is_some()
+                && ctx.client().frontend == "webui"
+                && config.skills.enabled
+                && self
+                    .inner
+                    .web_widgets_enabled(ctx, metadata.session.is_subagent()),
         );
         let manager = self.inner.project_mcp(cwd).await.map_err(to_rpc)?;
         let snapshot = manager.snapshot().await;
@@ -485,6 +503,11 @@ impl Core {
             .store(true, std::sync::atomic::Ordering::Release);
         self.inner.supervisor.clear_all();
         let loaded_ids: Vec<String> = self.inner.runtimes.lock().await.keys().cloned().collect();
+        for id in &loaded_ids {
+            if let Err(error) = crate::swarm::pause(&self.inner, id).await {
+                tracing::warn!(%id, %error, "保存蜂群休眠状态失败");
+            }
+        }
         let mut running_jobs = super::pause::snapshot_running_jobs(&self.inner, &loaded_ids).await;
         // 正在自动恢复队列中的子代理也记录 ProcessHibernate，方便下次开机展示明确原因。
         let auto_recovering_ids: Vec<String> = {

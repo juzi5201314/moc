@@ -74,6 +74,10 @@ macOS 下 `Ctrl` 组合同样支持使用 `Cmd`。
 | `Don't ask`（`dont_ask`） | 模型提问时按推荐项自动代答，计划仍需你审阅 |
 | `Unattended`（`unattended`） | 自动代答提问，并在产出计划后自动压缩上下文并开始执行 |
 
+### 蜂群
+
+输入 `/swarm 任务描述`（可带附件）在当前会话规划多人分工。单独输入 `/swarm` 打开 Inspector 的蜂群标签，不会调用模型。前两档都要人工查看名单并批准；全自动只批准本轮正常提交的新名单，不做 Plan 压缩。关闭页面不批准，重启后通过 Resume 恢复。成员共用当前工作目录，按实际请求计费。查看[设置、消息、回放和退出说明](swarm.md)。
+
 ### 显示档位
 
 可在「Settings → General → Appearance」调整默认显示档位（保存在 `~/.moc/web.toml`）。思考过程支持 **Hidden / Brief / Full** 三档；工具调用全局仅设 **Hidden / Brief**（`Ctrl+O` 切换），需要查看完整内容时直接点击对应卡片展开。

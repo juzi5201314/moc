@@ -9702,6 +9702,16 @@
               "type": "null"
             }
           ]
+        },
+        "swarm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwarmSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -9939,6 +9949,23 @@
     "SessionUpdate": {
       "description": "一条会话更新。",
       "oneOf": [
+        {
+          "description": "增量只传可比较的版本和水位，按需补读名册、消息。",
+          "properties": {
+            "summary": {
+              "$ref": "#/$defs/SwarmSummary"
+            },
+            "type": {
+              "const": "swarm_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "summary"
+          ],
+          "type": "object"
+        },
         {
           "description": "父会话中的子代理卡片已创建。",
           "properties": {
@@ -11953,6 +11980,850 @@
           "type": "string"
         }
       ]
+    },
+    "SwarmAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "approve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "feedback": {
+              "type": "string"
+            },
+            "type": {
+              "const": "revise",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "feedback"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "model",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/SwarmKind"
+            },
+            "model": {
+              "type": "string"
+            },
+            "type": {
+              "const": "kind_model",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "kind",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "accept": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "decide_model",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "accept"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "kill",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "narrator",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "enabled"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "save_default": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "feedback",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "save_default"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SwarmBoard": {
+      "properties": {
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/SwarmChannel"
+          },
+          "type": "array"
+        },
+        "decisions": {
+          "items": {
+            "$ref": "#/$defs/SwarmEvidence"
+          },
+          "type": "array"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "feedback": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "max_members": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/SwarmMember"
+          },
+          "type": "array"
+        },
+        "models": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "narration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwarmNarration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "narrator_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preferences": {
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/SwarmSummary"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "summary",
+        "goal",
+        "members",
+        "channels",
+        "models",
+        "warnings",
+        "decisions",
+        "max_members",
+        "preferences",
+        "feedback"
+      ],
+      "type": "object"
+    },
+    "SwarmChannel": {
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "SwarmControlParams": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/SwarmAction"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "swarm_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "swarm_id",
+        "version",
+        "action"
+      ],
+      "type": "object"
+    },
+    "SwarmEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SwarmKind": {
+      "enum": [
+        "explore",
+        "execute",
+        "review",
+        "verify",
+        "docs",
+        "browser",
+        "monitor",
+        "narrator"
+      ],
+      "type": "string"
+    },
+    "SwarmMember": {
+      "properties": {
+        "acceptance": {
+          "type": "string"
+        },
+        "activity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "brief": {
+          "type": "string"
+        },
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dependencies": {
+          "type": "string"
+        },
+        "fork": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwarmKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "协调者没有任务类型；首批草案的任务成员在批准前没有会话。"
+        },
+        "mentions_only": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "posts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "processed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "proposed_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recruiter": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SwarmStatus"
+        },
+        "steps": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "suspended": {
+          "type": "boolean"
+        },
+        "tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_since": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "writes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "recruiter",
+        "group",
+        "brief",
+        "writes",
+        "dependencies",
+        "acceptance",
+        "channels",
+        "model",
+        "source",
+        "status",
+        "suspended",
+        "steps",
+        "tokens",
+        "posts",
+        "unread",
+        "processed",
+        "waiting_since",
+        "mentions_only"
+      ],
+      "type": "object"
+    },
+    "SwarmMessage": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "author": {
+          "type": "string"
+        },
+        "broadcast": {
+          "type": "boolean"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "control": {
+          "type": "boolean"
+        },
+        "recipients": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "screenshot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "at_ms",
+        "author",
+        "channel",
+        "text",
+        "control",
+        "recipients",
+        "broadcast"
+      ],
+      "type": "object"
+    },
+    "SwarmMessagesParams": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "before": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "channel": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "export": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwarmReplay"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": null,
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "recipient": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "screenshots": {
+          "default": false,
+          "type": "boolean"
+        },
+        "search": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": "",
+          "type": "string"
+        },
+        "since": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "swarm_id": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "SwarmMessagesResult": {
+      "properties": {
+        "gif": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/SwarmMessage"
+          },
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "preview": {
+          "description": "同时指定 screenshots 与 seq 才返回这条消息对应的已验证位图。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "$ref": "#/$defs/SwarmSummary"
+        }
+      },
+      "required": [
+        "summary",
+        "messages",
+        "more"
+      ],
+      "type": "object"
+    },
+    "SwarmNarration": {
+      "additionalProperties": false,
+      "properties": {
+        "overview": {
+          "type": "string"
+        },
+        "receipt": {
+          "type": "string"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/SwarmEvidence"
+          },
+          "type": "array"
+        },
+        "through": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "through",
+        "overview",
+        "threads",
+        "receipt"
+      ],
+      "type": "object"
+    },
+    "SwarmPhase": {
+      "enum": [
+        "planning",
+        "pending",
+        "running",
+        "complete",
+        "off"
+      ],
+      "type": "string"
+    },
+    "SwarmReplay": {
+      "additionalProperties": false,
+      "properties": {
+        "broadcast": {
+          "type": "boolean"
+        },
+        "hide_idle": {
+          "type": "boolean"
+        },
+        "hive": {
+          "type": "boolean"
+        },
+        "realtime": {
+          "type": "boolean"
+        },
+        "speed": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "realtime",
+        "speed",
+        "broadcast",
+        "hide_idle",
+        "hive"
+      ],
+      "type": "object"
+    },
+    "SwarmStartParams": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "items": {
+            "$ref": "#/$defs/InputPart"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input"
+      ],
+      "type": "object"
+    },
+    "SwarmStatus": {
+      "enum": [
+        "working",
+        "waiting",
+        "stopped",
+        "killed"
+      ],
+      "type": "string"
+    },
+    "SwarmSummary": {
+      "properties": {
+        "automatic": {
+          "type": "boolean"
+        },
+        "head": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "phase": {
+          "$ref": "#/$defs/SwarmPhase"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "root_id": {
+          "type": "string"
+        },
+        "swarm_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root_id",
+        "swarm_id",
+        "phase",
+        "title",
+        "revision",
+        "version",
+        "head",
+        "paused",
+        "automatic"
+      ],
+      "type": "object"
+    },
+    "SwarmViewParams": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SwarmViewResult": {
+      "properties": {
+        "board": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwarmBoard"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "read_only": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "read_only"
+      ],
+      "type": "object"
     },
     "TextSpan": {
       "additionalProperties": false,
@@ -14146,6 +15017,42 @@
           "$ref": "#/$defs/SkillsListResult"
         },
         "type": "SkillsList"
+      },
+      "swarm/control": {
+        "params": {
+          "$ref": "#/$defs/SwarmControlParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SwarmViewResult"
+        },
+        "type": "SwarmControl"
+      },
+      "swarm/messages": {
+        "params": {
+          "$ref": "#/$defs/SwarmMessagesParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SwarmMessagesResult"
+        },
+        "type": "SwarmMessages"
+      },
+      "swarm/start": {
+        "params": {
+          "$ref": "#/$defs/SwarmStartParams"
+        },
+        "result": {
+          "$ref": "#/$defs/PromptResult"
+        },
+        "type": "SwarmStart"
+      },
+      "swarm/view": {
+        "params": {
+          "$ref": "#/$defs/SwarmViewParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SwarmViewResult"
+        },
+        "type": "SwarmView"
       },
       "web/state": {
         "params": {

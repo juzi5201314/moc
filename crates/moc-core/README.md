@@ -154,6 +154,12 @@ Explorer 沿用工具拒绝列表：禁用 `edit`、`write`、`spawn_agent`、`s
 
 “子代理”身份由会话头的 `parent_session_id` 确定，普通固定角色与 Fusion sidekick 均经过统一子会话创建层。消息回退分叉与审批计划的新会话执行不是子代理：它们没有父链接，只记录 `forked_from`，模型侧仍是普通会话，没有子代理契约、名册或 `yield`。
 
+### 蜂群
+
+仅 TUI / WebUI 通过 `swarm/start`（多模态）、`swarm/control`、`swarm/view`、`swarm/messages` 操作当前会话的共享板。`src/swarm/` 将名册审批、按角色配模、投递、停驻、监控和回放统一在一个根会话事务内。成员是直属持久子会话，招募关系独立；复用原有提示、权限和供应商门禁，结果发到板上而不再生成父级 `AgentResult`。
+
+附属日志先追加数据，根会话 `SwarmCommit` 再记录分支可达的偏移量和成员引用，提交后才发布 `SwarmChanged`。重开不自动激活邮箱；显式恢复中断工作，不重发已投递简报。四个按角色加载的内置技能位于 `src/skills/builtin/swarm*/SKILL.md`。模型优先级、成本和共享写入约束见[蜂群](../../docs/swarm.md)。
+
 ### Web 抓取
 
 `web_fetch` 抓取 1–20 个 URL 的正文（markdown），是只读工具，在标准、问答与计划模式可用：

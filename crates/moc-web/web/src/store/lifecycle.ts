@@ -312,6 +312,7 @@ function applySnapshotToStores(
       view.goal = page.goal ?? null;
     }
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
+    view.swarm = snapshot.swarm ?? null;
     const nextAgents: typeof view.agents = {};
     for (const agent of snapshot.agents ?? []) {
       if (agent.parent_id !== sessionId) continue;
@@ -325,6 +326,9 @@ function applySnapshotToStores(
       staleRows = reusedBlockIds(previous, view.blocks);
     }
   });
+  if (snapshot.swarm?.phase === "pending" && snapshot.swarm.root_id === sessionId) {
+    usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false });
+  }
   // 行的展开态与行高按块 ID 记忆，位置型 ID 换了内容就不能再沿用。
   if (staleRows) resetThreadWindows(sessionId);
 

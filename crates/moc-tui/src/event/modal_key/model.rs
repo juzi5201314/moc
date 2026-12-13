@@ -330,6 +330,10 @@ pub(super) fn handle(
                         } else {
                             let selector = level.resolved_selector(entry);
                             match target {
+                                crate::modal::ModelTarget::Swarm => {
+                                    actions.swarm_pick = Some(selector);
+                                    actions.close = true;
+                                }
                                 crate::modal::ModelTarget::Config { path, label } => {
                                     actions.config_pick =
                                         Some((path.clone(), label.clone(), selector));

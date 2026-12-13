@@ -109,6 +109,10 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
         }
         Event::Paste(text) if text.is_empty() => spawn_clipboard_paste(app.events.clone()),
         Event::Paste(text) => {
+            if matches!(app.modal, Some(Modal::Swarm)) {
+                app.swarm.paste(&text);
+                return;
+            }
             // 提问的自定义答案正在编辑时，粘贴进那一行而不是主输入框——
             // 落到背后的输入框里，提交前用户根本看不见。
             let editing_ask = matches!(
@@ -536,6 +540,10 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
         .unwrap_or_default();
     // 只有已注册的命令才分流；绝对路径和其他斜杠文本按普通消息发送。
     if app.prompt_text().starts_with('/') && app.commands.resolve(name).is_some() {
+        if name == "/swarm" {
+            super::swarm::submit(app, connection);
+            return;
+        }
         if app.prompt.has_attached_images() {
             app.set_notice(t!("tui.event.slash_no_images").into_owned());
             return;

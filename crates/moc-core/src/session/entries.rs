@@ -163,6 +163,13 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_anchor: Option<Box<PersistedContextAnchor>>,
     },
+    /// 根会话是提交点，附属日志中的未引用记录不属于当前分支。
+    SwarmCommit {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        commit: Box<crate::swarm::Commit>,
+    },
     /// 会话目标的完整快照（`session/goal` 与 `update_goal` 工具的每次变更写一条）；
     /// `goal` 为 `None` 是清除墓碑。
     GoalChange {
@@ -511,6 +518,9 @@ pub enum EntryPayload {
     },
     ResetBoundary,
     ReasoningBoundary,
+    SwarmCommit {
+        commit: Box<crate::swarm::Commit>,
+    },
     /// 目标变更；`None` 载荷是清除墓碑。
     GoalChange {
         goal: Option<GoalSnapshot>,
@@ -596,6 +606,8 @@ pub struct AgentSessionMeta {
     /// 旧版编排角色所属运行 ID。仅用于识别不可再执行的历史子会话。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<crate::swarm::MemberRef>,
 }
 
 impl AgentSessionMeta {
@@ -609,6 +621,7 @@ impl AgentSessionMeta {
             && self.tool_policy.is_none()
             && self.output_schema.is_none()
             && self.workflow_run.is_none()
+            && self.swarm.is_none()
     }
 }
 
@@ -676,6 +689,16 @@ mod constructors;
 pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<String> {
     let mut ids = std::collections::BTreeSet::new();
     for entry in entries {
+        if let Entry::SwarmCommit { commit, .. } = entry {
+            ids.extend(
+                commit
+                    .sessions
+                    .iter()
+                    .filter(|id| **id != commit.summary.root_id)
+                    .cloned(),
+            );
+            continue;
+        }
         if let Entry::FusionPending {
             agent_id: Some(id), ..
         } = entry

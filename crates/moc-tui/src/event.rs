@@ -154,6 +154,7 @@ pub(crate) use plan::apply_plan_revised;
 pub(crate) use plan::restore_parked_plan;
 mod updates;
 use updates::apply_ui_update;
+pub(crate) mod swarm;
 mod usage;
 use usage::format_usage;
 use usage::refresh_usage;
@@ -223,6 +224,7 @@ async fn event_loop(
         // 空闲（无 dirty）时完全 park 在事件上；dirty 但未到预算点才等待
         let need_frame_wait = dirty && tokio::time::Instant::now() < next_frame;
         let activity_tick_enabled = app.prompt_running
+            || (matches!(app.modal, Some(Modal::Swarm)) && app.swarm.playing)
             || app.compaction_progress.is_some()
             || app.retry_wait.is_some()
             || app.has_rendering_charts()
@@ -258,6 +260,7 @@ async fn event_loop(
             }
             _ = tokio::time::sleep_until(next_activity_tick), if activity_tick_enabled => {
                 next_activity_tick = tokio::time::Instant::now() + ACTIVITY_TICK;
+                if matches!(app.modal, Some(Modal::Swarm)) && app.swarm.tick() { dirty = true; }
                 if app.prompt_running
                     || app.has_rendering_charts()
                     || app.has_active_mcp_handshake()
@@ -542,12 +545,14 @@ async fn event_loop(
                         crate::refs::sync_prompt_atomic(app);
                     }
                     Some(AppEvent::Notice(message)) => app.set_notice(message),
+                    Some(AppEvent::Swarm(reply)) => swarm::apply(app, connection, *reply),
                     Some(AppEvent::SkillsProgress(update)) => app.update_skills_compaction(&update),
                     Some(AppEvent::SessionAttached {
                         session_id,
                         subscription_id,
                         pending_interactions,
                         recoverable,
+                        swarm,
                     }) => {
                         if let Some(old_sub) = app
                             .attached_sessions
@@ -567,6 +572,7 @@ async fn event_loop(
                                     .await;
                             });
                         }
+                        swarm::attached(app, connection, &session_id, swarm);
                         for interaction in pending_interactions {
                             updates::enqueue_interaction(app, connection, interaction);
                         }
@@ -642,6 +648,7 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     bootstrap::detach_unused_subscriptions(app, connection);
     app.goal = goal;
     app.read_only = read_only;
+    swarm::loaded(app, connection, &id);
     if read_only {
         let holder = lock_holder
             .map(|lock| format!("{} (pid {})", lock.frontend, lock.pid))

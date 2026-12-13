@@ -110,6 +110,7 @@ pub(crate) struct SessionMetadata {
     pub prompt_sequence: u64,
     pub has_history: bool,
     pub tool_policy: Option<crate::agents::ToolPolicy>,
+    pub swarm: Option<crate::swarm::Role>,
 }
 
 
@@ -213,6 +214,7 @@ pub struct SessionState {
     pub clm_context: Option<String>,
     /// spawn 时快照的 agent preset 契约；普通会话与普通子代理为 `None`。
     pub agent: Option<super::entries::AgentSessionMeta>,
+    pub(crate) swarm: Option<Box<crate::swarm::Commit>>,
     /// 当前持久目标快照；无目标或已清除为 `None`（回放自 `GoalChange` 条目）。
     pub goal: Option<super::entries::GoalSnapshot>,
     /// 当前目标已落库的续跑轮数；只统计 `goal_id` 匹配当前目标的 Message.goal 条目。
@@ -287,6 +289,7 @@ impl SessionState {
             model: self.model.clone(),
             prompt_sequence: self.prompt_sequence,
             has_history: !self.transcript.is_empty(),
+            swarm: self.swarm_role(),
             tool_policy: self
                 .agent
                 .as_ref()
@@ -369,6 +372,7 @@ impl SessionState {
             clm_context: None,
             agent: agent.clone(),
             goal: None,
+            swarm: None,
             goal_rounds_started: 0,
             last_finish_reason: None,
             last_yield: None,
@@ -557,6 +561,7 @@ impl SessionState {
                 self.last_suspend = None;
                 self.last_yield = None;
                 self.pending_sidekick = None;
+                self.swarm = None;
                 self.pending_agent_result_notices.clear();
             }
             Entry::ReasoningBoundary { .. } => {
@@ -601,6 +606,11 @@ impl SessionState {
                 self.session.plan_active = *active;
             }
             Entry::WorkflowActivated { .. } => {}
+            Entry::SwarmCommit { commit, .. } => {
+                if commit.summary.root_id == self.session.id {
+                    self.swarm = Some(commit.clone());
+                }
+            }
             Entry::GoalChange { goal, .. } => {
                 // 同一目标的连续变更（edit/phase 迁移）不清零轮数；
                 // 新目标（id 不同）与清除墓碑才归零。

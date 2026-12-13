@@ -635,6 +635,7 @@ mod tests {
             read_only: false,
             snapshot: SessionAttachSnapshotPayload::Inline {
                 snapshot: Box::new(SessionSnapshot {
+                    swarm: None,
                     session: session_info(id),
                     read_only: false,
                     history: None,

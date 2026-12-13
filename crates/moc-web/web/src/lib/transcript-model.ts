@@ -36,6 +36,7 @@ import type {
   SessionUpdate,
   SkillsCompactAction,
   SkillsCompactResult,
+  SwarmSummary,
   TodoPhase,
   ToolDiff,
   ToolFileDiff,
@@ -354,6 +355,7 @@ export type SessionView = {
   jobs: Record<string, JobInfo>;
   /** 当前会话目标（`goal_changed` 最新快照）；无目标为 null。 */
   goal: GoalView | null;
+  swarm: SwarmSummary | null;
   /** 可恢复的休眠/中断工作摘要（会话重启或 `/pause` 后展示 Resume 入口）。 */
   recoverable: RecoverableWorkSummary | null;
   seq: number;
@@ -383,6 +385,7 @@ export function createView(info: SessionInfo): SessionView {
     compactingId: null,
     jobs: {},
     goal: null,
+    swarm: null,
     recoverable: null,
     seq: 0,
   };
@@ -2429,6 +2432,16 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "goal_changed":
       view.goal = update.goal ?? null;
+      break;
+    case "swarm_changed":
+      if (
+        !view.swarm ||
+        view.swarm.swarm_id !== update.summary.swarm_id ||
+        // 工具开始和结束只刷新临时活动，不另写持久修订。
+        view.swarm.revision <= update.summary.revision
+      ) {
+        view.swarm = update.summary;
+      }
       break;
     default:
       break;

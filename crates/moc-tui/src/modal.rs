@@ -306,6 +306,8 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 /// 模型选择器的写入目标。
 pub enum ModelTarget {
     Session,
+    /// 仅写入本群名单，不改变主会话或最近模型。
+    Swarm,
     /// 计划审阅「新会话模型」芯片：选中写回停放的审阅状态，不切换会话模型。
     PlanExecution,
     /// `/config` 的模型角色字段：选中后写回该路径的配置值。
@@ -665,6 +667,7 @@ impl SessionScope {
 
 /// 打开的模态。
 pub enum Modal {
+    Swarm,
     /// 工具授权：展示 diff 预览（若有）与选项列表。
     Permission {
         params: PermissionRequestParams,
@@ -816,6 +819,7 @@ impl Modal {
             },
             Modal::Plan { .. } => t!("tui.title.plan").into_owned(),
             Modal::Help { .. } => t!("tui.title.help").into_owned(),
+            Modal::Swarm => t!("core.config.tabs.swarm").into_owned(),
             Modal::Tools { tools, .. } => match tools {
                 Some(tools) => t!("tui.title.tools_fmt", count = tools.len()).into_owned(),
                 None => t!("tui.title.tools").into_owned(),
@@ -861,7 +865,7 @@ impl Modal {
                 crate::subagent::filtered_subagents(agents, &picker.query).len()
             }
             Modal::SwitchModel { .. } => 2,
-            Modal::Monitor => 0,
+            Modal::Swarm | Modal::Monitor => 0,
         }
     }
 
@@ -905,6 +909,7 @@ impl Modal {
             | Modal::Help { .. }
             | Modal::Tools { .. }
             | Modal::ContextContent { .. }
+            | Modal::Swarm
             | Modal::Monitor => {}
             Modal::SwitchModel { option, .. } => {
                 *option = (*option as i32 + delta).clamp(0, count as i32 - 1) as usize;

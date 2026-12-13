@@ -77,7 +77,7 @@ pub(crate) async fn note_activity(inner: &CoreInner, session_id: &str, call: &mo
         Some(target) if !target.is_empty() => format!("{tool} {target}"),
         _ => tool.clone(),
     };
-    if let Some(runtime) = inner.agents.lock().await.items.get_mut(session_id) {
+    let swarm = if let Some(runtime) = inner.agents.lock().await.items.get_mut(session_id) {
         let at = Instant::now();
         runtime.activity = Some(activity);
         runtime.active_tools.insert(
@@ -93,6 +93,12 @@ pub(crate) async fn note_activity(inner: &CoreInner, session_id: &str, call: &mo
             summary,
             at,
         });
+        crate::swarm::is_member_preset(runtime.info.preset.as_deref())
+    } else {
+        false
+    };
+    if swarm {
+        crate::swarm::activity_changed(inner, session_id).await;
     }
 }
 
@@ -109,7 +115,7 @@ fn checkpoint_preview(value: &str) -> String {
 
 /// 只结束已登记的调用；批次补交的未执行调用不算进展。
 pub(crate) async fn note_activity_finished(inner: &CoreInner, session_id: &str, call_id: &str) {
-    if let Some(runtime) = inner.agents.lock().await.items.get_mut(session_id)
+    let swarm = if let Some(runtime) = inner.agents.lock().await.items.get_mut(session_id)
         && let Some(activity) = runtime.active_tools.remove(call_id)
     {
         runtime.last_progress = Some(AgentProgressState {
@@ -117,6 +123,12 @@ pub(crate) async fn note_activity_finished(inner: &CoreInner, session_id: &str, 
             summary: activity.summary,
             at: Instant::now(),
         });
+        crate::swarm::is_member_preset(runtime.info.preset.as_deref())
+    } else {
+        false
+    };
+    if swarm {
+        crate::swarm::activity_changed(inner, session_id).await;
     }
 }
 
@@ -174,6 +186,7 @@ pub(super) fn activate(
             Some(lock) => lock,
             None => record.try_prompt_lock()?,
         };
+        let swarm = record.state.lock().await.swarm_member().is_some();
         {
             let mut registry = inner.agents.lock().await;
             let runtime = registry
@@ -241,6 +254,8 @@ pub(super) fn activate(
                 prompt_lock,
                 if retry {
                     PromptRun::Retry
+                } else if swarm {
+                    PromptRun::SwarmWake
                 } else if emit_user {
                     PromptRun::AgentUserWake
                 } else {
@@ -249,15 +264,22 @@ pub(super) fn activate(
             )
             .await;
             finish(
-                task_inner,
+                task_inner.clone(),
                 capabilities,
-                parent_id,
-                agent_id,
-                record,
+                parent_id.clone(),
+                agent_id.clone(),
+                record.clone(),
                 cancel,
                 result,
             )
             .await;
+            drop(_finishing);
+            if swarm
+                && let Err(error) =
+                    crate::swarm::after_child(&task_inner, &parent_id, &agent_id, &record).await
+            {
+                tracing::warn!(%agent_id, %error, "蜂群成员收尾失败");
+            }
         });
         Ok(())
     })
@@ -286,6 +308,7 @@ async fn finish(
         gate.wait().await;
     }
     let suspend_meta = inner.runtime(&agent_id).await.pending_suspend.lock().take();
+    let swarm = record.state.lock().await.swarm_member().is_some();
     let user_cancelled = {
         let registry = inner.agents.lock().await;
         registry
@@ -364,6 +387,7 @@ async fn finish(
             let mut retry_at_ms = None;
 
             if !hibernating
+                && !swarm
                 && !cancel.is_cancelled()
                 && let Some(meta) = suspend_meta.as_ref()
                 && matches!(
@@ -488,7 +512,8 @@ async fn finish(
         let mut message = yielded
             .map(|yielded| Message::assistant_text(yielded.report))
             .or(message);
-        let (last_message, notice) = prepare_result(&mut message, &changes, runtime.awaited);
+        let (last_message, notice) =
+            prepare_result(&mut message, &changes, runtime.awaited || swarm);
         runtime.info.last_message = last_message.clone();
         runtime.message = message.clone();
         runtime.finish_reason = finish_reason;
@@ -522,7 +547,8 @@ async fn finish(
         tracing::warn!(%agent_id, %error, "持久化子代理 yield 交付物失败");
     }
     // 阻塞中的 `sidekick` 调用已把报告放在工具结果里，完成通知不再重复投递。
-    if let Some(notice) = notice
+    if !swarm
+        && let Some(notice) = notice
         && let Err(error) =
             deliver_result(&inner, &parent_id, meta, message.as_ref(), &notice).await
     {
@@ -647,6 +673,38 @@ async fn deliver_result(
     Ok(())
 }
 
+/// 群邮箱已持有预留和提示锁；统一走原生代理注册、用量、供应商门禁与终态持久化。
+pub(crate) async fn activate_swarm(
+    inner: Arc<CoreInner>,
+    caps: ClientCapabilitySnapshot,
+    session: &SessionInfo,
+    text: String,
+    retry: bool,
+    lock: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<(), CoreError> {
+    let parent = session
+        .parent_session_id
+        .clone()
+        .ok_or_else(|| super::invalid("Missing swarm root"))?;
+    let info = info_from_session(session, AgentStatus::Queued, None);
+    let cancel = inner.shutdown.child_token();
+    prepare_agent(&inner, &info, cancel.clone()).await;
+    inner.publish_session_update(&parent, None, SessionUpdate::AgentStarted { agent: info });
+    activate(
+        inner,
+        caps,
+        parent,
+        session.id.clone(),
+        text,
+        cancel,
+        Wakeup {
+            prompt_lock: Some(lock),
+            retry,
+            ..Default::default()
+        },
+    )
+    .await
+}
 /// 失败/停止/挂起态的子代理不带新消息重跑一轮，重新绑定父会话的取消令牌。
 pub(crate) async fn retry_wakeup(
     inner: Arc<CoreInner>,
@@ -694,6 +752,9 @@ pub(crate) async fn retry_agent(
         .iter()
         .find(|entry| entry.session.id == agent_id)
         .ok_or_else(|| super::invalid(format!("target `{agent_id}` is not a direct child")))?;
+    if crate::swarm::is_member(&child.session) {
+        return Err(super::invalid("Use swarm/control to manage swarm members."));
+    }
     if from_tool && child.session.agent_preset.as_deref() == Some(super::preset::SIDEKICK_PRESET) {
         return Err(super::invalid(
             "Address the sidekick through the sidekick tool with mode=\"retry\".",
@@ -772,7 +833,10 @@ pub(crate) async fn resume_suspended_descendants(
     // 按 parent_session_id 建索引，只遍历 root_id 的非孤儿子树。
     let mut by_parent: std::collections::HashMap<String, Vec<(SessionInfo, AgentStatus)>> =
         std::collections::HashMap::new();
-    for summary in sessions.into_iter().filter(|summary| !summary.retired_actor) {
+    for summary in sessions
+        .into_iter()
+        .filter(|s| !s.retired_actor && !crate::swarm::is_member(&s.info))
+    {
         let Some(parent_id) = summary.info.parent_session_id.clone() else {
             continue;
         };
@@ -888,7 +952,10 @@ pub(crate) async fn count_recoverable_descendants(
             bool,
         )>,
     > = std::collections::HashMap::new();
-    for summary in sessions.into_iter().filter(|summary| !summary.retired_actor) {
+    for summary in sessions
+        .into_iter()
+        .filter(|s| !s.retired_actor && !crate::swarm::is_member(&s.info))
+    {
         let Some(parent_id) = summary.info.parent_session_id.clone() else {
             continue;
         };

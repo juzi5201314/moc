@@ -74,7 +74,7 @@ impl SessionTable {
         Ok(())
     }
 
-    pub(super) async fn ensure_transcript_header(
+    pub(crate) async fn ensure_transcript_header(
         &self,
         record: &Arc<SessionRecord>,
     ) -> Result<(), CoreError> {
@@ -171,7 +171,11 @@ impl SessionTable {
         payload: EntryPayload,
     ) -> Result<Entry, CoreError> {
         let record = self.get(session_id).await?;
-        let result_lease = self.locking && matches!(payload, EntryPayload::AgentResult { .. });
+        let result_lease = self.locking
+            && matches!(
+                payload,
+                EntryPayload::AgentResult { .. } | EntryPayload::SwarmCommit { .. }
+            );
         if result_lease {
             self.ensure_write_lease(session_id, &record, "moc-core")
                 .await?;
@@ -196,10 +200,19 @@ impl SessionTable {
             }
             let entry = {
                 let state = record.state.lock().await;
+                if let EntryPayload::SwarmCommit { commit } = &payload
+                    && commit.previous != state.swarm.as_deref().map(|c| c.position)
+                {
+                    return Err(CoreError::Session(
+                        moc_i18n::t!("core.swarm.stale").into_owned(),
+                    ));
+                }
                 Entry::from_payload(payload, state.last_entry_id.clone(), now_ms())
             };
             let mut file_slot = record.file.lock().await;
-            if file_slot.is_none() && matches!(entry, Entry::Message { .. }) {
+            if file_slot.is_none()
+                && matches!(entry, Entry::Message { .. } | Entry::SwarmCommit { .. })
+            {
                 let file =
                     SessionFile::create_with_header(&record.paths.transcript, &record.header)
                         .await?;

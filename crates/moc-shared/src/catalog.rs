@@ -402,6 +402,7 @@ fn walk(
             "compaction" | "limits" => t!("core.config.tabs.context"),
             "context_files" | "system_prompt" | "git" => t!("core.config.tabs.instructions"),
             "defaults" | "agents" => t!("core.config.tabs.models"),
+            "swarm" => t!("core.config.tabs.swarm"),
             "skills" => t!("core.config.tabs.skills"),
             "mcp" => t!("core.config.tabs.mcp"),
             "plugins" => t!("core.config.tabs.plugins"),

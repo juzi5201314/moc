@@ -6,6 +6,119 @@ format = { zh = "MOC：%{message}", en = "MOC: %{message}" }
 [tui.tab]
 ui = { zh = "UI", en = "UI" }
 
+[tui.swarm]
+overview = { zh = "总览", en = "Overview" }
+messages = { zh = "消息板", en = "Board" }
+members = { zh = "成员", en = "Members" }
+graph = { zh = "图谱", en = "Graph" }
+raw = { zh = "数据", en = "Raw" }
+guide = { zh = "输入 /swarm 任务描述，先规划分工。共享当前工作区；写入范围不是文件锁。", en = "Use /swarm <task> to plan work. Members share this workspace. Scopes are not locks." }
+idle = { zh = "请回到空闲的协调会话启动蜂群", en = "Start from an idle coordinator session" }
+inherit = { zh = "继承上一级偏好", en = "Inherit preference" }
+ended = { zh = "已退出蜂群，历史保留为只读", en = "Swarm ended. Its history is read-only." }
+open_board = { zh = "输入 /swarm 查看分工与进度", en = "Use /swarm to open the board" }
+planning = { zh = "规划中", en = "Planning" }
+pending = { zh = "等待名单确认", en = "Awaiting approval" }
+running = { zh = "协作中", en = "Running" }
+complete = { zh = "已验收 · 休眠", en = "Accepted · resting" }
+off = { zh = "已退出", en = "Off" }
+paused = { zh = "已挂起 · /retry 恢复", en = "Paused · /retry to resume" }
+automatic = { zh = "已自动批准", en = "Automatically approved" }
+working = { zh = "工作中", en = "Working" }
+waiting = { zh = "等帖", en = "Waiting" }
+stopped = { zh = "已停止", en = "Stopped" }
+killed = { zh = "已移除", en = "Removed" }
+goal = { zh = "目标", en = "Goal" }
+evidence = { zh = "进展、风险与验收证据", en = "Progress, risks and evidence" }
+review = { zh = "审查", en = "Review" }
+acceptance = { zh = "验收", en = "Acceptance" }
+dependencies = { zh = "依赖与接口", en = "Dependencies" }
+writes = { zh = "写入范围（非锁）", en = "Write scope (not a lock)" }
+overlap = { zh = "写入范围重叠", en = "Overlapping scope" }
+recruiter = { zh = "招募者", en = "Recruited by" }
+channels = { zh = "频道", en = "Channels" }
+next = { zh = "下轮", en = "Next round" }
+approve = { zh = "批准开工", en = "Approve" }
+revise = { zh = "退回", en = "Revise" }
+cancel = { zh = "取消", en = "Cancel" }
+kill = { zh = "移除", en = "Remove" }
+model = { zh = "单人换模", en = "Model" }
+batch = { zh = "按类型设置", en = "Set by kind" }
+enter = { zh = "进入会话", en = "Open session" }
+expand = { zh = "展开/收起", en = "Expand/fold" }
+removed = { zh = "已移除", en = "Removed" }
+mentions = { zh = "只等点名", en = "Mentions only" }
+visible = { zh = "可见新帖", en = "Any visible post" }
+steps = { zh = "步", en = "steps" }
+posts = { zh = "帖", en = "posts" }
+unread = { zh = "未读", en = "unread" }
+user = { zh = "等待用户", en = "Waiting for user" }
+coordinator = { zh = "协调者", en = "Coordinator" }
+member = { zh = "单人指定", en = "Individual" }
+group = { zh = "本群类型", en = "Group" }
+settings = { zh = "设置偏好", en = "Settings" }
+proposal = { zh = "跨供应商建议", en = "Proposed provider switch" }
+yes = { zh = "同意", en = "Accept" }
+no = { zh = "拒绝", en = "Reject" }
+stale = { zh = "已过时", en = "Out of date" }
+source = { zh = "来源", en = "Source" }
+latest = { zh = "最新", en = "Live" }
+prev = { zh = "更早", en = "Older" }
+filter = { zh = "筛选", en = "Filter" }
+filter_hint = { zh = "#频道 from:作者 @收件人 正文", en = "#channel from:author @recipient text" }
+jump = { zh = "跳转", en = "Go to" }
+screenshots = { zh = "截图时间线", en = "Screenshots" }
+preview = { zh = "查看截图", en = "Preview" }
+no_graphics = { zh = "当前终端无图形协议，请到成员会话核查截图。", en = "Graphics unavailable. See the member session for the screenshot." }
+feedback = { zh = "反馈", en = "Feedback" }
+preference = { zh = "保存默认偏好", en = "Save default" }
+narrate = { zh = "启用讲解", en = "Enable narrator" }
+silence = { zh = "停用讲解", en = "Disable narrator" }
+play = { zh = "播放/暂停", en = "Play/pause" }
+speed = { zh = "倍速", en = "Speed" }
+relations = { zh = "点名关系", en = "Mentions" }
+realtime = { zh = "实时", en = "Real time" }
+uniform = { zh = "匀速", en = "Uniform" }
+broadcast = { zh = "展开广播", en = "Expand broadcasts" }
+idle_filter = { zh = "隐藏不活跃", en = "Hide idle" }
+step = { zh = "逐步", en = "Step" }
+copy = { zh = "复制", en = "Copy" }
+close = { zh = "关闭", en = "Close" }
+confirm = { zh = "确认", en = "Confirm" }
+confirm_cancel = { zh = "取消本版分工并退出？", en = "Cancel this draft and exit?" }
+confirm_kill = { zh = "移除选中成员？工作区改动会保留。", en = "Remove the selected member? Workspace edits remain." }
+readonly = { zh = "只读", en = "Read-only" }
+none = { zh = "暂无记录", en = "No entries yet" }
+pending_owner = { zh = "等待协调者", en = "Waiting for coordinator" }
+shared = { zh = "所有人共享当前工作区；先核对写入范围、依赖和验收条件。", en = "Everyone shares this workspace. Check write scopes, dependencies and acceptance criteria." }
+progress = { zh = "任务成员", en = "Workers" }
+filters_clear = { zh = "清除筛选", en = "Clear filters" }
+through = { zh = "已处理", en = "Processed" }
+wait_cursor = { zh = "等待位置", en = "Wait cursor" }
+receipt = { zh = "反馈回执", en = "Receipt" }
+send = { zh = "提交", en = "Submit" }
+time = { zh = "时间", en = "Time" }
+refresh = { zh = "刷新", en = "Refresh" }
+savegif = { zh = "导出 GIF", en = "Export GIF" }
+empty = { zh = "等待首条消息", en = "Waiting for the first message" }
+narrator = { zh = "讲解员", en = "Narrator" }
+name = { zh = "名称", en = "Name" }
+kind = { zh = "类型", en = "Kind" }
+model_title = { zh = "模型和思考等级", en = "Model and effort" }
+open = { zh = "打开看板", en = "Open board" }
+status = { zh = "状态", en = "Status" }
+brief = { zh = "简报", en = "Brief" }
+teams = { zh = "任务分组", en = "Groups" }
+max_members = { zh = "成员上限", en = "Member limit" }
+paused_resume = { zh = "恢复", en = "Resume" }
+todo = { zh = "待决项", en = "Pending decisions" }
+activity = { zh = "活动", en = "Activity" }
+screenshot_error = { zh = "无法读取截图", en = "Unable to load screenshot" }
+member_actions = { zh = "成员操作", en = "Member actions" }
+snapshot = { zh = "名册与计划", en = "Roster and plan" }
+expand_full = { zh = "完整简报", en = "Full brief" }
+settings_title = { zh = "蜂群", en = "Swarm" }
+
 [tui.keys]
 send = { zh = "Send message", en = "Send message" }
 queue = { zh = "Queue message", en = "Queue message" }
@@ -610,6 +723,7 @@ quit.desc = { zh = "退出 moc", en = "Quit moc" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
 plan.desc = { zh = "进入或退出 plan 模式；附带 prompt 时直接进入并发送", en = "Enter or exit plan mode; with a prompt, enters and sends it" }
 goal.desc = { zh = "查看或设定 session 目标，启用后自动续跑直至完成或遇阻", en = "Show or set the session goal; auto-continues until reached or blocked" }
+swarm.desc = { zh = "规划蜂群任务、打开共享看板或退出蜂群", en = "Plan a swarm task, open the shared board or exit" }
 confirm_plan.desc = { zh = "重新打开当前待审计划", en = "Re-review the pending plan" }
 model.desc = { zh = "切换当前 model 与 effort", en = "Switch model and effort" }
 engine.desc = { zh = "切换 session 引擎（仅空白 session 可切换）", en = "Switch session engine (empty sessions only)" }
