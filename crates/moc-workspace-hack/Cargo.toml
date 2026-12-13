@@ -9,7 +9,7 @@ authors = ["soeur@soeur.dev@gmail.com"]
 doctest = false
 
 [dependencies]
-# 全部为 Cargo.lock 已有外部依赖，不引入任何新 crate；仅统一跨成员特征集合。
+# 仅统一生产路径实际共享的跨成员特征集合，避免将 wiremock/单测特性泄漏进 release 二进制。
 aho-corasick = { version = "1.1.5", features = ["default"] }
 allocator-api2 = { version = "0.2.21", features = ["alloc", "default", "std"] }
 arrayvec = { version = "0.7.8", features = ["default", "std"] }
@@ -27,9 +27,6 @@ futures-channel = { version = "0.3.34", features = ["alloc", "default", "sink", 
 futures-io = { version = "0.3.34", features = ["default", "std"] }
 futures-task = { version = "0.3.34", features = ["alloc", "std"] }
 futures-util = { version = "0.3.34", features = ["alloc", "async-await", "async-await-macro", "channel", "default", "io", "sink", "std"] }
-# dev-dependencies 中的 wiremock 会开启 hyper/full；统一后切换 cargo build 与 cargo test 零重编。
-hyper = { version = "1.11.1", features = ["full"] }
-hyper-util = { version = "0.1.20", features = ["client", "client-legacy", "client-proxy", "client-proxy-system", "default", "http1", "http2", "server", "service", "tokio"] }
 icu_locale_core = { version = "2.4.0", features = ["alloc", "zerovec"] }
 icu_provider = { version = "2.4.0", features = ["alloc", "baked"] }
 itertools = { version = "0.14.0", features = ["default", "use_alloc", "use_std"] }
@@ -47,13 +44,12 @@ regex-syntax = { version = "0.8.11", features = ["default"] }
 scopeguard = { version = "1.2.0", features = ["default", "use_std"] }
 serde = { version = "1.0.229", features = ["alloc", "default", "derive", "rc", "std"] }
 serde_core = { version = "1.0.229", features = ["alloc", "default", "rc", "result", "std"] }
-serde_json = { version = "1.0.151", features = ["alloc", "default", "float_roundtrip", "preserve_order", "raw_value", "std"] }
+serde_json = { version = "1.0.151", features = ["alloc", "default", "raw_value", "std"] }
 simd-adler32 = { version = "0.3.10", features = ["const-generics", "default", "std"] }
 stable_deref_trait = { version = "1.2.1", features = ["alloc"] }
 strum = { version = "0.28.0", features = ["default", "derive", "std"] }
 tinystr = { version = "0.8.5", features = ["alloc", "zerovec"] }
-tower = { version = "0.5.3", features = ["log", "make", "retry", "timeout", "tracing", "util"] }
-ttf-parser = { version = "0.25.1", features = ["core_maths", "default", "no-std-float"] }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "variable-fonts"] }
 uuid = { version = "1.26.1", features = ["default", "std", "v4", "v7"] }
 writeable = { version = "0.6.4", features = ["alloc"] }
 yoke = { version = "0.8.4", features = ["alloc", "derive"] }

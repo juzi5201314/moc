@@ -21,8 +21,8 @@ futures-util.workspace = true
 serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-# 嵌入归档的解压与响应体压缩；与 moc-core 共用同一份 zstd。
-zstd.workspace = true
+# 嵌入归档按需解压（仅面向不支持 Accept-Encoding: br 的客户端回退）；主流浏览器直接零拷贝直传。
+brotli-decompressor.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 portable-pty.workspace = true
@@ -45,5 +45,5 @@ flate2.workspace = true
 ttf-parser.workspace = true
 
 [build-dependencies]
+brotli.workspace = true
 serde_json.workspace = true
-zstd.workspace = true

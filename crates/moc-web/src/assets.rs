@@ -1,12 +1,14 @@
-//! 每个资源是独立的预压缩帧，静态索引与数据均由构建脚本生成。
-//! 支持 zstd 的客户端直接引用嵌入字节；普通响应只临时解压当前文件。
+//! 每个资源是独立的 Brotli 预压缩帧，静态索引与数据均由构建脚本生成。
+//! 支持 `br` 的客户端直接引用嵌入字节；普通响应只临时解压当前文件。
 use std::borrow::Cow;
+use std::io::Read as _;
 
 pub struct Asset {
     path: &'static str,
     offset: usize,
     stored_len: usize,
     raw_len: usize,
+    etag: u64,
     compressed: bool,
 }
 
@@ -21,16 +23,22 @@ impl Asset {
         mime_for(self.path)
     }
 
+    pub fn etag(&self) -> u64 {
+        self.etag
+    }
+
     fn stored(&self) -> &'static [u8] {
         &ARCHIVE[self.offset..self.offset + self.stored_len]
     }
 
     pub fn body(&self) -> Cow<'static, [u8]> {
         if self.compressed {
-            Cow::Owned(
-                zstd::bulk::decompress(self.stored(), self.raw_len)
-                    .expect("构建期验证的资源帧可解压"),
-            )
+            let mut out = Vec::with_capacity(self.raw_len);
+            let mut decoder = brotli_decompressor::Decompressor::new(self.stored(), 4096);
+            decoder
+                .read_to_end(&mut out)
+                .expect("构建期验证的 Brotli 资源帧可解压");
+            Cow::Owned(out)
         } else {
             Cow::Borrowed(self.stored())
         }
@@ -104,7 +112,11 @@ mod tests {
             let original = std::fs::read(path).unwrap();
             assert_eq!(asset.body().as_ref(), original, "{}", asset.path);
             if let Some(encoded) = asset.encoded() {
-                assert_eq!(zstd::stream::decode_all(encoded).unwrap(), original);
+                let mut decoded = Vec::new();
+                brotli_decompressor::Decompressor::new(encoded, 4096)
+                    .read_to_end(&mut decoded)
+                    .unwrap();
+                assert_eq!(decoded, original);
                 // 压缩响应直接借用静态归档，不分配正文缓存。
                 assert!(std::ptr::eq(encoded.as_ptr(), asset.stored().as_ptr()));
             }

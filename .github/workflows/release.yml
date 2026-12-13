@@ -74,15 +74,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: 安装 zstd
+      - name: 安装 brotli
         run: |
           sudo apt-get update
-          sudo apt-get install -y zstd
+          sudo apt-get install -y brotli
       - name: 构建并并行压缩 WebUI 资源
         run: |
           pnpm --dir crates/moc-web/web install --frozen-lockfile
           pnpm --dir crates/moc-web/web run build
-          python scripts/pack_web_assets.py --dist crates/moc-web/web/dist --out web-assets --level 19
+          python scripts/pack_web_assets.py --dist crates/moc-web/web/dist --out web-assets --level 11
       - uses: actions/upload-artifact@v7
         with:
           name: web-assets
@@ -209,8 +209,8 @@ jobs:
           CC: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker"
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,--pack-dyn-relocs=relr"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,--pack-dyn-relocs=relr"
         run: |
           cargo build --release --locked --bin moc --target "$TARGET"
           file "target/$TARGET/release/moc" | grep -qE 'statically linked|static-pie linked'
@@ -228,8 +228,8 @@ jobs:
       - name: 构建 Windows 静态 CRT 二进制
         if: runner.os == 'Windows'
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
-          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:ICF"
+          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:ICF"
         run: cargo build --release --locked --bin moc --target $env:TARGET
       - name: 输出 sccache 统计
         if: always()

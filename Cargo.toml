@@ -4,10 +4,10 @@ members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-chart", "crates/m
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
-tokio = { version = "1.53.1", features = ["full", "test-util"] }
+tokio = { version = "1.53.1", features = ["full"] }
 # 统一 workspace 共享 feature 集合（与 moc-acp/axum 对齐），避免切换 -p / --workspace 触发全链重编。
 serde = { version = "1.0", features = ["serde_derive", "rc"] }
-serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
 serde_yaml = "0.9"
 semver = "1"
 sha2 = "0.10"
@@ -24,10 +24,10 @@ tokio-util = { version = "0.7.19", features = ["io"] }
 wiremock = { version = "0.6.5" }
 toml = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-base64 = "0.22"
+base64 = "0.23"
 htmd = "0.5"
 encoding_rs = "0.8"
-roxmltree = "0.20"
+roxmltree = "0.21"
 globset = "0.4"
 ignore = "0.4"
 nucleo-matcher = "0.3.1"
@@ -46,16 +46,18 @@ parking_lot = "0.12"
 # 跨进程文件锁：会话写租约走 flock/LockFileEx，进程死亡由内核释放。
 fs4 = { version = "1.1", features = ["sync"] }
 futures-util = "0.3"
-rayon = "1"
 tempfile = "3"
 # shell 词法与语法树：bash/POSIX 解析，替代手写分词
 brush-parser = "0.4.0"
-# 表格图表：字体解析/光栅化、系统字体回退、PNG 压缩、终端能力探测
-ttf-parser = "0.25"
-fontdue = "0.9"
-fontdb = "0.24"
+# 字体元数据解析（仅启用 name/OS/2/fvar 所需特性，去除未用的轮廓与复杂排版表）
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts"] }
 flate2 = "1"
 zstd = "0.13"
+# WebUI 静态资源预压缩（构建期 Brotli 编码器 + 运行期轻量纯 Rust 解压器）
+brotli = { version = "9.1.5", default-features = false, features = ["std"] }
+brotli-decompressor = { version = "6.4.2", default-features = false, features = ["std"] }
+# 全局内存分配器：消除 Linux musl 默认 mallocng 锁争用并改善跨平台 RSS 碎片归还
+mimalloc = { version = "0.1.52", features = ["no_thp"] }
 rustix = { version = "1", features = ["event"] }
 # 插件运行时：与 PTC worker 共用同一份 QuickJS 构建（原生 C，无 WASM）；loader 提供 ESM 解析。
 rquickjs = { version = "=0.14.0", features = ["loader"] }
@@ -85,9 +87,9 @@ tokio-tungstenite = "0.29.0"
 [profile.dev]
 debug = "line-tables-only"
 
-# proc-macro 与 build.rs 去除调试信息并采用轻度优化（opt-level=1），平衡宏编译耗时与展开速度。
+# proc-macro 与 build.rs 去除调试信息并采用中度优化（opt-level=2），加速宏展开与构建期 Brotli 压缩。
 [profile.dev.build-override]
-opt-level = 1
+opt-level = 2
 debug = false
 
 # 工作区自身 moc-* 保留行号表，外部依赖去除 DWARF 调试信息以加速代码生成与链接并降低峰值内存。
@@ -98,7 +100,7 @@ debug = false
 [profile.dev.package.rav1e]
 opt-level = 2
 
-# moc-web 的 build.rs 每次前端变化都要压缩约 17MB 产物；zstd-sys 不开优化时压缩慢数倍。
+# 压缩库在 debug 下开启优化，避免词表/资源处理慢数倍。
 [profile.dev.package.zstd-sys]
 opt-level = 3
 
@@ -121,12 +123,46 @@ opt-level = 2
 [profile.test]
 debug = "line-tables-only"
 
-# 发布产物保持全局 opt-level = 3（Cargo 默认）并去除符号表：`moc` 的 strip 前后差约 15.8MB，
-# 而崩溃栈本来就不靠内嵌符号表还原。
+# 发布产物采用体积优先分层优化：全局 opt-level = "s" + ThinLTO + 单 CGU + strip，
+# 消除跨 crate 死代码与泛型重复单态化，大幅缩小 .text 与 unwind 表并降低冷启动代码页 RSS；
+# 保留 panic = "unwind" 以维持工具 E_TOOL_PANIC 隔离、TUI 终端恢复与 Web 多会话稳定性。
 [profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
 strip = true
 
-# release 构建脚本与 proc-macro 开启优化且不生成调试信息，防止 moc-web build.rs 中的 zstd-sys 在 -O0 下慢速压缩。
+# CPU 密集型热路径底层库保留高优化等级，确保压缩、加密、分词、搜索与图像处理吞吐不降级。
+[profile.release.package.moc-tok]
+opt-level = 3
+[profile.release.package.zstd-sys]
+opt-level = 3
+[profile.release.package.ring]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.webpx]
+opt-level = 3
+[profile.release.package.libwebp-sys]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.grep-searcher]
+opt-level = 3
+[profile.release.package.regex-automata]
+opt-level = 3
+[profile.release.package.aho-corasick]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3
+[profile.release.package.rav1e]
+opt-level = 2
+
+# release 构建脚本与 proc-macro 开启优化且不生成调试信息，防止 moc-web build.rs 在 -O0 下慢速压缩。
 [profile.release.build-override]
 opt-level = 2
 debug = false
