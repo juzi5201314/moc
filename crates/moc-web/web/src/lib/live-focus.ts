@@ -3,7 +3,7 @@
 
 import { resolveToolArtifact } from "@/lib/artifacts";
 import { t } from "@/lib/i18n";
-import { parseArgs, toolDisplayName, toolHeadline } from "@/lib/tool-view";
+import { grepTarget, parseArgs, toolDisplayName, toolHeadline } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { activityKind, activitySnippet, isStreamingReasoning } from "@/lib/turn";
 
@@ -211,7 +211,7 @@ export function formatToolFocus(tool: ToolBlock): string | null {
       return path ? `Writing ${fileBaseName(path)}` : t("doing.write");
     }
     case "grep": {
-      const pattern = str(args, "pattern") || pTarget;
+      const pattern = grepTarget(args) || pTarget;
       const scope = str(args, "path");
       if (pattern && scope) return `Searching ${clip(pattern, 48)} in ${fileBaseName(scope)}`;
       if (pattern) return `Searching ${clip(pattern, 64)}`;

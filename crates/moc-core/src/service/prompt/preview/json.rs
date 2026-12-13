@@ -411,7 +411,7 @@ impl JsonPreview {
                     let (context, bucket_op) = match self.stack.last() {
                         None if c == '{' => (Context::Root, None),
                         Some(f) if f.context == Context::Root && c == '[' => match f.key.as_str() {
-                            "glob" | "urls" => (Context::SubjectList, None),
+                            "glob" | "literals" | "urls" => (Context::SubjectList, None),
                             "tasks" => (Context::Tasks, None),
                             "questions" => (Context::Questions, None),
                             "list" => (Context::TodoList, None),
@@ -1325,6 +1325,11 @@ mod tests {
     fn preview_json_extracts_tool_targets_incrementally() {
         let cases = [
             ("grep", r#"{"pattern":"anchorTo","path":"src"}"#, "anchorTo"),
+            (
+                "grep",
+                r#"{"literals":["fn(","x{"],"path":"src"}"#,
+                "fn( x{",
+            ),
             (
                 "find",
                 r#"{"glob":["*.rs","*.ts"],"path":"crates"}"#,

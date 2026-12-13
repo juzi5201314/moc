@@ -835,7 +835,7 @@ fn tool_match_key(
         }
         "grep" => {
             let p = arg_str("pattern");
-            first_non_empty(&[&p, preview_target])
+            first_non_empty(&[&p, &arg_arr("literals"), preview_target])
         }
         "find" => {
             let g = arg_arr("glob");

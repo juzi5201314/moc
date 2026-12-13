@@ -306,14 +306,22 @@ fn forwarded_section_header(suggestion: &crate::tools::bash::PreferBuiltinSugges
             .unwrap_or_default()
             .to_owned(),
         "grep" => {
-            let pattern = suggestion
-                .args
-                .get("pattern")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let pattern = match suggestion.args.get("literals").and_then(Value::as_array) {
+                Some(items) => items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                None => suggestion
+                    .args
+                    .get("pattern")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            };
             match suggestion.args.get("path").and_then(Value::as_str) {
                 Some(path) => format!("{pattern} ({path})"),
-                None => pattern.to_owned(),
+                None => pattern,
             }
         }
         "find" => suggestion

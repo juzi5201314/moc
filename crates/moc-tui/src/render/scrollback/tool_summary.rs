@@ -411,7 +411,13 @@ pub(super) fn summary_spans(
                 styled(globs, theme.gray),
             ]
         }
-        "grep" => vec![styled(arg_str("pattern"), theme.gray_bright)],
+        "grep" => match args.get("literals").and_then(Value::as_array) {
+            Some(items) => push_joined(
+                items.iter().filter_map(Value::as_str).collect(),
+                theme.gray_bright,
+            ),
+            None => vec![styled(arg_str("pattern"), theme.gray_bright)],
+        },
         "find" => vec![styled(glob_str("glob"), theme.gray_bright)],
         "web_fetch" => {
             let urls = args

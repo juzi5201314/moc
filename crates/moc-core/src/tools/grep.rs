@@ -19,10 +19,11 @@ use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
 use crate::hashline::{AnchorStore, FileSnapshot, SnapshotId, content_hash};
 use crate::resources::{ResourceBacking, ResourceRouter};
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GrepArgs {
-    pattern: String,
+    pattern: Option<String>,
+    literals: Option<Vec<String>>,
     path: Option<String>,
     glob: Option<Vec<String>>,
     case: Option<bool>,
@@ -43,6 +44,16 @@ struct GrepArgs {
     cross_filesystems: bool,
     #[serde(default)]
     positions: bool,
+}
+
+impl GrepArgs {
+    fn is_regex(&self) -> bool {
+        !self.literal
+            && self
+                .pattern
+                .as_deref()
+                .is_some_and(|pattern| !pattern.is_empty())
+    }
 }
 
 pub struct GrepTool;
@@ -150,7 +161,7 @@ impl Tool for GrepTool {
         "grep"
     }
     fn description(&self) -> &'static str {
-        "Search with Rust regex. Use before reading large files. Truncated lines include exact read arguments (structuredContent.reads); set positions=true for all lines. skip pages files; offset resumes lines in one file. Only complete local lines with [path#TAG] authorize edits."
+        "Search with one pattern or any of several literals in a single scan. Use before reading large files. Truncated lines include exact read arguments (structuredContent.reads); set positions=true for all lines. skip pages files; offset resumes lines in one file. Only complete local lines with [path#TAG] authorize edits."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -163,7 +174,8 @@ impl Tool for GrepTool {
             "grep",
             schema(
                 serde_json::json!({
-                    "pattern":{"type":"string"},
+                    "pattern":{"type":"string","minLength":1,"description":"Rust regex, or plain text with literal=true. Provide either pattern or literals."},
+                    "literals":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"Match any of these plain strings without regex escaping. Use instead of pattern."},
                     "path":{"type":"string","description":"Scan root or resource URI; default cwd"},
                     "glob":{"type":"array","items":{"type":"string"}},
                     "case":{"type":"boolean","description":"Case-sensitive; default true"},
@@ -180,7 +192,7 @@ impl Tool for GrepTool {
                     "files_only":{"type":"boolean","description":"List matching file paths only"},
                     "cross_filesystems":{"type":"boolean","description":"Default false"}
                 }),
-                &["pattern"],
+                &[],
             ),
         )
     }
@@ -200,6 +212,7 @@ impl Tool for GrepTool {
                     "grep offset is a 1-based line number",
                 ));
             }
+            let nested_regex = ctx.nested && args.is_regex();
             if let Some(path) = args.path.as_deref()
                 && let Some(resource) = ResourceRouter::resolve_read(ctx, path)
                     .await
@@ -216,18 +229,13 @@ impl Tool for GrepTool {
                         search_resource_namespace(&entries, &args, &ctx.config.tools.grep)
                     }
                 }
-                .map_err(|error| attach_nested_regex_hint(error, &args, ctx.nested))?;
+                .map_err(|error| attach_nested_regex_hint(error, nested_regex))?;
                 return Ok(output.into_outcome(ctx.config.tools.grep.output_bytes));
             }
             let cancel = ctx.cancel.child_token();
             let _cancel_on_drop = cancel.clone().drop_guard();
-            let search = Search::new(
-                args.clone(),
-                ctx.cwd.clone(),
-                ctx.config.tools.grep.clone(),
-                cancel,
-            )
-            .map_err(|error| attach_nested_regex_hint(error, &args, ctx.nested))?;
+            let search = Search::new(args, ctx.cwd.clone(), ctx.config.tools.grep.clone(), cancel)
+                .map_err(|error| attach_nested_regex_hint(error, nested_regex))?;
             let anchors = std::sync::Arc::clone(&ctx.anchors);
             let max_edit_bytes = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
             let result = tokio::task::spawn_blocking(move || search.run(&anchors, max_edit_bytes))
@@ -247,50 +255,97 @@ fn search_resource_file(
     let metadata =
         std::fs::metadata(path).map_err(|error| ToolError::new("E_ACCESS", error.to_string()))?;
     if metadata.len() > config.max_file_bytes {
-        return Err(ToolError::new(
-            "E_TOO_LARGE",
-            format!(
-                "resource exceeds the {}-byte search limit",
-                config.max_file_bytes
-            ),
-        ));
+        return Err(resource_too_large(uri, config.max_file_bytes));
     }
-    let bytes =
-        std::fs::read(path).map_err(|error| ToolError::new("E_ACCESS", error.to_string()))?;
-    let mut output = collect_file_matches(uri, &bytes, &metadata, args, config)?;
-    if output.content.is_empty() {
-        output.content = if args.skip.unwrap_or(0) > 0 {
-            "No more matching files"
-        } else {
-            "No matches found"
-        }
-        .into();
-    }
-    Ok(output)
+    single_resource(args, |matcher| {
+        let bytes =
+            std::fs::read(path).map_err(|error| ToolError::new("E_ACCESS", error.to_string()))?;
+        collect_file_matches(uri, &bytes, &metadata, args, config, matcher)
+    })
 }
 
-/// Search::new 与资源路径共用的 matcher 构建。
-fn build_matcher(args: &GrepArgs) -> Result<grep_regex::RegexMatcher, ToolError> {
-    grep_regex::RegexMatcherBuilder::new()
-        .case_insensitive(!args.case.unwrap_or(true))
-        .fixed_strings(args.literal)
-        .word(args.word)
-        .build(&args.pattern)
-        .map_err(|error| {
-            let error = ToolError::new("E_BAD_REGEX", error.to_string());
-            if args.literal {
-                error
-            } else {
-                error.with_hint("escape regex metacharacters such as ( [ { or set literal=true")
-            }
-        })
-}
-
-/// 在 `execute`（JS 字符串）中嵌套调用 grep 时，单反斜杠会被 JS 吞掉，补充双反斜杠提示。
-fn attach_nested_regex_hint(error: ToolError, args: &GrepArgs, nested: bool) -> ToolError {
-    if nested && error.code == "E_BAD_REGEX" && !args.literal && !args.pattern.is_empty() {
+fn resource_too_large(uri: &str, max_bytes: u64) -> ToolError {
+    let error = ToolError::new(
+        "E_TOO_LARGE",
+        format!(
+            "resource exceeds the {max_bytes}-byte search limit; limit caps matches, not input bytes"
+        ),
+    );
+    if uri == "history://raw" {
         error.with_hint(
-            r#"escape regex metacharacters such as ( [ { (in JS string literals, double-escape backslashes like "\\(") or set literal=true"#,
+            r#"Use read on history://raw with query.format="jsonl" and query.filter or query.line. Or search history://transcript and read history://transcript/entry/<id>."#,
+        )
+    } else {
+        error.with_hint("Use read with offset and limit to inspect a smaller range.")
+    }
+}
+
+/// 目录、单文件与内部资源使用同一个匹配器；字面量数组不经正则拼接。
+fn build_matcher(args: &GrepArgs) -> Result<grep_regex::RegexMatcher, ToolError> {
+    let mut builder = grep_regex::RegexMatcherBuilder::new();
+    builder
+        .case_insensitive(!args.case.unwrap_or(true))
+        .word(args.word);
+    match (args.pattern.as_deref(), args.literals.as_deref()) {
+        (Some(""), None) => Err(ToolError::new("E_BAD_REGEX", "pattern must not be empty")),
+        (Some(pattern), None) => {
+            builder
+                .fixed_strings(args.literal)
+                .build(pattern)
+                .map_err(|error| {
+                    if args.literal {
+                        ToolError::new("E_BAD_REGEX", error.to_string())
+                    } else {
+                        ToolError::new("E_BAD_REGEX", regex_diagnostic(pattern, error)).with_hint(
+                            "escape regex metacharacters or use literal=true or literals",
+                        )
+                    }
+                })
+        }
+        (None, Some(strings)) => {
+            if strings.is_empty() || strings.iter().any(String::is_empty) {
+                return Err(ToolError::new(
+                    "E_ARGUMENT",
+                    "literals must contain one or more non-empty strings",
+                ));
+            }
+            builder
+                .fixed_strings(true)
+                .build_many(strings)
+                .map_err(|error| ToolError::new("E_BAD_REGEX", error.to_string()))
+        }
+        _ => Err(ToolError::new(
+            "E_ARGUMENT",
+            "provide exactly one of pattern or literals",
+        )),
+    }
+}
+
+/// grep-regex 会为模式套上 (?:...)；仅在失败时用同一语法解析原文，避免指针落到包装上。
+fn regex_diagnostic(pattern: &str, error: grep_regex::Error) -> String {
+    let Err(syntax) = regex_syntax::ParserBuilder::new()
+        .utf8(false)
+        .build()
+        .parse(pattern)
+    else {
+        return error.to_string();
+    };
+    let start = match &syntax {
+        regex_syntax::Error::Parse(err) => &err.span().start,
+        regex_syntax::Error::Translate(err) => &err.span().start,
+        _ => return syntax.to_string(),
+    };
+    format!(
+        "pattern at line {}, column {}: {syntax}",
+        start.line, start.column
+    )
+}
+
+/// 在 `execute`（JS 字符串）中嵌套调用 grep 时，单反斜杠会被 JS 吞掉。
+fn attach_nested_regex_hint(error: ToolError, nested_regex: bool) -> ToolError {
+    if nested_regex && error.code == "E_BAD_REGEX" {
+        error.with_hint(
+            r#"In JS string literals, double-escape backslashes like "\\(" or use String.raw`\(`. For plain text use literal=true or literals."#,
         )
     } else {
         error
@@ -310,14 +365,26 @@ fn search_resource_text(
     args: &GrepArgs,
     config: &crate::config::GrepConfig,
 ) -> Result<SearchOutput, ToolError> {
-    let mut output = collect_resource_matches(uri, text, args, config, None)?;
+    single_resource(args, |matcher| {
+        collect_resource_matches(uri, text, args, config, None, matcher)
+    })
+}
+
+/// 单资源的 skip 在扫描前消费；命名空间则按匹配文件数跳过，不复制整组搜索词。
+fn single_resource(
+    args: &GrepArgs,
+    collect: impl FnOnce(&grep_regex::RegexMatcher) -> Result<SearchOutput, ToolError>,
+) -> Result<SearchOutput, ToolError> {
+    let matcher = build_matcher(args)?;
+    if args.skip.unwrap_or(0) > 0 {
+        return Ok(SearchOutput {
+            content: "No more matching files".into(),
+            ..Default::default()
+        });
+    }
+    let mut output = collect(&matcher)?;
     if output.content.is_empty() {
-        output.content = if args.skip.unwrap_or(0) > 0 {
-            "No more matching files"
-        } else {
-            "No matches found"
-        }
-        .into();
+        output.content = "No matches found".into();
     }
     Ok(output)
 }
@@ -337,6 +404,7 @@ fn search_resource_namespace(
     }
     /// 一次命名空间扫描最多检查的文件数：命名空间可以无限大，工具输出必须有上限。
     const MAX_FILES: usize = 200;
+    let matcher = build_matcher(args)?;
     let budget = match_budget(args, config);
     // files_only 只列路径，每页文件数直接用总预算，不走 max_files 的分页档。
     let file_cap = if args.files_only {
@@ -350,8 +418,6 @@ fn search_resource_namespace(
     let mut matched_files = 0usize;
     let mut shown_files = 0usize;
     let mut stopped = false;
-    let mut file_args = args.clone();
-    file_args.skip = None;
     let mut file_config = config.clone();
     'entries: for (prefix, directory) in entries {
         let remaining = MAX_FILES - scanned;
@@ -389,7 +455,8 @@ fn search_resource_namespace(
                 .max_matches_per_file
                 .min(budget.saturating_sub(output.matches))
                 .max(1);
-            let matches = collect_file_matches(&uri, &bytes, &metadata, &file_args, &file_config)?;
+            let matches =
+                collect_file_matches(&uri, &bytes, &metadata, args, &file_config, &matcher)?;
             if matches.content.is_empty() {
                 continue;
             }
@@ -528,9 +595,17 @@ fn collect_file_matches(
     metadata: &std::fs::Metadata,
     args: &GrepArgs,
     config: &crate::config::GrepConfig,
+    matcher: &grep_regex::RegexMatcher,
 ) -> Result<SearchOutput, ToolError> {
     if crate::tools::terminal::is_job_log(uri) {
-        return collect_resource_matches(uri, &String::from_utf8_lossy(bytes), args, config, None);
+        return collect_resource_matches(
+            uri,
+            &String::from_utf8_lossy(bytes),
+            args,
+            config,
+            None,
+            matcher,
+        );
     }
     let content = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let text = String::from_utf8_lossy(content);
@@ -538,7 +613,7 @@ fn collect_file_matches(
         SnapshotId::from_metadata(metadata),
         bytes.len() - content.len(),
     ));
-    let mut output = collect_resource_matches(uri, &text, args, config, source)?;
+    let mut output = collect_resource_matches(uri, &text, args, config, source, matcher)?;
     if matches!(text, std::borrow::Cow::Owned(_)) {
         output.reads.clear();
     }
@@ -551,24 +626,12 @@ fn collect_resource_matches(
     args: &GrepArgs,
     config: &crate::config::GrepConfig,
     source: Option<(SnapshotId, usize)>,
+    matcher: &grep_regex::RegexMatcher,
 ) -> Result<SearchOutput, ToolError> {
-    if args.pattern.is_empty() {
-        return Err(ToolError::new("E_BAD_REGEX", "pattern must not be empty"));
-    }
     if text.len() as u64 > config.max_file_bytes {
-        return Err(ToolError::new(
-            "E_TOO_LARGE",
-            format!(
-                "resource exceeds the {}-byte search limit",
-                config.max_file_bytes
-            ),
-        ));
+        return Err(resource_too_large(uri, config.max_file_bytes));
     }
     let mut output = SearchOutput::default();
-    if args.skip.unwrap_or(0) > 0 {
-        return Ok(output);
-    }
-    let matcher = build_matcher(args)?;
     let budget = match_budget(args, config);
     // 任务日志是终端原始输出：在清理后的文本上匹配，行号与 read 一致。
     let text = if crate::tools::terminal::is_job_log(uri) {
@@ -622,7 +685,7 @@ fn collect_resource_matches(
                 lines[index],
                 config.line_max_chars,
                 matched[index]
-                    .then(|| match_span(&matcher, lines[index].as_bytes()))
+                    .then(|| match_span(matcher, lines[index].as_bytes()))
                     .flatten(),
             ),
             matched: matched[index],
@@ -651,7 +714,7 @@ fn collect_resource_matches(
             output.add_positions(
                 uri,
                 row.number,
-                &positions(&matcher, line, budget),
+                &positions(matcher, line, budget),
                 version,
                 budget,
                 config.output_bytes,
@@ -763,9 +826,6 @@ impl Search {
         config: crate::config::GrepConfig,
         cancel: CancellationToken,
     ) -> Result<Self, ToolError> {
-        if args.pattern.is_empty() {
-            return Err(ToolError::new("E_BAD_REGEX", "pattern must not be empty"));
-        }
         let matcher = build_matcher(&args)?;
         let mut include = globset::GlobSetBuilder::new();
         for pattern in args.glob.as_deref().unwrap_or_default() {
@@ -1684,6 +1744,54 @@ mod pattern_mode_tests {
     }
 
     #[test]
+    fn literals_match_in_one_pass_with_shared_paging_and_positions() {
+        let root = tempfile::tempdir().unwrap();
+        let text = "CALL( and obj{\ncallx\nobj{\n";
+        std::fs::write(root.path().join("a.txt"), text).unwrap();
+        let input =
+            serde_json::json!({"literals":["call(", "obj{"], "case":false, "positions":true});
+        let output = run(root.path(), input.clone());
+        assert!(
+            output.contains("CALL( and obj{") && output.contains("3:obj{"),
+            "{output}"
+        );
+        assert!(!output.contains("callx"));
+        let mut args: GrepArgs = serde_json::from_value(input).unwrap();
+        let config = crate::config::GrepConfig::default();
+        let page = search_resource_text("local://x.md", text, &args, &config).unwrap();
+        assert_eq!(page.matches, 2);
+        assert_eq!(page.reads.len(), 3);
+        args.limit = Some(1);
+        let page = search_resource_text("local://x.md", text, &args, &config).unwrap();
+        assert_eq!(page.next[0]["offset"], 2);
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"literals":[]}),
+            serde_json::json!({"literals":["x", ""]}),
+            serde_json::json!({"pattern":"x","literals":["y"]}),
+        ] {
+            assert!(build_matcher(&serde_json::from_value(invalid).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn oversized_raw_history_points_to_index_and_query() {
+        let config = crate::config::GrepConfig {
+            max_file_bytes: 2,
+            ..Default::default()
+        };
+        let args = serde_json::from_value(serde_json::json!({"pattern":"hit", "limit":1})).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "hit").unwrap();
+        let error = search_resource_file("history://raw", file.path(), &args, &config)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "E_TOO_LARGE");
+        let message = error.to_string();
+        assert!(message.contains("history://transcript") && message.contains("jsonl"));
+    }
+
+    #[test]
     fn word_only_matches_whole_words() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("a.txt"), "cat\ncatapult\nmy cat\n").unwrap();
@@ -1736,12 +1844,11 @@ mod pattern_mode_tests {
     fn resource_files_only_lists_uri() {
         let args: GrepArgs =
             serde_json::from_value(serde_json::json!({"pattern":"hit","files_only":true})).unwrap();
-        let output = collect_resource_matches(
+        let output = search_resource_text(
             "local://x.md",
             "hit\nmiss\n",
             &args,
             &crate::config::GrepConfig::default(),
-            None,
         )
         .unwrap()
         .content;
@@ -1754,21 +1861,23 @@ mod pattern_mode_tests {
             serde_json::from_value(serde_json::json!({"pattern":"localStorage|persist("})).unwrap();
         let direct = build_matcher(&args).unwrap_err();
         assert!(!direct.to_string().contains("JS string literals"));
+        assert!(direct.message.contains("column 21"), "{direct}");
+        assert!(!direct.message.contains("(?:localStorage"));
 
-        let nested = attach_nested_regex_hint(build_matcher(&args).unwrap_err(), &args, true);
+        let nested = attach_nested_regex_hint(build_matcher(&args).unwrap_err(), args.is_regex());
         let text = nested.to_string();
         assert!(
             text.contains(r#"double-escape backslashes like "\\(""#),
             "{text}"
         );
         assert!(text.contains("literal=true"), "{text}");
+        assert!(text.contains("String.raw"));
 
         // 空 pattern 不附加无关的转义提示。
         let empty: GrepArgs = serde_json::from_value(serde_json::json!({"pattern":""})).unwrap();
         let empty_err = attach_nested_regex_hint(
             ToolError::new("E_BAD_REGEX", "pattern must not be empty"),
-            &empty,
-            true,
+            empty.is_regex(),
         );
         assert!(!empty_err.to_string().contains("Hint:"));
     }

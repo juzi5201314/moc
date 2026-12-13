@@ -101,22 +101,21 @@ pub(super) fn rg_translate(
         }
     }
     let mut files = operands(&toks);
-    let mut literal = shape.literal;
-    let pattern = if !shape.patterns.is_empty() {
-        combine_patterns(std::mem::take(&mut shape.patterns), &mut literal)
-    } else {
-        if files.is_empty() {
-            return None;
-        }
-        files.remove(0).value.clone()?
-    };
-    let case = match shape.case {
-        Some(case) => Some(case),
-        None if shape.smart && !pattern.chars().any(|c| c.is_uppercase()) => Some(false),
-        None => None,
-    };
+    if shape.patterns.is_empty() {
+        shape.patterns.push(files.first()?.value.clone()?);
+        files.remove(0);
+    }
+    if shape.case.is_none()
+        && shape.smart
+        && !shape
+            .patterns
+            .iter()
+            .any(|p| p.contains(char::is_uppercase))
+    {
+        shape.case = Some(false);
+    }
     let paths = search_roots(&files, input, downstream, scope)?;
-    grep_suggestions(&pattern, &paths, shape, case, literal).map(|s| (Kind::Grep, s))
+    grep_suggestions(&paths, shape).map(|s| (Kind::Grep, s))
 }
 
 /// `grep`/`egrep`/`fgrep`：目录操作数需要 -r；BRE 需要转 Rust 正则。
@@ -185,26 +184,15 @@ pub(super) fn grep_translate(
         }
     }
     let mut files = operands(&toks);
-    let mut literal = shape.literal;
-    let pattern = if !shape.patterns.is_empty() {
-        if bre && !literal {
-            for pattern in &mut shape.patterns {
-                *pattern = bre_to_regex(pattern);
-            }
+    if shape.patterns.is_empty() {
+        shape.patterns.push(files.first()?.value.clone()?);
+        files.remove(0);
+    }
+    if bre && !shape.literal {
+        for pattern in &mut shape.patterns {
+            *pattern = bre_to_regex(pattern);
         }
-        combine_patterns(std::mem::take(&mut shape.patterns), &mut literal)
-    } else {
-        if files.is_empty() {
-            return None;
-        }
-        let pattern = files.remove(0).value.clone()?;
-        // BRE → Rust 正则（grep 且无 -E/-F/-P；egrep 已是 -E）。
-        if bre && !literal {
-            bre_to_regex(&pattern)
-        } else {
-            pattern
-        }
-    };
+    }
     let paths = if recursive {
         shape.gitignore = Some(false);
         shape.hidden = Some(true);
@@ -232,8 +220,7 @@ pub(super) fn grep_translate(
         }
         paths
     };
-    let case = shape.case;
-    grep_suggestions(&pattern, &paths, shape, case, literal)
+    grep_suggestions(&paths, shape)
 }
 
 /// 搜索根的归一化：有路径操作数逐个解析；无路径时用归一化输入、
@@ -264,23 +251,30 @@ pub(super) fn search_roots(
 }
 
 /// 用与建议相同的 case/word/fixed_strings 设置编译 pattern，编译不过不翻译。
-pub(super) fn grep_suggestions(
-    pattern: &str,
-    paths: &[Option<String>],
-    shape: GrepShape,
-    case: Option<bool>,
-    literal: bool,
-) -> Option<Vec<Suggestion>> {
+fn grep_suggestions(paths: &[Option<String>], mut shape: GrepShape) -> Option<Vec<Suggestion>> {
+    // 多个 -F -e 直接交给字面量匹配器，只有正则分支才需要组合。
+    if !shape.literal && shape.patterns.len() > 1 {
+        let combined = shape
+            .patterns
+            .iter()
+            .map(|p| format!("(?:{p})"))
+            .collect::<Vec<_>>()
+            .join("|");
+        shape.patterns = vec![combined];
+    }
+    if shape.patterns.iter().any(String::is_empty) {
+        return None;
+    }
     grep_regex::RegexMatcherBuilder::new()
-        .case_insensitive(case == Some(false))
-        .fixed_strings(literal)
+        .case_insensitive(shape.case == Some(false))
+        .fixed_strings(shape.literal)
         .word(shape.word)
-        .build(pattern)
+        .build_many(&shape.patterns)
         .ok()?;
     let mut out = Vec::new();
     for path in paths {
         let mut args = Map::new();
-        if let Some(case) = case {
+        if let Some(case) = shape.case {
             args.insert("case".into(), case.into());
         }
         if let Some(after) = shape.after {
@@ -301,13 +295,17 @@ pub(super) fn grep_suggestions(
         if let Some(hidden) = shape.hidden {
             args.insert("hidden".into(), hidden.into());
         }
-        if literal {
+        if shape.literal && shape.patterns.len() == 1 {
             args.insert("literal".into(), true.into());
         }
         if let Some(path) = path {
             args.insert("path".into(), path.clone().into());
         }
-        args.insert("pattern".into(), pattern.into());
+        if let [pattern] = shape.patterns.as_slice() {
+            args.insert("pattern".into(), pattern.clone().into());
+        } else {
+            args.insert("literals".into(), shape.patterns.clone().into());
+        }
         if shape.word {
             args.insert("word".into(), true.into());
         }
@@ -318,40 +316,6 @@ pub(super) fn grep_suggestions(
         });
     }
     Some(out)
-}
-
-/// 多个 -e pattern 拼成 `(?:a)|(?:b)`；literal 时先转义再拼并去掉 literal。
-pub(super) fn combine_patterns(patterns: Vec<String>, literal: &mut bool) -> String {
-    if patterns.len() == 1 {
-        return patterns.into_iter().next().unwrap_or_default();
-    }
-    let escape = *literal;
-    *literal = false;
-    patterns
-        .iter()
-        .map(|pattern| {
-            format!(
-                "(?:{})",
-                if escape {
-                    regex_escape(pattern)
-                } else {
-                    pattern.clone()
-                }
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("|")
-}
-
-pub(super) fn regex_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if "\\.^$|?*+()[]{}".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// grep BRE → Rust 正则：字符类 `[...]` 外部将 `\(` `\)` `\{` `\}` `\|` `\+` `\?`

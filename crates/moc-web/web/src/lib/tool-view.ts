@@ -996,6 +996,10 @@ function strings(args: Record<string, unknown>, key: string): string[] {
     : [];
 }
 
+export function grepTarget(args: Record<string, unknown>): string {
+  return str(args, "pattern") || strings(args, "literals").join(" ");
+}
+
 function count(n: number, singular: string, plural: string): string {
   return `${n} ${n === 1 ? singular : plural}`;
 }
@@ -1081,7 +1085,7 @@ export function toolHeadline(tool: ToolBlock): Headline {
     }
     if (tool.name === "grep" && hasParsedArgs) {
       return {
-        target: str(parsedArgs, "pattern") || target,
+        target: grepTarget(parsedArgs) || target,
         scope: str(parsedArgs, "path") || undefined,
       };
     }
@@ -1121,7 +1125,7 @@ export function toolHeadline(tool: ToolBlock): Headline {
     }
     case "grep":
       return {
-        target: str(args, "pattern"),
+        target: grepTarget(args),
         scope: str(args, "path") || undefined,
         stat: result !== undefined && !failed ? grepTotalText(tool, result) : undefined,
       };
@@ -2041,7 +2045,7 @@ export function toolGroupSummary(name: string, tools: readonly ToolBlock[]): Gro
     case "grep": {
       const patterns = uniqueNonEmpty(
         tools.map(
-          (tool) => str(parseArgs(tool.arguments), "pattern").trim() || toolHeadline(tool).target,
+          (tool) => grepTarget(parseArgs(tool.arguments)).trim() || toolHeadline(tool).target,
         ),
       );
       let stat: string | undefined;

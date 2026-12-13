@@ -145,6 +145,10 @@ fn grep_family_translations() {
             &["grep {\"glob\":[\"*.rs\"],\"literal\":true,\"pattern\":\"a.b(\"}"],
         ),
         (
+            "rg -F -e 'fn(' -e 'obj{' src",
+            &[r#"grep {"literals":["fn(","obj{"],"path":"src"}"#],
+        ),
+        (
             "rg -l TODO src tests",
             &[
                 "grep {\"files_only\":true,\"path\":\"src\",\"pattern\":\"TODO\"}",
