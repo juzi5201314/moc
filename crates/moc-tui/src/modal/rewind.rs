@@ -17,6 +17,10 @@ impl RewindState {
             .map(|entry| (entry, false))
             .chain(future.into_iter().map(|entry| (entry, true)))
         {
+            // 带来源前缀的投影行不是主日志里的独立回退点，随所属交接一起恢复。
+            if moc_shared::model::is_projected_id(&entry.id) {
+                continue;
+            }
             // `!!` 命令、代理消息与运行时提醒都不是人类提问，不作为回退边界。
             if entry.bash.is_some() || entry.agent.is_some() || entry.reminder.is_some() {
                 continue;

@@ -198,12 +198,23 @@ pub(super) async fn resource_list(
 pub(super) async fn resource_read(
     core: &Core,
     ctx: RequestContext,
-    params: ResourceReadParams,
+    mut params: ResourceReadParams,
 ) -> Result<ResourceReadResult, RpcError> {
+    let uri = params.uri.clone();
+    if let Some(key) = uri
+        .strip_prefix("artifact://jobs/")
+        .and_then(|file| file.strip_suffix(".log"))
+        && let Some((session, id)) = core
+            .inner
+            .job_source(&params.session_id, &ctx.client().frontend, key)
+            .await
+    {
+        params.session_id = session;
+        params.uri = format!("artifact://jobs/{id}.log");
+    }
     let (record, cwd, skills) = core.resource_context(&ctx, &params.session_id).await?;
     let tools = core.resource_tools(&ctx, &record, &params.uri).await?;
     let sessions = core.inner.sessions.clone();
-    let uri = params.uri.clone();
     tokio::task::spawn_blocking(move || {
         let context = crate::resources::ResourceContext {
             session_id: &params.session_id,

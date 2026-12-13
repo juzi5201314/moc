@@ -53,6 +53,7 @@ export function providerOf(id: string): string {
 }
 
 export function modelName(id: string): string {
+  if (parseFusion(id)) return "Fusion";
   const index = id.indexOf("/");
   return index > 0 ? id.slice(index + 1) : id;
 }

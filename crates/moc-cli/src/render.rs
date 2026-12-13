@@ -92,11 +92,7 @@ impl Renderer {
                     )
                 );
             }
-            SessionUpdate::FusionWait { agent_id, .. } => {
-                if let Some(id) = agent_id {
-                    let _ = writeln!(out, "{}", t!("cli.render.fusion_wait", id = id));
-                }
-            }
+            SessionUpdate::FusionWait { .. } => {}
             SessionUpdate::ToolProgress { .. } => {}
             SessionUpdate::ToolBatchStarted { .. } => {}
             SessionUpdate::McpConnecting { servers, .. } if !servers.is_empty() => {
@@ -107,9 +103,9 @@ impl Renderer {
                 );
             }
             SessionUpdate::McpConnecting { .. } => {}
-            SessionUpdate::GenerationStarted { .. } => state.calls.clear(),
+            SessionUpdate::PromptStarted { .. } => state.calls.clear(),
+            SessionUpdate::GenerationStarted { .. } => {}
             SessionUpdate::GenerationRetry { message, .. } => {
-                state.calls.clear();
                 let _ = writeln!(out, "{}", t!("cli.render.retry", message = message));
             }
             SessionUpdate::GuardNotice {
@@ -360,7 +356,14 @@ impl Renderer {
                 );
             }
             SessionUpdate::ModelChanged { model } => {
-                let _ = writeln!(out, "{}", t!("cli.render.model", model = model));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    t!(
+                        "cli.render.model",
+                        model = moc_shared::model::conversation_label(&model)
+                    )
+                );
             }
             SessionUpdate::PermissionChanged { permission } => {
                 let _ = writeln!(
@@ -376,7 +379,13 @@ impl Renderer {
                 let _ = writeln!(
                     out,
                     "{}",
-                    t!("cli.render.permission_wait", id = tool_call_id)
+                    t!(
+                        "cli.render.permission_wait",
+                        id = state
+                            .calls
+                            .get(&tool_call_id)
+                            .map_or(tool_call_id.as_str(), |call| call.name.as_str())
+                    )
                 );
             }
             SessionUpdate::GoalChanged { goal } => {
@@ -404,7 +413,6 @@ impl Renderer {
                 }
             }
             SessionUpdate::PermissionResolved { .. }
-            | SessionUpdate::PromptStarted { .. }
             | SessionUpdate::SteeringApplied { .. }
             | SessionUpdate::PromptRewound { .. }
             | SessionUpdate::LockChanged { .. }

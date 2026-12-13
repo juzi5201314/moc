@@ -320,6 +320,22 @@ impl Default for ScriptPreview {
 }
 
 impl ScriptPreview {
+    /// 与实时预览使用同一套语法识别，避免把注释、命令正文里的工具名当成实际调用。
+    pub(crate) fn calls_matching(code: &str, matches: impl Fn(&str) -> bool) -> bool {
+        let mut parser = Self::default();
+        for ch in code.chars() {
+            parser.push_char(ch);
+            // 只关心调用名，不保留参数或历史调用，也不受界面预览条数上限影响。
+            if let Some(call) = parser.calls.pop() {
+                if matches(&call.name) {
+                    return true;
+                }
+                parser.active = None;
+            }
+        }
+        false
+    }
+
     pub(super) fn push_char(&mut self, c: char) {
         match std::mem::replace(&mut self.lex, LexState::Code) {
             LexState::Code => self.lex_code(c),

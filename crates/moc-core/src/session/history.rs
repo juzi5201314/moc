@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod fusion;
 mod preview;
 mod result_stat;
 mod work;
@@ -35,15 +36,17 @@ const MAX_PAGE_ENTRIES: usize = 128;
 
 /// 锁内 O(1) 冻结的分页引用快照：只克隆 `Arc` 句柄与小元数据，展开、截断与序列化全在锁外执行。
 pub(crate) struct FrozenPageRefs {
-    session: SessionInfo,
+    pub(crate) session: SessionInfo,
+    has_fusion: bool,
+    anchors: Arc<Vec<(usize, String)>>,
     /// 仅当本实例未持有写租约时探测磁盘锁文件，避免将自身持锁投影为外部只读锁。
     lock_file: Option<PathBuf>,
-    transcript: Arc<Vec<Arc<TranscriptEntry>>>,
+    pub(crate) transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     turns: Arc<Vec<TurnMark>>,
     transcript_positions: Arc<HashMap<String, usize>>,
     transcript_ids_unique: bool,
     plans: Arc<Vec<PlanInfo>>,
-    child_calls: Arc<Vec<TranscriptChildCall>>,
+    pub(crate) child_calls: Arc<Vec<TranscriptChildCall>>,
     child_calls_by_parent: Arc<HashMap<String, Vec<usize>>>,
     todos: Vec<TodoPhase>,
     goal: Option<GoalSnapshot>,
@@ -104,6 +107,8 @@ pub(crate) fn freeze_page_refs(
     };
     FrozenPageRefs {
         session: state.session_info(),
+        has_fusion: state.has_fusion,
+        anchors: Arc::clone(&state.fusion_anchors),
         lock_file: record
             .lease
             .lock()
@@ -248,6 +253,7 @@ pub(crate) fn build_load_page_result(
             }
             truncated
         };
+        fusion::bind_result(&mut projected);
         let mut size = serialized_bytes(&projected).saturating_add(1);
         let children = if full_messages {
             let ids = entry.message.content.tool_call_ids().collect();
@@ -492,25 +498,54 @@ impl SessionTable {
         session_id: &str,
         options: LoadPageOptions,
     ) -> Result<SessionLoadPageResult, CoreError> {
+        self.load_page_for(session_id, options, false).await
+    }
+
+    pub(crate) async fn load_page_for(
+        &self,
+        session_id: &str,
+        options: LoadPageOptions,
+        unified: bool,
+    ) -> Result<SessionLoadPageResult, CoreError> {
         let record = self.get(session_id).await?;
         let frozen = {
             let state = record.state.lock().await;
             freeze_page_refs(&record, &state, session_id, false)
+        };
+        let frozen = if unified {
+            frozen.display(self, None).await?
+        } else {
+            frozen
         };
         tokio::task::spawn_blocking(move || build_load_page_result(frozen, options))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))?
     }
 
+    #[cfg(test)]
     pub(crate) async fn history_view(
         &self,
         session_id: &str,
         target: HistoryViewTarget,
     ) -> Result<HistoryView, CoreError> {
+        self.history_view_for(session_id, target, false).await
+    }
+
+    pub(crate) async fn history_view_for(
+        &self,
+        session_id: &str,
+        target: HistoryViewTarget,
+        unified: bool,
+    ) -> Result<HistoryView, CoreError> {
         let record = self.get(session_id).await?;
         let frozen = {
             let state = record.state.lock().await;
             freeze_page_refs(&record, &state, session_id, false)
+        };
+        let frozen = if unified {
+            frozen.display(self, None).await?
+        } else {
+            frozen
         };
         tokio::task::spawn_blocking(move || preview::view(&frozen, target))
             .await

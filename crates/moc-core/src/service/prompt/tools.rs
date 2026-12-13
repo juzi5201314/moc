@@ -3,7 +3,7 @@ use crate::{
     service::CoreInner,
     tools::{ToolControl, ToolCtx, ToolOutcome, ToolOutput},
 };
-use futures_util::{FutureExt, future::BoxFuture};
+use futures_util::FutureExt;
 use moc_llm::{ContentPart, FinishReason, Message, Role};
 use moc_protocol::{
     RpcError, RpcErrorCode,
@@ -11,7 +11,6 @@ use moc_protocol::{
 };
 use serde_json::Value;
 use std::{panic::AssertUnwindSafe, time::Instant};
-type PendingTool<'a> = BoxFuture<'a, (usize, Result<CommittedTool, CoreError>)>;
 
 /// 一个已经持久化的工具步骤。
 ///

@@ -99,3 +99,254 @@ fn malformed_write_arguments_surface_the_tool_error() {
         outside_workspace_targets(&root, "edit", &serde_json::json!({"files":[]})).unwrap_err();
     assert_eq!(error.code, "E_BAD_PAYLOAD");
 }
+
+struct ParallelTestTool {
+    name: &'static str,
+    b_entered: std::sync::Arc<tokio::sync::Notify>,
+    start_b_lock: std::sync::Arc<tokio::sync::Notify>,
+    contend: bool,
+}
+
+impl crate::tools::Tool for ParallelTestTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "parallel test tool"
+    }
+
+    fn tier(&self) -> crate::tools::Tier {
+        crate::tools::Tier::Read
+    }
+
+    fn origin(&self) -> crate::tools::ToolOrigin {
+        crate::tools::ToolOrigin::Plugin
+    }
+
+    fn permitted_in(
+        &self,
+        _engine: moc_protocol::SessionEngine,
+        _mode: crate::service::mode::Mode,
+    ) -> bool {
+        true
+    }
+
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
+    fn def(&self) -> moc_llm::ToolDef {
+        moc_llm::ToolDef {
+            name: self.name.to_owned(),
+            description: Some("parallel test tool".into()),
+            parameters: serde_json::json!({ "type": "object", "properties": {} }),
+            strict: Some(false),
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a ToolCtx,
+        _args: Value,
+    ) -> futures_util::future::BoxFuture<'a, Result<ToolOutcome, crate::tools::ToolError>> {
+        Box::pin(async move {
+            if self.contend {
+                self.b_entered.notify_one();
+                self.start_b_lock.notified().await;
+                let _guard = ctx.state.lock().await;
+                Ok(ToolOutcome::success("contended"))
+            } else {
+                self.b_entered.notified().await;
+                Ok(ToolOutcome::success("fast"))
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
+    use crate::service::{
+        Core, CoreConfig,
+        operation::{ClientCapabilitySnapshot, OperationContext},
+        prompt::guard::PromptGuard,
+    };
+    use crate::session::{SessionCommitEvent, entries::SessionOrigin};
+    use crate::tools::{ToolScope, catalog::ToolCatalog};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let cwd = root.path().join("workspace");
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[session]\ndir = {:?}\n", sessions.to_string_lossy()),
+    )
+    .unwrap();
+
+    let core = Core::new(CoreConfig {
+        home,
+        cwd: cwd.clone(),
+        user_home: Some(root.path().join("userhome")),
+        overlays: Vec::new(),
+        session_dir: None,
+        client: moc_llm::Client::new(),
+        ptc_worker: None,
+    })
+    .unwrap();
+    let info = core
+        .inner
+        .sessions
+        .create(
+            &cwd,
+            "local",
+            moc_protocol::SessionEngine::Standard,
+            moc_protocol::SessionPermission::Full,
+            None,
+            SessionOrigin::default(),
+            false,
+        )
+        .await
+        .unwrap();
+    let record = core.inner.sessions.get(&info.id).await.unwrap();
+    core.inner
+        .sessions
+        .ensure_write_lease(&info.id, &record, "test")
+        .await
+        .unwrap();
+
+    // 复现单任务 FuturesUnordered + tokio FIFO Mutex 许可饥饿死锁：
+    // fast_commit 落盘触发 commit_hook 时，先唤醒 contend_state 再由外部任务短暂持锁，
+    // 让 contend_state 排在 finish_committed_tool 之前等待 record.state。
+    let b_entered = Arc::new(tokio::sync::Notify::new());
+    let start_b_lock = Arc::new(tokio::sync::Notify::new());
+    let hooked = Arc::new(AtomicBool::new(false));
+    {
+        let start_b_lock = Arc::clone(&start_b_lock);
+        let state = Arc::clone(&record.state);
+        let hooked = Arc::clone(&hooked);
+        core.inner
+            .sessions
+            .set_commit_hook(Arc::new(move |_sid, _state, event| {
+                if matches!(event, SessionCommitEvent::Appended(_))
+                    && !hooked.swap(true, Ordering::AcqRel)
+                {
+                    start_b_lock.notify_one();
+                    let state = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let guard = state.lock().await;
+                        for _ in 0..8 {
+                            tokio::task::yield_now().await;
+                        }
+                        drop(guard);
+                    });
+                }
+            }));
+    }
+
+    let tool_b: Arc<dyn crate::tools::Tool> = Arc::new(ParallelTestTool {
+        name: "test_contend_state",
+        b_entered: Arc::clone(&b_entered),
+        start_b_lock: Arc::clone(&start_b_lock),
+        contend: true,
+    });
+    let tool_a: Arc<dyn crate::tools::Tool> = Arc::new(ParallelTestTool {
+        name: "test_fast_commit",
+        b_entered: Arc::clone(&b_entered),
+        start_b_lock: Arc::clone(&start_b_lock),
+        contend: false,
+    });
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mcp = moc_mcp::McpManager::new(Vec::new(), cancel.child_token());
+    let catalog = Arc::new(
+        ToolCatalog::new(
+            &core.inner.tools,
+            &moc_mcp::McpSnapshot::default(),
+            Arc::clone(&mcp),
+            vec![tool_b, tool_a],
+            ToolScope::top(),
+        )
+        .unwrap(),
+    );
+    let runtime = core.inner.runtime(&info.id).await;
+    let guard = PromptGuard::new(cancel.child_token(), None);
+    let op = OperationContext::new(
+        "op_test".into(),
+        info.id.clone(),
+        cancel.clone(),
+        ClientCapabilitySnapshot::default(),
+        core.inner.session_hub(&info.id),
+    );
+    let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let tool_ctx = ToolCtx {
+        session_id: info.id.clone(),
+        prompt_id: "p_1".into(),
+        cwd,
+        paths: record.paths.clone(),
+        config: core.config_snapshot(),
+        state: Arc::clone(&record.state),
+        anchors: Arc::clone(&runtime.anchors),
+        op,
+        cancel,
+        guard,
+        sessions: Arc::clone(&core.inner.sessions),
+        core: Arc::clone(&core.inner),
+        catalog,
+        engine: moc_protocol::SessionEngine::Standard,
+        mode: crate::service::mode::Mode::Default,
+        permission: moc_protocol::SessionPermission::Full,
+        allow_agents: false,
+        subagent: false,
+        user_initiated: true,
+        goal_round: None,
+        tool_policy: None,
+        nested: false,
+        jobs: Arc::clone(&runtime.jobs),
+        mcp,
+        skills: Arc::new(crate::skills::SkillIndex::default()),
+        plugins,
+        model: "local".into(),
+        accepts_image: false,
+        tool_call_id: String::new(),
+        loaded_skills: Arc::clone(&runtime.loaded_skills),
+        sandbox_support: core.inner.sandbox_support.clone(),
+        sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+        call_grants: crate::sandbox::SandboxGrants::default(),
+        sandbox_scratch: runtime.sandbox_scratch.clone(),
+    };
+    let calls = vec![
+        super::super::ReplayCall {
+            call: moc_llm::ToolCall {
+                id: "call_b".into(),
+                name: "test_contend_state".into(),
+                arguments: "{}".into(),
+            },
+            resume_sidekick: None,
+        },
+        super::super::ReplayCall {
+            call: moc_llm::ToolCall {
+                id: "call_a".into(),
+                name: "test_fast_commit".into(),
+                arguments: "{}".into(),
+            },
+            resume_sidekick: None,
+        },
+    ];
+
+    let batch = tokio::time::timeout(
+        Duration::from_secs(2),
+        execute_tool_batch(&core.inner, &tool_ctx, &record, &calls),
+    )
+    .await
+    .expect("并行工具批次不得在 tokio FIFO Mutex 上自锁")
+    .unwrap();
+    assert!(!batch.control_end);
+    assert_eq!(record.state.lock().await.tool_calls_since_todo, 2);
+}

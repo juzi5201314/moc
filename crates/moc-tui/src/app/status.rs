@@ -155,7 +155,7 @@ impl App {
     pub fn model_display(&self) -> String {
         self.session.as_ref().map_or_else(
             || "idle".to_owned(),
-            |session| model_selector_label(&session.model),
+            |session| model_selector_label(moc_shared::model::conversation_label(&session.model)),
         )
     }
 }

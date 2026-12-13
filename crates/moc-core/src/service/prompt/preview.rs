@@ -2,6 +2,10 @@
 mod json;
 mod script;
 
+pub(crate) fn script_calls(code: &str, matches: impl Fn(&str) -> bool) -> bool {
+    script::ScriptPreview::calls_matching(code, matches)
+}
+
 use crate::service::operation::OperationContext;
 use json::JsonPreview;
 use moc_llm::StreamEvent;

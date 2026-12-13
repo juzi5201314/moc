@@ -61,7 +61,7 @@ pub(super) fn print_sessions(sessions: &[SessionInfo]) {
             "{}\t{}\t{}\t{}\t{}\t{}",
             session.id,
             state_label(session),
-            session.model,
+            moc_shared::model::conversation_label(&session.model),
             session.permission.as_str(),
             session.title,
             session.cwd

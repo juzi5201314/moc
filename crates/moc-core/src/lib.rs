@@ -21,6 +21,7 @@ mod concurrency;
 pub mod config;
 pub use moc_shared::error;
 pub mod fs;
+mod fusion_view;
 pub(crate) mod goal;
 pub mod hashline;
 pub use moc_shared::i18n;

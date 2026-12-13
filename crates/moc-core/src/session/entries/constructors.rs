@@ -390,6 +390,12 @@ impl Entry {
                 result,
                 changes,
             },
+            EntryPayload::FusionAnchor { lead_entry_id } => Self::FusionAnchor {
+                id,
+                parent_id,
+                at_ms,
+                lead_entry_id,
+            },
             EntryPayload::FusionPending { agent_id } => Self::FusionPending {
                 id,
                 parent_id,
@@ -435,6 +441,7 @@ impl Entry {
             | Self::GoalChange { id, .. }
             | Self::SwarmCommit { id, .. }
             | Self::AgentYield { id, .. }
+            | Self::FusionAnchor { id, .. }
             | Self::FusionPending { id, .. }
             | Self::SessionSuspend { id, .. } => id,
         }
@@ -465,6 +472,7 @@ impl Entry {
             | Self::GoalChange { parent_id, .. }
             | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
+            | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::SessionSuspend { parent_id, .. } => parent_id.as_deref(),
         }
@@ -496,6 +504,7 @@ impl Entry {
             | Self::GoalChange { parent_id, .. }
             | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
+            | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::SessionSuspend { parent_id, .. } => *parent_id = Some(parent),
         }
@@ -525,6 +534,7 @@ impl Entry {
             | Self::GoalChange { at_ms, .. }
             | Self::SwarmCommit { at_ms, .. }
             | Self::AgentYield { at_ms, .. }
+            | Self::FusionAnchor { at_ms, .. }
             | Self::FusionPending { at_ms, .. }
             | Self::SessionSuspend { at_ms, .. } => *at_ms,
         }

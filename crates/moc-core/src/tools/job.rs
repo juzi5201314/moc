@@ -36,10 +36,14 @@ pub(crate) type ForegroundResult = Result<ProcessExit, ToolError>;
 #[derive(Clone)]
 struct Announce {
     events: Arc<crate::service::events::SessionEventHub>,
+    tool_display: Option<Arc<crate::service::events::SessionEventHub>>,
 }
 
 impl Announce {
     async fn send(&self, update: SessionUpdate) {
+        if let Some(display) = &self.tool_display {
+            display.relay_tool(self.events.session_id(), &update);
+        }
         self.events.publish(None, update);
     }
 }

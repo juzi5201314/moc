@@ -117,6 +117,7 @@ it("Fusion 对照两侧能力与单价，失效组合不能直接应用", async 
     },
   ];
   const view = render(<ModelPicker sessionId="mobile-picker" />);
+  expect(view.container.querySelector("button")?.textContent).toBe("Fusion");
   const detail = within(view.getAllByRole("dialog")[1]);
   expect(detail.getByText(/in \$2 · out \$10/)).toBeTruthy();
   expect(detail.getByText(/in \$0.2 · out \$1/)).toBeTruthy();

@@ -1523,6 +1523,7 @@ suspended_wait_notice = { zh = "等待中的子代理因上游故障已挂起并
 paused_notice = { zh = "会话及活跃后台任务已休眠保存进度；随时使用 `/retry` 接续执行", en = "Session and active background work hibernated with progress preserved; use `/retry` anytime to continue" }
 escalated_suspend_notice = { zh = "上游限流或故障持续超过自动恢复窗口，子代理已暂停并保留全部进度；排查上游或额度后使用 `/retry` 恢复", en = "Upstream rate limiting or failure exceeded the automatic recovery window; subagents paused with all progress preserved — use `/retry` once upstream is healthy" }
 resumed_background_summary = { zh = "已恢复 %{agents} 个挂起的子代理", en = "Resumed %{agents} suspended subagents" }
+resumed_work = { zh = "已恢复挂起的工作", en = "Resumed pending work" }
 archived_actor_no_prompt = { zh = "该旧版编排角色只保留历史，不能重新执行。", en = "This archived orchestration actor is available for history only and cannot run again." }
 
 frontmatter_invalid = { zh = "SKILL.md frontmatter 无效：%{detail}", en = "Invalid SKILL.md frontmatter: %{detail}" }

@@ -328,8 +328,7 @@ pub(super) fn apply_update_and_refresh(
             }
     );
     // 用量只在这些事件后变化：一次提示（含工具轮次）结束，或压缩本身花掉一次调用；
-    // 非阻塞的 sidekick/子代理到达终态（完成/停止/失败/空闲）时同样刷新——
-    // 它们的用量记在后代会话上，不等下一次提示。
+    // 普通子代理的用量在终态时刷新；Fusion 则在统一提示收尾后按整个会话汇总。
     let usage_changed = matches!(
         &update,
         SessionUpdate::PromptFinished { .. } | SessionUpdate::ContextCompacted { .. }
@@ -461,7 +460,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             app.register_tool_batch(batch_id, calls.into_iter().map(|call| call.tool_call_id));
         }
         SessionUpdate::McpConnecting { servers, .. } => app.mcp_connecting = servers,
-        SessionUpdate::FusionWait { agent_id, .. } => app.fusion_wait = agent_id,
+        SessionUpdate::FusionWait { .. } => {}
         SessionUpdate::GenerationStarted { .. } => {
             // 新一轮尝试开始：重试倒数便签定稿回 core 原文。
             app.finish_retry_wait();
@@ -572,7 +571,9 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             arguments,
             prompt_id: _,
         } => {
-            app.commit_generation();
+            if !moc_shared::model::is_projected_id(&tool_call_id) {
+                app.commit_generation();
+            }
             app.start_tool_block(ToolCallStart {
                 id: tool_call_id,
                 name,
@@ -822,8 +823,8 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 app.prompt_started_at = Some(std::time::Instant::now());
             }
         }
+        SessionUpdate::AssistantResponseCommitted { .. } => app.commit_generation(),
         SessionUpdate::OperationFinished { .. }
-        | SessionUpdate::AssistantResponseCommitted { .. }
         | SessionUpdate::HistoryReset { .. }
         | SessionUpdate::InteractionRequested { .. }
         | SessionUpdate::InteractionResolved { .. }

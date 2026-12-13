@@ -65,6 +65,7 @@ fn push_entry(
     work: Option<HistoryWork>,
     remaining: usize,
 ) -> Option<usize> {
+    super::fusion::bind_result(&mut entry);
     let omitted = project_entry(&mut entry);
     let changes = project_diff(&mut entry);
     let groups = child_groups(frozen, &entry, seen);
@@ -531,9 +532,11 @@ pub(super) fn view(
                     .then(|| u32::try_from(next).expect("工作段偏移可编码为游标")),
             }
         }
-        HistoryViewTarget::Entry { id } => HistoryView::Entry {
-            entry: entry(frozen, &id)?.clone(),
-        },
+        HistoryViewTarget::Entry { id } => {
+            let mut row = entry(frozen, &id)?.clone();
+            super::fusion::bind_result(&mut row);
+            HistoryView::Entry { entry: row }
+        }
         HistoryViewTarget::EntryDiff { id } => HistoryView::Diff {
             diff: entry(frozen, &id)?
                 .tool

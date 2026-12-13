@@ -16,6 +16,7 @@ pub(crate) mod guard;
 mod input;
 pub(super) mod persistent;
 mod preview;
+pub(crate) use preview::script_calls;
 mod reminders;
 pub(crate) mod request;
 mod stream;
@@ -130,13 +131,19 @@ pub(crate) async fn run_retry(
                     prompt_id: Some(prompt_id.clone()),
                     started_at_ms,
                 });
+                let visible = resumed_agents
+                    .iter()
+                    .filter(|agent| crate::fusion_view::visible_agent(agent))
+                    .count()
+                    + resumed_swarm;
                 op_ctx.emit(moc_protocol::methods::SessionUpdate::GuardNotice {
                     prompt_id: prompt_id.clone(),
-                    message: moc_i18n::t!(
-                        "core.err.resumed_background_summary",
-                        agents = resumed_agents.len() + resumed_swarm
-                    )
-                    .into_owned(),
+                    message: if visible == 0 {
+                        moc_i18n::t!("core.err.resumed_work").into_owned()
+                    } else {
+                        moc_i18n::t!("core.err.resumed_background_summary", agents = visible)
+                            .into_owned()
+                    },
                     terminal: true,
                     transient: false,
                 });

@@ -30,7 +30,6 @@ use moc_protocol::methods::{
     SessionSnapshot, SessionUnloadParams, SessionUnlockParams, SessionUpdate,
 };
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -195,6 +194,16 @@ pub(super) async fn session_load(
         )
         .await
         .map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .display_load(
+            &mut result,
+            &ctx.client().frontend,
+            params.max_entries,
+            params.omit_auxiliary,
+        )
+        .await
+        .map_err(to_rpc)?;
     result.session.permission = core.inner.effective_permission(result.session.permission);
     if result.goal.is_some() {
         result.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
@@ -210,13 +219,13 @@ pub(super) async fn session_load(
 
 pub(super) async fn session_load_page(
     core: &Core,
-    _ctx: RequestContext,
+    ctx: RequestContext,
     params: SessionLoadPageParams,
 ) -> Result<SessionLoadPageResult, RpcError> {
     let mut result = core
         .inner
         .sessions
-        .load_pages_with_options(
+        .load_page_for(
             &params.session_id,
             crate::session::LoadPageOptions {
                 before_entry_id: params.before_entry_id,
@@ -227,6 +236,7 @@ pub(super) async fn session_load_page(
                 full_messages: params.full_messages,
                 chat_preview: params.chat_preview,
             },
+            crate::fusion_view::unified(&ctx.client().frontend),
         )
         .await
         .map_err(to_rpc)?;
@@ -270,6 +280,16 @@ pub(super) async fn session_rewind(
         .rewind_with_limit(
             &params.session_id,
             &entry_id,
+            params.max_entries,
+            params.omit_auxiliary,
+        )
+        .await
+        .map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .display_load(
+            &mut loaded,
+            &ctx.client().frontend,
             params.max_entries,
             params.omit_auxiliary,
         )
@@ -329,17 +349,15 @@ pub(super) async fn session_attach(
     }
 
     // 锁外采集不与 transcript 严格绑定的辅态（jobs / agents / skills_compact）。
-    let jobs = runtime.jobs.list();
-    let mut job_outputs = BTreeMap::new();
-    for job in &jobs {
-        if job.status.is_terminal() {
-            continue;
-        }
-        if let Ok((_info, text, _path)) = runtime.jobs.output(&job.job_id, 200) {
-            job_outputs.insert(job.job_id.clone(), text);
-        }
-    }
-    let agents = crate::agents::list_agents_only(&core.inner, &params.session_id)
+    let unified = crate::fusion_view::unified(&ctx.client().frontend);
+    let moc_protocol::JobListResult {
+        jobs,
+        outputs: job_outputs,
+    } = core
+        .inner
+        .visible_jobs(&params.session_id, unified, Some(200))
+        .await;
+    let mut agents = crate::agents::list_agents_only(&core.inner, &params.session_id)
         .await
         .unwrap_or_default();
     let skills_compact = core.inner.skills_compact.lock().clone();
@@ -367,6 +385,8 @@ pub(super) async fn session_attach(
             ctx.connection_id(),
             effective_mode,
             ctx.updates(),
+            unified,
+            &agents,
             Some(info.title.clone()),
             Some(info.updated_at_ms),
             pending_plans,
@@ -401,6 +421,16 @@ pub(super) async fn session_attach(
     };
 
     let page_result = if let Some(refs) = frozen_page_refs {
+        let refs = if unified {
+            refs.display(&core.inner.sessions, Some(&agents))
+                .await
+                .map_err(|error| {
+                    hub.detach(ctx.connection_id(), &frozen_hub.subscription_id);
+                    to_rpc(error)
+                })?
+        } else {
+            refs
+        };
         let options = crate::session::LoadPageOptions {
             before_entry_id: None,
             max_entries: params.max_entries.unwrap_or(64),
@@ -453,9 +483,11 @@ pub(super) async fn session_attach(
     let recoverable = if frozen_hub.active_operation.is_none() && !session_info.is_subagent() {
         let (prompt_suspended, goal_paused, last_suspend_reason, crash_prompt) =
             prompt_state_for_recovery;
-        let (suspended_agents, first_agent_reason) =
-            crate::agents::count_recoverable_descendants(&core.inner, &params.session_id).await;
+        let (suspended_agents, partner_suspended, first_agent_reason) =
+            crate::agents::count_recoverable_descendants(&core.inner, &params.session_id, unified)
+                .await;
         let suspended_agents = suspended_agents.saturating_add(swarm_recovery);
+        let prompt_suspended = prompt_suspended || partner_suspended;
         if prompt_suspended || suspended_agents > 0 || goal_paused {
             let reason = last_suspend_reason
                 .or_else(|| {
@@ -476,6 +508,9 @@ pub(super) async fn session_attach(
         None
     };
 
+    if unified {
+        agents.retain(crate::fusion_view::visible_agent);
+    }
     let snapshot = SessionSnapshot {
         session: session_info,
         read_only,
@@ -623,6 +658,16 @@ pub(super) async fn session_reask(
             )
             .await
             .map_err(to_rpc)?;
+        inner
+            .sessions
+            .display_load(
+                &mut loaded,
+                &op.capabilities.frontend,
+                params.max_entries,
+                params.omit_auxiliary,
+            )
+            .await
+            .map_err(to_rpc)?;
         loaded.session.lock = None;
         loaded.session.permission = inner.effective_permission(loaded.session.permission);
         if loaded.goal.is_some() {
@@ -712,6 +757,16 @@ pub(super) async fn session_redo(
         .redo_with_limit(
             &params.session_id,
             &entry_id,
+            params.max_entries,
+            params.omit_auxiliary,
+        )
+        .await
+        .map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .display_load(
+            &mut loaded,
+            &ctx.client().frontend,
             params.max_entries,
             params.omit_auxiliary,
         )

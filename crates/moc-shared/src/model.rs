@@ -10,6 +10,27 @@ use serde::Deserialize;
 /// Fusion 组合选择器的规范前缀。
 pub const FUSION_PREFIX: &str = "fusion:";
 
+/// 日常对话只显示组合名；配置和用量明细继续使用完整选择器。
+pub fn conversation_label(selector: &str) -> &str {
+    if selector.starts_with(FUSION_PREFIX) {
+        "Fusion"
+    } else {
+        selector
+    }
+}
+
+/// 对话视图中的投影项用独立命名空间；它们不属于当前生成，不能作为主日志回退点。
+/// Web 的 transcript-model 同样用此前缀识别并行工具。
+const PROJECTED: &str = "work/";
+
+pub fn projected_id(scope: &str, id: &str) -> String {
+    format!("{PROJECTED}{scope}/{id}")
+}
+
+pub fn is_projected_id(id: &str) -> bool {
+    id.starts_with(PROJECTED)
+}
+
 /// 先匹配完整 ID，再去掉思考等级；模型名本身可以包含冒号。
 pub fn selected_model<'a>(models: &'a [ModelInfo], selector: &str) -> Option<&'a ModelInfo> {
     let base = selector.rsplit_once(':').map(|(id, _)| id);

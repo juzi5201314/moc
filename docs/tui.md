@@ -85,7 +85,7 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
 
 依赖已关闭特性的命令不会出现在自动补全中，在 `/help` 中会标明「特性已禁用」。
 
-在 `/model` 的 Fusion 详情中分别选 Lead 和 Sidekick，核对供应商、上下文窗口与每百万 token 输入／输出单价。自动收回时状态栏显示「等待 Sidekick 交付」。有搭档调用时，`/usage` 在模型明细之外列出两侧估价，未配置完整价格的一侧显示 `—`。详见 [Fusion](fusion.md)。
+在 `/model` 的 Fusion 详情中分别选 Lead 和 Sidekick，核对供应商、上下文窗口与每百万 token 输入／输出单价。状态栏只显示 `Fusion`，工具操作并入主对话，搭档不列入子代理面板。有搭档调用时，`/usage` 列出两侧估价，未配置完整价格的一侧显示 `—`。详见 [Fusion](fusion.md)。
 
 ### 上游故障后的子代理恢复
 

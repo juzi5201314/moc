@@ -1,24 +1,35 @@
 use super::CommittedTool;
-use super::PendingTool;
 use super::ToolBatchResult;
 use super::commit_outcome;
 use super::note_protocol_fault;
 use super::run_step;
+use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::flush_plugin_notices;
 use crate::service::to_rpc;
 use crate::tools::ToolCtx;
 use crate::tools::ToolOutcome;
-use futures_util::StreamExt;
-use futures_util::stream::FuturesUnordered;
 use moc_llm::ContentPart;
 use moc_llm::Message;
 use moc_llm::Role;
 use moc_protocol::RpcError;
+use moc_protocol::RpcErrorCode;
 use moc_protocol::methods::SessionUpdate;
 use moc_protocol::methods::ToolStatus;
 use std::sync::Arc;
 use std::time::Instant;
+
+fn unpack_joined(
+    joined: Result<(usize, Result<CommittedTool, CoreError>), tokio::task::JoinError>,
+) -> Result<(usize, CommittedTool), RpcError> {
+    let (done, committed) = joined.map_err(|error| {
+        RpcError::new(
+            RpcErrorCode::InternalError.code(),
+            format!("Tool task failed: {error}"),
+        )
+    })?;
+    Ok((done, committed.map_err(to_rpc)?))
+}
 
 async fn finish_committed_tool(
     inner: &CoreInner,
@@ -83,6 +94,7 @@ pub(in super::super) async fn execute_tool_batch(
     let config = &tool_ctx.config;
     let parallel_limit = config.tools.max_concurrent_calls;
     debug_assert!(parallel_limit > 0);
+    debug_assert!(std::ptr::eq(inner, Arc::as_ptr(&tool_ctx.core)));
     let session_id = tool_ctx.session_id.as_str();
     let prompt_id = tool_ctx.prompt_id.as_str();
     let mut observations = Vec::with_capacity(calls.len());
@@ -104,7 +116,13 @@ pub(in super::super) async fn execute_tool_batch(
     // 批次里先完成的工具不再等待后续慢工具结束。
     let mut finished = vec![false; calls.len()];
     let mut started = vec![false; calls.len()];
-    let mut pending: FuturesUnordered<PendingTool<'_>> = FuturesUnordered::new();
+    // 每个并行工具在独立 Tokio 任务中推进：主循环等待 `finish_committed_tool` 等锁时，
+    // 其他并发工具仍会继续被调度，不会把 tokio FIFO Mutex 许可卡死在未轮询的 future 上。
+    let mut pending = tokio::task::JoinSet::new();
+    let batch_cancel = tool_ctx.cancel.child_token();
+    let mut parallel_ctx = tool_ctx.clone();
+    parallel_ctx.cancel = batch_cancel.clone();
+    parallel_ctx.op = tool_ctx.op.with_cancel(batch_cancel.clone());
     let mut stop_reason = None;
     let mut end_prompt = false;
     let mut suspend_prompt = false;
@@ -120,8 +138,8 @@ pub(in super::super) async fn execute_tool_batch(
                 .is_some_and(|tool| tool.parallel_safe());
 
         if !parallel {
-            while let Some((done, committed)) = pending.next().await {
-                let committed = committed.map_err(to_rpc)?;
+            while let Some(joined) = pending.join_next().await {
+                let (done, committed) = unpack_joined(joined)?;
                 note_protocol_fault(&mut stop_reason, &committed);
                 finished[done] = true;
                 finish_committed_tool(
@@ -135,6 +153,12 @@ pub(in super::super) async fn execute_tool_batch(
                     &mut end_prompt,
                 )
                 .await?;
+                if stop_reason.is_some() {
+                    batch_cancel.cancel();
+                }
+            }
+            if stop_reason.is_some() {
+                break 'calls;
             }
         }
         started[index] = true;
@@ -150,13 +174,16 @@ pub(in super::super) async fn execute_tool_batch(
         });
         let start = Instant::now();
         if parallel {
-            pending.push(Box::pin(async move {
-                (index, run_step(inner, tool_ctx, call, None, start).await)
-            }));
+            let ctx = parallel_ctx.clone();
+            let call = call.clone();
+            pending.spawn(async move {
+                let committed = run_step(&ctx.core, &ctx, &call, None, start).await;
+                (index, committed)
+            });
             if pending.len() == parallel_limit
-                && let Some((done, committed)) = pending.next().await
+                && let Some(joined) = pending.join_next().await
             {
-                let committed = committed.map_err(to_rpc)?;
+                let (done, committed) = unpack_joined(joined)?;
                 note_protocol_fault(&mut stop_reason, &committed);
                 finished[done] = true;
                 finish_committed_tool(
@@ -170,6 +197,10 @@ pub(in super::super) async fn execute_tool_batch(
                     &mut end_prompt,
                 )
                 .await?;
+                if stop_reason.is_some() {
+                    batch_cancel.cancel();
+                    break 'calls;
+                }
             }
         } else {
             let committed = run_step(inner, tool_ctx, call, resume_sidekick, start)
@@ -195,22 +226,27 @@ pub(in super::super) async fn execute_tool_batch(
         }
     }
 
-    if stop_reason.is_none() {
-        while let Some((done, committed)) = pending.next().await {
-            let committed = committed.map_err(to_rpc)?;
-            note_protocol_fault(&mut stop_reason, &committed);
-            finished[done] = true;
-            finish_committed_tool(
-                inner,
-                tool_ctx,
-                session_id,
-                prompt_id,
-                &calls[done].call,
-                committed,
-                &mut observations,
-                &mut end_prompt,
-            )
-            .await?;
+    if stop_reason.is_some() {
+        batch_cancel.cancel();
+    }
+    // 已派发的并行任务可能已在持久化结果，必须等待其完整收尾，不能丢弃后由下方循环重复补写。
+    while let Some(joined) = pending.join_next().await {
+        let (done, committed) = unpack_joined(joined)?;
+        note_protocol_fault(&mut stop_reason, &committed);
+        finished[done] = true;
+        finish_committed_tool(
+            inner,
+            tool_ctx,
+            session_id,
+            prompt_id,
+            &calls[done].call,
+            committed,
+            &mut observations,
+            &mut end_prompt,
+        )
+        .await?;
+        if stop_reason.is_some() {
+            batch_cancel.cancel();
         }
     }
 

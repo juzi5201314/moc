@@ -517,16 +517,31 @@ describe("entriesToBlocks", () => {
 });
 
 describe("applyUpdate", () => {
-  it("Fusion 自动等待可被新消息打断，下一轮不残留等待状态", () => {
+  it("内部等待不建块；并行操作不会替主响应提交草稿，重试时保留真实操作", () => {
     const view = createView(INFO);
     const start = { type: "fusion_wait", prompt_id: "p", agent_id: "child" } as const;
-    applyUpdate(view, start);
-    expect(view.live?.fusionWait).toBe("child");
-    applyUpdate(view, { ...start, agent_id: null });
-    expect(view.live?.fusionWait).toBeUndefined();
-    applyUpdate(view, start);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "fusion:a+b", at_ms: 0 });
     applyUpdate(view, { type: "generation_started", prompt_id: "p" });
-    expect(view.live?.fusionWait).toBeUndefined();
+    applyUpdate(view, start);
+    applyUpdate(view, { ...start, agent_id: null });
+    expect(view.blocks).toHaveLength(0);
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p",
+      delta: { type: "text", delta: "尚未提交" },
+    });
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p",
+      tool_call_id: "work/ses_1/call",
+      name: "read",
+      arguments: '{"path":"test.txt"}',
+    });
+    applyUpdate(view, start);
+    applyUpdate(view, { type: "generation_retry", prompt_id: "p", message: "重试中" });
+    applyUpdate(view, { type: "generation_started", prompt_id: "p" });
+    expect(view.blocks).toMatchObject([{ kind: "tool", name: "read", status: "running" }]);
+    expect(JSON.stringify(view.live)).not.toContain("child");
   });
   it("工具执行后请求重试，取消、成功和耗尽失败均保留已提交正文与思考且不重复", () => {
     const cases: [boolean, "error" | "tool" | "cancel" | "success"][] = [

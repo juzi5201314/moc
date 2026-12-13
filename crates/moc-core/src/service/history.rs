@@ -215,7 +215,11 @@ pub(super) async fn handle(
             let part = core
                 .inner
                 .sessions
-                .history_view(&session_id, target)
+                .history_view_for(
+                    &session_id,
+                    target,
+                    crate::fusion_view::unified(&ctx.client().frontend),
+                )
                 .await
                 .map_err(super::errors::to_rpc)?;
             send(core, &ctx, slot, part, |payload| {

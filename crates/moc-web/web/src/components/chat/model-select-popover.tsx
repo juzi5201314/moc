@@ -960,13 +960,8 @@ export function ModelPicker({ sessionId, disabled }: { sessionId: string; disabl
           aria-label={t("mp.pick")}
         >
           <span className="max-w-[180px] truncate">{label}</span>
-          {fusion ? (
-            <span className="max-w-[140px] truncate text-text-tertiary">
-              · {shortName(fusion.lead, models)} + {shortName(fusion.sidekick, models)}
-            </span>
-          ) : (
-            parsed.level &&
-            parsed.level !== "off" && <span className="text-text-tertiary">· {parsed.level}</span>
+          {!fusion && parsed.level && parsed.level !== "off" && (
+            <span className="text-text-tertiary">· {parsed.level}</span>
           )}
         </button>
       </PopoverTrigger>

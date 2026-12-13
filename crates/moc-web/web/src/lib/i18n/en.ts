@@ -176,7 +176,6 @@ export const en: Record<MsgKey, string> = {
   "th.image_attachment": "Image",
   "th.replying": "Replying",
   "th.mcp_connecting": "Connecting MCP: {servers}",
-  "th.fusion_wait": "Waiting for Sidekick",
   "planst.draft": "Drafting",
   "planst.submitted": "Pending review",
   "planst.revised": "Awaiting revision",

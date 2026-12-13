@@ -1,7 +1,9 @@
 //! 用户侧 Markdown 导出：不调用模型，不改变会话，不导出思考和系统提示。
 
 use super::{CoreInner, to_rpc};
-use crate::{CoreError, session::state::SessionState};
+use crate::CoreError;
+#[cfg(test)]
+use crate::session::state::SessionState;
 use moc_i18n::t;
 use moc_llm::{ContentPart, Role};
 use moc_protocol::{RpcError, SessionExportParams, SessionExportResult};
@@ -28,14 +30,21 @@ async fn run_with_download_limit(
     {
         return Err(super::errors::invalid_params(t!("core.export.path_empty")));
     }
-    let entries = inner
+    let record = inner
         .sessions
-        .read_entries(&params.session_id)
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    let frozen = {
+        let state = record.state.lock().await;
+        crate::session::SessionTable::freeze_page_refs(&record, &state, &params.session_id, false)
+    };
+    let state = frozen
+        .display(&inner.sessions, None)
         .await
         .map_err(to_rpc)?;
     tokio::task::spawn_blocking(move || {
-        let state = SessionState::from_entries(entries)?;
-        let content = render(&state);
+        let content = render_history(&state.session, &state.transcript, &state.child_calls);
         let cwd = Path::new(&state.session.cwd);
         let path = if let Some(path) = params.path {
             let path = std::path::absolute(cwd.join(path))?;
@@ -102,36 +111,50 @@ fn write_new(path: &Path, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn render(state: &SessionState) -> String {
-    let info = &state.session;
+    render_history(&state.session, &state.transcript, &state.child_calls)
+}
+
+fn render_history(
+    info: &moc_protocol::SessionInfo,
+    transcript: &[std::sync::Arc<moc_protocol::TranscriptEntry>],
+    child_calls: &[moc_protocol::TranscriptChildCall],
+) -> String {
     let mut out = format!("# {}\n\n", info.title.replace(['\n', '\r'], " "));
     let _ = writeln!(
         out,
         "{}: {}\n\n{}: {}\n\n{}: {}\n",
         t!("core.export.model"),
-        info.model,
+        moc_shared::model::conversation_label(&info.model),
         t!("core.export.session"),
         info.id,
         t!("core.export.created"),
         info.created_at_ms
     );
-    let results: HashMap<_, _> = state
-        .transcript
+    let results: HashMap<_, _> = transcript
         .iter()
-        .flat_map(|entry| entry.message.tool_results())
-        .map(|result| (result.tool_call_id.as_str(), result.content.as_str()))
+        .flat_map(|entry| {
+            entry.message.tool_results().map(|result| {
+                let id = entry
+                    .tool
+                    .as_ref()
+                    .map_or(&result.tool_call_id, |tool| &tool.tool_call_id);
+                (id.as_str(), result.content.as_str())
+            })
+        })
         .collect();
     let mut children: HashMap<&str, Vec<_>> = HashMap::new();
-    for child in state.child_calls.iter() {
+    for child in child_calls {
         children
             .entry(&child.parent_tool_call_id)
             .or_default()
             .push(child);
     }
-    if state.transcript.is_empty() {
+    if transcript.is_empty() {
         let _ = writeln!(out, "{}\n", t!("core.export.empty"));
     }
-    for entry in state.transcript.iter() {
+    for entry in transcript {
         let message = &entry.message;
         if let Some(command) = &entry.bash {
             let prefix = if command.exclude_from_context {

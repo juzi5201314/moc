@@ -255,10 +255,8 @@ export function formatToolFocus(tool: ToolBlock): string | null {
       const agentId = str(args, "agent_id");
       return agentId ? `Stopping ${agentId}` : "Stopping agent";
     }
-    case "sidekick": {
-      const msg = firstNonEmptyLine(str(args, "message"));
-      return msg ? `Sidekick: ${clip(msg, 64)}` : "Running sidekick";
-    }
+    case "sidekick":
+      return t("th.working");
     case "yield":
       return "Delivering final report";
     case "skill": {
@@ -360,15 +358,12 @@ function findActiveWork(blocks: readonly Block[]): { id: string; text: string } 
 
 /**
  * 推导当前活跃段的实时标题。
- * 优先级：Fusion 收回 → MCP 握手 → 正在输出正文 → 活跃工具 → 活跃思考 → 默认 `Working`。
+ * 优先级：MCP 握手 → 正在输出正文 → 活跃工具 → 活跃思考 → 默认 `Working`。
  */
 export function resolveLiveFocus(
   blocks: readonly Block[],
-  options: { fusionWait?: string; mcpConnecting?: readonly string[]; replying?: boolean } = {},
+  options: { mcpConnecting?: readonly string[]; replying?: boolean } = {},
 ): LiveFocus {
-  if (options.fusionWait) {
-    return { text: t("th.fusion_wait"), mode: "discrete", key: `fusion:${options.fusionWait}` };
-  }
   if (options.mcpConnecting && options.mcpConnecting.length > 0) {
     const servers = options.mcpConnecting.join(", ");
     return {

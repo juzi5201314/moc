@@ -323,8 +323,6 @@ pub struct App {
     pub retry_wait: Option<RetryWait>,
     /// 本次提示正在等首次握手的 MCP server；生成开始或提示收尾时清空。
     pub mcp_connecting: Vec<String>,
-    /// Lead 等待后台 Sidekick 交付；显式等待走工具进度。
-    pub fusion_wait: Option<String>,
     /// 已确认的持续推理截止时间，按本地时间展示。
     pub persistent_deadline: Option<String>,
     /// 当前工作区的实时 MCP 状态快照；空闲时用于状态栏慢/失败预警及 `/mcp` 展示。
@@ -667,7 +665,6 @@ impl App {
             compaction_progress: None,
             retry_wait: None,
             mcp_connecting: Vec::new(),
-            fusion_wait: None,
             persistent_deadline: None,
             mcp_status: None,
             thinking_started_at: None,

@@ -43,6 +43,8 @@ pub(crate) struct OperationContext {
     pub cancel: CancellationToken,
     pub capabilities: ClientCapabilitySnapshot,
     pub events: Arc<SessionEventHub>,
+    /// 仅 Fusion 搭档的真实工具活动投影到主会话，普通子代理不挂载。
+    pub(crate) tool_display: Option<Arc<SessionEventHub>>,
     pub interaction_observer: Option<UnboundedSender<(bool, Instant)>>,
 }
 
@@ -60,12 +62,16 @@ impl OperationContext {
             cancel,
             capabilities,
             events,
+            tool_display: None,
             interaction_observer: None,
         }
     }
 
     /// 同步向本会话事件中心发布事件；绝不因前端断连失败。
     pub(crate) fn emit(&self, update: SessionUpdate) -> u64 {
+        if let Some(parent) = &self.tool_display {
+            parent.relay_tool(&self.session_id, &update);
+        }
         self.events.publish(Some(self.operation_id.clone()), update)
     }
 

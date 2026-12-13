@@ -1356,7 +1356,6 @@ running = { zh = "Running", en = "Running" }
 thinking = { zh = "Thinking", en = "Thinking" }
 responding = { zh = "Responding", en = "Responding" }
 mcp_connecting = { zh = "Connecting MCP: %{servers}", en = "Connecting MCP: %{servers}" }
-fusion_wait = { zh = "等待 Sidekick 交付", en = "Waiting for Sidekick" }
 mcp_slow = { zh = "MCP connecting: %{servers} (%{secs}s)", en = "MCP connecting: %{servers} (%{secs}s)" }
 mcp_unhealthy = { zh = "⚠ MCP 异常：%{servers}", en = "⚠ MCP issue: %{servers}" }
 mcp_config_error = { zh = "⚠ MCP 配置错误", en = "⚠ MCP config error" }

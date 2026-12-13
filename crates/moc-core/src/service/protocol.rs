@@ -291,6 +291,7 @@ impl AgentService for Core {
             &self.inner,
             &params.session_id,
             moc_protocol::methods::SuspendReasonKind::UserPaused,
+            crate::fusion_view::unified(&ctx.client().frontend),
         )
         .await
         .map_err(to_rpc)
@@ -430,12 +431,16 @@ impl AgentService for Core {
 
     async fn agent_list(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         params: AgentListParams,
     ) -> Result<AgentListResult, RpcError> {
-        crate::agents::list(&self.inner, params.session_id)
+        let mut result = crate::agents::list(&self.inner, params.session_id)
             .await
-            .map_err(to_rpc)
+            .map_err(to_rpc)?;
+        if crate::fusion_view::unified(&ctx.client().frontend) {
+            result.agents.retain(crate::fusion_view::visible_agent);
+        }
+        Ok(result)
     }
 
     async fn agent_message(
@@ -519,37 +524,33 @@ impl AgentService for Core {
 
     async fn job_list(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         params: JobListParams,
     ) -> Result<JobListResult, RpcError> {
-        let runtime = self.inner.runtime(&params.session_id).await;
-        let jobs = runtime.jobs.list();
-        let mut outputs = std::collections::BTreeMap::new();
-        if let Some(lines) = params.tail_lines {
-            for job in &jobs {
-                if job.status.is_terminal() {
-                    continue;
-                }
-                if let Ok((_info, text, _path)) = runtime.jobs.output(&job.job_id, lines.min(2000))
-                {
-                    outputs.insert(job.job_id.clone(), text);
-                }
-            }
-        }
-        Ok(JobListResult { jobs, outputs })
+        Ok(self
+            .inner
+            .visible_jobs(
+                &params.session_id,
+                crate::fusion_view::unified(&ctx.client().frontend),
+                params.tail_lines,
+            )
+            .await)
     }
 
     async fn job_output(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         params: JobOutputParams,
     ) -> Result<JobOutputResult, RpcError> {
-        let runtime = self.inner.runtime(&params.session_id).await;
+        let (jobs, id, source) = self
+            .inner
+            .job_target(&params.session_id, &ctx.client().frontend, &params.job_id)
+            .await;
         let lines = params.tail_lines.unwrap_or(200).min(2000);
-        let (job, text, _path) = runtime
-            .jobs
-            .output(&params.job_id, lines)
-            .map_err(job_error)?;
+        let (mut job, text, _path) = jobs.output(id, lines).map_err(job_error)?;
+        if let Some(source) = source {
+            crate::fusion_view::jobs::project_job(&source, &mut job);
+        }
         Ok(JobOutputResult { job, text })
     }
 
@@ -560,12 +561,14 @@ impl AgentService for Core {
     ) -> Result<JobResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        let runtime = self.inner.runtime(&params.session_id).await;
-        let job = runtime
-            .jobs
-            .kill_by_user(&params.job_id)
-            .await
-            .map_err(job_error)?;
+        let (jobs, id, source) = self
+            .inner
+            .job_target(&params.session_id, &ctx.client().frontend, &params.job_id)
+            .await;
+        let mut job = jobs.kill_by_user(id).await.map_err(job_error)?;
+        if let Some(source) = source {
+            crate::fusion_view::jobs::project_job(&source, &mut job);
+        }
         Ok(JobResult { job })
     }
 
@@ -576,12 +579,14 @@ impl AgentService for Core {
     ) -> Result<JobResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        let runtime = self.inner.runtime(&params.session_id).await;
-        let job = runtime
-            .jobs
-            .background_by_user(&params.job_id)
-            .await
-            .map_err(job_error)?;
+        let (jobs, id, source) = self
+            .inner
+            .job_target(&params.session_id, &ctx.client().frontend, &params.job_id)
+            .await;
+        let mut job = jobs.background_by_user(id).await.map_err(job_error)?;
+        if let Some(source) = source {
+            crate::fusion_view::jobs::project_job(&source, &mut job);
+        }
         Ok(JobResult { job })
     }
 

@@ -187,6 +187,37 @@ pub(super) fn activate(
             None => record.try_prompt_lock()?,
         };
         let swarm = record.state.lock().await.swarm_member().is_some();
+        let partner =
+            super::roles::is_sidekick(record.state.lock().await.session.agent_preset.as_deref());
+        let tool_display = if partner {
+            let hub = inner.session_hub(&parent_id);
+            hub.register_partner(&agent_id);
+            if !retry {
+                // 只记录委派所在的消息 ID。搭档复用时，撤回其中一轮不会让旧操作串入新分支。
+                let parent = inner.sessions.get(&parent_id).await?;
+                let lead_entry_id = parent
+                    .state
+                    .lock()
+                    .await
+                    .transcript
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.message.role == moc_llm::Role::Assistant)
+                    .map(|entry| entry.id.clone());
+                if let Some(lead_entry_id) = lead_entry_id {
+                    inner
+                        .sessions
+                        .append(
+                            &agent_id,
+                            crate::session::entries::EntryPayload::FusionAnchor { lead_entry_id },
+                        )
+                        .await?;
+                }
+            }
+            Some(hub)
+        } else {
+            None
+        };
         {
             let mut registry = inner.agents.lock().await;
             let runtime = registry
@@ -214,13 +245,14 @@ pub(super) fn activate(
             },
         );
         let child_hub = inner.session_hub(&agent_id);
-        let child_op = OperationContext::new(
+        let mut child_op = OperationContext::new(
             op_guard.operation_id.clone(),
             agent_id.clone(),
             cancel.clone(),
             capabilities.clone(),
             child_hub,
         );
+        child_op.tool_display = tool_display;
         let task_inner = Arc::clone(&inner);
         let mut tasks = inner.agent_tasks.lock().await;
         // 回收已完成的任务和输出，免得 JoinSet 随会话时间无限增长。
@@ -605,7 +637,7 @@ async fn finish(
     }
 }
 
-/// 保存完整展示结果并推送卡片；模型接收独立截断的报告和文件清单预览。
+/// 原始协议保留完整结果，统一对话视图只展示真实操作。
 async fn deliver_result(
     inner: &CoreInner,
     parent_id: &str,
@@ -646,7 +678,7 @@ async fn deliver_result(
             },
         )
         .await?;
-    // 异步 Fusion 完整交付走专用收回路径；保留人类可见的结果卡，不再塞一份截断预览。
+    // 异步 Fusion 交付走专用收回路径，不再给模型塞一份截断预览。
     {
         let mut state = parent.state.lock().await;
         if state.pending_sidekick.as_deref() != Some(agent_id) {
@@ -915,9 +947,10 @@ pub(crate) async fn resume_suspended_descendants(
 pub(crate) async fn count_recoverable_descendants(
     inner: &CoreInner,
     root_id: &str,
-) -> (u32, Option<moc_protocol::methods::SuspendReasonKind>) {
+    unified: bool,
+) -> (u32, bool, Option<moc_protocol::methods::SuspendReasonKind>) {
     let Ok(sessions) = inner.sessions.known_summaries().await else {
-        return (0, None);
+        return (0, false, None);
     };
     let registry_state: std::collections::HashMap<
         String,
@@ -977,6 +1010,7 @@ pub(crate) async fn count_recoverable_descendants(
     }
 
     let mut count = 0u32;
+    let mut partner_suspended = false;
     let mut first_reason = None;
     let mut pending = vec![root_id.to_owned()];
     while let Some(parent_id) = pending.pop() {
@@ -989,7 +1023,11 @@ pub(crate) async fn count_recoverable_descendants(
                 continue;
             }
             if status == AgentStatus::Suspended && !auto_recovering {
-                count = count.saturating_add(1);
+                if unified && super::roles::is_sidekick(session.agent_preset.as_deref()) {
+                    partner_suspended = true;
+                } else {
+                    count = count.saturating_add(1);
+                }
                 if first_reason.is_none() {
                     first_reason = reason;
                 }
@@ -998,5 +1036,5 @@ pub(crate) async fn count_recoverable_descendants(
             }
         }
     }
-    (count, first_reason)
+    (count, partner_suspended, first_reason)
 }

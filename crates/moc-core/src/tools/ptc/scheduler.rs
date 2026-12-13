@@ -9,15 +9,12 @@ use crate::{
     session::entries::EntryPayload,
     tools::{ToolControl, ToolCtx, ToolOutcome},
 };
-use futures_util::{
-    future::BoxFuture,
-    stream::{FuturesUnordered, StreamExt},
-};
 use moc_protocol::{SessionUpdate, ToolStatus, methods::session::TranscriptChildCall};
 use moc_ptc_protocol::wire::*;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
+    sync::Arc,
     time::Instant,
 };
 
@@ -27,7 +24,6 @@ type Completion = (
     Option<ToolOutcome>,
     Option<(u128, bool, bool)>,
 );
-type Work<'a> = BoxFuture<'a, Completion>;
 
 /// 只扣除用户提问/授权等待的并集；普通工具等待仍受整次 execute 期限约束。
 struct ExecutionClock {
@@ -275,7 +271,7 @@ pub(super) async fn run(
     mut guest: Guest,
     deadline: tokio::time::Instant,
 ) -> ToolOutcome {
-    let journal = super::replay::Journal::new(ctx).await;
+    let journal = Arc::new(super::replay::Journal::new(ctx).await);
     let mut child = ctx.clone();
     child.cancel = ctx.cancel.child_token();
     let (interactions, events) = tokio::sync::mpsc::unbounded_channel();
@@ -291,7 +287,9 @@ pub(super) async fn run(
     };
     let config = &ctx.config.tools.ptc;
     let mut queue = VecDeque::<HostRequest>::new();
-    let mut active = FuturesUnordered::<Work<'_>>::new();
+    // 每个活动宿主调用在独立 Tokio 任务中推进：主循环等待 guest.step 或收尾排空 queue 时，
+    // 不会让未轮询的 future 占住 tokio FIFO Mutex（如 record.state）许可导致自锁。
+    let mut active = tokio::task::JoinSet::<Completion>::new();
     // 未完成调用的 ID 是稀疏的，数量受 max_pending_calls 限制；结果交付后立即删除。
     let mut pending = BTreeMap::<u32, usize>::new();
     let mut pending_bytes = 0usize;
@@ -333,7 +331,7 @@ pub(super) async fn run(
             if pending.len() >= config.max_pending_calls
                 || size > config.max_output_bytes.saturating_sub(pending_bytes)
             {
-                active.push(Box::pin(async move {
+                active.spawn(async move {
                     (
                         request.id,
                         Err(error(
@@ -343,7 +341,7 @@ pub(super) async fn run(
                         None,
                         None,
                     )
-                }));
+                });
             } else {
                 pending.insert(request.id, size);
                 pending_bytes += size;
@@ -381,7 +379,9 @@ pub(super) async fn run(
                 break;
             }
             let request = queue.pop_front().expect("队列非空");
-            active.push(Box::pin(perform_recorded(&child, &journal, request)));
+            let task_ctx = child.clone();
+            let task_journal = Arc::clone(&journal);
+            active.spawn(async move { perform_recorded(&task_ctx, &task_journal, request).await });
             if !safe {
                 break;
             }
@@ -398,7 +398,13 @@ pub(super) async fn run(
                     Ok(_) => ToolOutcome::failure("E_PTC_PROTOCOL", "unexpected execution step while waiting for host calls"),
                     Err(error) => error.into_outcome(),
                 }),
-                completed = active.next() => Ok(completed.expect("活动队列非空")),
+                completed = active.join_next() => match completed.expect("活动队列非空") {
+                    Ok(completion) => Ok(completion),
+                    Err(error) => Err(ToolOutcome::failure(
+                        "E_TOOL_PANIC",
+                        format!("nested host call task failed: {error}"),
+                    )),
+                },
             }
         }, &ctx.cancel).await;
         let completed = match completed {
@@ -459,10 +465,16 @@ pub(super) async fn run(
             images.append(&mut tool.images);
         }
     }
-    while let Some((_, _, tool, _)) = active.next().await {
-        if let Some(mut tool) = tool {
-            recorded_tools = true;
-            images.append(&mut tool.images);
+    while let Some(joined) = active.join_next().await {
+        match joined {
+            Ok((_, _, Some(mut tool), _)) => {
+                recorded_tools = true;
+                images.append(&mut tool.images);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "等待 PTC 活动子调用收尾失败");
+            }
         }
     }
     guest.shutdown().await;

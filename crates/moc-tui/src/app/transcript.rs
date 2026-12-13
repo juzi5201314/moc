@@ -595,7 +595,6 @@ impl App {
 
     pub fn start_generation(&mut self) {
         self.mcp_connecting.clear();
-        self.fusion_wait = None;
         self.resolve_tool_previews(Vec::new());
         // 新一轮生成开始：上一响应若没有正文/工具收尾，思考块在这里定稿。
         self.finish_thinking();
@@ -610,13 +609,18 @@ impl App {
     pub fn discard_generation(&mut self) {
         self.resolve_tool_previews(Vec::new());
         if let Some(start) = self.generation_start.take() {
-            // 结果已独立落盘，不属于这次失败的模型生成；只扫描并移除临时尾部。
+            // 并行工具与结果已独立落盘；本次请求失败只撤回尚未提交的生成。
             self.blocks
                 .extract_if(start.., |entry| {
-                    !matches!(entry.block, Block::AgentResult { .. })
+                    !matches!(entry.block, Block::AgentResult { .. } | Block::Tool(_))
                 })
                 .for_each(drop);
             self.tool_indices.retain(|_, index| *index < start);
+            for (index, entry) in self.blocks.iter().enumerate().skip(start) {
+                if let Block::Tool(tool) = &entry.block {
+                    self.tool_indices.insert(tool.id.clone(), index);
+                }
+            }
             self.view_gen = self.view_gen.wrapping_add(1);
         }
         self.thinking_started_at = None;

@@ -142,6 +142,7 @@ impl JobManager {
             attached,
             announce: Announce {
                 events: Arc::clone(&ctx.op.events),
+                tool_display: ctx.op.tool_display.clone(),
             },
             log: spec.log.clone(),
             read_cursor: 0,

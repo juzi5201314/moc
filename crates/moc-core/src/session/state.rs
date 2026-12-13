@@ -113,7 +113,6 @@ pub(crate) struct SessionMetadata {
     pub swarm: Option<crate::swarm::Role>,
 }
 
-
 /// 上游实测上下文锚点：来自最近一次有效主对话响应，可从日志无损恢复并支持 `shake` 影子扣减。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextAnchor {
@@ -158,6 +157,10 @@ pub struct SessionState {
     pub(super) title_entry_id: Option<String>,
     pub entries: Arc<Vec<super::stored::StoredEntry>>,
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
+    /// 切回单模型后，旧的 Fusion 操作仍需按同一展示规则回放。
+    pub(super) has_fusion: bool,
+    /// 仅搭档会话有值：(搭档 transcript 起点，主会话交接消息 ID)。
+    pub(super) fusion_anchors: Arc<Vec<(usize, String)>>,
     /// 轮次起点随 transcript 回放、追加和回退重建，组内工具结果重排不改变轮次边界。
     pub(super) history_turns: Arc<Vec<super::history::TurnMark>>,
     transcript_log_indices: Arc<Vec<usize>>,
@@ -337,6 +340,8 @@ impl SessionState {
             title_entry_id: None,
             entries: Arc::new(Vec::with_capacity(entries.len())),
             transcript: Arc::new(Vec::new()),
+            has_fusion: crate::config::model::is_fusion_selector(model),
+            fusion_anchors: Arc::default(),
             history_turns: Arc::new(Vec::new()),
             transcript_log_indices: Arc::new(Vec::new()),
             transcript_positions: Arc::new(std::collections::HashMap::new()),
@@ -643,6 +648,8 @@ impl SessionState {
                 // 只换 sidekick 不应重置它。
                 if !crate::config::model::is_fusion_selector(model) {
                     self.pending_sidekick = None;
+                } else {
+                    self.has_fusion = true;
                 }
                 let lead_changed = crate::config::model::request_selector(&self.model)
                     != crate::config::model::request_selector(model);
@@ -842,6 +849,10 @@ impl SessionState {
                     result: result.clone(),
                     changes: changes.clone(),
                 });
+            }
+            Entry::FusionAnchor { lead_entry_id, .. } => {
+                Arc::make_mut(&mut self.fusion_anchors)
+                    .push((self.transcript.len(), lead_entry_id.clone()));
             }
             Entry::FusionPending { agent_id, .. } => {
                 if let Some(id) = agent_id {

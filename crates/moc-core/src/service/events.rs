@@ -113,6 +113,7 @@ impl SubscriberQueue {
 }
 
 struct SubscriberEntry {
+    unified: bool,
     connection_id: u64,
     mode: SessionAttachMode,
     queue: Arc<SubscriberQueue>,
@@ -152,6 +153,10 @@ struct StatusFingerprint {
 struct HubState {
     epoch: u64,
     seq: u64,
+    /// 一份源事件序列用于快照内部排序；两种视图各自连续编号，不把有意隐藏的事件误报为掉包。
+    raw_seq: u64,
+    chat_seq: u64,
+    display: crate::fusion_view::Display,
     active_operation: Option<LiveOperationSnapshot>,
     last_outcome: Option<OperationOutcomeSummary>,
     btw_turns: VecDeque<BtwTurnSnapshot>,
@@ -184,6 +189,9 @@ impl SessionEventHub {
             state: Mutex::new(HubState {
                 epoch,
                 seq: 0,
+                raw_seq: 0,
+                chat_seq: 0,
+                display: Default::default(),
                 active_operation: None,
                 last_outcome: None,
                 btw_turns: VecDeque::new(),
@@ -213,6 +221,8 @@ impl SessionEventHub {
         connection_id: u64,
         mode: SessionAttachMode,
         sink: UpdateSink,
+        unified: bool,
+        agents: &[moc_protocol::methods::AgentInfo],
         title: Option<String>,
         updated_at_ms: Option<u64>,
         pending_plans: u32,
@@ -232,10 +242,22 @@ impl SessionEventHub {
             guard.persisted_finish_reason = last_finish_reason;
         }
         let epoch = guard.epoch;
-        let seq = guard.seq;
+        for agent in agents {
+            guard.display.roster.register(agent);
+        }
+        let seq = if unified {
+            guard.chat_seq
+        } else {
+            guard.raw_seq
+        };
+        let mut active_operation = guard.active_operation.clone();
+        if let Some(op) = &mut active_operation {
+            guard.display.snapshot(op, unified);
+        }
         guard.subscribers.insert(
             subscription_id.clone(),
             SubscriberEntry {
+                unified,
                 connection_id,
                 mode,
                 queue: Arc::clone(&queue),
@@ -247,10 +269,18 @@ impl SessionEventHub {
             subscription_id,
             epoch,
             seq,
-            active_operation: guard.active_operation.clone(),
+            active_operation,
             last_outcome: guard.last_outcome.clone(),
             btw_turns: guard.btw_turns.iter().cloned().collect(),
-            pending_interactions: guard.pending_interactions.clone(),
+            pending_interactions: {
+                let mut pending = guard.pending_interactions.clone();
+                if unified {
+                    for interaction in &mut pending {
+                        guard.display.interaction(interaction);
+                    }
+                }
+                pending
+            },
         };
         drop(guard);
 
@@ -335,15 +365,72 @@ impl SessionEventHub {
     ///
     /// 绝不阻塞或 await，适合在持有 `SessionRecord.state` 锁期间安全调用。
     pub(crate) fn publish(&self, operation_id: Option<String>, update: SessionUpdate) -> u64 {
+        self.publish_inner(operation_id, update, None)
+    }
+
+    /// 工具镜像不建立第二个主提示；在主会话的同一临界区内绑定操作身份和发布事件。
+    pub(crate) fn relay_tool(&self, source: &str, update: &SessionUpdate) {
+        if matches!(
+            update,
+            SessionUpdate::ToolStarted { .. }
+                | SessionUpdate::ToolFinished { .. }
+                | SessionUpdate::PermissionRequested { .. }
+                | SessionUpdate::PermissionResolved { .. }
+                | SessionUpdate::JobStarted { .. }
+                | SessionUpdate::JobUpdated { .. }
+                | SessionUpdate::JobOutput { .. }
+                | SessionUpdate::JobFinished { .. }
+                | SessionUpdate::JobNotified { .. }
+        ) {
+            self.publish_inner(None, update.clone(), Some(source));
+        }
+    }
+
+    pub(crate) fn register_partner(&self, id: &str) {
+        self.state
+            .lock()
+            .display
+            .roster
+            .partners
+            .insert(id.to_owned());
+    }
+
+    fn publish_inner(
+        &self,
+        mut operation_id: Option<String>,
+        mut update: SessionUpdate,
+        source: Option<&str>,
+    ) -> u64 {
         let est_bytes = estimate_update_bytes(&update);
         let (seq, lagged, status_to_broadcast) = {
             let mut guard = self.state.lock();
             if guard.unloaded {
                 return guard.seq;
             }
+            let visible = if let Some(source) = source {
+                let HubState {
+                    active_operation,
+                    display,
+                    ..
+                } = &mut *guard;
+                let prompt = active_operation
+                    .as_ref()
+                    .and_then(|op| op.prompt_id.as_deref());
+                if !display.relay(source, prompt, &mut update) {
+                    return guard.seq;
+                }
+                operation_id = active_operation.as_ref().map(|op| op.operation_id.clone());
+                Some(std::borrow::Cow::Borrowed(&update))
+            } else {
+                guard.raw_seq = guard.raw_seq.saturating_add(1);
+                guard.display.update(&update)
+            };
+            if visible.is_some() {
+                guard.chat_seq = guard.chat_seq.saturating_add(1);
+            }
             guard.seq = guard.seq.saturating_add(1);
-            let seq = guard.seq;
-            let epoch = guard.epoch;
+            let (seq, raw_seq, chat_seq, epoch) =
+                (guard.seq, guard.raw_seq, guard.chat_seq, guard.epoch);
             apply_update_to_projection(&mut guard, operation_id.as_deref(), &update);
 
             let mut lagged_ids = Vec::new();
@@ -354,6 +441,14 @@ impl SessionEventHub {
                     lagged_ids.push(sub_id.clone());
                     continue;
                 }
+                let (seq, update) = if entry.unified {
+                    let Some(visible) = &visible else { continue };
+                    (chat_seq, visible.as_ref())
+                } else if source.is_none() {
+                    (raw_seq, &update)
+                } else {
+                    continue;
+                };
                 let params = SessionUpdateParams {
                     session_id: self.session_id.clone(),
                     subscription_id: sub_id.clone(),
@@ -434,7 +529,8 @@ impl SessionEventHub {
                 return;
             }
             guard.seq = guard.seq.saturating_add(1);
-            let seq = guard.seq;
+            let raw_seq = guard.raw_seq.saturating_add(1);
+            let chat_seq = guard.chat_seq.saturating_add(1);
             let epoch = guard.epoch;
             let subscribers = std::mem::take(&mut guard.subscribers);
             for (sub_id, entry) in subscribers {
@@ -443,7 +539,7 @@ impl SessionEventHub {
                         session_id: self.session_id.clone(),
                         subscription_id: sub_id,
                         epoch,
-                        seq,
+                        seq: if entry.unified { chat_seq } else { raw_seq },
                         operation_id: None,
                         update: SessionUpdate::SessionUnloaded,
                     };
@@ -1615,6 +1711,37 @@ mod tests {
         let summary = hub.status_summary().unwrap();
         assert_eq!(summary.waiting_kind, Some(SessionWaitingKind::Permission));
         assert_eq!(summary.pending_interactions, 1);
+
+        // 交互还原时必须与同一条工具卡匹配，且不改变权限结算的原始请求。
+        {
+            hub.register_partner("ses_work");
+            hub.relay_tool(
+                "ses_work",
+                &SessionUpdate::ToolStarted {
+                    prompt_id: "child".into(),
+                    tool_call_id: "tc-1".into(),
+                    parent_tool_call_id: None,
+                    name: "bash".into(),
+                    arguments: "{}".into(),
+                },
+            );
+            let state = hub.state.lock();
+            let mut pending = state.pending_interactions[0].clone();
+            pending.source_session_id = "ses_work".into();
+            let mut op = state.active_operation.clone().unwrap();
+            let mut raw = op.clone();
+            state.display.snapshot(&mut raw, false);
+            assert!(raw.active_tools.is_empty());
+            state.display.snapshot(&mut op, true);
+            state.display.interaction(&mut pending);
+            let InteractionPayload::Permission { params } = pending.payload else {
+                panic!()
+            };
+            assert_eq!(params.request_id, "perm-1");
+            assert_eq!(params.session_id, "ses_test");
+            assert_eq!(params.tool_call_id, op.active_tools[0].tool_call_id);
+            assert_ne!(params.tool_call_id, "tc-1");
+        }
 
         // 5. 计划提交不会在 sync_metadata 后重复累加
         hub.sync_metadata(None, None, 1, None);

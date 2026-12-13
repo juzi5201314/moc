@@ -601,7 +601,7 @@ async fn run_repl(
         t!(
             "cli.repl.banner",
             id = session.id,
-            model = session.model,
+            model = moc_shared::model::conversation_label(&session.model),
             state = state_label(&session),
             cwd = session.cwd,
             permission = session.permission.as_str()

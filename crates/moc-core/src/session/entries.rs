@@ -366,6 +366,13 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changes: Vec<String>,
     },
+    /// 搭档本轮操作所属的主会话消息。回退后只展示仍在当前分支上的交接。
+    FusionAnchor {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        lead_entry_id: String,
+    },
     /// Lead 尚未收回的异步交接；只记录引用，不复制任务、报告或模型上下文。
     FusionPending {
         id: String,
@@ -530,6 +537,10 @@ pub enum EntryPayload {
         report: String,
         result: Option<serde_json::Value>,
         changes: Vec<String>,
+    },
+    /// 仅在搭档会话记录交接边界，不进入模型上下文。
+    FusionAnchor {
+        lead_entry_id: String,
     },
     /// `None` 表示已由显式等待或后续阻塞交接收回。
     FusionPending {

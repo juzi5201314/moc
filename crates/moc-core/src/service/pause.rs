@@ -105,6 +105,7 @@ pub(crate) async fn pause_session_tree(
     inner: &Arc<CoreInner>,
     session_id: &str,
     reason: SuspendReasonKind,
+    unified: bool,
 ) -> Result<SessionPauseResult, CoreError> {
     let _record = inner.sessions.get(session_id).await?;
     let tree_ids = collect_session_tree(inner, session_id).await?;
@@ -123,7 +124,7 @@ pub(crate) async fn pause_session_tree(
     let mut running_jobs = snapshot_running_jobs(inner, &tree_ids).await;
 
     // 1. 取消主操作（不标记 user_cancelled，因此 prompt/execution 走休眠挂起路径）。
-    let paused_prompt = inner.operations.cancel_main(session_id, None);
+    let mut paused_prompt = inner.operations.cancel_main(session_id, None);
 
     // 2. 通知全部活跃或自动恢复中的后代子代理休眠落盘。
     let mut paused_agents = 0u32;
@@ -135,18 +136,25 @@ pub(crate) async fn pause_session_tree(
             if id == session_id || !tree_set.contains(id.as_str()) {
                 continue;
             }
+            let suspended =
+                runtime.info.status == AgentStatus::Suspended && runtime.info.auto_recovering;
+            if !crate::agents::live(runtime.info.status) && !suspended {
+                continue;
+            }
+            if unified && !crate::fusion_view::visible_agent(&runtime.info) {
+                paused_prompt = true;
+            } else {
+                paused_agents = paused_agents.saturating_add(1);
+            }
             if crate::agents::live(runtime.info.status) {
                 runtime.cancel.cancel();
-                paused_agents = paused_agents.saturating_add(1);
                 cancelled_live_agents.push(id.clone());
-            } else if runtime.info.status == AgentStatus::Suspended && runtime.info.auto_recovering
-            {
+            } else {
                 runtime.info.auto_recovering = false;
                 runtime.info.retry_at_ms = None;
                 runtime.info.suspend_reason = Some(reason);
                 runtime.info.updated_at_ms = now_ms();
                 runtime.notify.notify_waiters();
-                paused_agents = paused_agents.saturating_add(1);
                 settled_auto_recovering.push((
                     id.clone(),
                     runtime.info.parent_id.clone(),
