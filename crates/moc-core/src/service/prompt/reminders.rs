@@ -14,6 +14,81 @@ use moc_protocol::RpcError;
 use moc_protocol::methods::SessionUpdate;
 use std::sync::Arc;
 
+/// 停滞提醒中最多直接列出的未完成项数量；既覆盖绝大多数清单，也避免超大清单膨胀上下文。
+const MAX_TODO_REMINDER_ITEMS: usize = 12;
+
+fn todo_reachable(
+    tools_available: &[moc_llm::ToolDef],
+    catalog: &crate::tools::catalog::ToolCatalog,
+    engine: moc_protocol::SessionEngine,
+    mode: crate::service::mode::Mode,
+) -> bool {
+    if tools_available.iter().any(|def| def.name == "todo") {
+        return true;
+    }
+    tools_available.iter().any(|def| def.name == "execute")
+        && catalog.scope_permits("todo")
+        && catalog.get("todo").is_some_and(|tool| {
+            tool.permitted_in(crate::service::mode::nested_engine(engine), mode)
+        })
+}
+
+fn format_todo_stall(phases: &[moc_protocol::TodoPhase], open_items: usize) -> String {
+    debug_assert!(open_items > 0);
+    let mut open: Vec<(moc_protocol::TodoStatus, &str)> = Vec::with_capacity(open_items);
+    for item in phases.iter().flat_map(|phase| &phase.items) {
+        if matches!(
+            item.status,
+            moc_protocol::TodoStatus::Pending | moc_protocol::TodoStatus::InProgress
+        ) {
+            open.push((item.status, item.task.as_str()));
+        }
+    }
+    debug_assert_eq!(open.len(), open_items);
+    let mut text = if open_items == 1 {
+        "1 todo open:".to_owned()
+    } else {
+        format!("{open_items} todos open:")
+    };
+    let shown = open.len().min(MAX_TODO_REMINDER_ITEMS);
+    let active_after_cutoff = if open.len() > shown {
+        open[shown..]
+            .iter()
+            .position(|(status, _)| *status == moc_protocol::TodoStatus::InProgress)
+            .map(|offset| shown + offset)
+    } else {
+        None
+    };
+    let head_count = if active_after_cutoff.is_some() {
+        shown.saturating_sub(1)
+    } else {
+        shown
+    };
+    let append_item = |out: &mut String, status: moc_protocol::TodoStatus, task: &str| {
+        let marker = match status {
+            moc_protocol::TodoStatus::InProgress => "[/]",
+            _ => "[ ]",
+        };
+        out.push_str("\n- ");
+        out.push_str(marker);
+        out.push(' ');
+        out.push_str(task);
+    };
+    for &(status, task) in &open[..head_count] {
+        append_item(&mut text, status, task);
+    }
+    if let Some(index) = active_after_cutoff {
+        let (status, task) = open[index];
+        append_item(&mut text, status, task);
+    }
+    if open.len() > shown {
+        let omitted = open.len() - shown;
+        text.push_str(&format!("\n- ... (+{omitted} more)"));
+    }
+    text.push_str("\nMark any finished tasks done now.");
+    text
+}
+
 pub(super) struct Scope<'a> {
     pub(super) inner: &'a Arc<CoreInner>,
     pub(super) record: &'a Arc<crate::session::SessionRecord>,
@@ -23,6 +98,7 @@ pub(super) struct Scope<'a> {
     pub(super) prompt_id: &'a String,
     pub(super) project_config: &'a crate::ResolvedConfig,
     pub(super) tools_available: &'a [moc_llm::ToolDef],
+    pub(super) catalog: &'a crate::tools::catalog::ToolCatalog,
     pub(super) engine: moc_protocol::SessionEngine,
     pub(super) mode: crate::service::mode::Mode,
     pub(super) permission: moc_protocol::SessionPermission,
@@ -45,6 +121,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         prompt_id,
         project_config,
         tools_available,
+        catalog,
         engine,
         mode,
         permission,
@@ -62,7 +139,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     if project_config.tools.todo.enabled
         && project_config.tools.todo.reminders
         && mode != crate::service::mode::Mode::Plan
-        && tools_available.iter().any(|def| def.name == "todo")
+        && todo_reachable(tools_available, catalog, engine, mode)
     {
         let mut state = record.state.lock().await;
         let open_items = state
@@ -80,15 +157,11 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             && state.tool_calls_since_todo >= project_config.tools.todo.reminders_after
             && state.todo_reminders_sent < project_config.tools.todo.reminders_max;
         if due {
+            let text = format_todo_stall(&state.todos, open_items);
             state.tool_calls_since_todo = 0;
             state.todo_reminders_sent += 1;
             drop(state);
-            candidates.push(Reminder::once(
-                reminder::key::TODO_STALL,
-                format!(
-                    "{open_items} todo items open. Mark finished tasks done now, or keep working."
-                ),
-            ));
+            candidates.push(Reminder::once(reminder::key::TODO_STALL, text));
             op.emit(SessionUpdate::TodoReminder {
                 prompt_id: prompt_id.clone(),
                 open_items,
@@ -264,4 +337,99 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     }
     flush_reminders(inner, session_id, record, engine, &candidates, true).await?;
     Ok(candidates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::ToolPolicy;
+    use crate::service::mode::Mode;
+    use crate::tools::catalog::ToolCatalog;
+    use crate::tools::{ToolRegistry, ToolScope};
+    use moc_llm::ToolDef;
+    use moc_mcp::{McpManager, McpSnapshot};
+    use moc_protocol::{SessionEngine, TodoItem, TodoPhase, TodoStatus};
+
+    fn item(status: TodoStatus, task: &str) -> TodoItem {
+        TodoItem {
+            status,
+            task: task.into(),
+            reason: None,
+        }
+    }
+
+    fn catalog_with(scope: ToolScope) -> ToolCatalog {
+        ToolCatalog::new(
+            &ToolRegistry::new(),
+            &McpSnapshot::default(),
+            McpManager::new(Vec::new(), tokio_util::sync::CancellationToken::new()),
+            Vec::new(),
+            scope,
+        )
+        .expect("工具目录")
+    }
+
+    #[test]
+    fn format_todo_stall_lists_open_items_and_preserves_active_when_truncated() {
+        let single = vec![TodoPhase {
+            phase: "p1".into(),
+            items: vec![
+                item(TodoStatus::Completed, "done task"),
+                item(TodoStatus::Blocked, "blocked task"),
+                item(TodoStatus::InProgress, "current task"),
+            ],
+        }];
+        assert_eq!(
+            format_todo_stall(&single, 1),
+            "1 todo open:\n- [/] current task\nMark any finished tasks done now."
+        );
+
+        let mut many_items: Vec<TodoItem> = (1..=14)
+            .map(|i| item(TodoStatus::Pending, &format!("task {i}")))
+            .collect();
+        many_items.push(item(TodoStatus::InProgress, "late active task"));
+        let many = vec![TodoPhase {
+            phase: "p1".into(),
+            items: many_items,
+        }];
+        let rendered = format_todo_stall(&many, 15);
+        assert!(rendered.starts_with("15 todos open:\n- [ ] task 1\n"));
+        assert!(rendered.contains("\n- [ ] task 11\n- [/] late active task\n- ... (+3 more)\n"));
+        assert!(!rendered.contains("task 12"));
+        assert!(rendered.ends_with("Mark any finished tasks done now."));
+    }
+
+    #[test]
+    fn todo_reachable_supports_ptc_and_respects_scope_policy() {
+        let top = catalog_with(ToolScope::top());
+        let ptc_tools = vec![ToolDef::new("execute", serde_json::json!({}))];
+        assert!(todo_reachable(
+            &ptc_tools,
+            &top,
+            SessionEngine::Ptc,
+            Mode::Default
+        ));
+        assert!(todo_reachable(
+            &ptc_tools,
+            &top,
+            SessionEngine::Ptc,
+            Mode::Ask
+        ));
+        assert!(!todo_reachable(
+            &[],
+            &top,
+            SessionEngine::Ptc,
+            Mode::Default
+        ));
+
+        let mut denied_scope = ToolScope::top();
+        denied_scope.policy = Some(ToolPolicy::Deny(["todo".to_owned()].into()));
+        let denied = catalog_with(denied_scope);
+        assert!(!todo_reachable(
+            &ptc_tools,
+            &denied,
+            SessionEngine::Ptc,
+            Mode::Default
+        ));
+    }
 }

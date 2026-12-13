@@ -94,7 +94,7 @@ impl Tool for TodoTool {
         "todo"
     }
     fn description(&self) -> &'static str {
-        "Track multi-step work (3+ steps, multi-file, or itemized requests; skip single-step work). Batch with real tool calls, never alone. Mark items done as they finish; reference tasks by verbatim text."
+        "Track multi-step work (3+ steps, multi-file, or itemized requests; skip single-step work). Mark each task done before moving on (auto-advances next); batch with other tool calls when possible."
     }
     fn tier(&self) -> Tier {
         Tier::Read

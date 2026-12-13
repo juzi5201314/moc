@@ -392,6 +392,7 @@ pub(super) async fn run_prompt_locked(
                     prompt_id: &prompt_id,
                     project_config: &project_config,
                     tools_available: &tools_available,
+                    catalog: &catalog,
                     engine,
                     mode,
                     permission,

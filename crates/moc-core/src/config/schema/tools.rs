@@ -364,7 +364,7 @@ impl Default for TodoConfig {
         Self {
             enabled: true,
             reminders: true,
-            reminders_after: 12,
+            reminders_after: 8,
             reminders_max: 3,
         }
     }

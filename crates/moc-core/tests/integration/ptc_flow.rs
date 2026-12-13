@@ -772,3 +772,97 @@ async fn ptc_bash_nonzero_exit_still_throws_js_error() {
     assert_eq!(parsed["status"], "error", "{parsed}");
     harness.close().await;
 }
+
+/// PTC 引擎下 todo 停滞提醒应按 execute 内部子调用准确计数、在提醒中带出未完成项原文，
+/// 且脚本内调用 `tools.todo` 清零后不会被外层 `execute` 重新加回。
+#[tokio::test]
+async fn ptc_todo_stall_reminder_counts_nested_calls_and_lists_open_tasks() {
+    if !support::require_moc_bin("PTC todo 停滞提醒与子调用计数") {
+        return;
+    }
+    let upstream = MockServer::builder().start().await;
+    let calls = AtomicUsize::new(0);
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let captured_mock = std::sync::Arc::clone(&captured);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |request: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            captured_mock.lock().unwrap().push(body);
+            let response = match calls.fetch_add(1, Ordering::SeqCst) {
+                // 第 0 轮：在单次 execute 内初始化 todo 并执行 3 次 read（达到 reminders_after=3）。
+                0 => support::tool_stream(vec![(
+                    "exec_init_and_reads",
+                    "execute",
+                    json!({
+                        "description": "Init todos and read sample file three times",
+                        "code": r#"
+                            await tools.todo({ op: "init", items: ["first step", "second step"] });
+                            await tools.read({ path: "sample.txt" });
+                            await tools.read({ path: "sample.txt" });
+                            await tools.read({ path: "sample.txt" });
+                            return "round0";
+                        "#
+                    }),
+                )]),
+                // 第 1 轮：先读 2 次再调用 todo done 清零；若外层 execute 误加 1，下一轮读 2 次将提前到 3。
+                1 => support::tool_stream(vec![(
+                    "exec_done_resets",
+                    "execute",
+                    json!({
+                        "description": "Read twice then mark first step done",
+                        "code": r#"
+                            await tools.read({ path: "sample.txt" });
+                            await tools.read({ path: "sample.txt" });
+                            await tools.todo({ op: "done", task: "first step" });
+                            return "round1";
+                        "#
+                    }),
+                )]),
+                // 第 2 轮：只读 2 次（< 3），不应触发第二次提醒。
+                2 => support::tool_stream(vec![(
+                    "exec_two_reads",
+                    "execute",
+                    json!({
+                        "description": "Read sample file twice",
+                        "code": r#"
+                            await tools.read({ path: "sample.txt" });
+                            await tools.read({ path: "sample.txt" });
+                            return "round2";
+                        "#
+                    }),
+                )]),
+                _ => support::text_stream("全部检查完成"),
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false\n[tools.todo]\nreminders_after=3\nreminders_max=3\n",
+    )
+    .await;
+    std::fs::write(harness.root.path().join("work/sample.txt"), "hello\n").unwrap();
+    let session = harness.session(moc_protocol::SessionEngine::Ptc).await;
+    let result = harness.prompt(&session, "检查 PTC todo 停滞提醒").await;
+    assert_eq!(result.message.text(), "全部检查完成");
+
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 4, "应有 4 轮模型请求");
+    let turn1_body = requests[1].to_string();
+    assert!(
+        turn1_body.contains(
+            "2 todos open:\\n- [/] first step\\n- [ ] second step\\nMark any finished tasks done now."
+        ),
+        "PTC 第 1 轮必须注入含未完成原文的停滞提醒：{turn1_body}"
+    );
+    let turn3_body = requests[3].to_string();
+    assert!(
+        !turn3_body.contains("1 todo open:"),
+        "脚本内 todo done 清零后只再读了 2 次（<3），不应误触发提醒：{turn3_body}"
+    );
+    harness.close().await;
+}
