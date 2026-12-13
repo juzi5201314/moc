@@ -16,6 +16,7 @@ use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
 mod paths;
+pub(crate) mod rules;
 mod scratch;
 
 #[cfg(target_os = "linux")]
@@ -24,6 +25,7 @@ mod linux;
 mod macos;
 
 pub(crate) use paths::{is_within, resolve_access_path, resolve_landing};
+pub use rules::{AllowedCommandRule, AllowedDirRule};
 pub(crate) use scratch::SandboxScratch;
 
 pub use moc_shared::sandbox::{SandboxRunner, SandboxSupport};
@@ -237,6 +239,7 @@ pub(crate) struct SandboxPolicy {
     pub network: bool,
     pub on_denied: OnDenied,
     pub overlay_home: bool,
+    pub allowed_dirs: Vec<AllowedDirRule>,
     pub extra_read: Vec<PathBuf>,
     pub extra_write: Vec<PathBuf>,
     pub deny_read: Vec<PathBuf>,
@@ -255,6 +258,7 @@ impl SandboxPolicy {
             network: true,
             on_denied: OnDenied::Ask,
             overlay_home: false,
+            allowed_dirs: Vec::new(),
             extra_read: Vec::new(),
             extra_write: Vec::new(),
             deny_read: Vec::new(),
@@ -279,6 +283,7 @@ impl SandboxPolicy {
             network: config.network,
             on_denied: config.on_denied,
             overlay_home: config.overlay_home,
+            allowed_dirs: config.allowed_dirs.clone(),
             extra_read: config.extra_read_paths.clone(),
             extra_write: config.extra_write_paths.clone(),
             deny_read: config.deny_read_paths.clone(),
@@ -327,7 +332,11 @@ impl SandboxPolicy {
             return Decision::Deny;
         }
         if access == Access::Write {
-            let allowed = self.write_roots().any(|root| within_root(&path, root));
+            let allowed = self.write_roots().any(|root| within_root(&path, root))
+                || self
+                    .allowed_dirs
+                    .iter()
+                    .any(|rule| rule.matches_sandbox_path(&path));
             return if allowed {
                 Decision::Allow
             } else {
@@ -337,7 +346,11 @@ impl SandboxPolicy {
         if self.mode == SessionPermission::Workspace {
             return Decision::Allow;
         }
-        let allowed = self.read_roots().any(|root| within_root(&path, root));
+        let allowed = self.read_roots().any(|root| within_root(&path, root))
+            || self
+                .allowed_dirs
+                .iter()
+                .any(|rule| rule.matches_sandbox_path(&path));
         if allowed {
             Decision::Allow
         } else {
@@ -383,7 +396,7 @@ impl SandboxPolicy {
 
 /// 根可能带着符号链接段（macOS 上 `/var` 实为 `/private/var`）；
 /// 目标路径已解析，根同样要先归一化再比对，否则同一物理路径会判成不属于。
-fn within_root(path: &Path, root: &Path) -> bool {
+pub(crate) fn within_root(path: &Path, root: &Path) -> bool {
     let root = resolve_access_path(root).unwrap_or_else(|| root.to_path_buf());
     is_within(path, &root)
 }
@@ -506,6 +519,8 @@ mod tests {
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
+            allowed_dirs: Vec::new(),
+            allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
             extra_write_paths: Vec::new(),
             deny_read_paths: Vec::new(),
@@ -718,5 +733,38 @@ mod tests {
         assert!(simple_command_tokens("sudo cargo build").is_none());
         assert!(simple_command_tokens("cargo build && rm -rf /").is_none());
         assert!(simple_command_tokens("FOO=bar cargo build").is_none());
+    }
+
+    #[test]
+    fn allowed_dirs_grant_read_write_while_deny_and_critical_still_win() {
+        let mut cfg = config();
+        cfg.default_mode = SessionPermission::WorkspaceOnly;
+        cfg.allowed_dirs = rules::parse_allowed_dirs(&[
+            "/tmp".into(),
+            "re:^/var/tmp/moc-[a-z0-9]+(/.*)?$".into(),
+        ])
+        .expect("合法允许目录");
+        cfg.deny_write_paths = vec![PathBuf::from("/tmp/locked")];
+
+        let policy = SandboxPolicy::new(
+            SessionPermission::WorkspaceOnly,
+            PathBuf::from("/work"),
+            &cfg,
+            &SandboxGrants::default(),
+            &SandboxGrants::default(),
+            Some(scratch()),
+        );
+        assert_eq!(policy.check(Path::new("/tmp/a.txt"), Access::Read), Decision::Allow);
+        assert_eq!(policy.check(Path::new("/tmp/a.txt"), Access::Write), Decision::Allow);
+        assert_eq!(policy.check(Path::new("/var/tmp/moc-99/out.log"), Access::Write), Decision::Allow);
+        assert_eq!(
+            policy.check(Path::new("/tmp/locked/secret.txt"), Access::Write),
+            Decision::Deny,
+            "deny_write_paths 永远优先于 allowed_dirs"
+        );
+        assert_eq!(
+            policy.check(Path::new("/var/tmp/other/out.log"), Access::Write),
+            Decision::Ask
+        );
     }
 }

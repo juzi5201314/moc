@@ -6305,6 +6305,13 @@
       "additionalProperties": false,
       "description": "会话级授权的一个细粒度范围档位；由 core 按语义预计算，前端直接展示并回传 `id`。",
       "properties": {
+        "for_scope_id": {
+          "description": "关联的会话范围 ID；便于富交互前端将“永久允许”快捷项绑定到当前锁定档位。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "highlight": {
           "anyOf": [
             {
@@ -6323,6 +6330,24 @@
         "label": {
           "description": "按钮与范围列表展示的明确文案（写明真实生效规则）。",
           "type": "string"
+        },
+        "persist": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfigScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "持久化保存目标；`None` 表示仅当前会话有效，`Some(scope)` 表示同步写入配置文件。"
+        },
+        "persist_rule": {
+          "description": "持久化写入配置的具体规则原文（如 `/tmp`、`git push`），供前端清晰展示。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "summary": {
           "description": "简短规则摘要（如 `/tmp/*`、`git push *`），供菜单与提示展示完整规则。",

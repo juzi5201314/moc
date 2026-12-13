@@ -50,6 +50,8 @@ fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
         on_denied: OnDenied::Ask,
         allow_unsandboxed: true,
         overlay_home: false,
+        allowed_dirs: Vec::new(),
+        allowed_commands: Vec::new(),
         extra_read_paths: Vec::new(),
         extra_write_paths: Vec::new(),
         deny_read_paths: Vec::new(),
@@ -150,6 +152,12 @@ fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
         reads.push(scratch.home.clone());
         reads.extend(policy.extra_read.iter().cloned());
         reads.extend(policy.extra_write.iter().cloned());
+        reads.extend(
+            policy
+                .allowed_dirs
+                .iter()
+                .filter_map(|rule| rule.existing_mount_path().map(Path::to_path_buf)),
+        );
         reads.extend(policy.grant_read.iter().cloned());
         reads.extend(policy.grant_write.iter().cloned());
         push_allow(&mut rules, "file-read-data", &reads);
@@ -168,6 +176,12 @@ fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
         scratch.home.clone(),
     ];
     writes.extend(policy.extra_write.iter().cloned());
+    writes.extend(
+        policy
+            .allowed_dirs
+            .iter()
+            .filter_map(|rule| rule.existing_mount_path().map(Path::to_path_buf)),
+    );
     writes.extend(policy.grant_write.iter().cloned());
     writes.push(PathBuf::from("/dev"));
     push_allow(&mut rules, "file-write*", &writes);

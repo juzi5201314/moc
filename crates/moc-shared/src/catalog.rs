@@ -99,16 +99,18 @@ pub fn fields(effective: &Value) -> Vec<ConfigField> {
 /// 同一分组内的展示顺序：越靠前的越常用、越关键；同档内保持字母序。
 fn rank(key: &str) -> usize {
     match key {
-        // 沙盒：先模式与网络，再越界策略与路径
+        // 沙盒：先模式与网络，再默认允许规则与精细路径
         "default_mode" => 0,
         "network" => 1,
         "on_denied" => 2,
         "allow_unsandboxed" => 3,
         "overlay_home" => 4,
-        "extra_read_paths" => 5,
-        "extra_write_paths" => 6,
-        "deny_read_paths" => 7,
-        "deny_write_paths" => 8,
+        "allowed_dirs" => 5,
+        "allowed_commands" => 6,
+        "extra_read_paths" => 7,
+        "extra_write_paths" => 8,
+        "deny_read_paths" => 9,
+        "deny_write_paths" => 10,
         // 供应商：先地址与密钥，再协议与缓存
         "base_url" => 0,
         "api_key" => 1,

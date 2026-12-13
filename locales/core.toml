@@ -338,6 +338,14 @@ desc = { zh = "失败后允许 model 申请在 sandbox 外重试一次。", en =
 label = { zh = "HOME Copy-on-Write", en = "HOME Copy-on-Write" }
 desc = { zh = "Linux 专属：将 $HOME 挂为写时复制层，缓存可写不污染主目录。", en = "Linux only: mount $HOME copy-on-write so caches stay writable without altering home." }
 
+[core.config.fields.sandbox_allowed_dirs]
+label = { zh = "Allowed Folders", en = "Allowed Folders" }
+desc = { zh = "视同工作目录默认允许的文件夹（免确认读写及删除其严格子项）；支持 ~ 与 re: 正则。", en = "Folders trusted like the workspace (read, write, and delete sub-items without asking); supports ~ and re: regex." }
+
+[core.config.fields.sandbox_allowed_commands]
+label = { zh = "Allowed Commands", en = "Allowed Commands" }
+desc = { zh = "默认免确认放行的单段命令前缀或 re: 正则（不绕过 Critical 毁灭命令与语法硬拒）。", en = "Single-command prefixes or re: regexes auto-approved without asking (never bypasses Critical commands or syntax rejects)." }
+
 [core.config.fields.sandbox_extra_read_paths]
 label = { zh = "Extra Read Paths", en = "Extra Read Paths" }
 desc = { zh = "额外允许读取的路径（支持 ~，须已存在）。", en = "Extra readable paths (~ supported, must exist)." }
@@ -1421,6 +1429,15 @@ bash_limits_mem_order = { zh = "tools.bash.limits.memory_high_bytes 不得超过
 sandbox_deny_workspace = { zh = "%{field} 不能等于或包含 session workspace %{workspace}（%{path}）", en = "%{field} cannot equal or enclose session workspace %{workspace} (%{path})" }
 sandbox_path_abs = { zh = "%{field} 路径必须是绝对路径或以 ~ 开头：%{value}", en = "%{field} path must be absolute or start with ~: %{value}" }
 sandbox_path_missing = { zh = "%{field} 路径不存在：%{path}", en = "%{field} path does not exist: %{path}" }
+sandbox_allowed_dir_empty = { zh = "sandbox.allowed_dirs 规则不能为空", en = "sandbox.allowed_dirs rule cannot be empty" }
+sandbox_allowed_dir_unsafe = { zh = "sandbox.allowed_dirs 不能将根目录、家目录本身或顶层系统目录设为允许目录：%{value}", en = "sandbox.allowed_dirs cannot allow root, home directory itself, or top-level system directories: %{value}" }
+sandbox_allowed_dir_regex_invalid = { zh = "sandbox.allowed_dirs 正则无效（%{pattern}）：%{error}", en = "Invalid regex in sandbox.allowed_dirs (%{pattern}): %{error}" }
+sandbox_allowed_dir_regex_broad = { zh = "sandbox.allowed_dirs 正则范围过宽（不可匹配空串或根目录）：%{pattern}", en = "Regex in sandbox.allowed_dirs is too broad (must not match empty string or root): %{pattern}" }
+sandbox_allowed_cmd_empty = { zh = "sandbox.allowed_commands 规则不能为空", en = "sandbox.allowed_commands rule cannot be empty" }
+sandbox_allowed_cmd_complex = { zh = "sandbox.allowed_commands 普通前缀规则只支持单段简单命令（不可含 &&、;、|、重定向或包装器）：%{value}", en = "Plain prefix rules in sandbox.allowed_commands only allow simple single commands (no &&, ;, |, redirects, or wrappers): %{value}" }
+sandbox_allowed_cmd_delete_verb = { zh = "sandbox.allowed_commands 普通前缀规则不支持删除/毁灭动词 %{verb}；请改配「允许的文件夹」或受限正则", en = "Plain prefix rules in sandbox.allowed_commands cannot allow delete/destructive verb %{verb}; add an Allowed Folder or a constrained regex instead" }
+sandbox_allowed_cmd_regex_invalid = { zh = "sandbox.allowed_commands 正则无效（%{pattern}）：%{error}", en = "Invalid regex in sandbox.allowed_commands (%{pattern}): %{error}" }
+sandbox_allowed_cmd_regex_broad = { zh = "sandbox.allowed_commands 正则范围过宽（不可匹配空串或 rm -rf /）：%{pattern}", en = "Regex in sandbox.allowed_commands is too broad (must not match empty string or rm -rf /): %{pattern}" }
 sandbox_mode_unavailable = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用；请改用 full，或在 WSL2/macOS 中提供 sandbox runner", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or provide a sandbox runner on WSL2/macOS" }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
 permission_unsupported = { zh = "当前平台不支持 %{mode} permission；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }

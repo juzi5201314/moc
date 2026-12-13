@@ -758,14 +758,17 @@ async fn execute_tool(
         let guard_cwd = resolved_cwd.as_deref().unwrap_or(ctx.cwd.as_path());
         const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
         for round in 0..MAX_GUARD_CONFIRM_ROUNDS {
+            let live_config = ctx.live_config();
             let dangerous_grants = ctx.sandbox_grants.read().dangerous.clone();
             let guard_ctx = crate::tools::bash::GuardContext {
                 shell_kind: active_shell.as_ref().map(|choice| choice.kind),
                 workspace: &ctx.cwd,
                 cwd: guard_cwd,
-                safety_guard: config.tools.bash.safety_guard,
-                deny_patterns: &config.tools.bash.deny_patterns,
+                safety_guard: live_config.tools.bash.safety_guard,
+                deny_patterns: &live_config.tools.bash.deny_patterns,
                 grants: &dangerous_grants,
+                allowed_dirs: &live_config.sandbox.allowed_dirs,
+                allowed_commands: &live_config.sandbox.allowed_commands,
             };
             match crate::tools::bash::guard_command(command, &guard_ctx) {
                 Err(error) => return Ok(error.into_outcome()),

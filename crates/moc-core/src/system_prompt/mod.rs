@@ -1069,6 +1069,8 @@ mod tests {
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
+            allowed_dirs: Vec::new(),
+            allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
             extra_write_paths: Vec::new(),
             deny_read_paths: Vec::new(),

@@ -1225,6 +1225,8 @@ mod tests {
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: false,
             overlay_home: false,
+            allowed_dirs: Vec::new(),
+            allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
             extra_write_paths: Vec::new(),
             deny_read_paths: vec![std::fs::canonicalize(&secret_dir).unwrap()],

@@ -1,6 +1,6 @@
-//! 权限确认的细粒度会话授权范围（`PermissionScope`）规划器。
+//! 权限确认的细粒度授权范围（`PermissionScope`）规划器。
 //!
-//! 统一服务三类审批：
+//! 统一服务三类审批（会话级范围 + 可选永久持久化快捷项）：
 //! 1. 危险命令护栏：跨平台删除命令仅开放安全目录层级（绝不开放 `rm *` 等动词通配）；
 //!    非删除类单段简单命令开放逐 token 前缀；
 //! 2. 普通 Bash 沙盒升级：单段简单非删除命令开放逐 token AST 前缀；
@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use moc_i18n::t;
+use moc_protocol::ConfigScope;
 use moc_protocol::methods::{PermissionScope, PermissionSpanTarget, PermissionTextSpan};
 
 use crate::sandbox::{CommandPattern, command_head_name, simple_command_tokens};
@@ -22,11 +23,121 @@ const MAX_PREFIX_TOKENS: usize = 6;
 /// 按钮内联展示路径/前缀的最大字符宽度；超长时压缩显示，完整规则放入 `summary`。
 const MAX_LABEL_TOKEN_CHARS: usize = 34;
 
-/// 规划危险命令确认的会话级授权范围；返回空列表表示禁止会话级豁免。
+/// 选中持久化档位后需写入配置文件的目标位置与规则原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PersistAction {
+    pub scope: ConfigScope,
+    /// `[sandbox]` 下的数组字段名：`allowed_dirs` 或 `allowed_commands`。
+    pub field: &'static str,
+    pub rule: String,
+}
+
+/// 一条已规划的权限范围及其对应的运行时会话授权与可选持久化动作。
+#[derive(Debug, Clone)]
+pub(super) struct PlannedScope<G> {
+    pub scope: PermissionScope,
+    pub grant: G,
+    pub persist: Option<PersistAction>,
+}
+
+fn session_scope(
+    id: String,
+    label: String,
+    summary: Option<String>,
+    target: Option<PermissionSpanTarget>,
+    highlight: Option<PermissionTextSpan>,
+    trigger: Option<PermissionTextSpan>,
+) -> PermissionScope {
+    PermissionScope {
+        id,
+        label,
+        summary,
+        target,
+        highlight,
+        trigger,
+        persist: None,
+        for_scope_id: None,
+        persist_rule: None,
+    }
+}
+
+fn push_dir_persist_pair<G: Clone>(
+    out: &mut Vec<PlannedScope<G>>,
+    for_scope_id: &str,
+    dir_display: &str,
+    target: Option<PermissionSpanTarget>,
+    highlight: Option<PermissionTextSpan>,
+    grant: G,
+) {
+    let compact = compact_path_label(dir_display);
+    let summary = Some(dir_wildcard_display(dir_display));
+    for (cfg_scope, suffix, key) in [
+        (ConfigScope::Project, "project", "protocol.perm.always_dir_project"),
+        (ConfigScope::Global, "global", "protocol.perm.always_dir_global"),
+    ] {
+        out.push(PlannedScope {
+            scope: PermissionScope {
+                id: format!("persist_{suffix}:{for_scope_id}"),
+                label: t!(key, dir = compact.as_str()).into_owned(),
+                summary: summary.clone(),
+                target,
+                highlight,
+                trigger: None,
+                persist: Some(cfg_scope),
+                for_scope_id: Some(for_scope_id.to_owned()),
+                persist_rule: Some(dir_display.to_owned()),
+            },
+            grant: grant.clone(),
+            persist: Some(PersistAction {
+                scope: cfg_scope,
+                field: "allowed_dirs",
+                rule: dir_display.to_owned(),
+            }),
+        });
+    }
+}
+
+fn push_command_persist_pair<G: Clone>(
+    out: &mut Vec<PlannedScope<G>>,
+    for_scope_id: &str,
+    rule_text: &str,
+    summary: Option<String>,
+    target: Option<PermissionSpanTarget>,
+    highlight: Option<PermissionTextSpan>,
+    grant: G,
+) {
+    let compact = compact_inline(rule_text, MAX_LABEL_TOKEN_CHARS);
+    for (cfg_scope, suffix, key) in [
+        (ConfigScope::Project, "project", "protocol.perm.always_prefix_project"),
+        (ConfigScope::Global, "global", "protocol.perm.always_prefix_global"),
+    ] {
+        out.push(PlannedScope {
+            scope: PermissionScope {
+                id: format!("persist_{suffix}:{for_scope_id}"),
+                label: t!(key, prefix = compact.as_str()).into_owned(),
+                summary: summary.clone(),
+                target,
+                highlight,
+                trigger: None,
+                persist: Some(cfg_scope),
+                for_scope_id: Some(for_scope_id.to_owned()),
+                persist_rule: Some(rule_text.to_owned()),
+            },
+            grant: grant.clone(),
+            persist: Some(PersistAction {
+                scope: cfg_scope,
+                field: "allowed_commands",
+                rule: rule_text.to_owned(),
+            }),
+        });
+    }
+}
+
+/// 规划危险命令确认的授权范围；返回空列表表示禁止会话级与持久化豁免。
 pub(super) fn plan_dangerous_scopes(
     command: &str,
     finding: &DangerFinding,
-) -> Vec<(PermissionScope, DangerousGrant)> {
+) -> Vec<PlannedScope<DangerousGrant>> {
     if !finding.allow_session {
         return Vec::new();
     }
@@ -44,18 +155,19 @@ pub(super) fn plan_dangerous_scopes(
             *prefix_highlightable,
         ),
         DangerKind::DeletePath { .. } | DangerKind::DeleteDynamic => {
-            // 工作区根删除与动态路径删除绝不放宽到父目录或 `rm *`，只给整条精确命令。
-            vec![(
-                PermissionScope {
-                    id: "allow_session".to_owned(),
-                    label: t!("protocol.perm.allow_command").into_owned(),
-                    summary: Some(compact_inline(command.trim(), 72)),
-                    target: finding.snippet_span.map(|_| PermissionSpanTarget::Command),
-                    highlight: finding.snippet_span.map(to_span),
-                    trigger: None,
-                },
-                DangerousGrant::ExactCommand(command.trim_start().to_owned()),
-            )]
+            // 工作区根删除与动态路径删除绝不放宽到父目录、不提供持久化、不放宽为 `rm *`，只给整条精确命令。
+            vec![PlannedScope {
+                scope: session_scope(
+                    "allow_session".to_owned(),
+                    t!("protocol.perm.allow_command").into_owned(),
+                    Some(compact_inline(command.trim(), 72)),
+                    finding.snippet_span.map(|_| PermissionSpanTarget::Command),
+                    finding.snippet_span.map(to_span),
+                    None,
+                ),
+                grant: DangerousGrant::ExactCommand(command.trim_start().to_owned()),
+                persist: None,
+            }]
         }
         DangerKind::Other => plan_non_delete_danger_scopes(command, finding),
     }
@@ -67,7 +179,7 @@ fn plan_delete_path_scopes(
     normalized: &guard::NormalizedPath,
     path_span: Option<(usize, usize)>,
     prefix_highlightable: bool,
-) -> Vec<(PermissionScope, DangerousGrant)> {
+) -> Vec<PlannedScope<DangerousGrant>> {
     let seg_spans = path_span.and_then(|(start, end)| {
         let slice = slice_by_char_span(command, start, end)?;
         map_literal_segment_spans(slice, start, normalized)
@@ -90,24 +202,28 @@ fn plan_delete_path_scopes(
         .and_then(|s| s.last().copied())
         .map(to_span);
 
-    let mut out = vec![(
-        PermissionScope {
-            id: "allow_session".to_owned(),
-            label: t!(
+    let mut out = vec![PlannedScope {
+        scope: session_scope(
+            "allow_session".to_owned(),
+            t!(
                 "protocol.perm.allow_delete_target",
                 target = compact_path_label(&exact_display)
             )
             .into_owned(),
-            summary: Some(exact_display),
-            target: exact_highlight.map(|_| PermissionSpanTarget::Command),
-            highlight: exact_highlight,
-            trigger: exact_trigger,
-        },
-        DangerousGrant::DeleteTarget(normalized.clone()),
-    )];
+            Some(exact_display),
+            exact_highlight.map(|_| PermissionSpanTarget::Command),
+            exact_highlight,
+            exact_trigger,
+        ),
+        grant: DangerousGrant::DeleteTarget(normalized.clone()),
+        persist: None,
+    }];
+
+    let mut persist_entries: Vec<(String, String, Option<PermissionSpanTarget>, Option<PermissionTextSpan>, DangerousGrant)> = Vec::new();
 
     for dir in normalized.ancestor_grant_dirs() {
         let depth = dir.segments().len();
+        let scope_id = format!("allow_session_dir:{depth}");
         let dir_display = dir.display_string();
         let seg = seg_spans
             .as_ref()
@@ -116,21 +232,30 @@ fn plan_delete_path_scopes(
             (Some(start), Some((_, end))) => Some(to_span((start, end))),
             _ => snippet_span.map(to_span),
         };
-        out.push((
-            PermissionScope {
-                id: format!("allow_session_dir:{depth}"),
-                label: t!(
+        let target = highlight.map(|_| PermissionSpanTarget::Command);
+        let grant = DangerousGrant::DeleteWithin(dir);
+        out.push(PlannedScope {
+            scope: session_scope(
+                scope_id.clone(),
+                t!(
                     "protocol.perm.allow_delete_within",
                     dir = compact_path_label(&dir_display)
                 )
                 .into_owned(),
-                summary: Some(dir_wildcard_display(&dir_display)),
-                target: highlight.map(|_| PermissionSpanTarget::Command),
+                Some(dir_wildcard_display(&dir_display)),
+                target,
                 highlight,
-                trigger: seg.map(to_span),
-            },
-            DangerousGrant::DeleteWithin(dir),
-        ));
+                seg.map(to_span),
+            ),
+            grant: grant.clone(),
+            persist: None,
+        });
+        persist_entries.push((scope_id, dir_display, target, highlight, grant));
+    }
+
+    // 持久化快捷项排在全部会话范围之后，确保默认项永远是会话级且不干扰代码段悬停触发。
+    for (scope_id, dir_display, target, highlight, grant) in persist_entries {
+        push_dir_persist_pair(&mut out, &scope_id, &dir_display, target, highlight, grant);
     }
 
     out
@@ -139,90 +264,105 @@ fn plan_delete_path_scopes(
 fn plan_non_delete_danger_scopes(
     command: &str,
     finding: &DangerFinding,
-) -> Vec<(PermissionScope, DangerousGrant)> {
+) -> Vec<PlannedScope<DangerousGrant>> {
     let Some(tokens) = simple_command_tokens(command) else {
-        return vec![(
-            PermissionScope {
-                id: "allow_session".to_owned(),
-                label: t!("protocol.perm.allow_command").into_owned(),
-                summary: Some(compact_inline(command.trim(), 72)),
-                target: finding.snippet_span.map(|_| PermissionSpanTarget::Command),
-                highlight: finding.snippet_span.map(to_span),
-                trigger: None,
-            },
-            DangerousGrant::ExactCommand(command.trim_start().to_owned()),
-        )];
+        return vec![PlannedScope {
+            scope: session_scope(
+                "allow_session".to_owned(),
+                t!("protocol.perm.allow_command").into_owned(),
+                Some(compact_inline(command.trim(), 72)),
+                finding.snippet_span.map(|_| PermissionSpanTarget::Command),
+                finding.snippet_span.map(to_span),
+                None,
+            ),
+            grant: DangerousGrant::ExactCommand(command.trim_start().to_owned()),
+            persist: None,
+        }];
     };
 
-    // 兜底校验：任何删除动词或高危系统/磁盘毁灭动词在危险确认中绝不提供前缀通配。
+    // 兜底校验：任何删除动词或高危系统/磁盘毁灭动词在危险确认中绝不提供前缀通配或持久化前缀。
     if guard::is_non_prefixable_danger_verb(&tokens[0].value) {
-        return vec![(
-            PermissionScope {
-                id: "allow_session".to_owned(),
-                label: t!("protocol.perm.allow_command").into_owned(),
-                summary: Some(compact_inline(command.trim(), 72)),
-                target: finding.snippet_span.map(|_| PermissionSpanTarget::Command),
-                highlight: finding.snippet_span.map(to_span),
-                trigger: None,
-            },
-            DangerousGrant::ExactCommand(command.trim_start().to_owned()),
-        )];
+        return vec![PlannedScope {
+            scope: session_scope(
+                "allow_session".to_owned(),
+                t!("protocol.perm.allow_command").into_owned(),
+                Some(compact_inline(command.trim(), 72)),
+                finding.snippet_span.map(|_| PermissionSpanTarget::Command),
+                finding.snippet_span.map(to_span),
+                None,
+            ),
+            grant: DangerousGrant::ExactCommand(command.trim_start().to_owned()),
+            persist: None,
+        }];
     }
 
     build_token_scopes(
         command,
         &tokens,
+        true,
         || DangerousGrant::ExactCommand(command.trim_start().to_owned()),
         DangerousGrant::CommandPrefix,
     )
 }
 
-/// 规划普通 Bash 沙盒升级的会话级授权范围（单段简单非删除命令支持逐 token 缩放）。
-pub(super) fn plan_bash_escalation_scopes(command: &str) -> Vec<(PermissionScope, CommandPattern)> {
+/// 规划普通 Bash 沙盒升级的授权范围（单段简单非删除命令支持逐 token 缩放与持久化）。
+pub(super) fn plan_bash_escalation_scopes(
+    command: &str,
+) -> Vec<PlannedScope<CommandPattern>> {
     let exact_grant = || CommandPattern::Exact(command.trim_start().to_owned());
     let Some(tokens) = simple_command_tokens(command) else {
-        return vec![(
-            PermissionScope {
-                id: "allow_session".to_owned(),
-                label: t!("protocol.perm.allow_command").into_owned(),
-                summary: Some(compact_inline(command.trim(), 72)),
-                target: None,
-                highlight: None,
-                trigger: None,
-            },
-            exact_grant(),
-        )];
+        return vec![PlannedScope {
+            scope: session_scope(
+                "allow_session".to_owned(),
+                t!("protocol.perm.allow_command").into_owned(),
+                Some(compact_inline(command.trim(), 72)),
+                None,
+                None,
+                None,
+            ),
+            grant: exact_grant(),
+            persist: None,
+        }];
     };
 
-    // 跨平台删除命令在沙盒升级确认中同样不放开 `rm *` / `del *` 动词通配。
+    // 跨平台删除命令在沙盒升级确认中同样不放开 `rm *` / `del *` 动词通配或前缀持久化。
     if guard::is_delete_verb(&tokens[0].value) {
         let full_span = Some(to_span((
             tokens[0].char_start,
             tokens.last().expect("tokens 非空").char_end,
         )));
-        return vec![(
-            PermissionScope {
-                id: "allow_session".to_owned(),
-                label: t!("protocol.perm.allow_command").into_owned(),
-                summary: Some(compact_inline(command.trim(), 72)),
-                target: Some(PermissionSpanTarget::Command),
-                highlight: full_span,
-                trigger: None,
-            },
-            exact_grant(),
-        )];
+        return vec![PlannedScope {
+            scope: session_scope(
+                "allow_session".to_owned(),
+                t!("protocol.perm.allow_command").into_owned(),
+                Some(compact_inline(command.trim(), 72)),
+                Some(PermissionSpanTarget::Command),
+                full_span,
+                None,
+            ),
+            grant: exact_grant(),
+            persist: None,
+        }];
     }
 
-    build_token_scopes(command, &tokens, exact_grant, CommandPattern::ArgvPrefix)
+    let allow_persist = !guard::is_non_prefixable_danger_verb(&tokens[0].value);
+    build_token_scopes(
+        command,
+        &tokens,
+        allow_persist,
+        exact_grant,
+        CommandPattern::ArgvPrefix,
+    )
 }
 
-/// 通用单段命令逐 token 范围构造器（保证所有 `trigger` 严格互不重叠）。
-fn build_token_scopes<G>(
+/// 通用单段命令逐 token 范围构造器（保证所有 `trigger` 严格互不重叠，持久化项附于末尾）。
+fn build_token_scopes<G: Clone>(
     command: &str,
     tokens: &[crate::tools::bash::syntax::CommandToken],
+    allow_persist: bool,
     make_exact: impl Fn() -> G,
     make_prefix: impl Fn(Vec<String>) -> G,
-) -> Vec<(PermissionScope, G)> {
+) -> Vec<PlannedScope<G>> {
     let first = &tokens[0];
     let last = tokens.last().expect("tokens 非空");
     let head_name = command_head_name(&first.value)
@@ -231,47 +371,77 @@ fn build_token_scopes<G>(
     let full_highlight = Some(to_span((first.char_start, last.char_end)));
 
     if tokens.len() == 1 {
-        return vec![
-            (
-                PermissionScope {
-                    id: "allow_session".to_owned(),
-                    label: t!("protocol.perm.allow_command").into_owned(),
-                    summary: Some(compact_inline(command.trim(), 72)),
-                    target: Some(PermissionSpanTarget::Command),
-                    highlight: full_highlight,
-                    trigger: None,
-                },
-                make_exact(),
-            ),
-            (
-                PermissionScope {
-                    id: "allow_session_prefix:1".to_owned(),
-                    label: t!(
+        let exact = make_exact();
+        let prefix_grant = make_prefix(vec![head_name.clone()]);
+        let mut out = vec![
+            PlannedScope {
+                scope: session_scope(
+                    "allow_session".to_owned(),
+                    t!("protocol.perm.allow_command").into_owned(),
+                    Some(compact_inline(command.trim(), 72)),
+                    Some(PermissionSpanTarget::Command),
+                    full_highlight,
+                    None,
+                ),
+                grant: exact,
+                persist: None,
+            },
+            PlannedScope {
+                scope: session_scope(
+                    "allow_session_prefix:1".to_owned(),
+                    t!(
                         "protocol.perm.allow_prefix",
                         prefix = compact_inline(&head_name, MAX_LABEL_TOKEN_CHARS)
                     )
                     .into_owned(),
-                    summary: Some(format!("{head_name} *")),
-                    target: Some(PermissionSpanTarget::Command),
-                    highlight: full_highlight,
-                    trigger: None,
-                },
-                make_prefix(vec![head_name]),
-            ),
+                    Some(format!("{head_name} *")),
+                    Some(PermissionSpanTarget::Command),
+                    full_highlight,
+                    None,
+                ),
+                grant: prefix_grant.clone(),
+                persist: None,
+            },
         ];
+        if allow_persist {
+            push_command_persist_pair(
+                &mut out,
+                "allow_session_prefix:1",
+                &head_name,
+                Some(format!("{head_name} *")),
+                Some(PermissionSpanTarget::Command),
+                full_highlight,
+                prefix_grant,
+            );
+        }
+        return out;
     }
 
-    let mut out = vec![(
-        PermissionScope {
-            id: "allow_session".to_owned(),
-            label: t!("protocol.perm.allow_command").into_owned(),
-            summary: Some(compact_inline(command.trim(), 72)),
-            target: Some(PermissionSpanTarget::Command),
-            highlight: full_highlight,
-            trigger: Some(to_span((last.char_start, last.char_end))),
-        },
-        make_exact(),
-    )];
+    let exact_grant = make_exact();
+    let mut out = vec![PlannedScope {
+        scope: session_scope(
+            "allow_session".to_owned(),
+            t!("protocol.perm.allow_command").into_owned(),
+            Some(compact_inline(command.trim(), 72)),
+            Some(PermissionSpanTarget::Command),
+            full_highlight,
+            Some(to_span((last.char_start, last.char_end))),
+        ),
+        grant: exact_grant.clone(),
+        persist: None,
+    }];
+
+    let mut persist_entries: Vec<(String, String, Option<String>, Option<PermissionTextSpan>, G)> =
+        Vec::new();
+    if allow_persist {
+        persist_entries.push((
+            "allow_session".to_owned(),
+            command.trim().to_owned(),
+            Some(compact_inline(command.trim(), 72)),
+            full_highlight,
+            exact_grant,
+        ));
+    }
 
     let max_k = (tokens.len() - 1).min(MAX_PREFIX_TOKENS);
     for k in (1..=max_k).rev() {
@@ -282,28 +452,58 @@ fn build_token_scopes<G>(
         }
         let prefix_text = argv_prefix.join(" ");
         let end_tok = &tokens[k - 1];
-        out.push((
-            PermissionScope {
-                id: format!("allow_session_prefix:{k}"),
-                label: t!(
+        let scope_id = format!("allow_session_prefix:{k}");
+        let highlight = Some(to_span((first.char_start, end_tok.char_end)));
+        let summary = Some(format!("{prefix_text} *"));
+        let grant = make_prefix(argv_prefix);
+        out.push(PlannedScope {
+            scope: session_scope(
+                scope_id.clone(),
+                t!(
                     "protocol.perm.allow_prefix",
                     prefix = compact_inline(&prefix_text, MAX_LABEL_TOKEN_CHARS)
                 )
                 .into_owned(),
-                summary: Some(format!("{prefix_text} *")),
-                target: Some(PermissionSpanTarget::Command),
-                highlight: Some(to_span((first.char_start, end_tok.char_end))),
-                trigger: Some(to_span((end_tok.char_start, end_tok.char_end))),
-            },
-            make_prefix(argv_prefix),
-        ));
+                summary.clone(),
+                Some(PermissionSpanTarget::Command),
+                highlight,
+                Some(to_span((end_tok.char_start, end_tok.char_end))),
+            ),
+            grant: grant.clone(),
+            persist: None,
+        });
+        if allow_persist {
+            // 若前缀内存在带空白参数，用原命令对应切片保证写入配置后重新分词一致。
+            let rule_text = if prefix_text.contains('\n') {
+                prefix_text.clone()
+            } else {
+                slice_by_char_span(command, first.char_start, end_tok.char_end)
+                    .map(str::trim)
+                    .filter(|slice| simple_command_tokens(slice).is_some())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| prefix_text.clone())
+            };
+            persist_entries.push((scope_id, rule_text, summary, highlight, grant));
+        }
+    }
+
+    for (scope_id, rule_text, summary, highlight, grant) in persist_entries {
+        push_command_persist_pair(
+            &mut out,
+            &scope_id,
+            &rule_text,
+            summary,
+            Some(PermissionSpanTarget::Command),
+            highlight,
+            grant,
+        );
     }
 
     out
 }
 
-/// 规划越界文件读写的会话级授权范围（单路径支持点击目录段逐级放宽，多路径支持共同安全父目录）。
-pub(super) fn plan_path_scopes(targets: &[PathBuf]) -> Vec<(PermissionScope, Vec<PathBuf>)> {
+/// 规划越界文件读写的授权范围（单路径支持点击目录段逐级放宽，并附安全目录持久化项）。
+pub(super) fn plan_path_scopes(targets: &[PathBuf]) -> Vec<PlannedScope<Vec<PathBuf>>> {
     if targets.is_empty() {
         return Vec::new();
     }
@@ -316,90 +516,127 @@ pub(super) fn plan_path_scopes(targets: &[PathBuf]) -> Vec<(PermissionScope, Vec
             .as_ref()
             .and_then(|n| map_literal_segment_spans(&display, 0, n));
 
-        let mut out = vec![(
-            PermissionScope {
-                id: "allow_session".to_owned(),
-                label: t!(
+        let mut out = vec![PlannedScope {
+            scope: session_scope(
+                "allow_session".to_owned(),
+                t!(
                     "protocol.perm.allow_path_exact",
                     path = compact_path_label(&display)
                 )
                 .into_owned(),
-                summary: Some(display.clone()),
-                target: Some(PermissionSpanTarget::Path),
-                highlight: Some(to_span((0, full_chars))),
-                trigger: seg_spans
+                Some(display.clone()),
+                Some(PermissionSpanTarget::Path),
+                Some(to_span((0, full_chars))),
+                seg_spans
                     .as_ref()
                     .and_then(|spans| spans.last().copied())
                     .map(to_span),
-            },
-            vec![target.clone()],
-        )];
+            ),
+            grant: vec![target.clone()],
+            persist: None,
+        }];
+
+        let mut persist_entries: Vec<(
+            String,
+            String,
+            Option<PermissionSpanTarget>,
+            Option<PermissionTextSpan>,
+            Vec<PathBuf>,
+        )> = Vec::new();
 
         if let Some(norm) = norm {
+            if target.is_dir() && norm.is_safe_grant_dir() {
+                persist_entries.push((
+                    "allow_session".to_owned(),
+                    norm.display_string(),
+                    Some(PermissionSpanTarget::Path),
+                    Some(to_span((0, full_chars))),
+                    vec![target.clone()],
+                ));
+            }
             for dir in norm.ancestor_grant_dirs() {
                 let depth = dir.segments().len();
+                let scope_id = format!("allow_session_dir:{depth}");
                 let dir_display = dir.display_string();
                 let seg = seg_spans
                     .as_ref()
                     .and_then(|spans| depth.checked_sub(1).and_then(|idx| spans.get(idx)).copied());
-                out.push((
-                    PermissionScope {
-                        id: format!("allow_session_dir:{depth}"),
-                        label: t!(
+                let span_target = seg.map(|_| PermissionSpanTarget::Path);
+                let highlight = seg.map(|(_, end)| to_span((0, end)));
+                let grant = vec![dir.to_path_buf()];
+                out.push(PlannedScope {
+                    scope: session_scope(
+                        scope_id.clone(),
+                        t!(
                             "protocol.perm.allow_dir",
                             dir = compact_path_label(&dir_display)
                         )
                         .into_owned(),
-                        summary: Some(dir_wildcard_display(&dir_display)),
-                        target: seg.map(|_| PermissionSpanTarget::Path),
-                        highlight: seg.map(|(_, end)| to_span((0, end))),
-                        trigger: seg.map(to_span),
-                    },
-                    vec![dir.to_path_buf()],
-                ));
+                        Some(dir_wildcard_display(&dir_display)),
+                        span_target,
+                        highlight,
+                        seg.map(to_span),
+                    ),
+                    grant: grant.clone(),
+                    persist: None,
+                });
+                persist_entries.push((scope_id, dir_display, span_target, highlight, grant));
             }
+        }
+
+        for (scope_id, dir_display, span_target, highlight, grant) in persist_entries {
+            push_dir_persist_pair(&mut out, &scope_id, &dir_display, span_target, highlight, grant);
         }
         return out;
     }
 
-    // 多目标越界读写：默认精确目标列表，额外提供共同安全父目录（如有）。
-    let mut out = vec![(
-        PermissionScope {
-            id: "allow_session".to_owned(),
-            label: t!("protocol.perm.allow_path").into_owned(),
-            summary: Some(
+    // 多目标越界读写：默认精确目标列表，额外提供共同安全父目录（含持久化选项）。
+    let mut out = vec![PlannedScope {
+        scope: session_scope(
+            "allow_session".to_owned(),
+            t!("protocol.perm.allow_path").into_owned(),
+            Some(
                 targets
                     .iter()
                     .map(|p| p.display().to_string())
                     .collect::<Vec<_>>()
                     .join(", "),
             ),
-            target: None,
-            highlight: None,
-            trigger: None,
-        },
-        targets.to_vec(),
-    )];
+            None,
+            None,
+            None,
+        ),
+        grant: targets.to_vec(),
+        persist: None,
+    }];
     let normalized: Option<Vec<_>> = targets.iter().map(|p| normalize_absolute_path(p)).collect();
     if let Some(normalized) = normalized {
+        let mut persist_entries = Vec::new();
         for dir in common_safe_grant_dirs(&normalized) {
             let depth = dir.segments().len();
+            let scope_id = format!("allow_session_dir:{depth}");
             let dir_display = dir.display_string();
-            out.push((
-                PermissionScope {
-                    id: format!("allow_session_dir:{depth}"),
-                    label: t!(
+            let grant = vec![dir.to_path_buf()];
+            out.push(PlannedScope {
+                scope: session_scope(
+                    scope_id.clone(),
+                    t!(
                         "protocol.perm.allow_dir",
                         dir = compact_path_label(&dir_display)
                     )
                     .into_owned(),
-                    summary: Some(dir_wildcard_display(&dir_display)),
-                    target: None,
-                    highlight: None,
-                    trigger: None,
-                },
-                vec![dir.to_path_buf()],
-            ));
+                    Some(dir_wildcard_display(&dir_display)),
+                    None,
+                    None,
+                    None,
+                ),
+                grant: grant.clone(),
+                persist: None,
+            });
+            persist_entries.push((scope_id, dir_display, grant));
+        }
+        for (scope_id, dir_display, grant) in persist_entries {
+            push_dir_persist_pair(&mut out, &scope_id, &dir_display, None, None, grant);
         }
     }
     out
@@ -512,35 +749,46 @@ mod tests {
             safety_guard: true,
             deny_patterns: &[],
             grants: &[],
+            allowed_dirs: &[],
+            allowed_commands: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中工作区外删除确认");
         };
         let planned = plan_dangerous_scopes(command, &finding);
-        assert_eq!(planned.len(), 2, "仅精确目标与 /tmp 两档，不放宽到 / 或 rm *");
+        let session: Vec<_> = planned.iter().filter(|p| p.persist.is_none()).collect();
+        let persisted: Vec<_> = planned.iter().filter(|p| p.persist.is_some()).collect();
+        assert_eq!(session.len(), 2, "仅精确目标与 /tmp 两档，不放宽到 / 或 rm *");
+        assert_eq!(persisted.len(), 2, "应为 /tmp 提供项目/全局两项永久允许");
 
-        let (exact_scope, exact_grant) = &planned[0];
-        assert_eq!(exact_scope.id, "allow_session");
-        assert!(matches!(exact_grant, DangerousGrant::DeleteTarget(_)));
+        let exact = session[0];
+        assert_eq!(exact.scope.id, "allow_session");
+        assert!(matches!(exact.grant, DangerousGrant::DeleteTarget(_)));
         assert_eq!(
-            slice_span(command, exact_scope.highlight),
+            slice_span(command, exact.scope.highlight),
             Some("rm -r -- /tmp/moc-handoff-IOLOPrA9")
         );
         assert_eq!(
-            slice_span(command, exact_scope.trigger),
+            slice_span(command, exact.scope.trigger),
             Some("moc-handoff-IOLOPrA9")
         );
 
-        let (dir_scope, dir_grant) = &planned[1];
-        assert_eq!(dir_scope.id, "allow_session_dir:1");
-        assert!(matches!(dir_grant, DangerousGrant::DeleteWithin(_)));
-        assert_eq!(dir_scope.label, "Allow deleting in /tmp/* for session");
-        assert_eq!(slice_span(command, dir_scope.highlight), Some("rm -r -- /tmp"));
-        assert_eq!(slice_span(command, dir_scope.trigger), Some("/tmp"));
+        let dir = session[1];
+        assert_eq!(dir.scope.id, "allow_session_dir:1");
+        assert!(matches!(dir.grant, DangerousGrant::DeleteWithin(_)));
+        assert_eq!(dir.scope.label, "Allow deleting in /tmp/* for session");
+        assert_eq!(slice_span(command, dir.scope.highlight), Some("rm -r -- /tmp"));
+        assert_eq!(slice_span(command, dir.scope.trigger), Some("/tmp"));
+
+        assert_eq!(persisted[0].scope.persist, Some(ConfigScope::Project));
+        assert_eq!(persisted[0].scope.for_scope_id.as_deref(), Some("allow_session_dir:1"));
+        assert_eq!(persisted[0].scope.persist_rule.as_deref(), Some("/tmp"));
+        assert_eq!(persisted[1].scope.persist, Some(ConfigScope::Global));
+
         assert!(
             !planned
                 .iter()
-                .any(|(_, g)| matches!(g, DangerousGrant::CommandPrefix(_))),
+                .any(|p| matches!(p.grant, DangerousGrant::CommandPrefix(_))),
             "删除命令绝不允许生成动词前缀授权"
         );
     }
@@ -555,20 +803,23 @@ mod tests {
             safety_guard: true,
             deny_patterns: &[],
             grants: &[],
+            allowed_dirs: &[],
+            allowed_commands: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中 PowerShell 工作区外删除");
         };
         let planned = plan_dangerous_scopes(command, &finding);
-        assert_eq!(planned.len(), 3, "out / build / temp 三级目录，不放宽到 C:\\");
+        let session: Vec<_> = planned.iter().filter(|p| p.persist.is_none()).collect();
+        assert_eq!(session.len(), 3, "out / build / temp 三级目录，不放宽到 C:\\");
         assert_eq!(
-            slice_span(command, planned[2].0.trigger),
+            slice_span(command, session[2].scope.trigger),
             Some(r"C:\temp")
         );
         assert!(
             !planned
                 .iter()
-                .any(|(_, g)| matches!(g, DangerousGrant::CommandPrefix(_)))
+                .any(|p| matches!(p.grant, DangerousGrant::CommandPrefix(_)))
         );
     }
 
@@ -583,14 +834,17 @@ mod tests {
             safety_guard: true,
             deny_patterns: &patterns,
             grants: &[],
+            allowed_dirs: &[],
+            allowed_commands: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("自定义非删除正则应命中");
         };
         let planned = plan_dangerous_scopes(command, &finding);
-        let triggers: Vec<_> = planned
+        let session: Vec<_> = planned.iter().filter(|p| p.persist.is_none()).collect();
+        let triggers: Vec<_> = session
             .iter()
-            .map(|(s, _)| slice_span(command, s.trigger))
+            .map(|p| slice_span(command, p.scope.trigger))
             .collect();
         assert_eq!(
             triggers,
@@ -603,18 +857,24 @@ mod tests {
             ]
         );
         assert_eq!(
-            slice_span(command, planned[3].0.highlight),
+            slice_span(command, session[3].scope.highlight),
             Some("git push")
         );
 
-        // 普通 bash 沙盒升级同样支持逐 token，但屏蔽删除命令的动词通配
+        // 普通 bash 沙盒升级同样支持逐 token 与持久化，但屏蔽删除命令的动词通配
         let esc = plan_bash_escalation_scopes("cargo test --workspace");
-        assert_eq!(esc.len(), 3);
-        assert_eq!(esc[1].0.label, "Allow cargo test * for session");
-        assert_eq!(esc[2].0.label, "Allow cargo * for session");
+        let esc_session: Vec<_> = esc.iter().filter(|p| p.persist.is_none()).collect();
+        assert_eq!(esc_session.len(), 3);
+        assert_eq!(esc_session[1].scope.label, "Allow cargo test * for session");
+        assert_eq!(esc_session[2].scope.label, "Allow cargo * for session");
+        assert!(
+            esc.iter()
+                .any(|p| p.scope.persist == Some(ConfigScope::Global)
+                    && p.scope.persist_rule.as_deref() == Some("cargo test"))
+        );
 
         let del_esc = plan_bash_escalation_scopes("rm -r /tmp/foo");
-        assert_eq!(del_esc.len(), 1, "普通沙盒升级也不放宽删除命令为 rm *");
+        assert_eq!(del_esc.len(), 1, "普通沙盒升级也不放宽删除命令为 rm * 或持久化");
     }
 
     #[test]
@@ -622,7 +882,8 @@ mod tests {
         let planned = plan_path_scopes(&[PathBuf::from("/home/alice/notes/sub/todo.md")]);
         let summaries: Vec<_> = planned
             .iter()
-            .filter_map(|(s, _)| s.summary.as_deref())
+            .filter(|p| p.persist.is_none())
+            .filter_map(|p| p.scope.summary.as_deref())
             .collect();
         assert_eq!(
             summaries,

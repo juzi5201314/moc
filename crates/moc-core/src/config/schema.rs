@@ -195,6 +195,10 @@ pub struct SandboxConfig {
     pub allow_unsandboxed: bool,
     /// Linux 下是否把 `$HOME` 挂成会话级 copy-on-write 层。
     pub overlay_home: bool,
+    /// 视同工作目录默认允许的文件夹（免确认读写及删除严格子项）；支持 `~` 与 `re:` 正则，目录暂不存在亦合法。
+    pub allowed_dirs: Vec<String>,
+    /// 默认免确认放行的单段命令前缀或 `re:` 正则（永不绕过 Critical 毁灭命令与语法硬拒）。
+    pub allowed_commands: Vec<String>,
     /// 额外只读路径；支持 `~`，加载时必须存在。
     pub extra_read_paths: Vec<String>,
     /// 额外可读写路径；支持 `~`，加载时必须存在。
@@ -213,6 +217,8 @@ impl Default for SandboxConfig {
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
+            allowed_dirs: Vec::new(),
+            allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
             extra_write_paths: Vec::new(),
             deny_read_paths: Vec::new(),

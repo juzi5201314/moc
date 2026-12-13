@@ -77,8 +77,22 @@ pub(super) fn draw_edit_popup(
         lines.clear();
     }
     let offset = lines.len();
-    let body = popup_body(&mut edit.editor, width, rows - offset, theme);
+    let preview = regex_preview_lines(&edit.target, &edit.editor, width, theme);
+    let preview_reserve = if rows > offset + preview.len() + 3 {
+        preview.len()
+    } else {
+        0
+    };
+    let body = popup_body(
+        &mut edit.editor,
+        width,
+        rows.saturating_sub(offset + preview_reserve).max(1),
+        theme,
+    );
     lines.extend(body.lines);
+    if preview_reserve > 0 {
+        lines.extend(preview);
+    }
     frame
         .buffer_mut()
         .set_style(area, Style::new().fg(theme.gray_dim).bg(theme.bg_dark));
@@ -659,6 +673,107 @@ pub(super) fn list_body(
     let focus = cursor.map_or(editor.cursor, |(row, _)| row);
     let start = viewport(&mut editor.scroll, &mut editor.offset, focus, rows, total);
     window(lines, start, rows, cursor)
+}
+
+/// 在 TUI 编辑 `allowed_dirs` / `allowed_commands` / `deny_patterns` 列表弹窗时，
+/// 底部即时呈现自然语言步骤、自动命中示例与风险提醒。
+fn regex_preview_lines(
+    target: &EditTarget,
+    editor: &Editor,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let EditTarget::Field(path) = target else {
+        return Vec::new();
+    };
+    let (domain, always_regex) = match path.iter().map(String::as_str).collect::<Vec<_>>().as_slice()
+    {
+        ["sandbox", "allowed_dirs"] => (moc_shared::regex_preview::RuleDomain::Dir, false),
+        ["sandbox", "allowed_commands"] => (moc_shared::regex_preview::RuleDomain::Command, false),
+        ["tools", "bash", "deny_patterns"] => (moc_shared::regex_preview::RuleDomain::Command, true),
+        _ => return Vec::new(),
+    };
+    let Editor::List(list) = editor else {
+        return Vec::new();
+    };
+    let current = list
+        .draft
+        .as_ref()
+        .map(|draft| draft.input.text.as_str())
+        .or_else(|| list.items.get(list.cursor).map(|item| item.value.as_str()))
+        .unwrap_or("");
+    let trimmed = current.trim();
+    let pattern = if always_regex {
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        trimmed
+    } else if let Some(rest) = trimmed.strip_prefix("re:") {
+        rest
+    } else {
+        let hint_key = match domain {
+            moc_shared::regex_preview::RuleDomain::Dir => "tui.editor.regex_hint_dir",
+            moc_shared::regex_preview::RuleDomain::Command => "tui.editor.regex_hint_cmd",
+        };
+        return vec![
+            Line::default(),
+            clip_line(
+                Line::styled(t!(hint_key).into_owned(), Style::new().fg(theme.gray)),
+                width,
+            ),
+        ];
+    };
+
+    let zh = moc_i18n::locale().starts_with("zh");
+    let analyzed = moc_shared::regex_preview::analyze(pattern, domain, zh);
+    let mut out = vec![Line::default()];
+    if !analyzed.valid {
+        let err = analyzed.error.unwrap_or_default();
+        out.push(clip_line(
+            Line::from(vec![
+                Span::styled("✗ ", Style::new().fg(theme.accent_error)),
+                Span::styled(err, Style::new().fg(theme.accent_error)),
+            ]),
+            width,
+        ));
+        return out;
+    }
+    if !analyzed.steps.is_empty() {
+        let steps = analyzed.steps.join(" → ");
+        out.push(clip_line(
+            Line::from(vec![
+                Span::styled("✓ ", Style::new().fg(theme.accent_success)),
+                Span::styled(
+                    t!("tui.editor.regex_steps", steps = steps).into_owned(),
+                    Style::new().fg(theme.text_secondary),
+                ),
+            ]),
+            width,
+        ));
+    }
+    if !analyzed.examples.is_empty() {
+        let samples = analyzed.examples.join("  ·  ");
+        out.push(clip_line(
+            Line::from(vec![
+                Span::styled("  ", Style::new()),
+                Span::styled(
+                    t!("tui.editor.regex_samples", samples = samples).into_owned(),
+                    Style::new().fg(theme.accent_success),
+                ),
+            ]),
+            width,
+        ));
+    }
+    if let Some(warning) = analyzed.warnings.first() {
+        out.push(clip_line(
+            Line::from(vec![
+                Span::styled("⚠ ", Style::new().fg(theme.accent_warning)),
+                Span::styled(warning.clone(), Style::new().fg(theme.accent_warning)),
+            ]),
+            width,
+        ));
+    }
+    out
 }
 
 pub(super) fn record_body(

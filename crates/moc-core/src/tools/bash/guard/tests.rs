@@ -22,6 +22,8 @@ fn eval_in(
         safety_guard: true,
         deny_patterns: patterns,
         grants: &[],
+        allowed_dirs: &[],
+        allowed_commands: &[],
     };
     evaluate(command, &ctx).expect("规则评估不应报错")
 }
@@ -512,6 +514,8 @@ fn delete_within_grant_allows_strict_subtree_and_blocks_bypasses() {
             safety_guard: true,
             deny_patterns: &patterns,
             grants: &grants,
+            allowed_dirs: &[],
+            allowed_commands: &[],
         };
         evaluate(cmd, &ctx).expect("评估不应报错")
     };
@@ -563,6 +567,8 @@ fn command_prefix_danger_grant_blocks_chains_and_deletes() {
             safety_guard: true,
             deny_patterns: &patterns,
             grants: &grants,
+            allowed_dirs: &[],
+            allowed_commands: &[],
         };
         evaluate(cmd, &ctx).expect("评估不应报错")
     };
@@ -578,6 +584,57 @@ fn command_prefix_danger_grant_blocks_chains_and_deletes() {
         ),
         "链式复合命令不得命中单段 CommandPrefix 豁免"
     );
+}
+
+#[test]
+fn persistent_allowed_dirs_and_commands_exempt_scoped_targets_without_bypassing_baseline() {
+    let patterns = defaults();
+    let allowed_dirs = crate::sandbox::rules::parse_allowed_dirs(&[
+        "/tmp".into(),
+        "~/tmp".into(),
+        "re:^/var/tmp/moc-[a-z0-9]+$".into(),
+    ])
+    .expect("合法允许目录");
+    let allowed_commands = crate::sandbox::rules::parse_allowed_commands(&[
+        "git push".into(),
+        "re:^rm -r /var/cache/build-[0-9]+$".into(),
+    ])
+    .expect("合法允许命令");
+    let mut custom_patterns = patterns.clone();
+    custom_patterns.push(r"\bgit\s+push\s+--force\b".into());
+
+    let eval_with = |cmd: &str, workspace: &str| {
+        let ctx = GuardContext {
+            shell_kind: Some(ShellKind::Bash),
+            workspace: Path::new(workspace),
+            cwd: Path::new(workspace),
+            safety_guard: true,
+            deny_patterns: &custom_patterns,
+            grants: &[],
+            allowed_dirs: &allowed_dirs,
+            allowed_commands: &allowed_commands,
+        };
+        evaluate(cmd, &ctx).expect("评估不应报错")
+    };
+
+    // 静态目录 /tmp 与 ~/tmp 的严格子项免确认
+    assert_eq!(
+        eval_with("rm -r -- /tmp/moc-handoff-123 && test ! -e /tmp/moc-handoff-123", "/work"),
+        GuardVerdict::Allow
+    );
+    assert_eq!(eval_with("rm -rf ~/tmp/scratch-item", "/work"), GuardVerdict::Allow);
+    // 正则目录规则命中严格子项免确认
+    assert_eq!(eval_with("rm -rf /var/tmp/moc-abc1", "/work"), GuardVerdict::Allow);
+    // 允许命令前缀与单段受限正则免确认
+    assert_eq!(eval_with("git push --force origin dev", "/work"), GuardVerdict::Allow);
+    assert_eq!(eval_with("rm -r /var/cache/build-42", "/work"), GuardVerdict::Allow);
+
+    // 铁律：绝不绕过 Critical 路径、目录自身、WorkspaceRoot 与复合链拼接
+    assert!(matches!(eval_with("rm -rf /tmp", "/work"), GuardVerdict::Confirm(ref f) if !f.allow_session));
+    assert!(matches!(eval_with("rm -rf ~", "/work"), GuardVerdict::Confirm(ref f) if !f.allow_session));
+    assert!(matches!(eval_with("rm -rf ~/tmp", "/work"), GuardVerdict::Confirm(_)), "删除允许目录自身仍须确认");
+    assert!(matches!(eval_with("rm -rf /tmp/my-repo", "/tmp/my-repo"), GuardVerdict::Confirm(_)), "WorkspaceRoot 永不静默豁免");
+    assert!(matches!(eval_with("rm -r /var/cache/build-42 && echo hi", "/work"), GuardVerdict::Confirm(_)), "单段命令正则不放行复合链");
 }
 
 fn encode_base64_for_test(input: &[u8]) -> String {

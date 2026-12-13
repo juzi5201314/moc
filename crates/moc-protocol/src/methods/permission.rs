@@ -123,6 +123,15 @@ pub struct PermissionScope {
     /// 宿主文本中可悬停预览、点击锁定本档位的片段区间。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<PermissionTextSpan>,
+    /// 持久化保存目标；`None` 表示仅当前会话有效，`Some(scope)` 表示同步写入配置文件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persist: Option<super::management::ConfigScope>,
+    /// 关联的会话范围 ID；便于富交互前端将“永久允许”快捷项绑定到当前锁定档位。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_scope_id: Option<String>,
+    /// 持久化写入配置的具体规则原文（如 `/tmp`、`git push`），供前端清晰展示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persist_rule: Option<String>,
 }
 
 /// 一个可选答案。
@@ -251,6 +260,9 @@ pub fn command_options(prefix: Option<&str>) -> Vec<PermissionOption> {
         target: None,
         highlight: None,
         trigger: None,
+        persist: None,
+        for_scope_id: None,
+        persist_rule: None,
     }];
     if let Some(prefix) = prefix {
         scopes.push(PermissionScope {
@@ -260,6 +272,9 @@ pub fn command_options(prefix: Option<&str>) -> Vec<PermissionOption> {
             target: None,
             highlight: None,
             trigger: None,
+            persist: None,
+            for_scope_id: None,
+            persist_rule: None,
         });
     }
     command_options_with_scopes(scopes)
@@ -301,6 +316,9 @@ pub fn dangerous_options(allow_session: bool) -> Vec<PermissionOption> {
             target: None,
             highlight: None,
             trigger: None,
+            persist: None,
+            for_scope_id: None,
+            persist_rule: None,
         }]
     } else {
         Vec::new()

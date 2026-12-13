@@ -212,6 +212,20 @@ impl NormalizedPath {
         }
         dirs
     }
+
+    /// 是否属于根目录、盘符根、家目录或顶层系统目录等关键路径。
+    pub(crate) fn is_critical(&self) -> bool {
+        is_critical_normalized(self)
+    }
+}
+
+/// 将 `~/subpath` 或 `~\subpath` 展开为归一化绝对路径（家目录自身已由 `is_critical_env_or_tilde` 提前拦截）。
+fn resolve_tilde_subpath(raw: &str) -> Option<NormalizedPath> {
+    let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))?;
+    let home = crate::paths::home_dir()?;
+    let home_str = home.to_string_lossy();
+    let home_norm = parse_absolute(&home_str)?;
+    Some(resolve_relative(&home_norm, rest))
 }
 
 /// 静态解析并归一化删除/访问目标路径；含动态表达式、未知根或中间通配符时返回 `None`。
@@ -237,6 +251,9 @@ pub(crate) fn normalize_target(
     let cwd_str = cwd.to_string_lossy();
     let ws_norm = parse_absolute(&ws_str);
     let cwd_norm = parse_absolute(&cwd_str).or_else(|| ws_norm.clone());
+    if base_raw.starts_with("~/") || base_raw.starts_with("~\\") {
+        return resolve_tilde_subpath(base_raw);
+    }
     if let Some(abs) = parse_absolute(base_raw) {
         if abs.root == PathRoot::Posix
             && matches!(
@@ -502,7 +519,12 @@ pub(crate) fn classify_target(
     let ws_norm = parse_absolute(&ws_str);
     let cwd_norm = parse_absolute(&cwd_str).or_else(|| ws_norm.clone());
 
-    let resolved = if let Some(abs) = parse_absolute(base_raw) {
+    let resolved = if base_raw.starts_with("~/") || base_raw.starts_with("~\\") {
+        match resolve_tilde_subpath(base_raw) {
+            Some(path) => path,
+            None => return TargetRisk::OutsideWorkspace,
+        }
+    } else if let Some(abs) = parse_absolute(base_raw) {
         // 在 Windows 盘符工作区下，以 `/` 开头的路径（如 PowerShell 中的 `/` 或 `/s`）表示当前盘根路径，
         // 不应把单字母 `/s` 误判成 MSYS 盘符根。
         if abs.root == PathRoot::Posix

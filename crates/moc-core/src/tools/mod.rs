@@ -264,13 +264,21 @@ impl ToolCtx {
         }
     }
 
-    /// 用当前会话模式、配置、会话授权与本次调用授权构造沙盒策略。
+    /// 读取当前项目最新的生效配置（热感知设置变更与持久化授权，缓存失效时回退到 prompt 启动快照）。
+    pub(crate) fn live_config(&self) -> Arc<ResolvedConfig> {
+        self.core
+            .project_config(&self.cwd)
+            .unwrap_or_else(|_| Arc::clone(&self.config))
+    }
+
+    /// 用当前会话模式、最新配置、会话授权与本次调用授权构造沙盒策略。
     pub(crate) fn sandbox_policy(&self) -> SandboxPolicy {
         let session = self.sandbox_grants.read();
+        let config = self.live_config();
         let mut policy = SandboxPolicy::new(
             self.permission,
             self.cwd.clone(),
-            &self.config.sandbox,
+            &config.sandbox,
             &session,
             &self.call_grants,
             self.sandbox_scratch.clone(),

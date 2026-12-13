@@ -67,10 +67,25 @@ pub struct ResolvedSandboxConfig {
     pub on_denied: OnDenied,
     pub allow_unsandboxed: bool,
     pub overlay_home: bool,
+    pub allowed_dirs: Vec<crate::sandbox::AllowedDirRule>,
+    pub allowed_commands: Vec<crate::sandbox::AllowedCommandRule>,
     pub extra_read_paths: Vec<PathBuf>,
     pub extra_write_paths: Vec<PathBuf>,
     pub deny_read_paths: Vec<PathBuf>,
     pub deny_write_paths: Vec<PathBuf>,
+}
+
+impl ResolvedSandboxConfig {
+    /// 判定单条 bash 命令是否命中持久化允许命令规则（前缀或严格单段正则）。
+    pub(crate) fn matches_allowed_command(
+        &self,
+        command: &str,
+        shell_kind: Option<crate::shell::ShellKind>,
+    ) -> bool {
+        self.allowed_commands
+            .iter()
+            .any(|rule| rule.matches(command, shell_kind))
+    }
 }
 
 /// 一次完成路径合并、密钥解析与 provider/model 校验的运行时配置。
@@ -619,6 +634,8 @@ fn resolve_sandbox(config: &SandboxConfig) -> Result<ResolvedSandboxConfig, Core
         on_denied: config.on_denied,
         allow_unsandboxed: config.allow_unsandboxed,
         overlay_home: config.overlay_home,
+        allowed_dirs: crate::sandbox::rules::parse_allowed_dirs(&config.allowed_dirs)?,
+        allowed_commands: crate::sandbox::rules::parse_allowed_commands(&config.allowed_commands)?,
         extra_read_paths: resolve_sandbox_paths(
             "sandbox.extra_read_paths",
             &config.extra_read_paths,

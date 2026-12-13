@@ -554,6 +554,72 @@ pub(super) async fn manage(
     }
 }
 
+/// 将单条权限规则原子追加至全局或项目配置文件的 `[sandbox].<field>`，并热更新内存配置缓存。
+///
+/// 当目标作用域首次覆写该数组（如在项目配置中首次添加）时，先从当前生效值继承已有条目，
+/// 避免 TOML 数组替换语义意外清空全局规则。
+pub(crate) async fn persist_sandbox_rule(
+    inner: &Arc<CoreInner>,
+    scope: ConfigScope,
+    cwd: &Path,
+    field: &'static str,
+    rule: &str,
+) -> Result<(), CoreError> {
+    let _write = inner.config_write.lock().await;
+    let boot = inner.boot.clone();
+    let cwd_buf = cwd.to_path_buf();
+    let rule = rule.to_owned();
+    let resolved = tokio::task::spawn_blocking(move || -> Result<crate::config::ResolvedConfig, CoreError> {
+        let view = editor::inspect(&boot, scope, &cwd_buf)?;
+        let mut doc = if view.document.is_object() {
+            view.document
+        } else {
+            serde_json::json!({})
+        };
+        let existing: Vec<String> = doc
+            .get("sandbox")
+            .and_then(|s| s.get(field))
+            .and_then(|v| v.as_array())
+            .or_else(|| {
+                view.effective
+                    .get("sandbox")
+                    .and_then(|s| s.get(field))
+                    .and_then(|v| v.as_array())
+            })
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut next = existing;
+        if !next.iter().any(|item| item == &rule) {
+            next.push(rule);
+        }
+        let root = doc.as_object_mut().expect("doc 为 JSON 对象");
+        let sandbox = root
+            .entry("sandbox")
+            .or_insert_with(|| serde_json::json!({}));
+        if !sandbox.is_object() {
+            *sandbox = serde_json::json!({});
+        }
+        sandbox
+            .as_object_mut()
+            .expect("sandbox 为 JSON 对象")
+            .insert(
+                field.to_owned(),
+                serde_json::Value::Array(next.into_iter().map(serde_json::Value::String).collect()),
+            );
+        editor::save(&boot, scope, &cwd_buf, doc, &view.revision)
+    })
+    .await
+    .map_err(|error| CoreError::Config(error.to_string()))??;
+    *inner.config.write() = Arc::new(resolved);
+    inner.project_configs.write().clear();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,6 +836,65 @@ mod tests {
         client.close().await;
         connection.close();
         connection.wait().await;
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn persist_sandbox_rule_inherits_global_on_project_write_and_hot_reloads() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = CoreConfig {
+            home: root.path().join("home"),
+            cwd: root.path().join("work"),
+            user_home: Some(root.path().join("userhome")),
+            session_dir: Some(root.path().join("sessions")),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&boot.home).unwrap();
+        std::fs::create_dir_all(&boot.cwd).unwrap();
+
+        let core = Core::new_with_sandbox_support(
+            boot.clone(),
+            crate::sandbox::SandboxSupport::full_only(),
+        )
+        .unwrap();
+
+        // 1. 先持久化全局规则 `/tmp`
+        persist_sandbox_rule(&core.inner, ConfigScope::Global, &boot.cwd, "allowed_dirs", "/tmp")
+            .await
+            .expect("写入全局允许目录成功");
+        let after_global = core.inner.project_config(&boot.cwd).unwrap();
+        assert_eq!(after_global.sandbox.allowed_dirs.len(), 1);
+        assert_eq!(after_global.sandbox.allowed_dirs[0].raw(), "/tmp");
+
+        // 2. 再持久化项目规则：必须自动继承全局 `/tmp` 而不是覆盖丢失，并去重
+        persist_sandbox_rule(
+            &core.inner,
+            ConfigScope::Project,
+            &boot.cwd,
+            "allowed_dirs",
+            "re:^/var/tmp/moc-[0-9]+$",
+        )
+        .await
+        .expect("写入项目允许目录成功");
+        persist_sandbox_rule(
+            &core.inner,
+            ConfigScope::Project,
+            &boot.cwd,
+            "allowed_dirs",
+            "/tmp",
+        )
+        .await
+        .expect("重复规则自动去重");
+
+        let after_project = core.inner.project_config(&boot.cwd).unwrap();
+        let raws: Vec<_> = after_project
+            .sandbox
+            .allowed_dirs
+            .iter()
+            .map(|r| r.raw())
+            .collect();
+        assert_eq!(raws, vec!["/tmp", "re:^/var/tmp/moc-[0-9]+$"]);
+
         core.shutdown().await;
     }
 }

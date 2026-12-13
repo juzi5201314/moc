@@ -39,6 +39,10 @@ allow_command = { zh = "Allow exact command for session", en = "Allow exact comm
 allow_prefix = { zh = "Allow %{prefix} * for session", en = "Allow %{prefix} * for session" }
 allow_delete_target = { zh = "Allow deleting %{target} for session", en = "Allow deleting %{target} for session" }
 allow_delete_within = { zh = "Allow deleting in %{dir}/* for session", en = "Allow deleting in %{dir}/* for session" }
+always_dir_project = { zh = "Always allow %{dir}/* (Project)", en = "Always allow %{dir}/* (Project)" }
+always_dir_global = { zh = "Always allow %{dir}/* (Global)", en = "Always allow %{dir}/* (Global)" }
+always_prefix_project = { zh = "Always allow %{prefix} * (Project)", en = "Always allow %{prefix} * (Project)" }
+always_prefix_global = { zh = "Always allow %{prefix} * (Global)", en = "Always allow %{prefix} * (Global)" }
 deny = { zh = "Deny", en = "Deny" }
 
 [protocol.skills]

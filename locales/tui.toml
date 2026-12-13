@@ -383,6 +383,10 @@ add_key_item = { zh = "+ Add key", en = "+ Add key" }
 add_item = { zh = "+ Add item", en = "+ Add item" }
 no_options = { zh = "  暂无可选项", en = "  No options available" }
 required = { zh = "required", en = "required" }
+regex_steps = { zh = "含义: %{steps}", en = "Means: %{steps}" }
+regex_samples = { zh = "示例: %{samples}", en = "Matches: %{samples}" }
+regex_hint_dir = { zh = "普通目录填 ~/tmp 或 /tmp；正则以 re: 开头，如 re:^/tmp/moc-[a-z0-9]+$", en = "Folder path (e.g. ~/tmp, /tmp) or regex starting with re: (e.g. re:^/tmp/moc-[a-z0-9]+$)" }
+regex_hint_cmd = { zh = "普通命令填前缀如 git push；正则以 re: 开头，如 re:^npm run (build|test)$", en = "Command prefix (e.g. git push) or regex starting with re: (e.g. re:^npm run (build|test)$)" }
 key_name = { zh = "Key: ", en = "Key: " }
 add_key = { zh = "+ Add key", en = "+ Add key" }
 

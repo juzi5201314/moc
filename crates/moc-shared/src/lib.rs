@@ -21,6 +21,7 @@ pub mod parameters;
 pub mod paths;
 pub mod presets;
 pub mod procstats;
+pub mod regex_preview;
 pub mod sandbox;
 pub mod shell;
 pub mod version;

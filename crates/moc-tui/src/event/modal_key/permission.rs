@@ -165,6 +165,9 @@ mod tests {
                                 target: Some(PermissionSpanTarget::Command),
                                 highlight: Some(PermissionTextSpan { start: 0, end: 17 }),
                                 trigger: Some(PermissionTextSpan { start: 14, end: 17 }),
+                                persist: None,
+                                for_scope_id: None,
+                                persist_rule: None,
                             },
                             PermissionScope {
                                 id: "allow_session_dir:1".into(),
@@ -173,6 +176,9 @@ mod tests {
                                 target: Some(PermissionSpanTarget::Command),
                                 highlight: Some(PermissionTextSpan { start: 0, end: 13 }),
                                 trigger: Some(PermissionTextSpan { start: 9, end: 13 }),
+                                persist: None,
+                                for_scope_id: None,
+                                persist_rule: None,
                             },
                         ],
                     )

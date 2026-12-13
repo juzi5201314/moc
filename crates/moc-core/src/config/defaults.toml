@@ -56,6 +56,10 @@ on_denied = "ask"
 allow_unsandboxed = true
 # Linux：把 $HOME 挂成会话级 copy-on-write 层，包管理器缓存可写但不落盘
 overlay_home = true
+# 视同工作目录默认允许的文件夹（免确认读写及删除严格子项）；支持 ~ 与 re: 正则
+allowed_dirs = []
+# 默认免确认放行的单段命令前缀或 re: 正则（永不绕过 Critical 毁灭命令与语法硬拒）
+allowed_commands = []
 # 额外只读/读写路径；支持 ~，必须存在
 extra_read_paths = []
 extra_write_paths = []

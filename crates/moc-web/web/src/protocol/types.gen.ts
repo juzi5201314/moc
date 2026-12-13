@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: f33c825338a37a75
+// schema sha256: a8fdbbebc98f8b16
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -4314,6 +4314,10 @@ export interface PermissionOption {
  */
 export interface PermissionScope {
   /**
+   * 关联的会话范围 ID；便于富交互前端将“永久允许”快捷项绑定到当前锁定档位。
+   */
+  for_scope_id?: string | null;
+  /**
    * 预览或锁定本档位时应在宿主文本中高亮的区间。
    */
   highlight?: PermissionTextSpan | null;
@@ -4325,6 +4329,14 @@ export interface PermissionScope {
    * 按钮与范围列表展示的明确文案（写明真实生效规则）。
    */
   label: string;
+  /**
+   * 持久化保存目标；`None` 表示仅当前会话有效，`Some(scope)` 表示同步写入配置文件。
+   */
+  persist?: ConfigScope | null;
+  /**
+   * 持久化写入配置的具体规则原文（如 `/tmp`、`git push`），供前端清晰展示。
+   */
+  persist_rule?: string | null;
   /**
    * 简短规则摘要（如 `/tmp/*`、`git push *`），供菜单与提示展示完整规则。
    */

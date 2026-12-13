@@ -58,7 +58,8 @@ pub(super) async fn confirm_dangerous(
     command: &str,
     finding: &crate::tools::bash::DangerFinding,
 ) -> Result<DangerousConfirm, CoreError> {
-    if ctx.config.sandbox.on_denied == crate::config::OnDenied::Deny {
+    let live_config = ctx.live_config();
+    if live_config.sandbox.on_denied == crate::config::OnDenied::Deny {
         return Ok(DangerousConfirm::Denied(Authorization::SandboxDenied(
             "sandbox.on_denied=deny: command matched a dangerous-command rule".into(),
         )));
@@ -87,7 +88,7 @@ pub(super) async fn confirm_dangerous(
         note: Some(t!("core.err.perm_dangerous_note").into_owned()),
     };
     let planned = plan_dangerous_scopes(command, finding);
-    let scopes: Vec<_> = planned.iter().map(|(scope, _)| scope.clone()).collect();
+    let scopes: Vec<_> = planned.iter().map(|item| item.scope.clone()).collect();
     match ask_permission(
         ctx,
         tool_call_id,
@@ -107,9 +108,21 @@ pub(super) async fn confirm_dangerous(
             Ok(DangerousConfirm::ApprovedCommand)
         }
         PermissionAnswer::Selected(option) => {
-            if let Some((_, grant)) = planned.into_iter().find(|(scope, _)| scope.id == option) {
-                let covers_whole_command = matches!(grant, DangerousGrant::ExactCommand(_));
-                ctx.sandbox_grants.write().grant_dangerous(grant);
+            if let Some(chosen) = planned.into_iter().find(|item| item.scope.id == option) {
+                let covers_whole_command = matches!(chosen.grant, DangerousGrant::ExactCommand(_));
+                ctx.sandbox_grants.write().grant_dangerous(chosen.grant);
+                if let Some(persist) = chosen.persist
+                    && let Err(error) = crate::service::management::persist_sandbox_rule(
+                        &ctx.core,
+                        persist.scope,
+                        &ctx.cwd,
+                        persist.field,
+                        &persist.rule,
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化危险命令放行规则失败");
+                }
                 if covers_whole_command {
                     Ok(DangerousConfirm::ApprovedCommand)
                 } else {
@@ -313,7 +326,8 @@ pub(super) async fn request_paths(
     details: Option<moc_protocol::methods::PermissionDetails>,
     diff: Option<moc_protocol::methods::ToolDiff>,
 ) -> Result<Authorization, CoreError> {
-    if ctx.config.sandbox.on_denied == crate::config::OnDenied::Deny {
+    let live_config = ctx.live_config();
+    if live_config.sandbox.on_denied == crate::config::OnDenied::Deny {
         return Ok(Authorization::SandboxDenied(format!(
             "sandbox.on_denied=deny: access denied for:\n{}",
             targets
@@ -324,7 +338,7 @@ pub(super) async fn request_paths(
         )));
     }
     let planned = plan_path_scopes(&targets);
-    let scopes: Vec<_> = planned.iter().map(|(scope, _)| scope.clone()).collect();
+    let scopes: Vec<_> = planned.iter().map(|item| item.scope.clone()).collect();
     match ask_permission(
         ctx,
         tool_call_id,
@@ -351,12 +365,24 @@ pub(super) async fn request_paths(
             }))
         }
         PermissionAnswer::Selected(option) => {
-            if let Some((_, granted_paths)) =
-                planned.into_iter().find(|(scope, _)| scope.id == option)
-            {
-                let mut grants = ctx.sandbox_grants.write();
-                for target in &granted_paths {
-                    grants.grant_path(target, access);
+            if let Some(chosen) = planned.into_iter().find(|item| item.scope.id == option) {
+                {
+                    let mut grants = ctx.sandbox_grants.write();
+                    for target in &chosen.grant {
+                        grants.grant_path(target, access);
+                    }
+                }
+                if let Some(persist) = chosen.persist
+                    && let Err(error) = crate::service::management::persist_sandbox_rule(
+                        &ctx.core,
+                        persist.scope,
+                        &ctx.cwd,
+                        persist.field,
+                        &persist.rule,
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化允许目录规则失败");
                 }
                 Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
             } else {
@@ -393,19 +419,29 @@ pub(super) async fn authorize_bash(
     {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
-    if ctx.config.sandbox.on_denied == crate::config::OnDenied::Deny {
+    let live_config = ctx.live_config();
+    if live_config.sandbox.on_denied == crate::config::OnDenied::Deny {
         return Ok(Authorization::SandboxDenied(format!(
             "sandbox.on_denied=deny: cannot escalate command to {}",
             target.as_str()
         )));
     }
-    if target == moc_protocol::SessionPermission::Full && !ctx.config.sandbox.allow_unsandboxed {
+    if target == moc_protocol::SessionPermission::Full && !live_config.sandbox.allow_unsandboxed {
         return Ok(Authorization::SandboxDenied(
             "sandbox.allow_unsandboxed=false: unsandboxed execution is disabled".into(),
         ));
     }
-    if let Some(granted) = ctx.sandbox_grants.read().mode_for_command(command)
-        && granted.width() >= target.width()
+    let active_shell = crate::shell::resolve_configured(&live_config.tools.bash.shell)
+        .ok()
+        .map(|choice| choice.kind);
+    if live_config
+        .sandbox
+        .matches_allowed_command(command, active_shell)
+        || ctx
+            .sandbox_grants
+            .read()
+            .mode_for_command(command)
+            .is_some_and(|granted| granted.width() >= target.width())
     {
         return Ok(Authorization::Allowed(AllowedExecution {
             permission: target,
@@ -414,7 +450,7 @@ pub(super) async fn authorize_bash(
     }
 
     let planned = plan_bash_escalation_scopes(command);
-    let scopes: Vec<_> = planned.iter().map(|(scope, _)| scope.clone()).collect();
+    let scopes: Vec<_> = planned.iter().map(|item| item.scope.clone()).collect();
     let body = t!(
         "core.err.perm_bash_body",
         command = command,
@@ -465,13 +501,27 @@ pub(super) async fn authorize_bash(
             }))
         }
         PermissionAnswer::Selected(option) => {
-            if let Some((_, pattern)) = planned.into_iter().find(|(scope, _)| scope.id == option) {
-                let mut grants = ctx.sandbox_grants.write();
-                match pattern {
-                    CommandPattern::Exact(exact) => grants.grant_command_exact(&exact, target),
-                    CommandPattern::ArgvPrefix(prefix) => {
-                        grants.grant_command_prefix(prefix, target)
+            if let Some(chosen) = planned.into_iter().find(|item| item.scope.id == option) {
+                {
+                    let mut grants = ctx.sandbox_grants.write();
+                    match chosen.grant {
+                        CommandPattern::Exact(exact) => grants.grant_command_exact(&exact, target),
+                        CommandPattern::ArgvPrefix(prefix) => {
+                            grants.grant_command_prefix(prefix, target)
+                        }
                     }
+                }
+                if let Some(persist) = chosen.persist
+                    && let Err(error) = crate::service::management::persist_sandbox_rule(
+                        &ctx.core,
+                        persist.scope,
+                        &ctx.cwd,
+                        persist.field,
+                        &persist.rule,
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化允许命令规则失败");
                 }
                 Ok(Authorization::Allowed(AllowedExecution {
                     permission: target,

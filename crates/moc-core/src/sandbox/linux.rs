@@ -51,6 +51,8 @@ fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
         on_denied: OnDenied::Ask,
         allow_unsandboxed: true,
         overlay_home: false,
+        allowed_dirs: Vec::new(),
+        allowed_commands: Vec::new(),
         extra_read_paths: Vec::new(),
         extra_write_paths: Vec::new(),
         deny_read_paths: Vec::new(),
@@ -232,6 +234,13 @@ pub(crate) fn wrap_argv(
     }
     for path in &policy.extra_write {
         if !is_within(path, &policy.workspace) {
+            push_bind(&mut args, "--bind", path, path);
+        }
+    }
+    for rule in &policy.allowed_dirs {
+        if let Some(path) = rule.existing_mount_path()
+            && !is_within(path, &policy.workspace)
+        {
             push_bind(&mut args, "--bind", path, path);
         }
     }

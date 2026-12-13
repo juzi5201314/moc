@@ -40,6 +40,7 @@ import { type SettingsSection, useUi } from "@/store/ui";
 import { BrowserSection } from "./browser-section";
 import { FieldList } from "./field";
 import { ProvidersSection } from "./providers";
+import { SandboxSection } from "./sandbox-section";
 import {
   GeneralSection,
   isRoleField,
@@ -440,11 +441,13 @@ export function ScopeSwitch({ doc }: { doc?: SettingsDocument }) {
 function SearchResults({
   query,
   doc,
+  cwd,
   onJumpSection,
   onJumpProvider,
 }: {
   query: string;
   doc?: SettingsDocument;
+  cwd?: string;
   onJumpSection: (section: SettingsSection) => void;
   onJumpProvider: (providerId: string, modelId?: string) => void;
 }) {
@@ -574,6 +577,8 @@ function SearchResults({
             <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t(section.label)}</h3>
             {section.id === "swarm" ? (
               <SwarmSection doc={doc} fields={fields} />
+            ) : section.id === "sandbox" ? (
+              <SandboxSection doc={doc} fields={fields} cwd={cwd} onlyMatched />
             ) : (
               <FieldList fields={fields} doc={doc} includeAdvanced />
             )}
@@ -633,6 +638,7 @@ export function SettingsDialog() {
         <SearchResults
           query={query}
           doc={doc}
+          cwd={cwd}
           onJumpSection={(target) => {
             setSection(target);
             setQuery("");
@@ -666,6 +672,7 @@ export function SettingsDialog() {
     if (section === "swarm") return <SwarmSection doc={doc} />;
     if (section === "browser") return <BrowserSection doc={doc} />;
     const fields = meta.fields ? doc.fields.filter(meta.fields) : [];
+    if (section === "sandbox") return <SandboxSection doc={doc} fields={fields} cwd={cwd} />;
     return (
       <div className="space-y-6">
         {section === "plugins" && <PluginsOverview />}

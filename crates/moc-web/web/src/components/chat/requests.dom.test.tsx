@@ -185,3 +185,74 @@ it("带多档 scopes 时支持代码片段悬停预览、点击锁定，且悬�
   fireEvent.click(submitBtn);
   expect(spy).toHaveBeenCalledWith("ses_1", "perm_scope", "allow_session_dir:1");
 });
+
+it("权限卡片范围下拉菜单按锁定档位展示永久允许快捷项并直接提交持久化 ID", async () => {
+  const spy = vi.spyOn(transcript, "resolvePermission").mockImplementation(() => {});
+  const request: PermissionRequestParams = {
+    session_id: "ses_1",
+    prompt_id: "p_persist",
+    request_id: "perm_persist",
+    tool_call_id: "call_persist",
+    tool_name: "bash",
+    title: "确认危险命令",
+    dangerous: true,
+    details: {
+      heading: "确认危险命令",
+      category: "删除工作区外路径",
+      command: "rm -r /tmp/scratch",
+      highlight: "rm -r /tmp/scratch",
+    },
+    options: [
+      { id: "reject_once", label: "Deny", kind: "reject_once" },
+      { id: "allow_once", label: "Allow once", kind: "allow_once" },
+      {
+        id: "allow_session",
+        label: "Allow deleting /tmp/scratch for session",
+        kind: "allow_session",
+        scopes: [
+          {
+            id: "allow_session",
+            label: "Allow deleting /tmp/scratch for session",
+            summary: "/tmp/scratch",
+            target: "command",
+            highlight: { start: 0, end: 18 },
+            trigger: { start: 11, end: 18 },
+          },
+          {
+            id: "allow_session_dir:1",
+            label: "Allow deleting in /tmp/* for session",
+            summary: "/tmp/*",
+            target: "command",
+            highlight: { start: 0, end: 10 },
+            trigger: { start: 6, end: 10 },
+          },
+          {
+            id: "persist_project:allow_session_dir:1",
+            label: "Always allow /tmp/* (Project)",
+            summary: "/tmp/*",
+            persist: "project",
+            for_scope_id: "allow_session_dir:1",
+            persist_rule: "/tmp",
+          },
+          {
+            id: "persist_global:allow_session_dir:1",
+            label: "Always allow /tmp/* (Global)",
+            summary: "/tmp/*",
+            persist: "global",
+            for_scope_id: "allow_session_dir:1",
+            persist_rule: "/tmp",
+          },
+        ],
+      },
+    ],
+  };
+
+  const view = render(<PermissionCard sessionId="ses_1" request={request} />);
+  const trigger = view.getByRole("button", { name: "Choose permission scope" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+
+  const saveGlobal = await view.findByText("Save to Global");
+  fireEvent.click(saveGlobal);
+  expect(spy).toHaveBeenCalledWith("ses_1", "perm_persist", "persist_global:allow_session_dir:1");
+});

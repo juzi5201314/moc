@@ -9,6 +9,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/lib/i18n";
@@ -445,6 +447,8 @@ function optionClass(kind: PermissionOption["kind"], dangerous: boolean): string
 function ScopedSessionButton({
   option,
   dangerous,
+  sessionScopes,
+  persistScopes,
   lockedScope,
   previewScope,
   onPreviewScope,
@@ -453,6 +457,8 @@ function ScopedSessionButton({
 }: {
   option: PermissionOption;
   dangerous: boolean;
+  sessionScopes: readonly PermissionScope[];
+  persistScopes: readonly PermissionScope[];
   lockedScope: PermissionScope;
   previewScope: PermissionScope | undefined;
   onPreviewScope: (id: string | null) => void;
@@ -460,10 +466,21 @@ function ScopedSessionButton({
   onSubmit: (scopeId: string) => void;
 }) {
   const t = useT();
-  const scopes = option.scopes ?? [];
   const displayScope = previewScope ?? lockedScope;
   const isPreviewing = previewScope !== undefined && previewScope.id !== lockedScope.id;
   const tone = optionClass(option.kind, dangerous);
+
+  // 永久允许快捷项优先绑定当前锁定的范围档位；若当前锁定为不可持久化的单文件目标，则回退到最近安全目录档位。
+  const activePersistScopes = useMemo(() => {
+    if (persistScopes.length === 0) return [];
+    const direct = persistScopes.filter((s) => s.for_scope_id === lockedScope.id);
+    if (direct.length > 0) return direct;
+    const firstGroupId = persistScopes[0]?.for_scope_id;
+    return firstGroupId
+      ? persistScopes.filter((s) => s.for_scope_id === firstGroupId)
+      : persistScopes.slice(0, 2);
+  }, [persistScopes, lockedScope.id]);
+  const persistRule = activePersistScopes[0]?.persist_rule ?? activePersistScopes[0]?.summary;
 
   return (
     <div className="inline-flex max-w-full items-center">
@@ -501,7 +518,12 @@ function ScopedSessionButton({
           className="max-w-96 min-w-56"
           onCloseAutoFocus={(event) => event.preventDefault()}
         >
-          {scopes.map((scope) => {
+          {activePersistScopes.length > 0 && (
+            <DropdownMenuLabel className="px-2 py-1 font-normal text-2xs text-text-tertiary">
+              {t("req.session_scopes")}
+            </DropdownMenuLabel>
+          )}
+          {sessionScopes.map((scope) => {
             const selected = scope.id === lockedScope.id;
             return (
               <DropdownMenuItem
@@ -531,6 +553,37 @@ function ScopedSessionButton({
               </DropdownMenuItem>
             );
           })}
+          {activePersistScopes.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel
+                title={persistRule ?? undefined}
+                className="truncate px-2 py-1 font-normal text-2xs text-text-tertiary"
+              >
+                {t("req.always_allow_for", { rule: persistRule ?? "" })}
+              </DropdownMenuLabel>
+              {activePersistScopes.map((scope) => (
+                <DropdownMenuItem
+                  key={scope.id}
+                  onPointerEnter={() => onPreviewScope(scope.id)}
+                  onPointerLeave={() => onPreviewScope(null)}
+                  onFocus={() => onPreviewScope(scope.id)}
+                  onSelect={() => {
+                    onPreviewScope(null);
+                    onSubmit(scope.id);
+                  }}
+                  className="flex items-center justify-between gap-3 py-1.5 pl-7.5"
+                >
+                  <span className="min-w-0 truncate text-ui leading-4 text-foreground">
+                    {scope.persist === "project" ? t("req.save_project") : t("req.save_global")}
+                  </span>
+                  <span className="shrink-0 font-mono text-2xs text-text-tertiary">
+                    {scope.persist === "project" ? ".moc/config.toml" : "~/.moc/config.toml"}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -559,7 +612,9 @@ export function PermissionCard({
     [options],
   );
   const scopes = scopedOption?.scopes ?? [];
-  const defaultScopeId = scopes[0]?.id ?? null;
+  const sessionScopes = useMemo(() => scopes.filter((s) => !s.persist), [scopes]);
+  const persistScopes = useMemo(() => scopes.filter((s) => Boolean(s.persist)), [scopes]);
+  const defaultScopeId = sessionScopes[0]?.id ?? scopes[0]?.id ?? null;
 
   const [lockedScopeId, setLockedScopeId] = useState<string | null>(defaultScopeId);
   const [previewScopeId, setPreviewScopeId] = useState<string | null>(null);
@@ -571,7 +626,8 @@ export function PermissionCard({
     setPreviewScopeId(null);
   }, [request.request_id, defaultScopeId]);
 
-  const lockedScope = scopes.find((s) => s.id === lockedScopeId) ?? scopes[0];
+  const lockedScope =
+    sessionScopes.find((s) => s.id === lockedScopeId) ?? sessionScopes[0] ?? scopes[0];
   const previewScope = previewScopeId ? scopes.find((s) => s.id === previewScopeId) : undefined;
   const activeScope = previewScope ?? lockedScope;
 
@@ -581,7 +637,7 @@ export function PermissionCard({
   const note = details?.note || undefined;
   const command = details?.command || undefined;
   const paths = details?.paths?.length ? details.paths : undefined;
-  const hasPathScopes = scopes.some((scope) => scope.target === "path");
+  const hasPathScopes = sessionScopes.some((scope) => scope.target === "path");
   const hasDiff = Boolean(request.diff && request.diff.files.length > 0);
   const toolLabel = request.tool_name ? toolDisplayName(request.tool_name) : "";
   const meta = [toolLabel, details?.source].filter(Boolean).join(" · ");
@@ -637,7 +693,7 @@ export function PermissionCard({
         <PermissionCommand
           command={command}
           highlight={details?.highlight}
-          scopes={scopes}
+          scopes={sessionScopes}
           activeScope={activeScope}
           lockedScopeId={lockedScope?.id ?? null}
           dangerous={dangerous}
@@ -656,7 +712,7 @@ export function PermissionCard({
                 ? renderScopedText(pathText, {
                     baseOffset: 0,
                     target: "path",
-                    scopes,
+                    scopes: sessionScopes,
                     activeScope,
                     lockedScopeId: lockedScope?.id ?? null,
                     dangerous,
@@ -693,6 +749,8 @@ export function PermissionCard({
                 key={option.id}
                 option={option}
                 dangerous={dangerous}
+                sessionScopes={sessionScopes}
+                persistScopes={persistScopes}
                 lockedScope={lockedScope}
                 previewScope={previewScope}
                 onPreviewScope={setPreviewScopeId}

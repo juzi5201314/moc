@@ -139,6 +139,8 @@ pub(crate) struct GuardContext<'a> {
     pub(crate) safety_guard: bool,
     pub(crate) deny_patterns: &'a [String],
     pub(crate) grants: &'a [DangerousGrant],
+    pub(crate) allowed_dirs: &'a [crate::sandbox::AllowedDirRule],
+    pub(crate) allowed_commands: &'a [crate::sandbox::AllowedCommandRule],
 }
 
 /// 护栏判定结论。
@@ -274,7 +276,7 @@ pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVer
     let had_semantic = !findings.is_empty();
     let unexempted_semantic: Vec<DangerFinding> = findings
         .into_iter()
-        .filter(|finding| !is_finding_exempted(finding, command, ctx.grants))
+        .filter(|finding| !is_finding_exempted(finding, command, ctx))
         .collect();
 
     if let Some(best_semantic) = pick_highest_risk(unexempted_semantic) {
@@ -285,7 +287,7 @@ pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVer
         // 如果语义层已捕获该删除命令并全部放行，避免默认的 `rm -rf` 兜底正则重复弹窗；
         // 自定义规则或非删除类正则仍需独立接受豁免校验。
         let superseded_by_semantic = had_semantic && matches!(finding.kind, DangerKind::DeleteDynamic);
-        if !superseded_by_semantic && !is_finding_exempted(&finding, command, ctx.grants) {
+        if !superseded_by_semantic && !is_finding_exempted(&finding, command, ctx) {
             return Ok(GuardVerdict::Confirm(finding));
         }
     }
@@ -293,14 +295,56 @@ pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVer
     Ok(GuardVerdict::Allow)
 }
 
-/// 判断单条 `DangerFinding` 是否被现有会话豁免规则覆盖。
-/// 铁律：`!finding.allow_session`（Critical 路径/毁灭性命令）永远不可豁免。
-fn is_finding_exempted(finding: &DangerFinding, command: &str, grants: &[DangerousGrant]) -> bool {
-    if !finding.allow_session || grants.is_empty() {
+/// 判断单条 `DangerFinding` 是否被会话豁免规则或持久化允许目录/命令规则覆盖。
+/// 铁律：
+/// - `!finding.allow_session`（Critical 路径/毁灭性命令）永远不可豁免；
+/// - 持久化规则永不静默豁免 `TargetRisk::WorkspaceRoot`（删除当前工作区根仍须显式确认）。
+fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContext<'_>) -> bool {
+    if !finding.allow_session {
+        return false;
+    }
+    // 1. 持久化允许文件夹：视同扩展工作目录，放行其严格子项删除（不放行目录本身及 WorkspaceRoot）。
+    if let DangerKind::DeletePath {
+        risk: TargetRisk::OutsideWorkspace,
+        normalized,
+        ..
+    } = &finding.kind
+        && ctx
+            .allowed_dirs
+            .iter()
+            .any(|rule| rule.matches_delete_target(normalized))
+    {
+        return true;
+    }
+    // 2. 持久化允许命令：前缀仅用于非删除规则；单段正则可放行非 Critical/非 WorkspaceRoot 项。
+    if !ctx.allowed_commands.is_empty() {
+        let is_workspace_root = matches!(
+            finding.kind,
+            DangerKind::DeletePath {
+                risk: TargetRisk::WorkspaceRoot,
+                ..
+            }
+        );
+        if !is_workspace_root
+            && ctx.allowed_commands.iter().any(|rule| {
+                let kind_ok = match rule {
+                    crate::sandbox::AllowedCommandRule::Prefix { .. } => {
+                        matches!(finding.kind, DangerKind::Other)
+                    }
+                    crate::sandbox::AllowedCommandRule::Regex { .. } => true,
+                };
+                kind_ok && rule.matches(command, ctx.shell_kind)
+            })
+        {
+            return true;
+        }
+    }
+    // 3. 当前会话内已授权的临时豁免规则。
+    if ctx.grants.is_empty() {
         return false;
     }
     let trimmed_cmd = command.trim_start();
-    grants.iter().any(|grant| match grant {
+    ctx.grants.iter().any(|grant| match grant {
         DangerousGrant::ExactCommand(exact) => trimmed_cmd == exact,
         DangerousGrant::DeleteTarget(allowed) => matches!(
             &finding.kind,
@@ -425,7 +469,7 @@ pub(super) fn finding_for_target_risk(
 }
 
 /// 提取命令 basename 并小写化；兼容 POSIX `/`、Windows `\`、PowerShell 模块前缀与常见扩展名。
-pub(super) fn verb_name(word: &str) -> String {
+pub(crate) fn verb_name(word: &str) -> String {
     let base = word
         .rsplit(['/', '\\'])
         .next()
