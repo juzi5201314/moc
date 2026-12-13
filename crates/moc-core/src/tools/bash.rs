@@ -722,6 +722,10 @@ mod lifecycle_tests {
             resolve(serde_json::json!({"command":"echo ok","timeout_secs":1})).unwrap(),
             Some(Duration::from_secs(1))
         );
+        assert_eq!(
+            resolve(serde_json::json!({"command":"echo ok","timeout_secs":3600})).unwrap(),
+            Some(Duration::from_secs(3600))
+        );
         assert!(resolve(serde_json::json!({"command":"echo ok","timeout_secs":0})).is_err());
         assert!(resolve(serde_json::json!({"command":"echo ok","timeout_secs":3601})).is_err());
         assert_eq!(

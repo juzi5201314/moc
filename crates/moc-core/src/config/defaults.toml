@@ -87,7 +87,8 @@ max_file_bytes = 104857600
 # 执行 bash 工具与手动 !command 的 shell；"auto" 自动探测，也可指定环境中的 shell 或自定义可执行路径
 shell = "auto"
 foreground_after_secs = 60
-monitored_timeout_secs = 1800
+# 普通命令从启动时起计时，转后台和 job wait 均不重置硬超时。
+monitored_timeout_secs = 600
 stall_after_secs = 120
 max_timeout_secs = 3600
 max_output_bytes = 16777216

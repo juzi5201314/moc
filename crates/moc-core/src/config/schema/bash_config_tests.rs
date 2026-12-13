@@ -4,7 +4,7 @@ use super::*;
 fn bash_defaults_match_lifecycle_contract() {
     let config = BashConfig::default();
     assert_eq!(config.foreground_after_secs, 60);
-    assert_eq!(config.monitored_timeout_secs, 1800);
+    assert_eq!(config.monitored_timeout_secs, 600);
     assert_eq!(config.stall_after_secs, 120);
     assert_eq!(config.max_timeout_secs, 3600);
     assert_eq!(config.max_output_bytes, 16 * 1024 * 1024);

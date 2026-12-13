@@ -192,7 +192,7 @@ impl Default for BashConfig {
         Self {
             shell: "auto".into(),
             foreground_after_secs: 60,
-            monitored_timeout_secs: 1800,
+            monitored_timeout_secs: 600,
             stall_after_secs: 120,
             max_timeout_secs: 3600,
             max_output_bytes: 16 * 1024 * 1024,

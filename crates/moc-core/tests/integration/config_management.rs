@@ -490,6 +490,44 @@ fn web_fetch_fields_are_in_tool_tab_and_round_trip() {
     assert_eq!(saved["web_fetch"]["max_bytes"].as_integer(), Some(1024));
 }
 
+#[test]
+fn bash_hard_timeout_defaults_to_ten_minutes_and_round_trips() {
+    let (_root, boot) = workspace();
+    let view = editor::inspect(&boot, ConfigScope::Global, &boot.cwd).unwrap();
+    let field = view
+        .fields
+        .iter()
+        .find(|field| field.path == ["tools", "bash", "monitored_timeout_secs"])
+        .expect("硬超时应出现在 TUI 和 WebUI 共用的配置目录");
+    assert_eq!(field.tab, "Tools");
+    assert_eq!(field.label, "Default Hard Timeout (s)");
+    assert!(field.description.contains("600"));
+    assert!(matches!(field.kind, FieldKind::Integer));
+    assert_eq!(
+        view.defaults["tools"]["bash"]["monitored_timeout_secs"],
+        600
+    );
+    assert_eq!(
+        view.effective["tools"]["bash"]["monitored_timeout_secs"],
+        600
+    );
+
+    let resolved = editor::save(
+        &boot,
+        ConfigScope::Global,
+        &boot.cwd,
+        json!({"tools": {"bash": {"monitored_timeout_secs": 240}}}),
+        &view.revision,
+    )
+    .unwrap();
+    assert_eq!(resolved.tools.bash.monitored_timeout_secs, 240);
+    let view = editor::inspect(&boot, ConfigScope::Project, &boot.cwd).unwrap();
+    assert_eq!(
+        view.inherited["tools"]["bash"]["monitored_timeout_secs"],
+        240
+    );
+}
+
 #[tokio::test]
 async fn bash_shell_field_exposes_available_shells_and_round_trips() {
     let (_root, boot) = workspace();
