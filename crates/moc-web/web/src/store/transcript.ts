@@ -37,6 +37,7 @@ import type {
   SessionUpdate,
   SessionUpdateParams,
 } from "@/protocol/types";
+import { cleanupAskSession, useAsk } from "./ask";
 import { usePanel } from "./panel";
 import { useSessionMeta } from "./session-meta";
 import { useSessions } from "./sessions";
@@ -326,6 +327,7 @@ export function hydratePendingInteractions(
   interactions: PendingInteraction[],
 ): void {
   untrackSessionInteractions(sessionId);
+  const previousAsks = useTranscript.getState().asks[sessionId];
   const permissions: PermissionRequestParams[] = [];
   const asks: AskParams[] = [];
   for (const interaction of interactions) {
@@ -363,6 +365,10 @@ export function hydratePendingInteractions(
       else delete state.asks[sessionId];
     }),
   );
+  // 重连快照也可能是本端首次获知提问已结算。仍在等待的请求保留草稿。
+  for (const request of previousAsks ?? []) {
+    if (!interactionByRequestId.has(request.request_id)) cleanupAskSession(request);
+  }
 }
 
 function enqueueInteraction(interaction: PendingInteraction): void {
@@ -414,25 +420,8 @@ function enqueueInteraction(interaction: PendingInteraction): void {
 function removeResolvedInteraction(interactionId: string): void {
   const meta = interactionById.get(interactionId);
   if (!meta) return;
-  interactionById.delete(interactionId);
-  interactionByRequestId.delete(meta.requestId);
-  useTranscript.setState(
-    withBlockChanges((state: TranscriptState) => {
-      if (meta.kind === "permission") {
-        const list = state.permissions[meta.sessionId];
-        if (list) {
-          state.permissions[meta.sessionId] = list.filter(
-            (item) => item.request_id !== meta.requestId,
-          );
-        }
-      } else {
-        const list = state.asks[meta.sessionId];
-        if (list) {
-          state.asks[meta.sessionId] = list.filter((item) => item.request_id !== meta.requestId);
-        }
-      }
-    }),
-  );
+  if (meta.kind === "permission") dropLocalPermission(meta.sessionId, meta.requestId);
+  else dropLocalAsk(meta.sessionId, meta.requestId);
 }
 
 subscribeSessionUpdate((params: SessionUpdateParams) => {
@@ -668,12 +657,15 @@ function dropLocalPermission(sessionId: string, requestId: string): void {
 
 function dropLocalAsk(sessionId: string, requestId: string): void {
   untrackByRequestId(requestId);
+  const list = useTranscript.getState().asks[sessionId];
+  const index = list?.findIndex((item) => item.request_id === requestId) ?? -1;
+  if (index < 0) return;
   useTranscript.setState(
     withBlockChanges((state: TranscriptState) => {
-      const list = state.asks[sessionId];
-      if (list) state.asks[sessionId] = list.filter((item) => item.request_id !== requestId);
+      state.asks[sessionId].splice(index, 1);
     }),
   );
+  cleanupAskSession(list[index]);
 }
 
 /** 回选一个权限选项并向 Core 提交 `session/interaction_reply`。 */
@@ -708,34 +700,41 @@ export function resolvePermission(sessionId: string, requestId: string, optionId
     });
 }
 
-/** 回答提问并向 Core 提交 `session/interaction_reply`。 */
-export function resolveAsk(sessionId: string, requestId: string, result: AskResult): void {
+/** 回复成功或收到结算通知才移除提问；失败时保留作答供重试。 */
+export async function resolveAsk(
+  sessionId: string,
+  requestId: string,
+  result: AskResult,
+): Promise<boolean> {
+  const ask = useAsk.getState();
+  if (ask.byRequest[requestId]?.submitting) return false;
   const meta = interactionByRequestId.get(requestId);
   if (!meta) {
     dropLocalAsk(sessionId, requestId);
-    return;
+    return true;
   }
+  ask.setSubmitting(requestId, true);
   const resolution =
     result.answers.length > 0
       ? { status: "answered" as const, answer: { kind: "ask" as const, result } }
       : { status: "dismissed" as const };
-  void rpc
-    .call<SessionInteractionReplyResult>("session/interaction_reply", {
+  try {
+    const reply = await rpc.call<SessionInteractionReplyResult>("session/interaction_reply", {
       session_id: meta.sessionId,
       interaction_id: meta.interactionId,
       operation_id: meta.operationId,
       resolution,
-    })
-    .then(() => {
-      dropLocalAsk(meta.sessionId, requestId);
-    })
-    .catch((error: unknown) => {
-      if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) {
-        toast.error(error.message);
-        return;
-      }
-      toast.error(error instanceof Error ? error.message : String(error));
     });
+    dropLocalAsk(meta.sessionId, requestId);
+    return reply.settled;
+  } catch (error) {
+    // 结算通知可能早于 RPC 返回，不能为已移除的问题重新创建状态。
+    if (useAsk.getState().byRequest[requestId]?.submitting) {
+      ask.setSubmitting(requestId, false);
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+    return false;
+  }
 }
 
 /** 需要用户处理的会话数（权限 + 提问 + 待审计划），供收件箱与侧栏标记。 */

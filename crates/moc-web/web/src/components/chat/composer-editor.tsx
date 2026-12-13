@@ -266,9 +266,9 @@ export function ComposerEditor({
       }),
   });
 
-  // 只在挂载时建一次编辑器；可变配置走 Compartment，内容走受控同步。
+  // 在同步装饰前创建编辑器，切换草稿重新挂载时也能立即显示已有引用。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 初始值只在创建时使用
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const view = new EditorView({

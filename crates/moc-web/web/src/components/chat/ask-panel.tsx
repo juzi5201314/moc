@@ -62,6 +62,7 @@ function AskHeaderActions({
 export function AskTray({
   request,
   expanded,
+  submitting,
   currentIndex,
   answeredCount,
   selectedByQuestion,
@@ -76,6 +77,7 @@ export function AskTray({
 }: {
   request: AskParams;
   expanded: boolean;
+  submitting: boolean;
   currentIndex: number;
   answeredCount: number;
   selectedByQuestion: Record<string, string[]>;
@@ -120,7 +122,12 @@ export function AskTray({
     previewOption !== undefined && Boolean(question.recommended?.includes(activeOptionIndex));
 
   return (
-    <div className="select-none" data-slot={expanded ? "ask-tray" : "ask-parked"}>
+    <div
+      className="select-none"
+      data-slot={expanded ? "ask-tray" : "ask-parked"}
+      inert={submitting}
+      aria-busy={submitting}
+    >
       {/* 顶栏：收起态为紧凑灰条，展开态与 ComposerStatus 同为 36px 灰托盘槽；右侧操作区始终唯一驻留 */}
       <div
         className={cn(
@@ -318,6 +325,7 @@ export function AskTray({
 
               {hasPreview && previewOption && (
                 <div
+                  key={`${request.request_id}:${question.id}:${activeOptionIndex}`}
                   className="flex max-h-56 min-h-28 flex-col overflow-hidden rounded-xl bg-code [--moc-prose-bg:var(--code-bg)] select-text"
                   data-slot="ask-preview"
                 >

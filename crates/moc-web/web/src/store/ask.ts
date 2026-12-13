@@ -16,6 +16,8 @@ export type AskSessionState = {
   highlight: Record<string, number>;
   /** 收起成灰托盘顶部细条，释放下方输入框用于正常发消息/中断。 */
   parked: boolean;
+  /** 提交或跳过等待回执期间保留原作答，禁止再次提交。 */
+  submitting: boolean;
 };
 
 export const EMPTY_ASK_STATE: AskSessionState = {
@@ -23,6 +25,7 @@ export const EMPTY_ASK_STATE: AskSessionState = {
   selected: {},
   highlight: {},
   parked: false,
+  submitting: false,
 };
 
 type AskStoreState = {
@@ -31,6 +34,7 @@ type AskStoreState = {
   setHighlight: (requestId: string, questionId: string, optionIndex: number) => void;
   toggleOption: (requestId: string, question: AskQuestion, label: string) => void;
   setParked: (requestId: string, parked: boolean) => void;
+  setSubmitting: (requestId: string, submitting: boolean) => void;
   clearRequest: (requestId: string) => void;
 };
 
@@ -84,6 +88,13 @@ export const useAsk = create<AskStoreState>()((set) => ({
       byRequest: {
         ...state.byRequest,
         [requestId]: { ...(state.byRequest[requestId] ?? EMPTY_ASK_STATE), parked },
+      },
+    })),
+  setSubmitting: (requestId, submitting) =>
+    set((state) => ({
+      byRequest: {
+        ...state.byRequest,
+        [requestId]: { ...(state.byRequest[requestId] ?? EMPTY_ASK_STATE), submitting },
       },
     })),
   clearRequest: (requestId) =>

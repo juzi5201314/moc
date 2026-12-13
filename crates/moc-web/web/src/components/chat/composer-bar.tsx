@@ -84,7 +84,6 @@ import type {
 import { dispatchNext, retrySession, runBash, sendPrompt } from "@/store/actions";
 import {
   buildAskResult,
-  cleanupAskSession,
   defaultAskHighlight,
   EMPTY_ASK_STATE,
   firstUnansweredIndex,
@@ -1148,6 +1147,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const dropped = [...event.dataTransfer.files];
     if (dropped.length === 0) return;
     event.preventDefault();
+    if (askExpanded && askState.submitting) return;
     void addFiles(dropped);
   };
 
@@ -1212,7 +1212,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (!running) {
       const uploads = files.filter((file) => !file.path);
       void sendPrompt(sessionId, input, {
-        swarm,
+        ...(swarm ? { swarm } : {}),
         ...(uploads.length > 0
           ? { uploads: { files: uploads, draft: { text, images, files, pastes } } }
           : {}),
@@ -1350,7 +1350,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   // ---------- Ask 作答动作 ----------
 
-  const submitAsk = () => {
+  const submitAsk = async () => {
     if (!activeAsk || reading) return;
     const currentState = useAsk.getState().byRequest[activeAsk.request_id] ?? EMPTY_ASK_STATE;
     const drafts = { ...useComposer.getState().drafts };
@@ -1371,15 +1371,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       return;
     }
     const result = buildAskResult(activeAsk, currentState.selected, drafts);
-    retainDraftImages(sessionId, retained);
-    cleanupAskSession(activeAsk);
-    resolveAsk(sessionId, activeAsk.request_id, result);
+    if (await resolveAsk(sessionId, activeAsk.request_id, result)) {
+      retainDraftImages(sessionId, retained);
+    }
   };
 
   const skipAsk = () => {
     if (!activeAsk) return;
-    cleanupAskSession(activeAsk);
-    resolveAsk(sessionId, activeAsk.request_id, { answers: [] });
+    void resolveAsk(sessionId, activeAsk.request_id, { answers: [] });
   };
 
   /** 选选项：单选在输入框为空且非末题时自动跳下一题；输入框已有补充内容时不抢跳。 */
@@ -1408,7 +1407,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const currentDrafts = useComposer.getState().drafts;
     const missing = firstUnansweredIndex(activeAsk, currentState.selected, currentDrafts);
     if (missing === -1) {
-      submitAsk();
+      void submitAsk();
       return;
     }
     const nextIndex = askIndex + 1 < activeAsk.questions.length ? askIndex + 1 : missing;
@@ -1424,7 +1423,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   askShortcutRef.current = { pickAskOption, advanceOrSubmitAsk, submitAsk };
 
   useEffect(() => {
-    if (!askExpanded || !activeAsk || !askQuestion) return;
+    if (!askExpanded || !activeAsk || !askQuestion || askState.submitting) return;
     const requestId = activeAsk.request_id;
     const totalQuestions = activeAsk.questions.length;
     const onWindowKeyDown = (event: KeyboardEvent) => {
@@ -1535,7 +1534,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [askExpanded, activeAsk, askQuestion, askIndex]);
+  }, [askExpanded, activeAsk, askQuestion, askIndex, askState.submitting]);
 
   // ---------- 键盘 ----------
 
@@ -1624,7 +1623,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     }
     if (askExpanded) {
       if (event.key === "Escape") {
-        view.contentDOM.blur();
+        useAsk.getState().setParked(activeAsk.request_id, true);
         return handled();
       }
       // Shift+Enter / Alt+Enter 换行
@@ -1781,7 +1780,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           : "";
   const askIsLast = activeAsk ? askIndex >= activeAsk.questions.length - 1 : true;
   const askShowSubmit = askAllAnswered || askIsLast;
-  const askCanSubmit = askAllAnswered && !askUploading && !reading;
+  const askCanSubmit = askAllAnswered && !askUploading && !reading && !askState.submitting;
 
   return (
     <ComposerDock inline={inline}>
@@ -1869,6 +1868,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             <AskTray
               request={activeAsk}
               expanded={askExpanded}
+              submitting={askState.submitting}
               currentIndex={askIndex}
               answeredCount={askAnsweredCount}
               selectedByQuestion={askState.selected}
@@ -1890,6 +1890,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           {/* biome-ignore lint/a11y/noStaticElementInteractions: 点击空白处聚焦输入框只是鼠标便利 */}
           {/* biome-ignore lint/a11y/useKeyWithClickEvents: 键盘本就在输入框内 */}
           <div
+            inert={askExpanded && askState.submitting}
             onClick={(event) => {
               if (event.target === event.currentTarget) editorRef.current?.focus();
             }}
@@ -2033,7 +2034,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             >
               <PopoverAnchor asChild>
                 <div ref={editorBoxRef}>
+                  {/* 草稿切换时重建 CodeMirror，撤销和重做不能跨会话或题目。 */}
                   <ComposerEditor
+                    key={draftKey}
                     ref={editorRef}
                     value={text}
                     chips={stableChips}

@@ -4,11 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { createView } from "@/lib/transcript-model";
+import { rpc } from "@/protocol/client";
 import type { AskParams, SessionInfo } from "@/protocol/types";
 import * as actions from "@/store/actions";
 import { buildAskResult, useAsk } from "@/store/ask";
 import { askDraftKey, useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
+import { usePrefs } from "@/store/prefs";
 import * as transcript from "@/store/transcript";
 import { useTranscript } from "@/store/transcript";
 import { ComposerBar } from "./composer-bar";
@@ -116,6 +118,89 @@ afterEach(() => {
     delete asks[SESSION_ID];
     return { ...state, bySession, asks };
   });
+});
+
+it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发队列", async () => {
+  const request = multiAsk();
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.running = true;
+  });
+  useComposer.getState().setText(SESSION_ID, "稍后发送");
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  const editor = () => view.container.querySelector(".cm-content") as HTMLElement;
+  fireEvent.keyDown(editor(), { key: "Enter", ctrlKey: !usePrefs.getState().queueOnEnter });
+  expect(view.getByText("稍后发送")).toBeTruthy();
+  act(() => useTranscript.setState({ asks: { [SESSION_ID]: [request] } }));
+  await waitFor(() => expect(view.queryByText("稍后发送")).toBeNull());
+  act(() => editor().focus());
+  fireEvent.keyDown(editor(), { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
+  const key = askDraftKey(request.request_id, "mode");
+  expect(useComposer.getState().drafts[key]?.text ?? "").toBe("");
+  act(() => useComposer.getState().setText(key, "仅用于回答"));
+  fireEvent.keyDown(editor(), { key: "Escape" });
+  expect(view.container.querySelector('[data-slot="ask-parked"]')).toBeTruthy();
+  expect(view.getByText("稍后发送")).toBeTruthy();
+  fireEvent.keyDown(editor(), { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
+  expect(useComposer.getState().drafts[SESSION_ID].text).toBe("");
+  fireEvent.click(view.getByRole("button", { name: "Expand" }));
+  expect(editor().textContent).toBe("仅用于回答");
+  await act(async () => {
+    fireEvent.click(view.getByRole("button", { name: "Skip" }));
+  });
+  expect(view.getByText("稍后发送")).toBeTruthy();
+  expect(useComposer.getState().pending[SESSION_ID]).toMatchObject([{ text: "稍后发送" }]);
+});
+
+it("Ask 等待回执时禁止重复提交，失败保留回答，收起后跳过不会重新展开", async () => {
+  const request = multiAsk();
+  transcript.hydratePendingInteractions(SESSION_ID, [
+    {
+      session_id: SESSION_ID,
+      source_session_id: SESSION_ID,
+      operation_id: "op",
+      interaction_id: "interaction",
+      created_at_ms: 0,
+      payload: { kind: "ask", params: request },
+    },
+  ]);
+  const key = askDraftKey(request.request_id, "deps");
+  useComposer.getState().setText(key, "补充答案");
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  fireEvent.click(view.getByRole("button", { name: /按任务自动录制/ }));
+  const reply = Promise.withResolvers<unknown>();
+  const call = vi.spyOn(rpc, "call").mockReturnValue(reply.promise);
+  const submit = view.getByRole("button", { name: "Submit" });
+  fireEvent.click(submit);
+  fireEvent.click(view.getByRole("button", { name: "Skip" }));
+  expect(call).toHaveBeenCalledTimes(1);
+  await act(async () => reply.reject(new Error("提交失败")));
+  expect(useComposer.getState().drafts[key].text).toBe("补充答案");
+  expect(useAsk.getState().byRequest[request.request_id]).toMatchObject({
+    index: 1,
+    selected: { mode: ["按任务自动录制"] },
+  });
+  expect((submit as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(view.getByRole("button", { name: "Collapse" }));
+  const skip = Promise.withResolvers<unknown>();
+  call.mockReturnValue(skip.promise);
+  fireEvent.click(view.getByRole("button", { name: "Skip" }));
+  expect(call).toHaveBeenLastCalledWith(
+    "session/interaction_reply",
+    expect.objectContaining({ resolution: { status: "dismissed" } }),
+  );
+  expect(view.container.querySelector('[data-slot="ask-parked"]')).toBeTruthy();
+  await act(async () => skip.resolve({ settled: true }));
+  expect(useTranscript.getState().asks[SESSION_ID]).toEqual([]);
+  expect(useComposer.getState().drafts[key]).toBeUndefined();
+  expect(useAsk.getState().byRequest[request.request_id]).toBeUndefined();
 });
 
 it("多题单选自动推进、按题隔离补充草稿并强校验全题后带附件提交", () => {
@@ -423,7 +508,7 @@ it.each([false, true])("纯文本模型发送时保留图片，附带文字：%s
   expect(useComposer.getState().drafts[SESSION_ID].images).toEqual([]);
 });
 
-it("Ask 回车不提交纯图片回答，有文字时提交回答并将图片留在普通输入框", () => {
+it("Ask 回车不提交纯图片回答，有文字时提交回答并将图片留在普通输入框", async () => {
   const resolve = vi.spyOn(transcript, "resolveAsk");
   const warning = vi.spyOn(toast, "warning").mockReturnValue("warning");
   const request = multiAsk();
@@ -456,7 +541,9 @@ it("Ask 回车不提交纯图片回答，有文字时提交回答并将图片留
   expect(warning).toHaveBeenCalledWith(t("cb.images_retained"));
   expect(useComposer.getState().drafts[key].images).toEqual([image]);
   act(() => useComposer.getState().setText(key, "补充文字 #1"));
-  fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+  await act(async () => {
+    fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+  });
   expect(resolve).toHaveBeenCalledWith(SESSION_ID, request.request_id, {
     answers: [{ id: request.questions[0].id, selected: [], custom: "补充文字" }],
   });
