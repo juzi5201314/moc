@@ -161,6 +161,10 @@ pub(crate) struct CoreInner {
     pub browser: Arc<moc_browser::BrowserManager>,
     /// 浏览器事件广播任务是否已启动（惰性启动，兼容同步构造测试）。
     pub browser_fanout_started: AtomicBool,
+    /// 后台空闲资源回收循环是否已启动（惰性启动，兼容同步构造测试）。
+    pub maintenance_started: AtomicBool,
+    /// 各项目工作区（规范化 cwd）最近一次被访问的时间戳，用于回收长期未用的项目级缓存。
+    pub cwd_last_used: parking_lot::Mutex<HashMap<PathBuf, std::time::Instant>>,
     /// 工具问题反馈的异步压缩去重落盘器（按月写入 `$MOC_HOME/reports/`）。
     pub report_sink: crate::tools::report::ReportSink,
 }

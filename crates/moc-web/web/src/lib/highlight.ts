@@ -99,18 +99,21 @@ export async function ensureLang(name: string): Promise<boolean> {
 }
 
 // 历史代码块反向滚回时复用词元，源码、行数组及主题样式对象一并估算。
-const tokens = new ByteCache<TokensResult>(2 * 1024 * 1024);
+const TOKEN_CACHE_MAX_ENTRIES = 128;
+const TOKEN_CACHE_ITEM_MAX_CHARS = 32 * 1024;
+const tokens = new ByteCache<TokensResult>(2 * 1024 * 1024, TOKEN_CACHE_MAX_ENTRIES);
 
 /** 同步 token 化：core 与语言均已就绪才返回，否则 null（经 ensureLang 加载后用 callback 回补）。 */
 export function tokenize(code: string, name: string): TokensResult | null {
   if (!core || !readyLangs.has(name)) return null;
-  const key = `${name}\0${code}`;
-  const hit = tokens.get(key);
+  const key = code.length <= TOKEN_CACHE_ITEM_MAX_CHARS ? `${name}\0${code}` : null;
+  const hit = key && tokens.get(key);
   if (hit) return hit;
   const result = core.codeToTokens(code, {
     lang: name,
     themes: { light: LIGHT_THEME, dark: DARK_THEME },
   });
+  if (!key) return result;
   let bytes = 4 * key.length + 256;
   for (const line of result.tokens) bytes += 64 + 192 * line.length;
   tokens.set(key, result, bytes);

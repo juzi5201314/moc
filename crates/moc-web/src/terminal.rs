@@ -6,14 +6,14 @@
 //! 线程串行消费输入通道，wait 线程在退出时置位并广播。WebSocket 断开不杀
 //! 进程；进程退出后条目保留到 DELETE；进程整体退出时靠 Drop 兜底杀子进程。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 #[cfg(not(unix))]
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::fs::File;
@@ -39,6 +39,8 @@ const MAX_TERMINALS: usize = 32;
 const SCROLLBACK_BYTES: usize = 512 * 1024;
 /// broadcast 通道积压上限；落后的附着者被断开，重连后靠回放恢复一致画面。
 const EVENT_CAPACITY: usize = 512;
+/// 已退出且无订阅者的终端在表内最多保留 5 分钟，之后按需回收滚动缓冲与名额。
+const EXITED_REAP_TTL: Duration = Duration::from_secs(300);
 /// Unix 等待读线程排空 PTY 内核缓冲；ConPTY 管道的 EOF 不随子进程退出保证到达，
 /// Windows 只留短窗口接收在途输出。
 #[cfg(not(windows))]
@@ -63,7 +65,22 @@ impl Default for Terminals {
 }
 
 impl Terminals {
+    fn reap_stale_exited(&self) {
+        let now = Instant::now();
+        let mut inner = self.inner.lock().expect("终端表锁");
+        inner.items.retain(|_, (terminal, _)| {
+            if terminal.events.receiver_count() > 0 {
+                return true;
+            }
+            let state = terminal.state.lock().expect("终端状态锁");
+            !state
+                .exited_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= EXITED_REAP_TTL)
+        });
+    }
+
     fn reserve(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.reap_stale_exited();
         self.slots.clone().try_acquire_owned().ok()
     }
 }
@@ -71,7 +88,7 @@ impl Terminals {
 #[derive(Default)]
 struct TableInner {
     next_id: u64,
-    // 名额随表项持有，DELETE 才释放；启动期间由阻塞任务持有。
+    // 名额随表项持有，DELETE 或过期回收才释放；启动期间由阻塞任务持有。
     items: BTreeMap<u64, (Arc<Terminal>, tokio::sync::OwnedSemaphorePermit)>,
 }
 
@@ -97,6 +114,8 @@ struct TermState {
     scroll: Scrollback,
     /// `Some(code)` 表示进程已退出。
     exit: Option<Option<i32>>,
+    /// 进程退出时间，供长期无人查看的已退出终端自动释放滚动缓冲与名额。
+    exited_at: Option<Instant>,
 }
 
 /// 一个 PTY 终端。
@@ -207,32 +226,68 @@ impl Terminal {
 }
 
 /// 512 KiB 有界滚动缓冲：超出时从头部淘汰，并对齐到下一个 `\n`，
-/// 回放不从半个转义序列/半个 UTF-8 字符开始。
+/// 回放不从半个转义序列/半个 UTF-8 字符开始。使用 `VecDeque` 先裁剪再写入，
+/// 避免 `Vec` 翻倍扩到 1 MiB 以及每次输出都 memmove 整块缓冲。
 struct Scrollback {
-    buffer: Vec<u8>,
+    buffer: VecDeque<u8>,
 }
 
 impl Scrollback {
     fn new() -> Self {
-        Self { buffer: Vec::new() }
+        Self {
+            buffer: VecDeque::new(),
+        }
     }
 
     fn append(&mut self, bytes: &[u8]) {
-        self.buffer.extend_from_slice(bytes);
-        let excess = self.buffer.len().saturating_sub(SCROLLBACK_BYTES);
-        if excess == 0 {
+        if bytes.is_empty() {
             return;
         }
-        let cut = self.buffer[excess..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|index| excess + index + 1)
-            .unwrap_or(excess);
-        self.buffer.drain(..cut);
+        let buf_len = self.buffer.len();
+        let total = buf_len.saturating_add(bytes.len());
+        let excess = total.saturating_sub(SCROLLBACK_BYTES);
+        if excess == 0 {
+            self.buffer.extend(bytes.iter().copied());
+            return;
+        }
+        // 在 (buffer, bytes) 逻辑串联序列中从 excess 起寻找首个 `\n` 对齐切点。
+        let cut = if excess < buf_len {
+            self.buffer
+                .iter()
+                .skip(excess)
+                .position(|byte| *byte == b'\n')
+                .map(|index| excess + index + 1)
+                .or_else(|| {
+                    bytes
+                        .iter()
+                        .position(|byte| *byte == b'\n')
+                        .map(|index| buf_len + index + 1)
+                })
+                .unwrap_or(excess)
+        } else {
+            let start = excess - buf_len;
+            bytes[start..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map(|index| buf_len + start + index + 1)
+                .unwrap_or(excess)
+        };
+        if cut < buf_len {
+            self.buffer.drain(..cut);
+            self.buffer.extend(bytes.iter().copied());
+        } else {
+            self.buffer.clear();
+            let offset = (cut - buf_len).min(bytes.len());
+            self.buffer.extend(bytes[offset..].iter().copied());
+        }
     }
 
     fn snapshot(&self) -> Vec<u8> {
-        self.buffer.clone()
+        let mut out = Vec::with_capacity(self.buffer.len());
+        let (front, back) = self.buffer.as_slices();
+        out.extend_from_slice(front);
+        out.extend_from_slice(back);
+        out
     }
 }
 
@@ -358,6 +413,7 @@ fn spawn(cwd: PathBuf, id: u64, cols: u16, rows: u16) -> std::io::Result<Arc<Ter
         state: Mutex::new(TermState {
             scroll: Scrollback::new(),
             exit: None,
+            exited_at: None,
         }),
         events,
     });
@@ -544,6 +600,7 @@ fn spawn(cwd: PathBuf, id: u64, cols: u16, rows: u16) -> std::io::Result<Arc<Ter
         let _ = reader_done_rx.recv_timeout(OUTPUT_DRAIN_GRACE);
         let mut state = waiting.state.lock().expect("终端状态锁");
         state.exit = Some(code);
+        state.exited_at = Some(Instant::now());
         let _ = waiting.events.send(TermEvent::Exit(code));
     });
 
@@ -575,6 +632,7 @@ pub async fn list(State(state): State<AppState>, Query(query): Query<ListQuery>)
                 .into_response();
         }
     };
+    state.terminals.reap_stale_exited();
     let inner = state.terminals.inner.lock().expect("终端表锁");
     Json(
         inner

@@ -25,6 +25,7 @@ struct Archive {
     ids: Box<[String]>,
     calls_len: usize,
     has_media: bool,
+    has_images: bool,
 }
 
 impl Clone for Archive {
@@ -35,6 +36,7 @@ impl Clone for Archive {
             ids: self.ids.clone(),
             calls_len: self.calls_len,
             has_media: self.has_media,
+            has_images: self.has_images,
         }
     }
 }
@@ -69,10 +71,17 @@ impl MessageContent {
         let mut call_ids = Vec::new();
         let mut result_ids = Vec::new();
         let mut has_media = false;
+        let mut has_images = false;
         for part in &parts {
             match part {
                 ContentPart::ToolCall(call) => call_ids.push(call.id.clone()),
-                ContentPart::ToolResult(result) => result_ids.push(result.tool_call_id.clone()),
+                ContentPart::ToolResult(result) => {
+                    if !result.images.is_empty() {
+                        has_images = true;
+                    }
+                    result_ids.push(result.tool_call_id.clone());
+                }
+                ContentPart::Image { .. } => has_images = true,
                 ContentPart::Media(_) => has_media = true,
                 _ => {}
             }
@@ -86,6 +95,7 @@ impl MessageContent {
             ids: call_ids.into_boxed_slice(),
             calls_len,
             has_media,
+            has_images,
         })))))
     }
 
@@ -107,6 +117,18 @@ impl MessageContent {
                 .iter()
                 .any(|part| matches!(part, ContentPart::Media(_))),
             Storage::Archived(archive) => archive.has_media,
+        }
+    }
+
+    /// 请求编码、token 估算与空响应诊断跳过不含内联图片的冷消息，避免解冻或临时解析 JSON。
+    pub fn has_images(&self) -> bool {
+        match self.0.as_ref() {
+            Storage::Resident(parts) => parts.iter().any(|part| match part {
+                ContentPart::Image { .. } => true,
+                ContentPart::ToolResult(result) => !result.images.is_empty(),
+                _ => false,
+            }),
+            Storage::Archived(archive) => archive.has_images,
         }
     }
 

@@ -25,30 +25,25 @@ ratatui-core = { version = "0.1.2", features = ["serde"] }
 zstd.workspace = true
 crossterm = "0.29"
 pulldown-cmark = { version = "0.13", features = ["simd"] }
-# 语法与主题由 two-face 的预编译 dump 提供；只保留当前实际生效的 Oniguruma 后端。
+# 语法与主题采用 pure-Rust fancy-regex 后端，避免静态链接 C 版 Oniguruma 库与多编码表。
 syntect = { version = "5.3", default-features = false, features = [
     "parsing",
     "dump-load",
-    "regex-onig",
+    "regex-fancy",
 ] }
-two-face = "0.5"
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 unicode-width = "0.2"
 unicode-segmentation = "1.13"
 anyhow.workspace = true
-thiserror.workspace = true
-base64 = "0.22"
+base64.workspace = true
 # 消息时间戳按本地时区格式化（`clock` 特性走 iana-time-zone）。
 chrono.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-futures-util.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
-ttf-parser.workspace = true
-fontdue.workspace = true
-fontdb.workspace = true
 flate2.workspace = true
 xxhash-rust.workspace = true
 # 通用内联图片：位图解码与 NeuQuant 量化（与 workspace image 统一 feature 集合）
@@ -70,5 +65,6 @@ rustix.workspace = true
 [dev-dependencies]
 moc-core = { path = "../moc-core" }
 tempfile.workspace = true
+ttf-parser.workspace = true
 wiremock.workspace = true
 moc-i18n.workspace = true

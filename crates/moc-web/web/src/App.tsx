@@ -1,26 +1,16 @@
 import { Loader2Icon } from "lucide-react";
-import { MotionConfig } from "motion/react";
-import { lazy, Suspense, useEffect } from "react";
+import { domAnimation, LazyMotion, MotionConfig } from "motion/react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
 import { useDelayedFlag } from "@/components/common/motion";
-import { ContextDialog } from "@/components/context/context-dialog";
-import { CommandPalette } from "@/components/dialogs/command-palette";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
-import { DoctorDialog } from "@/components/dialogs/doctor-dialog";
-import { FeaturesDialog } from "@/components/dialogs/features-dialog";
-import { MonitorDialog } from "@/components/dialogs/monitor-dialog";
-import { ToolsDialog } from "@/components/dialogs/tools-dialog";
-import { WorkspacePicker } from "@/components/dialogs/workspace-picker";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { InspectorPanel } from "@/components/panels/inspector-panel";
-import { QuickOpenDialog } from "@/components/panels/quick-open-dialog";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
-import { PluginsPage } from "@/components/settings/plugins-page";
-import { SettingsDialog } from "@/components/settings/settings-dialog";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
 import { SketchModalHost } from "@/components/sketch/sketch-host";
 import { Toaster } from "@/components/ui/sonner";
@@ -41,8 +31,56 @@ import "@/store/dispatch";
 
 const ImagePlaygroundApp = lazy(() => import("@/components/image-playground/playground-app"));
 const ReportsPage = lazy(() => import("@/components/reports/reports-page"));
+const PluginsPage = lazy(() =>
+  import("@/components/settings/plugins-page").then((m) => ({ default: m.PluginsPage })),
+);
+const SettingsDialog = lazy(() =>
+  import("@/components/settings/settings-dialog").then((m) => ({ default: m.SettingsDialog })),
+);
+const ContextDialog = lazy(() =>
+  import("@/components/context/context-dialog").then((m) => ({ default: m.ContextDialog })),
+);
+const CommandPalette = lazy(() =>
+  import("@/components/dialogs/command-palette").then((m) => ({ default: m.CommandPalette })),
+);
+const QuickOpenDialog = lazy(() =>
+  import("@/components/panels/quick-open-dialog").then((m) => ({ default: m.QuickOpenDialog })),
+);
+const WorkspacePicker = lazy(() =>
+  import("@/components/dialogs/workspace-picker").then((m) => ({ default: m.WorkspacePicker })),
+);
+const ToolsDialog = lazy(() =>
+  import("@/components/dialogs/tools-dialog").then((m) => ({ default: m.ToolsDialog })),
+);
+const FeaturesDialog = lazy(() =>
+  import("@/components/dialogs/features-dialog").then((m) => ({ default: m.FeaturesDialog })),
+);
+const DoctorDialog = lazy(() =>
+  import("@/components/dialogs/doctor-dialog").then((m) => ({ default: m.DoctorDialog })),
+);
+const MonitorDialog = lazy(() =>
+  import("@/components/dialogs/monitor-dialog").then((m) => ({ default: m.MonitorDialog })),
+);
 
 const EMPTY_FOCUS_STACK: readonly string[] = [];
+
+/** 懒加载模态框宿主：未打开前不拉取分包；关闭后延迟 250ms 卸载以保留退场动效与关闭副作用。 */
+function LazyModal({ active, children }: { active: boolean; children: ReactNode }) {
+  const [keepMounted, setKeepMounted] = useState(false);
+
+  useEffect(() => {
+    if (active) {
+      setKeepMounted(true);
+      return;
+    }
+    if (!keepMounted) return;
+    const timer = window.setTimeout(() => setKeepMounted(false), 250);
+    return () => window.clearTimeout(timer);
+  }, [active, keepMounted]);
+
+  if (!active && !keepMounted) return null;
+  return <Suspense fallback={null}>{children}</Suspense>;
+}
 
 export function App() {
   useThemeSync();
@@ -55,6 +93,14 @@ export function App() {
   const needsDraft = route === "agent" || route === "plugins";
 
   const toolsSession = useUi((state) => state.toolsSession);
+  const folderPickerOpen = useUi((state) => state.folderPicker.open);
+  const paletteOpen = useUi((state) => state.palette);
+  const quickOpen = useUi((state) => state.quickOpen);
+  const featuresOpen = useUi((state) => state.features);
+  const doctorOpen = useUi((state) => state.doctor);
+  const monitorOpen = useUi((state) => state.monitor);
+  const contextDialogOpen = useUi((state) => state.contextDialog !== null);
+  const settingsOpen = useUi((state) => state.settings.open);
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
   const focusedStack = useUi((state) => state.focusedAgents[sessionId]) ?? EMPTY_FOCUS_STACK;
@@ -123,114 +169,142 @@ export function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <TooltipProvider delayDuration={300}>
-        {inPlayground ? (
-          <Suspense
-            fallback={
-              <div className="flex h-dvh w-screen items-center justify-center bg-background">
-                <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
-              </div>
-            }
-          >
-            <ImagePlaygroundApp />
-          </Suspense>
-        ) : route === "plugins" ? (
-          <AppFrame
-            main={
-              <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                <PluginsPage />
-              </div>
-            }
-            rightbar={null}
-          />
-        ) : route === "reports" ? (
-          <AppFrame
-            main={
-              <Suspense
-                fallback={
-                  <div className="flex flex-1 items-center justify-center">
-                    <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
-                  </div>
-                }
-              >
-                <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                  <ReportsPage />
+      <LazyMotion features={domAnimation}>
+        <TooltipProvider delayDuration={300}>
+          {inPlayground ? (
+            <Suspense
+              fallback={
+                <div className="flex h-dvh w-screen items-center justify-center bg-background">
+                  <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
                 </div>
-              </Suspense>
-            }
-            rightbar={null}
-          />
-        ) : (
-          <>
-            <AppFrame
-              sidebar={<WorkspaceSidebar />}
-              location={sessionId}
-              main={
-                focusedAgentId ? (
-                  <div
-                    key={`agent:${focusedAgentId}`}
-                    className="moc-fade-in flex h-full min-h-0 flex-1 flex-col"
-                  >
-                    <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
-                    {focusedReady ? (
-                      <ChatThread sessionId={focusedAgentId} />
-                    ) : (
-                      <div className="flex flex-1 items-center justify-center">
-                        {showFocusedSpinner && (
-                          <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
-                        )}
-                      </div>
-                    )}
-                    <SubagentComposer
-                      parentSessionId={focusedParentId}
-                      agentId={focusedAgentId}
-                      variant="full"
-                      onEscapeEmpty={() => popSubagentFocus(sessionId)}
-                    />
-                  </div>
-                ) : stage === "welcome" ? (
-                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                    <WelcomeView sessionId={sessionId} />
-                  </div>
-                ) : stage === "loading" ? (
-                  <div className="flex h-full flex-1 items-center justify-center">
-                    {showStageSpinner && (
-                      <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
-                    )}
-                  </div>
-                ) : (
-                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                    <SessionHeader sessionId={sessionId} />
-                    <ChatThread sessionId={sessionId} />
-                    <ComposerBar sessionId={sessionId} />
-                  </div>
-                )
               }
-              rightbar={<InspectorPanel sessionId={sessionId} />}
-              rightbarOpen={panelOpen}
-              rightbarMaximized={panelMaximized}
-              onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}
-              onRestoreRightbar={() => usePanel.getState().setMaximized(sessionId, false)}
+            >
+              <ImagePlaygroundApp />
+            </Suspense>
+          ) : route === "plugins" ? (
+            <AppFrame
+              main={
+                <Suspense
+                  fallback={
+                    <div className="flex flex-1 items-center justify-center">
+                      <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                    </div>
+                  }
+                >
+                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                    <PluginsPage />
+                  </div>
+                </Suspense>
+              }
+              rightbar={null}
             />
-            <WorkspacePicker />
-            <CommandPalette />
-            <QuickOpenDialog sessionId={sessionId} />
-            <DeleteSessionDialog />
-            <DeleteWorkspaceDialog />
-            <ToolsDialog
-              sessionId={toolsSession}
-              onClose={() => useUi.getState().set({ toolsSession: null })}
+          ) : route === "reports" ? (
+            <AppFrame
+              main={
+                <Suspense
+                  fallback={
+                    <div className="flex flex-1 items-center justify-center">
+                      <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                    </div>
+                  }
+                >
+                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                    <ReportsPage />
+                  </div>
+                </Suspense>
+              }
+              rightbar={null}
             />
-            <FeaturesDialog />
-            <DoctorDialog />
-            <MonitorDialog />
-            <ContextDialog />
-          </>
-        )}
-        <SettingsDialog />
-        <SketchModalHost />
-        <Toaster />
-      </TooltipProvider>
+          ) : (
+            <>
+              <AppFrame
+                sidebar={<WorkspaceSidebar />}
+                location={sessionId}
+                main={
+                  focusedAgentId ? (
+                    <div
+                      key={`agent:${focusedAgentId}`}
+                      className="moc-fade-in flex h-full min-h-0 flex-1 flex-col"
+                    >
+                      <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
+                      {focusedReady ? (
+                        <ChatThread sessionId={focusedAgentId} />
+                      ) : (
+                        <div className="flex flex-1 items-center justify-center">
+                          {showFocusedSpinner && (
+                            <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
+                          )}
+                        </div>
+                      )}
+                      <SubagentComposer
+                        parentSessionId={focusedParentId}
+                        agentId={focusedAgentId}
+                        variant="full"
+                        onEscapeEmpty={() => popSubagentFocus(sessionId)}
+                      />
+                    </div>
+                  ) : stage === "welcome" ? (
+                    <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <WelcomeView sessionId={sessionId} />
+                    </div>
+                  ) : stage === "loading" ? (
+                    <div className="flex h-full flex-1 items-center justify-center">
+                      {showStageSpinner && (
+                        <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
+                      )}
+                    </div>
+                  ) : (
+                    <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <SessionHeader sessionId={sessionId} />
+                      <ChatThread sessionId={sessionId} />
+                      <ComposerBar sessionId={sessionId} />
+                    </div>
+                  )
+                }
+                rightbar={<InspectorPanel sessionId={sessionId} />}
+                rightbarOpen={panelOpen}
+                rightbarMaximized={panelMaximized}
+                onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}
+                onRestoreRightbar={() => usePanel.getState().setMaximized(sessionId, false)}
+              />
+              <LazyModal active={folderPickerOpen}>
+                <WorkspacePicker />
+              </LazyModal>
+              <LazyModal active={paletteOpen}>
+                <CommandPalette />
+              </LazyModal>
+              <LazyModal active={quickOpen}>
+                <QuickOpenDialog sessionId={sessionId} />
+              </LazyModal>
+              <DeleteSessionDialog />
+              <DeleteWorkspaceDialog />
+              <LazyModal active={toolsSession !== null}>
+                <ToolsDialog
+                  sessionId={toolsSession}
+                  onClose={() => useUi.getState().set({ toolsSession: null })}
+                />
+              </LazyModal>
+              <LazyModal active={featuresOpen}>
+                <FeaturesDialog />
+              </LazyModal>
+              <LazyModal active={doctorOpen}>
+                <DoctorDialog />
+              </LazyModal>
+              <LazyModal active={monitorOpen}>
+                <MonitorDialog />
+              </LazyModal>
+              <LazyModal active={contextDialogOpen}>
+                <ContextDialog />
+              </LazyModal>
+            </>
+          )}
+          <LazyModal active={settingsOpen}>
+            <SettingsDialog />
+          </LazyModal>
+          <SketchModalHost />
+          <Toaster />
+        </TooltipProvider>
+      </LazyMotion>
     </MotionConfig>
   );
 }

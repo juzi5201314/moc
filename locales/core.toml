@@ -1517,7 +1517,6 @@ bash_empty = { zh = "bash 命令不能为空", en = "Bash command must not be em
 uri_is_namespace = { zh = "该 URI 是命名空间，请使用 resource/list 列举", en = "This URI is a namespace; use resource/list to enumerate it" }
 retry_no_context = { zh = "当前 session 没有可重试的 context", en = "Current session has no context to retry" }
 title_no_manual_input = { zh = "当前会话没有可用于生成标题的手动消息", en = "This session has no manual messages to use for its title" }
-title_history_too_long = { zh = "手动消息太多，超出标题模型的输入预算", en = "There are too many manual messages for the title model input budget" }
 retry_turn_completed = { zh = "上一轮已正常结束，没有可重试的内容；请直接发送新消息", en = "The previous turn completed normally with nothing to retry; send a new message instead" }
 suspended_wait_notice = { zh = "等待中的子代理因上游故障已挂起并保留全部进度；上游恢复后使用 `/retry` 将自动唤醒子代理并继续等待", en = "Waiting subagents suspended after upstream failures with all progress preserved; once upstream recovers, `/retry` will automatically resume them and continue waiting" }
 paused_notice = { zh = "会话及活跃后台任务已休眠保存进度；随时使用 `/retry` 接续执行", en = "Session and active background work hibernated with progress preserved; use `/retry` anytime to continue" }

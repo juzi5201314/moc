@@ -18,13 +18,13 @@ pub async fn serve(socket: WebSocket, server: CoreServerHandle) {
     // 浏览器 → core：每条 WS 消息补一个换行，凑成一行 JSON。
     let to_core = tokio::spawn(async move {
         while let Some(Ok(message)) = stream.next().await {
-            let bytes = match message {
-                Message::Text(text) => text.as_str().as_bytes().to_vec(),
-                Message::Binary(bytes) => bytes.to_vec(),
+            let slice: &[u8] = match &message {
+                Message::Text(text) => text.as_bytes(),
+                Message::Binary(bytes) => bytes.as_ref(),
                 Message::Close(_) => break,
                 Message::Ping(_) | Message::Pong(_) => continue,
             };
-            if writer.write_all(&bytes).await.is_err() || writer.write_all(b"\n").await.is_err() {
+            if writer.write_all(slice).await.is_err() || writer.write_all(b"\n").await.is_err() {
                 break;
             }
         }

@@ -20,11 +20,11 @@ pub(super) fn retained_start_with_costs(history: &[Message], costs: &[u64], budg
         {
             groups.push((index, 0));
         }
-        for call in message.tool_calls() {
-            pending.insert(call.id.as_str());
+        for id in message.content.tool_call_ids() {
+            pending.insert(id);
         }
-        for result in message.tool_results() {
-            pending.remove(result.tool_call_id.as_str());
+        for id in message.content.tool_result_ids() {
+            pending.remove(id);
         }
         groups.last_mut().expect("每条消息都有所属组").1 =
             groups.last().expect("每条消息都有所属组").1.saturating_add(cost);

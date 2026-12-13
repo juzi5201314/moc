@@ -239,6 +239,7 @@ pub fn transcode_output(
         }),
         OutputCompressionFormat::Webp => {
             let img = decode_static_image(&bytes)?;
+            drop(bytes);
             let out = encode_webp_static(&img, cfg.quality, false)?;
             Ok(EncodedImage {
                 bytes: out,
@@ -254,6 +255,7 @@ pub fn transcode_output(
         }
         OutputCompressionFormat::WebpLossless => {
             let img = decode_static_image(&bytes)?;
+            drop(bytes);
             let out = encode_webp_static(&img, 100, true)?;
             Ok(EncodedImage {
                 bytes: out,
@@ -269,6 +271,7 @@ pub fn transcode_output(
         }
         OutputCompressionFormat::Avif => {
             let img = decode_static_image(&bytes)?;
+            drop(bytes);
             let out = encode_avif(&img, cfg.quality)?;
             Ok(EncodedImage {
                 bytes: out,
@@ -284,6 +287,7 @@ pub fn transcode_output(
         }
         OutputCompressionFormat::Jpeg => {
             let img = decode_static_image(&bytes)?;
+            drop(bytes);
             let out = encode_jpeg(&img, cfg.quality)?;
             Ok(EncodedImage {
                 bytes: out,
@@ -299,6 +303,7 @@ pub fn transcode_output(
         }
         OutputCompressionFormat::Png | OutputCompressionFormat::Apng => {
             let img = decode_static_image(&bytes)?;
+            drop(bytes);
             let out = encode_png(&img)?;
             Ok(EncodedImage {
                 bytes: out,
@@ -336,6 +341,7 @@ fn transcode_animated(
         }),
         AnimatedOutputFormat::WebpAnimated => {
             let (width, height, frames) = decode_animation_frames(&bytes)?;
+            drop(bytes);
             let out = encode_animated_webp(width, height, &frames, cfg.animated_quality)?;
             Ok(EncodedImage {
                 bytes: out,
@@ -351,6 +357,7 @@ fn transcode_animated(
         }
         AnimatedOutputFormat::Apng => {
             let (width, height, frames) = decode_animation_frames(&bytes)?;
+            drop(bytes);
             let out = encode_apng(width, height, &frames)?;
             Ok(EncodedImage {
                 bytes: out,
@@ -609,11 +616,26 @@ fn decode_animation_frames_with_limits(
 }
 
 fn image_has_alpha(img: &DynamicImage) -> bool {
-    img.to_rgba8().pixels().any(|p| p.0[3] != 255)
+    match img {
+        DynamicImage::ImageLuma8(_)
+        | DynamicImage::ImageRgb8(_)
+        | DynamicImage::ImageLuma16(_)
+        | DynamicImage::ImageRgb16(_)
+        | DynamicImage::ImageRgb32F(_) => false,
+        DynamicImage::ImageRgba8(buf) => buf.pixels().any(|p| p.0[3] != 255),
+        _ => img.to_rgba8().pixels().any(|p| p.0[3] != 255),
+    }
+}
+
+fn as_rgba8_cow(img: &DynamicImage) -> std::borrow::Cow<'_, RgbaImage> {
+    match img {
+        DynamicImage::ImageRgba8(buf) => std::borrow::Cow::Borrowed(buf),
+        _ => std::borrow::Cow::Owned(img.to_rgba8()),
+    }
 }
 
 fn encode_webp_static(img: &DynamicImage, quality: u8, lossless: bool) -> anyhow::Result<Vec<u8>> {
-    let rgba = img.to_rgba8();
+    let rgba = as_rgba8_cow(img);
     let encoder = WebpEncoder::new_rgba(rgba.as_raw(), rgba.width(), rgba.height())
         .lossless(lossless)
         .quality(f32::from(quality.clamp(1, 100)));
@@ -686,12 +708,20 @@ fn encode_apng(width: u32, height: u32, frames: &[AnimFrame]) -> anyhow::Result<
 }
 
 fn encode_avif(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
-    let rgba = img.to_rgba8();
-    let pixels: Vec<ravif::RGBA8> = rgba
-        .as_raw()
-        .chunks_exact(4)
-        .map(|px| ravif::RGBA8::new(px[0], px[1], px[2], px[3]))
-        .collect();
+    const {
+        assert!(std::mem::size_of::<ravif::RGBA8>() == 4);
+        assert!(std::mem::align_of::<ravif::RGBA8>() == 1);
+        assert!(std::mem::offset_of!(ravif::RGBA8, r) == 0);
+        assert!(std::mem::offset_of!(ravif::RGBA8, g) == 1);
+        assert!(std::mem::offset_of!(ravif::RGBA8, b) == 2);
+        assert!(std::mem::offset_of!(ravif::RGBA8, a) == 3);
+    }
+    let rgba = as_rgba8_cow(img);
+    let raw = rgba.as_raw();
+    debug_assert_eq!(raw.len(), (rgba.width() as usize) * (rgba.height() as usize) * 4);
+    // `ravif::RGBA8` 在编译期已断言与紧排 `[u8; 4]` 内存布局完全一致，零拷贝视图省去第二份全图像素缓冲。
+    let pixels: &[ravif::RGBA8] =
+        unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<ravif::RGBA8>(), raw.len() / 4) };
     let quality = f32::from(quality.clamp(1, 100));
     // speed=6 在单图体积与 CPU 耗时（约 1-2s）之间取实用平衡，参数与原 image::codecs::avif 完全一致。
     let encoded = ravif::Encoder::new()
@@ -700,7 +730,7 @@ fn encode_avif(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
         .with_speed(6)
         .with_bit_depth(ravif::BitDepth::Eight)
         .encode_rgba(ravif::Img::new(
-            &pixels,
+            pixels,
             rgba.width() as usize,
             rgba.height() as usize,
         ))
@@ -709,8 +739,15 @@ fn encode_avif(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
 }
 
 fn encode_jpeg(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    if let DynamicImage::ImageRgb8(rgb) = img {
+        JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100))
+            .encode_image(rgb)
+            .with_context(|| t!("web.playground.codec.jpeg_encode").into_owned())?;
+        return Ok(out);
+    }
     // 若存在透明通道则先铺白底合成，避免透明像素变黑。
-    let rgba = img.to_rgba8();
+    let rgba = as_rgba8_cow(img);
     let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
     for (x, y, px) in rgba.enumerate_pixels() {
         let a = u16::from(px.0[3]);
@@ -720,7 +757,6 @@ fn encode_jpeg(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
         let b = ((u16::from(px.0[2]) * a + 255 * inv) / 255) as u8;
         rgb.put_pixel(x, y, image::Rgb([r, g, b]));
     }
-    let mut out = Vec::new();
     JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100))
         .encode_image(&rgb)
         .with_context(|| t!("web.playground.codec.jpeg_encode").into_owned())?;
@@ -728,7 +764,7 @@ fn encode_jpeg(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
 }
 
 fn encode_png(img: &DynamicImage) -> anyhow::Result<Vec<u8>> {
-    let rgba = img.to_rgba8();
+    let rgba = as_rgba8_cow(img);
     let mut out = Vec::new();
     let encoder =
         PngEncoder::new_with_quality(&mut out, CompressionType::Best, FilterType::Adaptive);

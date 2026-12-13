@@ -308,6 +308,9 @@ async fn read_frame(process: &mut Process) -> Result<GuestMessage, ToolError> {
             let result = serde_json::from_slice(&process.buffer)
                 .map_err(|error| worker_error(format!("PTC host protocol error: {error}")));
             process.buffer.clear();
+            if process.buffer.capacity() > 64 * 1024 {
+                process.buffer.shrink_to(64 * 1024);
+            }
             return result;
         }
     }

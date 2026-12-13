@@ -352,6 +352,15 @@ impl SessionEventHub {
         !self.state.lock().pending_interactions.is_empty()
     }
 
+    /// 返回会话当前是否仍有在线订阅者（任意连接未关闭）。
+    pub(crate) fn has_subscribers(&self) -> bool {
+        self.state
+            .lock()
+            .subscribers
+            .values()
+            .any(|entry| !entry.sink.is_closed())
+    }
+
     /// 同步返回当前会话简要运行状态（用于 `session/list` 初始化状态列表）。
     pub(crate) fn status_summary(&self) -> Option<SessionStatusSummary> {
         let guard = self.state.lock();

@@ -74,13 +74,16 @@ pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<
     tracing::info!(%addr, "moc web 已启动");
 
     let server = core.server(bridge::options());
+    let activity = Arc::new(tokio::sync::Notify::new());
     let state = AppState {
         core,
         server,
         terminals: terminal::Terminals::default(),
         fonts: fonts::FontStore::default(),
         image_playground: image_playground::ImagePlaygroundService::default(),
+        activity: Arc::clone(&activity),
     };
+    let reclaim_task = spawn_idle_reclaim(activity);
 
     let mut url = format!("http://{addr}/");
     if let Some(token) = &options.token {
@@ -108,8 +111,34 @@ pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<
         }
     }
     println!("{}", t!("web.err.stop_hint"));
-    axum::serve(listener, routes(state, options.token.map(Arc::from))).await?;
+    let result = axum::serve(listener, routes(state, options.token.map(Arc::from))).await;
+    reclaim_task.abort();
+    result?;
     Ok(())
+}
+
+/// 空闲时归还 ELF 只读文件页（`.text`/`.rodata`，含内嵌前端归档与未用词表），
+/// 避免 WebUI 启动或加载静态资源后文件页永久滞留 Linux `VmRSS`。
+fn spawn_idle_reclaim(activity: Arc<tokio::sync::Notify>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut reclaim = moc_shared::memory::IdleReclaim::new(std::time::Instant::now());
+        loop {
+            if let Some(deadline) = reclaim.deadline() {
+                let target = tokio::time::Instant::from_std(deadline);
+                tokio::select! {
+                    _ = tokio::time::sleep_until(target) => {
+                        reclaim.reclaim(std::time::Instant::now());
+                    }
+                    _ = activity.notified() => {
+                        reclaim.activity(std::time::Instant::now());
+                    }
+                }
+            } else {
+                activity.notified().await;
+                reclaim.activity(std::time::Instant::now());
+            }
+        }
+    })
 }
 
 /// 绑定回环地址：先试 `port`，被占用且允许回退时改由系统分配。
@@ -136,6 +165,8 @@ struct AppState {
     fonts: fonts::FontStore,
     /// Image Playground 并发与取消协调器。
     pub(crate) image_playground: image_playground::ImagePlaygroundService,
+    /// 收到非监控轮询请求时唤醒空闲页回收计时器。
+    activity: Arc<tokio::sync::Notify>,
 }
 
 /// 受保护的入口页只包含登录标记，不含令牌。免登录时直接复用预压缩资源。
@@ -147,6 +178,7 @@ fn login_page() -> bytes::Bytes {
 
 fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
     let login_page = token.is_some().then(login_page);
+    let track_idle = axum::middleware::from_fn_with_state(state.clone(), track_activity);
     // 敏感接口统一在升级 WebSocket、读取请求体之前检查访问权限。
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -189,6 +221,7 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
         .route("/commands.json", get(commands_handler))
         .route("/fonts/file/{id}", get(fonts::serve_file))
         .fallback(get(static_handler).with_state(login_page))
+        .layer(track_idle)
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(state);
 
@@ -196,6 +229,18 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
     Router::new()
         .route("/widget-host", get(widget_host::handler))
         .merge(app)
+}
+
+/// 记录非监控轮询请求，避免 1Hz `/procstats.json` 轮询阻止 `IdleReclaim` 触发。
+async fn track_activity(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.uri().path() != "/procstats.json" {
+        state.activity.notify_one();
+    }
+    next.run(request).await
 }
 
 /// 页面只加载自身资源；连接层放行回环 WebSocket（`ws` 直连在 'self' 之外的兜底）。
@@ -288,7 +333,15 @@ async fn static_handler(
         )
             .into_response();
     }
-    render(asset, cache_control(asset.path()), accepts_zstd(&headers))
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok());
+    render(
+        asset,
+        cache_control(asset.path()),
+        accepts_brotli(&headers),
+        if_none_match,
+    )
 }
 
 fn cache_control(path: &str) -> &'static str {
@@ -299,11 +352,39 @@ fn cache_control(path: &str) -> &'static str {
     }
 }
 
-/// 压缩响应直接引用构建期的独立帧；普通响应只解压当前文件。
+fn etag_matches(if_none_match: &str, etag: &str) -> bool {
+    if if_none_match.trim() == "*" {
+        return true;
+    }
+    if_none_match.split(',').any(|candidate| {
+        let trimmed = candidate.trim();
+        let normalized = trimmed.strip_prefix("W/").unwrap_or(trimmed);
+        normalized == etag
+    })
+}
+
+/// 压缩响应直接引用构建期的独立 Brotli 帧；普通响应只解压当前文件。
+/// `no-cache` 入口资源附带 `ETag`，命中 `If-None-Match` 直接回 304 避免重复解压传输。
 /// `Vary` 让中间缓存按编码分开存。
-fn render(asset: &'static assets::Asset, cache: &'static str, accept_zstd: bool) -> Response {
-    let encoded = if accept_zstd { asset.encoded() } else { None };
+fn render(
+    asset: &'static assets::Asset,
+    cache: &'static str,
+    accept_br: bool,
+    if_none_match: Option<&str>,
+) -> Response {
     let mut headers = HeaderMap::new();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    if cache == "no-cache" {
+        let etag = format!("\"{:016x}\"", asset.etag());
+        if let Ok(value) = HeaderValue::from_str(&etag) {
+            headers.insert(header::ETAG, value);
+        }
+        if if_none_match.is_some_and(|raw| etag_matches(raw, &etag)) {
+            return (StatusCode::NOT_MODIFIED, headers).into_response();
+        }
+    }
+    let encoded = if accept_br { asset.encoded() } else { None };
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(asset.mime()));
     // `/widget-host` 运行在无 allow-same-origin 的沙盒 iframe（Origin: null）中，
     // 浏览器对 @font-face 强制走 CORS 校验；仅对公开字体资源放行跨源读取。
@@ -313,10 +394,8 @@ fn render(asset: &'static assets::Asset, cache: &'static str, accept_zstd: bool)
             HeaderValue::from_static("*"),
         );
     }
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     if encoded.is_some() {
-        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
     }
     let body = match encoded {
         Some(bytes) => axum::body::Body::from(bytes),
@@ -328,8 +407,8 @@ fn render(asset: &'static assets::Asset, cache: &'static str, accept_zstd: bool)
     (headers, body).into_response()
 }
 
-/// `Accept-Encoding` 是可重复头，`zstd;q=0` 表示明确拒绝。
-fn accepts_zstd(headers: &HeaderMap) -> bool {
+/// `Accept-Encoding` 是可重复头，`br;q=0` 表示明确拒绝。
+fn accepts_brotli(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()
@@ -343,7 +422,7 @@ fn accepts_zstd(headers: &HeaderMap) -> bool {
                     .strip_prefix("q=")
                     .and_then(|weight| weight.parse::<f32>().ok())
             });
-            name.eq_ignore_ascii_case("zstd") && weight != Some(0.0)
+            name.eq_ignore_ascii_case("br") && weight != Some(0.0)
         })
 }
 
@@ -516,12 +595,12 @@ mod tests {
     }
 
     #[test]
-    fn zstd_is_sent_only_when_the_client_accepts_it() {
-        assert!(!accepts_zstd(&HeaderMap::new()));
-        assert!(!accepts_zstd(&accept_encoding("gzip, br")));
-        assert!(accepts_zstd(&accept_encoding("gzip, zstd")));
-        assert!(accepts_zstd(&accept_encoding("ZSTD;q=1")));
-        assert!(!accepts_zstd(&accept_encoding("zstd;q=0")));
+    fn brotli_is_sent_only_when_the_client_accepts_it() {
+        assert!(!accepts_brotli(&HeaderMap::new()));
+        assert!(!accepts_brotli(&accept_encoding("gzip, zstd")));
+        assert!(accepts_brotli(&accept_encoding("gzip, br")));
+        assert!(accepts_brotli(&accept_encoding("BR;q=1")));
+        assert!(!accepts_brotli(&accept_encoding("br;q=0")));
     }
 
     #[test]
@@ -563,8 +642,13 @@ mod tests {
             .iter()
             .find(|asset| asset.mime().starts_with("font/"))
             .expect("前端构建产物包含内嵌字体");
-        let response = render(font, cache_control(font.path()), false);
+        let response = render(font, cache_control(font.path()), false, None);
         assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        let index = assets::index();
+        let initial = render(index, "no-cache", true, None);
+        let etag = initial.headers()[header::ETAG].to_str().unwrap().to_owned();
+        let cached = render(index, "no-cache", true, Some(&etag));
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
     }
 
     #[tokio::test]

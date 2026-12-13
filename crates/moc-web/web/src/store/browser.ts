@@ -11,6 +11,7 @@ import type {
   BrowserStateSnapshot,
 } from "@/protocol/types";
 import { usePanel } from "@/store/panel";
+import { registerSessionCleanup } from "@/store/session-cleanup";
 import { subscribeSessionUpdate } from "@/store/subscriptions";
 import { useTabs } from "@/store/tabs";
 
@@ -52,6 +53,7 @@ type BrowserStore = {
     console: BrowserConsoleEntry[],
     network: BrowserNetworkEntry[],
   ) => void;
+  dropSession: (sessionId: string) => void;
 };
 
 function emptyView(): BrowserSessionView {
@@ -161,6 +163,13 @@ export const useBrowser = create<BrowserStore>()((set) => ({
       };
     });
   },
+  dropSession: (sessionId) => {
+    set((store) => {
+      if (!(sessionId in store.bySession)) return store;
+      const { [sessionId]: _, ...rest } = store.bySession;
+      return { bySession: rest };
+    });
+  },
 }));
 
 /** 调用 `browser/control` RPC 并同步更新本地 store。 */
@@ -186,3 +195,5 @@ subscribeSessionUpdate(({ session_id, update }) => {
     useBrowser.getState().applyHint(session_id, update.hint);
   }
 });
+
+registerSessionCleanup((sessionId) => useBrowser.getState().dropSession(sessionId));

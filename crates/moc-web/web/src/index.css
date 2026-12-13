@@ -4,9 +4,7 @@
 /* Tailwind v4 不扫描 node_modules：Streamdown 与插件渲染出的标题、列表、表格、
    代码高亮都依赖这些包里写死的工具类，缺了就会退化成无样式的纯文本。 */
 @source "../node_modules/streamdown/dist/*.js";
-@source "../node_modules/@streamdown/code/dist/*.js";
 @source "../node_modules/@streamdown/math/dist/*.js";
-@source "../node_modules/@streamdown/mermaid/dist/*.js";
 @source "../node_modules/@streamdown/cjk/dist/*.js";
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -953,4 +951,28 @@
     color-mix(in srgb, var(--warn) 35%, transparent) 0 2.5px,
     transparent 2.5px 5px
   );
+}
+
+/* 进行中标题扫光：由 CSS 关键帧替代 motion.create，零 JS 帧调度且原生响应 reduced-motion。 */
+@keyframes moc-shimmer {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+
+.moc-shimmer {
+  background-position: 100% center;
+  animation: moc-shimmer var(--moc-shimmer-duration, 2s) linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moc-shimmer {
+    animation: none;
+    background-image: none !important;
+    color: var(--color-muted-foreground);
+    -webkit-text-fill-color: currentColor;
+  }
 }

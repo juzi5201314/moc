@@ -282,24 +282,27 @@ fn hidden_reason(
 ) -> Option<std::borrow::Cow<'static, str>> {
     if message.role == Role::Tool
         || origin == ContextOrigin::Tool
-        || message
-            .content
-            .iter()
-            .any(|part| matches!(part, ContentPart::ToolResult(_)))
+        || message.content.tool_result_ids().next().is_some()
     {
         return Some(t!("core.outline.tool_hidden"));
     }
     if origin == ContextOrigin::User {
-        let mut chars = 0;
-        let mut lines = 0;
-        for part in message.content.iter() {
-            if let ContentPart::Text(text) = part {
-                chars += text.chars().take(2001).count();
-                lines += text.lines().take(81).count();
-                if chars > 2000 || lines > 80 {
-                    return Some(t!("core.outline.user_hidden"));
+        let too_large = message.content.with_parts(|parts| {
+            let mut chars = 0;
+            let mut lines = 0;
+            for part in parts {
+                if let ContentPart::Text(text) = part {
+                    chars += text.chars().take(2001).count();
+                    lines += text.lines().take(81).count();
+                    if chars > 2000 || lines > 80 {
+                        return true;
+                    }
                 }
             }
+            false
+        });
+        if too_large {
+            return Some(t!("core.outline.user_hidden"));
         }
     }
     None
@@ -387,11 +390,17 @@ fn render_tool_call(object: &serde_json::Map<String, Value>, out: &mut String) -
         Some(value) => value.clone(),
         None => Value::Null,
     };
-    let card = serde_json::json!({
-        "name": name,
-        "id": id.cloned().unwrap_or(Value::Null),
-        "arguments": arguments,
-    });
+    #[derive(serde::Serialize)]
+    struct ToolCallCard<'a> {
+        name: &'a str,
+        id: Option<&'a Value>,
+        arguments: Value,
+    }
+    let card = ToolCallCard {
+        name,
+        id,
+        arguments,
+    };
     if !out.is_empty() {
         out.push_str("\n\n");
     }

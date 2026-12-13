@@ -23,6 +23,7 @@ import type {
 } from "@/protocol/types";
 import { useLayout } from "./layout";
 import { getActiveTab, selectSessionPanel, tabKey, usePanel } from "./panel";
+import { registerSessionCleanup } from "./session-cleanup";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 
@@ -940,6 +941,29 @@ function noteRefresh(sessionId: string): void {
     }, 300),
   );
 }
+
+/** 释放指定会话在 files store 中的目录树缓存、已打开文件正文、刷新定时器与序列号记录。 */
+export function dropSessionFiles(sessionId: string): void {
+  const timer = refreshTimers.get(sessionId);
+  if (timer) {
+    clearTimeout(timer);
+    refreshTimers.delete(sessionId);
+  }
+  const prefix = `${sessionId}\n`;
+  for (const key of dirSeq.keys()) {
+    if (key.startsWith(prefix)) dirSeq.delete(key);
+  }
+  for (const key of loadSeq.keys()) {
+    if (key.startsWith(prefix)) loadSeq.delete(key);
+  }
+  useFiles.setState((state) => {
+    if (!(sessionId in state.bySession)) return state;
+    const { [sessionId]: _, ...rest } = state.bySession;
+    return { bySession: rest };
+  });
+}
+
+registerSessionCleanup(dropSessionFiles);
 
 function isSameOrWithinPath(path: string, root: string): boolean {
   const a = path.replace(/[\\/]+$/, "");

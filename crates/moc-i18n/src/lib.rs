@@ -45,20 +45,44 @@ pub fn locale() -> &'static str {
     }
 }
 
+#[inline]
+fn key_at(index: usize) -> &'static str {
+    let base = index * 3;
+    &BLOB[OFFSETS[base] as usize..OFFSETS[base + 1] as usize]
+}
+
+#[inline]
+fn entry_at(index: usize) -> (&'static str, &'static str) {
+    let base = index * 3;
+    let zh = &BLOB[OFFSETS[base + 1] as usize..OFFSETS[base + 2] as usize];
+    let en = &BLOB[OFFSETS[base + 2] as usize..OFFSETS[base + 3] as usize];
+    (zh, en)
+}
+
 /// 按指定语言尝试查表；英文缺失时回落 `zh`，键不存在返回 `None`。
 ///
-/// 选择静态排序切片 + 二分查找而非 `HashMap` / `phf`：
-/// 目录编译期由 `BTreeMap` 按 key 严格升序生成（约 2600 键，最多 12 次比较），
-/// 无需第三方依赖与启动初始化，不变量由单元测试校验。
+/// 选择扁平字节池 + `u32` 偏移二分查找而非 `HashMap` / `phf` 或胖指针切片：
+/// 零指针重定位、零启动初始化、纯只读 `.rodata`，不变量由单元测试校验。
 #[inline]
 pub fn try_translate(locale: &str, key: &str) -> Option<&'static str> {
-    let index = CATALOG.binary_search_by_key(&key, |(k, _, _)| *k).ok()?;
-    let (_, zh, en) = CATALOG[index];
-    if is_english(locale) && !en.is_empty() {
-        Some(en)
-    } else {
-        Some(zh)
+    let mut lo = 0usize;
+    let mut hi = ENTRY_COUNT;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match key_at(mid).cmp(key) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => {
+                let (zh, en) = entry_at(mid);
+                return if is_english(locale) && !en.is_empty() {
+                    Some(en)
+                } else {
+                    Some(zh)
+                };
+            }
+        }
     }
+    None
 }
 
 /// 按当前进程语言尝试查表；键不存在返回 `None`（不返回 `locale.key` 兜底）。
@@ -142,8 +166,9 @@ mod tests {
 
     #[test]
     fn catalog_is_sorted_non_empty_and_resolves_both_locales() {
-        assert!(!CATALOG.is_empty());
-        assert!(CATALOG.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(ENTRY_COUNT > 0);
+        assert_eq!(OFFSETS.len(), ENTRY_COUNT * 3 + 1);
+        assert!((0..ENTRY_COUNT - 1).all(|i| key_at(i) < key_at(i + 1)));
         let zh = try_translate("zh", "core.err.cancelled").expect("存在中文键");
         let en = try_translate("en", "core.err.cancelled").expect("存在英文键");
         assert_ne!(zh, en);

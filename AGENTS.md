@@ -4,7 +4,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 
 ## 命令
 
-- 构建：`cargo build`（调试）/ `cargo build --release`（产物在 `target/release/moc`）
+- 构建：`cargo build`（调试）/ `cargo build --release`（产物在 `target/release/moc`，按需仅编译 WebUI：`cargo build --release -p moc-cli --no-default-features --features web`）
 - 测试：`cargo test --workspace --locked`（本地快速全量测试；文档测试按 `cargo test --workspace --locked --doc` 跑，schema 新鲜度按 `cargo test -p moc-protocol --features schema --locked --test protocol_schema` 跑；CI 使用 `cargo nextest run --workspace --locked && cargo test --workspace --locked --doc && cargo test -p moc-protocol --features schema --locked --test protocol_schema`）；迭代期跑单 crate：`cargo test -p <crate>`
 - 前端（`crates/moc-web/web/`）：`pnpm lint`（biome）/ `pnpm build`（tsc + vite）/ `pnpm test`（vitest）
 - WebUI 启动：`moc web` 默认绑定 `127.0.0.1`，本机免登录；`moc web --token` 每次启动随机生成令牌，`moc web --token <私密令牌>` 使用指定值。支持启动链接自动登录或在登录页输入令牌，详见 `docs/web.md`。
@@ -32,16 +32,16 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 - `crates/moc-workspace-hack` — 内部特征统一占位库（零新增外部依赖，消除切换 `-p` / `cargo build` / `cargo test` 时的特征漂移重编）
 - `crates/moc-browser` — 浏览器引擎：跨平台 Chromium 探测、CDP 1.3 双模传输（Pipe/WS）、Isolated World 跨帧 ARIA 感知与增量快照、QuickJS Playwright Facade（含 frameLocator）与 Screencast 实时推流；使用与验证见 `docs/browser.md`
 - `crates/moc-i18n` — 全工作区共享本地化目录（构建期线性解析 `locales/*.toml`，零运行时依赖）
-- `crates/moc-tok` — 多家族离线精确分词计数引擎（内嵌 zstd 压缩词表：OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
+- `crates/moc-tok` — 多家族离线精确分词计数引擎（共享 zstd 词池 + 按家族索引：OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
 - `crates/moc-llm` — LLM 传输与编解码（OpenAI / Anthropic / 兼容网关）
 - `crates/moc-protocol` — JSON-RPC 协议层与按需 `schema` 特性
 - `crates/moc-mcp` — MCP 客户端（rmcp）
 - `crates/moc-plugin` / `moc-ptc-protocol` / `moc-ptc-worker` — 插件系统与 PTC（内嵌 QuickJS worker）
 - `crates/moc-tui` / `moc-web` / `moc-acp` — 三个前端（编译期仅依赖 `moc-shared` / `moc-protocol`，与 `moc-core` 并行构建）
-- `crates/moc-cli` — 命令行入口、发布版本号注入点与内嵌 PTC worker 入口
+- `crates/moc-cli` — 命令行入口（默认 `tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、发布版本号注入点与内嵌 PTC worker 入口
 - `webui` — `crates/moc-web/web` 的 symlink
 - `docs/` — 专题文档（acp、web、tui、plugins、compaction 等）
-- `scripts/` — 发布辅助、WebUI 资源并行预打包（`pack_web_assets.py`）与压缩实验 Python 脚本（`test_*.py` 为 unittest；发布入口为 `release.py`）
+- `scripts/` — 发布辅助、WebUI 资源并行预打包（`pack_web_assets.py`，Brotli 压缩）与压缩实验 Python 脚本（`test_*.py` 为 unittest；发布入口为 `release.py`）
 - `distribution/` / `deploy/` — Unix/Windows 安装脚本与 Cloudflare 静态资源部署配置
 
 ## 工作规则

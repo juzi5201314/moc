@@ -163,11 +163,24 @@ struct Variant {
 
 /// 每条指纹至多保留的变体数，超出时淘汰预算区间最低（质量最差）的。
 const MAX_VARIANTS: usize = 8;
+/// 超过 10 分钟未命中的压缩图片缓存条目在空闲维护时主动释放。
+const IMAGE_CACHE_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct CacheEntry {
     variants: Vec<Variant>,
     used: u64,
+    last_used: std::time::Instant,
+}
+
+impl CacheEntry {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            variants: Vec::new(),
+            used: 0,
+            last_used: now,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -187,17 +200,45 @@ fn decoded_len(source: &ImageSource) -> usize {
 }
 
 impl ImageCache {
+    /// 回收长时间未命中的缓存条目，释放图片 base64 堆内存。
+    pub(crate) fn trim_idle(&self) {
+        let mut cache = self.0.lock().expect("图片缓存");
+        let now = std::time::Instant::now();
+        let mut freed = 0usize;
+        cache.entries.retain(|_, entry| {
+            if now.saturating_duration_since(entry.last_used) >= IMAGE_CACHE_IDLE_TTL {
+                freed = freed.saturating_add(
+                    entry
+                        .variants
+                        .iter()
+                        .map(|v| inline_len(&v.source))
+                        .sum::<usize>(),
+                );
+                false
+            } else {
+                true
+            }
+        });
+        cache.bytes = cache.bytes.saturating_sub(freed);
+        if cache.entries.is_empty() {
+            cache.bytes = 0;
+            cache.entries.shrink_to_fit();
+        }
+    }
+
     fn normalize(&self, source: &ImageSource, budget: usize) -> Result<ImageSource, LlmError> {
         let Some((_, data)) = inline(source)? else {
             return Ok(source.clone());
         };
         let key = (fingerprint(data), checksum(data));
+        let now = std::time::Instant::now();
         {
             let mut cache = self.0.lock().expect("图片缓存");
             cache.clock += 1;
             let clock = cache.clock;
             if let Some(entry) = cache.entries.get_mut(&key) {
                 entry.used = clock;
+                entry.last_used = now;
                 if let Some(variant) = entry
                     .variants
                     .iter()
@@ -216,8 +257,12 @@ impl ImageCache {
         let mut removed_len = None;
         let mut inserted = false;
         {
-            let entry = cache.entries.entry(key).or_default();
+            let entry = cache
+                .entries
+                .entry(key)
+                .or_insert_with(|| CacheEntry::new(now));
             entry.used = clock;
+            entry.last_used = now;
             if let Some(variant) = entry.variants.iter_mut().find(|v| v.decoded == decoded) {
                 // 同体积变体合并预算区间，覆盖更大范围的后续请求。
                 variant.limit = variant.limit.max(budget);
@@ -271,7 +316,8 @@ impl ImageCache {
 pub(crate) struct PreparedRequest {
     pub encoded: EncodedRequest,
     pub diagnostics: RequestDiagnostics,
-    pub request: ChatRequest,
+    /// 仅 `inspect_request` 需要保留规范化后的请求副本；常规发送路径置 `None` 避免流式期间双份常驻。
+    pub request: Option<ChatRequest>,
 }
 
 fn sources(part: &ContentPart) -> &[ImageSource] {
@@ -324,6 +370,25 @@ pub(crate) fn prepare(
     original: &ChatRequest,
     stream: bool,
 ) -> Result<PreparedRequest, LlmError> {
+    prepare_inner(cache, cfg, original, stream, true)
+}
+
+pub(crate) fn prepare_wire(
+    cache: &ImageCache,
+    cfg: &LlmConfig,
+    original: &ChatRequest,
+    stream: bool,
+) -> Result<PreparedRequest, LlmError> {
+    prepare_inner(cache, cfg, original, stream, false)
+}
+
+fn prepare_inner(
+    cache: &ImageCache,
+    cfg: &LlmConfig,
+    original: &ChatRequest,
+    stream: bool,
+    keep_request: bool,
+) -> Result<PreparedRequest, LlmError> {
     let max_bytes = original
         .options
         .max_request_bytes
@@ -340,6 +405,9 @@ pub(crate) fn prepare(
     };
     let mut image_messages = Vec::new();
     for (index, message) in original.messages.iter().enumerate() {
+        if !message.content.has_images() {
+            continue;
+        }
         let before = diagnostics.images;
         message.content.with_parts(|parts| {
             for source in parts.iter().flat_map(sources) {
@@ -354,6 +422,25 @@ pub(crate) fn prepare(
         if diagnostics.images > before {
             image_messages.push(index);
         }
+    }
+    if image_messages.is_empty() {
+        let encoded = codec::encode(cfg, original, stream)?;
+        diagnostics.body_bytes = encoded.body.len();
+        if encoded.body.len() > max_bytes {
+            return Err(LlmError::Encode(
+                t!(
+                    "llm.img.over_limit",
+                    diagnostics = diagnostics.to_string(),
+                    budget = MAX_REQUEST_IMAGE_BYTES
+                )
+                .into_owned(),
+            ));
+        }
+        return Ok(PreparedRequest {
+            encoded,
+            diagnostics,
+            request: keep_request.then(|| original.clone()),
+        });
     }
     let mut req = original.clone();
     map_images(&mut req, &image_messages, |source| {
@@ -436,7 +523,7 @@ pub(crate) fn prepare(
     Ok(PreparedRequest {
         encoded,
         diagnostics,
-        request: req,
+        request: keep_request.then_some(req),
     })
 }
 

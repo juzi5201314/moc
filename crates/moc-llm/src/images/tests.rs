@@ -191,7 +191,11 @@ fn tight_budget_reencodes_five_images_without_dropping_or_shrinking() {
     assert_eq!(prepared.diagnostics.history_images, 0);
     assert!(prepared.encoded.body.len() <= 100_000);
     assert!(prepared.diagnostics.original_image_bytes > 100_000);
-    for source in prepared.request.messages[0]
+    for source in prepared
+        .request
+        .as_ref()
+        .expect("prepare() 保留请求副本")
+        .messages[0]
         .content
         .iter()
         .flat_map(sources)

@@ -1,7 +1,7 @@
 //! grep 工具：遵守 ignore 规则的并行搜索，输出有上限；分页按路径排序。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
@@ -9,7 +9,6 @@ use grep_matcher::Matcher;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use moc_llm::ToolDef;
 use parking_lot::Mutex;
-use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -931,13 +930,47 @@ impl Search {
         let mut skipped_unreadable = 0usize;
         let mut skipped_files = Vec::new();
         let skip = self.args.skip.unwrap_or(0);
-        // 分块搜索：块内并行，输出上限较低时不必搜完全部候选文件。
-        let width = rayon::current_num_threads().clamp(1, 32);
+        // 分块搜索：块内用短生命周期 scoped threads 并行，用完即退出，避免常驻全局 Rayon 线程池。
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8);
+        let width = (workers * 4).clamp(1, 32);
         'blocks: for block in paths.chunks(width) {
-            let results: Vec<_> = block
-                .par_iter()
-                .map(|path| self.search_file(path))
-                .collect();
+            let results: Vec<_> = if workers == 1 || block.len() <= 2 {
+                block.iter().map(|path| self.search_file(path)).collect()
+            } else {
+                let next = AtomicUsize::new(0);
+                let n_threads = workers.min(block.len());
+                let mut per_thread: Vec<Vec<(usize, _)>> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = (0..n_threads)
+                        .map(|_| {
+                            scope.spawn(|| {
+                                let mut local = Vec::new();
+                                loop {
+                                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                                    if idx >= block.len() {
+                                        break;
+                                    }
+                                    local.push((idx, self.search_file(&block[idx])));
+                                }
+                                local
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("grep worker panicked"))
+                        .collect()
+                });
+                let mut ordered: Vec<_> = (0..block.len()).map(|_| None).collect();
+                for chunk in per_thread.drain(..) {
+                    for (idx, res) in chunk {
+                        ordered[idx] = Some(res);
+                    }
+                }
+                ordered.into_iter().map(Option::unwrap).collect()
+            };
             for (path, result) in block.iter().zip(results) {
                 let result = match result {
                     Ok(result) => result,

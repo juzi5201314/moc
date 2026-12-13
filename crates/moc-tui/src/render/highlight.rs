@@ -19,13 +19,15 @@ fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
+/// 单主题预编译 dump（提取自 two-face `Catppuccin Mocha`），避免为取 1 个主题把全部 32 套主题编入二进制。
+const CATPPUCCIN_MOCHA_DUMP: &[u8] =
+    include_bytes!("../../assets/themes/catppuccin_mocha.themedump");
+
 fn highlight_theme() -> &'static Theme {
     HIGHLIGHT_THEME.get_or_init(|| {
         // CatppuccinMocha 与主题的 TokyoNight 系强调色最协调，且给 support.* 作用域
         // 单独配色——Some/None/Option 这类 token 不会再落回默认前景。
-        two_face::theme::extra()
-            .get(two_face::theme::EmbeddedThemeName::CatppuccinMocha)
-            .clone()
+        syntect::dumps::from_binary(CATPPUCCIN_MOCHA_DUMP)
     })
 }
 

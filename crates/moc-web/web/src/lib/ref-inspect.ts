@@ -23,6 +23,8 @@ export type RefLookupState =
 
 const TTL_MS = 30_000;
 const ERROR_TTL_MS = 5_000;
+const MAX_SCOPES = 16;
+const MAX_TOKENS_PER_SCOPE = 256;
 const cache = new Map<string, Map<string, Entry>>();
 const pending = new Map<string, Set<string>>();
 const inflight = new Set<string>();
@@ -34,6 +36,17 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
+/** 释放指定会话的资源引用缓存，供关闭/删除/LRU 淘汰会话时调用。 */
+export function dropSessionRefInspect(sessionId: string): void {
+  const scopeKey = `session:${sessionId}`;
+  cache.delete(scopeKey);
+  pending.delete(scopeKey);
+  const prefix = `${scopeKey}\n`;
+  for (const key of inflight) {
+    if (key.startsWith(prefix)) inflight.delete(key);
+  }
+}
+
 type RefScope = Pick<ResourceInspectParams, "session_id" | "cwd">;
 
 function flush(scopeKey: string, scope: RefScope) {
@@ -42,13 +55,29 @@ function flush(scopeKey: string, scope: RefScope) {
   if (tokens.length === 0) return;
   for (const token of tokens) inflight.add(`${scopeKey}\n${token}`);
   const done = (infos: (ResourceRefInfo | null)[], confirmed: boolean) => {
-    const entries = cache.get(scopeKey) ?? new Map<string, Entry>();
+    let entries = cache.get(scopeKey);
+    if (entries) {
+      cache.delete(scopeKey);
+    } else {
+      entries = new Map<string, Entry>();
+    }
     cache.set(scopeKey, entries);
+    while (cache.size > MAX_SCOPES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
     const at = Date.now();
     tokens.forEach((token, index) => {
       inflight.delete(`${scopeKey}\n${token}`);
+      entries.delete(token);
       entries.set(token, { info: infos[index] ?? null, confirmed, at });
     });
+    while (entries.size > MAX_TOKENS_PER_SCOPE) {
+      const oldest = entries.keys().next().value;
+      if (oldest === undefined) break;
+      entries.delete(oldest);
+    }
     notify();
   };
   rpc

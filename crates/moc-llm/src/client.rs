@@ -254,6 +254,11 @@ impl Client {
         .map_err(|error| diagnose(error, prepared.diagnostics, started))
     }
 
+    /// 回收空闲图片压缩缓存，由核心空闲维护循环定期触发。
+    pub fn trim_idle_caches(&self) {
+        self.inner.images.trim_idle();
+    }
+
     /// 查看将实际发送的请求；调用方应在阻塞线程中执行图片处理。
     pub fn inspect_request(
         &self,
@@ -262,7 +267,11 @@ impl Client {
         stream: bool,
     ) -> Result<crate::RequestInspection, LlmError> {
         let prepared = crate::images::prepare(&self.inner.images, cfg, req, stream)?;
-        codec::inspect_request(cfg, &prepared.request, stream)
+        let inspected = prepared
+            .request
+            .as_ref()
+            .expect("inspect_request 必须保留规范化后的请求");
+        codec::inspect_request(cfg, inspected, stream)
     }
 
     async fn prepare(
@@ -283,7 +292,7 @@ impl Client {
         tokio::task::spawn_blocking(move || {
             // 取消网络等待后也由实际压缩任务持有名额，避免遗留后台任务突破并发限制。
             let _permit = permit;
-            crate::images::prepare(&inner.images, &cfg, &req, stream)
+            crate::images::prepare_wire(&inner.images, &cfg, &req, stream)
         })
         .await
         .map_err(|error| {

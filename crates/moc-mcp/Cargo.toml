@@ -10,10 +10,9 @@ doctest = false
 
 [dependencies]
 moc-workspace-hack.workspace = true
-# 统一启用 server feature，避免在单测与非单测 crate 之间切换时触发 rmcp 及上游 crate 全量重编。
+# 生产路径仅作 MCP 客户端；`server` 特性仅在单测中启用，避免把 MCP 服务端与 schemars 编入发布产物。
 rmcp = { version = "3.4.1", default-features = false, features = [
     "client",
-    "server",
     "transport-child-process",
     "transport-streamable-http-client-reqwest",
 ] }
@@ -34,4 +33,5 @@ tracing.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+rmcp = { version = "3.4.1", default-features = false, features = ["server"] }
 tempfile.workspace = true

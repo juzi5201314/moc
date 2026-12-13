@@ -3,33 +3,35 @@
 //! 两条路径：
 //! 1. **预打包复用（`MOC_WEB_PREBUILT_ASSETS`）**：CI 的独立 `build-web` 任务单次构建并
 //!    打包 `web_assets.bin` + `web_assets.rs` 后，六个平台通过该环境变量直接拷贝复用，
-//!    无需安装 Node.js / pnpm，也无需重复执行 zstd -19 压缩。
+//!    无需安装 Node.js / pnpm，也无需重复执行 Brotli -11 压缩。
 //! 2. **本地自动构建**：前端输入（`INPUTS`）变化时 cargo 才重跑本脚本；仅在
 //!    `node_modules` 缺失或比 `package.json`/`pnpm-lock.yaml` 旧时执行 `pnpm install`，
 //!    随后 `pnpm run build` 输出到 `OUT_DIR/dist`（经 `MOC_WEB_OUT_DIR` 传给 `vite.config.ts`），
-//!    跳过已高熵压缩扩展名并按 CPU 核数并发复用地完成每文件独立 zstd 帧压缩。
+//!    跳过已高熵压缩扩展名并按 CPU 核数并发完成每文件独立 Brotli 压缩。
 //!
 //! 产物不落在源码树里：被监视的路径里不会出现本脚本自己写的文件，否则每次编译都会判定过期。
 //! sourcemap（`*.map`）不进二进制：它是给开发时的 `pnpm dev` 用的，生产前端靠 `vite.config.ts` 关掉生成。
 
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
-/// 只影响构建期耗时与嵌入体积：release 用 19 级换最小体积；
-/// 其余 profile 前端一改就要重压，用 3 级兼顾速度与体积。
-const RELEASE_LEVEL: i32 = 19;
-const DEV_LEVEL: i32 = 3;
+/// 只影响构建期耗时与嵌入体积：release 用最高等级 11 换最小体积；
+/// 其余 profile 前端一改就要重压，用 4 级兼顾速度与体积。
+const RELEASE_QUALITY: u32 = 11;
+const DEV_QUALITY: u32 = 4;
+const BROTLI_LG_WINDOW: u32 = 22;
 const MIN_COMPRESS_BYTES: usize = 1024;
 
 /// 影响前端产物的输入，相对 `web/`。只列源码与配置：`node_modules`、`dist` 不在内。
 const INPUTS: &[&str] = &[
     "src",
     "public",
+    "scripts",
     "index.html",
     "package.json",
     "pnpm-lock.yaml",
@@ -39,10 +41,15 @@ const INPUTS: &[&str] = &[
     "tsconfig.node.json",
 ];
 
-/// 已高熵压缩的媒体/字体/归档格式：二次 zstd 压缩几乎零收益却白耗 CPU。
+/// 已高熵压缩的媒体/字体/归档格式：二次 Brotli 压缩几乎零收益却白耗 CPU。
 const PRECOMPRESSED_EXTENSIONS: &[&str] = &[
     "avif", "br", "gif", "gz", "ico", "jpeg", "jpg", "mp3", "mp4", "ogg", "png", "webm", "webp",
     "woff2", "zst",
+];
+
+/// 纯文本 Web 资源扩展名：启用 Brotli UTF-8 文本模式进一步提升压缩率。
+const TEXT_EXTENSIONS: &[&str] = &[
+    "css", "html", "js", "json", "mjs", "svg", "txt", "xml",
 ];
 
 fn main() {
@@ -104,14 +111,13 @@ fn main() {
     }
     assets.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let level = if env::var("PROFILE").as_deref() == Ok("release") {
-        RELEASE_LEVEL
+    let quality = if env::var("PROFILE").as_deref() == Ok("release") {
+        RELEASE_QUALITY
     } else {
-        DEV_LEVEL
+        DEV_QUALITY
     };
 
-    // 并行压缩且每个工作线程复用一个 zstd Compressor 上下文，避免逐文件反复分配大型哈希表。
-    let compressed_slots = compress_parallel(&assets, level);
+    let compressed_slots = compress_parallel(&assets, quality);
 
     let mut packed = Vec::new();
     let mut source = String::from("static ASSETS: &[Asset] = &[\n");
@@ -121,9 +127,10 @@ fn main() {
             _ => (body.as_slice(), false),
         };
         let offset = packed.len();
+        let etag = fnv1a_64(body);
         packed.extend_from_slice(stored);
         source.push_str(&format!(
-            "Asset {{ path: {url:?}, offset: {offset}, stored_len: {}, raw_len: {}, compressed: {encoded} }},\n",
+            "Asset {{ path: {url:?}, offset: {offset}, stored_len: {}, raw_len: {}, etag: {etag:#018x}, compressed: {encoded} }},\n",
             stored.len(),
             body.len(),
         ));
@@ -131,6 +138,15 @@ fn main() {
     source.push_str("] ;\nstatic ARCHIVE: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/web_assets.bin\"));\n");
     fs::write(out_dir.join("web_assets.bin"), packed).expect("OUT_DIR 可写");
     fs::write(out_dir.join("web_assets.rs"), source).expect("OUT_DIR 可写");
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 fn should_compress(path: &Path, raw_len: usize) -> bool {
@@ -144,7 +160,33 @@ fn should_compress(path: &Path, raw_len: usize) -> bool {
     })
 }
 
-fn compress_parallel(assets: &[(String, PathBuf, Vec<u8>)], level: i32) -> Vec<Option<Vec<u8>>> {
+fn is_text_asset(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        TEXT_EXTENSIONS
+            .iter()
+            .any(|text| ext.eq_ignore_ascii_case(text))
+    })
+}
+
+fn compress_brotli(path: &Path, body: &[u8], quality: u32) -> Vec<u8> {
+    let mut params = brotli::enc::BrotliEncoderParams::default();
+    params.quality = quality as i32;
+    params.lgwin = BROTLI_LG_WINDOW as i32;
+    params.size_hint = body.len();
+    if is_text_asset(path) {
+        params.mode = brotli::enc::backward_references::BrotliEncoderMode::BROTLI_MODE_TEXT;
+    }
+    let mut out = Vec::with_capacity(body.len() / 2);
+    {
+        let mut writer = brotli::CompressorWriter::with_params(&mut out, 4096, &params);
+        writer
+            .write_all(body)
+            .expect("brotli 压缩 web 资源失败");
+    }
+    out
+}
+
+fn compress_parallel(assets: &[(String, PathBuf, Vec<u8>)], quality: u32) -> Vec<Option<Vec<u8>>> {
     let mut results: Vec<Option<Vec<u8>>> = (0..assets.len()).map(|_| None).collect();
     let worker_count = std::thread::available_parallelism()
         .map(usize::from)
@@ -152,15 +194,9 @@ fn compress_parallel(assets: &[(String, PathBuf, Vec<u8>)], level: i32) -> Vec<O
         .min(assets.len().max(1));
 
     if worker_count <= 1 {
-        let mut compressor =
-            zstd::bulk::Compressor::new(level).expect("初始化 zstd 压缩器失败");
         for ((_, path, body), slot) in assets.iter().zip(results.iter_mut()) {
             if should_compress(path, body.len()) {
-                *slot = Some(
-                    compressor
-                        .compress(body)
-                        .expect("zstd 压缩 web 资源失败"),
-                );
+                *slot = Some(compress_brotli(path, body, quality));
             }
         }
         return results;
@@ -175,8 +211,6 @@ fn compress_parallel(assets: &[(String, PathBuf, Vec<u8>)], level: i32) -> Vec<O
             let next_index = &next_index;
             let results_mutex = &results_mutex;
             scope.spawn(move || {
-                let mut compressor =
-                    zstd::bulk::Compressor::new(level).expect("初始化 zstd 压缩器失败");
                 loop {
                     let index = next_index.fetch_add(1, Ordering::Relaxed);
                     if index >= assets.len() {
@@ -184,9 +218,7 @@ fn compress_parallel(assets: &[(String, PathBuf, Vec<u8>)], level: i32) -> Vec<O
                     }
                     let (_, ref path, ref body) = assets[index];
                     if should_compress(path, body.len()) {
-                        let compressed = compressor
-                            .compress(body)
-                            .expect("zstd 压缩 web 资源失败");
+                        let compressed = compress_brotli(path, body, quality);
                         *results_mutex[index].lock().expect("锁未中毒") = Some(compressed);
                     }
                 }

@@ -9,6 +9,7 @@ import type {
   ResourceWriteResult,
   SessionUpdateParams,
 } from "@/protocol/types";
+import { registerSessionCleanup } from "./session-cleanup";
 
 export type SketchArtifactEntry = {
   sessionId: string;
@@ -48,6 +49,28 @@ function putEntry(key: string, entry: SketchArtifactEntry): void {
     return { entries: next };
   });
 }
+
+/** 释放指定会话缓存的矢量画板产物与序列号记录。 */
+export function dropSessionSketchArtifacts(sessionId: string): void {
+  const prefix = `${sessionId}\n`;
+  for (const key of loadSeq.keys()) {
+    if (key.startsWith(prefix)) loadSeq.delete(key);
+  }
+  useSketchArtifacts.setState((state) => {
+    let changed = false;
+    const next: Record<string, SketchArtifactEntry> = {};
+    for (const [key, entry] of Object.entries(state.entries)) {
+      if (entry.sessionId === sessionId) {
+        changed = true;
+      } else {
+        next[key] = entry;
+      }
+    }
+    return changed ? { entries: next } : state;
+  });
+}
+
+registerSessionCleanup(dropSessionSketchArtifacts);
 
 /** 读取或刷新指定会话的 `artifact://sketches/<name>.json`；内容未变时不触发无意义重渲染。 */
 export async function loadSketchArtifact(

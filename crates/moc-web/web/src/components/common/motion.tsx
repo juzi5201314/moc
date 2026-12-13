@@ -4,7 +4,7 @@
 // - useFrozenValue 在弹窗/浮层关闭退场期间冻结最后一帧有效数据，消除关窗白屏塌陷；
 // - useDelayedFlag 延迟展示加载占位，避免本地快速切换闪出一帧 spinner。
 
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, m, useReducedMotion } from "motion/react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
@@ -50,7 +50,7 @@ export function FoldPanel({
     return (
       <AnimatePresence initial={false}>
         {open && (
-          <motion.div
+          <m.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -58,7 +58,7 @@ export function FoldPanel({
             className={cn(className, innerClassName)}
           >
             {children}
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
     );
@@ -67,7 +67,7 @@ export function FoldPanel({
   return (
     <AnimatePresence initial={false}>
       {open && (
-        <motion.div
+        <m.div
           initial={{ opacity: 0, height: 0, overflow: "hidden" }}
           animate={{
             opacity: 1,
@@ -84,7 +84,7 @@ export function FoldPanel({
           }}
         >
           <div className={cn(className, innerClassName)}>{children}</div>
-        </motion.div>
+        </m.div>
       )}
     </AnimatePresence>
   );
@@ -122,7 +122,7 @@ export function FadePresence({
   return (
     <AnimatePresence initial={false}>
       {show && (
-        <motion.div
+        <m.div
           initial={{ opacity: 0, x, y, scale }}
           animate={{
             opacity: 1,
@@ -141,7 +141,7 @@ export function FadePresence({
           className={className}
         >
           {children}
-        </motion.div>
+        </m.div>
       )}
     </AnimatePresence>
   );
@@ -240,7 +240,7 @@ export function DrillView({
     return <div className={className}>{children}</div>;
   }
   return (
-    <motion.div
+    <m.div
       key={viewKey}
       initial={{ opacity: 0, x: direction * 8 }}
       animate={{ opacity: 1, x: 0 }}
@@ -248,7 +248,7 @@ export function DrillView({
       className={className}
     >
       {children}
-    </motion.div>
+    </m.div>
   );
 }
 

@@ -15,7 +15,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import {
   EASE_OUT_EXPO,
@@ -190,7 +190,7 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
             <>
               <AnimatePresence initial={false}>
                 {showExplorer && wide && (
-                  <motion.div
+                  <m.div
                     key="wide-explorer"
                     initial={{ width: 0, opacity: 0 }}
                     animate={{
@@ -210,7 +210,7 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
                     <div className="h-full" style={{ width: treeWidth }}>
                       <ExplorerDrawer sessionId={sessionId} />
                     </div>
-                  </motion.div>
+                  </m.div>
                 )}
               </AnimatePresence>
               {showExplorer && wide && <ExplorerResizer onResizingChange={setExplorerResizing} />}

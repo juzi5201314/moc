@@ -142,41 +142,59 @@ async fn run_frontend(
     web_log_path: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     if frontend == crate::Frontend::Acp {
-        return moc_acp::serve(
-            core,
-            moc_acp::AcpOptions {
-                model: args.model.clone(),
-                engine: args.engine.into(),
-                plan: args.plan,
-            },
-        )
-        .await;
+        #[cfg(feature = "acp")]
+        {
+            return moc_acp::serve(
+                core,
+                moc_acp::AcpOptions {
+                    model: args.model.clone(),
+                    engine: args.engine.into(),
+                    plan: args.plan,
+                },
+            )
+            .await;
+        }
+        #[cfg(not(feature = "acp"))]
+        {
+            let _ = (&core, &args, &web_log_path);
+            bail!("This build was compiled without the `acp` frontend feature");
+        }
     }
     if frontend == crate::Frontend::Web {
-        let (port, fallback) = match args.port {
-            Some(port) => (port, false),
-            None => (moc_web::DEFAULT_PORT, true),
-        };
-        let open_browser = !args.no_open;
-        return moc_web::run(
-            core,
-            moc_web::WebOptions {
-                port,
-                fallback,
-                token: args
-                    .token
-                    .map(|value| value.unwrap_or_else(moc_web::generate_token)),
-                open_browser,
-                log_path: web_log_path,
-            },
-        )
-        .await;
+        #[cfg(feature = "web")]
+        {
+            let token = args
+                .token
+                .map(|value| value.unwrap_or_else(moc_web::generate_token));
+            let (port, fallback) = match args.port {
+                Some(port) => (port, false),
+                None => (moc_web::DEFAULT_PORT, true),
+            };
+            let open_browser = !args.no_open;
+            return moc_web::run(
+                core,
+                moc_web::WebOptions {
+                    port,
+                    fallback,
+                    token,
+                    open_browser,
+                    log_path: web_log_path,
+                },
+            )
+            .await;
+        }
+        #[cfg(not(feature = "web"))]
+        {
+            let _ = (&core, &args, &web_log_path);
+            bail!("This build was compiled without the `web` frontend feature");
+        }
     }
+    let _ = web_log_path;
+    #[cfg(feature = "tui")]
     if use_tui(&args) {
-        moc_tui::run(core, tui_options(&args)).await
-    } else {
-        run_embedded(core, args).await
+        return moc_tui::run(core, tui_options(&args)).await;
     }
+    run_embedded(core, args).await
 }
 
 /// 等 SIGTERM / SIGHUP 到来，返回信号名（清理由调用方负责）。
@@ -203,16 +221,25 @@ fn termination_signal() -> impl std::future::Future<Output = &'static str> {
     std::future::pending()
 }
 
-/// 交互模式默认进 TUI；`--repl` 强制行式，非 TTY（管道 / CI）自动降级。
+/// 交互模式默认进 TUI；`--repl` 强制行式，非 TTY（管道 / CI）或未编译 `tui` 特性时自动降级。
 pub(crate) fn use_tui(args: &CliArgs) -> bool {
-    if args.print || args.list || args.repl {
-        return false;
+    #[cfg(not(feature = "tui"))]
+    {
+        let _ = args;
+        false
     }
-    use std::io::IsTerminal as _;
-    std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
+    #[cfg(feature = "tui")]
+    {
+        if args.print || args.list || args.repl {
+            return false;
+        }
+        use std::io::IsTerminal as _;
+        std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
+    }
 }
 
 /// 把 CLI 参数翻译成 TUI 启动选项。
+#[cfg(feature = "tui")]
 fn tui_options(args: &CliArgs) -> moc_tui::TuiOptions {
     let resume = if let Some(id) = &args.resume {
         Some(if id.is_empty() {

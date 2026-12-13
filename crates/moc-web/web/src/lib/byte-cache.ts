@@ -2,10 +2,12 @@
 export class ByteCache<T> {
   private readonly items = new Map<string, { value: T; bytes: number }>();
   private readonly budget: number;
+  private readonly maxEntries: number;
   bytes = 0;
 
-  constructor(budget: number) {
+  constructor(budget: number, maxEntries = Infinity) {
     this.budget = budget;
+    this.maxEntries = maxEntries;
   }
 
   peek(key: string) {
@@ -32,7 +34,7 @@ export class ByteCache<T> {
     this.delete(key);
     if (bytes > this.budget) return;
     for (const oldest of this.items.keys()) {
-      if (this.bytes + bytes <= this.budget) break;
+      if (this.items.size < this.maxEntries && this.bytes + bytes <= this.budget) break;
       this.delete(oldest);
     }
     this.items.set(key, { value, bytes });

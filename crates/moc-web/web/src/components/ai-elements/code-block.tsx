@@ -273,6 +273,7 @@ export const CodeBlockContent = ({
   }
 
   useEffect(() => {
+    if (syncTokens) return;
     let cancelled = false;
 
     const cached = highlightCode(code, language, (result) => {
@@ -285,7 +286,7 @@ export const CodeBlockContent = ({
     return () => {
       cancelled = true;
     };
-  }, [code, language]);
+  }, [code, language, syncTokens]);
 
   const tokenized = asyncTokens ?? syncTokens;
   const displayed = useMemo(() => tokenized ?? createRawTokens(code), [code, tokenized]);

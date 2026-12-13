@@ -334,7 +334,7 @@ impl BrowserSession {
         manager_events: broadcast::Sender<ManagerEvent>,
         tab_creator: Option<crate::manager::TabCreateFn>,
     ) -> Arc<Self> {
-        let (screencast_tx, _) = broadcast::channel(64);
+        let (screencast_tx, _) = broadcast::channel(16);
         let session = Arc::new(Self {
             session_id,
             cdp,
@@ -562,7 +562,7 @@ impl BrowserSession {
                 let Some(session) = weak.upgrade() else {
                     break;
                 };
-                session.handle_cdp_event(ev);
+                session.handle_cdp_event(&ev);
             }
             // CDP 传输层断开时主动清理状态、释放暂停等待并通知前端，避免会话假活跃或永久卡住。
             if let Some(session) = weak.upgrade() {
@@ -588,7 +588,7 @@ impl BrowserSession {
     }
 
     /// 处理单条 CDP 事件；所有需要等待 CDP 往返或 DNS I/O 的动作均派发到独立任务，绝不阻塞事件泵。
-    fn handle_cdp_event(self: &Arc<Self>, ev: Arc<CdpEvent>) {
+    fn handle_cdp_event(self: &Arc<Self>, ev: &CdpEvent) {
         if ev.session_id.is_none() {
             match ev.method.as_str() {
                 "Target.targetCreated" => {

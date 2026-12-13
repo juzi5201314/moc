@@ -104,6 +104,7 @@ pub enum OutputFormat {
     StreamJson,
 }
 
+#[cfg(feature = "tui")]
 impl From<DetailArg> for moc_tui::DetailLevel {
     fn from(detail: DetailArg) -> Self {
         match detail {

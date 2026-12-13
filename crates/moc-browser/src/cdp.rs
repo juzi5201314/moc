@@ -89,7 +89,8 @@ impl CdpClient {
     pub fn new(transport: CdpTransport) -> Self {
         let (tx, mut rx, transport_tasks) = transport.into_parts();
         let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
-        let (events, _) = broadcast::channel::<Arc<CdpEvent>>(2048);
+        // 常规事件统一走 reliable_subs；广播环仅作短命等待/测试用，容量缩至 64 且无订阅者时不入队。
+        let (events, _) = broadcast::channel::<Arc<CdpEvent>>(64);
         let reliable_subs: Arc<ReliableSubList> = Arc::new(Mutex::new(Vec::new()));
 
         let inner = Arc::new(CdpClientInner {

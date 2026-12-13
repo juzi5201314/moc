@@ -1,7 +1,7 @@
 // 三栏骨架：会话侧栏、主舞台与检查区拼成一张内嵌窗框。
 // 窄窗口下侧栏与检查面板都改成浮层，主舞台保持完整宽度；检查面板支持最大化覆盖主舞台。
 
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m } from "motion/react";
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   EASE_OUT_EXPO,
@@ -179,7 +179,7 @@ export function AppFrame({
       {!sidebar ? null : narrow ? (
         <AnimatePresence initial={false}>
           {sidebarVisible && (
-            <motion.button
+            <m.button
               key="sidebar-backdrop"
               type="button"
               aria-label={t("layout.close_sidebar")}
@@ -194,7 +194,7 @@ export function AppFrame({
             />
           )}
           {sidebarVisible && (
-            <motion.aside
+            <m.aside
               key="sidebar-drawer"
               style={{ width: SIDEBAR_DEFAULT }}
               initial={{ opacity: 0, x: -16 }}
@@ -211,7 +211,7 @@ export function AppFrame({
               className="fixed inset-y-0 left-[52px] z-50 max-w-[calc(100%-76px)] overflow-hidden rounded-r-xl bg-sidebar shadow-[var(--elevation-popover)]"
             >
               {sidebar}
-            </motion.aside>
+            </m.aside>
           )}
         </AnimatePresence>
       ) : (
@@ -250,7 +250,7 @@ export function AppFrame({
 
         <AnimatePresence initial={false}>
           {rightbar && rightbarOpen && narrow && (
-            <motion.button
+            <m.button
               key="inspector-backdrop"
               type="button"
               aria-label={t("layout.close_inspector")}
@@ -265,7 +265,7 @@ export function AppFrame({
             />
           )}
           {rightbar && rightbarOpen && narrow && (
-            <motion.aside
+            <m.aside
               key="inspector-drawer"
               initial={{ opacity: 0, x: 16 }}
               animate={{
@@ -284,7 +284,7 @@ export function AppFrame({
               )}
             >
               {rightbar}
-            </motion.aside>
+            </m.aside>
           )}
         </AnimatePresence>
       </div>
@@ -292,7 +292,7 @@ export function AppFrame({
       {/* 宽屏检查面板与主舞台同质嵌在 chrome 窗框内，留等宽 6px 呼吸缝；最大化时接管主舞台全部宽度。 */}
       <AnimatePresence initial={false}>
         {rightbar && rightbarOpen && !narrow && (
-          <motion.aside
+          <m.aside
             key="desktop-rightbar"
             initial={maximized ? { opacity: 0 } : { width: 0, marginLeft: 0, opacity: 0 }}
             animate={
@@ -340,7 +340,7 @@ export function AppFrame({
               />
             )}
             <div className="h-full w-full overflow-hidden rounded-xl">{rightbar}</div>
-          </motion.aside>
+          </m.aside>
         )}
       </AnimatePresence>
     </div>
