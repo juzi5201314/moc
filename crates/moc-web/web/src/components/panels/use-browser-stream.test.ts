@@ -100,3 +100,106 @@ it("视口更新保留连接，切页签后丢弃仍在解码的旧帧并确认�
   unmount();
   expect(socket.readyState).toBe(3);
 });
+
+it("解码忙时只保留最新一帧且不提前回 ack，保持真实背压", async () => {
+  vi.stubGlobal("WebSocket", TestSocket);
+  const resolvers: Array<(bitmap: ImageBitmap) => void> = [];
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(
+      () =>
+        new Promise<ImageBitmap>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    ),
+  );
+  const draw = vi.fn();
+  const { result, unmount } = renderHook(() => useBrowserStream("test"));
+  const canvas = document.createElement("canvas");
+  canvas.getContext = vi.fn(() => ({ drawImage: draw })) as unknown as typeof canvas.getContext;
+  result.current.canvasRef.current = canvas;
+  const socket = TestSocket.instances[0];
+  act(() => {
+    socket.onopen?.();
+    socket.state("one", 1280);
+    socket.frame(1);
+    socket.frame(2);
+    socket.frame(3);
+  });
+  expect(resolvers).toHaveLength(1);
+  expect(socket.send).not.toHaveBeenCalled();
+
+  const frame1 = { width: 1280, height: 800, close: vi.fn() } as unknown as ImageBitmap;
+  act(() => {
+    resolvers[0](frame1);
+  });
+  await waitFor(() => expect(resolvers).toHaveLength(2));
+  expect(socket.send).toHaveBeenCalledTimes(1);
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "ack", frame_id: 1 }));
+
+  const frame3 = { width: 1280, height: 800, close: vi.fn() } as unknown as ImageBitmap;
+  act(() => {
+    resolvers[1](frame3);
+  });
+  await waitFor(() =>
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "ack", frame_id: 3 })),
+  );
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  expect(draw).toHaveBeenCalledTimes(2);
+  unmount();
+});
+
+it("页面切后台时断开 Screencast 且不重连，切回前台后立刻重连并保留画布", async () => {
+  vi.stubGlobal("WebSocket", TestSocket);
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  visibility.mockReturnValue("hidden");
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(async () => ({ width: 800, height: 600, close: vi.fn() }) as unknown as ImageBitmap),
+  );
+
+  const { result, unmount } = renderHook(() => useBrowserStream("test"));
+  const canvas = document.createElement("canvas");
+  canvas.getContext = vi.fn(() => ({ drawImage: vi.fn() })) as unknown as typeof canvas.getContext;
+  result.current.canvasRef.current = canvas;
+  // 挂载时处于后台：绝不建立 WS 连接触发 Screencast。
+  expect(TestSocket.instances).toHaveLength(0);
+
+  act(() => {
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(TestSocket.instances).toHaveLength(1);
+  const first = TestSocket.instances[0];
+  act(() => {
+    first.onopen?.();
+    first.state("one", 800);
+    first.frame(1);
+  });
+  await waitFor(() => expect(result.current.hasFrame).toBe(true));
+
+  // 切到后台：立刻断开连接，但保留已绘制帧避免切回时闪白。
+  act(() => {
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(first.readyState).toBe(3);
+  expect(result.current.connected).toBe(false);
+  expect(result.current.hasFrame).toBe(true);
+
+  // 切回前台：立即重新建连，收到同页签 state 不重置 hasFrame。
+  act(() => {
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(TestSocket.instances).toHaveLength(2);
+  const second = TestSocket.instances[1];
+  act(() => {
+    second.onopen?.();
+    second.state("one", 800);
+  });
+  expect(result.current.connected).toBe(true);
+  expect(result.current.hasFrame).toBe(true);
+  unmount();
+  visibility.mockRestore();
+});

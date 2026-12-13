@@ -247,7 +247,7 @@ impl TargetRouter {
         let shared_guarded_sessions: Arc<parking_lot::Mutex<HashSet<String>>> =
             Arc::new(parking_lot::Mutex::new(HashSet::new()));
 
-        let mut rx = cdp.subscribe_reliable();
+        let mut rx = cdp.subscribe_reliable_control();
         let task_cdp = cdp.clone();
         let task_sessions = Arc::clone(&sessions);
         let task_claim = Arc::clone(&claim_state);

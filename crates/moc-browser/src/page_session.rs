@@ -173,10 +173,36 @@ struct LastSnapshot {
     yaml: String,
 }
 
+/// 活跃交互或 AI 执行期间的 Screencast 最小帧间隔（上限 20 FPS）。
+const SCREENCAST_ACTIVE_MIN_INTERVAL: Duration = Duration::from_millis(50);
+/// 空闲预览（无 AI 执行且近期无人工交互）时的 Screencast 最小帧间隔（上限 4 FPS）。
+const SCREENCAST_IDLE_MIN_INTERVAL: Duration = Duration::from_millis(250);
+/// 人工操作、订阅或切页后维持活跃帧率的窗口时长。
+const SCREENCAST_ACTIVITY_HOLD: Duration = Duration::from_secs(3);
+/// 前端未及时回 ack 时的兜底放行超时，防止 Chromium 背压永久锁死。
+const SCREENCAST_ACK_FALLBACK_TIMEOUT: Duration = Duration::from_secs(2);
+/// 待确认帧队列上限（Chromium 飞行帧通常仅 1-2 帧，防御异常积压）。
+const MAX_PENDING_SCREENCAST_ACKS: usize = 16;
+
 /// `Page.screencastFrame` 背压确认槽。
 struct PendingAck {
+    frame_id: u64,
     cdp_session_id: String,
     frame_session_id: i64,
+    received_at: tokio::time::Instant,
+    client_acked: bool,
+}
+
+#[derive(Default)]
+struct ScreencastPacerState {
+    /// 按到达顺序保存尚未发回 Chromium 的待确认帧（长度受 `MAX_PENDING_SCREENCAST_ACKS` 限制）。
+    pending: VecDeque<PendingAck>,
+    /// 上一次向 Chromium 发送 `Page.screencastFrameAck` 的时刻。
+    last_ack_sent_at: Option<tokio::time::Instant>,
+    /// 最近一次人工交互、AI 活跃边界、切页或订阅时刻。
+    last_activity_at: Option<tokio::time::Instant>,
+    /// 单任务驱动标记；队列清空后立即退出，无活跃推流时不常驻任务。
+    driver_running: bool,
 }
 
 /// 一个顶层会话独占的浏览器页签与接管上下文。
@@ -224,7 +250,8 @@ pub struct BrowserSession {
     last_frame: Mutex<Option<(String, Bytes, u32, u32)>>,
     next_frame_id: AtomicU64,
     next_wait_id: AtomicU64,
-    pending_acks: Mutex<HashMap<u64, PendingAck>>,
+    screencast_pacer: Mutex<ScreencastPacerState>,
+    screencast_pacer_notify: Arc<Notify>,
 
     event_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -243,6 +270,7 @@ struct AgentBusyGuard<'a>(&'a BrowserSession);
 impl<'a> AgentBusyGuard<'a> {
     fn enter(session: &'a BrowserSession) -> Self {
         let was_busy = session.agent_busy.fetch_add(1, Ordering::AcqRel);
+        session.note_screencast_activity();
         if was_busy == 0 {
             session.broadcast_state();
         }
@@ -252,6 +280,7 @@ impl<'a> AgentBusyGuard<'a> {
 
 impl Drop for AgentBusyGuard<'_> {
     fn drop(&mut self) {
+        self.0.note_screencast_activity();
         if self.0.agent_busy.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.0.broadcast_state();
         }
@@ -340,7 +369,8 @@ impl BrowserSession {
             last_frame: Mutex::new(None),
             next_frame_id: AtomicU64::new(1),
             next_wait_id: AtomicU64::new(1),
-            pending_acks: Mutex::new(HashMap::new()),
+            screencast_pacer: Mutex::new(ScreencastPacerState::default()),
+            screencast_pacer_notify: Arc::new(Notify::new()),
             event_task: Mutex::new(None),
         });
         session.start_event_loop();
@@ -558,7 +588,7 @@ impl BrowserSession {
     }
 
     /// 处理单条 CDP 事件；所有需要等待 CDP 往返或 DNS I/O 的动作均派发到独立任务，绝不阻塞事件泵。
-    fn handle_cdp_event(self: &Arc<Self>, ev: CdpEvent) {
+    fn handle_cdp_event(self: &Arc<Self>, ev: Arc<CdpEvent>) {
         if ev.session_id.is_none() {
             match ev.method.as_str() {
                 "Target.targetCreated" => {
@@ -804,6 +834,10 @@ impl BrowserSession {
                 }
             }
             "Page.screencastFrame" if is_tab => {
+                // 无订阅者时直接丢弃且不回 ack，借助 Chromium 飞行帧背压立即止帧。
+                if self.screencast_subs.load(Ordering::Acquire) == 0 {
+                    return;
+                }
                 let Some(data_b64) = ev.params.get("data").and_then(Value::as_str) else {
                     return;
                 };
@@ -823,15 +857,12 @@ impl BrowserSession {
                         .map(|t| t.target_id.clone())
                 };
                 let Some(target_id) = active_frame_target else {
+                    // 非活跃页签若残留推流，直接发 stopScreencast 止血，不再回 ack 邀请后续帧。
                     let cdp = self.cdp.clone();
                     let sid_owned = sid.to_owned();
                     tokio::spawn(async move {
                         let _ = cdp
-                            .call_session(
-                                &sid_owned,
-                                "Page.screencastFrameAck",
-                                json!({"sessionId": frame_sid}),
-                            )
+                            .call_session(&sid_owned, "Page.stopScreencast", json!({}))
                             .await;
                     });
                     return;
@@ -847,36 +878,13 @@ impl BrowserSession {
                     .and_then(Value::as_u64)
                     .unwrap_or(self.viewport.lock().1 as u64) as u32;
                 let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(data_b64) else {
-                    let cdp = self.cdp.clone();
-                    let sid_owned = sid.to_owned();
-                    tokio::spawn(async move {
-                        let _ = cdp
-                            .call_session(
-                                &sid_owned,
-                                "Page.screencastFrameAck",
-                                json!({"sessionId": frame_sid}),
-                            )
-                            .await;
-                    });
+                    let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
+                    self.enqueue_screencast_ack(frame_id, sid.to_owned(), frame_sid, true);
                     return;
                 };
                 let jpeg = Bytes::from(raw);
                 *self.last_frame.lock() = Some((target_id.clone(), jpeg.clone(), width, height));
                 let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
-                {
-                    let mut acks = self.pending_acks.lock();
-                    // 防止长期未 ack 积压内存
-                    if acks.len() > 64 {
-                        acks.clear();
-                    }
-                    acks.insert(
-                        frame_id,
-                        PendingAck {
-                            cdp_session_id: sid.to_owned(),
-                            frame_session_id: frame_sid,
-                        },
-                    );
-                }
                 let sent = self
                     .screencast_tx
                     .send(ScreencastEvent::Frame {
@@ -888,28 +896,7 @@ impl BrowserSession {
                     })
                     .is_ok();
                 if sent {
-                    let weak = Arc::downgrade(self);
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                        if let Some(session) = weak.upgrade() {
-                            session.ack_screencast_frame(frame_id).await;
-                        }
-                    });
-                }
-                if !sent {
-                    // 无订阅者时立刻回 ack 并释放背压
-                    self.pending_acks.lock().remove(&frame_id);
-                    let cdp = self.cdp.clone();
-                    let sid_owned = sid.to_owned();
-                    tokio::spawn(async move {
-                        let _ = cdp
-                            .call_session(
-                                &sid_owned,
-                                "Page.screencastFrameAck",
-                                json!({"sessionId": frame_sid}),
-                            )
-                            .await;
-                    });
+                    self.enqueue_screencast_ack(frame_id, sid.to_owned(), frame_sid, false);
                 }
             }
             "Runtime.consoleAPICalled" => {
@@ -2031,6 +2018,7 @@ impl BrowserSession {
     pub async fn takeover(&self) -> BrowserStateSnapshot {
         let _guard = self.action_lock.lock().await;
         *self.control_mode.write() = ControlMode::Human;
+        self.note_screencast_activity();
         self.broadcast_state();
         self.state_snapshot()
     }
@@ -2070,6 +2058,7 @@ impl BrowserSession {
         }
         let rx = self.screencast_tx.subscribe();
         let prev = self.screencast_subs.fetch_add(1, Ordering::AcqRel);
+        self.note_screencast_activity();
         let mut initial_frame = self.last_frame.lock().clone();
         if prev == 0 || initial_frame.is_none() {
             let _ = self.start_screencast_on_active().await;
@@ -2093,10 +2082,13 @@ impl BrowserSession {
     }
 
     pub async fn set_screencast_viewport(&self, max_width: u32, max_height: u32) {
-        self.screencast_max_w
-            .store(max_width.clamp(320, 1920), Ordering::Relaxed);
-        self.screencast_max_h
-            .store(max_height.clamp(240, 1200), Ordering::Relaxed);
+        let clamped_w = max_width.clamp(320, 1920);
+        let clamped_h = max_height.clamp(240, 1200);
+        let prev_w = self.screencast_max_w.swap(clamped_w, Ordering::Relaxed);
+        let prev_h = self.screencast_max_h.swap(clamped_h, Ordering::Relaxed);
+        if prev_w == clamped_w && prev_h == clamped_h {
+            return;
+        }
         if self.screencast_subs.load(Ordering::Acquire) > 0 {
             let _ = self.start_screencast_on_active().await;
         }
@@ -2107,6 +2099,7 @@ impl BrowserSession {
         if self.screencast_subs.load(Ordering::Acquire) == 0 {
             return Ok(());
         }
+        self.note_screencast_activity();
         let tab = self.resolve_tab(None)?;
         let prev_target = {
             let mut slot = self.screencast_target.lock();
@@ -2125,9 +2118,12 @@ impl BrowserSession {
                 .cdp
                 .call_session(&old_sid, "Page.stopScreencast", json!({}))
                 .await;
-            self.pending_acks
-                .lock()
-                .retain(|_, ack| ack.cdp_session_id != old_sid);
+            {
+                let mut state = self.screencast_pacer.lock();
+                state.pending.retain(|ack| ack.cdp_session_id != old_sid);
+                state.last_ack_sent_at = None;
+            }
+            self.screencast_pacer_notify.notify_one();
         }
         let max_w = self.screencast_max_w.load(Ordering::Relaxed);
         let max_h = self.screencast_max_h.load(Ordering::Relaxed);
@@ -2212,21 +2208,151 @@ impl BrowserSession {
                 .await;
         }
         *self.screencast_target.lock() = None;
-        self.pending_acks.lock().clear();
+        {
+            let mut state = self.screencast_pacer.lock();
+            state.pending.clear();
+            state.last_ack_sent_at = None;
+        }
+        self.screencast_pacer_notify.notify_one();
     }
 
-    /// 客户端绘制完一帧后回传确认，触发 `Page.screencastFrameAck` 背压放行下一帧。
+    fn screencast_min_interval(
+        &self,
+        state: &ScreencastPacerState,
+        now: tokio::time::Instant,
+    ) -> Duration {
+        let recent_activity = state
+            .last_activity_at
+            .is_some_and(|at| now.saturating_duration_since(at) < SCREENCAST_ACTIVITY_HOLD);
+        if self.is_agent_busy() || recent_activity {
+            SCREENCAST_ACTIVE_MIN_INTERVAL
+        } else {
+            SCREENCAST_IDLE_MIN_INTERVAL
+        }
+    }
+
+    fn note_screencast_activity(&self) {
+        let mut state = self.screencast_pacer.lock();
+        state.last_activity_at = Some(tokio::time::Instant::now());
+        if !state.pending.is_empty() {
+            self.screencast_pacer_notify.notify_one();
+        }
+    }
+
+    fn enqueue_screencast_ack(
+        self: &Arc<Self>,
+        frame_id: u64,
+        cdp_session_id: String,
+        frame_session_id: i64,
+        client_acked: bool,
+    ) {
+        let should_spawn = {
+            let mut state = self.screencast_pacer.lock();
+            while state.pending.len() >= MAX_PENDING_SCREENCAST_ACKS {
+                state.pending.pop_front();
+            }
+            state.pending.push_back(PendingAck {
+                frame_id,
+                cdp_session_id,
+                frame_session_id,
+                received_at: tokio::time::Instant::now(),
+                client_acked,
+            });
+            if state.driver_running {
+                false
+            } else {
+                state.driver_running = true;
+                true
+            }
+        };
+        if should_spawn {
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                Self::run_screencast_pacer(weak).await;
+            });
+        } else {
+            self.screencast_pacer_notify.notify_one();
+        }
+    }
+
+    /// 单任务 Screencast 确认节流器：按活跃/空闲最小帧间隔向 Chromium 回发
+    /// `Page.screencastFrameAck`，并在等待期间不持有强引用 `Arc<BrowserSession>`。
+    async fn run_screencast_pacer(weak: std::sync::Weak<Self>) {
+        loop {
+            let Some(session) = weak.upgrade() else {
+                break;
+            };
+            let next = {
+                let mut state = session.screencast_pacer.lock();
+                if session.screencast_subs.load(Ordering::Acquire) == 0 {
+                    state.pending.clear();
+                    state.driver_running = false;
+                    break;
+                }
+                let Some(front) = state.pending.front() else {
+                    state.driver_running = false;
+                    break;
+                };
+                let now = tokio::time::Instant::now();
+                let min_interval = session.screencast_min_interval(&state, now);
+                let paced_at = state
+                    .last_ack_sent_at
+                    .map(|last| last + min_interval)
+                    .unwrap_or(front.received_at);
+                let ready_at = if front.client_acked {
+                    paced_at
+                } else {
+                    (front.received_at + SCREENCAST_ACK_FALLBACK_TIMEOUT).max(paced_at)
+                };
+                if now >= ready_at {
+                    let ack = state.pending.pop_front().expect("队首待确认帧存在");
+                    state.last_ack_sent_at = Some(now);
+                    Ok(ack)
+                } else {
+                    Err(ready_at)
+                }
+            };
+            match next {
+                Ok(ack) => {
+                    let _ = session
+                        .cdp
+                        .call_session(
+                            &ack.cdp_session_id,
+                            "Page.screencastFrameAck",
+                            json!({"sessionId": ack.frame_session_id}),
+                        )
+                        .await;
+                }
+                Err(deadline) => {
+                    let notify = Arc::clone(&session.screencast_pacer_notify);
+                    drop(session);
+                    tokio::select! {
+                        biased;
+                        _ = notify.notified() => {}
+                        _ = tokio::time::sleep_until(deadline) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// 客户端绘制完一帧后回传确认，按节流间隔触发 `Page.screencastFrameAck` 背压放行下一帧。
     pub async fn ack_screencast_frame(&self, frame_id: u64) {
-        let ack = self.pending_acks.lock().remove(&frame_id);
-        if let Some(ack) = ack {
-            let _ = self
-                .cdp
-                .call_session(
-                    &ack.cdp_session_id,
-                    "Page.screencastFrameAck",
-                    json!({"sessionId": ack.frame_session_id}),
-                )
-                .await;
+        if frame_id == 0 {
+            return;
+        }
+        let mut changed = false;
+        {
+            let mut state = self.screencast_pacer.lock();
+            for pending in &mut state.pending {
+                if pending.frame_id <= frame_id && !pending.client_acked {
+                    pending.client_acked = true;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.screencast_pacer_notify.notify_one();
         }
     }
 
@@ -2247,6 +2373,7 @@ impl BrowserSession {
         allow_when_idle: bool,
     ) -> Result<(), BrowserError> {
         let _guard = self.action_lock.lock().await;
+        self.note_screencast_activity();
         let allowed = if allow_when_idle {
             self.human_interactive_allowed()
         } else {
@@ -2313,6 +2440,7 @@ impl BrowserSession {
         allow_when_idle: bool,
     ) -> Result<(), BrowserError> {
         let _guard = self.action_lock.lock().await;
+        self.note_screencast_activity();
         let allowed = if allow_when_idle {
             self.human_interactive_allowed()
         } else {
@@ -2386,6 +2514,7 @@ impl BrowserSession {
         allow_when_idle: bool,
     ) -> Result<(), BrowserError> {
         let _guard = self.action_lock.lock().await;
+        self.note_screencast_activity();
         let allowed = if allow_when_idle {
             self.human_interactive_allowed()
         } else {
@@ -2421,6 +2550,7 @@ impl BrowserSession {
         allow_when_idle: bool,
     ) -> Result<BrowserStateSnapshot, BrowserError> {
         let _guard = self.action_lock.lock().await;
+        self.note_screencast_activity();
         let allowed = if allow_when_idle {
             self.human_interactive_allowed()
         } else {
@@ -2455,6 +2585,7 @@ impl BrowserSession {
             ));
         }
         let tab = self.resolve_tab(None)?;
+        self.note_screencast_activity();
         self.navigate_history(&tab, action).await
     }
 
@@ -2467,6 +2598,7 @@ impl BrowserSession {
             ));
         }
         let tab = self.resolve_tab(None)?;
+        self.note_screencast_activity();
         self.navigate_history(&tab, action).await
     }
 
@@ -4379,6 +4511,12 @@ impl BrowserSession {
         self.last_snapshots.lock().clear();
         *self.last_frame.lock() = None;
         *self.screencast_target.lock() = None;
+        {
+            let mut state = self.screencast_pacer.lock();
+            state.pending.clear();
+            state.last_ack_sent_at = None;
+        }
+        self.screencast_pacer_notify.notify_one();
         for tab in tabs {
             let _ = self
                 .cdp
@@ -5122,5 +5260,162 @@ mod tests {
         assert_eq!(scaled.width, 1024);
         assert_eq!(scaled.height, 512);
         assert!(!scaled.png_bytes.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn screencast_pacer_throttles_active_and_idle_acks_and_stops_when_unsubscribed() {
+        use crate::transport::CdpTransport;
+
+        let (client_io, server_io) = tokio::io::duplex(32 * 1024);
+        let (cr, cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let cdp = CdpClient::new(CdpTransport::from_nul_pipe(cr, cw));
+        let mut server = CdpTransport::from_nul_pipe(sr, sw);
+        let events = server.tx.clone();
+        let (cdp_tx, mut cdp_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+
+        let mock = tokio::spawn(async move {
+            while let Some(Ok(raw)) = server.rx.recv().await {
+                let req: Value = serde_json::from_str(&raw).unwrap();
+                let method = req["method"].as_str().unwrap().to_owned();
+                let params = req.get("params").cloned().unwrap_or(Value::Null);
+                let result = match method.as_str() {
+                    "Target.createTarget" => json!({"targetId": "page-1"}),
+                    "Target.attachToTarget" => json!({"sessionId": "cdp-1"}),
+                    "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "frame-1"}}}),
+                    "Page.screencastFrameAck" | "Page.stopScreencast" | "Page.startScreencast" => {
+                        let _ = cdp_tx.send((method, params));
+                        json!({})
+                    }
+                    _ => json!({}),
+                };
+                let _ = server
+                    .tx
+                    .send(json!({"id": req["id"], "result": result}).to_string());
+            }
+        });
+
+        let (manager_events, _) = broadcast::channel(16);
+        let session = BrowserSession::create(
+            "pacer-test".into(),
+            cdp,
+            None,
+            Arc::new(RwLock::new(UrlGuard::default())),
+            false,
+            true,
+            1280,
+            800,
+            manager_events,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mut sub = session.subscribe_screencast(None, None).await;
+        // 消费订阅触发的 Page.startScreencast。
+        let (m, _) = cdp_rx.recv().await.unwrap();
+        assert_eq!(m, "Page.startScreencast");
+
+        let push_frame = |frame_sid: i64| {
+            events
+                .send(
+                    json!({
+                        "method": "Page.screencastFrame",
+                        "sessionId": "cdp-1",
+                        "params": {
+                            "sessionId": frame_sid,
+                            "data": base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xd9"),
+                            "metadata": {"deviceWidth": 1280, "deviceHeight": 800}
+                        }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+        };
+
+        // 第 1 帧在客户端 ack 后立即放行，不额外等待。
+        push_frame(1);
+        let id1 = loop {
+            if let ScreencastEvent::Frame { frame_id, .. } = sub.rx.recv().await.unwrap() {
+                break frame_id;
+            }
+        };
+        session.ack_screencast_frame(id1).await;
+        let (m, p) = cdp_rx.recv().await.unwrap();
+        assert_eq!(m, "Page.screencastFrameAck");
+        assert_eq!(p["sessionId"], 1);
+
+        // 活跃窗口内（3s 内）第 2 帧必须按 SCREENCAST_ACTIVE_MIN_INTERVAL (50ms) 节流。
+        push_frame(2);
+        let id2 = loop {
+            if let ScreencastEvent::Frame { frame_id, .. } = sub.rx.recv().await.unwrap() {
+                break frame_id;
+            }
+        };
+        session.ack_screencast_frame(id2).await;
+        tokio::time::advance(Duration::from_millis(30)).await;
+        for _ in 0..6 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            cdp_rx.try_recv().is_err(),
+            "活跃期内未到 50ms 不应提前回 ack"
+        );
+
+        tokio::time::advance(Duration::from_millis(25)).await;
+        let (m, p) = cdp_rx.recv().await.unwrap();
+        assert_eq!(m, "Page.screencastFrameAck");
+        assert_eq!(p["sessionId"], 2);
+
+        // 超过活跃保持窗口（3s）进入空闲态：第 3 帧立即放行（距上次已超 250ms），第 4 帧受 250ms 节流。
+        tokio::time::advance(SCREENCAST_ACTIVITY_HOLD + Duration::from_millis(100)).await;
+        push_frame(3);
+        let id3 = loop {
+            if let ScreencastEvent::Frame { frame_id, .. } = sub.rx.recv().await.unwrap() {
+                break frame_id;
+            }
+        };
+        session.ack_screencast_frame(id3).await;
+        let (m, p) = cdp_rx.recv().await.unwrap();
+        assert_eq!(m, "Page.screencastFrameAck");
+        assert_eq!(p["sessionId"], 3);
+
+        push_frame(4);
+        let id4 = loop {
+            if let ScreencastEvent::Frame { frame_id, .. } = sub.rx.recv().await.unwrap() {
+                break frame_id;
+            }
+        };
+        session.ack_screencast_frame(id4).await;
+        tokio::time::advance(Duration::from_millis(120)).await;
+        for _ in 0..6 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            cdp_rx.try_recv().is_err(),
+            "空闲态未到 250ms 不应提前回 ack"
+        );
+
+        // 一旦有 AI/人工活动，立即切换回 50ms 活跃节奏并唤醒放行。
+        let _busy = session.begin_agent_operation();
+        let (m, p) = cdp_rx.recv().await.unwrap();
+        assert_eq!(m, "Page.screencastFrameAck");
+        assert_eq!(p["sessionId"], 4);
+        drop(_busy);
+
+        // 退订最后一个观察者：发送 Page.stopScreencast，且残留帧不再回 ack。
+        drop(sub);
+        let (m, _) = cdp_rx.recv().await.unwrap();
+        assert_eq!(m, "Page.stopScreencast");
+        push_frame(5);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        for _ in 0..6 {
+            tokio::task::yield_now().await;
+        }
+        assert!(cdp_rx.try_recv().is_err(), "无订阅者时残留帧不得回 ack");
+
+        session.close_all().await;
+        drop(session);
+        mock.abort();
     }
 }

@@ -31,16 +31,70 @@ export function useBrowserStream(sessionId: string) {
     let disposed = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let delay = 600;
+    let lastTarget: string | undefined;
+    const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+
     setHasFrame(false);
     setConnected(false);
+
+    const disconnect = (resetFrame: boolean) => {
+      clearTimeout(retry);
+      retry = undefined;
+      const socket = socketRef.current;
+      socketRef.current = null;
+      socket?.close();
+      setConnected(false);
+      if (resetFrame) setHasFrame(false);
+    };
+
     const connect = () => {
-      if (disposed) return;
+      if (disposed || isHidden()) return;
       const socket = new WebSocket(browserWsUrl(sessionId));
       socket.binaryType = "arraybuffer";
       socketRef.current = socket;
       let decoding = false;
+      let queued: { frameId: number; payload: ArrayBuffer } | null = null;
       let generation = 0;
-      let target: string | undefined;
+
+      const ack = (frameId: number) => {
+        if (frameId > 0 && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: "ack", frame_id: frameId }));
+        }
+      };
+
+      const decode = (frameId: number, payload: ArrayBuffer) => {
+        decoding = true;
+        const started = generation;
+        void createImageBitmap(new Blob([payload.slice(8)], { type: "image/jpeg" }))
+          .then((bitmap) => {
+            try {
+              if (disposed || socketRef.current !== socket || started !== generation) return;
+              const canvas = canvasRef.current;
+              if (!canvas) return;
+              if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+              if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+              canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+              setHasFrame(true);
+            } finally {
+              bitmap.close();
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            decoding = false;
+            if (disposed || socketRef.current !== socket) {
+              queued = null;
+              return;
+            }
+            ack(frameId);
+            const next = queued;
+            queued = null;
+            if (next) {
+              decode(next.frameId, next.payload);
+            }
+          });
+      };
+
       socket.onopen = () => {
         if (disposed) return;
         delay = 600;
@@ -51,35 +105,12 @@ export function useBrowserStream(sessionId: string) {
         if (event.data instanceof ArrayBuffer) {
           if (event.data.byteLength <= 8) return;
           const frameId = Number(new DataView(event.data).getBigUint64(0, false));
-          const ack = () => {
-            if (socket.readyState === WebSocket.OPEN)
-              socket.send(JSON.stringify({ type: "ack", frame_id: frameId }));
-          };
           if (decoding) {
-            ack();
+            // 解码忙时只保留最新一帧，绝不提前回 ack 破坏服务端背压节流。
+            queued = { frameId, payload: event.data };
             return;
           }
-          decoding = true;
-          const started = generation;
-          void createImageBitmap(new Blob([event.data.slice(8)], { type: "image/jpeg" }))
-            .then((bitmap) => {
-              try {
-                if (disposed || socketRef.current !== socket || started !== generation) return;
-                const canvas = canvasRef.current;
-                if (!canvas) return;
-                if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-                if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-                canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-                setHasFrame(true);
-              } finally {
-                bitmap.close();
-              }
-            })
-            .catch(() => undefined)
-            .finally(() => {
-              decoding = false;
-              ack();
-            });
+          decode(frameId, event.data);
           return;
         }
         if (typeof event.data !== "string") return;
@@ -93,11 +124,13 @@ export function useBrowserStream(sessionId: string) {
         switch (message.type) {
           case "state": {
             const next = message.state.tabs?.find((tab) => tab.active)?.id;
-            if (next !== target || !message.state.active) {
+            const changedTab = lastTarget !== undefined && next !== lastTarget;
+            if (changedTab || !message.state.active) {
               generation++;
-              target = next;
+              queued = null;
               setHasFrame(false);
             }
+            lastTarget = message.state.active ? next : undefined;
             store.applyState(sessionId, message.state);
             break;
           }
@@ -129,16 +162,38 @@ export function useBrowserStream(sessionId: string) {
         socketRef.current = null;
         setConnected(false);
         setHasFrame(false);
-        if (!disposed) {
+        if (!disposed && !isHidden()) {
           retry = setTimeout(connect, delay);
           delay = Math.min(6000, delay * 1.6);
         }
       };
       socket.onerror = () => socket.close();
     };
-    connect();
+
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (isHidden()) {
+        // 标签页不可见时断开流以立即触发服务端 Page.stopScreencast，保留当前画布帧避免切回闪烁。
+        disconnect(false);
+        return;
+      }
+      if (!socketRef.current) {
+        delay = 600;
+        connect();
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (!isHidden()) {
+      connect();
+    }
     return () => {
       disposed = true;
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       clearTimeout(retry);
       const socket = socketRef.current;
       socketRef.current = null;

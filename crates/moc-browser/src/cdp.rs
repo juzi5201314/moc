@@ -24,18 +24,26 @@ pub struct CdpEvent {
 }
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>>;
-type ReliableSubList = Mutex<Vec<(u64, mpsc::UnboundedSender<CdpEvent>)>>;
+
+struct ReliableSub {
+    id: u64,
+    tx: mpsc::UnboundedSender<Arc<CdpEvent>>,
+    /// 跳过高带宽 `Page.screencastFrame` 事件，避免不消费视频流的路由任务被反复唤醒。
+    skip_screencast: bool,
+}
+
+type ReliableSubList = Mutex<Vec<ReliableSub>>;
 
 /// 可靠无界 CDP 事件订阅：面向 `Fetch.requestPaused`、`Target.attachedToTarget` 等
 /// 关键控制事件，永不因广播队列溢出（Lagged）丢失；Drop 时自动反注册。
 pub struct ReliableEventSubscription {
     id: u64,
-    rx: mpsc::UnboundedReceiver<CdpEvent>,
+    rx: mpsc::UnboundedReceiver<Arc<CdpEvent>>,
     subs: Weak<ReliableSubList>,
 }
 
 impl ReliableEventSubscription {
-    pub async fn recv(&mut self) -> Option<CdpEvent> {
+    pub async fn recv(&mut self) -> Option<Arc<CdpEvent>> {
         self.rx.recv().await
     }
 }
@@ -43,7 +51,7 @@ impl ReliableEventSubscription {
 impl Drop for ReliableEventSubscription {
     fn drop(&mut self) {
         if let Some(subs) = self.subs.upgrade() {
-            subs.lock().retain(|(id, _)| *id != self.id);
+            subs.lock().retain(|sub| sub.id != self.id);
         }
     }
 }
@@ -60,7 +68,7 @@ struct CdpClientInner {
     alive: AtomicBool,
     tx: mpsc::UnboundedSender<String>,
     pending: Arc<PendingMap>,
-    events: broadcast::Sender<CdpEvent>,
+    events: broadcast::Sender<Arc<CdpEvent>>,
     reliable_subs: Arc<ReliableSubList>,
     _transport_guard: Mutex<Option<CdpTransportGuard>>,
 }
@@ -81,7 +89,7 @@ impl CdpClient {
     pub fn new(transport: CdpTransport) -> Self {
         let (tx, mut rx, transport_tasks) = transport.into_parts();
         let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
-        let (events, _) = broadcast::channel::<CdpEvent>(2048);
+        let (events, _) = broadcast::channel::<Arc<CdpEvent>>(2048);
         let reliable_subs: Arc<ReliableSubList> = Arc::new(Mutex::new(Vec::new()));
 
         let inner = Arc::new(CdpClientInner {
@@ -135,17 +143,27 @@ impl CdpClient {
                                 .map(str::to_owned);
                             let params =
                                 msg.get_mut("params").map(Value::take).unwrap_or(json!({}));
-                            let event = CdpEvent {
+                            let is_screencast = method == "Page.screencastFrame";
+                            let event = Arc::new(CdpEvent {
                                 session_id,
                                 method,
                                 params,
-                            };
-                            // 先投递给可靠无界订阅者，保证控制类事件永不因队列溢出丢失。
+                            });
+                            // 先投递给可靠无界订阅者，保证控制类事件永不因队列溢出丢失；
+                            // 共享 Arc 避免对大体积视频帧重复深拷贝 Value，并跳过不关心视频流的订阅者。
                             {
                                 let mut subs = reader_reliable.lock();
-                                subs.retain(|(_, tx)| tx.send(event.clone()).is_ok());
+                                subs.retain(|sub| {
+                                    if is_screencast && sub.skip_screencast {
+                                        !sub.tx.is_closed()
+                                    } else {
+                                        sub.tx.send(Arc::clone(&event)).is_ok()
+                                    }
+                                });
                             }
-                            let _ = reader_events.send(event);
+                            if !is_screencast && reader_events.receiver_count() > 0 {
+                                let _ = reader_events.send(event);
+                            }
                         }
                     }
                     Err(err) => {
@@ -177,20 +195,33 @@ impl CdpClient {
         self.inner.alive.load(Ordering::Acquire)
     }
 
-    /// 订阅所有 CDP 异步事件（广播语义，适用于短命状态等待）。
-    pub fn subscribe(&self) -> broadcast::Receiver<CdpEvent> {
+    /// 订阅非视频帧的 CDP 异步事件（广播语义，适用于短命状态等待）。
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<CdpEvent>> {
         self.inner.events.subscribe()
     }
 
-    /// 建立可靠无界 CDP 事件订阅（永不 Lag 丢事件；供会话安全守卫与 Target 路由使用）。
+    /// 建立可靠无界 CDP 事件订阅（永不 Lag 丢事件；包含 `Page.screencastFrame`）。
     pub fn subscribe_reliable(&self) -> ReliableEventSubscription {
+        self.subscribe_reliable_inner(false)
+    }
+
+    /// 建立仅接收控制/网络/目标事件的可靠订阅（跳过高带宽 `Page.screencastFrame`）。
+    pub fn subscribe_reliable_control(&self) -> ReliableEventSubscription {
+        self.subscribe_reliable_inner(true)
+    }
+
+    fn subscribe_reliable_inner(&self, skip_screencast: bool) -> ReliableEventSubscription {
         let id = self.inner.next_sub_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded_channel();
         {
             // 持锁期间再检查 alive，避免与连接关闭清空 reliable_subs 竞态导致泄漏未关闭通道。
             let mut subs = self.inner.reliable_subs.lock();
             if self.is_alive() {
-                subs.push((id, tx));
+                subs.push(ReliableSub {
+                    id,
+                    tx,
+                    skip_screencast,
+                });
             }
         }
         ReliableEventSubscription {
@@ -428,5 +459,54 @@ mod tests {
         let res = client.call("Runtime.enable", json!({})).await.unwrap();
         assert_eq!(res["ok"], true);
         let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn reliable_control_subscription_skips_screencast_frames_and_shares_arc() {
+        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+        let (cr, cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+
+        let client = CdpClient::new(CdpTransport::from_nul_pipe(cr, cw));
+        let server = CdpTransport::from_nul_pipe(sr, sw);
+        let mut full = client.subscribe_reliable();
+        let mut control = client.subscribe_reliable_control();
+        let mut broadcast = client.subscribe();
+
+        server
+            .tx
+            .send(
+                json!({
+                    "method": "Page.screencastFrame",
+                    "sessionId": "cdp-1",
+                    "params": {"sessionId": 1, "data": "AAAA"}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        server
+            .tx
+            .send(
+                json!({
+                    "method": "Fetch.requestPaused",
+                    "sessionId": "cdp-1",
+                    "params": {"requestId": "req-1"}
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        let first_full = full.recv().await.unwrap();
+        assert_eq!(first_full.method, "Page.screencastFrame");
+        let second_full = full.recv().await.unwrap();
+        assert_eq!(second_full.method, "Fetch.requestPaused");
+
+        // 控制类可靠订阅与普通广播均跳过 Page.screencastFrame，且控制事件共享同一 Arc。
+        let first_ctrl = control.recv().await.unwrap();
+        assert_eq!(first_ctrl.method, "Fetch.requestPaused");
+        assert!(Arc::ptr_eq(&second_full, &first_ctrl));
+        let first_bcast = broadcast.recv().await.unwrap();
+        assert_eq!(first_bcast.method, "Fetch.requestPaused");
+        assert!(Arc::ptr_eq(&second_full, &first_bcast));
     }
 }
