@@ -379,8 +379,15 @@ impl CoreInner {
             None
         }
     }
+    pub(crate) fn touch_cwd(&self, canonical_cwd: &Path) {
+        self.cwd_last_used
+            .lock()
+            .insert(canonical_cwd.to_path_buf(), std::time::Instant::now());
+    }
+
     pub(crate) fn project_config(&self, cwd: &Path) -> Result<Arc<ResolvedConfig>, CoreError> {
         let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        self.touch_cwd(&cwd);
         if let Some(config) = self.project_configs.read().get(&cwd).cloned() {
             return Ok(config);
         }
@@ -536,6 +543,7 @@ impl CoreInner {
         config: impl FnOnce() -> Result<Arc<ResolvedConfig>, CoreError>,
     ) -> Result<Arc<moc_mcp::McpManager>, CoreError> {
         let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        self.touch_cwd(&key);
         if let Some(manager) = self.mcp_managers.lock().await.get(&key) {
             return Ok(Arc::clone(manager));
         }
@@ -626,6 +634,327 @@ impl CoreInner {
             .is_ok()
         {
             super::browser_api::spawn_fanout(self);
+        }
+    }
+
+    /// 惰性启动后台空闲维护任务（每 60s 回收离线空闲会话、孤儿 runtime、超时工作区缓存与词表/图片缓存）。
+    pub(crate) fn ensure_maintenance(self: &Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        if self
+            .maintenance_started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let weak = Arc::downgrade(self);
+            let shutdown = self.shutdown.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // 跳过立即触发的首拍，等首个 60s 周期后再扫描。
+                tick.tick().await;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.cancelled() => break,
+                        _ = tick.tick() => {
+                            let Some(inner) = weak.upgrade() else {
+                                break;
+                            };
+                            inner.run_idle_maintenance().await;
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// 收集当前仍处于活跃/待恢复状态的子代理及其父会话 ID，防止空闲回收误卸运行中的代理树。
+    async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
+        let registry = self.agents.lock().await;
+        let mut protected = std::collections::HashSet::new();
+        for runtime in registry.items.values() {
+            if crate::agents::live(runtime.info.status) || runtime.info.auto_recovering {
+                protected.insert(runtime.info.id.clone());
+                protected.insert(runtime.info.parent_id.clone());
+            }
+        }
+        protected
+    }
+
+    /// 在不中断任何在途操作/在线订阅/未落盘空会话的前提下，安全卸载单个空闲会话并级联释放关联资源。
+    async fn try_evict_idle_session(
+        &self,
+        session_id: &str,
+        record: &Arc<crate::session::SessionRecord>,
+        protected_ids: &std::collections::HashSet<String>,
+    ) -> bool {
+        if protected_ids.contains(session_id)
+            || self.operations.is_session_busy(session_id)
+            || record.has_rewind_stash()
+        {
+            return false;
+        }
+        if self
+            .session_hub_if_present(session_id)
+            .is_some_and(|hub| hub.has_subscribers() || hub.has_pending_interactions())
+        {
+            return false;
+        }
+        let Ok(_prompt) = record.try_prompt_lock() else {
+            return false;
+        };
+        // 拿到提示锁后二次校验，封死抢锁窗口内的并发附着、提交或交互。
+        if self.operations.is_session_busy(session_id)
+            || record.has_rewind_stash()
+            || !record.is_persisted().await
+            || self
+                .session_hub_if_present(session_id)
+                .is_some_and(|hub| hub.has_subscribers() || hub.has_pending_interactions())
+        {
+            return false;
+        }
+        if let Some(runtime) = self.runtimes.lock().await.get(session_id).cloned() {
+            let has_running_jobs = runtime
+                .jobs
+                .list()
+                .iter()
+                .any(|job| job.status == moc_protocol::methods::JobStatus::Running);
+            let has_pending_inbox = !runtime.agent_inbox.lock().await.messages.is_empty();
+            if has_running_jobs
+                || has_pending_inbox
+                || runtime.goal_armed.is_armed()
+                || runtime.agent_finishing.load(Ordering::Acquire)
+            {
+                return false;
+            }
+        }
+        let is_subagent = record.state.lock().await.session.is_subagent();
+        if !is_subagent {
+            self.browser.close_session(session_id).await;
+        }
+        self.unload_session_hub(session_id, false);
+        self.sessions.unload_locked(session_id, record);
+        self.context_views.lock().remove_session(session_id);
+        self.runtimes.lock().await.remove(session_id);
+        true
+    }
+
+    /// 子代理终态收尾后调用：保留刚完成与最近 1 个热子代理以兼顾紧随其后的唤醒/查看，
+    /// 立即卸载更早的已脱离终态子代理会话，防止大规模子代理扇出常驻堆内存。
+    pub(crate) async fn evict_excess_terminal_subagents(&self, keep_id: &str) {
+        const MAX_WARM_TERMINAL_SUBAGENTS: usize = 2;
+        let protected = self.live_agent_protected_ids().await;
+        let loaded = self.sessions.loaded_records();
+        let mut candidates = Vec::new();
+        for (id, record) in loaded {
+            if id == keep_id || protected.contains(&id) {
+                continue;
+            }
+            let is_subagent = record.state.lock().await.session.is_subagent();
+            if is_subagent {
+                candidates.push((id, record.last_accessed_ms(), record));
+            }
+        }
+        if candidates.len() < MAX_WARM_TERMINAL_SUBAGENTS {
+            return;
+        }
+        // 按最近访问升序，最旧的优先淘汰，保留 keep_id + 1 个最新热子代理。
+        candidates.sort_unstable_by_key(|(_, accessed, _)| *accessed);
+        let to_evict = candidates
+            .len()
+            .saturating_sub(MAX_WARM_TERMINAL_SUBAGENTS - 1);
+        for (id, _, record) in candidates.into_iter().take(to_evict) {
+            self.try_evict_idle_session(&id, &record, &protected).await;
+        }
+    }
+
+    /// 定期空闲维护：回收脱离前端的空闲会话、孤儿运行态、过期工作区缓存与词表/图片缓存。
+    pub(crate) async fn run_idle_maintenance(&self) {
+        const MAX_IDLE_SESSIONS: usize = 4;
+        const MAX_IDLE_BYTES: usize = 64 * 1024 * 1024;
+        const IDLE_SESSION_TTL_MS: u64 = 10 * 60 * 1000;
+        const IDLE_SUBAGENT_TTL_MS: u64 = 5 * 60 * 1000;
+        const CWD_CACHE_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+        moc_tok::trim_idle();
+        self.client.trim_idle_caches();
+
+        let protected = self.live_agent_protected_ids().await;
+        let loaded = self.sessions.loaded_records();
+        let loaded_ids: std::collections::HashSet<&str> =
+            loaded.iter().map(|(id, _)| id.as_str()).collect();
+
+        // 1. 清理已被 SessionTable 只读 LRU 逐出、但仍残留在 runtimes / hubs / context_views 的孤儿项。
+        let orphan_runtime_ids: Vec<String> = {
+            let runtimes = self.runtimes.lock().await;
+            runtimes
+                .iter()
+                .filter_map(|(id, rt)| {
+                    if loaded_ids.contains(id.as_str())
+                        || protected.contains(id)
+                        || self.operations.is_session_busy(id)
+                        || rt.agent_finishing.load(Ordering::Acquire)
+                        || rt.goal_armed.is_armed()
+                        || rt
+                            .jobs
+                            .list()
+                            .iter()
+                            .any(|job| job.status == moc_protocol::methods::JobStatus::Running)
+                        || self
+                            .session_hub_if_present(id)
+                            .is_some_and(|hub| hub.has_subscribers() || hub.has_pending_interactions())
+                    {
+                        None
+                    } else {
+                        Some(id.clone())
+                    }
+                })
+                .collect()
+        };
+        if !orphan_runtime_ids.is_empty() {
+            let mut runtimes = self.runtimes.lock().await;
+            let mut views = self.context_views.lock();
+            for id in &orphan_runtime_ids {
+                runtimes.remove(id);
+                views.remove_session(id);
+            }
+            drop(views);
+            drop(runtimes);
+            for id in orphan_runtime_ids {
+                self.unload_session_hub(&id, false);
+            }
+        }
+        let orphan_hub_ids: Vec<String> = self
+            .session_hubs
+            .lock()
+            .iter()
+            .filter_map(|(id, hub)| {
+                if !loaded_ids.contains(id.as_str())
+                    && !protected.contains(id)
+                    && !self.operations.is_session_busy(id)
+                    && !hub.has_subscribers()
+                    && !hub.has_pending_interactions()
+                {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in orphan_hub_ids {
+            self.unload_session_hub(&id, false);
+        }
+
+        // 2. 回收已落盘、无前端附着且超预算或超空闲 TTL 的会话与子代理。
+        let now_ms = crate::session::store::now_ms();
+        let mut detached_candidates = Vec::new();
+        for (id, record) in loaded {
+            if protected.contains(&id)
+                || self.operations.is_session_busy(&id)
+                || record.has_rewind_stash()
+                || self
+                    .session_hub_if_present(&id)
+                    .is_some_and(|hub| hub.has_subscribers() || hub.has_pending_interactions())
+            {
+                continue;
+            }
+            if !record.is_persisted().await {
+                continue;
+            }
+            let is_subagent = record.state.lock().await.session.is_subagent();
+            detached_candidates.push((
+                id,
+                record.last_accessed_ms(),
+                record.cache_bytes(),
+                is_subagent,
+                record,
+            ));
+        }
+        detached_candidates.sort_unstable_by_key(|(_, accessed, _, _, _)| *accessed);
+        let mut remaining_count = detached_candidates.len();
+        let mut remaining_bytes: usize = detached_candidates
+            .iter()
+            .fold(0usize, |sum, (_, _, size, _, _)| sum.saturating_add(*size));
+        for (id, accessed, size, is_subagent, record) in detached_candidates {
+            let idle_ms = now_ms.saturating_sub(accessed);
+            let ttl_ms = if is_subagent {
+                IDLE_SUBAGENT_TTL_MS
+            } else {
+                IDLE_SESSION_TTL_MS
+            };
+            let over_budget = remaining_count > MAX_IDLE_SESSIONS || remaining_bytes > MAX_IDLE_BYTES;
+            let expired = idle_ms >= ttl_ms && (is_subagent || remaining_count > 1);
+            if over_budget || expired {
+                if self.try_evict_idle_session(&id, &record, &protected).await {
+                    remaining_count = remaining_count.saturating_sub(1);
+                    remaining_bytes = remaining_bytes.saturating_sub(size);
+                }
+            } else if idle_ms >= IDLE_SESSION_TTL_MS {
+                // 留在内存里的最后一个脱离会话，释放其可能高达 16 MiB 的编辑撤销栈。
+                if let Some(runtime) = self.runtimes.lock().await.get(&id).cloned() {
+                    runtime.anchors.clear_undo();
+                }
+            }
+        }
+
+        // 3. 清理超过 15 分钟未被任何已加载会话引用的工作区级缓存（保留启动默认工作区）。
+        let mut active_cwds = std::collections::HashSet::new();
+        let boot_cwd = self.config().cwd.clone();
+        active_cwds.insert(std::fs::canonicalize(&boot_cwd).unwrap_or(boot_cwd));
+        for (_, record) in self.sessions.loaded_records() {
+            let cwd_str = record.state.lock().await.session.cwd.clone();
+            let path = std::path::PathBuf::from(cwd_str);
+            active_cwds.insert(std::fs::canonicalize(&path).unwrap_or(path));
+        }
+        let stale_cwds: Vec<std::path::PathBuf> = {
+            let now = std::time::Instant::now();
+            self.cwd_last_used
+                .lock()
+                .iter()
+                .filter_map(|(cwd, last)| {
+                    if !active_cwds.contains(cwd)
+                        && now.saturating_duration_since(*last) >= CWD_CACHE_IDLE_TTL
+                    {
+                        Some(cwd.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        if !stale_cwds.is_empty() {
+            let mut managers_to_shutdown = Vec::new();
+            {
+                let mut configs = self.project_configs.write();
+                let mut skills = self.skill_indexes.write();
+                let mut errors = self.mcp_config_errors.write();
+                let mut touched = self.cwd_last_used.lock();
+                for cwd in &stale_cwds {
+                    configs.remove(cwd);
+                    skills.remove(cwd);
+                    errors.remove(cwd);
+                    touched.remove(cwd);
+                }
+            }
+            {
+                let mut plugins = self.plugin_hosts.lock().await;
+                for cwd in &stale_cwds {
+                    plugins.remove(cwd);
+                }
+            }
+            {
+                let mut managers = self.mcp_managers.lock().await;
+                for cwd in &stale_cwds {
+                    if let Some(manager) = managers.remove(cwd) {
+                        managers_to_shutdown.push(manager);
+                    }
+                }
+            }
+            for manager in managers_to_shutdown {
+                manager.shutdown().await;
+            }
         }
     }
 

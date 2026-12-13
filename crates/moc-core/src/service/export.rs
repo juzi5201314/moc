@@ -115,12 +115,19 @@ fn render(state: &SessionState) -> String {
         t!("core.export.created"),
         info.created_at_ms
     );
-    let results: HashMap<_, _> = state
-        .transcript
-        .iter()
-        .flat_map(|entry| entry.message.tool_results())
-        .map(|result| (result.tool_call_id.as_str(), result.content.as_str()))
-        .collect();
+    let mut results: HashMap<String, String> = HashMap::new();
+    for entry in state.transcript.iter() {
+        if entry.message.content.tool_result_ids().next().is_none() {
+            continue;
+        }
+        entry.message.content.with_parts(|parts| {
+            for part in parts {
+                if let ContentPart::ToolResult(result) = part {
+                    results.insert(result.tool_call_id.clone(), result.content.clone());
+                }
+            }
+        });
+    }
     let mut children: HashMap<&str, Vec<_>> = HashMap::new();
     for child in state.child_calls.iter() {
         children
@@ -151,39 +158,47 @@ fn render(state: &SessionState) -> String {
         if !matches!(message.role, Role::User | Role::Assistant) {
             continue;
         }
-        let body = message.text();
-        let has_tools = message.tool_calls().next().is_some();
-        if body.is_empty()
-            && !has_tools
-            && !message
-                .content
-                .iter()
-                .any(|part| matches!(part, ContentPart::Image { .. }))
-        {
-            continue;
-        }
-        let label = if message.role == Role::User {
-            t!("core.export.user")
-        } else {
-            t!("core.export.assistant")
-        };
-        let _ = writeln!(out, "## {label}\n\n{body}\n");
-        for part in message.content.iter() {
-            if matches!(part, ContentPart::Image { .. }) {
-                let _ = writeln!(out, "{}\n", t!("core.export.image"));
-            }
-            if let ContentPart::ToolCall(call) = part {
-                let output = results.get(call.id.as_str()).copied().unwrap_or_default();
-                tool_start(&mut out, &call.name, &call.arguments, output);
-                if let Some(children) = children.get(call.id.as_str()) {
-                    for child in children {
-                        tool_start(&mut out, &child.name, &child.arguments, &child.result);
-                        out.push_str("</details>\n\n");
-                    }
+        message.content.with_parts(|parts| {
+            let mut body = String::new();
+            let mut has_tools = false;
+            let mut has_image = false;
+            for part in parts {
+                match part {
+                    ContentPart::Text(text) => body.push_str(text),
+                    ContentPart::ToolCall(_) => has_tools = true,
+                    ContentPart::Image { .. } => has_image = true,
+                    _ => {}
                 }
-                out.push_str("</details>\n\n");
             }
-        }
+            if body.is_empty() && !has_tools && !has_image {
+                return;
+            }
+            let label = if message.role == Role::User {
+                t!("core.export.user")
+            } else {
+                t!("core.export.assistant")
+            };
+            let _ = writeln!(out, "## {label}\n\n{body}\n");
+            for part in parts {
+                if matches!(part, ContentPart::Image { .. }) {
+                    let _ = writeln!(out, "{}\n", t!("core.export.image"));
+                }
+                if let ContentPart::ToolCall(call) = part {
+                    let output = results
+                        .get(call.id.as_str())
+                        .map(String::as_str)
+                        .unwrap_or_default();
+                    tool_start(&mut out, &call.name, &call.arguments, output);
+                    if let Some(children) = children.get(call.id.as_str()) {
+                        for child in children {
+                            tool_start(&mut out, &child.name, &child.arguments, &child.result);
+                            out.push_str("</details>\n\n");
+                        }
+                    }
+                    out.push_str("</details>\n\n");
+                }
+            }
+        });
     }
     redact(&out)
 }

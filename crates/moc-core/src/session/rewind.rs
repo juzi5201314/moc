@@ -62,21 +62,21 @@ impl SessionTable {
                 target + 1
             };
             if message.role == Role::Assistant {
-                let mut call_ids: Vec<&str> =
-                    message.tool_calls().map(|call| call.id.as_str()).collect();
+                let mut call_ids: Vec<&str> = message.content.tool_call_ids().collect();
                 while !call_ids.is_empty() && end < state.entries.len() {
                     if let Some(TranscriptEntry { message: next, .. }) =
                         state.entries[end].message_entry()
                     {
                         if next.role != Role::Tool
                             || !next
-                                .tool_results()
-                                .all(|result| call_ids.contains(&result.tool_call_id.as_str()))
+                                .content
+                                .tool_result_ids()
+                                .all(|result_id| call_ids.contains(&result_id))
                         {
                             break;
                         }
-                        for result in next.tool_results() {
-                            call_ids.retain(|id| *id != result.tool_call_id);
+                        for result_id in next.content.tool_result_ids() {
+                            call_ids.retain(|id| *id != result_id);
                         }
                     }
                     end += 1;
@@ -226,7 +226,10 @@ impl SessionTable {
                         entry.message_entry(),
                         Some(TranscriptEntry { message, .. })
                             if message.role == Role::Assistant
-                                && message.tool_calls().any(|call| call.id == tool_call_id)
+                                && message
+                                    .content
+                                    .tool_call_ids()
+                                    .any(|id| id == tool_call_id)
                     )
                 })
                 .ok_or_else(|| {
@@ -239,10 +242,16 @@ impl SessionTable {
                 unreachable!("position 已锁定 assistant 消息");
             };
             let call = message
-                .tool_calls()
-                .find(|call| call.id == tool_call_id)
-                .expect("position 已锁定调用")
-                .clone();
+                .content
+                .with_parts(|parts| {
+                    parts.iter().find_map(|part| match part {
+                        moc_llm::ContentPart::ToolCall(call) if call.id == tool_call_id => {
+                            Some(call.clone())
+                        }
+                        _ => None,
+                    })
+                })
+                .expect("position 已锁定调用");
             if call.name != "ask" {
                 return Err(CoreError::Session(
                     t!("core.err.reask_not_ask", id = call.id, name = call.name).into_owned(),
@@ -256,8 +265,9 @@ impl SessionTable {
                     Some(TranscriptEntry { message, .. })
                         if message.role == Role::Tool
                             && message
-                                .tool_results()
-                                .any(|result| result.tool_call_id == tool_call_id)
+                                .content
+                                .tool_result_ids()
+                                .any(|id| id == tool_call_id)
                 )
             }) else {
                 return Err(CoreError::Session(

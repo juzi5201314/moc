@@ -680,10 +680,16 @@ pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<Str
         if let Some(meta) = agent_result {
             ids.insert(meta.agent_id.clone());
         }
-        for result in message.tool_results() {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&result.content) {
-                collect_agent_id_keys(&value, &mut ids);
-            }
+        if message.content.tool_result_ids().next().is_some() {
+            message.content.with_parts(|parts| {
+                for part in parts {
+                    if let moc_llm::ContentPart::ToolResult(result) = part
+                        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&result.content)
+                    {
+                        collect_agent_id_keys(&value, &mut ids);
+                    }
+                }
+            });
         }
     }
     ids

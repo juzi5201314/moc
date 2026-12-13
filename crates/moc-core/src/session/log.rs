@@ -370,8 +370,16 @@ thread_local! {
     static COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
 }
 
-/// 把完整的一行（含换行）压成一个独立帧；复用线程局部的压缩上下文。
+/// 单行超过该阈值时不污染线程局部 `ZSTD_CCtx`（大输入会把窗口/哈希表永久撑大到数 MiB）。
+const TLS_COMPRESS_MAX_BYTES: usize = 64 * 1024;
+
+/// 把完整的一行（含换行）压成一个独立帧；小行复用线程局部压缩上下文，大行用完即弃。
 pub(crate) fn compress_frame(line: &[u8]) -> Result<Vec<u8>, CoreError> {
+    if line.len() > TLS_COMPRESS_MAX_BYTES {
+        let mut compressor = zstd::bulk::Compressor::new(LEVEL)?;
+        compressor.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))?;
+        return Ok(compressor.compress(line)?);
+    }
     COMPRESSOR.with(|cell| {
         let mut slot = cell.borrow_mut();
         if slot.is_none() {

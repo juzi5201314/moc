@@ -36,42 +36,56 @@ pub(crate) struct TodoLines {
 
 /// 本次会话成功写入过的文件。
 pub(crate) fn edited_files(state: &SessionState) -> Vec<String> {
-    let completed: HashSet<&str> = state
-        .transcript
-        .iter()
-        .flat_map(|entry| entry.message.tool_results())
-        .filter(|result| !result.is_error)
-        .map(|result| result.tool_call_id.as_str())
-        .collect();
-    let mut files = BTreeSet::new();
-    for call in state
-        .transcript
-        .iter()
-        .flat_map(|entry| entry.message.tool_calls())
-    {
-        if !completed.contains(call.id.as_str()) {
+    let mut completed: HashSet<String> = HashSet::new();
+    for entry in state.transcript.iter() {
+        if entry.message.content.tool_result_ids().next().is_none() {
             continue;
         }
-        let Ok(arguments) = call.arguments_json() else {
-            continue;
-        };
-        match call.name.as_str() {
-            "edit" | "write" => {
-                if let Some(path) = arguments.get("path").and_then(Value::as_str) {
-                    files.insert(path.to_owned());
-                }
-            }
-            "move" => {
-                if let Some(path) = arguments
-                    .get("move")
-                    .and_then(|value| value.get("target_path"))
-                    .and_then(Value::as_str)
+        entry.message.content.with_parts(|parts| {
+            for part in parts {
+                if let ContentPart::ToolResult(result) = part
+                    && !result.is_error
                 {
-                    files.insert(path.to_owned());
+                    completed.insert(result.tool_call_id.clone());
                 }
             }
-            _ => {}
+        });
+    }
+    let mut files = BTreeSet::new();
+    for entry in state.transcript.iter() {
+        if entry.message.content.tool_call_ids().next().is_none() {
+            continue;
         }
+        entry.message.content.with_parts(|parts| {
+            for part in parts {
+                let ContentPart::ToolCall(call) = part else {
+                    continue;
+                };
+                if !completed.contains(call.id.as_str()) {
+                    continue;
+                }
+                let Ok(arguments) = call.arguments_json() else {
+                    continue;
+                };
+                match call.name.as_str() {
+                    "edit" | "write" => {
+                        if let Some(path) = arguments.get("path").and_then(Value::as_str) {
+                            files.insert(path.to_owned());
+                        }
+                    }
+                    "move" => {
+                        if let Some(path) = arguments
+                            .get("move")
+                            .and_then(|value| value.get("target_path"))
+                            .and_then(Value::as_str)
+                        {
+                            files.insert(path.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
     }
     files.into_iter().collect()
 }
@@ -80,29 +94,39 @@ pub(crate) fn edited_files(state: &SessionState) -> Vec<String> {
 pub(crate) fn commands(state: &SessionState) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut recent = Vec::new();
-    // 同一条消息里的并行调用按调用顺序排列，所以要先把整条流收集起来再反转。
-    let calls: Vec<&moc_llm::ToolCall> = state
-        .transcript
-        .iter()
-        .flat_map(|entry| entry.message.tool_calls())
-        .collect();
-    for call in calls.into_iter().rev() {
-        if call.name != "bash" {
+    // 同一条消息里的并行调用按调用顺序排列，倒序遍历消息及其内部 parts 即等价于全局倒序。
+    'outer: for entry in state.transcript.iter().rev() {
+        if entry.message.content.tool_call_ids().next().is_none() {
             continue;
         }
-        let Ok(arguments) = call.arguments_json() else {
-            continue;
-        };
-        let Some(command) = arguments.get("command").and_then(Value::as_str) else {
-            continue;
-        };
-        let command = command.trim();
-        if command.is_empty() || !seen.insert(command.to_owned()) {
-            continue;
-        }
-        recent.push(command.to_owned());
-        if recent.len() >= MAX_PROMPT_COMMANDS {
-            break;
+        let mut done = false;
+        entry.message.content.with_parts(|parts| {
+            for part in parts.iter().rev() {
+                let ContentPart::ToolCall(call) = part else {
+                    continue;
+                };
+                if call.name != "bash" {
+                    continue;
+                }
+                let Ok(arguments) = call.arguments_json() else {
+                    continue;
+                };
+                let Some(command) = arguments.get("command").and_then(Value::as_str) else {
+                    continue;
+                };
+                let command = command.trim();
+                if command.is_empty() || !seen.insert(command.to_owned()) {
+                    continue;
+                }
+                recent.push(command.to_owned());
+                if recent.len() >= MAX_PROMPT_COMMANDS {
+                    done = true;
+                    break;
+                }
+            }
+        });
+        if done {
+            break 'outer;
         }
     }
     recent.reverse();
@@ -215,7 +239,7 @@ const DECISION_STOP_WORDS: [&str; 14] = [
 pub(crate) fn decisions(history: &[Message], previous: Option<&str>) -> Vec<Decision> {
     let mut out: Vec<Decision> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    for (text, source) in decision_sources(history, previous) {
+    let mut scan_text = |text: &str, source: DecisionSource| -> bool {
         let mut fenced = false;
         let mut decision_section = source != DecisionSource::Checkpoint;
         for line in text.lines() {
@@ -261,19 +285,12 @@ pub(crate) fn decisions(history: &[Message], previous: Option<&str>) -> Vec<Deci
                 source,
             });
             if out.len() == MAX_DECISIONS {
-                return out;
+                return true;
             }
         }
-    }
-    out
-}
-
-/// 用户原话优先于助手结论，二者各按新到旧；历史摘要最后补充，不能抢占新决定的预算。
-fn decision_sources<'a>(
-    history: &'a [Message],
-    previous: Option<&'a str>,
-) -> Vec<(&'a str, DecisionSource)> {
-    let mut out = Vec::new();
+        false
+    };
+    // 用户原话优先于助手结论，二者各按新到旧；历史摘要最后补充，不能抢占新决定的预算。
     for (role, source) in [
         (Role::User, DecisionSource::User),
         (Role::Assistant, DecisionSource::Assistant),
@@ -283,15 +300,23 @@ fn decision_sources<'a>(
             .rev()
             .filter(|message| message.role == role && !is_injected_context(message))
         {
-            for part in &message.content {
-                if let ContentPart::Text(text) = part {
-                    out.push((text.as_str(), source));
+            let reached = message.content.with_parts(|parts| {
+                for part in parts {
+                    if let ContentPart::Text(text) = part
+                        && scan_text(text.as_str(), source)
+                    {
+                        return true;
+                    }
                 }
+                false
+            });
+            if reached {
+                return out;
             }
         }
     }
     if let Some(previous) = previous {
-        out.push((previous, DecisionSource::Checkpoint));
+        let _ = scan_text(previous, DecisionSource::Checkpoint);
     }
     out
 }
@@ -334,56 +359,81 @@ pub(crate) fn ask_answers(history: &[Message], previous: Option<&str>) -> Vec<As
         }
     }
     // ask 调用与结果按调用 id 配对：参数里是题目，结果里是答案。
-    let mut questions: HashMap<&str, Vec<(String, String)>> = HashMap::new();
-    for call in history.iter().flat_map(Message::tool_calls) {
-        if call.name != "ask" {
+    let mut questions: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for message in history {
+        if message.content.tool_call_ids().next().is_none() {
             continue;
         }
-        let Ok(arguments) = call.arguments_json() else {
-            continue;
-        };
-        let pairs: Vec<(String, String)> = arguments
-            .get("questions")
-            .and_then(Value::as_array)
-            .map(|questions| {
-                questions
-                    .iter()
-                    .filter_map(|question| {
-                        Some((
-                            question.get("id")?.as_str()?.to_owned(),
-                            question.get("question")?.as_str()?.to_owned(),
-                        ))
+        message.content.with_parts(|parts| {
+            for part in parts {
+                let ContentPart::ToolCall(call) = part else {
+                    continue;
+                };
+                if call.name != "ask" {
+                    continue;
+                }
+                let Ok(arguments) = call.arguments_json() else {
+                    continue;
+                };
+                let pairs: Vec<(String, String)> = arguments
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .map(|questions| {
+                        questions
+                            .iter()
+                            .filter_map(|question| {
+                                Some((
+                                    question.get("id")?.as_str()?.to_owned(),
+                                    question.get("question")?.as_str()?.to_owned(),
+                                ))
+                            })
+                            .collect()
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
-        questions.insert(call.id.as_str(), pairs);
+                    .unwrap_or_default();
+                questions.insert(call.id.clone(), pairs);
+            }
+        });
+    }
+    if questions.is_empty() {
+        return out;
     }
     let latest_user = history
         .iter()
         .rposition(|message| message.role == Role::User && !is_injected_context(message));
     for (index, message) in history.iter().enumerate() {
-        for result in message.tool_results() {
-            if result.is_error {
-                continue;
-            }
-            let Some(asks) = questions.get(result.tool_call_id.as_str()) else {
-                continue;
-            };
-            let enforceable = latest_user.is_none_or(|user| index > user);
-            if asks.len() == 1 {
-                push_answer(&mut out, &asks[0].1, &result.content, enforceable);
-                continue;
-            }
-            // 多题结果一行一个 `题号: 答案`（见 tools/ask.rs 的输出格式）。
-            for line in result.content.lines() {
-                for (id, question) in asks {
-                    if let Some(answer) = line.strip_prefix(&format!("{id}: ")) {
-                        push_answer(&mut out, question, answer, enforceable);
+        if !message
+            .content
+            .tool_result_ids()
+            .any(|id| questions.contains_key(id))
+        {
+            continue;
+        }
+        message.content.with_parts(|parts| {
+            for part in parts {
+                let ContentPart::ToolResult(result) = part else {
+                    continue;
+                };
+                if result.is_error {
+                    continue;
+                }
+                let Some(asks) = questions.get(result.tool_call_id.as_str()) else {
+                    continue;
+                };
+                let enforceable = latest_user.is_none_or(|user| index > user);
+                if asks.len() == 1 {
+                    push_answer(&mut out, &asks[0].1, &result.content, enforceable);
+                    continue;
+                }
+                // 多题结果一行一个 `题号: 答案`（见 tools/ask.rs 的输出格式）。
+                for line in result.content.lines() {
+                    for (id, question) in asks {
+                        if let Some(answer) = line.strip_prefix(&format!("{id}: ")) {
+                            push_answer(&mut out, question, answer, enforceable);
+                        }
                     }
                 }
             }
-        }
+        });
     }
     out
 }

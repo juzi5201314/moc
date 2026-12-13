@@ -203,13 +203,7 @@ pub fn messages_tokens(messages: &[Message]) -> u64 {
 }
 
 fn message_has_image(message: &Message) -> bool {
-    message.content.with_parts(|parts| {
-        parts.iter().any(|part| match part {
-            ContentPart::Image { .. } => true,
-            ContentPart::ToolResult(result) => !result.images.is_empty(),
-            _ => false,
-        })
-    })
+    message.content.has_images()
 }
 
 /// 读取 `state.transcript[index]` 在指定 `counter` 下的精确本地 token：

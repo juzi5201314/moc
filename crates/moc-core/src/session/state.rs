@@ -850,8 +850,8 @@ impl SessionState {
         };
         let order: Vec<&str> = self.transcript[owner]
             .message
-            .tool_calls()
-            .map(|call| call.id.as_str())
+            .content
+            .tool_call_ids()
             .collect();
         if order.is_empty() {
             return;
@@ -862,10 +862,10 @@ impl SessionState {
                 ranks.push(None);
                 continue;
             }
-            let Some(result) = entry.message.tool_results().next() else {
+            let Some(result_id) = entry.message.content.tool_result_ids().next() else {
                 return;
             };
-            let Some(rank) = order.iter().position(|id| *id == result.tool_call_id) else {
+            let Some(rank) = order.iter().position(|id| *id == result_id) else {
                 return;
             };
             ranks.push(Some(rank));

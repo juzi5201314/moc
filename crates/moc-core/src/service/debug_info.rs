@@ -86,53 +86,76 @@ impl Counts {
     }
 }
 
-fn collect<'a>(
-    transcript: &'a [Arc<TranscriptEntry>],
-    children: &'a [TranscriptChildCall],
-) -> HashMap<&'a str, Counts> {
-    // 调用 ID 稀疏且无固定上界；只借用元数据，不复制正文或工具参数。
-    let mut outcomes = HashMap::new();
+fn collect(
+    transcript: &[Arc<TranscriptEntry>],
+    children: &[TranscriptChildCall],
+) -> HashMap<String, Counts> {
+    // 避免借用已归档消息的内部切片触发永久解冻；工具名和调用 ID 数量远小于正文体积。
+    let mut outcomes: HashMap<String, ToolStatus> = HashMap::new();
     for entry in transcript {
         if entry.bash.is_some() {
             continue;
         }
         if let Some(tool) = &entry.tool {
-            outcomes.insert(tool.tool_call_id.as_str(), tool.status);
-        } else if entry.message.role == moc_llm::Role::Tool {
+            outcomes.insert(tool.tool_call_id.clone(), tool.status);
+        } else if entry.message.role == moc_llm::Role::Tool
+            && entry.message.content.tool_result_ids().next().is_some()
+        {
             // 旧日志可能只有工具结果，没有 ToolExecution 元数据。
-            for result in entry.message.tool_results() {
-                outcomes.insert(
-                    result.tool_call_id.as_str(),
-                    if result.is_error {
-                        ToolStatus::Error
-                    } else {
-                        ToolStatus::Completed
-                    },
-                );
-            }
+            entry.message.content.with_parts(|parts| {
+                for part in parts {
+                    if let moc_llm::ContentPart::ToolResult(result) = part {
+                        outcomes.insert(
+                            result.tool_call_id.clone(),
+                            if result.is_error {
+                                ToolStatus::Error
+                            } else {
+                                ToolStatus::Completed
+                            },
+                        );
+                    }
+                }
+            });
         }
     }
-    let mut groups: HashMap<&str, Counts> = HashMap::new();
+    let mut groups: HashMap<String, Counts> = HashMap::new();
     for entry in transcript {
-        if entry.bash.is_some() || entry.message.role != moc_llm::Role::Assistant {
+        if entry.bash.is_some()
+            || entry.message.role != moc_llm::Role::Assistant
+            || entry.message.content.tool_call_ids().next().is_none()
+        {
             continue;
         }
-        for call in entry.message.tool_calls() {
-            groups
-                .entry(&call.name)
-                .or_default()
-                .add(outcomes.get(call.id.as_str()).copied());
-        }
+        entry.message.content.with_parts(|parts| {
+            for part in parts {
+                if let moc_llm::ContentPart::ToolCall(call) = part {
+                    let status = outcomes.get(call.id.as_str()).copied();
+                    if let Some(counts) = groups.get_mut(call.name.as_str()) {
+                        counts.add(status);
+                    } else {
+                        let mut counts = Counts::default();
+                        counts.add(status);
+                        groups.insert(call.name.clone(), counts);
+                    }
+                }
+            }
+        });
     }
     // PTC 内部调用不在 transcript 中，每条只从 child_calls 统计一次。
     for call in children {
-        groups.entry(&call.name).or_default().add(Some(call.status));
+        if let Some(counts) = groups.get_mut(call.name.as_str()) {
+            counts.add(Some(call.status));
+        } else {
+            let mut counts = Counts::default();
+            counts.add(Some(call.status));
+            groups.insert(call.name.clone(), counts);
+        }
     }
     groups
 }
 
 fn build_result(
-    groups: HashMap<&str, Counts>,
+    groups: HashMap<String, Counts>,
     transcript: &[Arc<TranscriptEntry>],
 ) -> SessionDebugInfoResult {
     let compaction_history: Vec<_> = transcript
@@ -151,9 +174,9 @@ fn build_result(
     let mut total = Counts::default();
     let mut tools = Vec::with_capacity(rows.len());
     for (name, counts) in rows {
-        append_counts(&mut text, name, &counts);
+        append_counts(&mut text, &name, &counts);
         tools.push(ToolUsageRow {
-            name: name.to_owned(),
+            name,
             counts: counts.to_dto(),
         });
         total.merge(&counts);

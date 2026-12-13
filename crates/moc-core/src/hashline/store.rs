@@ -649,6 +649,19 @@ impl AnchorStore {
         self.undo.read().order.last().cloned()
     }
 
+    /// 释放内存中的撤销字节栈，用于长时间空闲且已脱离前端的会话降噪。
+    pub fn clear_undo(&self) {
+        let mut undo = self.undo.write();
+        if undo.bytes == 0 && undo.by_path.is_empty() && undo.order.is_empty() {
+            return;
+        }
+        undo.by_path.clear();
+        undo.by_path.shrink_to_fit();
+        undo.order.clear();
+        undo.order.shrink_to_fit();
+        undo.bytes = 0;
+    }
+
     /// 测试用：撤销栈当前保留的总字节数。
     #[cfg(test)]
     fn undo_bytes(&self) -> usize {

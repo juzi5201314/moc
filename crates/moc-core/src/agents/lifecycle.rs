@@ -219,7 +219,7 @@ pub(super) fn activate(
         tasks.spawn(async move {
             let runtime = task_inner.runtime(&agent_id).await;
             runtime.agent_finishing.store(true, Ordering::Release);
-            let _finishing = AgentFinishGuard(runtime);
+            let finishing = AgentFinishGuard(runtime);
             let result = crate::service::prompt::run_prompt_with_lock(
                 Arc::clone(&task_inner),
                 child_op,
@@ -248,8 +248,9 @@ pub(super) fn activate(
                 },
             )
             .await;
-            finish(
-                task_inner,
+            let finished_id = agent_id.clone();
+            let terminal = finish(
+                Arc::clone(&task_inner),
                 capabilities,
                 parent_id,
                 agent_id,
@@ -258,6 +259,12 @@ pub(super) fn activate(
                 result,
             )
             .await;
+            drop(finishing);
+            if terminal {
+                task_inner
+                    .evict_excess_terminal_subagents(&finished_id)
+                    .await;
+            }
         });
         Ok(())
     })
@@ -271,7 +278,7 @@ async fn finish(
     record: Arc<SessionRecord>,
     cancel: CancellationToken,
     result: Result<moc_protocol::methods::PromptResult, RpcError>,
-) {
+) -> bool {
     // 测试在提示锁已释放、注册表尚未写入时暂停，确定性复现旧收尾与消息唤醒的交错。
     #[cfg(test)]
     if let Some(gate) = inner
@@ -413,7 +420,7 @@ async fn finish(
             let notify = {
                 let mut registry = inner.agents.lock().await;
                 let Some(runtime) = registry.items.get_mut(&agent_id) else {
-                    return;
+                    return false;
                 };
                 if runtime.user_cancelled {
                     None
@@ -445,7 +452,7 @@ async fn finish(
                         retry_at_ms,
                     },
                 );
-                return;
+                return false;
             }
         }
         inner.supervisor.remove(&agent_id);
@@ -474,7 +481,7 @@ async fn finish(
     let (message, last_message, title, notify, notice, persisted_yield) = {
         let mut registry = inner.agents.lock().await;
         let Some(runtime) = registry.items.get_mut(&agent_id) else {
-            return;
+            return false;
         };
         // `yield` 报告是子代理自己交付的最终结果，会覆盖模型最后一条正文；
         // 结构化结果留在 runtime 里给 wait 查询，并同步持久化至子会话日志以跨重启保真。
@@ -575,6 +582,7 @@ async fn finish(
             .await;
         }
     }
+    true
 }
 
 /// 保存完整展示结果并推送卡片；模型接收独立截断的报告和文件清单预览。

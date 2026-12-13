@@ -135,6 +135,22 @@ impl SessionRecord {
         matches!(&self.header, Entry::Header { agent: Some(agent), .. } if agent.retired_actor())
     }
 
+    pub(crate) fn last_accessed_ms(&self) -> u64 {
+        self.accessed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn cache_bytes(&self) -> usize {
+        self.cache_bytes
+    }
+
+    pub(crate) fn has_rewind_stash(&self) -> bool {
+        !self.rewind_stash.lock().is_empty()
+    }
+
+    pub(crate) async fn is_persisted(&self) -> bool {
+        self.file.lock().await.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn write_lease(&self) -> Option<Arc<lock::SessionLockGuard>> {
         self.lease.lock().clone()

@@ -164,6 +164,7 @@ impl moc_shared::host::WebHost for Core {
 impl Core {
     /// 创建前端服务端；同一服务端的多条连接共享连接编号与关闭令牌。
     pub fn server(&self, options: moc_protocol::ServerOptions) -> CoreServer {
+        self.inner.ensure_maintenance();
         CoreServer {
             server: moc_protocol::Server::with_options(self.clone(), options),
         }
@@ -403,8 +404,11 @@ impl Core {
             git_switch_lock: Mutex::new(()),
             browser,
             browser_fanout_started: std::sync::atomic::AtomicBool::new(false),
+            maintenance_started: std::sync::atomic::AtomicBool::new(false),
+            cwd_last_used: parking_lot::Mutex::new(HashMap::new()),
             report_sink,
         });
+        inner.ensure_maintenance();
         let weak_inner = Arc::downgrade(&inner);
         inner
             .sessions

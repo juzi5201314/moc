@@ -24,18 +24,18 @@ pub struct CdpEvent {
 }
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>>;
-type ReliableSubList = Mutex<Vec<(u64, mpsc::UnboundedSender<CdpEvent>)>>;
+type ReliableSubList = Mutex<Vec<(u64, mpsc::UnboundedSender<Arc<CdpEvent>>)>>;
 
 /// 可靠无界 CDP 事件订阅：面向 `Fetch.requestPaused`、`Target.attachedToTarget` 等
 /// 关键控制事件，永不因广播队列溢出（Lagged）丢失；Drop 时自动反注册。
 pub struct ReliableEventSubscription {
     id: u64,
-    rx: mpsc::UnboundedReceiver<CdpEvent>,
+    rx: mpsc::UnboundedReceiver<Arc<CdpEvent>>,
     subs: Weak<ReliableSubList>,
 }
 
 impl ReliableEventSubscription {
-    pub async fn recv(&mut self) -> Option<CdpEvent> {
+    pub async fn recv(&mut self) -> Option<Arc<CdpEvent>> {
         self.rx.recv().await
     }
 }
@@ -81,7 +81,8 @@ impl CdpClient {
     pub fn new(transport: CdpTransport) -> Self {
         let (tx, mut rx, transport_tasks) = transport.into_parts();
         let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
-        let (events, _) = broadcast::channel::<CdpEvent>(2048);
+        // 常规事件统一走 reliable_subs；广播环仅作短命等待/测试用，容量缩至 64 且无订阅者时不入队。
+        let (events, _) = broadcast::channel::<CdpEvent>(64);
         let reliable_subs: Arc<ReliableSubList> = Arc::new(Mutex::new(Vec::new()));
 
         let inner = Arc::new(CdpClientInner {
@@ -135,17 +136,19 @@ impl CdpClient {
                                 .map(str::to_owned);
                             let params =
                                 msg.get_mut("params").map(Value::take).unwrap_or(json!({}));
-                            let event = CdpEvent {
+                            let event = Arc::new(CdpEvent {
                                 session_id,
                                 method,
                                 params,
-                            };
-                            // 先投递给可靠无界订阅者，保证控制类事件永不因队列溢出丢失。
+                            });
+                            // 先以 Arc 零深拷贝投递给可靠无界订阅者，避免大体积 Screencast 帧被多会话反复克隆。
                             {
                                 let mut subs = reader_reliable.lock();
-                                subs.retain(|(_, tx)| tx.send(event.clone()).is_ok());
+                                subs.retain(|(_, tx)| tx.send(Arc::clone(&event)).is_ok());
                             }
-                            let _ = reader_events.send(event);
+                            if reader_events.receiver_count() > 0 {
+                                let _ = reader_events.send((*event).clone());
+                            }
                         }
                     }
                     Err(err) => {

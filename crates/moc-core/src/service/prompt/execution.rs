@@ -799,6 +799,11 @@ pub(super) async fn run_prompt_locked(
                         }
                     }
                 };
+                let request_images = count_request_images(&request.messages);
+                // HTTP 流已建立并完成 prime，立即释放序列化请求体与完整消息列表，避免流式期间持有双份历史。
+                drop(prepared);
+                request.messages.clear();
+                request.messages.shrink_to_fit();
                 op.emit(SessionUpdate::GenerationStarted {
                     prompt_id: prompt_id.clone(),
                 });
@@ -811,7 +816,6 @@ pub(super) async fn run_prompt_locked(
                 let mut preview_identities = Vec::new();
                 let mut text_spans = super::stream::TextSpans::default();
                 let mut reasoning_timing = super::stream::ReasoningTiming::default();
-                let request_images = count_request_images(&request.messages);
                 let response: Result<_, StreamRecovery> = loop {
                     tokio::select! {
                         biased;
@@ -1513,16 +1517,18 @@ enum StreamRecovery {
 pub(crate) fn count_request_images(messages: &[Message]) -> usize {
     messages
         .iter()
+        .filter(|message| message.content.has_images())
         .map(|message| {
-            message
-                .content
-                .iter()
-                .map(|part| match part {
-                    moc_llm::ContentPart::Image { .. } => 1,
-                    moc_llm::ContentPart::ToolResult(result) => result.images.len(),
-                    _ => 0,
-                })
-                .sum::<usize>()
+            message.content.with_parts(|parts| {
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        moc_llm::ContentPart::Image { .. } => 1,
+                        moc_llm::ContentPart::ToolResult(result) => result.images.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+            })
         })
         .sum()
 }
