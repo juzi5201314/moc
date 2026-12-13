@@ -229,10 +229,7 @@ pub fn plan_edit(
         read_snapshot(&source_path, max_file_bytes).map_err(tool_error_from_io)?;
     if served.epoch != Some(source_snapshot.epoch) {
         let message = if served.epoch.is_none() {
-            format!(
-                "{} has no editable snapshot available; read it to establish a current snapshot",
-                source_path.display()
-            )
+            format!("{} has no current editable snapshot", source_path.display())
         } else {
             format!(
                 "{} changed outside this session since it was read",
@@ -338,7 +335,7 @@ pub fn plan_edit(
             .ok_or_else(|| {
                 tool_error(
                     "E_STALE_TAG",
-                    "target file has not been read; read it before moving lines",
+                    "target file has no current editable snapshot",
                 )
             })?;
         let target_snapshot =
@@ -784,7 +781,7 @@ fn unseen_line(field: EditField, line: usize) -> EditError {
     tool_error(
         "E_UNSEEN",
         &format!(
-            "{}: line {line} has not been shown; read it first",
+            "{}: line {line} was not shown before this edit",
             field_name(field)
         ),
     )
@@ -1024,20 +1021,9 @@ async fn cleanup_staged(first: PathBuf, second: Option<PathBuf>) {
     }
 }
 
-/// 渲染带新 tag 头部与当前行号的 diff 文本，并把展示窗口登记为已展示。
-///
-/// 与给前端的结构化 diff 共用同一份 hunk：hunk 之间是未变化的省略区，
-/// 只登记 hunk 覆盖的新行窗口，省略区里的行不算"已展示"。
-/// 被删除的行只写原文、不带行号：它们已不可寻址。
-fn render_diff(
-    path: &Path,
-    hunks: &[DiffHunk],
-    after_lines: &[String],
-    after_served: &mut ServedFile,
-) -> String {
-    let epoch = after_served.epoch.expect("diff 渲染前必须已有快照纪元");
-    // 每个 hunk 登记它覆盖的新行窗口；纯删除 hunk 没有新行号，不产生窗口。
-    let windows: Vec<std::ops::Range<usize>> = hunks
+/// 每个 hunk 只登记它覆盖的新行窗口；纯删除 hunk 没有新行号，不产生窗口。
+pub(crate) fn diff_windows(hunks: &[DiffHunk]) -> Vec<std::ops::Range<usize>> {
+    hunks
         .iter()
         .filter_map(|hunk| {
             let mut numbers = hunk.lines.iter().filter_map(|line| line.new_no);
@@ -1049,8 +1035,19 @@ fn render_diff(
             }
             Some((min - 1) as usize..max as usize)
         })
-        .collect();
-    let tag = after_served.serve(epoch, after_lines, &windows);
+        .collect()
+}
+
+/// 渲染带新 tag 头部与当前行号的 diff 文本，并登记展示窗口。
+/// 与前端共用同一份 hunk；被删除的行只写原文、不带行号，已不可寻址。
+fn render_diff(
+    path: &Path,
+    hunks: &[DiffHunk],
+    after_lines: &[String],
+    after_served: &mut ServedFile,
+) -> String {
+    let epoch = after_served.epoch.expect("diff 渲染前必须已有快照纪元");
+    let tag = after_served.serve(epoch, after_lines, &diff_windows(hunks));
 
     let mut output = format!("[{}#{}]", path.display(), tag_text(tag));
     let mut previous_end: Option<u32> = None;

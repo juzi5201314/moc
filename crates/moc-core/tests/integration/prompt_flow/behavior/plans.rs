@@ -519,6 +519,18 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                             "plan",
                             json!({"tag": tag, "edits": {"replace": [{"from": from, "to": to, "text": "3. 细化后的第三步\n4. 第四步"}]}}),
                         ),
+                    ])
+                }
+                // 不再读取，直接拿新草稿的 tag 复核刚写入的行。
+                8 => {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let tag = tag_in(&result_text(&body, "seed_draft"));
+                    support::tool_stream(vec![
+                        (
+                            "reuse_seed",
+                            "plan",
+                            json!({"tag": tag, "edits": {"replace": [{"from": 5, "to": 5, "text": "3. 细化后的第三步"}]}}),
+                        ),
                         ("exit_seed", "exit_plan", json!({})),
                     ])
                 }
@@ -627,6 +639,33 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
         "# 方案\n1. 第一步\n2. 第二步\n2a. 新增的第二步\n3. 细化后的第三步\n4. 第四步\n";
     assert_eq!(v2.markdown, expected_v2);
     assert_eq!(v2.title, v1.title);
+    let reused = after
+        .entries
+        .iter()
+        .flat_map(|entry| entry.message.tool_results())
+        .find(|result| result.tool_call_id == "reuse_seed")
+        .unwrap();
+    assert!(
+        !reused.is_error && reused.content == "No changes made.",
+        "{}",
+        reused.content
+    );
+    for (id, plan) in [("patch_draft", &v1), ("seed_draft", &v2)] {
+        let result = after
+            .entries
+            .iter()
+            .flat_map(|entry| entry.message.tool_results())
+            .find(|result| result.tool_call_id == id)
+            .expect("修订的工具结果");
+        let lines: Vec<_> = plan.markdown.lines().map(str::to_owned).collect();
+        let tag = moc_core::hashline::tag_text(moc_core::hashline::tag_of(
+            moc_core::hashline::content_hash(&lines),
+        ));
+        assert_eq!(
+            result.content.lines().next().unwrap(),
+            format!("[{}#{tag}]", plan.path)
+        );
+    }
     assert_eq!(
         std::fs::read_to_string(plans_dir(&after).join(format!("{}.md", v2.plan_id)))
             .expect("v2 计划文件"),

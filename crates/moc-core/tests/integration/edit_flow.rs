@@ -140,6 +140,10 @@ async fn rejected_sparse_edit_can_retry_from_complete_feedback() {
         .find(|result| result.tool_call_id == "rejected")
         .unwrap();
     assert!(rejected.is_error && rejected.content.contains("E_UNSEEN"));
+    assert!(!rejected.content.contains("read it first"));
+    assert!(rejected.content.contains("retry with this tag"));
+    assert!(rejected.content.contains("508│line 508"));
+    assert!(!rejected.content.contains("200│line 200"));
     let retried = results
         .iter()
         .find(|result| result.tool_call_id == "retried")

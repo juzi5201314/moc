@@ -7,14 +7,15 @@
 
 use futures_util::future::BoxFuture;
 use moc_llm::ToolDef;
-use moc_protocol::{PlanInfo, PlanStatus, SessionUpdate, ToolDiff};
+use moc_protocol::{PlanInfo, PlanStatus, SessionUpdate};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::edit::{bad_payload_error, edits_schema, error_outcome};
+use super::edit::{bad_payload_error, edits_schema, error_outcome, redirect_output};
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
 use crate::hashline::apply::{
-    EditBatch, EditError, EditOp, EditRequest, apply_edit, encode_file, plan_edit,
+    EditBatch, EditError, EditOp, EditOutput, EditRequest, apply_edit, diff_windows, encode_file,
+    plan_edit,
 };
 use crate::session::entries::EntryPayload;
 
@@ -33,7 +34,7 @@ struct PlanArgs {
 fn parse_plan_args(args: Value) -> Result<PlanArgs, ToolError> {
     // 仅在调用方实际传入 `edits` 时附带 edits 写法速查，避免写 markdown 报错时产生误导。
     let has_edits = args.get("edits").is_some_and(|v| !v.is_null());
-    serde_json::from_value(args).map_err(|error| {
+    serde_path_to_error::deserialize(args).map_err(|error| {
         if has_edits {
             bad_payload_error(error)
         } else {
@@ -50,7 +51,7 @@ impl Tool for PlanTool {
     }
 
     fn description(&self) -> &'static str {
-        "Save or refine the plan draft: pass markdown (title required first time) to write/overwrite, or tag+edits (from read) to patch the working draft or last reviewed plan. Submit via exit_plan."
+        "Save or refine the plan draft: pass markdown (title required first time) to write/overwrite, or tag+edits from read or plan to patch the draft or last reviewed plan. Submit via exit_plan."
     }
 
     fn tier(&self) -> Tier {
@@ -68,7 +69,7 @@ impl Tool for PlanTool {
                 serde_json::json!({
                     "title": {"type":"string","description":"Required for first draft; optional afterwards."},
                     "markdown": {"type":"string","description":"Full plan text (mutually exclusive with edits)."},
-                    "tag": {"type":"string","description":"4-hex tag from latest read of [local://<id>.md#TAG] (required with edits)."},
+                    "tag": {"type":"string","description":"4-hex tag from [local://<id>.md#TAG] in read or plan output (required with edits)."},
                     "edits": edits_schema("Line-number edits like edit tool (provide at least one of replace, insert, or delete; mutually exclusive with markdown)."),
                 }),
                 &[],
@@ -262,7 +263,14 @@ async fn apply_edits(
             {
                 Ok(output) => output,
                 Err(EditError::Tool(content)) => {
-                    return Ok(error_outcome(ctx, &request, &base_path, None, content));
+                    return Ok(error_outcome(
+                        ctx,
+                        &request,
+                        &base_path,
+                        None,
+                        Some(&draft.path),
+                        content,
+                    ));
                 }
                 Err(error) => return Err(ToolError::new("E_PLAN_WRITE", error.to_string())),
             };
@@ -286,19 +294,21 @@ async fn apply_edits(
                 )
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
-            let mut outcome = ToolOutcome::success(format!(
-                "{}\n\nPlan draft {} saved at {}.",
-                output.content, plan.plan_id, plan.path
-            ));
-            outcome.diff = redirect_diff_path(output.diff, &plan.path);
-            Ok(outcome)
+            Ok(saved_draft(output, &base_path, &plan))
         }
         EditTarget::Seed(base) => {
             let edit_plan = match plan_edit(&ctx.cwd, &request, &served, None, max_edits, max_bytes)
             {
                 Ok(edit_plan) => edit_plan,
                 Err(EditError::Tool(content)) => {
-                    return Ok(error_outcome(ctx, &request, &base_path, None, content));
+                    return Ok(error_outcome(
+                        ctx,
+                        &request,
+                        &base_path,
+                        None,
+                        Some(&base.path),
+                        content,
+                    ));
                 }
                 Err(error) => return Err(ToolError::new("E_PLAN_READ", error.to_string())),
             };
@@ -315,11 +325,23 @@ async fn apply_edits(
             tokio::fs::write(&path, &bytes)
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
-            let path_text = format!("local://{plan_id}.md");
+            // 新草稿建立独立快照：只授权新 diff 显示的行，不继承冻结底版的旧 tag。
+            let metadata = tokio::fs::metadata(&path)
+                .await
+                .map_err(|error| ToolError::new("E_PLAN_READ", error.to_string()))?;
+            let epoch = crate::hashline::SnapshotId::from_metadata_and_bytes(&metadata, &bytes);
+            ctx.anchors.record_page(
+                crate::tools::normalized(&path),
+                epoch,
+                edit_plan.lines.len(),
+                || crate::hashline::content_hash(&edit_plan.lines),
+                &diff_windows(&edit_plan.diff.files[0].hunks),
+                None,
+            );
             let plan = PlanInfo {
                 plan_id: plan_id.clone(),
                 title: title.unwrap_or(base.title),
-                path: path_text.clone(),
+                path: format!("local://{plan_id}.md"),
                 markdown: String::from_utf8_lossy(&bytes).into_owned(),
                 status: PlanStatus::Draft,
                 version: 0,
@@ -334,12 +356,14 @@ async fn apply_edits(
                 )
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
-            let mut outcome = ToolOutcome::success(format!(
-                "{}\n\nSaved as plan draft {plan_id} at {path_text}; read it for line numbers before further edits, then call exit_plan to submit.",
-                edit_plan.output
-            ));
-            outcome.diff = redirect_diff_path(Some(edit_plan.diff), &path_text);
-            Ok(outcome)
+            Ok(saved_draft(
+                EditOutput {
+                    content: edit_plan.output,
+                    diff: Some(edit_plan.diff),
+                },
+                &base_path,
+                &plan,
+            ))
         }
     }
 }
@@ -356,14 +380,18 @@ fn observe_noop(ctx: &ToolCtx, payload: String, changed: bool) -> Result<(), Too
     Ok(())
 }
 
-/// 计划 diff 的文件路径统一显示为 `local://` URI，与计划身份的呈现一致。
-fn redirect_diff_path(diff: Option<ToolDiff>, uri: &str) -> Option<ToolDiff> {
-    diff.map(|mut diff| {
-        for file in &mut diff.files {
-            file.path = uri.to_owned();
-        }
-        diff
-    })
+fn saved_draft(
+    mut output: EditOutput,
+    base_path: &std::path::Path,
+    plan: &PlanInfo,
+) -> ToolOutcome {
+    redirect_output(&mut output, base_path, &plan.path);
+    let mut outcome = ToolOutcome::success(format!(
+        "{}\n\nPlan draft {} saved at {}. Use the shown lines for further edits or call exit_plan to submit.",
+        output.content, plan.plan_id, plan.path
+    ));
+    outcome.diff = output.diff;
+    outcome
 }
 
 pub struct ExitPlanTool;

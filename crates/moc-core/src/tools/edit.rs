@@ -51,7 +51,7 @@ struct EditArgs {
 
 /// 把参数解析成单文件编辑请求；授权预览和执行都用它。
 pub(crate) fn parse_requests(args: Value) -> Result<EditRequest, ToolError> {
-    let args: EditArgs = serde_json::from_value(args).map_err(bad_payload_error)?;
+    let args: EditArgs = serde_path_to_error::deserialize(args).map_err(bad_payload_error)?;
     let edits = match args.edits {
         Some(batch) => batch.into_ops().map_err(bad_payload_error)?,
         None => Vec::new(),
@@ -246,7 +246,7 @@ fn edit_schema() -> Value {
                 "properties": {
                     "from": {"type":"integer","minimum":1,"description":"First source line to move, inclusive; refers to `tag`."},
                     "to": {"type":"integer","minimum":1,"description":"Last source line to move, inclusive; refers to `tag`."},
-                    "target_path": {"type":"string","description":"Destination file; it must have been read in this session."},
+                    "target_path": {"type":"string","description":"A different file, already read in this session. For moves within one file, use delete and insert."},
                     "target_tag": {"type":"string","description":"4-hex tag from the latest read or edit output of the destination."},
                     "after": {"type":"integer","minimum":0,"description":"Destination line to insert after; 0 inserts at the top; omit to append at the end."}
                 },
@@ -263,6 +263,17 @@ fn rewrite_diff_path(diff: &mut moc_protocol::ToolDiff, physical: &std::path::Pa
     for file in &mut diff.files {
         if file.path == raw {
             file.path = uri.to_owned();
+        }
+    }
+}
+
+/// 资源 URI 只替换标题，不改动恰好包含本机路径的正文。
+pub(crate) fn redirect_output(output: &mut EditOutput, path: &std::path::Path, uri: &str) {
+    if let Some(diff) = &mut output.diff {
+        rewrite_diff_path(diff, path, uri);
+        let header = format!("[{}#", path.display());
+        if output.content.starts_with(&header) {
+            output.content.replace_range(1..header.len() - 1, uri);
         }
     }
 }
@@ -295,8 +306,7 @@ async fn apply_one(
                 (path, None)
             }
         };
-    let physical_display = source_path.to_string_lossy().into_owned();
-    request.path = physical_display.clone();
+    request.path = source_path.to_string_lossy().into_owned();
     let target_path = request
         .move_lines
         .as_ref()
@@ -328,23 +338,18 @@ async fn apply_one(
     {
         Ok(mut output) => {
             if let Some(uri) = &display_uri {
-                output.content = output.content.replace(&physical_display, uri);
-                if let Some(diff) = output.diff.as_mut() {
-                    rewrite_diff_path(diff, &source_path, uri);
-                }
+                redirect_output(&mut output, &source_path, uri);
             }
             Ok(Ok(output))
         }
-        Err(EditError::Tool(content)) => {
-            let mut outcome =
-                error_outcome(ctx, &request, &source_path, target_path.as_deref(), content);
-            if let Some(uri) = &display_uri
-                && let super::ToolOutput::Verbatim(text) = &mut outcome.content
-            {
-                *text = text.replace(&physical_display, uri);
-            }
-            Ok(Err(outcome))
-        }
+        Err(EditError::Tool(content)) => Ok(Err(error_outcome(
+            ctx,
+            &request,
+            &source_path,
+            target_path.as_deref(),
+            display_uri.as_deref(),
+            content,
+        ))),
         Err(error) => Err(ToolError::new("E_ACCESS", error.to_string())),
     }
 }
@@ -357,16 +362,31 @@ pub(crate) fn error_outcome(
     request: &EditRequest,
     source_path: &std::path::Path,
     target_path: Option<&std::path::Path>,
+    display_uri: Option<&str>,
     mut content: String,
 ) -> ToolOutcome {
+    if let Some(uri) = display_uri {
+        content = content.replace(&*source_path.to_string_lossy(), uri);
+    }
     let error_code = content
         .split_once(']')
         .and_then(|(prefix, _)| prefix.strip_prefix('['))
         .filter(|code| code.starts_with("E_"))
         .unwrap_or("E_TOOL")
         .to_owned();
-    if FEEDBACK_ERRORS.contains(&error_code.as_str()) {
-        append_current_lines(ctx, request, source_path, target_path, &mut content);
+    if FEEDBACK_ERRORS.contains(&error_code.as_str())
+        && (!request.edits.is_empty() || request.move_lines.is_some())
+        && request.edits.len() <= ctx.config.tools.edit.max_edits
+    {
+        append_current_lines(
+            ctx,
+            request,
+            source_path,
+            target_path,
+            display_uri,
+            error_code == "E_UNSEEN",
+            &mut content,
+        );
     }
     ToolOutcome {
         // 回显已在行数与字节预算内裁切，不能再截断已登记为可编辑的正文。
@@ -390,6 +410,8 @@ fn append_current_lines(
     request: &EditRequest,
     source_path: &std::path::Path,
     target_path: Option<&std::path::Path>,
+    display_uri: Option<&str>,
+    unseen: bool,
     content: &mut String,
 ) {
     let mut files = vec![(source_path, request.tag.as_str(), source_hints(request))];
@@ -400,12 +422,10 @@ fn append_current_lines(
     let mut body_budget =
         super::output::budget(&ctx.config.tools.output).saturating_sub(content.len());
     for (path, tag, hints) in files {
+        let display =
+            display_uri.map_or_else(|| path.to_string_lossy(), std::borrow::Cow::Borrowed);
         let Ok(snapshot) = crate::hashline::served::read_snapshot(path, max_bytes) else {
-            let _ = write!(
-                content,
-                "\n\nCould not re-read {}; read it again.",
-                path.display()
-            );
+            let _ = write!(content, "\n\nCould not re-read {display}; read it again.");
             continue;
         };
         let len = snapshot.lines.len();
@@ -423,7 +443,7 @@ fn append_current_lines(
                 .unwrap_or(position)
                 .min(len.saturating_sub(1))
         };
-        let ranges: Vec<_> = hints
+        let mut ranges: Vec<_> = hints
             .iter()
             .map(|range| {
                 let start = map_position(range.start);
@@ -431,30 +451,37 @@ fn append_current_lines(
                 start.min(end)..start.max(end).saturating_add(1).min(len)
             })
             .collect();
-        let requested = feedback_windows(&ranges, len, FEEDBACK_MAX_LINES);
-        let mut windows: Vec<std::ops::Range<usize>> = Vec::new();
-        for position in requested.into_iter().flatten() {
-            let bytes = snapshot.lines[position].len();
-            // 行号、换行及分段符预留固定上界；长行或预算之外的行不登记。
-            let cost = bytes.saturating_add(24);
-            if bytes > ctx.config.tools.read.line_max_bytes || cost > body_budget {
+        // 未读错误只补本版本还缺的部分，避免已读操作挤掉真正失败的锚点。
+        if unseen && let Some((served, _)) = version {
+            ranges.retain_mut(|range| {
+                let Some(first) = range.clone().find(|&line| !served.is_seen(line)) else {
+                    return false;
+                };
+                range.start = first;
+                range.end = range
+                    .clone()
+                    .rfind(|&line| !served.is_seen(line))
+                    .expect("首行尚未展示")
+                    + 1;
+                true
+            });
+            if ranges.is_empty() {
                 continue;
             }
-            body_budget -= cost;
-            match windows.last_mut() {
-                Some(last) if position == last.end => last.end += 1,
-                _ => windows.push(position..position + 1),
-            }
         }
+        let mut windows = fit_feedback_lines(
+            &snapshot.lines,
+            &ranges,
+            ctx.config.tools.read.line_max_bytes,
+            &mut body_budget,
+        );
         let current = ctx
             .anchors
             .record_served(path.to_path_buf(), &snapshot, &windows);
-        let _ = write!(
-            content,
-            "\n\nCurrent [{}#{}] (these lines are now shown and editable):",
-            path.display(),
-            tag_text(current)
-        );
+        let _ = write!(content, "\n\nCurrent [{display}#{}]", tag_text(current));
+        if !windows.is_empty() {
+            content.push_str(" (shown lines are editable):");
+        }
         if len == 0 {
             content.push_str("\n(empty file)");
         }
@@ -467,6 +494,9 @@ fn append_current_lines(
                 content.push_str(&numbered_line(position + 1, &snapshot.lines[position]));
             }
         }
+        // 展示顺序以失败位置为先，计算缺口时仍需按文件坐标遍历。
+        windows.sort_unstable_by_key(|range| range.start);
+        let before_missing = content.len();
         for range in ranges {
             let mut start = range.start;
             for shown in &windows {
@@ -474,13 +504,16 @@ fn append_current_lines(
                     continue;
                 }
                 if shown.start > start {
-                    append_missing_range(content, path, start..shown.start);
+                    append_missing_range(content, &display, start..shown.start);
                 }
                 start = start.max(shown.end).min(range.end);
             }
             if start < range.end {
-                append_missing_range(content, path, start..range.end);
+                append_missing_range(content, &display, start..range.end);
             }
+        }
+        if before_missing == content.len() && !windows.is_empty() {
+            content.push_str("\nReview these lines and retry with this tag.");
         }
     }
 }
@@ -510,30 +543,63 @@ fn target_hints(movement: &MoveRequest) -> Vec<std::ops::Range<usize>> {
     vec![after.saturating_sub(1)..after.max(1)]
 }
 
-fn append_missing_range(
-    content: &mut String,
-    path: &std::path::Path,
-    range: std::ops::Range<usize>,
-) {
+fn append_missing_range(content: &mut String, path: &str, range: std::ops::Range<usize>) {
     let _ = write!(
         content,
-        "\nRead omitted range before retrying: path={}, offset={}, limit={}.",
-        path.display(),
+        "\nRead omitted range before retrying: path={path}, offset={}, limit={}.",
         range.start + 1,
         range.len()
     );
 }
 
+/// 行数预算先限定候选规模；字节预算紧张时，失败锚点和操作正文优先于上下文。
+fn fit_feedback_lines(
+    lines: &[String],
+    ranges: &[std::ops::Range<usize>],
+    max_line_bytes: usize,
+    budget: &mut usize,
+) -> Vec<std::ops::Range<usize>> {
+    debug_assert!(!ranges.is_empty(), "回显至少需要一个操作区间");
+    let focus = ranges[0].start;
+    let mut positions: Vec<_> = feedback_windows(ranges, lines.len(), FEEDBACK_MAX_LINES)
+        .into_iter()
+        .flatten()
+        .filter(|&i| lines[i].len() <= max_line_bytes)
+        .collect();
+    // 每行另预留行号、换行与分段符的空间。不完整的行不能登记。
+    let cost = |i: usize| lines[i].len() + 24;
+    if positions.iter().map(|&i| cost(i)).sum::<usize>() > *budget {
+        positions.sort_by_key(|i| (*i != focus, !ranges.iter().any(|r| r.contains(i))));
+    }
+    positions.retain(|&i| {
+        if cost(i) > *budget {
+            return false;
+        }
+        *budget -= cost(i);
+        true
+    });
+    // 按文件坐标合并，再把失败锚点所在分组移至最前。
+    positions.sort_unstable();
+    let mut windows: Vec<std::ops::Range<usize>> = Vec::new();
+    for i in positions {
+        match windows.last_mut() {
+            Some(last) if i == last.end => last.end += 1,
+            _ => windows.push(i..i + 1),
+        }
+    }
+    if let Some(index) = windows.iter().position(|window| window.contains(&focus)) {
+        windows.rotate_left(index);
+    }
+    windows
+}
+
 /// 先保证操作区间完整，再用余量补上下文；无法容纳的部分由调用方明确列出。
-#[allow(clippy::single_range_in_vec_init)]
 fn feedback_windows(
     ranges: &[std::ops::Range<usize>],
     len: usize,
     max_lines: usize,
 ) -> Vec<std::ops::Range<usize>> {
-    if ranges.is_empty() {
-        return vec![0..len.min(max_lines)];
-    }
+    debug_assert!(!ranges.is_empty(), "回显至少需要一个操作区间");
     let merge = |padding: usize| {
         let mut sorted: Vec<_> = ranges
             .iter()
@@ -552,13 +618,17 @@ fn feedback_windows(
         windows
     };
     let mut windows = merge(3);
-    let first = windows[0].start;
-    let last = windows[windows.len() - 1].end;
-    if last - first <= max_lines {
-        return vec![first..last];
-    }
+
     if windows.iter().map(std::ops::Range::len).sum::<usize>() > max_lines {
         windows = merge(0);
+    }
+    // 首个需要补读的操作可能在文件末尾，不能把行数预算先花在更靠前的操作上。
+    let focus = ranges[0].start;
+    if let Some(index) = windows.iter().position(|window| window.contains(&focus)) {
+        windows.rotate_left(index);
+        if windows[0].len() > max_lines {
+            windows[0].start = windows[0].start.max(focus.saturating_sub(3));
+        }
     }
     let mut budget = max_lines;
     windows
@@ -665,6 +735,11 @@ mod tests {
                 error.message
             );
         }
+        let error = parse_requests(serde_json::json!({
+            "path":"f", "tag":"0000", "edits":{"replace":[{"item":{"from":1,"to":1,"text":"x"}}]}
+        }))
+        .expect_err("不能忽略非标准的 item 包装");
+        assert!(error.message.contains("edits.replace[0].item"), "{error}");
     }
 
     #[test]
@@ -679,6 +754,16 @@ mod tests {
 
     #[test]
     fn feedback_keeps_each_sparse_edit_range_complete() {
+        assert_eq!(
+            feedback_windows(&[9..10, 149..150], 600, FEEDBACK_MAX_LINES),
+            [6..13, 146..153],
+            "不能用无关行填满两个相距较远的插入点之间的空隙"
+        );
+        let lines = vec!["x".to_owned(); 160];
+        let mut budget = 25;
+        let shown = fit_feedback_lines(&lines, &[149..150, 9..10], 1024, &mut budget);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0], 149..150, "字节只够一行时必须保留失败锚点");
         let ranges = [54..55, 126..127, 478..480, 482..483, 487..493, 507..519];
         let windows = feedback_windows(&ranges, 600, FEEDBACK_MAX_LINES);
         assert!(windows.iter().map(std::ops::Range::len).sum::<usize>() <= FEEDBACK_MAX_LINES);
