@@ -568,12 +568,24 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
                     "truncated_exec",
                     "execute",
                     json!({
-                        "description": "读取两个文件并触发输出截断",
-                        "code": "const a = await tools.read({path:'kept.txt'}); const b = await tools.read({path:'fresh.txt'}); return a.content + '\\n' + 'X'.repeat(1200) + '\\n' + b.content;"
+                        "description": "并行读取并截断中间两页，保留首尾的完整文件",
+                        "code": "const [a,b,c,d] = await Promise.all([tools.read({path:'kept.txt'}),tools.read({path:'fresh.txt'}),tools.read({path:'head.txt'}),tools.grep({path:'tail.txt',pattern:'fresh'})]); return [c.content, 'X'.repeat(600), a.content, b.content, 'X'.repeat(600), d.content].join('\\n');"
                     }),
                 )]),
                 2 => support::text_stream("第一轮结束"),
                 3 => support::tool_stream(vec![
+                    (
+                        "edit_visible_head",
+                        "edit",
+                        json!({"path":"head.txt", "tag":fresh_for_mock,
+                            "edits":{"replace":[{"from":1,"to":1,"text":"head"}]}}),
+                    ),
+                    (
+                        "edit_visible_tail",
+                        "edit",
+                        json!({"path":"tail.txt", "tag":fresh_for_mock,
+                            "edits":{"replace":[{"from":2,"to":2,"text":"tail"}]}}),
+                    ),
                     (
                         "edit_fresh_revoked",
                         "edit",
@@ -622,6 +634,13 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
         format!("{}\n", fresh_lines.join("\n")),
     )
     .unwrap();
+    for name in ["head.txt", "tail.txt"] {
+        std::fs::write(
+            harness.root.path().join("work").join(name),
+            format!("{}\n", fresh_lines.join("\n")),
+        )
+        .unwrap();
+    }
 
     let session = harness.session(SessionEngine::Standard).await;
     harness.prompt(&session, "先直读再触发 execute 截断").await;
@@ -636,8 +655,9 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
     assert!(!exec_result.is_error, "{}", exec_result.content);
     assert!(
         exec_result.content.contains(
-            "[Output truncated; edit anchors from reads/greps in this execute call were revoked."
-        ),
+            "[Output truncated; edit anchors for omitted or partial results were revoked."
+        ) && exec_result.content.contains("head.txt#")
+            && exec_result.content.contains("tail.txt#"),
         "{}",
         exec_result.content
     );
@@ -658,6 +678,17 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
         .iter()
         .flat_map(|entry| entry.message.tool_results())
         .collect();
+    for id in ["edit_visible_head", "edit_visible_tail"] {
+        let result = results
+            .iter()
+            .find(|result| result.tool_call_id == id)
+            .unwrap();
+        assert!(
+            !result.is_error,
+            "完整展示的读取与搜索结果仍应可编辑：{}",
+            result.content
+        );
+    }
     let fresh_edit = results
         .iter()
         .find(|result| result.tool_call_id == "edit_fresh_revoked")

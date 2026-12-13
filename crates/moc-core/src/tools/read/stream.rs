@@ -1,6 +1,6 @@
 //! 普通页只保留展示窗口；行定位符绑定文件纪元、行号与原始字节区间。
 use super::{ReadArgs, map_read_error, page_cap, page_start, partial};
-use crate::hashline::{SnapshotId, tag_text};
+use crate::hashline::SnapshotId;
 use crate::tools::{ToolCtx, ToolError, ToolOutcome, ToolOutput};
 use std::fs::{File, Metadata};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -315,7 +315,7 @@ pub(super) fn page(
     }
     ctx.guard.charge_read(path, output.len(), config)?;
     if anchored {
-        let tag = ctx.anchors.record_page(
+        ctx.anchors.record_page(
             path.to_owned(),
             SnapshotId {
                 content_hash: raw_hash,
@@ -324,8 +324,8 @@ pub(super) fn page(
             total,
             || digest.digest(),
             &windows,
+            Some((&mut output, display.len() + 2)),
         );
-        output.replace_range(display.len() + 2..display.len() + 6, &tag_text(tag));
     } else {
         ctx.anchors.invalidate(path);
     }

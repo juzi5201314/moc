@@ -489,6 +489,9 @@ function summarizeWarningNotice(raw: string): string {
   if (bytesOmitted) {
     return t("tw.output_omitted", { size: formatBytes(Number(bytesOmitted[1])) });
   }
+  if (line.startsWith("[Output truncated; edit anchors for omitted or partial results")) {
+    return t("tw.anchors_partial");
+  }
   if (line.startsWith("[Output truncated; edit anchors ")) return t("tw.anchors_revoked");
 
   // 兜底清洗：去掉外层括号与发给模型的续读参数尾巴，防止未来新增通知泄露原生指令。

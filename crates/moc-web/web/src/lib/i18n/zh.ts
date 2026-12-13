@@ -454,6 +454,7 @@ export const zh = {
   "tw.write_no_undo": "原文件超过撤销缓存上限，无法通过 /undo 恢复",
   "tw.output_omitted": "输出过长，已省略约 {size}（完整内容已归档）",
   "tw.anchors_revoked": "输出过长已截断，本次调用的编辑锚点已失效",
+  "tw.anchors_partial": "输出过长已截断，只有未完整展示的结果需要重新读取",
 
   // ---------- 转写模型（transcript-model.ts，工作区全英文） ----------
   "tm.tool": "Tool",

@@ -7,6 +7,9 @@ use std::sync::Arc;
 use parking_lot::{Mutex, RwLock};
 
 use crate::hashline::{content_hash, tag_of};
+use delivery::SavedFile;
+
+mod delivery;
 mod persistence;
 
 /// 文件元数据及原始内容组成的快照纪元；任一变化都会使 served 记录失效。
@@ -320,7 +323,7 @@ pub struct AnchorStore {
     noop: Mutex<Option<(String, usize)>>,
     /// `execute` 执行期间记录被触碰路径的原有状态，供输出截断时精确回滚。
     /// 锁序：`files` → `rollback` → `dirty` → `removed`，避免与其它写入路径死锁。
-    rollback: Mutex<Option<HashMap<PathBuf, Option<ServedFile>>>>,
+    rollback: Mutex<Option<HashMap<PathBuf, SavedFile>>>,
     dirty: Mutex<HashSet<PathBuf>>,
     removed: Mutex<HashSet<PathBuf>>,
     restored: tokio::sync::OnceCell<PathBuf>,
@@ -338,7 +341,13 @@ impl AnchorRollbackGuard<'_> {
     /// 返回受影响的路径数量。
     pub fn rollback(mut self) -> usize {
         self.active = false;
-        self.store.rollback_scope()
+        self.store.rollback_scope(&[])
+    }
+
+    /// 只保留完整出现在预览头部或尾部的读取页和搜索分组。
+    pub(crate) fn retain_visible(mut self, head: &str, tail: &str) -> usize {
+        self.active = false;
+        self.store.rollback_scope(&[head, tail])
     }
 }
 
@@ -425,7 +434,7 @@ impl AnchorStore {
         }
     }
 
-    fn rollback_scope(&self) -> usize {
+    fn rollback_scope(&self, visible: &[&str]) -> usize {
         let mut files = self.files.write();
         let Some(saved) = self.rollback.lock().take() else {
             return 0;
@@ -435,8 +444,35 @@ impl AnchorStore {
         }
         let mut dirty = self.dirty.lock();
         let mut removed = self.removed.lock();
-        let count = saved.len();
-        for (path, previous) in saved {
+        let mut count = 0;
+        // 原有路径和本次可见的新路径相加也不能突破会话上限。
+        let original_count = files.len() - saved.keys().filter(|p| files.contains_key(*p)).count()
+            + saved
+                .values()
+                .filter(|entry| entry.before.is_some())
+                .count();
+        let mut available = MAX_FILES.saturating_sub(original_count);
+        for (path, entry) in saved {
+            let previous = if !visible.is_empty()
+                && (entry.before.is_some() || available > 0)
+                && let Some(current) = files.get(&path)
+            {
+                let fresh = entry.before.is_none();
+                let restored = entry.restore_visible(current, visible);
+                if fresh && restored.is_some() {
+                    available -= 1;
+                }
+                if restored
+                    .as_ref()
+                    .is_some_and(|file| file.epoch == current.epoch && file.seen == current.seen)
+                {
+                    continue;
+                }
+                restored
+            } else {
+                entry.before
+            };
+            count += 1;
             match previous {
                 Some(served) => {
                     files.insert(path.clone(), served);
@@ -454,14 +490,14 @@ impl AnchorStore {
     }
 
     fn capture_before_mutation(
-        rollback: &mut Option<HashMap<PathBuf, Option<ServedFile>>>,
+        rollback: &mut Option<HashMap<PathBuf, SavedFile>>,
         files: &HashMap<PathBuf, ServedFile>,
         path: &Path,
     ) {
         if let Some(saved) = rollback.as_mut() {
             saved
                 .entry(path.to_path_buf())
-                .or_insert_with(|| files.get(path).cloned());
+                .or_insert_with(|| SavedFile::new(files.get(path).cloned()));
         }
     }
 
@@ -482,6 +518,7 @@ impl AnchorStore {
             snapshot.lines.len(),
             || content_hash(&snapshot.lines),
             windows,
+            None,
         )
     }
 
@@ -493,6 +530,7 @@ impl AnchorStore {
         len: usize,
         digest: impl FnOnce() -> u64,
         windows: &[std::ops::Range<usize>],
+        display: Option<(&mut String, usize)>,
     ) -> u16 {
         let mut files = self.files.write();
         let mut rollback = self.rollback.lock();
@@ -510,6 +548,12 @@ impl AnchorStore {
             .entry(path.clone())
             .or_default()
             .serve_digest(epoch, len, digest, windows);
+        if let Some((text, offset)) = display {
+            text.replace_range(offset..offset + 4, &crate::hashline::tag_text(tag));
+            if let Some(saved) = rollback.as_mut().and_then(|scope| scope.get_mut(&path)) {
+                saved.track(epoch, windows, text);
+            }
+        }
         self.removed.lock().remove(&path);
         self.dirty.lock().insert(path);
         tag
@@ -553,7 +597,7 @@ impl AnchorStore {
             && let Some(entry) = saved.get_mut(path)
         {
             // 物理文件变化或超限导致的失效不可被回滚复活。
-            *entry = None;
+            *entry = SavedFile::new(None);
         }
         if let Some(served) = files.get_mut(path) {
             served.invalidate();
@@ -566,7 +610,7 @@ impl AnchorStore {
         let mut files = self.files.write();
         if let Some(saved) = self.rollback.lock().as_mut() {
             for entry in saved.values_mut() {
-                *entry = None;
+                *entry = SavedFile::new(None);
             }
         }
         let mut dirty = self.dirty.lock();
@@ -796,5 +840,33 @@ mod tests {
             store.served(&overwritten).is_none(),
             "作用域内失效的文件不得因回滚复活"
         );
+    }
+
+    #[test]
+    fn truncated_preview_only_restores_complete_pages_from_the_same_file() {
+        let store = AnchorStore::new();
+        let path = PathBuf::from("f");
+        let guard = store.begin_rollback_scope();
+        let page = |line: usize| {
+            let mut output = format!("[f#0000]\n{line}│text");
+            store.record_page(
+                path.clone(),
+                id(1),
+                2,
+                || 7,
+                std::slice::from_ref(&(line - 1..line)),
+                Some((&mut output, 3)),
+            );
+            output
+        };
+        let shown = serde_json::to_string(&page(1)).unwrap();
+        let partial = page(2);
+        assert_eq!(
+            guard.retain_visible(&shown, &partial[..partial.len() - 1]),
+            1
+        );
+        let served = store.served(&path).unwrap();
+        assert!(served.is_seen(0));
+        assert!(!served.is_seen(1), "相同 tag 的残缺页不能继承另一页的权限");
     }
 }

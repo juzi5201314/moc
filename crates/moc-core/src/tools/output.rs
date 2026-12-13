@@ -171,7 +171,7 @@ pub(crate) fn budget(config: &OutputConfig) -> usize {
     config.head_bytes.saturating_add(config.tail_bytes)
 }
 
-fn preview(text: &str, config: &OutputConfig, uri: &str) -> String {
+pub(crate) fn preview_parts<'a>(text: &'a str, config: &OutputConfig) -> (&'a str, &'a str) {
     let mut head_end = config.head_bytes.min(text.len());
     while !text.is_char_boundary(head_end) {
         head_end -= 1;
@@ -180,12 +180,12 @@ fn preview(text: &str, config: &OutputConfig, uri: &str) -> String {
     while !text.is_char_boundary(tail_start) {
         tail_start += 1;
     }
-    render_preview(
-        &text[..head_end],
-        &text[tail_start..],
-        tail_start - head_end,
-        uri,
-    )
+    (&text[..head_end], &text[tail_start..])
+}
+
+fn preview(text: &str, config: &OutputConfig, uri: &str) -> String {
+    let (head, tail) = preview_parts(text, config);
+    render_preview(head, tail, text.len() - head.len() - tail.len(), uri)
 }
 
 /// 整份读入、先清理再截断的终端日志上限（共享预算的倍数）：控制序列常占终端输出一半以上，

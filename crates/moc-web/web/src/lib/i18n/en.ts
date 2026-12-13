@@ -468,6 +468,7 @@ export const en: Record<MsgKey, string> = {
   "tw.write_no_undo": "Previous file exceeded undo budget; cannot restore via /undo",
   "tw.output_omitted": "Output truncated (~{size} omitted; full output archived)",
   "tw.anchors_revoked": "Output truncated; edit anchors from this call were revoked",
+  "tw.anchors_partial": "Output truncated; re-read only incomplete or omitted results",
 
   // ---------- transcript model ----------
   "tm.tool": "Tool",

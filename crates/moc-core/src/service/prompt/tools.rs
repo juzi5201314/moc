@@ -171,12 +171,17 @@ async fn commit_prepared(
         .await
         {
             Ok(prepared) => {
-                // execute 输出被预算截断时，中段可能裁掉了嵌套 read/grep 展示的行；
-                // 撤回本次 execute 新增的编辑锚点，保证未完整送达模型的行不可被编辑。
-                let revoked = if prepared.truncated {
-                    anchor_scope.map_or(0, crate::hashline::store::AnchorRollbackGuard::rollback)
-                } else {
-                    0
+                // JS 可以重排结果。仅按真正送达的两段原文核对整页，不能跨省略标记拼接。
+                let revoked = match (anchor_scope, prepared.truncated) {
+                    (Some(scope), true) => match &outcome.content {
+                        ToolOutput::Text(text) if outcome.structured_content.is_none() => {
+                            let (head, tail) =
+                                crate::tools::output::preview_parts(text, &ctx.config.tools.output);
+                            scope.retain_visible(head, tail)
+                        }
+                        _ => scope.rollback(),
+                    },
+                    _ => 0,
                 };
                 (prepared.content, revoked, prepared.display)
             }
@@ -201,7 +206,7 @@ async fn commit_prepared(
             ))
         })?;
         if outcome.error_code.as_deref() != Some("E_ARTIFACT") {
-            let note = "\n[Output truncated; edit anchors from reads/greps in this execute call were revoked. Re-read files directly before editing.]";
+            let note = "\n[Output truncated; edit anchors for omitted or partial results were revoked. Re-read only incomplete pages or file groups before editing.]";
             content.push_str(note);
             if let Some(display) = &mut display {
                 display.push_str(note);

@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::output::ToolOutput;
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
-use crate::hashline::{AnchorStore, FileSnapshot, SnapshotId, tag_text};
+use crate::hashline::{AnchorStore, FileSnapshot, SnapshotId, content_hash};
 use crate::resources::{ResourceBacking, ResourceRouter};
 
 #[derive(Clone, Deserialize)]
@@ -980,8 +980,14 @@ impl Search {
                 }
                 if let Some((path, snapshot)) = snapshot {
                     let windows = editable_windows(&rows, &snapshot);
-                    let tag = anchors.record_served(path, &snapshot, &windows);
-                    group.replace_range(relative.len() + 2..relative.len() + 6, &tag_text(tag));
+                    anchors.record_page(
+                        path,
+                        snapshot.epoch,
+                        snapshot.lines.len(),
+                        || content_hash(&snapshot.lines),
+                        &windows,
+                        Some((&mut group, relative.len() + 2)),
+                    );
                 }
                 for row in &rows {
                     if let Some((start, len, positions)) = &row.positions {
@@ -1383,7 +1389,7 @@ mod tests {
         let output = search.run(&anchors, 4096).unwrap().content;
         // 锚点按 walker 产出的规范化路径登记（macOS /var→/private/var）。
         let served = anchors.served(&path.canonicalize().unwrap()).unwrap();
-        let tag = tag_text(served.current_tag().unwrap());
+        let tag = crate::hashline::tag_text(served.current_tag().unwrap());
         assert!(output.contains(&format!("[a.txt#{tag}]")));
         assert!(served.is_seen(0) && served.is_seen(2));
         assert!(!served.is_seen(1));

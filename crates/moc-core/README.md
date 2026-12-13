@@ -119,6 +119,7 @@ TUI、Web 与行式 CLI 均支持：
 - `tools.job.max_running=4`：限制后台进程数量；`overflow="error"` 默认直接向模型返回超限错误，`"wait"` 等待空闲名额，可取消。前台命令不占后台名额。`bash` 的 `lifecycle="persistent"` 要求 `async=true` 且不能传 `timeout_secs`。待通知的后台任务保留到通知或 `job wait` 送达，之后与前台命令共用最近 16 条已结束记录；更早的输出可按日志 URI 读取。
 - `tools.report.enabled=false`：默认关闭；开启后在所有模式（Default/Ask/Plan）、子代理（含白名单角色）与 PTC 下向模型暴露 `report` 工具。报告经脱敏与精确指纹去重（完全相同的报告累加 `occurrences`）后由 core 后台单写任务异步落盘到 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`（按字段排序并以 zstd 压缩，仅本地留存）。
 - `tools.output`：所有工具（包括 MCP）共用首尾输出预算（各 20 KiB）和读写文件容量上限（100 MiB），超出预算的完整文本自动归档；工具本身的分页、搜索和专项限制仍在各自分组。
+- `execute` 的合并输出被截断时，按 `read` 页和 `grep` 文件分组核对首尾原文（含 JSON 字符串形式）。完整保留的结果仍可编辑；部分展示、省略或改写的结果不新增锚点。
 - `find` 与 `grep` 默认忽略隐藏项与 `.git/`：需要时显式传 `hidden=true`，两个工具语义一致。
 - `grep`：目录搜索默认每页 20 个文件、每文件 20 个匹配；单文件采用 `max_matches_total`（默认 200）作为匹配上限。`skip` 只跳过文件，`offset` 是单个文件或文档内的起始行（从 1 开始），不能用于目录。文件内部截断会给出具体路径和下一行，而不是错误地建议跳过整个文件；`structuredContent.next` 保存可覆盖到原查询的续读参数，`scan_incomplete=true` 表示扫描未完整完成，不能根据未命中断言不存在。文件内续读和下一页文件可能同时存在，需分别处理。
 - `read` 超长行不再建议交给 bash 或重写内部资源。占位通知附带行首只读预览和精确续读参数；用 `offset` 选行、`limit=1` 加通知中的 `byte_offset` 读取 UTF-8 安全片段，片段按共享输出预算切分；`structuredContent.text` 是原文片段，`next` 给出精确续读参数，末片为 `null`。片段及被省略行不登记为可编辑范围；普通完整本地行与计划锚点保持原语义。
