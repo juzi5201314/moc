@@ -76,6 +76,10 @@ impl TokenCounter {
         self.encoding.prefix_within_tokens(text, budget)
     }
 
+    pub fn suffix_within_tokens(self, text: &str, budget: u64) -> &str {
+        self.encoding.suffix_within_tokens(text, budget)
+    }
+
     pub fn message_tokens(self, message: &Message) -> u64 {
         message.content.with_parts(|parts| {
             MESSAGE_TOKEN_OVERHEAD
