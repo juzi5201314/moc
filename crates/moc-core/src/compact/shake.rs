@@ -256,7 +256,7 @@ fn artifact_path(text: &str) -> Option<&str> {
     (path.starts_with("artifact://") || path.starts_with('/')).then_some(path)
 }
 
-fn trim_text(text: &str, head: usize, tail: usize, path: &str) -> String {
+pub(super) fn trim_text(text: &str, head: usize, tail: usize, path: &str) -> String {
     let count = text.chars().count();
     if count <= head.saturating_add(tail) {
         return text.to_owned();

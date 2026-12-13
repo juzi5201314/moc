@@ -80,6 +80,7 @@ pub(super) async fn snapshot(
         text.push('\n');
     }
     let jobs = inner.runtime(&state.session.id).await.jobs.background();
+    text.push_str(&super::digest::receipts(state, &jobs));
     for job in jobs.into_iter().filter(|job| !job.status.is_terminal()) {
         writeln!(
             text,

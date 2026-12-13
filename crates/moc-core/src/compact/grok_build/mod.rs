@@ -1,4 +1,4 @@
-//! Grok Build 压缩管线：9 段摘要、整体替换历史，以及在触发阈值之前先摘要前缀（预火）。
+//! Grok Build 压缩管线：9 段摘要、整体替换历史，以及触发阈值之前的预火笔记。
 //!
 //! 与 moc 管线（[`super::soft`] + [`super::shake`]）的区别是不做本地修剪、
 //! 压缩后只留「最后用户查询 + 摘要载体 + 运行时提醒」。
@@ -10,16 +10,13 @@ pub(crate) mod reminder;
 
 use std::time::Duration;
 
-use crate::service::operation::OperationContext;
-use moc_llm::{Message, ToolDef};
+use moc_llm::Message;
 
 use crate::ResolvedModel;
-use crate::config::ResolvedConfig;
 use crate::error::CoreError;
-use crate::service::CoreInner;
 use crate::session::state::SessionState;
 
-use super::sample::{PromptSkeleton, Sampler};
+use super::sample::Sampler;
 use super::{CompactionBudget, record_compaction};
 
 /// 摘要请求最多尝试几次（含输出退化后的重试）。
@@ -45,80 +42,45 @@ fn retry_delay(model: &ResolvedModel) -> Duration {
         .min(cap)
 }
 
-pub(crate) struct GrokBuildContext<'a> {
-    pub inner: &'a CoreInner,
-    pub op: &'a OperationContext,
-    pub state: &'a SessionState,
-    pub config: &'a ResolvedConfig,
-    pub model: &'a ResolvedModel,
-    pub system: &'a [Message],
-    /// 指令消息开头的静态块数；摘要请求沿用主循环的缓存断点位置。
-    pub static_prefix: &'a [usize],
-    pub tools: &'a [ToolDef],
-    pub instructions: Option<&'a str>,
-    pub budget: CompactionBudget,
-}
-
 pub(crate) async fn compact(
-    input: GrokBuildContext<'_>,
+    input: super::SoftInput<'_>,
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
-    let GrokBuildContext {
-        inner,
+    let super::SoftInput {
+        sampler,
         op,
         state,
-        config,
-        model,
-        system,
-        static_prefix,
-        tools,
+        messages,
         instructions,
         budget,
+        ..
     } = input;
-    let cancel = op.cancel.clone();
-    let messages = super::replay::model_messages(state, None, Some(model));
+    let model = sampler.model;
+    let inner = sampler.inner;
+    let cancel = &op.cancel;
     if messages.is_empty() && state.summary.is_none() {
         return Err(CoreError::ContextOverflow(
             "no history is available to summarize".into(),
         ));
     }
     let prompt = prompt::build_summary_prompt(instructions);
-    let counter = super::TokenCounter::for_model(model);
-    let tool_tokens = counter.tools_tokens(tools);
-    let sampler = Sampler {
-        inner,
-        config,
-        session_id: &state.session.id,
-        model,
-        skeleton: PromptSkeleton {
-            system,
-            static_prefix,
-            tools,
-        },
-    };
-    // 系统提示和工具定义每次都要发送；它们自己就超窗时，换哪一档输入都没用。
-    if counter.messages_tokens(system).saturating_add(tool_tokens)
-        > fit::fitted_budget(model.context_window, tool_tokens)
-    {
-        return Err(CoreError::ContextOverflow(
-            "Grok Build compaction: system prompt and tools exceed the context window".into(),
-        ));
-    }
     let mut attempts = 0u32;
-    if let Some((note1, prefix_len)) = inner
+    let note = inner
         .runtime(&state.session.id)
         .await
         .grok_prefire
-        .take_for_pass2(&cancel, model, &messages)
-        .await
-    {
-        let mut pass2 = Vec::with_capacity(messages.len().saturating_sub(prefix_len) + 1);
-        pass2.push(Message::user_text(carrier_from_raw(&note1)));
-        pass2.extend_from_slice(&messages[prefix_len..]);
+        .take_for_pass2(cancel, model, messages)
+        .await;
+    if let Some((note1, _)) = note {
+        // 预火笔记是参考资料，不能取代主模型亲眼看到的原文。
+        let pass2_prompt = format!(
+            "{}\n\nTreat the preliminary note above as revisable. Later evidence wins.\n{prompt}",
+            carrier_from_raw(&note1)
+        );
         attempts += 1;
-        match sampler.sample(&cancel, &pass2, &prompt, None).await {
+        match sampler.sample(cancel, messages, &pass2_prompt, None).await {
             Ok(raw) if !prompt::is_degenerate_summary(&raw) => {
                 return finish(
-                    &sampler,
+                    sampler,
                     state,
                     instructions,
                     prompt::clean_summary(&raw),
@@ -141,16 +103,14 @@ pub(crate) async fn compact(
             ),
         }
     }
-    let mut stage = fit::initial_stage(system, &messages, tool_tokens, model.context_window);
+    let mut view = super::input::SummaryView::new(messages);
     // 预火第二遍、换档和退化重试共享本次压缩的三次采样预算。
     loop {
         attempts += 1;
-        let candidate =
-            fit::prepare_stage(stage, messages.clone(), model.context_window, tool_tokens);
-        match sampler.sample(&cancel, &candidate, &prompt, None).await {
+        match sampler.sample(cancel, &view.messages, &prompt, None).await {
             Ok(raw) if !prompt::is_degenerate_summary(&raw) => {
                 return finish(
-                    &sampler,
+                    sampler,
                     state,
                     instructions,
                     prompt::clean_summary(&raw),
@@ -180,22 +140,14 @@ pub(crate) async fn compact(
                     }
                     tracing::warn!(
                         session_id = %state.session.id,
-                        stage = ?stage,
+                        stage = ?view.stage,
                         %error,
                         "Grok Build 摘要输入超窗"
                     );
-                    match stage.next() {
-                        Some(next) => {
-                            stage = next;
-                            continue;
-                        }
-                        None => {
-                            return Err(CoreError::ContextOverflow(
-                                "Grok Build compaction: every input stage exceeded the context window"
-                                    .into(),
-                            ));
-                        }
+                    if view.reduce(state, model) {
+                        continue;
                     }
+                    return Err(error);
                 }
                 SampleFailure::Transient => {
                     tracing::warn!(
@@ -238,9 +190,11 @@ fn classify_failure(error: &CoreError) -> SampleFailure {
 
 fn classify_llm_failure(llm: &moc_llm::LlmError) -> SampleFailure {
     use moc_llm::ApiErrorKind;
+    if llm.is_capacity_error() {
+        return SampleFailure::Overflow;
+    }
     if let Some(kind) = llm.api_error().map(|api| api.kind) {
         return match kind {
-            ApiErrorKind::ContextLength | ApiErrorKind::RequestTooLarge => SampleFailure::Overflow,
             ApiErrorKind::RateLimit
             | ApiErrorKind::Overloaded
             | ApiErrorKind::ServerError

@@ -4,8 +4,8 @@
 use moc_llm::{ContentPart, Message, Role};
 use moc_protocol::CompactResult;
 
-use super::grok_build::{fit, reminder};
-use super::sample::{PromptSkeleton, Sampler};
+use super::grok_build::reminder;
+use super::input::SummaryView;
 use super::{Checkpoint, SoftInput, guard, message_tokens, replay};
 use crate::error::CoreError;
 use crate::session::state::SessionState;
@@ -159,18 +159,17 @@ pub(super) fn task_message(state: &SessionState, end: usize) -> Option<Message> 
 
 pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
     let SoftInput {
-        inner,
+        sampler,
         op,
         state,
-        config,
-        model,
-        system,
-        static_prefix,
-        tools,
+        messages,
         instructions,
         plan,
         budget,
     } = input;
+    let model = sampler.model;
+    let inner = sampler.inner;
+    let config = sampler.config;
     let visible_start = replay::visible_history_start(state);
     let visible = || replay::context_entries(state, visible_start..state.transcript.len());
     let history: Vec<_> = visible()
@@ -197,28 +196,13 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
         + task.as_ref().map_or(0, |msg| counter.message_tokens(msg))
         + reminder_tokens
         + counter.message_tokens(&carrier(""));
-    // 简报上限与模型窗口/恢复线同时约束；额外 256 tokens 留给归档指引。
-    let target = super::recovery_band(config, model.context_window).min(model.context_window);
-    let recap_budget = target.saturating_sub(base + 256).min(MAX_RECAP_TOKENS);
-    if recap_budget < 128 {
-        return Err(CoreError::ContextOverflow(
-            moc_i18n::t!("core.err.eocc_budget_full").into_owned(),
-        ));
-    }
+    // 恢复线用于引导简报长度，不能据此判定上游一定放不下输入。
+    let target = super::recovery_band(config, model.context_window);
+    let recap_budget = target
+        .saturating_sub(base + 256)
+        .clamp(128, MAX_RECAP_TOKENS);
     let output_tokens = model.max_output_tokens.min(8192);
-    let sampler = Sampler::new(
-        inner,
-        config,
-        &state.session.id,
-        model,
-        PromptSkeleton {
-            system,
-            static_prefix,
-            tools,
-        },
-    );
-    let prefix = replay::synthetic_messages(state, None);
-    let tool_tokens = counter.tools_tokens(tools);
+    let mut view = SummaryView::new(messages);
     let mut repair = None;
     for _ in 0..MAX_ATTEMPTS {
         let mut prompt = prompt(instructions, recap_budget, repair.as_ref());
@@ -227,35 +211,8 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
                 "\nPlan selected for execution; use this instead of an older plan:\n{plan}\n"
             ));
         }
-        let available = model
-            .context_window
-            .saturating_sub(u64::from(output_tokens))
-            .saturating_sub(tool_tokens)
-            .saturating_sub(counter.messages_tokens(system))
-            .saturating_sub(counter.message_tokens(&Message::user_text(&prompt)));
-        let mut messages = prefix.clone();
-        let complete = fit::truncate_incomplete_tail(history[..kept].to_vec());
-        if counter.messages_tokens(&messages) + counter.messages_tokens(&complete) <= available {
-            messages.extend(complete);
-        } else {
-            // 超窗时保住先前状态和原始任务，再拟合新增历史；不悄悄丢掉旧 checkpoint。
-            messages.extend(task.iter().cloned());
-            messages.push(Message::custom("Compaction input was reduced to fit the model window. Earlier observations may be omitted; do not infer that omitted work did not happen. Exact details remain in history://transcript."));
-            let fixed = counter.messages_tokens(&messages);
-            if fixed >= available {
-                return Err(CoreError::ContextOverflow(
-                    moc_i18n::t!("core.err.eocc_input_overflow").into_owned(),
-                ));
-            }
-            messages.extend(fit::fit_conversation_to_budget(complete, available - fixed));
-        }
-        if counter.messages_tokens(&messages) > available {
-            return Err(CoreError::ContextOverflow(
-                moc_i18n::t!("core.err.eocc_tool_group_overflow").into_owned(),
-            ));
-        }
-        let raw = sampler
-            .sample(&op.cancel, &messages, &prompt, Some(output_tokens))
+        let raw = view
+            .sample(sampler, state, &op.cancel, &prompt, output_tokens)
             .await?;
         match accept(&raw, recap_budget) {
             Ok(summary) => {
@@ -267,9 +224,9 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
                     + reminder
                         .as_ref()
                         .map_or(0, |text| counter.message_tokens(&Message::custom(text)));
-                if tokens_after > target {
+                if tokens_after > target && tokens_after >= budget.tokens_before {
                     return Err(CoreError::ContextOverflow(
-                        moc_i18n::t!("core.err.eocc_handoff_overflow").into_owned(),
+                        t!("core.err.eocc_handoff_overflow").into_owned(),
                     ));
                 }
                 return super::record_compaction(

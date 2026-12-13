@@ -427,7 +427,7 @@ fn prepare_inner(
         let encoded = codec::encode(cfg, original, stream)?;
         diagnostics.body_bytes = encoded.body.len();
         if encoded.body.len() > max_bytes {
-            return Err(LlmError::Encode(
+            return Err(LlmError::RequestTooLarge(
                 t!(
                     "llm.img.over_limit",
                     diagnostics = diagnostics.to_string(),
@@ -483,7 +483,7 @@ fn prepare_inner(
             let quantum = (cap / 8).max(4 * 1024).min(cap.max(1));
             let cap = (cap / quantum * quantum).max(1);
             cache.normalize(source, cap).map_err(|error| {
-                LlmError::Encode(
+                LlmError::RequestTooLarge(
                     t!(
                         "llm.img.budget_short",
                         count = diagnostics.images,
@@ -511,7 +511,7 @@ fn prepare_inner(
         });
     }
     if encoded.body.len() > max_bytes || diagnostics.image_bytes > MAX_REQUEST_IMAGE_BYTES {
-        return Err(LlmError::Encode(
+        return Err(LlmError::RequestTooLarge(
             t!(
                 "llm.img.over_limit",
                 diagnostics = diagnostics.to_string(),

@@ -62,10 +62,13 @@ impl<'a> Sampler<'a> {
             static_prefix,
             tools,
         } = self.skeleton;
+        // 只有未收齐结果的末组不能合法编码。它完整留在会话里，绝不发送孤立结果或伪造回执。
+        let messages = complete_groups(messages);
         let mut request_messages = Vec::with_capacity(system.len() + messages.len() + 1);
         request_messages.extend_from_slice(system);
         request_messages.extend_from_slice(messages);
-        request_messages.push(Message::user_text(prompt));
+        // 末尾追加宿主指令，不伪装成新的用户轮次，也不让协议把它合并到系统前缀。
+        request_messages.push(Message::custom(prompt));
         let mut request = crate::service::prompt::request::build_request(
             self.model,
             self.config,
@@ -81,8 +84,8 @@ impl<'a> Sampler<'a> {
         if let Some(limit) = max_output_tokens {
             request.max_output_tokens = Some(limit);
         }
-        let _permit = self.inner.provider_permit(self.model, cancel).await?;
-        // 摘要层统一负责换档和重试，避免供应商重试与三次预算相乘。
+        let permit = self.inner.provider_permit(self.model, cancel).await?;
+        // 换档和质量修复统一由摘要层计数，避免与供应商重试相乘。
         let mut llm = self.model.llm.clone();
         llm.retry.max_attempts = 1;
         let request_started = Instant::now();
@@ -102,7 +105,11 @@ impl<'a> Sampler<'a> {
                 }
             },
         };
+        drop(permit);
         let active_ms = u64::try_from(request_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(session = self.session_id, model = %self.model.selector,
+            input = response.usage.input_tokens, cached = response.usage.cached_input_tokens,
+            output = response.usage.output_tokens, active_ms, "摘要请求实际用量");
         crate::service::record_model_usage(
             self.inner,
             self.session_id,
@@ -127,4 +134,23 @@ impl<'a> Sampler<'a> {
         }
         Ok(response.message.text())
     }
+}
+
+fn complete_groups(messages: &[Message]) -> &[Message] {
+    let Some(owner) = messages
+        .iter()
+        .rposition(|m| !matches!(m.role, moc_llm::Role::Tool | moc_llm::Role::Custom))
+    else {
+        return messages;
+    };
+    if messages[owner].role == moc_llm::Role::Assistant
+        && messages[owner].content.tool_call_ids().count()
+            > messages[owner + 1..]
+                .iter()
+                .take_while(|m| m.role == moc_llm::Role::Tool)
+                .count()
+    {
+        return &messages[..owner];
+    }
+    messages
 }

@@ -23,6 +23,8 @@ pub(crate) use request::{RequestContext, redact_urls};
 pub enum LlmError {
     /// 构造请求失败：请求类型无法表达为该协议的线上格式（历史不完整、参数缺失等）。
     Encode(String),
+    /// 请求实际编码后超出字节硬限制，尚未发送；不同于协议不兼容等其它编码错误。
+    RequestTooLarge(String),
     /// 持续推理未获确认或已到期；重放同一请求无法修复。
     Persistent(String),
     /// 网络传输失败。
@@ -53,7 +55,9 @@ pub enum LlmError {
 impl fmt::Display for LlmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Encode(detail) => write!(f, "{}", t!("llm.err.encode", detail = detail)),
+            Self::Encode(detail) | Self::RequestTooLarge(detail) => {
+                write!(f, "{}", t!("llm.err.encode", detail = detail))
+            }
             Self::Persistent(detail) => f.write_str(detail),
             Self::Transport(error) => {
                 write!(f, "{}", t!("llm.err.transport", detail = error.message()))
@@ -108,6 +112,21 @@ impl From<crate::LoopViolation> for LlmError {
 }
 
 impl LlmError {
+    /// 只有实际字节超限或上游确认的容量拒绝，才值得缩小输入后重试。
+    pub fn is_capacity_error(&self) -> bool {
+        match self {
+            Self::RequestTooLarge(_) => true,
+            Self::Api(api) => {
+                api.status == Some(413)
+                    || matches!(
+                        api.kind,
+                        ApiErrorKind::ContextLength | ApiErrorKind::RequestTooLarge
+                    )
+            }
+            Self::RetriesExhausted { last, .. } => last.is_capacity_error(),
+            _ => false,
+        }
+    }
     /// 上游或传输失败是否值得重试；已经交付的流式内容须由调用方先撤销。
     /// 本地编码、循环保护和耗尽的预算不能靠原样重放恢复。
     pub fn is_retryable(&self) -> bool {
@@ -116,7 +135,7 @@ impl LlmError {
             LlmError::Api(err) => err.is_retryable(),
             LlmError::Decode { .. } | LlmError::Stream(_) => true,
             LlmError::RetriesExhausted { .. } | LlmError::Encode(_) | LlmError::Guard(_) => false,
-            LlmError::Persistent(_) => false,
+            LlmError::Persistent(_) | LlmError::RequestTooLarge(_) => false,
         }
     }
 
@@ -195,7 +214,9 @@ impl LlmError {
     /// 面向 UI 首行的单行简洁摘要（不含多行诊断与排查建议）。
     pub fn summary(&self) -> String {
         match self {
-            Self::Encode(detail) => t!("llm.err.encode", detail = first_line(detail)).into_owned(),
+            Self::Encode(detail) | Self::RequestTooLarge(detail) => {
+                t!("llm.err.encode", detail = first_line(detail)).into_owned()
+            }
             Self::Persistent(detail) => first_line(detail).to_owned(),
             Self::Transport(error) => {
                 t!("llm.err.transport", detail = first_line(error.message())).into_owned()

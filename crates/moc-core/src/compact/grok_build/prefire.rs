@@ -1,4 +1,4 @@
-//! Grok Build 的两遍压缩：在触发阈值之前先摘要前缀，真正压缩时只补尾部。
+//! Grok Build 预火：以当时的完整上下文生成参考笔记；正式压缩仍读取完整主请求。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,7 +14,7 @@ use crate::service::{CoreInner, SessionRuntime};
 use super::super::sample::{PromptSkeleton, Sampler};
 use super::prompt;
 
-/// 第一遍覆盖对话的权重比例。
+/// 仅预火请求实际超窗时，改用完整工具组边界上的历史前缀。
 pub(crate) const TWO_PASS_DEFAULT_SPLIT_FRACTION: f64 = 0.95;
 
 /// 提前量占上下文窗口的百分比；可用环境变量覆盖。
@@ -92,10 +92,7 @@ impl PrefireState {
         }
     }
 
-    /// 缓存的结果是否仍然覆盖当前切点之前的那段前缀。
-    ///
-    /// 对话是追加式的：只要缓存的前缀长度不超过当前切点，它就还是同一条前缀的开头，
-    /// 第二遍可以直接续写，不必在频带内每轮都重跑第一遍。
+    /// 在连续追加的会话里不重复预火，正式使用时还会检查前缀指纹。
     pub(crate) fn keeps_valid_prefix(&self, split: usize, model: &str) -> bool {
         self.cache
             .lock()
@@ -198,19 +195,13 @@ pub(crate) async fn maybe_prefire(
         runtime.grok_prefire.finish(generation);
         return;
     }
-    let Some(split) = split_conversation_for_two_pass(&messages, TWO_PASS_DEFAULT_SPLIT_FRACTION)
-    else {
-        runtime.grok_prefire.finish(generation);
-        return;
-    };
     if runtime
         .grok_prefire
-        .keeps_valid_prefix(split, &model.selector)
+        .keeps_valid_prefix(messages.len(), &model.selector)
     {
         runtime.grok_prefire.finish(generation);
         return;
     }
-    let prefix = messages[..split].to_vec();
     let inner = Arc::clone(inner);
     let session_id = session_id.to_owned();
     let model = model.clone();
@@ -235,29 +226,34 @@ pub(crate) async fn maybe_prefire(
             &sampler,
             generation,
             &prefire_cancel,
-            &prefix,
+            &messages,
         )
         .await;
     });
     runtime.grok_prefire.set_handle(handle);
 }
 
-/// 第一遍：摘要前缀，留下 NOTE₁ 供第二遍拼接。
+/// 预火只有一次容量换档机会，失败不影响正在执行的主请求。
 async fn run_pass1(
     runtime: &SessionRuntime,
     sampler: &Sampler<'_>,
     generation: u64,
     cancel: &CancellationToken,
-    prefix: &[Message],
+    messages: &[Message],
 ) {
     let prompt = prompt::build_summary_prompt(None);
-    let sampled = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => None,
-        result = sampler.sample(cancel, prefix, &prompt, None) => Some(result),
-    };
+    let mut prefix = messages;
+    let mut sampled = sampler.sample(cancel, prefix, &prompt, None).await;
+    if let Err(crate::CoreError::Llm(error)) = &sampled
+        && error.is_capacity_error()
+        && let Some(split) =
+            split_conversation_for_two_pass(messages, TWO_PASS_DEFAULT_SPLIT_FRACTION)
+    {
+        prefix = &messages[..split];
+        sampled = sampler.sample(cancel, prefix, &prompt, None).await;
+    }
     match sampled {
-        Some(Ok(raw)) => {
+        Ok(raw) => {
             let note1 = prompt::note_for_two_pass_pass2(&raw);
             if !note1.trim().is_empty() {
                 runtime.grok_prefire.store(
@@ -272,10 +268,9 @@ async fn run_pass1(
             }
         }
         // 预火是纯优化：失败只留诊断，绝不打扰用户。
-        Some(Err(error)) => {
+        Err(error) => {
             tracing::debug!(%error, "Grok Build 预火第一遍失败");
         }
-        None => tracing::debug!("Grok Build 预火第一遍被取消"),
     }
     runtime.grok_prefire.finish(generation);
 }

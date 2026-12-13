@@ -206,6 +206,8 @@ struct TurnInputs {
     context_tokens: u64,
     fixed_tokens: u64,
     estimated_input_tokens: u64,
+    /// 仅记录检查点后的第一笔正常用量，不据此放宽用户设定的触发线。
+    after_compaction: bool,
 }
 
 /// 在调用方持有的会话状态锁内生成 [`TurnInputs`]；持锁期间没有 await。
@@ -227,6 +229,11 @@ fn turn_inputs(
         context_tokens: measurement.total_tokens,
         fixed_tokens,
         estimated_input_tokens: measurement.local_total_tokens,
+        after_compaction: state.summary.is_some()
+            && state.transcript[state.compact_end..]
+                .iter()
+                .rev()
+                .all(|entry| entry.message.role != moc_llm::Role::Assistant),
     }
 }
 

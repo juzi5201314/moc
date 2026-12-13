@@ -1,268 +1,128 @@
-//! Grok Build 摘要请求的输入阶梯：原样发送、按预算裁剪、有损裁剪，代价依次升高。
+//! 三条摘要管线共用的容量拒绝后拟合。较早的轮次整体让位，最后一轮优先保留用户请求与最新工作组。
 
 use moc_llm::{ContentPart, Message, Role};
 
-use crate::compact::{
-    MESSAGE_TOKEN_OVERHEAD, estimate_tokens, message_tokens, messages_tokens, prefix_within_tokens,
-};
+use crate::compact::{TokenCounter, tail};
 
-/// 为摘要输出、系统提示和工具定义预留的窗口份额。
-pub(crate) const SUMMARY_BUDGET_RESERVE_TOKENS: u64 = 32_768;
+#[cfg(test)]
+use crate::compact::messages_tokens;
 
-/// 有损阶段使用窗口的百分比；超限请求只保留这一部分对话。
-pub(crate) const LOSSY_WINDOW_PERCENT: u64 = 70;
-
-/// 摘要请求的输入档位，按代价从低到高排列。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InputStage {
-    /// 原始对话原样发送，只去掉尾部不完整的工具调用。
-    Verbatim,
-    /// 从最老的完整轮次开始丢弃，直到能放进预算。
-    Fitted,
-    /// 先删掉图片和思维链，再按更紧的比例裁剪。
-    Lossy,
+#[cfg(test)]
+fn fit_conversation_to_budget(messages: Vec<Message>, budget: u64) -> Vec<Message> {
+    fit(&[], &messages, budget, TokenCounter::default()).0
 }
 
-impl InputStage {
-    /// 阶梯中的下一档；`Lossy` 之后没有了，调用方应报告上下文超限。
-    pub(crate) fn next(self) -> Option<Self> {
-        match self {
-            Self::Verbatim => Some(Self::Fitted),
-            Self::Fitted => Some(Self::Lossy),
-            Self::Lossy => None,
-        }
-    }
-}
-
-/// 扣掉摘要输出余量后的输入预算。
-pub(crate) fn fitted_budget(context_window: u64, tools_tokens: u64) -> u64 {
-    context_window
-        .saturating_sub(SUMMARY_BUDGET_RESERVE_TOKENS)
-        .saturating_sub(tools_tokens)
-}
-
-/// 有损阶段的输入预算。
-pub(crate) fn lossy_budget(context_window: u64, tools_tokens: u64) -> u64 {
-    context_window
-        .saturating_mul(LOSSY_WINDOW_PERCENT)
-        .saturating_div(100)
-        .saturating_sub(tools_tokens)
-}
-
-/// 第一次尝试用哪一档：系统提示和对话合起来放得下就原样发送。
-pub(crate) fn initial_stage(
-    system: &[Message],
-    messages: &[Message],
-    tools_tokens: u64,
-    context_window: u64,
-) -> InputStage {
-    let total = messages_tokens(system).saturating_add(messages_tokens(messages));
-    if total > fitted_budget(context_window, tools_tokens) {
-        InputStage::Fitted
-    } else {
-        InputStage::Verbatim
-    }
-}
-
-/// 按档位准备本次摘要请求的对话历史。
-pub(crate) fn prepare_stage(
-    stage: InputStage,
-    messages: Vec<Message>,
-    context_window: u64,
-    tools_tokens: u64,
-) -> Vec<Message> {
-    let messages = truncate_incomplete_tail(messages);
-    match stage {
-        InputStage::Verbatim => messages,
-        InputStage::Fitted => {
-            fit_conversation_to_budget(messages, fitted_budget(context_window, tools_tokens))
-        }
-        InputStage::Lossy => fit_conversation_to_budget(
-            drop_images_and_reasoning(messages),
-            lossy_budget(context_window, tools_tokens),
-        ),
-    }
-}
-
-/// 去掉尾部悬空的助手工具调用：结果已被裁掉的调用不能单独发给上游。
-pub(crate) fn truncate_incomplete_tail(mut messages: Vec<Message>) -> Vec<Message> {
-    while messages.last().is_some_and(|message| {
-        message.role == Role::Assistant && message.tool_calls().next().is_some()
-    }) {
-        messages.pop();
-    }
-    messages
-}
-
-/// 有损阶段的内容降级：图片和思维链不参与摘要。
-fn drop_images_and_reasoning(messages: Vec<Message>) -> Vec<Message> {
-    messages
-        .into_iter()
-        .map(|message| Message {
-            role: message.role,
-            content: message
-                .content
-                .into_iter()
-                .filter(|part| {
-                    !matches!(part, ContentPart::Image { .. } | ContentPart::Reasoning(_))
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-/// 按完整轮次裁剪历史，绝不拆开工具调用与结果的配对。
-///
-/// 从最新一轮往前累加；最新一轮自己就超预算时退化成有界摘录，因为摘要请求必须能发出去，
-/// 否则这次压缩必然超窗，之后任何方法都救不回来。
-pub(crate) fn fit_conversation_to_budget(messages: Vec<Message>, budget: u64) -> Vec<Message> {
-    if messages.is_empty() || messages_tokens(&messages) <= budget {
-        return messages;
-    }
-    let rounds = rounds(&messages);
-    let mut total = 0u64;
-    let mut start = messages.len();
-    for round in rounds.iter().rev() {
-        let cost = messages_tokens(&messages[round.clone()]);
-        if total.saturating_add(cost) > budget {
+/// 旧检查点与计划属于合成前缀，不能把里面的用户载体当作真实分轮点。
+pub(crate) fn fit(
+    prefix: &[Message],
+    history: &[Message],
+    budget: u64,
+    counter: TokenCounter,
+) -> (Vec<Message>, usize) {
+    let mut view = prefix.to_vec();
+    let mut remaining = budget.saturating_sub(counter.messages_tokens(prefix));
+    let mut end = history.len();
+    while end > 0 {
+        let start = history[..end]
+            .iter()
+            .rposition(|m| m.role == Role::User)
+            .unwrap_or(0);
+        let round = &history[start..end];
+        let cost = counter.messages_tokens(round);
+        if cost > remaining {
+            if end == history.len() {
+                let selected = shrink_round(round, remaining, counter);
+                if !selected.is_empty() {
+                    view.extend(selected);
+                    return (view, prompts(&history[..start]));
+                }
+            }
             break;
         }
-        total = total.saturating_add(cost);
-        start = round.start;
+        remaining -= cost;
+        end = start;
     }
-    if start < messages.len() {
-        return messages[start..].to_vec();
-    }
-    match rounds.last() {
-        Some(newest) => shrink_round(&messages[newest.clone()], budget),
-        None => shrink_round(&messages, budget),
-    }
+    view.extend_from_slice(&history[end..]);
+    (view, prompts(&history[..end]))
 }
 
-/// 按用户消息切分轮次；首轮可以从助手或工具消息开始。
-fn rounds(messages: &[Message]) -> Vec<std::ops::Range<usize>> {
-    let mut starts: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter(|(_, message)| message.role == Role::User)
-        .map(|(index, _)| index)
-        .collect();
-    if starts.first() != Some(&0) {
-        starts.insert(0, 0);
-    }
-    starts.push(messages.len());
-    starts
-        .windows(2)
-        .filter(|pair| pair[0] < pair[1])
-        .map(|pair| pair[0]..pair[1])
-        .collect()
+fn prompts(messages: &[Message]) -> usize {
+    messages.iter().filter(|m| m.role == Role::User).count()
 }
 
-/// 单轮超预算时的有界摘录：整组保留尾部的工具结果，并尽量保住这一轮的用户请求。
-fn shrink_round(round: &[Message], budget: u64) -> Vec<Message> {
-    let mut results_start = round.len();
-    while results_start > 0 && round[results_start - 1].role == Role::Tool {
-        results_start -= 1;
-    }
-    if results_start == round.len() {
-        // 这一轮没有尾部工具结果：优先保住用户请求，其次才退到最后一条消息。
-        let message = round
-            .iter()
-            .rev()
-            .find(|message| message.role == Role::User)
-            .or_else(|| round.last());
-        return match message {
-            Some(message) => vec![truncate_message(message.clone(), budget)],
-            None => Vec::new(),
-        };
-    }
-    let results = &round[results_start..];
-    let owner = results_start
-        .checked_sub(1)
-        .map(|index| &round[index])
-        .filter(|message| message.role == Role::Assistant && message.tool_calls().next().is_some());
-    if let Some(owner) = owner {
-        let prompt = round
-            .iter()
-            .rev()
-            .find(|message| message.role == Role::User);
-        let count = u64::try_from(results.len()).unwrap_or(u64::MAX).max(1);
-        let overhead = count.saturating_mul(MESSAGE_TOKEN_OVERHEAD);
-        // 每个结果自身还有固定开销；先扣掉它，裁剪后的候选才真正放得进预算。
-        let shrink = |reserved: u64| {
-            budget
-                .saturating_sub(reserved)
-                .saturating_sub(overhead)
-                .saturating_div(count)
-                .max(1)
-        };
-        // 摘要模型必须看得到这一轮的用户请求，否则摘要会缺掉最新的意图。
-        if let Some(prompt) = prompt {
-            let reserved = message_tokens(owner).saturating_add(message_tokens(prompt));
-            let mut candidate = Vec::with_capacity(results.len() + 2);
-            candidate.push(prompt.clone());
-            candidate.push(owner.clone());
-            let per = shrink(reserved);
-            candidate.extend(
-                results
+fn shrink_round(round: &[Message], budget: u64, counter: TokenCounter) -> Vec<Message> {
+    let user = round.first().filter(|m| m.role == Role::User);
+    let user_cost = user.map_or(0, |m| counter.message_tokens(m));
+    let rest = &round[usize::from(user.is_some())..];
+    let room = budget.saturating_sub(user_cost);
+    if room > 0 && !rest.is_empty() {
+        let costs: Vec<_> = rest.iter().map(|m| counter.message_tokens(m)).collect();
+        let start = tail::retained_start_with_costs(rest, &costs, room);
+        if start < rest.len() {
+            let mut selected: Vec<_> = user.into_iter().cloned().collect();
+            selected.extend_from_slice(&rest[start..]);
+            // 最近的一组单独超预算，只缩结果正文，不拆工具调用与回执。
+            let results = selected.iter().filter(|m| m.role == Role::Tool).count();
+            if results > 0 && counter.messages_tokens(&selected) > budget {
+                let overhead = selected
                     .iter()
-                    .cloned()
-                    .map(|result| truncate_message(result, per)),
-            );
-            if messages_tokens(&candidate) <= budget {
-                return candidate;
+                    .filter(|m| m.role != Role::Tool)
+                    .map(|m| counter.message_tokens(m))
+                    .sum::<u64>();
+                let share = (budget.saturating_sub(overhead) / results as u64)
+                    .saturating_sub(crate::compact::MESSAGE_TOKEN_OVERHEAD + 8);
+                for msg in selected.iter_mut().filter(|m| m.role == Role::Tool) {
+                    for part in &mut msg.content {
+                        if let ContentPart::ToolResult(result) = part {
+                            result.content = excerpt(&result.content, share, counter);
+                        }
+                    }
+                }
+            }
+            if selected.first().is_some_and(|m| m.role != Role::Tool)
+                && rest[start].role != Role::Tool
+                && counter.messages_tokens(&selected) <= budget
+            {
+                return selected;
             }
         }
-        let reserved = message_tokens(owner);
-        let mut candidate = Vec::with_capacity(results.len() + 1);
-        candidate.push(owner.clone());
-        let per = shrink(reserved);
-        candidate.extend(
-            results
-                .iter()
-                .cloned()
-                .map(|result| truncate_message(result, per)),
-        );
-        if messages_tokens(&candidate) <= budget {
-            return candidate;
-        }
     }
-    // 配对放不下时只保留用户消息：孤立的工具结果会被上游拒绝。
-    let user = round
+    // 连一个原子组也放不下时，退到请求与最近回复的文本摘录，绝不序列化思维链或图片。
+    let request = user.map(Message::text).unwrap_or_default();
+    let answer = rest
         .iter()
         .rev()
-        .find(|message| message.role == Role::User)
-        .or_else(|| round.last());
-    match user {
-        Some(message) => vec![truncate_message(message.clone(), budget)],
-        None => Vec::new(),
+        .find(|m| m.role == Role::Assistant)
+        .map(Message::text)
+        .unwrap_or_default();
+    let text = if answer.is_empty() {
+        request
+    } else {
+        format!("{request}\nAssistant: {answer}")
+    };
+    let wrap =
+        |text: &str| Message::user_text(format!("<oversized-prompt>\n{text}\n</oversized-prompt>"));
+    let available = budget.saturating_sub(counter.message_tokens(&wrap("")) + 2);
+    if available == 0 || text.is_empty() {
+        return Vec::new();
+    }
+    let message = wrap(&excerpt(&text, available, counter));
+    if counter.message_tokens(&message) <= budget {
+        vec![message]
+    } else {
+        Vec::new()
     }
 }
 
-/// 把单条消息的文本与工具结果裁剪到 `budget` 估算 token。
-fn truncate_message(message: Message, budget: u64) -> Message {
-    let mut remaining = budget;
-    let mut content = Vec::with_capacity(message.content.len());
-    for part in message.content {
-        match part {
-            ContentPart::Text(text) => {
-                let kept = prefix_within_tokens(&text, remaining).to_owned();
-                remaining = remaining.saturating_sub(estimate_tokens(&kept));
-                content.push(ContentPart::Text(kept));
-            }
-            ContentPart::ToolResult(mut result) => {
-                let kept = prefix_within_tokens(&result.content, remaining).to_owned();
-                remaining = remaining.saturating_sub(estimate_tokens(&kept));
-                result.content = kept;
-                content.push(ContentPart::ToolResult(result));
-            }
-            other => content.push(other),
-        }
+pub(crate) fn excerpt(text: &str, budget: u64, counter: TokenCounter) -> String {
+    if counter.count(text) <= budget {
+        return text.to_owned();
     }
-    Message {
-        role: message.role,
-        content: content.into(),
-    }
+    let mark = "\n[…]\n";
+    let available = budget.saturating_sub(counter.count(mark) + 2);
+    let head = counter.prefix_within_tokens(text, available / 2);
+    let tail = counter.suffix_within_tokens(&text[head.len()..], available / 2);
+    format!("{head}{mark}{tail}")
 }
 
 #[cfg(test)]

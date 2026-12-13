@@ -410,6 +410,18 @@ pub(super) async fn run_prompt_locked(
                     turn_inputs(&state, &system.messages, &model, &tools_available)
                 };
                 let mut context_tokens = inputs.context_tokens;
+                let skeleton = compact::sample::PromptSkeleton {
+                    system: &system.messages,
+                    static_prefix: &system.static_prefix,
+                    tools: &tools_available,
+                };
+                let sampler = compact::sample::Sampler::new(
+                    &inner,
+                    &project_config,
+                    &params.session_id,
+                    &model,
+                    skeleton,
+                );
                 // 预火只改变 grok_build 压缩的输入来源；触发条件在函数内部判断。
                 compact::grok_build::prefire::maybe_prefire(
                     &inner,
@@ -417,11 +429,7 @@ pub(super) async fn run_prompt_locked(
                     &project_config,
                     &model,
                     context_tokens,
-                    compact::sample::PromptSkeleton {
-                        system: &system.messages,
-                        static_prefix: &system.static_prefix,
-                        tools: &tools_available,
-                    },
+                    skeleton,
                     &op.cancel,
                 )
                 .await;
@@ -429,14 +437,13 @@ pub(super) async fn run_prompt_locked(
                     && (first_turn || project_config.compaction.mid_prompt)
                     && context_tokens > compact::threshold(&project_config, model.context_window)
                 {
-                    match compact::compact(
-                        &inner,
+                    match compact::compact_turn(
+                        &sampler,
                         op,
-                        &params.session_id,
                         compact::CompactReason::Threshold,
-                        None,
-                        None,
-                        None,
+                        Some(&inputs.messages),
+                        context_tokens,
+                        inputs.fixed_tokens,
                     )
                     .await
                     {
@@ -651,21 +658,15 @@ pub(super) async fn run_prompt_locked(
                             .await;
                             break 'turns;
                         }
-                        Err(error)
-                            if overflow_attempts < 2
-                                && error.api_error().is_some_and(|api| {
-                                    api.kind == moc_llm::ApiErrorKind::ContextLength
-                                }) =>
-                        {
+                        Err(error) if overflow_attempts < 2 && error.is_capacity_error() => {
                             overflow_attempts += 1;
-                            match compact::compact(
-                                &inner,
+                            match compact::compact_turn(
+                                &sampler,
                                 op,
-                                &params.session_id,
                                 compact::CompactReason::Overflow,
-                                None,
-                                None,
-                                None,
+                                Some(&request.messages),
+                                context_tokens,
+                                inputs.fixed_tokens,
                             )
                             .await
                             {
@@ -929,7 +930,7 @@ pub(super) async fn run_prompt_locked(
                                     interrupted = true;
                                     break Ok(stream.discard(guard.reason()));
                                 }
-                                Some(Err(error)) if error.api_error().is_some_and(|api|api.kind==moc_llm::ApiErrorKind::ContextLength)
+                                Some(Err(error)) if error.is_capacity_error()
                                     && project_config.compaction.enabled && stream_overflows < 2 => {
                                     let _ = stream.interrupt();
                                     break Err(StreamRecovery::Overflow);
@@ -964,7 +965,7 @@ pub(super) async fn run_prompt_locked(
                                         }
                                         break Ok(response);
                                     }
-                                    Err(error) if error.api_error().is_some_and(|api|api.kind==moc_llm::ApiErrorKind::ContextLength) && project_config.compaction.enabled && stream_overflows < 2 => break Err(StreamRecovery::Overflow),
+                                    Err(error) if error.is_capacity_error() && project_config.compaction.enabled && stream_overflows < 2 => break Err(StreamRecovery::Overflow),
                                     Err(error)
                                         if error.api_error().is_some_and(|api| {
                                             api.kind == moc_llm::ApiErrorKind::ThinkingSignatureInvalid
@@ -1092,14 +1093,13 @@ pub(super) async fn run_prompt_locked(
                     }
                     Err(StreamRecovery::Overflow) => {
                         stream_overflows += 1;
-                        let compact_report = match compact::compact(
-                            &inner,
+                        let compact_report = match compact::compact_turn(
+                            &sampler,
                             op,
-                            &params.session_id,
                             compact::CompactReason::Overflow,
                             None,
-                            None,
-                            None,
+                            context_tokens,
+                            inputs.fixed_tokens,
                         )
                         .await
                         {
@@ -1218,6 +1218,15 @@ pub(super) async fn run_prompt_locked(
                         .flatten();
                     let context_anchor =
                         (response.usage.input_tokens > 0 && !interrupted).then(|| {
+                            if inputs.after_compaction {
+                                let actual = response.usage.input_tokens;
+                                tracing::info!(target: "moc_core::compact", session = %params.session_id,
+                                    model = %model.selector, estimated = context_tokens,
+                                    local = inputs.estimated_input_tokens, actual,
+                                    cached = response.usage.cached_input_tokens,
+                                    uncached = response.usage.cached_input_tokens.map(|n| actual.saturating_sub(n)),
+                                    ttft_ms = first_token_ms, "压缩后首轮请求用量");
+                            }
                             crate::session::entries::PersistedContextAnchor {
                                 model: crate::config::model::request_selector(&model.selector)
                                     .to_owned(),

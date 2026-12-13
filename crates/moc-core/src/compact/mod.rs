@@ -10,6 +10,7 @@ mod eocc;
 pub mod grok_build;
 mod guard;
 pub mod images;
+mod input;
 pub mod replay;
 pub(crate) mod sample;
 pub mod shake;
@@ -309,6 +310,8 @@ pub(crate) struct ModelContext {
     pub static_prefix: Vec<usize>,
     /// 该模型可用的工具定义。
     pub tools: Vec<ToolDef>,
+    /// 与主循环相同的模型视图（不含 system），必须在本次 shake 重写之前取得。
+    messages: Vec<Message>,
     /// 系统提示和工具定义本身的 token 数（不含 transcript 和附加内容）。
     pub fixed_tokens: u64,
     /// 完整的上下文估算，算法与提示执行时一致。
@@ -391,6 +394,7 @@ pub(crate) async fn model_context(
         system,
         static_prefix: prompt.static_prefix,
         tools,
+        messages,
         fixed_tokens,
         tokens,
     })
@@ -599,7 +603,7 @@ pub(crate) async fn compact(
     plan: Option<&str>,
 ) -> Result<CompactReport, CoreError> {
     let record = inner.sessions.get(session_id).await?;
-    let mut state = record.state.lock().await.clone();
+    let state = record.state.lock().await.clone();
     let config = inner.project_config(std::path::Path::new(&state.session.cwd))?;
     if !config.compaction.enabled {
         return Err(CoreError::Tool(
@@ -610,14 +614,103 @@ pub(crate) async fn compact(
         .resolve_model(model_selector.unwrap_or(&state.model))?
         .with_fast_mode(state.session.fast_mode);
     let measured = model_context(inner, &op.capabilities, &state, &config, &model).await?;
-    let compact_started = std::time::Instant::now();
-    let budget = CompactionBudget {
-        tokens_before: measured.tokens,
-        fixed_tokens: measured.fixed_tokens,
-        started_at: compact_started,
-        stages: Vec::new(),
+    let sampler = sample::Sampler::new(
+        inner,
+        &config,
+        session_id,
+        &model,
+        sample::PromptSkeleton {
+            system: &measured.system,
+            static_prefix: &measured.static_prefix,
+            tools: &measured.tools,
+        },
+    );
+    run(
+        SoftInput {
+            sampler: &sampler,
+            op,
+            state: &state,
+            messages: &measured.messages,
+            instructions,
+            plan,
+            budget: CompactionBudget::new(measured.tokens, measured.fixed_tokens),
+        },
+        reason,
+    )
+    .await
+}
+
+impl CompactionBudget {
+    fn new(tokens_before: u64, fixed_tokens: u64) -> Self {
+        Self {
+            tokens_before,
+            fixed_tokens,
+            started_at: std::time::Instant::now(),
+            stages: Vec::new(),
+        }
+    }
+}
+
+/// 自动压缩直接借用正在执行的请求，不能重新解析模型、技能、工具或动态系统提示。
+/// 流式响应开始后请求正文已释放，此时沿用同一提示骨架，按主循环的规则重建消息。
+pub(crate) async fn compact_turn(
+    sampler: &sample::Sampler<'_>,
+    op: &OperationContext,
+    reason: CompactReason,
+    messages: Option<&[Message]>,
+    tokens: u64,
+    fixed_tokens: u64,
+) -> Result<CompactReport, CoreError> {
+    let record = sampler.inner.sessions.get(sampler.session_id).await?;
+    let state = record.state.lock().await.clone();
+    let rebuilt;
+    let messages = match messages {
+        Some(all) => {
+            debug_assert!(all.starts_with(sampler.skeleton.system));
+            &all[sampler.skeleton.system.len()..]
+        }
+        None => {
+            rebuilt = replay::model_messages(&state, None, Some(sampler.model));
+            &rebuilt
+        }
     };
-    let required_tokens = required_tokens(&config, model.context_window, reason);
+    run(
+        SoftInput {
+            sampler,
+            op,
+            state: &state,
+            messages,
+            instructions: None,
+            plan: None,
+            budget: CompactionBudget::new(tokens, fixed_tokens),
+        },
+        reason,
+    )
+    .await
+}
+
+async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactReport, CoreError> {
+    let SoftInput {
+        sampler,
+        op,
+        state,
+        instructions,
+        ..
+    } = input;
+    let sample::Sampler {
+        inner,
+        config,
+        model,
+        session_id,
+        ..
+    } = *sampler;
+    if !config.compaction.enabled {
+        return Err(CoreError::Tool(
+            "NotSupported: compaction is disabled".into(),
+        ));
+    }
+    let compact_started = input.budget.started_at;
+    let required_tokens = required_tokens(config, model.context_window, reason);
     let reason_name = match reason {
         CompactReason::Threshold => "threshold",
         CompactReason::Overflow => "overflow",
@@ -650,129 +743,80 @@ pub(crate) async fn compact(
     // 只有真正要等上游模型的压缩才让前端开始计时；纯本地裁剪瞬时可成。
     let mut started = false;
     let outcome: Result<CompactReport, CoreError> = async {
-        if instructions.is_some() || config.compaction.method != CompactionMethod::Moc {
-            op.emit(SessionUpdate::ContextCompactionStarted);
-            started = true;
-            let result = summarize(SoftInput {
-                inner,
-                op,
-                state: &state,
-                config: &config,
-                model: &model,
-                system: &measured.system,
-                static_prefix: &measured.static_prefix,
-                tools: &measured.tools,
-                instructions,
-                plan,
-                budget,
-            })
-            .await?;
-            return Ok(CompactReport {
-                created_headroom: result.tokens_after <= required_tokens,
-                result,
-            });
-        }
-
-        // moc 固定先本地修剪，空间不足时再生成摘要。
-        let steps = [PipelineStep::Shake, PipelineStep::Summarize];
-        let mut failures = Vec::with_capacity(steps.len());
-        // shake 的剪枝已提交、checkpoint 还没写：够空间就立刻提交；不够则记为已完成阶段
-        // 交给摘要步带上，摘要失败时再补提交，保证「剪枝已提交 ⇒ 有 checkpoint」。
+        let budget = &input.budget;
         let mut pending_shake = None;
-        // 摘要步的预算：shake 完成后把它的阶段接在后面。
-        let mut summarize_budget = budget.clone();
-        for step in steps {
-            // 只有真正要等上游模型的步骤才值得让前端开始计时：shake 是本地
-            // 裁剪，不该先闪一条“压缩中”。
-            let waits_for_model = matches!(step, PipelineStep::Summarize);
-            if waits_for_model && !started {
-                op.emit(SessionUpdate::ContextCompactionStarted);
-                started = true;
-            }
-            match step {
-                PipelineStep::Shake => {
-                    match shake::prune_session(inner, session_id, &config, &model, &budget).await {
-                        Ok(pruned) if pruned.tokens_after <= required_tokens => {
-                            let result = pruned.commit(inner, &budget).await?;
-                            return Ok(CompactReport {
-                                created_headroom: true,
-                                result,
-                            });
-                        }
-                        Ok(pruned) => {
-                            summarize_budget.stages.push(CompactStage {
-                                method: "shake".to_owned(),
-                                tokens_before: budget.tokens_before,
-                                tokens_after: pruned.tokens_after,
-                            });
-                            pending_shake = Some(pruned);
-                            state = record.state.lock().await.clone();
-                        }
-                        // 存储失败不是「无内容可裁剪」；不能在归档失败后继续花费模型请求。
-                        Err(error @ (CoreError::Io(_) | CoreError::Session(_))) => return Err(error),
-                        Err(error) => {
-                            tracing::warn!(session_id, step = ?step, %error, "压缩步骤失败，改用下一步");
-                            failures.push(format!("{step:?}: {error}"));
-                            // 失败的步骤可能已经改写了 transcript（shake 会整体重写）或写入了 usage：
-                            // 后面的步骤必须基于当前状态，否则会用旧快照覆盖这期间追加的 entry。
-                            state = record.state.lock().await.clone();
-                        }
-                    }
+        let mut summary_budget = budget.clone();
+        if instructions.is_none() && config.compaction.method == CompactionMethod::Moc {
+            match shake::prune_session(inner, session_id, config, model, budget).await {
+                Ok(pruned) if pruned.tokens_after <= required_tokens => {
+                    let result = pruned.commit(inner, budget).await?;
+                    return Ok(CompactReport {
+                        created_headroom: true,
+                        result,
+                    });
                 }
-                PipelineStep::Summarize => {
-                    let result = summarize(SoftInput {
-                        inner,
-                        op,
-                        state: &state,
-                        config: &config,
-                        model: &model,
-                        system: &measured.system,
-                        static_prefix: &measured.static_prefix,
-                        tools: &measured.tools,
-                        instructions,
-                        plan,
-                        budget: summarize_budget.clone(),
-                    })
-                    .await;
-                    match result {
-                        Ok(result) => {
-                            return Ok(CompactReport {
-                                created_headroom: result.tokens_after <= required_tokens,
-                                result,
-                            });
-                        }
-                        Err(error) => {
-                            // 摘要失败时 shake 的剪枝已经提交：先补上它的 checkpoint。
-                            let shake_result = match pending_shake.take() {
-                                Some(pruned) => Some(pruned.commit(inner, &budget).await?),
-                                None => None,
-                            };
-                            if matches!(
-                                error,
-                                CoreError::Protocol(_)
-                                    | CoreError::Cancelled
-                                    | CoreError::Llm(moc_llm::LlmError::Guard(_))
-                            ) {
-                                return Err(error);
-                            }
-                            tracing::warn!(session_id, step = ?step, %error, "压缩步骤失败，改用下一步");
-                            failures.push(format!("{step:?}: {error}"));
-                            // 本地裁剪已经生效且没有摘要可回退：它就是本次压缩的终态。
-                            if let Some(result) = shake_result {
-                                return Ok(CompactReport {
-                                    created_headroom: result.tokens_after <= required_tokens,
-                                    result,
-                                });
-                            }
-                        }
-                    }
+                Ok(pruned) => {
+                    summary_budget.stages.push(CompactStage {
+                        method: "shake".into(),
+                        tokens_before: budget.tokens_before,
+                        tokens_after: pruned.tokens_after,
+                    });
+                    pending_shake = Some(pruned);
                 }
+                // 无可裁内容是正常分支；归档、存储等故障不能绕过。
+                Err(CoreError::ContextOverflow(_)) => {}
+                Err(error) => return Err(error),
             }
         }
-        Err(CoreError::ContextOverflow(format!(
-            "所有压缩方法都失败了（{reason:?}）：{}",
-            failures.join("；")
-        )))
+        op.emit(SessionUpdate::ContextCompactionStarted);
+        started = true;
+        // 发送的是重写前的请求；保留边界和压缩后占用则按已提交的历史计算。
+        let after_shake;
+        let state = if pending_shake.is_some() {
+            after_shake = inner
+                .sessions
+                .get(session_id)
+                .await?
+                .state
+                .lock()
+                .await
+                .clone();
+            &after_shake
+        } else {
+            state
+        };
+        let summary_input = SoftInput {
+            state,
+            budget: summary_budget,
+            ..input
+        };
+        let summarized = match config.compaction.method {
+            CompactionMethod::Moc => soft::compact(summary_input).await,
+            CompactionMethod::Eocc => eocc::compact(summary_input).await,
+            CompactionMethod::GrokBuild => grok_build::compact(summary_input).await,
+        };
+        let result = match (summarized, pending_shake) {
+            (Ok(result), _) => result,
+            (Err(error), None) => return Err(error),
+            (Err(error), Some(pruned)) => {
+                // 本地裁剪已落盘，即使模型失败也要补上对应检查点。
+                let result = pruned.commit(inner, budget).await?;
+                if matches!(
+                    error,
+                    CoreError::Protocol(_)
+                        | CoreError::Cancelled
+                        | CoreError::Llm(moc_llm::LlmError::Guard(_))
+                ) {
+                    return Err(error);
+                }
+                tracing::warn!(session_id, %error, "模型摘要失败，仅保留已提交的本地裁剪");
+                result
+            }
+        };
+        Ok(CompactReport {
+            created_headroom: result.tokens_after <= required_tokens,
+            result,
+        })
     }
     .await;
 
@@ -835,92 +879,15 @@ pub(crate) async fn compact(
 
 /// 各摘要算法的公共输入；具体实现决定历史保留方式与提示词。
 pub(crate) struct SoftInput<'a> {
-    pub inner: &'a CoreInner,
+    pub sampler: &'a sample::Sampler<'a>,
     pub op: &'a OperationContext,
     pub state: &'a crate::session::state::SessionState,
-    pub config: &'a ResolvedConfig,
-    pub model: &'a crate::ResolvedModel,
-    pub system: &'a [Message],
-    pub static_prefix: &'a [usize],
-    pub tools: &'a [ToolDef],
+    /// 本次裁剪前主模型的有效上下文（指令消息已在 sampler 中）。
+    pub messages: &'a [Message],
     pub instructions: Option<&'a str>,
     /// 审批执行时传入的待执行计划 markdown；`None` 时使用已批准计划。
     pub plan: Option<&'a str>,
     pub budget: CompactionBudget,
-}
-
-/// 压缩管线的组成步骤：摘要步是唯一需要等上游模型的步骤。
-#[derive(Debug, Clone, Copy)]
-enum PipelineStep {
-    /// moc 管线的本地修剪。
-    Shake,
-    /// 按 `compaction.method` 分发到对应摘要实现。
-    Summarize,
-}
-
-/// 按 `compaction.method` 分发摘要实现。
-async fn summarize(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
-    let method = input.config.compaction.method;
-    match method {
-        CompactionMethod::Eocc => eocc::compact(input).await,
-        CompactionMethod::Moc => {
-            let SoftInput {
-                inner,
-                op,
-                state,
-                config,
-                model,
-                system,
-                static_prefix,
-                tools,
-                instructions,
-                plan,
-                budget,
-            } = input;
-            soft::compact(soft::SoftContext {
-                inner,
-                op,
-                state,
-                config,
-                model,
-                system,
-                static_prefix,
-                tools,
-                instructions,
-                plan,
-                budget,
-            })
-            .await
-        }
-        CompactionMethod::GrokBuild => {
-            let SoftInput {
-                inner,
-                op,
-                state,
-                config,
-                model,
-                system,
-                static_prefix,
-                tools,
-                instructions,
-                budget,
-                ..
-            } = input;
-            grok_build::compact(grok_build::GrokBuildContext {
-                inner,
-                op,
-                state,
-                config,
-                model,
-                system,
-                static_prefix,
-                tools,
-                instructions,
-                budget,
-            })
-            .await
-        }
-    }
 }
 
 pub(crate) struct Checkpoint {

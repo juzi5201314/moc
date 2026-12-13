@@ -31,6 +31,10 @@ pub(crate) enum Verdict {
     Sections(Vec<String>),
     /// 缺少的必须逐字出现的事实短语（被否决的方案名、计划步号等）。
     Required(Vec<String>),
+    /// 当前行动要求等待一个已有终态的任务。
+    TerminalJob(String),
+    /// 摘要同时宣称仍有待交付内容、无需后续操作。
+    ConflictingWork,
     /// 锚点命中不足：命中数、达标线和缺失清单。
     Coverage {
         hits: usize,
@@ -40,6 +44,18 @@ pub(crate) enum Verdict {
 }
 
 impl Verdict {
+    /// 只记录拒收类别，避免把用户事实、路径和完整修复提示写进日志。
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Short(_) => "short",
+            Self::Sections(_) => "sections",
+            Self::Required(_) => "required",
+            Self::TerminalJob(_) => "terminal_job",
+            Self::ConflictingWork => "conflicting_work",
+            Self::Coverage { .. } => "coverage",
+        }
+    }
     /// 重试提示词里写的拒收原因。
     pub(crate) fn reason(&self) -> String {
         match self {
@@ -55,6 +71,10 @@ impl Verdict {
                 "your reply dropped these required facts: {}",
                 missing.join(", ")
             ),
+            Self::TerminalJob(id) => format!(
+                "{id} already terminated. Correct the job state and remove any instruction to wait for it"
+            ),
+            Self::ConflictingWork => "you simultaneously report outstanding work and no next action. Describe the request in the past tense and reconcile all sections with the last reply and receipts".to_owned(),
             Self::Coverage { hits, required, .. } => format!(
                 "your reply preserves only {hits} of the {required} required concrete facts (paths, identifiers, numbers)"
             ),
@@ -63,7 +83,10 @@ impl Verdict {
 
     /// 结构性不合格（重试也未必能救）时返回 `true`。
     pub(crate) fn is_structural(&self) -> bool {
-        matches!(self, Self::Short(_) | Self::Sections(_))
+        matches!(
+            self,
+            Self::Short(_) | Self::Sections(_) | Self::TerminalJob(_) | Self::ConflictingWork
+        )
     }
 }
 
@@ -110,6 +133,14 @@ fn phrase_present(lower_text: &str, phrase: &str) -> bool {
             || lower_text.contains(&format!("第{digits}步"))
     };
     if step_hit(&number.to_string()) {
+        return true;
+    }
+    // 模型按英文契约输出时允许 Step N；必须完整匹配步号，不能把 10 误作 1。
+    if lower_text.match_indices("step ").any(|(at, _)| {
+        let rest = &lower_text[at + 5..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        rest[..digits].parse::<usize>().ok() == Some(number)
+    }) {
         return true;
     }
     // 步号从 1 开始，中文写法数组从 0 开始。
@@ -375,6 +406,126 @@ pub(crate) fn evaluate(
         };
     }
     Verdict::Ok
+}
+
+/// 只有路径缺口时宿主可以原样补录；用户要求、数值和符号仍由模型解释，不能拿路径掩盖。
+pub(super) fn complete_locations(verdict: &Verdict, anchors: &[String], text: &mut String) -> bool {
+    let Verdict::Coverage { hits, missing, .. } = verdict else {
+        return false;
+    };
+    let is_location = |s: &String| {
+        s.len() <= 240
+            && !s.contains("://")
+            && (s.contains('/')
+                || s.rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.bytes().all(|b| b.is_ascii_alphabetic())))
+    };
+    if *hits + missing.len() != anchors.len() || !missing.iter().all(is_location) {
+        return false;
+    }
+    text.push_str("\n\nRetrieval pointers only: ");
+    text.push_str(&missing.join(", "));
+    true
+}
+
+/// 只拒收明确的状态冲突。正常结束不等于任务完成，历史意图也不等于当前待办。
+pub(super) fn state_conflict(text: &str, finished: &HashSet<&str>) -> Option<Verdict> {
+    let mut section = String::new();
+    let mut owed = false;
+    let mut closed = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('#') {
+            section = line
+                .trim_start_matches('#')
+                .trim()
+                .trim_end_matches(':')
+                .to_ascii_lowercase();
+            continue;
+        }
+        let action = matches!(
+            section.as_str(),
+            "pending jobs" | "current work" | "next step" | "plan status"
+        );
+        if !action && section != "primary request and intent" {
+            continue;
+        }
+        let line = line
+            .trim_start_matches(['-', '*', ' '])
+            .to_ascii_lowercase();
+        if section == "next step" {
+            closed |= [
+                "none",
+                "nothing owed",
+                "no action",
+                "no further action",
+                "no pending work",
+                "nothing left to do",
+            ]
+            .iter()
+            .any(|s| {
+                line.strip_prefix(s).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with(['.', ',', ';', ':', '*', ' ', '—'])
+                })
+            });
+        } else if !line.starts_with(['>', '"', '`'])
+            && ![
+                "no outstanding",
+                "no remaining",
+                "no owed",
+                "nothing is still owed",
+                "nothing still owed",
+                "no longer",
+            ]
+            .iter()
+            .any(|s| line.contains(s))
+        {
+            owed |= [
+                "still owe ",
+                "is still owed",
+                "still needs to be answered",
+                "remains unanswered",
+                "not yet answered",
+                "not yet delivered",
+                "owed deliverable",
+                "outstanding deliverable",
+                "remaining deliverable",
+            ]
+            .iter()
+            .any(|s| line.contains(s));
+        }
+        if action && !finished.is_empty() && line.contains("job_") {
+            let words: Vec<_> = line
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|s| !s.is_empty())
+                .collect();
+            for (i, id) in words
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| finished.contains(**id))
+            {
+                let before = &words[..i];
+                let after = &words[i + 1..];
+                if before
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .any(|s| matches!(*s, "not" | "never" | "no" | "avoid"))
+                {
+                    continue;
+                }
+                if before.ends_with(&["wait", "for"])
+                    || before.ends_with(&["waiting", "for"])
+                    || before.ends_with(&["await"])
+                    || before.ends_with(&["poll"])
+                    || after.starts_with(&["is", "running"])
+                    || after.starts_with(&["is", "still", "running"])
+                {
+                    return Some(Verdict::TerminalJob((*id).to_owned()));
+                }
+            }
+        }
+    }
+    (owed && closed).then_some(Verdict::ConflictingWork)
 }
 
 /// 标记词边界的字节：词只在 ASCII 字母数字和少量标识符字符内连续。

@@ -34,103 +34,19 @@ pub(crate) struct TodoLines {
     pub cancelled: usize,
 }
 
-/// 本次会话成功写入过的文件。
+mod evidence;
+pub(super) use evidence::{Evidence, finished_jobs, receipts};
+
+/// 完整清单用于 Grok/EoCC 回放，维持稳定的字典序；有限的摘要输入清单按最近写入选取。
 pub(crate) fn edited_files(state: &SessionState) -> Vec<String> {
-    let mut completed: HashSet<String> = HashSet::new();
-    for entry in state.transcript.iter() {
-        if entry.message.content.tool_result_ids().next().is_none() {
-            continue;
-        }
-        entry.message.content.with_parts(|parts| {
-            for part in parts {
-                if let ContentPart::ToolResult(result) = part
-                    && !result.is_error
-                {
-                    completed.insert(result.tool_call_id.clone());
-                }
-            }
-        });
-    }
-    let mut files = BTreeSet::new();
-    for entry in state.transcript.iter() {
-        if entry.message.content.tool_call_ids().next().is_none() {
-            continue;
-        }
-        entry.message.content.with_parts(|parts| {
-            for part in parts {
-                let ContentPart::ToolCall(call) = part else {
-                    continue;
-                };
-                if !completed.contains(call.id.as_str()) {
-                    continue;
-                }
-                let Ok(arguments) = call.arguments_json() else {
-                    continue;
-                };
-                match call.name.as_str() {
-                    "edit" | "write" => {
-                        if let Some(path) = arguments.get("path").and_then(Value::as_str) {
-                            files.insert(path.to_owned());
-                        }
-                    }
-                    "move" => {
-                        if let Some(path) = arguments
-                            .get("move")
-                            .and_then(|value| value.get("target_path"))
-                            .and_then(Value::as_str)
-                        {
-                            files.insert(path.to_owned());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        });
-    }
-    files.into_iter().collect()
+    let mut files = Evidence::collect(state).files;
+    files.sort_unstable();
+    files
 }
 
-/// 会话里执行过的 bash 命令：最近 `MAX_PROMPT_COMMANDS` 条，去重后按时间顺序返回。
-pub(crate) fn commands(state: &SessionState) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut recent = Vec::new();
-    // 同一条消息里的并行调用按调用顺序排列，倒序遍历消息及其内部 parts 即等价于全局倒序。
-    'outer: for entry in state.transcript.iter().rev() {
-        if entry.message.content.tool_call_ids().next().is_none() {
-            continue;
-        }
-        let mut done = false;
-        entry.message.content.with_parts(|parts| {
-            for part in parts.iter().rev() {
-                let ContentPart::ToolCall(call) = part else {
-                    continue;
-                };
-                if call.name != "bash" {
-                    continue;
-                }
-                let Ok(arguments) = call.arguments_json() else {
-                    continue;
-                };
-                let Some(command) = arguments.get("command").and_then(Value::as_str) else {
-                    continue;
-                };
-                let command = command.trim();
-                if command.is_empty() || !seen.insert(command.to_owned()) {
-                    continue;
-                }
-                recent.push(command.to_owned());
-                if recent.len() >= MAX_PROMPT_COMMANDS {
-                    done = true;
-                    break;
-                }
-            }
-        });
-        if done {
-            break 'outer;
-        }
-    }
-    recent.reverse();
-    recent
+#[cfg(test)]
+fn commands(state: &SessionState) -> Vec<String> {
+    Evidence::collect(state).commands()
 }
 
 /// 未完成的 todo 项；已完成和已丢弃的只计数。
@@ -610,6 +526,8 @@ fn plan_steps_from_markdown(markdown: &str) -> Vec<String> {
     let mut sections: Vec<StepSection> = Vec::new();
     let mut current: Option<StepSection> = None;
     let mut fence: Option<(char, usize)> = None;
+    // 计划也常把实施阶段写成连续的二级标题；不能把每节内部的验收清单当成全部步骤。
+    let mut numbered_headings = BTreeSet::new();
     for line in markdown.lines() {
         if let Some((marker, open_len)) = fence {
             if fence_closes(line, marker, open_len) {
@@ -622,6 +540,11 @@ fn plan_steps_from_markdown(markdown: &str) -> Vec<String> {
             continue;
         }
         if let Some((level, title)) = heading(line) {
+            if level == 2
+                && let Some(number) = list_item_number(title)
+            {
+                numbered_headings.insert(number);
+            }
             if let Some(section) = current.take() {
                 sections.push(section);
             }
@@ -646,7 +569,7 @@ fn plan_steps_from_markdown(markdown: &str) -> Vec<String> {
     }
     first_valid(&sections, StepTier::Steps)
         .or_else(|| first_valid(&sections, StepTier::Plan))
-        .unwrap_or_default()
+        .unwrap_or_else(|| numbered_plan(&numbered_headings))
 }
 
 /// 指定等级中第一份合法计划。
@@ -826,53 +749,6 @@ fn step_digit(ch: char) -> Option<usize> {
         .map(|index| index + 1)
 }
 
-/// 摘要提示词使用的会话事实块；内容为空时返回 `None`，不注入空标签。
-pub(crate) fn prompt_digest(state: &SessionState) -> Option<String> {
-    let mut body = String::new();
-    let files = edited_files(state);
-    if !files.is_empty() {
-        body.push_str("Files edited this session (already written to disk):\n");
-        for path in files.iter().take(MAX_PROMPT_FILES) {
-            body.push_str("- ");
-            body.push_str(path);
-            body.push('\n');
-        }
-        if files.len() > MAX_PROMPT_FILES {
-            body.push_str(&format!(
-                "- … {} more files edited\n",
-                files.len() - MAX_PROMPT_FILES
-            ));
-        }
-    }
-    let commands = commands(state);
-    if !commands.is_empty() {
-        body.push_str("Commands run this session (most recent last):\n");
-        for command in &commands {
-            body.push_str("- `");
-            body.push_str(&truncate(command, MAX_ACTIVITY_CHARS));
-            body.push_str("`\n");
-        }
-    }
-    let todos = todo_lines(state);
-    if !todos.lines.is_empty() {
-        body.push_str("Open todo items (still active):\n");
-        for line in todos.lines.iter().take(MAX_PROMPT_TODOS) {
-            body.push_str(line);
-            body.push('\n');
-        }
-        if todos.lines.len() > MAX_PROMPT_TODOS {
-            body.push_str(&format!(
-                "- … {} more open items\n",
-                todos.lines.len() - MAX_PROMPT_TODOS
-            ));
-        }
-    }
-    if body.is_empty() {
-        return None;
-    }
-    Some(format!("<session-digest>\n{body}</session-digest>"))
-}
-
 /// 模型连续给出不合格 checkpoint 时的兜底：保留上一版 checkpoint 全文，再把最近一轮
 /// 的确定性事实追加在后面；没有上一版时按必需段落拼出骨架。
 pub(crate) fn fallback_checkpoint(
@@ -896,8 +772,9 @@ pub(crate) fn fallback_checkpoint(
         .filter(|message| message.role == Role::Assistant)
         .map(Message::text)
         .find(|text| !text.trim().is_empty());
-    let files = edited_files(state);
-    let commands = commands(state);
+    let evidence = Evidence::collect(state);
+    let files = &evidence.files;
+    let commands = evidence.commands();
     let todos = todo_lines(state);
 
     let mut activity = String::new();
@@ -911,13 +788,8 @@ pub(crate) fn fallback_checkpoint(
         activity.push_str(&truncate(text.trim(), MAX_ACTIVITY_CHARS));
         activity.push('\n');
     }
-    if !files.is_empty() {
-        activity.push_str("- Files edited so far: ");
-        activity.push_str(&files.join(", "));
-        activity.push('\n');
-    }
     if !commands.is_empty() {
-        activity.push_str("- Commands run (most recent last): ");
+        activity.push_str("- Commands requested (not proof of success): ");
         activity.push_str(&commands.join(" | "));
         activity.push('\n');
     }
@@ -933,21 +805,26 @@ pub(crate) fn fallback_checkpoint(
     let policies = decisions(history, previous);
     let steps = plan_steps(history, previous, plan);
     let mut preserved = String::new();
-    if !policies.is_empty() {
+    let answers = ask_answers(history, previous);
+    if !policies.is_empty() || !answers.is_empty() {
         preserved.push_str("\n## Decisions and Rejected Options\n");
         for decision in &policies {
             preserved.push_str("- ");
             preserved.push_str(&decision.clause);
             preserved.push('\n');
         }
+        for answer in answers {
+            preserved.push_str(&format!(
+                "- asked: {} → {}\n",
+                answer.question, answer.answer
+            ));
+        }
     }
     if !steps.is_empty() {
         preserved.push_str("\n## Plan Status\n");
-        preserved.push_str("- 计划共 ");
-        preserved.push_str(&steps.len().to_string());
-        preserved.push_str(" 步：");
-        preserved.push_str(&steps.join("、"));
-        preserved.push_str("；每步的状态见上文的 Current Work。\n");
+        preserved.push_str("- Plan steps (see Current Work for status): ");
+        preserved.push_str(&steps.join(", "));
+        preserved.push('\n');
     }
 
     match previous {
@@ -975,9 +852,9 @@ pub(crate) fn fallback_checkpoint(
             }
             out.push_str("\n## Files and Code\n");
             if files.is_empty() {
-                out.push_str("- No file was edited before this checkpoint.\n");
+                out.push_str("- No successful file write recorded by the host.\n");
             } else {
-                for path in &files {
+                for path in files.iter().take(MAX_PROMPT_FILES) {
                     out.push_str("- ");
                     out.push_str(path);
                     out.push('\n');
@@ -996,14 +873,9 @@ pub(crate) fn fallback_checkpoint(
             out.push_str(&activity);
             out.push_str(&preserved);
             out.push_str("\n## Next Step\n");
-            out.push_str("- Continue from the latest user request above; re-read files with `read` before editing.\n");
+            out.push_str("- Check later replies, receipts and open items before resuming. Never repeat completed actions. If nothing is owed, wait for the user.\n");
             out.push_str("\n## Critical Context\n");
             out.push_str("- This checkpoint is a deterministic fallback (auto-checkpoint): the summary model produced no usable checkpoint, so the facts above are preserved verbatim.\n");
-            if !commands.is_empty() {
-                out.push_str("- Commands run (most recent last): ");
-                out.push_str(&commands.join(" | "));
-                out.push('\n');
-            }
             out
         }
     }

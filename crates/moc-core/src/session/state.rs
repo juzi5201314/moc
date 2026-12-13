@@ -1026,6 +1026,20 @@ impl SessionState {
         }
     }
 
+    /// 按父调用定位 execute 内的实际操作，保留日志中的先后顺序。
+    pub(crate) fn children_of(
+        &self,
+        parent: &str,
+    ) -> impl DoubleEndedIterator<Item = &moc_protocol::TranscriptChildCall> {
+        self.child_calls_by_parent
+            .get(parent)
+            .into_iter()
+            .flatten()
+            .map(|&index| {
+                debug_assert!(index < self.child_calls.len());
+                &self.child_calls[index]
+            })
+    }
     #[cfg(test)]
     pub(crate) fn child_call_indices(
         &self,
