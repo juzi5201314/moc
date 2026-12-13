@@ -17,7 +17,13 @@ mod pretoken;
 mod scan;
 mod tables;
 
-/// 词表家族标识。可廉价 `Copy`；词表数据存放在按需初始化的静态 `LazyLock` 中。
+/// 回收超过空闲时长的分词词表缓存，供空闲后台回收任务按需调用。
+pub fn trim_idle() {
+    tables::trim_idle();
+    claude::trim_idle();
+}
+
+/// 词表家族标识。可廉价 `Copy`；词表数据存放在按需初始化的有界缓存中。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Encoding {
     /// GPT-4o / GPT-4.1 / o-series / GPT-5+，同时作为未知模型家族的默认回退。

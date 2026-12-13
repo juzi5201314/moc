@@ -13,12 +13,17 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::draw::SvgBuilder;
 
-/// 内嵌字体子集（Noto Sans Mono CJK SC，CFF/OTF，含 GB2312 汉字与拉丁区）。
+/// 内嵌字体子集（Noto Sans Mono CJK SC，CFF/OTF，含 GB2312 汉字与拉丁区，zstd -19 压缩）。
 ///
 /// 子集更新必须重新运行 `scripts/subset-font.sh` 并提交产物；许可证见同目录
 /// `OFL.txt`。
-pub const EMBEDDED_FONT: &[u8] =
-    include_bytes!("../../../assets/fonts/NotoSansMonoCJKsc-Regular.subset.otf");
+const EMBEDDED_FONT_ZST: &[u8] =
+    include_bytes!("../../../assets/fonts/NotoSansMonoCJKsc-Regular.subset.otf.zst");
+
+/// 按需解压内嵌图表字体字节（仅在首次初始化字体库时执行一次）。
+pub fn embedded_font_bytes() -> Vec<u8> {
+    zstd::decode_all(EMBEDDED_FONT_ZST).expect("内嵌图表字体 zstd 数据完整")
+}
 
 /// 整段文本测宽缓存上限；字号变化或达到上限时清空。
 const WIDTH_CACHE_LIMIT: usize = 1024;
@@ -36,7 +41,7 @@ impl Fonts {
     pub fn new() -> Self {
         let mut db = Database::new();
         db.load_system_fonts();
-        let embedded_ids = db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT)));
+        let embedded_ids = db.load_font_source(Source::Binary(Arc::new(embedded_font_bytes())));
         let embedded_family = embedded_ids
             .first()
             .and_then(|&id| db.face(id))
@@ -185,8 +190,10 @@ mod tests {
 
     #[test]
     fn fractional_advances_round_only_after_shaping_the_whole_label() {
+        let font_data = Arc::new(embedded_font_bytes());
         let mut db = Database::new();
-        let ids = db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT)));
+        let cloned = Arc::clone(&font_data);
+        let ids = db.load_font_source(Source::Binary(cloned));
         let family = db.face(ids[0]).expect("内嵌字体").families[0].0.clone();
         let mut fonts = Fonts {
             db: Arc::new(db),
@@ -194,7 +201,7 @@ mod tests {
             width_px: 0,
             width_cache: HashMap::new(),
         };
-        let face = ttf_parser::Face::parse(EMBEDDED_FONT, 0).expect("内嵌字体面");
+        let face = ttf_parser::Face::parse(&font_data, 0).expect("内嵌字体面");
         let glyph = face.glyph_index('A').expect("拉丁字形");
         let advance = f64::from(face.glyph_hor_advance(glyph).expect("水平推进量")) * 13.0
             / f64::from(face.units_per_em());

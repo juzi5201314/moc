@@ -4,7 +4,8 @@ mod constants;
 mod engine;
 mod normalize;
 
-use std::sync::LazyLock;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use engine::VocabCore;
 use normalize::{FrameParams, nfc, stream_norm, trim_end_ws};
@@ -22,28 +23,91 @@ pub(crate) enum Family {
     V5Sonnet,
 }
 
-static CORE_V3: LazyLock<VocabCore> = LazyLock::new(|| {
-    let raw = zstd::decode_all(&include_bytes!("../../data/ctok_v3.bin.zst")[..])
-        .expect("moc-tok: ctok v3 zstd decode failed");
-    VocabCore::parse(&raw)
-});
+const CTOK_V3_ZST: &[u8] = include_bytes!("../../data/ctok_v3.bin.zst");
+const CTOK_V47_ZST: &[u8] = include_bytes!("../../data/ctok_v4_7.bin.zst");
+const IDLE_TTL: Duration = Duration::from_secs(600);
 
-static CORE_V47: LazyLock<VocabCore> = LazyLock::new(|| {
-    let raw = zstd::decode_all(&include_bytes!("../../data/ctok_v4_7.bin.zst")[..])
-        .expect("moc-tok: ctok v4.7 zstd decode failed");
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoreKind {
+    V3,
+    V47,
+}
+
+struct CoreSlot {
+    kind: CoreKind,
+    core: Arc<VocabCore>,
+    last_used: Instant,
+}
+
+static CORE_CACHE: RwLock<Option<CoreSlot>> = RwLock::new(None);
+
+fn load_core(kind: CoreKind) -> VocabCore {
+    let zst = match kind {
+        CoreKind::V3 => CTOK_V3_ZST,
+        CoreKind::V47 => CTOK_V47_ZST,
+    };
+    let raw = zstd::decode_all(zst).expect("moc-tok: ctok zstd decode failed");
     VocabCore::parse(&raw)
-});
+}
+
+fn core_for(kind: CoreKind) -> Arc<VocabCore> {
+    let now = Instant::now();
+    if let Ok(guard) = CORE_CACHE.read()
+        && let Some(slot) = guard.as_ref()
+        && slot.kind == kind
+        && now.saturating_duration_since(slot.last_used) < Duration::from_secs(30)
+    {
+        return Arc::clone(&slot.core);
+    }
+    {
+        let mut guard = match CORE_CACHE.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(slot) = guard.as_mut()
+            && slot.kind == kind
+        {
+            slot.last_used = now;
+            return Arc::clone(&slot.core);
+        }
+    }
+    let built = Arc::new(load_core(kind));
+    let mut guard = match CORE_CACHE.write() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = Some(CoreSlot {
+        kind,
+        core: Arc::clone(&built),
+        last_used: now,
+    });
+    built
+}
+
+pub(crate) fn trim_idle() {
+    let now = Instant::now();
+    let mut guard = match CORE_CACHE.write() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard
+        .as_ref()
+        .is_some_and(|slot| now.saturating_duration_since(slot.last_used) >= IDLE_TTL)
+    {
+        *guard = None;
+    }
+}
 
 impl Family {
-    fn core(self) -> &'static VocabCore {
+    fn core(self) -> Arc<VocabCore> {
         match self {
-            Self::V3 => &CORE_V3,
-            Self::V47 | Self::V5 | Self::V5Sonnet => &CORE_V47,
+            Self::V3 => core_for(CoreKind::V3),
+            Self::V47 | Self::V5 | Self::V5Sonnet => core_for(CoreKind::V47),
         }
     }
 
-    fn params(self) -> FrameParams {
-        let mut p = self.core().frame_params();
+    fn params(self, core: &VocabCore) -> FrameParams {
+        let mut p = core.frame_params();
         if matches!(self, Self::V5 | Self::V5Sonnet) {
             p.message_overhead = 6;
             p.frame_bow = false;
@@ -63,7 +127,7 @@ impl Family {
 /// 纯内容 token 计数（不含每条消息的固定帧开销）。
 pub(crate) fn content_token_count(text: &str, family: Family) -> u32 {
     let core = family.core();
-    let p = family.params();
+    let p = family.params(&core);
     let head_space = text.starts_with(' ');
     let mut tiler = core.tiler();
     if p.ladder {

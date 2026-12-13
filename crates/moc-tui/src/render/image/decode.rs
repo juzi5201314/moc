@@ -305,25 +305,13 @@ fn hex(rgb: [u8; 3]) -> String {
 /// 不该有能力把本机任意文件送进渲染管线。
 fn svg_options() -> resvg::usvg::Options<'static> {
     resvg::usvg::Options {
-        fontdb: system_fontdb().clone(),
+        fontdb: crate::render::chart::fonts::with_fonts(|fonts| fonts.database()),
         image_href_resolver: resvg::usvg::ImageHrefResolver {
             resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
             resolve_string: Box::new(|_, _| None),
         },
         ..Default::default()
     }
-}
-
-/// 系统字体库只加载一次（SVG 的 `<text>` 要用），重复扫描系统目录太贵。
-static SYSTEM_FONTDB: std::sync::LazyLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
-    std::sync::LazyLock::new(|| {
-        let mut db = resvg::usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        std::sync::Arc::new(db)
-    });
-
-fn system_fontdb() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
-    &SYSTEM_FONTDB
 }
 
 #[cfg(test)]

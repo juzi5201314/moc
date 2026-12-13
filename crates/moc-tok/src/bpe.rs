@@ -7,59 +7,40 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap},
-    hash::{BuildHasherDefault, Hash, Hasher},
+    collections::BinaryHeap,
     sync::atomic::{AtomicU32, Ordering},
 };
 
 use crate::pretoken::{self, Splitter};
 
 /// 乘法字混洗哈希（FxHash）：rank 表在 BPE 合并循环内高频查询短键，避免 SipHash 开销。
-#[derive(Default)]
-struct FxHasher(u64);
-
-impl Hasher for FxHasher {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-        let mut h = self.0;
-        let (words, mut b) = bytes.as_chunks::<8>();
-        for &chunk in words {
-            h = (h.rotate_left(5) ^ u64::from_le_bytes(chunk)).wrapping_mul(SEED);
-        }
-        if let Some((&chunk, rest)) = b.split_first_chunk::<4>() {
-            h = (h.rotate_left(5) ^ u64::from(u32::from_le_bytes(chunk))).wrapping_mul(SEED);
-            b = rest;
-        }
-        for &byte in b {
-            h = (h.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
-        }
-        self.0 = h;
+#[inline]
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (bytes.len() as u64);
+    let (words, mut b) = bytes.as_chunks::<8>();
+    for &chunk in words {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(chunk)).wrapping_mul(SEED);
     }
-
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
+    if let Some((&chunk, rest)) = b.split_first_chunk::<4>() {
+        h = (h.rotate_left(5) ^ u64::from(u32::from_le_bytes(chunk))).wrapping_mul(SEED);
+        b = rest;
     }
+    for &byte in b {
+        h = (h.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
+    }
+    // 终混确保高 8 位 tag 与高位 Lemire fastrange 分布均匀。
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h
 }
-
-type Fx = BuildHasherDefault<FxHasher>;
-type FxMap = HashMap<Box<[u8]>, u32, Fx>;
 
 const SHORT_MAX: usize = 15;
 
-/// 将 ≤15 字节的短 token 无损打包为四个 `u32` 字（4 字节对齐，避免 `u128` 16 字节对齐导致的桶填充）。
+/// 将 ≤15 字节的短 token 无损打包为四个 `u32` 字（供 `PieceMemo` 做快速等值比较）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ShortKey([u32; 4]);
-
-impl Hash for ShortKey {
-    #[inline]
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        let [a, b, c, d] = self.0;
-        state.write_u64(u64::from(a) | (u64::from(b) << 32));
-        state.write_u64(u64::from(c) | (u64::from(d) << 32));
-    }
-}
 
 #[inline]
 fn pack(key: &[u8]) -> Option<ShortKey> {
@@ -82,7 +63,7 @@ fn pack(key: &[u8]) -> Option<ShortKey> {
     Some(ShortKey([v as u32, (v >> 32) as u32, (v >> 64) as u32, (v >> 96) as u32]))
 }
 
-/// 线程局部直接映射缓存（16 Ki 槽，覆盖 2..=15 字节未命中词表的合并片段，命中即省去整轮 BPE 合并）。
+/// 线程局部直接映射缓存（2048 槽 = 48 KiB/线程，覆盖 2..=15 字节未命中词表的合并片段）。
 pub(crate) struct PieceMemo {
     slots: Box<[MemoSlot; Self::SLOTS]>,
 }
@@ -99,7 +80,7 @@ thread_local! {
 }
 
 impl PieceMemo {
-    const BITS: u32 = 14;
+    const BITS: u32 = 11;
     const SLOTS: usize = 1 << Self::BITS;
 
     fn new() -> Self {
@@ -134,14 +115,24 @@ impl PieceMemo {
 /// `RankTable::id` 分配器；`0` 保留给 `PieceMemo` 空槽标记。
 static NEXT_TABLE_ID: AtomicU32 = AtomicU32::new(1);
 
-/// 按键长度三层存储的词表：
-/// - 2 字节：65536 项直查数组（BPE 初始对查询最热路径，一次访存无哈希）
-/// - 1 或 3..=15 字节：内联 `ShortKey` FxMap（无堆指针间接寻址）
-/// - >15 字节：字节切片 FxMap
+const MAX_INLINE_SLOT_LEN: usize = 254;
+const EMPTY_POOL_ID: u32 = 0x00ff_ffff;
+
+/// 紧凑型三层词表：
+/// - 2 字节：65536 项直查数组（256 KiB，BPE 初始对查询最热路径，一次访存无哈希）
+/// - 1 或 3..=254 字节：单块平铺字节 `arena` + 8 字节开放寻址槽位表（非 2 幂精确负载率，
+///   消除 20B `ShortKey` 填充、上万次独立 `Box<[u8]>` 分配与 2 幂翻倍浪费）
+/// - ≥255 字节：极少数超长 token（全家族仅 0~2 条）落入小切片线性查表
 pub(crate) struct RankTable {
     pairs: Box<[u32; 65536]>,
-    short: HashMap<ShortKey, u32, Fx>,
-    long: FxMap,
+    arena: Box<[u8]>,
+    /// 每槽 8 字节（0 表示空槽）：
+    /// - bits  0..24: `arena` 起始偏移（支持最大 16 MiB）
+    /// - bits 24..32: token 长度（1..=254；0 表示空槽）
+    /// - bits 32..56: rank（支持最大 16M）
+    /// - bits 56..64: 哈希高 8 位 tag（快速跳过不匹配项，减少 arena 访存）
+    slots: Box<[u64]>,
+    huge: Box<[(Box<[u8]>, u32)]>,
     id: u32,
 }
 
@@ -149,42 +140,101 @@ impl RankTable {
     /// 超过该字节长度的片段改走 O(n log n) 最小堆合并，防止最坏二次复杂度。
     const LONG_PIECE: usize = 128;
 
-    /// 从 zstd 压缩的 UTOK1 字节流解析词表。嵌入数据损坏属于构建错误，直接 panic。
-    pub(crate) fn parse(zst: &[u8]) -> Self {
-        let raw = zstd::decode_all(zst).expect("moc-tok: zstd decode failed");
-        let mut p = &raw[..];
-        assert_eq!(&p[..6], b"UTOK1\n", "moc-tok: bad UTOK1 magic");
-        let (&n, rest) = p[6..].split_first_chunk::<4>().expect("moc-tok: truncated count");
-        let n = u32::from_le_bytes(n) as usize;
-        p = rest;
+    /// 从共享去重词池（`UPL1\n`）与当前家族 rank 映射（`URK1\n`）构造紧凑词表。
+    /// 临时解码的共享词池在本函数返回时立即释放，不长期驻留堆内存。
+    pub(crate) fn parse_from_pool(pool_zst: &[u8], ranks_zst: &[u8]) -> Self {
+        let (pool_bytes, pool_offsets) = decode_pool(pool_zst);
+        let ranks_raw = zstd::decode_all(ranks_zst).expect("moc-tok: zstd ranks decode failed");
+        assert_eq!(&ranks_raw[..5], b"URK1\n", "moc-tok: bad URK1 magic");
+        let (&n_bytes, rest) = ranks_raw[5..]
+            .split_first_chunk::<4>()
+            .expect("moc-tok: truncated ranks count");
+        let n = u32::from_le_bytes(n_bytes) as usize;
+        assert_eq!(rest.len(), n * 3, "moc-tok: truncated ranks body");
 
-        let short_count = {
-            let mut entries = p;
-            (0..n)
-                .map(|_| read_token(&mut entries))
-                .filter(|key| matches!(key.len(), 1 | 3..=SHORT_MAX))
-                .count()
+        let token_at = |pid: u32| -> &[u8] {
+            let i = pid as usize;
+            &pool_bytes[pool_offsets[i] as usize..pool_offsets[i + 1] as usize]
         };
-        let mut pairs: Box<[u32; 65536]> =
-            vec![u32::MAX; 65536].into_boxed_slice().try_into().unwrap();
-        let mut short = HashMap::with_capacity_and_hasher(short_count.max(n / 2), Fx::default());
-        let mut long = FxMap::default();
 
-        for rank in 0..n as u32 {
-            let key = read_token(&mut p);
-            if !key.is_empty() {
-                if let [a, b] = key {
-                    pairs[(usize::from(*a) << 8) | usize::from(*b)] = rank;
-                } else if let Some(k) = pack(key) {
-                    short.insert(k, rank);
-                } else {
-                    long.insert(key.into(), rank);
-                }
+        // 第一遍：统计精确 arena 字节数与槽位需求，一次分配零扩容。
+        let mut arena_len = 0usize;
+        let mut slot_items = 0usize;
+        let mut huge_count = 0usize;
+        for chunk in rest.chunks_exact(3) {
+            let pid =
+                u32::from(chunk[0]) | (u32::from(chunk[1]) << 8) | (u32::from(chunk[2]) << 16);
+            if pid == EMPTY_POOL_ID {
+                continue;
+            }
+            let len = token_at(pid).len();
+            if len == 0 || len == 2 {
+                continue;
+            }
+            if len <= MAX_INLINE_SLOT_LEN {
+                arena_len += len;
+                slot_items += 1;
+            } else {
+                huge_count += 1;
             }
         }
-        assert!(p.is_empty(), "moc-tok: trailing bytes in UTOK1 blob");
+        assert!(arena_len <= 0x00ff_ffff, "moc-tok: arena exceeds 16 MiB");
+        assert!(n <= 0x00ff_ffff, "moc-tok: rank count exceeds 16M");
+
+        let mut pairs: Box<[u32; 65536]> =
+            vec![u32::MAX; 65536].into_boxed_slice().try_into().unwrap();
+        let mut arena = Vec::with_capacity(arena_len);
+        // 80% 负载率：兼顾线性探测均值 < 2.5 探针与极低内存占用（无 2 的幂翻倍浪费）。
+        let slot_cap = ((slot_items * 5) / 4 + 1).max(16);
+        let mut slots = vec![0u64; slot_cap].into_boxed_slice();
+        let mut huge = Vec::with_capacity(huge_count);
+
+        for (rank_usize, chunk) in rest.chunks_exact(3).enumerate() {
+            let pid =
+                u32::from(chunk[0]) | (u32::from(chunk[1]) << 8) | (u32::from(chunk[2]) << 16);
+            if pid == EMPTY_POOL_ID {
+                continue;
+            }
+            let key = token_at(pid);
+            let rank = rank_usize as u32;
+            if key.is_empty() {
+                continue;
+            }
+            if let [a, b] = key {
+                pairs[(usize::from(*a) << 8) | usize::from(*b)] = rank;
+            } else if key.len() <= MAX_INLINE_SLOT_LEN {
+                let offset = arena.len() as u32;
+                arena.extend_from_slice(key);
+                let hash = hash_bytes(key);
+                let tag = hash >> 56;
+                let packed = u64::from(offset)
+                    | ((key.len() as u64) << 24)
+                    | (u64::from(rank) << 32)
+                    | (tag << 56);
+                let mut idx = fastrange(hash, slot_cap);
+                loop {
+                    if slots[idx] == 0 {
+                        slots[idx] = packed;
+                        break;
+                    }
+                    idx += 1;
+                    if idx == slot_cap {
+                        idx = 0;
+                    }
+                }
+            } else {
+                huge.push((Box::<[u8]>::from(key), rank));
+            }
+        }
+
         let id = NEXT_TABLE_ID.fetch_add(1, Ordering::Relaxed);
-        Self { pairs, short, long, id }
+        Self {
+            pairs,
+            arena: arena.into_boxed_slice(),
+            slots,
+            huge: huge.into_boxed_slice(),
+            id,
+        }
     }
 
     #[inline]
@@ -193,9 +243,37 @@ impl RankTable {
             let r = self.pairs[(usize::from(*a) << 8) | usize::from(*b)];
             return (r != u32::MAX).then_some(r);
         }
-        match pack(piece) {
-            Some(k) => self.short.get(&k).copied(),
-            None => self.long.get(piece).copied(),
+        let len = piece.len();
+        if len == 0 {
+            return None;
+        }
+        if len > MAX_INLINE_SLOT_LEN {
+            return self
+                .huge
+                .iter()
+                .find(|(k, _)| k.as_ref() == piece)
+                .map(|(_, r)| *r);
+        }
+        let hash = hash_bytes(piece);
+        let tag = hash >> 56;
+        let len_u64 = len as u64;
+        let slot_cap = self.slots.len();
+        let mut idx = fastrange(hash, slot_cap);
+        loop {
+            let entry = self.slots[idx];
+            if entry == 0 {
+                return None;
+            }
+            if (entry >> 56) == tag && ((entry >> 24) & 0xff) == len_u64 {
+                let off = (entry & 0x00ff_ffff) as usize;
+                if &self.arena[off..off + len] == piece {
+                    return Some(((entry >> 32) & 0x00ff_ffff) as u32);
+                }
+            }
+            idx += 1;
+            if idx == slot_cap {
+                idx = 0;
+            }
         }
     }
 
@@ -351,18 +429,52 @@ impl RankTable {
     }
 }
 
-fn read_token<'a>(p: &mut &'a [u8]) -> &'a [u8] {
-    let mut len = 0usize;
+#[inline]
+fn fastrange(hash: u64, bound: usize) -> usize {
+    ((u128::from(hash) * (bound as u128)) >> 64) as usize
+}
+
+fn read_varint(p: &mut &[u8]) -> usize {
+    let mut value = 0usize;
     let mut shift = 0;
     loop {
         let &b = p.split_off_first().expect("moc-tok: truncated varint");
-        len |= ((b & 0x7f) as usize) << shift;
+        value |= ((b & 0x7f) as usize) << shift;
         if b < 0x80 {
-            break;
+            return value;
         }
         shift += 7;
     }
-    p.split_off(..len).expect("moc-tok: truncated token bytes")
+}
+
+fn decode_pool(pool_zst: &[u8]) -> (Vec<u8>, Vec<u32>) {
+    let raw = zstd::decode_all(pool_zst).expect("moc-tok: zstd pool decode failed");
+    assert_eq!(&raw[..5], b"UPL1\n", "moc-tok: bad UPL1 magic");
+    let (&cnt_bytes, mut p) = raw[5..]
+        .split_first_chunk::<4>()
+        .expect("moc-tok: truncated pool count");
+    let count = u32::from_le_bytes(cnt_bytes) as usize;
+    let mut bytes = Vec::with_capacity(2_600_000);
+    let mut offsets = Vec::with_capacity(count + 1);
+    let mut prev_start = 0usize;
+    let mut prev_len = 0usize;
+    for _ in 0..count {
+        let prefix_len = read_varint(&mut p);
+        let suffix_len = read_varint(&mut p);
+        let suffix = p
+            .split_off(..suffix_len)
+            .expect("moc-tok: truncated pool suffix");
+        let start = bytes.len();
+        offsets.push(start as u32);
+        assert!(prefix_len <= prev_len, "moc-tok: invalid front-coding prefix");
+        bytes.extend_from_within(prev_start..prev_start + prefix_len);
+        bytes.extend_from_slice(suffix);
+        prev_start = start;
+        prev_len = prefix_len + suffix_len;
+    }
+    offsets.push(bytes.len() as u32);
+    assert!(p.is_empty(), "moc-tok: trailing bytes in UPL1 pool");
+    (bytes, offsets)
 }
 
 /// 完整的 BPE 分词器配置：预分词扫描器 + 词表 + 是否前置 NFC。

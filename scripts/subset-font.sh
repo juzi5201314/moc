@@ -11,7 +11,7 @@
 #
 # 用法：./scripts/subset-font.sh
 # 更新子集规则后必须重新运行并提交产物：
-#   crates/moc-tui/assets/fonts/NotoSansMonoCJKsc-Regular.subset.otf
+#   crates/moc-tui/assets/fonts/NotoSansMonoCJKsc-Regular.subset.otf.zst
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -19,7 +19,8 @@ cd "$(dirname "$0")/.."
 SOURCE_URL="https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/Mono/NotoSansMonoCJKsc-Regular.otf"
 LICENSE_URL="https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/LICENSE"
 ASSET_DIR="crates/moc-tui/assets/fonts"
-OUTPUT="$ASSET_DIR/NotoSansMonoCJKsc-Regular.subset.otf"
+RAW_OUTPUT="$ASSET_DIR/NotoSansMonoCJKsc-Regular.subset.otf"
+OUTPUT="$ASSET_DIR/NotoSansMonoCJKsc-Regular.subset.otf.zst"
 SOURCE="/tmp/NotoSansMonoCJKsc-Regular.otf"
 HANZI="/tmp/moc-chart-hanzi.txt"
 
@@ -48,7 +49,7 @@ curl -fsSL "$LICENSE_URL" -o "$ASSET_DIR/OFL.txt"
 # 子集：ASCII、拉丁补充、常用标点/箭头/数学/制表/几何/杂项符号 + GB2312 汉字。
 # 这些区段就是图表里会出现的字符集（数值、单位、图例箭头、状态记号）。
 uvx --from fonttools pyftsubset "$SOURCE" \
-    --output-file="$OUTPUT" \
+    --output-file="$RAW_OUTPUT" \
     --unicodes="U+0020-007E,U+00A0-00FF,U+2010-2027,U+2030-205E,U+20A0-20BF,U+2190-21FF,U+2200-22FF,U+2500-257F,U+25A0-25FF,U+2600-26FF" \
     --text-file="$HANZI" \
     --layout-features='' \
@@ -56,4 +57,5 @@ uvx --from fonttools pyftsubset "$SOURCE" \
     --desubroutinize \
     --drop-tables+=DSIG
 
+zstd -19 --rm -f "$RAW_OUTPUT" -o "$OUTPUT"
 printf '子集产物 %s（%s 字节）\n' "$OUTPUT" "$(wc -c <"$OUTPUT")"
