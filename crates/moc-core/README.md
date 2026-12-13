@@ -116,7 +116,7 @@ TUI、Web 与行式 CLI 均支持：
 - 模型的 `max_request_bytes` 控制最终 JSON 请求体，留空为 50 MiB。供应商发送边界统一压缩当前、历史及工具图片；内联图片 Base64 共享至多 8 MiB 且不超过请求剩余额度，单图目标 500 KiB。不能在尺寸/质量下限内满足预算时本地报错，不静默删图；原始会话不改写。图片 token 仍按视觉估算，不按 Base64 字节计量。完整策略与 524 诊断见 [图片发送规则](../../docs/images.md)。
 - `tools.max_concurrent_calls`：标准模型工具批次中只读工具的同时执行上限；写入工具、bash、询问、计划、todo、skill 与 `execute` 仍作为顺序屏障。默认 16。
 - `tools.todo`：`reminders=true` 时，距上次 todo 变更累计 `reminders_after=8` 次工具调用（含 PTC `execute` 内执行的子调用）、且仍有未完成项，就在下一轮注入包含未完成项原文的提醒；前端以 `TodoReminder` 占位行展示，每个提示最多 `reminders_max=3` 次。`init` 同时收到 `list` 与 `items` 时以 `list` 为准，缺 `op` 的载荷按无歧义形态推断。
-- `tools.job.max_running=4`：限制后台进程数量；`overflow="error"` 默认直接向模型返回超限错误，`"wait"` 等待空闲名额，可取消。前台命令不占后台名额。
+- `tools.job.max_running=4`：限制后台进程数量；`overflow="error"` 默认直接向模型返回超限错误，`"wait"` 等待空闲名额，可取消。前台命令不占后台名额。`bash` 的 `lifecycle="persistent"` 要求 `async=true` 且不能传 `timeout_secs`。待通知的后台任务保留到通知或 `job wait` 送达，之后与前台命令共用最近 16 条已结束记录；更早的输出可按日志 URI 读取。
 - `tools.report.enabled=false`：默认关闭；开启后在所有模式（Default/Ask/Plan）、子代理（含白名单角色）与 PTC 下向模型暴露 `report` 工具。报告经脱敏与精确指纹去重（完全相同的报告累加 `occurrences`）后由 core 后台单写任务异步落盘到 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`（按字段排序并以 zstd 压缩，仅本地留存）。
 - `tools.output`：所有工具（包括 MCP）共用首尾输出预算（各 20 KiB）和读写文件容量上限（100 MiB），超出预算的完整文本自动归档；工具本身的分页、搜索和专项限制仍在各自分组。
 - `find` 与 `grep` 默认忽略隐藏项与 `.git/`：需要时显式传 `hidden=true`，两个工具语义一致。

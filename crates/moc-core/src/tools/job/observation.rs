@@ -34,8 +34,7 @@ impl JobManager {
     }
 
     pub(super) fn require(&self, id: &str) -> Result<JobInfo, ToolError> {
-        self.info(id)
-            .ok_or_else(|| ToolError::new("E_JOB_NOT_FOUND", format!("unknown job `{id}`")))
+        self.info(id).ok_or_else(|| super::unknown_job(id))
     }
 
     /// 最后 `lines` 行输出与日志路径。
@@ -45,9 +44,7 @@ impl JobManager {
         lines: usize,
     ) -> Result<(JobInfo, String, PathBuf), ToolError> {
         let jobs = self.jobs.lock();
-        let job = jobs
-            .get(id)
-            .ok_or_else(|| ToolError::new("E_JOB_NOT_FOUND", format!("unknown job `{id}`")))?;
+        let job = jobs.get(id).ok_or_else(|| super::unknown_job(id))?;
         let (mut text, elided) = job
             .log
             .read_tail(lines)
@@ -70,9 +67,7 @@ impl JobManager {
         lines: usize,
     ) -> Result<(JobInfo, String, PathBuf), ToolError> {
         let mut jobs = self.jobs.lock();
-        let job = jobs
-            .get_mut(id)
-            .ok_or_else(|| ToolError::new("E_JOB_NOT_FOUND", format!("unknown job `{id}`")))?;
+        let job = jobs.get_mut(id).ok_or_else(|| super::unknown_job(id))?;
         let (text, elided, seen) = job
             .log
             .read_tail_and_seen(lines)
@@ -135,7 +130,7 @@ impl JobManager {
             let jobs = self.jobs.lock();
             jobs.get(id)
                 .map(|job| job.log.clone())
-                .ok_or_else(|| ToolError::new("E_JOB_NOT_FOUND", format!("unknown job `{id}`")))?
+                .ok_or_else(|| super::unknown_job(id))?
         };
         loop {
             // 先挂号再检查，免得把「检查后、入睡前」到达的输出或终态睡过去。
@@ -148,10 +143,7 @@ impl JobManager {
             let step = {
                 let mut jobs = self.jobs.lock();
                 let Some(job) = jobs.get_mut(id) else {
-                    return Err(ToolError::new(
-                        "E_JOB_NOT_FOUND",
-                        format!("unknown job `{id}`"),
-                    ));
+                    return Err(super::unknown_job(id));
                 };
                 let reason = if job.status.is_terminal() {
                     Some(WaitReason::Finished)
@@ -307,27 +299,37 @@ impl JobManager {
         state
             .notices
             .retain(|notice| !notice.text.starts_with(&prefix));
-        self.unreported.lock().remove(id);
+        let mut jobs = self.jobs.lock();
+        let mut history = self.history.lock();
+        if history.unreported.remove(id) {
+            history.retain_finished(&mut jobs, id);
+        }
     }
 
     /// 通知已整体送入模型上下文；调用方必须持有会话状态锁。
-    pub(crate) fn mark_all_reported(&self) {
-        let unreported = std::mem::take(&mut *self.unreported.lock());
-        if unreported.is_empty() {
+    pub(crate) fn mark_all_reported(&self, notices: &[crate::session::state::SessionNotice]) {
+        if notices.is_empty() {
             return;
         }
         let mut jobs = self.jobs.lock();
-        for id in unreported {
+        let mut history = self.history.lock();
+        // 以实际交付顺序入队；批次超过历史上限时，不能让哈希表的遍历顺序决定淘汰谁。
+        for job in notices.iter().filter_map(|notice| notice.job.as_ref()) {
+            let id = job.job_id.as_str();
+            if !history.unreported.remove(id) {
+                continue;
+            }
             // 完成通知的 tail 已随 notices 进入上下文；这些任务均已结束，seen 不再增长。
-            if let Some(job) = jobs.get_mut(&id) {
+            if let Some(job) = jobs.get_mut(id) {
                 job.read_cursor = job.log.bytes_seen();
             }
+            history.retain_finished(&mut jobs, id);
         }
     }
 
     /// 是否有后台任务结束、通知还没送达，且唤醒没有被用户取消抑制。
     pub(crate) fn wants_wake(&self) -> bool {
-        !self.wake_suppressed.load(Ordering::Acquire) && !self.unreported.lock().is_empty()
+        !self.wake_suppressed.load(Ordering::Acquire) && !self.history.lock().unreported.is_empty()
     }
 
     pub(crate) fn suppress_wake(&self, suppressed: bool) {

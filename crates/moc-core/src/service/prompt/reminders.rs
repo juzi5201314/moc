@@ -256,7 +256,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     // notice 是一次性事实，drain 之后就不可重复获取。
     let notices = {
         let mut state = record.state.lock().await;
-        runtime.jobs.mark_all_reported();
+        runtime.jobs.mark_all_reported(&state.notices);
         std::mem::take(&mut state.notices)
     };
     for notice in notices {

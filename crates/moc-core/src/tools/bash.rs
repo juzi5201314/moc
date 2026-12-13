@@ -193,8 +193,8 @@ impl Tool for BashTool {
                     "command":{"type":"string"},
                     "cwd":{"type":"string"},
                     "env":{"type":"object","additionalProperties":{"type":"string"}},
-                    "timeout_secs":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds before the process group is killed"},
-                    "lifecycle":{"type":"string","enum":["monitored","persistent"]},
+                    "timeout_secs":{"type":"integer","minimum":1,"maximum":3600,"description":"Monitored jobs only. Seconds before killing the process group; omit for persistent services."},
+                    "lifecycle":{"type":"string","enum":["monitored","persistent"],"description":"Default monitored. persistent requires async=true and forbids timeout_secs."},
                     "pty":{"type":"boolean"},
                     "stdin":{"type":"string"},
                     "async":{"type":"boolean"},
@@ -320,7 +320,7 @@ impl Tool for BashTool {
 }
 
 /// 工具描述里关于自动转后台的说明：模型应当预先知道长命令不会一直阻塞。
-const BACKGROUND_NOTE: &str = "Long foreground commands move to background automatically after tools.bash.foreground_after_secs. Prefer narrow, non-interactive commands; start known-long runs with async=true. Use async=true + lifecycle=persistent only for long-lived services.";
+const BACKGROUND_NOTE: &str = "Long foreground commands move to background automatically after tools.bash.foreground_after_secs. Prefer narrow, non-interactive commands; start known-long runs with async=true. Only long-lived services use lifecycle=persistent; set async=true and omit timeout_secs.";
 
 /// 转入后台时附在结果里的输出尾部行数。
 const BACKGROUNDED_TAIL_LINES: usize = 20;
@@ -587,6 +587,10 @@ mod tests {
             .as_str()
             .expect("description 参数必须有说明");
         assert!(description.contains("shown in the UI"));
+        let lifecycle = parameters["properties"]["lifecycle"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(lifecycle.contains("async=true") && lifecycle.contains("timeout_secs"));
     }
 
     #[test]

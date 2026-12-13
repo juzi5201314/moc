@@ -1,7 +1,7 @@
 //! 会话的 shell 任务：模型发起的每条 bash 都从 spawn 起登记，前台命令可转后台；
 //! 后台任务结束后自动回报（主会话空闲时唤醒新一轮），无输出过久时提醒一次。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -21,7 +21,7 @@ use super::bash::{ProcessExit, ProcessGroup};
 use super::job_log::JobLog;
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, schema};
 
-/// 保留的已结束任务数量；更早的任务被驱逐，释放日志句柄和环形缓冲。
+/// 已完成并送达的历史上限；待送达任务单独保留。
 const RETAINED_FINISHED_JOBS: usize = 16;
 /// 监视器采样间隔：检测新输出、推送尾部、判断停滞。
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(1);
@@ -134,11 +134,8 @@ pub struct JobManager {
     shutting_down: AtomicBool,
     /// 本会话的后台名额；每个会话独立计数。
     slots: Arc<crate::concurrency::Gate>,
-    /// 已结束、完成通知还没送到模型的后台任务。
-    ///
-    /// 不变量：只在持有会话状态锁（`SessionState`）时修改，与 `notices` 的增删同步，
-    /// 这样「有未送达的完成通知」与「notices 里有这条通知」始终一致。
-    unreported: Mutex<HashSet<String>>,
+    /// 同时操作任务与历史时，先锁 jobs，再锁 history。
+    history: Mutex<JobHistory>,
     /// 用户主动取消了上一轮：后台任务结束不再自动唤醒，等用户下一次输入。
     wake_suppressed: AtomicBool,
 }
@@ -150,25 +147,45 @@ impl JobManager {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
-    /// 驱逐超出保留上限的已结束任务，释放 JobLog 句柄和环形缓冲。
-    ///
-    /// 运行中和正在终止的任务不受影响；已结束任务按开始时间从旧到新淘汰。
-    fn evict_finished(jobs: &mut HashMap<String, Job>) {
-        let mut finished: Vec<(Instant, String)> = jobs
-            .values()
-            .filter(|job| job.status.is_terminal())
-            .map(|job| (job.started_at, job.id.clone()))
-            .collect();
-        if finished.len() <= RETAINED_FINISHED_JOBS {
-            return;
-        }
-        finished.sort_by_key(|(started_at, _)| *started_at);
-        let excess = finished.len() - RETAINED_FINISHED_JOBS;
-        for (_, id) in finished.into_iter().take(excess) {
-            jobs.remove(&id);
+#[derive(Default)]
+struct JobHistory {
+    /// 只在持有会话状态锁时增删，与完成通知同步；未送达的任务不能被淘汰。
+    unreported: HashSet<String>,
+    /// 按结算与交付的先后入队，而非按启动时间；长任务不应刚结束就被淘汰。
+    recent: VecDeque<String>,
+}
+
+impl JobHistory {
+    /// 结算和通知送达两者都完成，才进入有界历史；两者顺序不固定，由后到者登记。
+    fn retain_finished(&mut self, jobs: &mut HashMap<String, Job>, id: &str) {
+        if jobs.get(id).is_some_and(|job| job.status.is_terminal())
+            && let Some(expired) = self.remember(id)
+        {
+            jobs.remove(&expired);
         }
     }
+
+    fn remember(&mut self, id: &str) -> Option<String> {
+        if self.unreported.contains(id) {
+            return None;
+        }
+        debug_assert!(!self.recent.iter().any(|recent| recent == id));
+        let expired = if self.recent.len() == RETAINED_FINISHED_JOBS {
+            self.recent.pop_front()
+        } else {
+            None
+        };
+        self.recent.push_back(id.to_owned());
+        debug_assert!(self.recent.len() <= RETAINED_FINISHED_JOBS);
+        expired
+    }
+}
+
+fn unknown_job(id: &str) -> ToolError {
+    ToolError::new("E_JOB_NOT_FOUND", format!("unknown job `{id}` in this session"))
+        .with_hint("Use job list to check the exact job_id. For older jobs, read the log URI from the bash result or completion notice.")
 }
 
 /// 同一任务的所有提醒共用的前缀；末尾空格避免 `job_1` 匹配到 `job_10`。
@@ -390,7 +407,7 @@ impl Tool for JobTool {
             schema(
                 serde_json::json!({
                     "op":{"type":"string","enum":["list","output","kill","wait"]},
-                    "job_id":{"type":"string","description":"Job id from list or a notice"},
+                    "job_id":{"type":"string","description":"Exact job ID from bash, list or a notice in this session (e.g. job_1)"},
                     "tail_lines":{"type":"integer","minimum":1,"maximum":2000,"description":"Log lines to return; default 200"},
                     "timeout_secs":{"type":"integer","minimum":1,"description":"wait only: max seconds to wait (default 60, capped by tools.job.max_wait_secs)"}
                 }),
@@ -520,4 +537,27 @@ impl Tool for JobTool {
 fn require_id(id: Option<String>) -> Result<String, ToolError> {
     id.filter(|id| !id.is_empty())
         .ok_or_else(|| ToolError::new("E_BAD_PAYLOAD", "this job operation requires job_id"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_job_enters_retention_only_after_delivery() {
+        let mut history = JobHistory::default();
+        let long = "job_1";
+        for n in 2..RETAINED_FINISHED_JOBS + 2 {
+            assert!(history.remember(&format!("job_{n}")).is_none());
+        }
+        history.unreported.insert(long.into());
+        assert!(history.remember(long).is_none());
+        for n in 100..100 + RETAINED_FINISHED_JOBS {
+            assert_ne!(history.remember(&format!("job_{n}")).as_deref(), Some(long));
+        }
+        history.unreported.remove(long);
+        assert_eq!(history.remember(long).as_deref(), Some("job_100"));
+        assert_eq!(history.recent.back().unwrap(), long);
+        assert_eq!(history.recent.len(), RETAINED_FINISHED_JOBS);
+    }
 }

@@ -336,7 +336,7 @@ impl JobManager {
                 job.duration_ms = duration_ms;
                 job.permit = None;
                 job.stalled = false;
-                Self::evict_finished(&mut jobs);
+                self.history.lock().retain_finished(&mut jobs, id);
                 SettlePlan::Done {
                     info,
                     attached,
@@ -439,7 +439,7 @@ impl JobManager {
                                 agent_id: None,
                                 job: Some(info.clone()),
                             });
-                            self.unreported.lock().insert(id.to_owned());
+                            self.history.lock().unreported.insert(id.to_owned());
                             true
                         }
                     }
@@ -462,7 +462,7 @@ impl JobManager {
                             job.read_cursor = job.log.bytes_seen();
                         }
                     }
-                    Self::evict_finished(&mut jobs);
+                    self.history.lock().retain_finished(&mut jobs, id);
                 }
                 self.changed.notify_waiters();
                 if shutting_down {
@@ -500,9 +500,7 @@ impl JobManager {
         origin: StopOrigin,
     ) -> Result<Option<(JobInfo, Announce)>, ToolError> {
         let mut jobs = self.jobs.lock();
-        let job = jobs
-            .get_mut(id)
-            .ok_or_else(|| ToolError::new("E_JOB_NOT_FOUND", format!("unknown job `{id}`")))?;
+        let job = jobs.get_mut(id).ok_or_else(|| super::unknown_job(id))?;
         let Some(group) = job.group.as_ref() else {
             // 进程组已释放（任务已结束或正在结算），不再发信号或改写停止来源。
             return Ok(None);
