@@ -1546,6 +1546,7 @@ export const en: Record<MsgKey, string> = {
   "sd.shortcuts_desc": "Global keyboard shortcuts and composer bindings.",
   "sd.skills": "Skills",
   "sd.skills_desc": "Skills discovery rules and context budget.",
+  "sd.swarm": "Swarm",
   "sd.tools": "Tools",
   "sd.tools_desc": "Timeouts, output caps, and resource limits for built-in tools.",
 

@@ -22,7 +22,7 @@ fallback_desc = { zh = "自定义配置项。", en = "Custom option." }
 
 [core.config.tabs]
 models = { zh = "Models", en = "Models" }
-swarm = { zh = "蜂群", en = "Swarm" }
+swarm = { zh = "Swarm", en = "Swarm" }
 providers = { zh = "Providers", en = "Providers" }
 tools = { zh = "Tools", en = "Tools" }
 sandbox = { zh = "Sandbox", en = "Sandbox" }
@@ -128,39 +128,39 @@ label = { zh = "Explore", en = "Explore" }
 desc = { zh = "Explore subagent 使用的 model。", en = "Model used by the Explore subagent." }
 
 [core.config.fields.swarm_max_members]
-label = { zh = "任务成员上限", en = "Task member limit" }
+label = { zh = "Task Member Limit", en = "Task Member Limit" }
 desc = { zh = "按未移除的任务成员计数，监控和讲解各自独立计数。", en = "Counts non-removed task members. Monitor and narrator are counted separately." }
 
 [core.config.fields.swarm_models_explore]
-label = { zh = "探索", en = "Explore" }
+label = { zh = "Explore", en = "Explore" }
 desc = { zh = "探索成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Explore. Inherit follows the coordinator's actual main model." }
 
 [core.config.fields.swarm_models_execute]
-label = { zh = "执行", en = "Execute" }
+label = { zh = "Execute", en = "Execute" }
 desc = { zh = "执行成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Execute. Inherit follows the coordinator's actual main model." }
 
 [core.config.fields.swarm_models_review]
-label = { zh = "审查", en = "Review" }
+label = { zh = "Review", en = "Review" }
 desc = { zh = "审查成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Review. Inherit follows the coordinator's actual main model." }
 
 [core.config.fields.swarm_models_verify]
-label = { zh = "测试验证", en = "Verify" }
+label = { zh = "Verify", en = "Verify" }
 desc = { zh = "测试验证成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Verify. Inherit follows the coordinator's actual main model." }
 
 [core.config.fields.swarm_models_docs]
-label = { zh = "文档", en = "Docs" }
+label = { zh = "Docs", en = "Docs" }
 desc = { zh = "文档成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Docs. Inherit follows the coordinator's actual main model." }
 
 [core.config.fields.swarm_models_browser]
-label = { zh = "浏览器", en = "Browser" }
+label = { zh = "Browser", en = "Browser" }
 desc = { zh = "浏览器成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Browser. Inherit follows the coordinator's actual main model." }
 
 [core.config.fields.swarm_models_monitor]
-label = { zh = "监控", en = "Monitor" }
+label = { zh = "Monitor", en = "Monitor" }
 desc = { zh = "监控成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Monitor. Inherit follows the coordinator's actual main model." }
 
 [core.config.fields.swarm_models_narrator]
-label = { zh = "讲解", en = "Narrator" }
+label = { zh = "Narrator", en = "Narrator" }
 desc = { zh = "讲解成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Narrator. Inherit follows the coordinator's actual main model." }
 [core.config.fields.models_roles_title]
 label = { zh = "Session Title", en = "Session Title" }

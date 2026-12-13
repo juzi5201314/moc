@@ -111,7 +111,7 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
       },
       {
         id: "swarm",
-        label: "sw.title",
+        label: "sd.swarm",
         description: "sw.settings_desc",
         icon: <NetworkIcon />,
         fields: byPath("swarm"),

@@ -137,7 +137,7 @@ screenshot_error = { zh = "无法读取截图", en = "Unable to load screenshot"
 member_actions = { zh = "成员操作", en = "Member actions" }
 snapshot = { zh = "名册与计划", en = "Roster and plan" }
 expand_full = { zh = "完整简报", en = "Full brief" }
-settings_title = { zh = "蜂群", en = "Swarm" }
+settings_title = { zh = "Swarm", en = "Swarm" }
 
 [tui.keys]
 send = { zh = "Send message", en = "Send message" }
