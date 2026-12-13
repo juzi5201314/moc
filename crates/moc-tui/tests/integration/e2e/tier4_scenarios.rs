@@ -203,6 +203,7 @@ cargo test --package moc-tui --test e2e_ui_ux_overhaul
     app.modal = Some(Modal::Permission {
         params: sample_permission_params("bash", &["允许执行并记录", "拒绝"]),
         selected: 0,
+        scope_indices: vec![0, 0],
         scroll_offset: 0,
         reply: None,
     });

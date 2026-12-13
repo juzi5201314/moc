@@ -257,7 +257,7 @@ fn validate_resolution(
             if params
                 .options
                 .iter()
-                .any(|option| option.id == result.option_id)
+                .any(|option| option.matches_id(&result.option_id))
             {
                 Ok(())
             } else {

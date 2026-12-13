@@ -49,7 +49,7 @@ pub(super) fn inspect_posix(
         depth,
         vars: HashMap::new(),
         reject: None,
-        best: None,
+        findings: Vec::new(),
     };
     for complete in &program.complete_commands {
         state.walk_list(complete);
@@ -60,9 +60,10 @@ pub(super) fn inspect_posix(
     if let Some((code, message)) = state.reject {
         return GuardOutcome::Reject { code, message };
     }
-    match state.best {
-        Some(f) => GuardOutcome::Confirm(f),
-        None => GuardOutcome::None,
+    if state.findings.is_empty() {
+        GuardOutcome::None
+    } else {
+        GuardOutcome::Confirm(state.findings)
     }
 }
 
@@ -76,7 +77,7 @@ struct Walker<'a> {
     /// 同命令内已知的静态变量值；赋值为动态表达时移除键，显式赋空保留 `""`。
     vars: HashMap<String, String>,
     reject: Option<(&'static str, String)>,
-    best: Option<DangerFinding>,
+    findings: Vec<DangerFinding>,
 }
 
 impl<'a> Walker<'a> {
@@ -87,19 +88,17 @@ impl<'a> Walker<'a> {
                     self.reject = Some((code, message));
                 }
             }
-            GuardOutcome::Confirm(f) => self.record_finding(f),
+            GuardOutcome::Confirm(list) => {
+                for finding in list {
+                    self.record_finding(finding);
+                }
+            }
             GuardOutcome::None => {}
         }
     }
 
     fn record_finding(&mut self, candidate: DangerFinding) {
-        let replace = match &self.best {
-            None => true,
-            Some(existing) => !candidate.allow_session && existing.allow_session,
-        };
-        if replace {
-            self.best = Some(candidate);
-        }
+        self.findings.push(candidate);
     }
 
     fn walk_list(&mut self, list: &ast::CompoundList) {
@@ -261,7 +260,7 @@ impl<'a> Walker<'a> {
         if words.is_empty() {
             return;
         }
-        let snippet = self.simple_snippet(&words);
+        let (snippet, snippet_span) = self.simple_snippet(&words);
         let (head, args) = self.unwrap_wrappers(&words);
         let Some(head_name) = head else {
             return;
@@ -288,9 +287,11 @@ impl<'a> Walker<'a> {
         }
 
         match head_name.as_str() {
-            "rm" => self.inspect_rm(args, &snippet),
-            "find" => self.inspect_find(args, piped_to_xargs_rm, &snippet),
-            "chmod" | "chown" | "chgrp" => self.inspect_recursive_perm(args, &snippet),
+            "rm" => self.inspect_rm(args, &snippet, snippet_span),
+            "find" => self.inspect_find(args, piped_to_xargs_rm, &snippet, snippet_span),
+            "chmod" | "chown" | "chgrp" => {
+                self.inspect_recursive_perm(args, &snippet, snippet_span)
+            }
             "eval" => {
                 if let Some(joined) = self.join_static_args(args) {
                     let out = inspect_posix(&joined, self.workspace, self.cwd, self.depth + 1);
@@ -344,9 +345,10 @@ impl<'a> Walker<'a> {
                                 self.cwd,
                                 self.depth + 1,
                             ),
-                            None => GuardOutcome::Confirm(DangerFinding::encoded_powershell(
+                            None => GuardOutcome::Confirm(vec![DangerFinding::encoded_powershell(
                                 snippet.clone(),
-                            )),
+                                snippet_span,
+                            )]),
                         };
                         self.record_outcome(out);
                         break;
@@ -402,6 +404,7 @@ impl<'a> Walker<'a> {
                             name,
                             &code,
                             &snippet,
+                            snippet_span,
                             self.workspace,
                             self.cwd,
                         )
@@ -414,7 +417,12 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn inspect_rm(&mut self, args: &[&ast::Word], snippet: &str) {
+    fn inspect_rm(
+        &mut self,
+        args: &[&ast::Word],
+        snippet: &str,
+        snippet_span: Option<(usize, usize)>,
+    ) {
         let mut recursive = false;
         let mut end_of_opts = false;
         let mut operands: Vec<&ast::Word> = Vec::new();
@@ -445,6 +453,7 @@ impl<'a> Walker<'a> {
             return;
         }
 
+        let single_operand = operands.len() == 1;
         for operand in operands {
             if let Some((var_name, collapsed)) = self.check_empty_var_root_trap(operand) {
                 self.reject = Some((
@@ -459,17 +468,35 @@ impl<'a> Walker<'a> {
             let (resolved, dynamic) = self.resolve_word_for_path(operand);
             let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
             if risk != TargetRisk::SafeInWorkspace {
+                let normalized = paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
+                let path_span = self.word_char_span(operand);
+                let prefix_highlightable = single_operand
+                    && matches!(
+                        (snippet_span, path_span),
+                        (Some((_, clause_end)), Some((_, word_end))) if clause_end == word_end
+                    );
                 self.record_finding(finding_for_target_risk(
                     risk,
                     &resolved,
+                    normalized,
                     snippet,
+                    snippet_span,
+                    path_span,
+                    prefix_highlightable,
                     "safety_guard:posix_rm",
+                    true,
                 ));
             }
         }
     }
 
-    fn inspect_find(&mut self, args: &[&ast::Word], piped_to_xargs_rm: bool, snippet: &str) {
+    fn inspect_find(
+        &mut self,
+        args: &[&ast::Word],
+        piped_to_xargs_rm: bool,
+        snippet: &str,
+        snippet_span: Option<(usize, usize)>,
+    ) {
         let mut destructive = piped_to_xargs_rm;
         let mut paths_words: Vec<&ast::Word> = Vec::new();
         let mut in_paths = true;
@@ -509,11 +536,17 @@ impl<'a> Walker<'a> {
         if paths_words.is_empty() {
             let risk = paths::classify_target(".", false, self.workspace, self.cwd);
             if risk != TargetRisk::SafeInWorkspace {
+                let normalized = paths::normalize_target(".", false, self.workspace, self.cwd);
                 self.record_finding(finding_for_target_risk(
                     risk,
                     ".",
+                    normalized,
                     snippet,
+                    snippet_span,
+                    None,
+                    false,
                     "safety_guard:posix_find",
+                    true,
                 ));
             }
             return;
@@ -533,17 +566,29 @@ impl<'a> Walker<'a> {
             let (resolved, dynamic) = self.resolve_word_for_path(operand);
             let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
             if risk != TargetRisk::SafeInWorkspace {
+                let normalized = paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
+                let path_span = self.word_char_span(operand);
                 self.record_finding(finding_for_target_risk(
                     risk,
                     &resolved,
+                    normalized,
                     snippet,
+                    snippet_span,
+                    path_span,
+                    false,
                     "safety_guard:posix_find",
+                    true,
                 ));
             }
         }
     }
 
-    fn inspect_recursive_perm(&mut self, args: &[&ast::Word], snippet: &str) {
+    fn inspect_recursive_perm(
+        &mut self,
+        args: &[&ast::Word],
+        snippet: &str,
+        snippet_span: Option<(usize, usize)>,
+    ) {
         let mut recursive = false;
         let mut positional: Vec<&ast::Word> = Vec::new();
         let mut end_of_opts = false;
@@ -584,11 +629,17 @@ impl<'a> Walker<'a> {
             let (resolved, dynamic) = self.resolve_word_for_path(operand);
             let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
             if risk == TargetRisk::Critical {
+                let normalized = paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
                 self.record_finding(finding_for_target_risk(
                     risk,
                     &resolved,
+                    normalized,
                     snippet,
+                    snippet_span,
+                    self.word_char_span(operand),
+                    false,
                     "safety_guard:posix_perm",
+                    false,
                 ));
             }
         }
@@ -929,25 +980,40 @@ impl<'a> Walker<'a> {
             .join(" ")
     }
 
-    fn simple_snippet(&self, words: &[&ast::Word]) -> String {
-        let first = words
-            .first()
-            .and_then(|w| w.loc.as_ref())
-            .and_then(|l| self.offsets.byte(l.start.index));
-        let last = words
-            .last()
-            .and_then(|w| w.loc.as_ref())
-            .and_then(|l| self.offsets.byte(l.end.index));
+    fn word_char_span(&self, word: &ast::Word) -> Option<(usize, usize)> {
+        if self.depth != 0 {
+            return None;
+        }
+        word.loc
+            .as_ref()
+            .map(|loc| (loc.start.index, loc.end.index))
+    }
+
+    fn simple_snippet(&self, words: &[&ast::Word]) -> (String, Option<(usize, usize)>) {
+        let first_loc = words.first().and_then(|w| w.loc.as_ref());
+        let last_loc = words.last().and_then(|w| w.loc.as_ref());
+        let char_span = if self.depth == 0 {
+            first_loc
+                .zip(last_loc)
+                .map(|(f, l)| (f.start.index, l.end.index))
+        } else {
+            None
+        };
+        let first = first_loc.and_then(|l| self.offsets.byte(l.start.index));
+        let last = last_loc.and_then(|l| self.offsets.byte(l.end.index));
         if let (Some(s), Some(e)) = (first, last)
             && let Some(slice) = self.source.get(s..e)
         {
-            return slice.to_owned();
+            return (slice.to_owned(), char_span);
         }
-        words
-            .iter()
-            .map(|w| w.value.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
+        (
+            words
+                .iter()
+                .map(|w| w.value.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            None,
+        )
     }
 }
 

@@ -139,13 +139,14 @@ fn permission_scroll_is_clamped_on_draw() {
             details: None,
             diff: None,
             dangerous: false,
-            options: vec![moc_protocol::methods::PermissionOption {
-                id: "allow".into(),
-                label: "允许".into(),
-                kind: moc_protocol::methods::PermissionOptionKind::AllowOnce,
-            }],
+            options: vec![moc_protocol::methods::PermissionOption::simple(
+                "allow",
+                "允许",
+                moc_protocol::methods::PermissionOptionKind::AllowOnce,
+            )],
         },
         selected: 0,
+        scope_indices: vec![0],
         scroll_offset: usize::MAX,
         reply: None,
     });

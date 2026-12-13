@@ -599,6 +599,7 @@ export const zh = {
 
   // ---------- 反向请求（requests.tsx / ask-panel.tsx） ----------
   "req.tool_perm": "Permission",
+  "req.choose_scope": "选择授权范围",
   "req.raw": "Raw",
   "req.formatted": "Steps",
   "req.need_answer": "Ask",

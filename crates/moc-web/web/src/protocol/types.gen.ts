@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 9e992d0df859016c
+// schema sha256: f33c825338a37a75
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -723,6 +723,13 @@ export type InteractionPayload =
       kind: "permission";
       params: PermissionRequestParams;
     };
+/**
+ * 范围高亮的宿主文本位置。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionSpanTarget".
+ */
+export type PermissionSpanTarget = "command" | "path";
 /**
  * 交互结算形态：区分正常作答、用户跳过/取消与前端能力不支持。
  *
@@ -4173,7 +4180,7 @@ export interface ServerInfo {
  */
 export interface PermissionResult {
   /**
-   * 前端选中的 `PermissionOption::id`。
+   * 前端选中的 `PermissionOption::id` 或其 `scopes` 内某项的 `id`。
    */
   option_id: string;
 }
@@ -4293,6 +4300,59 @@ export interface PermissionOption {
    * 展示文案。
    */
   label: string;
+  /**
+   * 本选项支持交互调节的范围阶梯（按从窄到宽排列，首项为默认）；
+   * 非富交互前端可忽略，直接按 `id` / `label` 回传最窄安全档。
+   */
+  scopes?: PermissionScope[];
+}
+/**
+ * 会话级授权的一个细粒度范围档位；由 core 按语义预计算，前端直接展示并回传 `id`。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionScope".
+ */
+export interface PermissionScope {
+  /**
+   * 预览或锁定本档位时应在宿主文本中高亮的区间。
+   */
+  highlight?: PermissionTextSpan | null;
+  /**
+   * 选中该范围时作为 `PermissionResult::option_id` 回传的 ID。
+   */
+  id: string;
+  /**
+   * 按钮与范围列表展示的明确文案（写明真实生效规则）。
+   */
+  label: string;
+  /**
+   * 简短规则摘要（如 `/tmp/*`、`git push *`），供菜单与提示展示完整规则。
+   */
+  summary?: string | null;
+  /**
+   * 高亮与可点击触发区所在的宿主文本；缺失时仅在菜单/方向键中可选。
+   */
+  target?: PermissionSpanTarget | null;
+  /**
+   * 宿主文本中可悬停预览、点击锁定本档位的片段区间。
+   */
+  trigger?: PermissionTextSpan | null;
+}
+/**
+ * 基于 Unicode 标量值（`char`）计数的左闭右开文本区间。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionTextSpan".
+ */
+export interface PermissionTextSpan {
+  /**
+   * 结束字符下标（不含）。
+   */
+  end: number;
+  /**
+   * 起始字符下标（含）。
+   */
+  start: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

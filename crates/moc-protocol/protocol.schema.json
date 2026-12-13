@@ -6171,6 +6171,13 @@
         "label": {
           "description": "展示文案。",
           "type": "string"
+        },
+        "scopes": {
+          "description": "本选项支持交互调节的范围阶梯（按从窄到宽排列，首项为默认）；\n非富交互前端可忽略，直接按 `id` / `label` 回传最窄安全档。",
+          "items": {
+            "$ref": "#/$defs/PermissionScope"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -6285,12 +6292,109 @@
       "description": "`session/request_permission` 的结果。",
       "properties": {
         "option_id": {
-          "description": "前端选中的 `PermissionOption::id`。",
+          "description": "前端选中的 `PermissionOption::id` 或其 `scopes` 内某项的 `id`。",
           "type": "string"
         }
       },
       "required": [
         "option_id"
+      ],
+      "type": "object"
+    },
+    "PermissionScope": {
+      "additionalProperties": false,
+      "description": "会话级授权的一个细粒度范围档位；由 core 按语义预计算，前端直接展示并回传 `id`。",
+      "properties": {
+        "highlight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionTextSpan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "预览或锁定本档位时应在宿主文本中高亮的区间。"
+        },
+        "id": {
+          "description": "选中该范围时作为 `PermissionResult::option_id` 回传的 ID。",
+          "type": "string"
+        },
+        "label": {
+          "description": "按钮与范围列表展示的明确文案（写明真实生效规则）。",
+          "type": "string"
+        },
+        "summary": {
+          "description": "简短规则摘要（如 `/tmp/*`、`git push *`），供菜单与提示展示完整规则。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionSpanTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "高亮与可点击触发区所在的宿主文本；缺失时仅在菜单/方向键中可选。"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionTextSpan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "宿主文本中可悬停预览、点击锁定本档位的片段区间。"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PermissionSpanTarget": {
+      "description": "范围高亮的宿主文本位置。",
+      "oneOf": [
+        {
+          "const": "command",
+          "description": "落在 `PermissionDetails::command` 内。",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "落在 `PermissionDetails::paths[0]` 内。",
+          "type": "string"
+        }
+      ]
+    },
+    "PermissionTextSpan": {
+      "additionalProperties": false,
+      "description": "基于 Unicode 标量值（`char`）计数的左闭右开文本区间。",
+      "properties": {
+        "end": {
+          "description": "结束字符下标（不含）。",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字符下标（含）。",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
       ],
       "type": "object"
     },

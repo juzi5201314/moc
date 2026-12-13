@@ -3,14 +3,26 @@ use super::Authorization;
 use super::PermissionAnswer;
 use super::WRITE_PREVIEW_BYTES;
 use super::WRITE_PREVIEW_LINES;
+use super::authorization_scopes::{
+    plan_bash_escalation_scopes, plan_dangerous_scopes, plan_path_scopes,
+};
 use crate::error::CoreError;
+use crate::sandbox::CommandPattern;
 use crate::tools::ToolControl;
 use crate::tools::ToolCtx;
 use crate::tools::ToolOutcome;
+use crate::tools::bash::DangerousGrant;
 use moc_i18n::t;
 use moc_protocol::methods::SessionUpdate;
 use moc_protocol::methods::ToolStatus;
 use serde_json::Value;
+
+/// 危险命令确认结果：区分整条命令已获准与局部范围豁免（后者需复检剩余未豁免危险项）。
+pub(super) enum DangerousConfirm {
+    ApprovedCommand,
+    GrantedScope,
+    Denied(Authorization),
+}
 
 /// 授权被拒时的统一工具结果；调用方保证只传入非 `Allowed` 结果。
 pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
@@ -39,17 +51,17 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
 }
 
 /// 危险规则命中后向用户申请确认；选项中「拒绝」置首防误触，`allow_once` 只放本次，
-/// 仅当 `finding.allow_session` 允许时才提供会话级豁免。批准后继续走常规沙盒授权。
+/// 仅当 `finding.allow_session` 允许时才提供细粒度会话豁免。批准后继续走常规沙盒授权。
 pub(super) async fn confirm_dangerous(
     ctx: &ToolCtx,
     tool_call_id: &str,
     command: &str,
     finding: &crate::tools::bash::DangerFinding,
-) -> Result<Authorization, CoreError> {
+) -> Result<DangerousConfirm, CoreError> {
     if ctx.config.sandbox.on_denied == crate::config::OnDenied::Deny {
-        return Ok(Authorization::SandboxDenied(
+        return Ok(DangerousConfirm::Denied(Authorization::SandboxDenied(
             "sandbox.on_denied=deny: command matched a dangerous-command rule".into(),
-        ));
+        )));
     }
     let body = t!(
         "core.err.perm_dangerous_body",
@@ -74,6 +86,8 @@ pub(super) async fn confirm_dangerous(
         source: Some(finding.source.clone()),
         note: Some(t!("core.err.perm_dangerous_note").into_owned()),
     };
+    let planned = plan_dangerous_scopes(command, finding);
+    let scopes: Vec<_> = planned.iter().map(|(scope, _)| scope.clone()).collect();
     match ask_permission(
         ctx,
         tool_call_id,
@@ -83,22 +97,28 @@ pub(super) async fn confirm_dangerous(
         Some(details),
         None,
         true,
-        moc_protocol::methods::dangerous_options(finding.allow_session),
+        moc_protocol::methods::dangerous_options_with_scopes(scopes),
     )
     .await?
     {
-        PermissionAnswer::Unavailable => Ok(Authorization::Unavailable),
-        PermissionAnswer::Dismissed => Ok(Authorization::Denied),
+        PermissionAnswer::Unavailable => Ok(DangerousConfirm::Denied(Authorization::Unavailable)),
+        PermissionAnswer::Dismissed => Ok(DangerousConfirm::Denied(Authorization::Denied)),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
-            Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
+            Ok(DangerousConfirm::ApprovedCommand)
         }
-        PermissionAnswer::Selected(option)
-            if option == "allow_session" && finding.allow_session =>
-        {
-            ctx.sandbox_grants.write().grant_dangerous(command);
-            Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
+        PermissionAnswer::Selected(option) => {
+            if let Some((_, grant)) = planned.into_iter().find(|(scope, _)| scope.id == option) {
+                let covers_whole_command = matches!(grant, DangerousGrant::ExactCommand(_));
+                ctx.sandbox_grants.write().grant_dangerous(grant);
+                if covers_whole_command {
+                    Ok(DangerousConfirm::ApprovedCommand)
+                } else {
+                    Ok(DangerousConfirm::GrantedScope)
+                }
+            } else {
+                Ok(DangerousConfirm::Denied(Authorization::Denied))
+            }
         }
-        PermissionAnswer::Selected(_) => Ok(Authorization::Denied),
     }
 }
 
@@ -303,6 +323,8 @@ pub(super) async fn request_paths(
                 .join("\n")
         )));
     }
+    let planned = plan_path_scopes(&targets);
+    let scopes: Vec<_> = planned.iter().map(|(scope, _)| scope.clone()).collect();
     match ask_permission(
         ctx,
         tool_call_id,
@@ -312,7 +334,7 @@ pub(super) async fn request_paths(
         details,
         diff,
         false,
-        moc_protocol::methods::path_options(),
+        moc_protocol::methods::path_options_with_scopes(scopes),
     )
     .await?
     {
@@ -328,14 +350,19 @@ pub(super) async fn request_paths(
                 call_grants: grants,
             }))
         }
-        PermissionAnswer::Selected(option) if option == "allow_session" => {
-            let mut grants = ctx.sandbox_grants.write();
-            for target in &targets {
-                grants.grant_path(target, access);
+        PermissionAnswer::Selected(option) => {
+            if let Some((_, granted_paths)) =
+                planned.into_iter().find(|(scope, _)| scope.id == option)
+            {
+                let mut grants = ctx.sandbox_grants.write();
+                for target in &granted_paths {
+                    grants.grant_path(target, access);
+                }
+                Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
+            } else {
+                Ok(Authorization::Denied)
             }
-            Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
         }
-        PermissionAnswer::Selected(_) => Ok(Authorization::Denied),
     }
 }
 
@@ -386,7 +413,8 @@ pub(super) async fn authorize_bash(
         }));
     }
 
-    let prefix = crate::sandbox::command_prefix(command);
+    let planned = plan_bash_escalation_scopes(command);
+    let scopes: Vec<_> = planned.iter().map(|(scope, _)| scope.clone()).collect();
     let body = t!(
         "core.err.perm_bash_body",
         command = command,
@@ -424,7 +452,7 @@ pub(super) async fn authorize_bash(
         Some(details),
         None,
         false,
-        moc_protocol::methods::command_options(prefix.as_deref()),
+        moc_protocol::methods::command_options_with_scopes(scopes),
     )
     .await?
     {
@@ -436,29 +464,23 @@ pub(super) async fn authorize_bash(
                 call_grants: crate::sandbox::SandboxGrants::default(),
             }))
         }
-        PermissionAnswer::Selected(option) if option == "allow_session" => {
-            ctx.sandbox_grants
-                .write()
-                .grant_command(command, false, target);
-            Ok(Authorization::Allowed(AllowedExecution {
-                permission: target,
-                call_grants: crate::sandbox::SandboxGrants::default(),
-            }))
+        PermissionAnswer::Selected(option) => {
+            if let Some((_, pattern)) = planned.into_iter().find(|(scope, _)| scope.id == option) {
+                let mut grants = ctx.sandbox_grants.write();
+                match pattern {
+                    CommandPattern::Exact(exact) => grants.grant_command_exact(&exact, target),
+                    CommandPattern::ArgvPrefix(prefix) => {
+                        grants.grant_command_prefix(prefix, target)
+                    }
+                }
+                Ok(Authorization::Allowed(AllowedExecution {
+                    permission: target,
+                    call_grants: crate::sandbox::SandboxGrants::default(),
+                }))
+            } else {
+                Ok(Authorization::Denied)
+            }
         }
-        PermissionAnswer::Selected(option)
-            if option == "allow_session_prefix" && prefix.is_some() =>
-        {
-            ctx.sandbox_grants.write().grant_command(
-                prefix.as_deref().unwrap_or_default(),
-                true,
-                target,
-            );
-            Ok(Authorization::Allowed(AllowedExecution {
-                permission: target,
-                call_grants: crate::sandbox::SandboxGrants::default(),
-            }))
-        }
-        PermissionAnswer::Selected(_) => Ok(Authorization::Denied),
     }
 }
 

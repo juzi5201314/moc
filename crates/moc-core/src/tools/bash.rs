@@ -23,8 +23,10 @@ pub(crate) use exit::ProcessExit;
 mod group;
 pub(crate) use super::job_log::JobLog;
 pub(crate) use group::ProcessGroup;
-mod guard;
-pub(crate) use guard::{DangerFinding, GuardContext, GuardVerdict, evaluate as guard_command};
+pub(crate) mod guard;
+pub(crate) use guard::{
+    DangerFinding, DangerousGrant, GuardContext, GuardVerdict, evaluate as guard_command,
+};
 mod process;
 pub(crate) use process::Process;
 pub(crate) mod syntax;

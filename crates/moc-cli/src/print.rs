@@ -375,21 +375,13 @@ mod tests {
 
     fn options() -> Vec<PermissionOption> {
         vec![
-            PermissionOption {
-                id: "allow_once".into(),
-                label: "Allow once".into(),
-                kind: PermissionOptionKind::AllowOnce,
-            },
-            PermissionOption {
-                id: "allow_session".into(),
-                label: "Allow session".into(),
-                kind: PermissionOptionKind::AllowSession,
-            },
-            PermissionOption {
-                id: "reject_once".into(),
-                label: "Deny".into(),
-                kind: PermissionOptionKind::RejectOnce,
-            },
+            PermissionOption::simple("allow_once", "Allow once", PermissionOptionKind::AllowOnce),
+            PermissionOption::simple(
+                "allow_session",
+                "Allow session",
+                PermissionOptionKind::AllowSession,
+            ),
+            PermissionOption::simple("reject_once", "Deny", PermissionOptionKind::RejectOnce),
         ]
     }
 

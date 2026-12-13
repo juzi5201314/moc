@@ -146,7 +146,9 @@ pub use mcp::{
 };
 pub use permission::{
     PermissionDetails, PermissionOption, PermissionOptionKind, PermissionRequestParams,
-    PermissionResult, command_options, dangerous_options, default_options, path_options,
+    PermissionResult, PermissionScope, PermissionSpanTarget, PermissionTextSpan, command_options,
+    command_options_with_scopes, dangerous_options, dangerous_options_with_scopes,
+    default_options, path_options, path_options_with_scopes,
 };
 pub use plan::{
     PlanAction, PlanAnnotation, PlanInfo, PlanStatus, SessionPlanApprove, SessionPlanApproveParams,

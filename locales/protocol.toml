@@ -32,9 +32,13 @@ report = { zh = "模型上报工具问题与改进建议（report，仅本地压
 
 [protocol.perm]
 allow_once = { zh = "Allow once", en = "Allow once" }
-allow_path = { zh = "Allow path for session", en = "Allow path for session" }
-allow_command = { zh = "Allow command for session", en = "Allow command for session" }
+allow_path = { zh = "Allow exact path for session", en = "Allow exact path for session" }
+allow_path_exact = { zh = "Allow %{path} for session", en = "Allow %{path} for session" }
+allow_dir = { zh = "Allow %{dir}/* for session", en = "Allow %{dir}/* for session" }
+allow_command = { zh = "Allow exact command for session", en = "Allow exact command for session" }
 allow_prefix = { zh = "Allow %{prefix} * for session", en = "Allow %{prefix} * for session" }
+allow_delete_target = { zh = "Allow deleting %{target} for session", en = "Allow deleting %{target} for session" }
+allow_delete_within = { zh = "Allow deleting in %{dir}/* for session", en = "Allow deleting in %{dir}/* for session" }
 deny = { zh = "Deny", en = "Deny" }
 
 [protocol.skills]

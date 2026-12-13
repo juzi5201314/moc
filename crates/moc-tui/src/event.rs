@@ -684,9 +684,11 @@ fn apply_request_modal(app: &mut App, event: AppEvent) {
             if !app.terminal_focused && app.preferences.notify_waiting {
                 crate::config::notify(t!("tui.event.notify_permission").as_ref());
             }
+            let scope_indices = vec![0; params.options.len()];
             Modal::Permission {
                 params,
                 selected: 0,
+                scope_indices,
                 scroll_offset: 0,
                 reply: Some(reply),
             }

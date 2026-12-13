@@ -265,6 +265,7 @@ pub(super) struct ToolBatchResult {
 }
 
 mod authorization;
+mod authorization_scopes;
 use authorization::authorize;
 use authorization::confirm_dangerous;
 use authorization::denied_outcome;
@@ -755,26 +756,36 @@ async fn execute_tool(
         let resolved_cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
         let guard_cwd = resolved_cwd.as_deref().unwrap_or(ctx.cwd.as_path());
-        let guard_ctx = crate::tools::bash::GuardContext {
-            shell_kind: active_shell.as_ref().map(|choice| choice.kind),
-            workspace: &ctx.cwd,
-            cwd: guard_cwd,
-            safety_guard: config.tools.bash.safety_guard,
-            deny_patterns: &config.tools.bash.deny_patterns,
-        };
-        match crate::tools::bash::guard_command(command, &guard_ctx) {
-            Err(error) => return Ok(error.into_outcome()),
-            Ok(crate::tools::bash::GuardVerdict::Allow) => {}
-            Ok(crate::tools::bash::GuardVerdict::Reject { code, message }) => {
-                return Ok(ToolOutcome::failure(code, message));
-            }
-            Ok(crate::tools::bash::GuardVerdict::Confirm(finding)) => {
-                let exempted =
-                    finding.allow_session && ctx.sandbox_grants.read().dangerous_allowed(command);
-                if !exempted {
+        const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
+        for round in 0..MAX_GUARD_CONFIRM_ROUNDS {
+            let dangerous_grants = ctx.sandbox_grants.read().dangerous.clone();
+            let guard_ctx = crate::tools::bash::GuardContext {
+                shell_kind: active_shell.as_ref().map(|choice| choice.kind),
+                workspace: &ctx.cwd,
+                cwd: guard_cwd,
+                safety_guard: config.tools.bash.safety_guard,
+                deny_patterns: &config.tools.bash.deny_patterns,
+                grants: &dangerous_grants,
+            };
+            match crate::tools::bash::guard_command(command, &guard_ctx) {
+                Err(error) => return Ok(error.into_outcome()),
+                Ok(crate::tools::bash::GuardVerdict::Allow) => break,
+                Ok(crate::tools::bash::GuardVerdict::Reject { code, message }) => {
+                    return Ok(ToolOutcome::failure(code, message));
+                }
+                Ok(crate::tools::bash::GuardVerdict::Confirm(finding)) => {
                     match confirm_dangerous(ctx, &call.id, command, &finding).await? {
-                        Authorization::Allowed(_) => {}
-                        denied => return Ok(denied_outcome(denied)),
+                        authorization::DangerousConfirm::ApprovedCommand => break,
+                        authorization::DangerousConfirm::GrantedScope => {
+                            if round + 1 >= MAX_GUARD_CONFIRM_ROUNDS {
+                                return Ok(denied_outcome(Authorization::SandboxDenied(
+                                    "command matched too many distinct dangerous targets".into(),
+                                )));
+                            }
+                        }
+                        authorization::DangerousConfirm::Denied(denied) => {
+                            return Ok(denied_outcome(denied));
+                        }
                     }
                 }
             }

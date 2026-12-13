@@ -294,10 +294,12 @@ pub fn sample_permission_params(
         options: options
             .iter()
             .enumerate()
-            .map(|(i, opt)| moc_protocol::methods::PermissionOption {
-                id: format!("opt_{i}"),
-                label: (*opt).into(),
-                kind: moc_protocol::methods::PermissionOptionKind::AllowOnce,
+            .map(|(i, opt)| {
+                moc_protocol::methods::PermissionOption::simple(
+                    format!("opt_{i}"),
+                    *opt,
+                    moc_protocol::methods::PermissionOptionKind::AllowOnce,
+                )
             })
             .collect(),
     }

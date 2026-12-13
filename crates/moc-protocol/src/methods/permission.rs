@@ -80,6 +80,51 @@ pub struct PermissionDetails {
     pub note: Option<String>,
 }
 
+/// 范围高亮的宿主文本位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionSpanTarget {
+    /// 落在 `PermissionDetails::command` 内。
+    Command,
+    /// 落在 `PermissionDetails::paths[0]` 内。
+    Path,
+}
+
+/// 基于 Unicode 标量值（`char`）计数的左闭右开文本区间。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PermissionTextSpan {
+    /// 起始字符下标（含）。
+    pub start: usize,
+    /// 结束字符下标（不含）。
+    pub end: usize,
+}
+
+/// 会话级授权的一个细粒度范围档位；由 core 按语义预计算，前端直接展示并回传 `id`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PermissionScope {
+    /// 选中该范围时作为 `PermissionResult::option_id` 回传的 ID。
+    pub id: String,
+    /// 按钮与范围列表展示的明确文案（写明真实生效规则）。
+    pub label: String,
+    /// 简短规则摘要（如 `/tmp/*`、`git push *`），供菜单与提示展示完整规则。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// 高亮与可点击触发区所在的宿主文本；缺失时仅在菜单/方向键中可选。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<PermissionSpanTarget>,
+    /// 预览或锁定本档位时应在宿主文本中高亮的区间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<PermissionTextSpan>,
+    /// 宿主文本中可悬停预览、点击锁定本档位的片段区间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<PermissionTextSpan>,
+}
+
 /// 一个可选答案。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -91,6 +136,42 @@ pub struct PermissionOption {
     pub label: String,
     /// 选项语义分类，前端可据此决定默认高亮与颜色。
     pub kind: PermissionOptionKind,
+    /// 本选项支持交互调节的范围阶梯（按从窄到宽排列，首项为默认）；
+    /// 非富交互前端可忽略，直接按 `id` / `label` 回传最窄安全档。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<PermissionScope>,
+}
+
+impl PermissionOption {
+    /// 构造不带多档范围的普通选项。
+    pub fn simple(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        kind: PermissionOptionKind,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            kind,
+            scopes: Vec::new(),
+        }
+    }
+
+    /// 构造带细粒度范围阶梯的选项；`scopes` 首项作为默认 `id` 与 `label`。
+    pub fn scoped(kind: PermissionOptionKind, scopes: Vec<PermissionScope>) -> Option<Self> {
+        let first = scopes.first()?;
+        Some(Self {
+            id: first.id.clone(),
+            label: first.label.clone(),
+            kind,
+            scopes,
+        })
+    }
+
+    /// 校验前端回传的 `option_id` 是否命中本选项自身或其任意范围档位。
+    pub fn matches_id(&self, id: &str) -> bool {
+        self.id == id || self.scopes.iter().any(|scope| scope.id == id)
+    }
 }
 
 /// 选项语义分类。
@@ -111,97 +192,138 @@ pub enum PermissionOptionKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PermissionResult {
-    /// 前端选中的 `PermissionOption::id`。
+    /// 前端选中的 `PermissionOption::id` 或其 `scopes` 内某项的 `id`。
     pub option_id: String,
 }
 
 /// 便利构造：一个 `allow_once` / `reject_once` 的最小选项集。
 pub fn default_options() -> Vec<PermissionOption> {
     vec![
-        PermissionOption {
-            id: "allow_once".to_owned(),
-            label: moc_i18n::t!("protocol.perm.allow_once").into_owned(),
-            kind: PermissionOptionKind::AllowOnce,
-        },
-        PermissionOption {
-            id: "reject_once".to_owned(),
-            label: moc_i18n::t!("protocol.perm.deny").into_owned(),
-            kind: PermissionOptionKind::RejectOnce,
-        },
+        PermissionOption::simple(
+            "allow_once",
+            moc_i18n::t!("protocol.perm.allow_once"),
+            PermissionOptionKind::AllowOnce,
+        ),
+        PermissionOption::simple(
+            "reject_once",
+            moc_i18n::t!("protocol.perm.deny"),
+            PermissionOptionKind::RejectOnce,
+        ),
     ]
 }
 
-/// 文件路径越界时的选项：允许一次 / 本会话始终允许该路径 / 拒绝。
+/// 文件路径越界时的选项：允许一次 / 本会话允许路径（可按目录逐级放宽）/ 拒绝。
 pub fn path_options() -> Vec<PermissionOption> {
+    path_options_with_scopes(Vec::new())
+}
+
+/// 文件路径越界时的选项（携带由 core 预计算的目录层级范围）。
+pub fn path_options_with_scopes(scopes: Vec<PermissionScope>) -> Vec<PermissionOption> {
+    let session = PermissionOption::scoped(PermissionOptionKind::AllowSession, scopes)
+        .unwrap_or_else(|| {
+            PermissionOption::simple(
+                "allow_session",
+                moc_i18n::t!("protocol.perm.allow_path"),
+                PermissionOptionKind::AllowSession,
+            )
+        });
     vec![
-        PermissionOption {
-            id: "allow_once".to_owned(),
-            label: moc_i18n::t!("protocol.perm.allow_once").into_owned(),
-            kind: PermissionOptionKind::AllowOnce,
-        },
-        PermissionOption {
-            id: "allow_session".to_owned(),
-            label: moc_i18n::t!("protocol.perm.allow_path").into_owned(),
-            kind: PermissionOptionKind::AllowSession,
-        },
-        PermissionOption {
-            id: "reject_once".to_owned(),
-            label: moc_i18n::t!("protocol.perm.deny").into_owned(),
-            kind: PermissionOptionKind::RejectOnce,
-        },
+        PermissionOption::simple(
+            "allow_once",
+            moc_i18n::t!("protocol.perm.allow_once"),
+            PermissionOptionKind::AllowOnce,
+        ),
+        session,
+        PermissionOption::simple(
+            "reject_once",
+            moc_i18n::t!("protocol.perm.deny"),
+            PermissionOptionKind::RejectOnce,
+        ),
     ]
 }
 
 /// bash 升级时的选项；`prefix` 只在命令足够简单时给出，展示将写入的规则。
 pub fn command_options(prefix: Option<&str>) -> Vec<PermissionOption> {
-    let mut options = vec![
-        PermissionOption {
-            id: "allow_once".to_owned(),
-            label: moc_i18n::t!("protocol.perm.allow_once").into_owned(),
-            kind: PermissionOptionKind::AllowOnce,
-        },
-        PermissionOption {
-            id: "allow_session".to_owned(),
-            label: moc_i18n::t!("protocol.perm.allow_command").into_owned(),
-            kind: PermissionOptionKind::AllowSession,
-        },
-    ];
+    let mut scopes = vec![PermissionScope {
+        id: "allow_session".to_owned(),
+        label: moc_i18n::t!("protocol.perm.allow_command").into_owned(),
+        summary: None,
+        target: None,
+        highlight: None,
+        trigger: None,
+    }];
     if let Some(prefix) = prefix {
-        options.push(PermissionOption {
+        scopes.push(PermissionScope {
             id: "allow_session_prefix".to_owned(),
             label: moc_i18n::t!("protocol.perm.allow_prefix", prefix = prefix).into_owned(),
-            kind: PermissionOptionKind::AllowSession,
+            summary: Some(format!("{prefix} *")),
+            target: None,
+            highlight: None,
+            trigger: None,
         });
     }
-    options.push(PermissionOption {
-        id: "reject_once".to_owned(),
-        label: moc_i18n::t!("protocol.perm.deny").into_owned(),
-        kind: PermissionOptionKind::RejectOnce,
-    });
-    options
+    command_options_with_scopes(scopes)
+}
+
+/// bash 升级时的选项（携带由 core 预计算的逐级命令范围）。
+pub fn command_options_with_scopes(scopes: Vec<PermissionScope>) -> Vec<PermissionOption> {
+    let session = PermissionOption::scoped(PermissionOptionKind::AllowSession, scopes)
+        .unwrap_or_else(|| {
+            PermissionOption::simple(
+                "allow_session",
+                moc_i18n::t!("protocol.perm.allow_command"),
+                PermissionOptionKind::AllowSession,
+            )
+        });
+    vec![
+        PermissionOption::simple(
+            "allow_once",
+            moc_i18n::t!("protocol.perm.allow_once"),
+            PermissionOptionKind::AllowOnce,
+        ),
+        session,
+        PermissionOption::simple(
+            "reject_once",
+            moc_i18n::t!("protocol.perm.deny"),
+            PermissionOptionKind::RejectOnce,
+        ),
+    ]
 }
 
 /// 危险命令确认选项：「拒绝」置于首位，防止 TUI/CLI 默认焦点手滑回车放行；
 /// 对盘根/系统根等极高危操作关闭 `allow_session`，只留「拒绝 / 允许一次」。
 pub fn dangerous_options(allow_session: bool) -> Vec<PermissionOption> {
-    let mut options = vec![
-        PermissionOption {
-            id: "reject_once".to_owned(),
-            label: moc_i18n::t!("protocol.perm.deny").into_owned(),
-            kind: PermissionOptionKind::RejectOnce,
-        },
-        PermissionOption {
-            id: "allow_once".to_owned(),
-            label: moc_i18n::t!("protocol.perm.allow_once").into_owned(),
-            kind: PermissionOptionKind::AllowOnce,
-        },
-    ];
-    if allow_session {
-        options.push(PermissionOption {
+    let scopes = if allow_session {
+        vec![PermissionScope {
             id: "allow_session".to_owned(),
             label: moc_i18n::t!("protocol.perm.allow_command").into_owned(),
-            kind: PermissionOptionKind::AllowSession,
-        });
+            summary: None,
+            target: None,
+            highlight: None,
+            trigger: None,
+        }]
+    } else {
+        Vec::new()
+    };
+    dangerous_options_with_scopes(scopes)
+}
+
+/// 危险命令确认选项（携带由 core 预计算的细粒度会话豁免范围；空列表表示禁止会话级豁免）。
+pub fn dangerous_options_with_scopes(scopes: Vec<PermissionScope>) -> Vec<PermissionOption> {
+    let mut options = vec![
+        PermissionOption::simple(
+            "reject_once",
+            moc_i18n::t!("protocol.perm.deny"),
+            PermissionOptionKind::RejectOnce,
+        ),
+        PermissionOption::simple(
+            "allow_once",
+            moc_i18n::t!("protocol.perm.allow_once"),
+            PermissionOptionKind::AllowOnce,
+        ),
+    ];
+    if let Some(session) = PermissionOption::scoped(PermissionOptionKind::AllowSession, scopes) {
+        options.push(session);
     }
     options
 }
@@ -290,19 +412,28 @@ mod tests {
         );
 
         let command = command_options(Some("cargo"));
-        assert!(command.iter().any(|option| option.id == "allow_session"));
-        let prefix = command
+        let session = command
             .iter()
-            .find(|option| option.id == "allow_session_prefix")
-            .expect("简单命令提供前缀授权");
+            .find(|option| option.id == "allow_session")
+            .expect("命令提供会话授权");
+        assert_eq!(session.kind, PermissionOptionKind::AllowSession);
+        let prefix = session
+            .scopes
+            .iter()
+            .find(|scope| scope.id == "allow_session_prefix")
+            .expect("简单命令在 scopes 内提供前缀授权");
         assert_eq!(prefix.label, "Allow cargo * for session");
-        assert_eq!(prefix.kind, PermissionOptionKind::AllowSession);
 
         let exact = command_options(None);
+        let exact_session = exact
+            .iter()
+            .find(|option| option.id == "allow_session")
+            .expect("复杂命令仍提供精确会话授权");
         assert!(
-            !exact
+            !exact_session
+                .scopes
                 .iter()
-                .any(|option| option.id == "allow_session_prefix")
+                .any(|scope| scope.id == "allow_session_prefix")
         );
         assert_eq!(
             serde_json::to_value(PermissionOptionKind::AllowSession).unwrap(),

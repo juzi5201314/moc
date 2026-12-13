@@ -241,6 +241,7 @@ fn terminal_title_reflects_app_state() {
             options: vec![],
         },
         selected: 0,
+        scope_indices: vec![],
         scroll_offset: 0,
         reply: None,
     });

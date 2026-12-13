@@ -451,11 +451,24 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
         Modal::Permission {
             params,
             selected,
+            scope_indices,
             scroll_offset,
             ..
         } => {
+            let active_scope = active_permission_scope(params, scope_indices, *selected);
+            let default_scope = first_permission_scope(params);
             let mut all_content = Vec::new();
-            if let Some(body) = &params.body {
+            if let Some(details) = &params.details {
+                render_permission_details(
+                    details,
+                    params.dangerous,
+                    active_scope,
+                    default_scope,
+                    width,
+                    *theme,
+                    &mut all_content,
+                );
+            } else if let Some(body) = &params.body {
                 let normal_style = Style::new().fg(theme.text_secondary);
                 let risk_style = Style::new().fg(theme.accent_warning);
                 let mut in_risk_header = params.dangerous;
@@ -494,24 +507,42 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 lines.push(Line::from(String::new()));
             }
             lines.push(Line::from(String::new()));
+            let has_multi_scope = params.options.iter().any(|opt| opt.scopes.len() > 1);
             for (index, option) in params.options.iter().enumerate() {
                 hits.push((index, lines.len()));
+                let row_label = if option.scopes.len() > 1 {
+                    let s_idx = scope_indices
+                        .get(index)
+                        .copied()
+                        .unwrap_or(0)
+                        .min(option.scopes.len() - 1);
+                    let scope = &option.scopes[s_idx];
+                    format!(
+                        "{} {}  ◀ {}/{} ▶",
+                        index + 1,
+                        scope.label,
+                        s_idx + 1,
+                        option.scopes.len()
+                    )
+                } else if let Some(first) = option.scopes.first() {
+                    format!("{} {}", index + 1, first.label)
+                } else {
+                    format!("{} {}", index + 1, option.label)
+                };
                 lines.push(overlay::list_row(
-                    &format!("{} {}", index + 1, option.label),
+                    &row_label,
                     index == *selected,
                     width,
                     theme,
                 ));
             }
-            let footer = overlay::footer(
-                &[
-                    ("1-9", t!("tui.hint.pick")),
-                    ("esc", t!("tui.hint.deny")),
-                    ("enter", t!("tui.hint.confirm")),
-                ],
-                width,
-                theme,
-            );
+            let mut hints = vec![("1-9", t!("tui.hint.pick"))];
+            if has_multi_scope {
+                hints.push(("←/→", t!("tui.hint.perm_scope")));
+            }
+            hints.push(("esc", t!("tui.hint.deny")));
+            hints.push(("enter", t!("tui.hint.confirm")));
+            let footer = overlay::footer(&hints, width, theme);
             (lines, footer)
         }
         Modal::Ask { .. } => {
@@ -962,6 +993,211 @@ pub(super) fn job_modal_icon(job: &moc_protocol::methods::JobInfo) -> &'static s
         JobStatus::Exited if job.lifecycle == JobLifecycle::Persistent => "✗",
         JobStatus::Exited if job.exit_code == Some(0) => "✓",
         JobStatus::Exited => "!",
+    }
+}
+
+fn active_permission_scope<'a>(
+    params: &'a moc_protocol::methods::PermissionRequestParams,
+    scope_indices: &[usize],
+    selected: usize,
+) -> Option<&'a moc_protocol::methods::PermissionScope> {
+    if let Some(opt) = params.options.get(selected)
+        && !opt.scopes.is_empty()
+    {
+        let idx = scope_indices
+            .get(selected)
+            .copied()
+            .unwrap_or(0)
+            .min(opt.scopes.len() - 1);
+        return opt.scopes.get(idx);
+    }
+    params.options.iter().enumerate().find_map(|(i, opt)| {
+        if opt.scopes.is_empty() {
+            return None;
+        }
+        let idx = scope_indices
+            .get(i)
+            .copied()
+            .unwrap_or(0)
+            .min(opt.scopes.len() - 1);
+        opt.scopes.get(idx)
+    })
+}
+
+fn first_permission_scope(
+    params: &moc_protocol::methods::PermissionRequestParams,
+) -> Option<&moc_protocol::methods::PermissionScope> {
+    params.options.iter().find_map(|opt| opt.scopes.first())
+}
+
+fn render_permission_details(
+    details: &moc_protocol::methods::PermissionDetails,
+    dangerous: bool,
+    active_scope: Option<&moc_protocol::methods::PermissionScope>,
+    default_scope: Option<&moc_protocol::methods::PermissionScope>,
+    width: usize,
+    theme: Theme,
+    out: &mut Vec<Line<'static>>,
+) {
+    use moc_protocol::methods::PermissionSpanTarget;
+    let body_width = width.saturating_sub(2).max(1);
+    let summary_style = if dangerous {
+        Style::new().fg(theme.accent_warning)
+    } else {
+        Style::new().fg(theme.text_secondary)
+    };
+    if let Some(summary) = &details.summary {
+        for row in summary.lines() {
+            for part in crate::render::wrap::wrap_text(row, body_width) {
+                out.push(Line::from(Span::styled(format!("  {part}"), summary_style)));
+            }
+        }
+    }
+    if let Some(command) = &details.command {
+        if !out.is_empty() {
+            out.push(Line::from(String::new()));
+        }
+        let active_span = active_scope
+            .filter(|s| s.target == Some(PermissionSpanTarget::Command))
+            .and_then(|s| s.highlight);
+        let full_span = default_scope
+            .filter(|s| s.target == Some(PermissionSpanTarget::Command))
+            .and_then(|s| s.highlight);
+        render_highlighted_block(
+            command,
+            active_span,
+            full_span,
+            details.highlight.as_deref(),
+            dangerous,
+            body_width,
+            theme,
+            out,
+        );
+    }
+    if !details.paths.is_empty() {
+        if !out.is_empty() {
+            out.push(Line::from(String::new()));
+        }
+        for (idx, path) in details.paths.iter().enumerate() {
+            let (active_span, full_span) = if idx == 0 {
+                (
+                    active_scope
+                        .filter(|s| s.target == Some(PermissionSpanTarget::Path))
+                        .and_then(|s| s.highlight),
+                    default_scope
+                        .filter(|s| s.target == Some(PermissionSpanTarget::Path))
+                        .and_then(|s| s.highlight),
+                )
+            } else {
+                (None, None)
+            };
+            render_highlighted_block(
+                path,
+                active_span,
+                full_span,
+                None,
+                dangerous,
+                body_width,
+                theme,
+                out,
+            );
+        }
+    }
+    if let Some(note) = &details.note {
+        if !out.is_empty() {
+            out.push(Line::from(String::new()));
+        }
+        let note_style = Style::new().fg(theme.gray_dim);
+        for row in note.lines() {
+            for part in crate::render::wrap::wrap_text(row, body_width) {
+                out.push(Line::from(Span::styled(format!("  {part}"), note_style)));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_highlighted_block(
+    text: &str,
+    active_span: Option<moc_protocol::methods::PermissionTextSpan>,
+    full_span: Option<moc_protocol::methods::PermissionTextSpan>,
+    fallback_snippet: Option<&str>,
+    dangerous: bool,
+    body_width: usize,
+    theme: Theme,
+    out: &mut Vec<Line<'static>>,
+) {
+    let normal = Style::new().fg(theme.text_secondary);
+    let highlight = if dangerous {
+        Style::new()
+            .fg(theme.accent_error)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        Style::new()
+            .fg(theme.accent_model)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    };
+    let wildcard_tail = Style::new().fg(theme.gray_dim);
+
+    let effective_active = active_span.or_else(|| {
+        let snippet = fallback_snippet?;
+        let byte_start = text.find(snippet)?;
+        let char_start = text[..byte_start].chars().count();
+        let char_end = char_start + snippet.chars().count();
+        Some(moc_protocol::methods::PermissionTextSpan {
+            start: char_start,
+            end: char_end,
+        })
+    });
+
+    let mut global_char = 0usize;
+    for raw_line in text.split('\n') {
+        let line_chars: Vec<char> = raw_line.chars().collect();
+        let mut cursor = 0usize;
+        if line_chars.is_empty() {
+            out.push(Line::from(Span::styled("  ", normal)));
+            global_char += 1;
+            continue;
+        }
+        while cursor < line_chars.len() {
+            let mut row_spans: Vec<Span<'static>> = vec![Span::styled("  ", normal)];
+            let mut row_width = 0usize;
+            let mut seg_buf = String::new();
+            let mut seg_style: Option<Style> = None;
+
+            while cursor < line_chars.len() {
+                let ch = line_chars[cursor];
+                let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0).max(1);
+                if row_width > 0 && row_width + ch_width > body_width {
+                    break;
+                }
+                let idx = global_char + cursor;
+                let style = if effective_active.is_some_and(|s| idx >= s.start && idx < s.end) {
+                    highlight
+                } else if full_span.is_some_and(|s| idx >= s.start && idx < s.end) {
+                    wildcard_tail
+                } else {
+                    normal
+                };
+                if seg_style.is_some_and(|prev| prev != style) {
+                    row_spans.push(Span::styled(
+                        std::mem::take(&mut seg_buf),
+                        seg_style.unwrap(),
+                    ));
+                }
+                seg_style = Some(style);
+                seg_buf.push(ch);
+                row_width += ch_width;
+                cursor += 1;
+            }
+            if !seg_buf.is_empty()
+                && let Some(style) = seg_style
+            {
+                row_spans.push(Span::styled(seg_buf, style));
+            }
+            out.push(Line::from(row_spans));
+        }
+        global_char += line_chars.len() + 1;
     }
 }
 

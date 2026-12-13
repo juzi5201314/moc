@@ -12,11 +12,23 @@ use brush_parser::ast::{self, CommandPrefixOrSuffixItem, SeparatorOperator};
 use brush_parser::word::{self, WordPiece, WordPieceWithSource};
 use brush_parser::{Parser, ParserOptions};
 
+/// 简单命令中单个静态词及其在原文中的字符区间（Unicode 标量值，左闭右开）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommandToken {
+    pub(crate) value: String,
+    pub(crate) char_start: usize,
+    pub(crate) char_end: usize,
+}
+
 /// 一条命令段的静态视图。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedCommand {
     /// 命令名与参数；已去引号，但未做变量/命令替换展开。
     pub(crate) argv: Vec<String>,
+    /// 与 `argv` 对齐的静态词区间（存在位置信息时保留字符下标）。
+    pub(crate) tokens: Vec<CommandToken>,
+    /// 含前导环境变量赋值（如 `FOO=bar cmd`）：不进入前缀授权。
+    pub(crate) has_env_prefix: bool,
     /// 含重定向、复合命令、函数、进程替换、动态词或 `time`：不能直接进前缀授权。
     pub(crate) unsafe_syntax: bool,
     /// 以 `&` 结尾。
@@ -54,6 +66,8 @@ pub(crate) fn scan(command: &str) -> Option<Scan> {
                 for cmd in &pipeline.seq {
                     let mut parsed = ParsedCommand {
                         argv: Vec::new(),
+                        tokens: Vec::new(),
+                        has_env_prefix: false,
                         unsafe_syntax: pipeline.bang || pipeline.timed.is_some(),
                         asynchronous,
                     };
@@ -104,6 +118,7 @@ fn collect_simple(
         for item in &prefix.0 {
             match item {
                 CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
+                    parsed.has_env_prefix = true;
                     if static_value(word, options).is_none() {
                         parsed.unsafe_syntax = true;
                     }
@@ -131,6 +146,7 @@ fn collect_simple(
         collect_suffix_bare_only(simple, options, offsets, bare);
         return;
     };
+    push_token(&mut parsed.tokens, name, &value);
     parsed.argv.push(value);
     push_bare(name, options, offsets, bare);
     if let Some(suffix) = &simple.suffix {
@@ -141,6 +157,7 @@ fn collect_simple(
                         parsed.unsafe_syntax = true;
                         continue;
                     };
+                    push_token(&mut parsed.tokens, word, &value);
                     parsed.argv.push(value);
                     push_bare(word, options, offsets, bare);
                 }
@@ -159,6 +176,16 @@ fn collect_simple(
                 }
             }
         }
+    }
+}
+
+fn push_token(tokens: &mut Vec<CommandToken>, word: &ast::Word, value: &str) {
+    if let Some(loc) = word.loc.as_ref() {
+        tokens.push(CommandToken {
+            value: value.to_owned(),
+            char_start: loc.start.index,
+            char_end: loc.end.index,
+        });
     }
 }
 

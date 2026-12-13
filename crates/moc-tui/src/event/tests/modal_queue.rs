@@ -24,11 +24,11 @@ fn permission(
                 details: None,
                 diff: None,
                 dangerous: false,
-                options: vec![PermissionOption {
-                    id: "allow_once".into(),
-                    label: "允许一次".into(),
-                    kind: PermissionOptionKind::AllowOnce,
-                }],
+                options: vec![PermissionOption::simple(
+                    "allow_once",
+                    "允许一次",
+                    PermissionOptionKind::AllowOnce,
+                )],
             },
             reply,
         },

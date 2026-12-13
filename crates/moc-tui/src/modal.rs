@@ -672,6 +672,8 @@ pub enum Modal {
     Permission {
         params: PermissionRequestParams,
         selected: usize,
+        /// 与 `params.options` 等长，记录每个支持多档范围的选项当前选中的 `scopes` 下标。
+        scope_indices: Vec<usize>,
         scroll_offset: usize,
         reply: Option<tokio::sync::oneshot::Sender<Result<PermissionResult, RpcErrorOf>>>,
     },

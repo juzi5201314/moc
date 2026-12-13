@@ -53,7 +53,7 @@ const CRITICAL_ENV_PREFIXES: &[&str] = &[
     "%programdata%",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum PathRoot {
     Posix,
     WindowsDrive(char),
@@ -62,12 +62,394 @@ enum PathRoot {
     Unc(String, String),
 }
 
-#[derive(Debug, Clone)]
-struct NormalizedPath {
+/// 词法归一化后的跨平台路径；可用于权限范围比对与目录层级生成。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct NormalizedPath {
     root: PathRoot,
     segments: Vec<String>,
     /// 规范化期间遇到 `..` 试图越过根目录。
     escaped_root: bool,
+}
+
+impl NormalizedPath {
+    /// 供路径层级展示的规范路径文本（如 `/tmp/foo`、`C:\temp\foo`）。
+    pub(crate) fn display_string(&self) -> String {
+        match &self.root {
+            PathRoot::Posix => {
+                if self.segments.is_empty() {
+                    "/".to_owned()
+                } else {
+                    format!("/{}", self.segments.join("/"))
+                }
+            }
+            PathRoot::WindowsDrive(drive) => {
+                let drive = drive.to_ascii_uppercase();
+                if self.segments.is_empty() {
+                    format!("{drive}:\\")
+                } else {
+                    format!("{drive}:\\{}", self.segments.join("\\"))
+                }
+            }
+            PathRoot::WindowsCurrentDrive => {
+                if self.segments.is_empty() {
+                    "\\".to_owned()
+                } else {
+                    format!("\\{}", self.segments.join("\\"))
+                }
+            }
+            PathRoot::Unc(server, share) => {
+                if self.segments.is_empty() {
+                    format!("\\\\{server}\\{share}")
+                } else {
+                    format!("\\\\{server}\\{share}\\{}", self.segments.join("\\"))
+                }
+            }
+        }
+    }
+
+    /// 供 `SandboxGrants::grant_path` 落盘的宿主机 `PathBuf`。
+    pub(crate) fn to_path_buf(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(self.display_string())
+    }
+
+    /// 规范段列表。
+    pub(crate) fn segments(&self) -> &[String] {
+        &self.segments
+    }
+
+    /// 返回上一级父目录；已在根部时返回 `None`。
+    pub(crate) fn parent(&self) -> Option<Self> {
+        if self.escaped_root || self.segments.is_empty() {
+            return None;
+        }
+        let mut segments = self.segments.clone();
+        segments.pop();
+        Some(Self {
+            root: self.root.clone(),
+            segments,
+            escaped_root: false,
+        })
+    }
+
+    /// `self` 是否等于 `base` 或位于 `base` 之下。
+    pub(crate) fn is_same_or_descendant(&self, base: &Self) -> bool {
+        matches!(
+            compare_paths(self, base),
+            PathRel::Same | PathRel::StrictDescendant
+        )
+    }
+
+    /// `self` 是否严格位于 `base` 之下（不含 `base` 自身）。
+    pub(crate) fn is_strict_descendant(&self, base: &Self) -> bool {
+        matches!(compare_paths(self, base), PathRel::StrictDescendant)
+    }
+
+    /// 该目录是否可作为会话级“目录子树授权”（`DeleteWithin` / 越界读写父目录）的安全根。
+    ///
+    /// 禁止放宽到盘根、`/`、家目录自身或顶层系统目录；`/tmp`（及 macOS `/private/tmp`）
+    /// 允许作为 `DeleteWithin` / 目录读写根（删除时仅匹配其严格子项，永不放行删 `/tmp` 自身）。
+    pub(crate) fn is_safe_grant_dir(&self) -> bool {
+        if self.escaped_root || self.segments.is_empty() {
+            return false;
+        }
+        match &self.root {
+            PathRoot::Posix => {
+                let first = self.segments[0].as_str();
+                let first_lower = first.to_ascii_lowercase();
+                // Git Bash / MSYS 盘符根：`/c`、`/d` 等单字母顶层目录本身不可作为授权根
+                if first.len() == 1
+                    && first.as_bytes()[0].is_ascii_alphabetic()
+                    && self.segments.len() == 1
+                {
+                    return false;
+                }
+                // WSL 挂载盘符根：`/mnt/c` 不可作为授权根
+                if first_lower == "mnt"
+                    && self.segments.len() <= 2
+                    && self
+                        .segments
+                        .get(1)
+                        .is_none_or(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic())
+                {
+                    return false;
+                }
+                if first_lower == "tmp" {
+                    return true;
+                }
+                if first_lower == "private"
+                    && self
+                        .segments
+                        .get(1)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("tmp"))
+                {
+                    return true;
+                }
+                if first_lower == "users" || POSIX_SYSTEM_ROOTS.contains(&first_lower.as_str()) {
+                    return self.segments.len() >= 3;
+                }
+                true
+            }
+            PathRoot::WindowsDrive(_) | PathRoot::WindowsCurrentDrive => {
+                let first_lower = self.segments[0].to_ascii_lowercase();
+                if first_lower == "users" || WINDOWS_SYSTEM_ROOTS.contains(&first_lower.as_str()) {
+                    return self.segments.len() >= 3;
+                }
+                true
+            }
+            PathRoot::Unc(_, _) => !self.segments.is_empty(),
+        }
+    }
+
+    /// 返回从最近父目录到最宽安全目录的有序祖先列表（从窄到宽）。
+    pub(crate) fn ancestor_grant_dirs(&self) -> Vec<Self> {
+        let mut dirs = Vec::new();
+        let mut cursor = self.parent();
+        while let Some(dir) = cursor {
+            if dir.is_safe_grant_dir() {
+                dirs.push(dir.clone());
+            }
+            cursor = dir.parent();
+        }
+        dirs
+    }
+}
+
+/// 静态解析并归一化删除/访问目标路径；含动态表达式、未知根或中间通配符时返回 `None`。
+pub(crate) fn normalize_target(
+    raw: &str,
+    dynamic: bool,
+    workspace: &Path,
+    cwd: &Path,
+) -> Option<NormalizedPath> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || is_critical_env_or_tilde(trimmed)
+        || dynamic
+        || contains_unresolved_dynamic(trimmed)
+    {
+        return None;
+    }
+    let (base_raw, _) = split_trailing_wildcard(trimmed);
+    if contains_glob(base_raw) {
+        return None;
+    }
+    let ws_str = workspace.to_string_lossy();
+    let cwd_str = cwd.to_string_lossy();
+    let ws_norm = parse_absolute(&ws_str);
+    let cwd_norm = parse_absolute(&cwd_str).or_else(|| ws_norm.clone());
+    if let Some(abs) = parse_absolute(base_raw) {
+        if abs.root == PathRoot::Posix
+            && matches!(
+                ws_norm.as_ref().map(|w| &w.root),
+                Some(PathRoot::WindowsDrive(_) | PathRoot::WindowsCurrentDrive)
+            )
+        {
+            return Some(NormalizedPath {
+                root: PathRoot::WindowsCurrentDrive,
+                segments: abs.segments,
+                escaped_root: abs.escaped_root,
+            });
+        }
+        return Some(abs);
+    }
+    cwd_norm
+        .as_ref()
+        .map(|base| resolve_relative(base, base_raw))
+}
+
+/// 直接解析一条绝对路径（供越界文件读写路径分级使用）。
+pub(crate) fn normalize_absolute_path(path: &Path) -> Option<NormalizedPath> {
+    let text = path.to_string_lossy();
+    parse_absolute(&text)
+}
+
+/// 求多条路径的最深共同安全授权父目录（如存在，再向上继续收集祖先）。
+pub(crate) fn common_safe_grant_dirs(paths: &[NormalizedPath]) -> Vec<NormalizedPath> {
+    let Some((first, rest)) = paths.split_first() else {
+        return Vec::new();
+    };
+    let mut common_len = first.segments.len();
+    for other in rest {
+        let roots_match = match (&first.root, &other.root) {
+            (PathRoot::WindowsCurrentDrive, PathRoot::WindowsDrive(_))
+            | (PathRoot::WindowsDrive(_), PathRoot::WindowsCurrentDrive) => true,
+            (a, b) => a == b,
+        };
+        if !roots_match {
+            return Vec::new();
+        }
+        let case_insensitive = matches!(
+            first.root,
+            PathRoot::WindowsDrive(_) | PathRoot::WindowsCurrentDrive | PathRoot::Unc(_, _)
+        );
+        let shared = first
+            .segments
+            .iter()
+            .take(common_len)
+            .zip(other.segments.iter())
+            .take_while(|(a, b)| {
+                if case_insensitive {
+                    a.eq_ignore_ascii_case(b)
+                } else {
+                    a == b
+                }
+            })
+            .count();
+        common_len = shared;
+    }
+    let mut base = NormalizedPath {
+        root: first.root.clone(),
+        segments: first.segments[..common_len].to_vec(),
+        escaped_root: false,
+    };
+    let mut out = Vec::new();
+    while !base.segments.is_empty() {
+        if base.is_safe_grant_dir() {
+            out.push(base.clone());
+        }
+        base.segments.pop();
+    }
+    out
+}
+
+/// 将原文中的字面绝对路径按规范段逐段映射到宿主文本的 Unicode 字符区间 `(start, end)`。
+///
+/// - 第 0 段（如 `/tmp`、`C:\temp`）包含前导根前缀，点击自然；
+/// - 后续每段覆盖纯段名（不含前导斜杠）；
+/// - 含相对路径、`..`、变量展开或段序不完全对齐时返回 `None`，由前端退化为下拉/方向键选择。
+pub(crate) fn map_literal_segment_spans(
+    raw_text: &str,
+    text_char_start: usize,
+    target: &NormalizedPath,
+) -> Option<Vec<(usize, usize)>> {
+    if target.escaped_root || target.segments.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = raw_text.chars().collect();
+    let mut inner_start = 0usize;
+    let mut inner_end = chars.len();
+    if inner_end >= 2
+        && ((chars[0] == '\'' && chars[inner_end - 1] == '\'')
+            || (chars[0] == '"' && chars[inner_end - 1] == '"'))
+    {
+        inner_start += 1;
+        inner_end -= 1;
+    }
+    let inner: String = chars[inner_start..inner_end].iter().collect();
+    if inner.contains(['$', '`', '~']) {
+        return None;
+    }
+    // 剥离末尾通配符（如 `/tmp/a/*` -> `/tmp/a`），只映射真实目录段。
+    let (base_str, _) = split_trailing_wildcard(&inner);
+    if contains_glob(base_str) {
+        return None;
+    }
+    let base_chars: Vec<char> = base_str.chars().collect();
+    let mut cursor = 0usize;
+    // 跳过 `\\?\` 长路径前缀
+    if base_str.starts_with(r"\\?\") {
+        cursor = 4;
+    }
+    let seg0_start = cursor;
+    match &target.root {
+        PathRoot::Posix => {
+            if base_chars.get(cursor) != Some(&'/') {
+                return None;
+            }
+            while base_chars.get(cursor) == Some(&'/') {
+                cursor += 1;
+            }
+        }
+        PathRoot::WindowsDrive(_) => {
+            if base_chars.len() < cursor + 3
+                || !base_chars[cursor].is_ascii_alphabetic()
+                || base_chars[cursor + 1] != ':'
+                || !matches!(base_chars[cursor + 2], '\\' | '/')
+            {
+                return None;
+            }
+            cursor += 2;
+            while matches!(base_chars.get(cursor), Some('\\' | '/')) {
+                cursor += 1;
+            }
+        }
+        PathRoot::WindowsCurrentDrive => {
+            if !matches!(base_chars.get(cursor), Some('\\' | '/')) {
+                return None;
+            }
+            while matches!(base_chars.get(cursor), Some('\\' | '/')) {
+                cursor += 1;
+            }
+        }
+        PathRoot::Unc(_, _) => {
+            if base_chars.len() < cursor + 2
+                || !matches!(base_chars[cursor], '\\' | '/')
+                || !matches!(base_chars[cursor + 1], '\\' | '/')
+            {
+                return None;
+            }
+            cursor += 2;
+            // 跳过 `server` 与 `share` 两段
+            for _ in 0..2 {
+                while matches!(base_chars.get(cursor), Some('\\' | '/')) {
+                    cursor += 1;
+                }
+                let start = cursor;
+                while cursor < base_chars.len() && !matches!(base_chars[cursor], '\\' | '/') {
+                    cursor += 1;
+                }
+                if cursor == start {
+                    return None;
+                }
+            }
+            while matches!(base_chars.get(cursor), Some('\\' | '/')) {
+                cursor += 1;
+            }
+        }
+    }
+
+    let case_insensitive = matches!(
+        target.root,
+        PathRoot::WindowsDrive(_) | PathRoot::WindowsCurrentDrive | PathRoot::Unc(_, _)
+    );
+    let mut spans = Vec::with_capacity(target.segments.len());
+    while cursor < base_chars.len() {
+        let start = cursor;
+        while cursor < base_chars.len() && !matches!(base_chars[cursor], '/' | '\\') {
+            cursor += 1;
+        }
+        let end = cursor;
+        while matches!(base_chars.get(cursor), Some('/' | '\\')) {
+            cursor += 1;
+        }
+        if end == start {
+            continue;
+        }
+        let part: String = base_chars[start..end].iter().collect();
+        if part == "." || part == ".." {
+            return None;
+        }
+        let idx = spans.len();
+        let expected = target.segments.get(idx)?;
+        let matches = if case_insensitive {
+            part.eq_ignore_ascii_case(expected)
+        } else {
+            part == *expected
+        };
+        if !matches {
+            return None;
+        }
+        let trigger_start = if idx == 0 { seg0_start } else { start };
+        spans.push((
+            text_char_start + inner_start + trigger_start,
+            text_char_start + inner_start + end,
+        ));
+    }
+
+    if spans.len() != target.segments.len() {
+        return None;
+    }
+    Some(spans)
 }
 
 /// 判定一条删除目标路径的风险等级。
@@ -152,10 +534,10 @@ pub(crate) fn classify_target(
         return TargetRisk::OutsideWorkspace;
     };
 
-    match compare_to_workspace(&resolved, ws) {
-        WorkspaceRel::Same => TargetRisk::WorkspaceRoot,
-        WorkspaceRel::Ancestor | WorkspaceRel::Disjoint => TargetRisk::OutsideWorkspace,
-        WorkspaceRel::StrictDescendant => {
+    match compare_paths(&resolved, ws) {
+        PathRel::Same => TargetRisk::WorkspaceRoot,
+        PathRel::Ancestor | PathRel::Disjoint => TargetRisk::OutsideWorkspace,
+        PathRel::StrictDescendant => {
             // 位于工作区严格子路径内；trailing_star_all（如 `./dist/*`）只删子目录内容，仍安全。
             let _ = trailing_star_all;
             TargetRisk::SafeInWorkspace
@@ -427,24 +809,25 @@ fn is_critical_normalized(path: &NormalizedPath) -> bool {
     }
 }
 
-enum WorkspaceRel {
+enum PathRel {
     Same,
     StrictDescendant,
     Ancestor,
     Disjoint,
 }
 
-fn compare_to_workspace(target: &NormalizedPath, workspace: &NormalizedPath) -> WorkspaceRel {
+fn compare_paths(target: &NormalizedPath, base: &NormalizedPath) -> PathRel {
     let case_insensitive = matches!(
         target.root,
         PathRoot::WindowsDrive(_) | PathRoot::WindowsCurrentDrive | PathRoot::Unc(_, _)
     );
-    let roots_match = match (&target.root, &workspace.root) {
-        (PathRoot::WindowsCurrentDrive, PathRoot::WindowsDrive(_)) => true,
+    let roots_match = match (&target.root, &base.root) {
+        (PathRoot::WindowsCurrentDrive, PathRoot::WindowsDrive(_))
+        | (PathRoot::WindowsDrive(_), PathRoot::WindowsCurrentDrive) => true,
         (a, b) => a == b,
     };
     if !roots_match {
-        return WorkspaceRel::Disjoint;
+        return PathRel::Disjoint;
     }
 
     let eq = |a: &str, b: &str| {
@@ -458,19 +841,19 @@ fn compare_to_workspace(target: &NormalizedPath, workspace: &NormalizedPath) -> 
     let common = target
         .segments
         .iter()
-        .zip(workspace.segments.iter())
+        .zip(base.segments.iter())
         .take_while(|(a, b)| eq(a, b))
         .count();
 
-    if common == workspace.segments.len() {
-        if target.segments.len() == workspace.segments.len() {
-            WorkspaceRel::Same
+    if common == base.segments.len() {
+        if target.segments.len() == base.segments.len() {
+            PathRel::Same
         } else {
-            WorkspaceRel::StrictDescendant
+            PathRel::StrictDescendant
         }
     } else if common == target.segments.len() {
-        WorkspaceRel::Ancestor
+        PathRel::Ancestor
     } else {
-        WorkspaceRel::Disjoint
+        PathRel::Disjoint
     }
 }

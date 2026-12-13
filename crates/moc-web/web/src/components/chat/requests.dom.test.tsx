@@ -115,3 +115,73 @@ it("无结构化详情时回退展示 title 与 body，且普通权限将 Allow 
   ).map((btn) => btn.textContent);
   expect(actionButtons).toEqual(["Allow once", "Deny"]);
 });
+
+it("带多档 scopes 时支持代码片段悬停预览、点击锁定，且悬停漂移不篡改提交范围", () => {
+  const spy = vi.spyOn(transcript, "resolvePermission").mockImplementation(() => {});
+  const command = "rm -r -- /tmp/moc-handoff-IOLOPrA9 && test ! -e /tmp/moc-handoff-IOLOPrA9";
+  const request: PermissionRequestParams = {
+    session_id: "ses_1",
+    prompt_id: "p_1",
+    request_id: "perm_scope",
+    tool_call_id: "call_3",
+    tool_name: "bash",
+    title: "确认危险命令（删除工作区外路径）：rm -r -- /tmp/moc-handoff-IOLOPrA9",
+    details: {
+      heading: "确认危险命令",
+      category: "删除工作区外路径",
+      summary: "检测到作用于当前工作区之外的删除操作，目标：/tmp/moc-handoff-IOLOPrA9。",
+      command,
+      highlight: "rm -r -- /tmp/moc-handoff-IOLOPrA9",
+      source: "safety_guard:posix_rm",
+    },
+    dangerous: true,
+    options: [
+      { id: "reject_once", label: "Deny", kind: "reject_once" },
+      { id: "allow_once", label: "Allow once", kind: "allow_once" },
+      {
+        id: "allow_session",
+        label: "Allow deleting /tmp/moc-handoff-IOLOPrA9 for session",
+        kind: "allow_session",
+        scopes: [
+          {
+            id: "allow_session",
+            label: "Allow deleting /tmp/moc-handoff-IOLOPrA9 for session",
+            summary: "/tmp/moc-handoff-IOLOPrA9",
+            target: "command",
+            highlight: { start: 0, end: 34 },
+            trigger: { start: 14, end: 34 },
+          },
+          {
+            id: "allow_session_dir:1",
+            label: "Allow deleting in /tmp/* for session",
+            summary: "/tmp/*",
+            target: "command",
+            highlight: { start: 0, end: 13 },
+            trigger: { start: 9, end: 13 },
+          },
+        ],
+      },
+    ],
+  };
+
+  const view = render(<PermissionCard sessionId="ses_1" request={request} />);
+
+  const tmpSeg = view.container.querySelector('[data-scope-id="allow_session_dir:1"]');
+  expect(tmpSeg?.textContent).toBe("/tmp");
+  if (!tmpSeg) throw new Error("missing /tmp scope segment");
+
+  // 悬停预览：按钮临时显示 /tmp/*，移出后恢复默认锁定，不误提交
+  fireEvent.mouseEnter(tmpSeg);
+  expect(view.getByText("Allow deleting in /tmp/* for session")).toBeTruthy();
+  fireEvent.mouseLeave(tmpSeg);
+  expect(view.getByText("Allow deleting /tmp/moc-handoff-IOLOPrA9 for session")).toBeTruthy();
+
+  // 点击锁定后，移走鼠标仍保持 /tmp/*，点按钮提交 allow_session_dir:1
+  fireEvent.click(tmpSeg);
+  fireEvent.mouseLeave(tmpSeg);
+  const submitBtn = view
+    .getByText("Allow deleting in /tmp/* for session")
+    .closest("button") as HTMLButtonElement;
+  fireEvent.click(submitBtn);
+  expect(spy).toHaveBeenCalledWith("ses_1", "perm_scope", "allow_session_dir:1");
+});

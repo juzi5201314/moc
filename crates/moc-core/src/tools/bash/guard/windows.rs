@@ -12,8 +12,8 @@ use crate::shell::ShellKind;
 
 use super::paths::{self, TargetRisk};
 use super::{
-    DangerFinding, GuardOutcome, MAX_NEST_DEPTH, decode_utf16le_base64, finding_for_target_risk,
-    finding_from_inline_script, is_inline_script_runner, verb_name,
+    DangerFinding, GuardOutcome, MAX_NEST_DEPTH, byte_span_to_char_span, decode_utf16le_base64,
+    finding_for_target_risk, finding_from_inline_script, is_inline_script_runner, verb_name,
 };
 
 /// PowerShell / Cmd 词法解析出的单个参数词。
@@ -25,6 +25,9 @@ struct WinWord {
     text: String,
     /// 是否包含无法静态求值的动态表达式（变量/子表达式）。
     dynamic: bool,
+    /// 在当前源码字符串中的 UTF-8 字节起止偏移。
+    start: usize,
+    end: usize,
 }
 
 /// 一条拆出来的 PowerShell / cmd 简单命令。
@@ -120,7 +123,7 @@ pub(super) fn inspect_powershell(
     }
     let (commands, literals) = lex_powershell(source);
     let mut vars: HashMap<String, String> = HashMap::new();
-    let mut best: Option<DangerFinding> = None;
+    let mut findings: Vec<DangerFinding> = Vec::new();
 
     for cmd in &commands {
         if cmd.words.is_empty() {
@@ -145,6 +148,11 @@ pub(super) fn inspect_powershell(
             .get(cmd.start..cmd.end)
             .unwrap_or(&head_word.raw)
             .to_owned();
+        let cmd_span = if depth == 0 {
+            byte_span_to_char_span(source, cmd.start, cmd.end)
+        } else {
+            None
+        };
 
         // 第一层硬拒：PowerShell 双引号内 `\"` 断串陷阱
         if cmd.backslash_quote_trap && is_ps_trap_sensitive(&head, &cmd.words) {
@@ -156,14 +164,12 @@ pub(super) fn inspect_powershell(
 
         // 必然高危的系统/磁盘 cmdlet
         if PS_DESTRUCTIVE_CMDLETS.contains(&head.as_str()) {
-            merge_finding(
-                &mut best,
-                DangerFinding::destructive(
-                    cmd_snippet.clone(),
-                    head.clone(),
-                    "safety_guard:ps_cmdlet",
-                ),
-            );
+            findings.push(DangerFinding::destructive(
+                cmd_snippet.clone(),
+                cmd_span,
+                head.clone(),
+                "safety_guard:ps_cmdlet",
+            ));
             continue;
         }
 
@@ -174,6 +180,7 @@ pub(super) fn inspect_powershell(
             &cmd.words,
             &vars,
             &cmd_snippet,
+            cmd_span,
             workspace,
             cwd,
             depth,
@@ -182,36 +189,53 @@ pub(super) fn inspect_powershell(
                 GuardOutcome::Reject { code, message } => {
                     return GuardOutcome::Reject { code, message };
                 }
-                GuardOutcome::Confirm(finding) => merge_finding(&mut best, finding),
+                GuardOutcome::Confirm(list) => findings.extend(list),
                 GuardOutcome::None => {}
             }
         }
 
         // `Remove-Item` 及其别名（`ri`/`rm`/`rmdir`/`rd`/`del`/`erase`）
         if PS_REMOVE_VERBS.contains(&head.as_str()) {
-            let finding = inspect_ps_remove(cmd, &commands, &vars, &cmd_snippet, workspace, cwd);
-            if let Some(f) = finding {
-                merge_finding(&mut best, f);
-            }
+            findings.extend(inspect_ps_remove(
+                source,
+                cmd,
+                &commands,
+                &vars,
+                &cmd_snippet,
+                cmd_span,
+                depth,
+                workspace,
+                cwd,
+            ));
             continue;
         }
 
         // `robocopy <src> <dst> /MIR` 或 `/PURGE`
         if head == "robocopy"
-            && let Some(f) = inspect_robocopy(&cmd.words, &vars, &cmd_snippet, workspace, cwd)
+            && let Some(f) = inspect_robocopy(
+                source,
+                &cmd.words,
+                &vars,
+                &cmd_snippet,
+                cmd_span,
+                depth,
+                workspace,
+                cwd,
+            )
         {
-            merge_finding(&mut best, f);
+            findings.push(f);
         }
     }
 
     // 扫描整段脚本中的 .NET 静态删除调用（`lex_powershell` 会以 `(` 切分语句，需在完整源码上匹配并跳过字面量/注释）
-    if let Some(finding) = scan_dotnet_deletes(source, &literals, &vars, workspace, cwd) {
-        merge_finding(&mut best, finding);
-    }
+    findings.extend(scan_dotnet_deletes(
+        source, &literals, &vars, depth, workspace, cwd,
+    ));
 
-    match best {
-        Some(f) => GuardOutcome::Confirm(f),
-        None => GuardOutcome::None,
+    if findings.is_empty() {
+        GuardOutcome::None
+    } else {
+        GuardOutcome::Confirm(findings)
     }
 }
 
@@ -227,7 +251,7 @@ pub(super) fn inspect_cmd(
     }
     let (commands, _literals) = lex_cmd(source);
     let mut vars: HashMap<String, String> = HashMap::new();
-    let mut best: Option<DangerFinding> = None;
+    let mut findings: Vec<DangerFinding> = Vec::new();
 
     for cmd in &commands {
         if cmd.words.is_empty() {
@@ -243,16 +267,19 @@ pub(super) fn inspect_cmd(
             .get(cmd.start..cmd.end)
             .unwrap_or(&cmd.words[0].raw)
             .to_owned();
+        let cmd_span = if depth == 0 {
+            byte_span_to_char_span(source, cmd.start, cmd.end)
+        } else {
+            None
+        };
 
         if matches!(head.as_str(), "format" | "diskpart" | "shutdown") {
-            merge_finding(
-                &mut best,
-                DangerFinding::destructive(
-                    cmd_snippet.clone(),
-                    head.clone(),
-                    "safety_guard:cmd_system",
-                ),
-            );
+            findings.push(DangerFinding::destructive(
+                cmd_snippet.clone(),
+                cmd_span,
+                head.clone(),
+                "safety_guard:cmd_system",
+            ));
             continue;
         }
 
@@ -263,6 +290,7 @@ pub(super) fn inspect_cmd(
             &cmd.words,
             &vars,
             &cmd_snippet,
+            cmd_span,
             workspace,
             cwd,
             depth,
@@ -271,30 +299,46 @@ pub(super) fn inspect_cmd(
                 GuardOutcome::Reject { code, message } => {
                     return GuardOutcome::Reject { code, message };
                 }
-                GuardOutcome::Confirm(finding) => merge_finding(&mut best, finding),
+                GuardOutcome::Confirm(list) => findings.extend(list),
                 GuardOutcome::None => {}
             }
         }
 
         if matches!(head.as_str(), "rd" | "rmdir" | "del" | "erase") {
-            if let Some(f) =
-                inspect_cmd_delete(&head, &cmd.words, &vars, &cmd_snippet, workspace, cwd)
-            {
-                merge_finding(&mut best, f);
-            }
+            findings.extend(inspect_cmd_delete(
+                source,
+                &head,
+                &cmd.words,
+                &vars,
+                &cmd_snippet,
+                cmd_span,
+                depth,
+                workspace,
+                cwd,
+            ));
             continue;
         }
 
         if head == "robocopy"
-            && let Some(f) = inspect_robocopy(&cmd.words, &vars, &cmd_snippet, workspace, cwd)
+            && let Some(f) = inspect_robocopy(
+                source,
+                &cmd.words,
+                &vars,
+                &cmd_snippet,
+                cmd_span,
+                depth,
+                workspace,
+                cwd,
+            )
         {
-            merge_finding(&mut best, f);
+            findings.push(f);
         }
     }
 
-    match best {
-        Some(f) => GuardOutcome::Confirm(f),
-        None => GuardOutcome::None,
+    if findings.is_empty() {
+        GuardOutcome::None
+    } else {
+        GuardOutcome::Confirm(findings)
     }
 }
 
@@ -323,24 +367,33 @@ fn is_ps_trap_sensitive(head: &str, words: &[WinWord]) -> bool {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspect_ps_remove(
+    source: &str,
     cmd: &WinCommand,
     all: &[WinCommand],
     vars: &HashMap<String, String>,
     snippet: &str,
+    snippet_span: Option<(usize, usize)>,
+    depth: usize,
     workspace: &Path,
     cwd: &Path,
-) -> Option<DangerFinding> {
+) -> Vec<DangerFinding> {
     let mut recursive = false;
-    let mut targets: Vec<(String, bool)> = Vec::new();
+    let mut targets: Vec<(String, bool, Option<(usize, usize)>)> = Vec::new();
     let mut expect_path_value = false;
 
     for word in &cmd.words[1..] {
         let lower = word.text.to_ascii_lowercase();
+        let word_span = if depth == 0 {
+            byte_span_to_char_span(source, word.start, word.end)
+        } else {
+            None
+        };
         if expect_path_value {
             expect_path_value = false;
             let (resolved, dyn_flag) = resolve_ps_word(word, vars);
-            targets.push((resolved, dyn_flag));
+            targets.push((resolved, dyn_flag, word_span));
             continue;
         }
         if let Some(flag) = lower.strip_prefix('-') {
@@ -348,22 +401,26 @@ fn inspect_ps_remove(
                 recursive = true;
             } else if flag == "path" || flag == "literalpath" {
                 expect_path_value = true;
-            } else if let Some(val) = word
-                .text
-                .split_once(':')
-                .filter(|(k, _)| {
-                    let kl = k.to_ascii_lowercase();
-                    kl == "-path" || kl == "-literalpath"
-                })
-                .map(|(_, v)| v)
-            {
+            } else if let Some((key, val)) = word.text.split_once(':').filter(|(k, _)| {
+                let kl = k.to_ascii_lowercase();
+                kl == "-path" || kl == "-literalpath"
+            }) {
                 let (resolved, dyn_flag) = resolve_ps_text(val, word.dynamic, vars);
-                targets.push((resolved, dyn_flag));
+                let val_span = if depth == 0 {
+                    let prefix_bytes = key.len() + 1;
+                    let val_start = word.start + prefix_bytes;
+                    (val_start <= word.end)
+                        .then(|| byte_span_to_char_span(source, val_start, word.end))
+                        .flatten()
+                } else {
+                    None
+                };
+                targets.push((resolved, dyn_flag, val_span));
             }
             continue;
         }
         let (resolved, dyn_flag) = resolve_ps_word(word, vars);
-        targets.push((resolved, dyn_flag));
+        targets.push((resolved, dyn_flag, word_span));
     }
 
     // 管道传入目标（如 `Get-ChildItem D:\ | Remove-Item -Recurse -Force`）
@@ -371,9 +428,13 @@ fn inspect_ps_remove(
         && let Some(prev_idx) = cmd.pipe_prev
         && let Some(prev) = all.get(prev_idx)
     {
-        targets.extend(extract_ps_pipe_source_paths(prev, vars));
+        targets.extend(
+            extract_ps_pipe_source_paths(prev, vars)
+                .into_iter()
+                .map(|(t, d)| (t, d, None)),
+        );
         if targets.is_empty() {
-            targets.push(("<pipeline>".to_owned(), true));
+            targets.push(("<pipeline>".to_owned(), true, None));
         }
     }
 
@@ -381,6 +442,7 @@ fn inspect_ps_remove(
         &targets,
         recursive || matches!(verb_name(&cmd.words[0].text).as_str(), "rd" | "rmdir"),
         snippet,
+        snippet_span,
         "safety_guard:ps_remove",
         workspace,
         cwd,
@@ -425,16 +487,20 @@ fn extract_ps_pipe_source_paths(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspect_cmd_delete(
+    source: &str,
     head: &str,
     words: &[WinWord],
     vars: &HashMap<String, String>,
     snippet: &str,
+    snippet_span: Option<(usize, usize)>,
+    depth: usize,
     workspace: &Path,
     cwd: &Path,
-) -> Option<DangerFinding> {
+) -> Vec<DangerFinding> {
     let mut recursive = matches!(head, "rd" | "rmdir");
-    let mut targets: Vec<(String, bool)> = Vec::new();
+    let mut targets: Vec<(String, bool, Option<(usize, usize)>)> = Vec::new();
 
     for word in &words[1..] {
         let lower = word.text.to_ascii_lowercase();
@@ -449,28 +515,38 @@ fn inspect_cmd_delete(
             continue;
         }
         let (resolved, dyn_flag) = resolve_cmd_word(word, vars);
-        targets.push((resolved, dyn_flag));
+        let word_span = if depth == 0 {
+            byte_span_to_char_span(source, word.start, word.end)
+        } else {
+            None
+        };
+        targets.push((resolved, dyn_flag, word_span));
     }
 
     evaluate_delete_targets(
         &targets,
         recursive,
         snippet,
+        snippet_span,
         "safety_guard:cmd_delete",
         workspace,
         cwd,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspect_robocopy(
+    source: &str,
     words: &[WinWord],
     vars: &HashMap<String, String>,
     snippet: &str,
+    snippet_span: Option<(usize, usize)>,
+    depth: usize,
     workspace: &Path,
     cwd: &Path,
 ) -> Option<DangerFinding> {
     let mut wipes_dest = false;
-    let mut positional: Vec<(String, bool)> = Vec::new();
+    let mut positional: Vec<(String, bool, Option<(usize, usize)>)> = Vec::new();
     for w in &words[1..] {
         let lower = w.text.to_ascii_lowercase();
         if matches!(lower.as_str(), "/mir" | "/purge") {
@@ -480,7 +556,13 @@ fn inspect_robocopy(
         if lower.starts_with('/') || lower.starts_with('-') {
             continue;
         }
-        positional.push(resolve_ps_word(w, vars));
+        let (resolved, dyn_flag) = resolve_ps_word(w, vars);
+        let span = if depth == 0 {
+            byte_span_to_char_span(source, w.start, w.end)
+        } else {
+            None
+        };
+        positional.push((resolved, dyn_flag, span));
     }
     if !wipes_dest {
         return None;
@@ -489,16 +571,24 @@ fn inspect_robocopy(
     let dest = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| ("<destination>".to_owned(), true));
+        .unwrap_or_else(|| ("<destination>".to_owned(), true, None));
     let risk = paths::classify_target(&dest.0, dest.1, workspace, cwd);
     match risk {
         TargetRisk::SafeInWorkspace => None,
-        other => Some(finding_for_target_risk(
-            other,
-            &dest.0,
-            snippet,
-            "safety_guard:robocopy_mir",
-        )),
+        other => {
+            let normalized = paths::normalize_target(&dest.0, dest.1, workspace, cwd);
+            Some(finding_for_target_risk(
+                other,
+                &dest.0,
+                normalized,
+                snippet,
+                snippet_span,
+                dest.2,
+                false,
+                "safety_guard:robocopy_mir",
+                true,
+            ))
+        }
     }
 }
 
@@ -506,9 +596,10 @@ fn scan_dotnet_deletes(
     source: &str,
     literals: &[(usize, usize)],
     vars: &HashMap<String, String>,
+    depth: usize,
     workspace: &Path,
     cwd: &Path,
-) -> Option<DangerFinding> {
+) -> Vec<DangerFinding> {
     const MARKERS: &[(&str, bool)] = &[
         ("[system.io.directory]::delete(", true),
         ("[io.directory]::delete(", true),
@@ -516,7 +607,7 @@ fn scan_dotnet_deletes(
         ("[io.file]::delete(", false),
     ];
     let lower = source.to_ascii_lowercase();
-    let mut best: Option<DangerFinding> = None;
+    let mut out: Vec<DangerFinding> = Vec::new();
 
     for &(marker, is_dir) in MARKERS {
         let mut offset = 0;
@@ -529,7 +620,13 @@ fn scan_dotnet_deletes(
             }
             let rest = &source[offset..];
             let arg_end = rest.find(')').unwrap_or(rest.len());
-            let call_slice = &source[pos..(offset + arg_end + usize::from(arg_end < rest.len()))];
+            let call_end = offset + arg_end + usize::from(arg_end < rest.len());
+            let call_slice = &source[pos..call_end];
+            let call_span = if depth == 0 {
+                byte_span_to_char_span(source, pos, call_end)
+            } else {
+                None
+            };
             let first_arg = rest[..arg_end].split(',').next().unwrap_or_default().trim();
             let unquoted = first_arg
                 .strip_prefix('\'')
@@ -541,31 +638,32 @@ fn scan_dotnet_deletes(
                 })
                 .unwrap_or(first_arg);
             let (resolved, dyn_flag) = resolve_ps_text(unquoted, unquoted.contains('$'), vars);
-            if let Some(finding) = evaluate_delete_targets(
-                &[(resolved, dyn_flag)],
+            out.extend(evaluate_delete_targets(
+                &[(resolved, dyn_flag, None)],
                 is_dir,
                 call_slice,
+                call_span,
                 "safety_guard:dotnet_delete",
                 workspace,
                 cwd,
-            ) {
-                merge_finding(&mut best, finding);
-            }
+            ));
         }
     }
-    best
+    out
 }
 
 fn evaluate_delete_targets(
-    targets: &[(String, bool)],
+    targets: &[(String, bool, Option<(usize, usize)>)],
     recursive: bool,
     snippet: &str,
+    snippet_span: Option<(usize, usize)>,
     source_tag: &'static str,
     workspace: &Path,
     cwd: &Path,
-) -> Option<DangerFinding> {
-    let mut worst: Option<(TargetRisk, String)> = None;
-    for (target, is_dynamic) in targets {
+) -> Vec<DangerFinding> {
+    let single_target = targets.len() == 1;
+    let mut out = Vec::new();
+    for (target, is_dynamic, path_span) in targets {
         let risk = paths::classify_target(target, *is_dynamic, workspace, cwd);
         // 非递归单文件删除（如 `del tmp.log`）：只对 Critical 拦截，工作区内及普通单文件放行；
         // 递归删除（`Remove-Item -Recurse`、`rd /s`、`del /s` 等）：拦截 Critical/WorkspaceRoot/OutsideWorkspace/Dynamic。
@@ -576,11 +674,27 @@ fn evaluate_delete_targets(
             }
             TargetRisk::SafeInWorkspace => false,
         };
-        if triggers && worst.as_ref().is_none_or(|(prev, _)| risk > *prev) {
-            worst = Some((risk, target.clone()));
+        if triggers {
+            let normalized = paths::normalize_target(target, *is_dynamic, workspace, cwd);
+            let prefix_highlightable = single_target
+                && matches!(
+                    (snippet_span, *path_span),
+                    (Some((_, clause_end)), Some((_, word_end))) if clause_end == word_end
+                );
+            out.push(finding_for_target_risk(
+                risk,
+                target,
+                normalized,
+                snippet,
+                snippet_span,
+                *path_span,
+                prefix_highlightable,
+                source_tag,
+                true,
+            ));
         }
     }
-    worst.map(|(risk, target)| finding_for_target_risk(risk, &target, snippet, source_tag))
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -590,6 +704,7 @@ fn inspect_nested_from_win(
     words: &[WinWord],
     vars: &HashMap<String, String>,
     snippet: &str,
+    snippet_span: Option<(usize, usize)>,
     workspace: &Path,
     cwd: &Path,
     depth: usize,
@@ -627,9 +742,10 @@ fn inspect_nested_from_win(
             {
                 return Some(match decode_utf16le_base64(&payload.text) {
                     Some(decoded) => inspect_powershell(&decoded, workspace, cwd, depth + 1),
-                    None => {
-                        GuardOutcome::Confirm(DangerFinding::encoded_powershell(snippet.to_owned()))
-                    }
+                    None => GuardOutcome::Confirm(vec![DangerFinding::encoded_powershell(
+                        snippet.to_owned(),
+                        snippet_span,
+                    )]),
                 });
             }
             if matches!(lower.as_str(), "-c" | "-command" | "/c" | "/command") {
@@ -699,10 +815,15 @@ fn inspect_nested_from_win(
                 && let Some(code) = words.get(i + 1)
             {
                 let (expanded, _) = resolve_word_for_kind(code, outer, vars);
-                if let Some(finding) =
-                    finding_from_inline_script(head, &expanded, snippet, workspace, cwd)
-                {
-                    return Some(GuardOutcome::Confirm(finding));
+                if let Some(finding) = finding_from_inline_script(
+                    head,
+                    &expanded,
+                    snippet,
+                    snippet_span,
+                    workspace,
+                    cwd,
+                ) {
+                    return Some(GuardOutcome::Confirm(vec![finding]));
                 }
             }
         }
@@ -879,16 +1000,6 @@ fn record_cmd_set(args: &[WinWord], vars: &mut HashMap<String, String>) {
     }
 }
 
-fn merge_finding(slot: &mut Option<DangerFinding>, candidate: DangerFinding) {
-    let replace = match slot {
-        None => true,
-        Some(existing) => !candidate.allow_session && existing.allow_session,
-    };
-    if replace {
-        *slot = Some(candidate);
-    }
-}
-
 /// PowerShell 词法器：产出命令列表与可豁免的字面量/注释区间。
 fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
     let mut commands: Vec<WinCommand> = Vec::new();
@@ -1048,6 +1159,8 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                     raw: source[start..i].to_owned(),
                     text: source[body_start..i.saturating_sub(2)].to_owned(),
                     dynamic: quote == b'"',
+                    start,
+                    end: i,
                 });
             }
             // 单引号字符串
@@ -1082,6 +1195,8 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                     raw: source[start..i].to_owned(),
                     text,
                     dynamic: false,
+                    start,
+                    end: i,
                 });
             }
             // 双引号字符串（核心：检测 `\"` 提前闭合并粘连后续字符）
@@ -1170,6 +1285,8 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                     raw: source[start..i].to_owned(),
                     text,
                     dynamic,
+                    start,
+                    end: i,
                 });
             }
             // 独立赋值运算符 `=`（保留为单独词，方便 `extract_ps_assignment` 匹配 `$a = 'b'`）
@@ -1181,11 +1298,12 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                 let start = i;
                 i += 1;
                 cur_end = i;
-                let _ = start;
                 cur_words.push(WinWord {
                     raw: "=".to_owned(),
                     text: "=".to_owned(),
                     dynamic: false,
+                    start,
+                    end: i,
                 });
             }
             // 裸词
@@ -1226,6 +1344,8 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                     raw: source[start..i].to_owned(),
                     text,
                     dynamic,
+                    start,
+                    end: i,
                 });
             }
         }
@@ -1396,6 +1516,8 @@ fn lex_cmd(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                     raw: source[start..i].to_owned(),
                     text,
                     dynamic,
+                    start,
+                    end: i,
                 });
                 at_line_start = false;
             }
@@ -1452,21 +1574,28 @@ fn lex_cmd(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                 {
                     let head_part = text[..slash].to_owned();
                     let flags_part = text[slash..].to_owned();
+                    let mid = (start + slash).min(i);
                     cur_words.push(WinWord {
                         raw: head_part.clone(),
                         text: head_part,
                         dynamic: false,
+                        start,
+                        end: mid,
                     });
                     cur_words.push(WinWord {
                         raw: flags_part.clone(),
                         text: flags_part,
                         dynamic,
+                        start: mid,
+                        end: i,
                     });
                 } else {
                     cur_words.push(WinWord {
                         raw: source[start..i].to_owned(),
                         text,
                         dynamic,
+                        start,
+                        end: i,
                     });
                 }
                 at_line_start = false;

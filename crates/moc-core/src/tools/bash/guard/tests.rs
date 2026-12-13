@@ -21,6 +21,7 @@ fn eval_in(
         cwd: Path::new(cwd),
         safety_guard: true,
         deny_patterns: patterns,
+        grants: &[],
     };
     evaluate(command, &ctx).expect("规则评估不应报错")
 }
@@ -495,6 +496,88 @@ fn default_deny_patterns_stay_scoped_without_semantic_layer() {
             "正则层应命中整环境或系统破坏规则: {hit}"
         );
     }
+}
+
+#[test]
+fn delete_within_grant_allows_strict_subtree_and_blocks_bypasses() {
+    let patterns = defaults();
+    let tmp = paths::normalize_target("/tmp", false, Path::new("/work"), Path::new("/work"))
+        .expect("归一化 /tmp");
+    let grants = vec![DangerousGrant::DeleteWithin(tmp)];
+    let eval_with = |cmd: &str, workspace: &str| {
+        let ctx = GuardContext {
+            shell_kind: Some(ShellKind::Bash),
+            workspace: Path::new(workspace),
+            cwd: Path::new(workspace),
+            safety_guard: true,
+            deny_patterns: &patterns,
+            grants: &grants,
+        };
+        evaluate(cmd, &ctx).expect("评估不应报错")
+    };
+
+    // 严格子路径单目标与多目标均放行（含无关后继步骤）
+    assert_eq!(
+        eval_with("rm -r -- /tmp/moc-handoff-abc && test ! -e /tmp/moc-handoff-abc", "/work"),
+        GuardVerdict::Allow
+    );
+    assert_eq!(
+        eval_with("rm -rf /tmp/a /tmp/b/c", "/work"),
+        GuardVerdict::Allow
+    );
+
+    // 禁止绕过：/tmp 自身（Critical）永不豁免
+    assert!(matches!(
+        eval_with("rm -rf /tmp", "/work"),
+        GuardVerdict::Confirm(ref f) if !f.allow_session
+    ));
+    // 禁止绕过：多操作数夹带未授权越界路径必须拦截并指向该路径
+    assert!(matches!(
+        eval_with("rm -rf /tmp/a /home/alice/docs", "/work"),
+        GuardVerdict::Confirm(ref f) if f.reason.contains("/home/alice/docs")
+    ));
+    // 禁止绕过：`..` 路径穿越出 /tmp
+    assert!(matches!(
+        eval_with("rm -rf /tmp/../home/alice/docs", "/work"),
+        GuardVerdict::Confirm(_)
+    ));
+    // 禁止绕过：工作区位于 /tmp/my-repo 时，DeleteWithin(/tmp) 绝不放行删除工作区根本身
+    assert!(matches!(
+        eval_with("rm -rf /tmp/my-repo", "/tmp/my-repo"),
+        GuardVerdict::Confirm(ref f) if f.allow_session
+    ));
+}
+
+#[test]
+fn command_prefix_danger_grant_blocks_chains_and_deletes() {
+    let patterns = vec![r"\bgit\s+push\s+--force\b".to_owned()];
+    let grants = vec![DangerousGrant::CommandPrefix(vec![
+        "git".into(),
+        "push".into(),
+    ])];
+    let eval_with = |cmd: &str| {
+        let ctx = GuardContext {
+            shell_kind: Some(ShellKind::Bash),
+            workspace: Path::new("/work"),
+            cwd: Path::new("/work"),
+            safety_guard: true,
+            deny_patterns: &patterns,
+            grants: &grants,
+        };
+        evaluate(cmd, &ctx).expect("评估不应报错")
+    };
+
+    assert_eq!(
+        eval_with("git push --force origin feat-1"),
+        GuardVerdict::Allow
+    );
+    assert!(
+        matches!(
+            eval_with("git push --force origin feat-1 && echo extra"),
+            GuardVerdict::Confirm(_)
+        ),
+        "链式复合命令不得命中单段 CommandPrefix 豁免"
+    );
 }
 
 fn encode_base64_for_test(input: &[u8]) -> String {

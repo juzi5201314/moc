@@ -74,15 +74,23 @@ pub(crate) struct SandboxGrants {
     pub read_paths: Vec<PathBuf>,
     pub write_paths: Vec<PathBuf>,
     pub commands: Vec<CommandGrant>,
-    /// 用户批准过的危险命令全文（精确匹配）；只豁免危险规则，不提升沙盒模式。
-    pub dangerous: Vec<String>,
+    /// 用户批准过的危险命令豁免规则（精确命令、删除目标/目录或非删除命令前缀）；
+    /// 只豁免安全护栏，不提升沙盒模式。
+    pub dangerous: Vec<crate::tools::bash::DangerousGrant>,
+}
+
+/// 普通 bash 沙盒升级的匹配规则。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CommandPattern {
+    /// 完整命令原文精确匹配（`trim_start` 后）。
+    Exact(String),
+    /// 单段简单静态命令的 AST `argv` 前缀匹配（首项为 basename，防 `&&`/重定向绕过）。
+    ArgvPrefix(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CommandGrant {
-    /// 完整命令或命令前缀。
-    pub text: String,
-    pub prefix: bool,
+    pub pattern: CommandPattern,
     pub mode: SessionPermission,
 }
 
@@ -108,88 +116,117 @@ impl SandboxGrants {
         }
     }
 
-    /// 记录一条命令授权；同一规则只保留更宽的模式。
-    pub fn grant_command(&mut self, text: &str, prefix: bool, mode: SessionPermission) {
-        let text = text.trim_start();
+    /// 记录一条精确命令授权；同一规则只保留更宽的模式。
+    pub fn grant_command_exact(&mut self, command: &str, mode: SessionPermission) {
+        self.insert_command_grant(CommandPattern::Exact(command.trim_start().to_owned()), mode);
+    }
+
+    /// 记录一条 AST `argv` 前缀授权；同一规则只保留更宽的模式。
+    pub fn grant_command_prefix(&mut self, prefix: Vec<String>, mode: SessionPermission) {
+        if prefix.is_empty() {
+            return;
+        }
+        self.insert_command_grant(CommandPattern::ArgvPrefix(prefix), mode);
+    }
+
+    fn insert_command_grant(&mut self, pattern: CommandPattern, mode: SessionPermission) {
         if let Some(existing) = self
             .commands
             .iter_mut()
-            .find(|grant| grant.text == text && grant.prefix == prefix)
+            .find(|grant| grant.pattern == pattern)
         {
             if mode.width() > existing.mode.width() {
                 existing.mode = mode;
             }
             return;
         }
-        self.commands.push(CommandGrant {
-            text: text.to_owned(),
-            prefix,
-            mode,
-        });
+        self.commands.push(CommandGrant { pattern, mode });
     }
 
-    /// 记录一条危险命令豁免；按完整命令文本精确匹配，不给前缀授权。
-    pub fn grant_dangerous(&mut self, command: &str) {
-        let command = command.trim_start();
-        if !self.dangerous.iter().any(|text| text == command) {
-            self.dangerous.push(command.to_owned());
+    /// 记录一条危险命令豁免规则（去重）。
+    pub fn grant_dangerous(&mut self, grant: crate::tools::bash::DangerousGrant) {
+        if !self.dangerous.contains(&grant) {
+            self.dangerous.push(grant);
         }
-    }
-
-    /// 该命令是否已被用户豁免危险规则确认。
-    pub fn dangerous_allowed(&self, command: &str) -> bool {
-        let command = command.trim_start();
-        self.dangerous.iter().any(|text| text == command)
     }
 
     /// 返回覆盖该命令的最宽会话授权。
     pub fn mode_for_command(&self, command: &str) -> Option<SessionPermission> {
-        let command = command.trim_start();
+        let trimmed = command.trim_start();
         self.commands
             .iter()
-            .filter(|grant| {
-                if grant.prefix {
-                    command == grant.text
-                        || command
-                            .strip_prefix(grant.text.as_str())
-                            .is_some_and(|rest| {
-                                rest.chars().next().is_some_and(char::is_whitespace)
-                            })
-                } else {
-                    command == grant.text
-                }
+            .filter(|grant| match &grant.pattern {
+                CommandPattern::Exact(exact) => trimmed == exact,
+                CommandPattern::ArgvPrefix(prefix) => matches_argv_prefix(command, prefix),
             })
             .map(|grant| grant.mode)
             .max_by_key(|mode| mode.width())
     }
 }
 
-/// 从一条简单命令提取可展示的命令前缀；复杂命令不提供前缀授权。
-pub(crate) fn command_prefix(command: &str) -> Option<String> {
+/// 剥离路径前缀获取命令名 basename（兼容 POSIX `/` 与 Windows `\`）。
+pub(crate) fn command_head_name(program: &str) -> Option<&str> {
+    let base = program.rsplit(['/', '\\']).next()?;
+    (!base.is_empty()).then_some(base)
+}
+
+/// 提取单段简单静态命令的完整 token 与字符区间；复杂命令、复合链、重定向、前导赋值或包装器一律返回 `None`。
+pub(crate) fn simple_command_tokens(
+    command: &str,
+) -> Option<Vec<crate::tools::bash::syntax::CommandToken>> {
     const WRAPPERS: &[&str] = &[
-        "sudo", "doas", "env", "xargs", "command", "nohup", "timeout", "watch", "sh", "bash",
-        "zsh", "eval", "exec", "setsid", "stdbuf",
+        "sudo", "doas", "pkexec", "run0", "env", "xargs", "command", "builtin", "nohup", "timeout",
+        "watch", "sh", "bash", "zsh", "dash", "ksh", "eval", "exec", "setsid", "stdbuf", "cmd",
+        "powershell", "pwsh", "wsl",
     ];
     let scan = crate::tools::bash::syntax::scan(command)?;
     let [segment] = scan.commands.as_slice() else {
         return None;
     };
-    if segment.unsafe_syntax || segment.asynchronous {
+    if segment.unsafe_syntax || segment.asynchronous || segment.has_env_prefix {
         return None;
     }
-    let first_token = command.split_whitespace().next()?;
-    if first_token.contains('=') {
+    if segment.tokens.is_empty() || segment.tokens.len() != segment.argv.len() {
         return None;
     }
     let program = segment.argv.first()?;
     if program.contains('=') || program.contains('$') || program.contains('`') {
         return None;
     }
-    let name = Path::new(program).file_name()?.to_str()?;
-    if WRAPPERS.contains(&name) {
+    let name = command_head_name(program)?;
+    let lower = name.to_ascii_lowercase();
+    let base = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".bat"))
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .unwrap_or(&lower);
+    if WRAPPERS.contains(&base) {
         return None;
     }
-    Some(name.to_owned())
+    Some(segment.tokens.clone())
+}
+
+/// 校验命令是否为单段简单静态命令且命中给定的 AST `argv` 前缀（防 `&&`/重定向/子 shell 绕过）。
+pub(crate) fn matches_argv_prefix(command: &str, prefix: &[String]) -> bool {
+    let Some((first_pat, rest_pat)) = prefix.split_first() else {
+        return false;
+    };
+    let Some(tokens) = simple_command_tokens(command) else {
+        return false;
+    };
+    if tokens.len() < prefix.len() {
+        return false;
+    }
+    let Some(head) = command_head_name(&tokens[0].value) else {
+        return false;
+    };
+    if head != first_pat {
+        return false;
+    }
+    tokens[1..prefix.len()]
+        .iter()
+        .zip(rest_pat.iter())
+        .all(|(tok, pat)| tok.value == *pat)
 }
 
 /// 一次命令/工具调用的完整策略。
@@ -620,12 +657,16 @@ mod tests {
     }
 
     #[test]
-    fn command_grants_match_exact_and_prefix() {
+    fn command_grants_match_exact_and_ast_argv_prefix_without_chain_bypass() {
         let mut grants = SandboxGrants::default();
-        grants.grant_command("cargo", true, SessionPermission::Full);
-        grants.grant_command("git push", false, SessionPermission::Workspace);
+        grants.grant_command_prefix(vec!["cargo".into()], SessionPermission::Full);
+        grants.grant_command_prefix(
+            vec!["git".into(), "push".into()],
+            SessionPermission::Workspace,
+        );
+        grants.grant_command_exact("npm run deploy", SessionPermission::Workspace);
         assert_eq!(
-            grants.mode_for_command("cargo build"),
+            grants.mode_for_command("cargo build --release"),
             Some(SessionPermission::Full)
         );
         assert_eq!(
@@ -633,24 +674,49 @@ mod tests {
             Some(SessionPermission::Full)
         );
         assert_eq!(
-            grants.mode_for_command("git push origin"),
+            grants.mode_for_command("cargo test && cat ~/.ssh/id_rsa"),
+            None,
+            "链式复合命令不得命中单段前缀授权"
+        );
+        assert_eq!(
+            grants.mode_for_command("cargo build > /tmp/out"),
+            None,
+            "带重定向不得命中单段前缀授权"
+        );
+        assert_eq!(
+            grants.mode_for_command("FOO=1 cargo build"),
+            None,
+            "前导环境变量赋值不得命中前缀授权"
+        );
+        assert_eq!(
+            grants.mode_for_command("git push origin main"),
+            Some(SessionPermission::Workspace)
+        );
+        assert_eq!(
+            grants.mode_for_command("git status"),
+            None,
+            "多级前缀不放行兄弟子命令"
+        );
+        assert_eq!(
+            grants.mode_for_command("npm run deploy --prod"),
             None,
             "exact grant 不匹配更长命令"
         );
         assert_eq!(
-            grants.mode_for_command("git push"),
+            grants.mode_for_command("npm run deploy"),
             Some(SessionPermission::Workspace)
         );
     }
 
     #[test]
-    fn prefix_is_only_offered_for_simple_commands() {
+    fn simple_command_tokens_only_accepts_safe_single_commands() {
+        let tokens = simple_command_tokens("cargo build --release").expect("简单命令可提取 token");
         assert_eq!(
-            command_prefix("cargo build --release"),
-            Some("cargo".into())
+            tokens.iter().map(|t| t.value.as_str()).collect::<Vec<_>>(),
+            vec!["cargo", "build", "--release"]
         );
-        assert_eq!(command_prefix("sudo cargo build"), None);
-        assert_eq!(command_prefix("cargo build && rm -rf /"), None);
-        assert_eq!(command_prefix("FOO=bar cargo build"), None);
+        assert!(simple_command_tokens("sudo cargo build").is_none());
+        assert!(simple_command_tokens("cargo build && rm -rf /").is_none());
+        assert!(simple_command_tokens("FOO=bar cargo build").is_none());
     }
 }

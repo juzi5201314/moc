@@ -453,6 +453,7 @@ modify = { zh = "Modify", en = "Modify" }
 add = { zh = "Add", en = "Add" }
 add_key = { zh = "Add key", en = "Add key" }
 remove = { zh = "Remove", en = "Remove" }
+perm_scope = { zh = "Scope", en = "Scope" }
 clear = { zh = "Clear", en = "Clear" }
 edit = { zh = "Edit", en = "Edit" }
 back = { zh = "Back", en = "Back" }

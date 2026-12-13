@@ -1195,6 +1195,7 @@ fn test_f14_03_modal_permission_items_have_click_hit_targets() {
     app.modal = Some(Modal::Permission {
         params: sample_permission_params("权限确认", &["允许", "拒绝"]),
         selected: 0,
+        scope_indices: vec![0, 0],
         scroll_offset: 0,
         reply: None,
     });
