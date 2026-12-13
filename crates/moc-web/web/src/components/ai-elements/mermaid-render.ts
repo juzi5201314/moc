@@ -180,7 +180,12 @@ function parseUnicodeRange(value: string): UnicodeRange[] {
   });
 }
 
-const fontData = new Map<string, Promise<string>>();
+const FONT_DATA_MAX = 4;
+const FONT_DATA_TTL_MS = 60_000;
+const fontData = new Map<
+  string,
+  { task: Promise<string>; timer: ReturnType<typeof setTimeout> }
+>();
 
 function readAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -192,15 +197,29 @@ function readAsDataUrl(blob: Blob): Promise<string> {
 }
 
 function fontDataUrl(url: string): Promise<string> {
-  let task = fontData.get(url);
-  if (!task) {
-    task = fetch(url).then(async (response) => {
-      if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-      return readAsDataUrl(await response.blob());
-    });
-    // 失败不缓存，下次复制重新取。
-    task.catch(() => fontData.delete(url));
-    fontData.set(url, task);
+  const existing = fontData.get(url);
+  if (existing) {
+    clearTimeout(existing.timer);
+    existing.timer = setTimeout(() => fontData.delete(url), FONT_DATA_TTL_MS);
+    return existing.task;
+  }
+  const task = fetch(url).then(async (response) => {
+    if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+    return readAsDataUrl(await response.blob());
+  });
+  const timer = setTimeout(() => fontData.delete(url), FONT_DATA_TTL_MS);
+  // 失败不缓存，下次复制重新取。
+  task.catch(() => {
+    clearTimeout(timer);
+    fontData.delete(url);
+  });
+  fontData.set(url, { task, timer });
+  while (fontData.size > FONT_DATA_MAX) {
+    const oldestKey = fontData.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = fontData.get(oldestKey);
+    if (oldest) clearTimeout(oldest.timer);
+    fontData.delete(oldestKey);
   }
   return task;
 }
@@ -313,8 +332,15 @@ async function rasterize(diagram: MermaidDiagram, fonts: string, background: str
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.floor(outerWidth * scale));
   canvas.height = Math.max(1, Math.floor(outerHeight * scale));
+  const releaseCanvas = () => {
+    canvas.width = 0;
+    canvas.height = 0;
+  };
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("canvas 2d context unavailable");
+  if (!context) {
+    releaseCanvas();
+    throw new Error("canvas 2d context unavailable");
+  }
   context.fillStyle = background;
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(
@@ -325,10 +351,11 @@ async function rasterize(diagram: MermaidDiagram, fonts: string, background: str
     diagram.height * scale,
   );
   return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error("canvas.toBlob returned null"))),
-      "image/png",
-    );
+    canvas.toBlob((blob) => {
+      releaseCanvas();
+      if (blob) resolve(blob);
+      else reject(new Error("canvas.toBlob returned null"));
+    }, "image/png");
   });
 }
 

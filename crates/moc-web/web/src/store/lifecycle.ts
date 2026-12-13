@@ -6,6 +6,7 @@
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
+import { dropSessionRefInspect } from "@/lib/ref-inspect";
 import { routeOf } from "@/lib/route";
 import { setAlertOpenSessionHandler } from "@/lib/session-notify";
 import {
@@ -53,6 +54,7 @@ import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
 import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
+import { runSessionCleanups } from "./session-cleanup";
 import { useSessionMeta } from "./session-meta";
 import { type DraftSession, useSessions } from "./sessions";
 import {
@@ -86,6 +88,58 @@ const OLDER_PAGE_SIZE = 128;
 const MAX_MESSAGE_BYTES = 65536;
 const CLOSE_WAIT_MS = 5000;
 const ATTACH_BUSY_BACKOFF_MS = [200, 400, 800, 1600];
+/** 前端内存保留的已加载非活跃会话转写上限，切回时按需重新 attach 恢复。 */
+const MAX_CACHED_TRANSCRIPTS = 6;
+const sessionTouchOrder = new Map<string, number>();
+let sessionTouchSeq = 0;
+
+function touchCachedSession(sessionId: string): void {
+  if (!sessionId || sessionId === "draft-session") return;
+  sessionTouchOrder.delete(sessionId);
+  sessionTouchOrder.set(sessionId, ++sessionTouchSeq);
+}
+
+/** 释放指定会话在前端各 store 中的全部附属状态（用于主动关闭或删除会话）。 */
+function dropAuxiliarySessionStores(sessionId: string): void {
+  sessionTouchOrder.delete(sessionId);
+  dropSessionPlanDrafts(sessionId);
+  useBtw.getState().dropSession(sessionId);
+  useComposer.getState().dropSession(sessionId);
+  dropSessionRefInspect(sessionId);
+  runSessionCleanups(sessionId);
+}
+
+/** 淘汰超出上限的最久未访问非活跃会话转写与读取控制器（保留草稿与面板布局，切回可无损重载）。 */
+function evictStaleTranscripts(keepSessionId: string): void {
+  const transcript = useTranscript.getState();
+  const active = useTabs.getState().active;
+  const focused = new Set<string>();
+  for (const stack of Object.values(useUi.getState().focusedAgents)) {
+    for (const id of stack) focused.add(id);
+  }
+  const candidates: string[] = [];
+  for (const id of Object.keys(transcript.bySession)) {
+    if (id === "draft-session" || id === keepSessionId || id === active || focused.has(id)) {
+      continue;
+    }
+    const view = transcript.bySession[id];
+    if (!view || view.running) continue;
+    if (getSubscription(id)?.subscriptionId) continue;
+    candidates.push(id);
+  }
+  const totalLoaded = Object.keys(transcript.bySession).filter(
+    (id) => id !== "draft-session",
+  ).length;
+  const excess = totalLoaded - MAX_CACHED_TRANSCRIPTS;
+  if (excess <= 0 || candidates.length === 0) return;
+  candidates.sort((a, b) => (sessionTouchOrder.get(a) ?? 0) - (sessionTouchOrder.get(b) ?? 0));
+  for (const victim of candidates.slice(0, excess)) {
+    sessionTouchOrder.delete(victim);
+    cancelViewReads(victim);
+    dropSessionRefInspect(victim);
+    useTranscript.getState().drop(victim);
+  }
+}
 
 /** 已在加载/重同步中的会话：防止重复点击并发两次 attach。 */
 const opening = new Map<string, { signal: AbortSignal; task: Promise<void> }>();
@@ -142,6 +196,10 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
     if (prevView && !prevView.info.parent_session_id) {
       detachSession(previousActive);
     }
+  }
+  touchCachedSession(sessionId);
+  if (activate && sessionId !== "draft-session") {
+    evictStaleTranscripts(sessionId);
   }
   const pendingClose = closing.get(sessionId);
   if (pendingClose) {
@@ -629,7 +687,7 @@ async function finishClose(sessionId: string): Promise<void> {
   } else {
     detachSession(sessionId);
   }
-  dropSessionPlanDrafts(sessionId);
+  dropAuxiliarySessionStores(sessionId);
   useTranscript.getState().drop(sessionId);
 }
 
@@ -1150,8 +1208,9 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
 function finalizeDeleted(sessionIds: string[]): void {
   for (const id of sessionIds) {
     clearSubagentFocus(id);
+    cancelViewReads(id);
     dropSubscription(id);
-    dropSessionPlanDrafts(id);
+    dropAuxiliarySessionStores(id);
     useTabs.getState().close(id);
     usePanel.getState().dropSession(id);
     useTranscript.getState().drop(id);

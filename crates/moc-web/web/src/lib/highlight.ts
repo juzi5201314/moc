@@ -97,9 +97,38 @@ export async function ensureLang(name: string): Promise<boolean> {
   return loaded;
 }
 
+const TOKEN_CACHE_MAX_ENTRIES = 128;
+const TOKEN_CACHE_MAX_CHARS = 512 * 1024;
+const TOKEN_CACHE_ITEM_MAX_CHARS = 32 * 1024;
+const tokenCache = new Map<string, { result: TokensResult; chars: number }>();
+let tokenCacheChars = 0;
+
 /** 同步 token 化：core 与语言均已就绪才返回，否则 null（经 ensureLang 加载后用 callback 回补）。 */
 export function tokenize(code: string, name: string): TokensResult | null {
   if (!core || !readyLangs.has(name)) return null;
+  if (code.length <= TOKEN_CACHE_ITEM_MAX_CHARS) {
+    const key = `${name}\0${code}`;
+    const hit = tokenCache.get(key);
+    if (hit) {
+      tokenCache.delete(key);
+      tokenCache.set(key, hit);
+      return hit.result;
+    }
+    const result = core.codeToTokens(code, {
+      lang: name,
+      themes: { light: LIGHT_THEME, dark: DARK_THEME },
+    });
+    tokenCache.set(key, { result, chars: code.length });
+    tokenCacheChars += code.length;
+    while (tokenCache.size > TOKEN_CACHE_MAX_ENTRIES || tokenCacheChars > TOKEN_CACHE_MAX_CHARS) {
+      const oldestKey = tokenCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = tokenCache.get(oldestKey);
+      tokenCache.delete(oldestKey);
+      if (oldest) tokenCacheChars -= oldest.chars;
+    }
+    return result;
+  }
   return core.codeToTokens(code, {
     lang: name,
     themes: { light: LIGHT_THEME, dark: DARK_THEME },

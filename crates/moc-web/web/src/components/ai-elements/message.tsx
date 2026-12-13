@@ -1,13 +1,14 @@
 "use client";
 
 import { cjk } from "@streamdown/cjk";
-import { createMathPlugin } from "@streamdown/math";
 import type { UIMessage } from "ai";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import type { ComponentProps, ComponentType, HTMLAttributes, ReactElement } from "react";
 import {
   createContext,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -17,11 +18,13 @@ import {
   useState,
 } from "react";
 import {
+  type Components,
   defaultComponents,
   defaultRemarkPlugins,
+  type MathPlugin,
+  type PluginConfig,
   Streamdown,
   StreamdownContext,
-  type Components,
   type StreamdownTranslations,
 } from "streamdown";
 
@@ -38,15 +41,20 @@ import { Button } from "@/components/ui/button";
 import { ButtonGroup, ButtonGroupText } from "@/components/ui/button-group";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Locale, t, useI18n, useT } from "@/lib/i18n";
+import { getLoadedMathPlugin, hasMathSyntax, loadMathPlugin } from "@/lib/streamdown-math";
 import { codePlugin } from "@/lib/streamdown-plugins";
 import { applyTableColumnMinWidths } from "@/lib/table-layout";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { MermaidBlock } from "./mermaid-block";
-import { SketchCard } from "./sketch-card";
 import { SVG_ALLOWED_TAGS, liftSvgFences, readFigureTokens } from "./svg-figure";
 import { WidgetCard } from "./widget-card";
 import { splitMessageParts } from "./widget-fence";
+
+// 矢量画板按需懒加载，避免 roughjs / sketch 编译与渲染引擎进入首屏主包。
+const LazySketchCard = lazy(() =>
+  import("./sketch-card").then((module) => ({ default: module.SketchCard })),
+);
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: UIMessage["role"];
@@ -304,14 +312,21 @@ export const MessageBranchPage = ({ className, ...props }: MessageBranchPageProp
   );
 };
 
-// 模型常用 `$…$` 写行内公式；代码高亮用 GitHub 同款浅/深主题，深色由 `.dark` 祖先切换。
-// mermaid 走自定义渲染器（内联静态图 + 全屏预览），不用 streamdown 内置的交互图。
-export const streamdownPlugins = {
+// 代码高亮用 GitHub 同款浅/深主题，深色由 `.dark` 祖先切换；
+// mermaid 走自定义渲染器（内联静态图 + 全屏预览）；math 按正文是否含公式定界符懒加载。
+export const streamdownPlugins: PluginConfig = {
   cjk,
   code: codePlugin,
-  math: createMathPlugin({ singleDollarTextMath: true }),
   renderers: [{ language: "mermaid", component: MermaidBlock }],
 };
+
+let streamdownPluginsWithMath: PluginConfig | null = null;
+function getPluginsWithMath(math: MathPlugin): PluginConfig {
+  if (!streamdownPluginsWithMath || streamdownPluginsWithMath.math !== math) {
+    streamdownPluginsWithMath = { ...streamdownPlugins, math };
+  }
+  return streamdownPluginsWithMath;
+}
 
 // GitHub 观感：代码块只留复制按钮，表格不带复制/下载工具条。
 export const streamdownControls = {
@@ -513,6 +528,24 @@ export const MessageResponse = memo(
     const dark = useIsDark();
     const translations = useStreamdownTranslations();
     const tokens = useMemo(() => readFigureTokens(dark), [dark]);
+    const needsMath = useMemo(() => hasMathSyntax(children), [children]);
+    const [mathPlugin, setMathPlugin] = useState<MathPlugin | null>(() =>
+      needsMath ? getLoadedMathPlugin() : null,
+    );
+    useEffect(() => {
+      if (!needsMath || mathPlugin) return;
+      let active = true;
+      void loadMathPlugin().then((plugin) => {
+        if (active && plugin) setMathPlugin(plugin);
+      });
+      return () => {
+        active = false;
+      };
+    }, [needsMath, mathPlugin]);
+    const activePlugins = useMemo(
+      () => (mathPlugin ? getPluginsWithMath(mathPlugin) : streamdownPlugins),
+      [mathPlugin],
+    );
     const parts = useMemo(
       () =>
         (allowWidgets || allowSketches) && typeof children === "string"
@@ -537,7 +570,7 @@ export const MessageResponse = memo(
           controls={streamdownControls}
           isAnimating={animating}
           lineNumbers={false}
-          plugins={streamdownPlugins}
+          plugins={activePlugins}
           remarkPlugins={messageRemarkPlugins}
           tableMaxHeight={tableMaxHeight}
           translations={translations}
@@ -562,16 +595,17 @@ export const MessageResponse = memo(
               `md-${index}`,
             )
           ) : part.kind === "sketch" ? (
-            <SketchCard
-              key={`sketch-${part.index}`}
-              code={part.code}
-              title={part.title}
-              src={part.src}
-              srcError={part.srcError}
-              style={part.style}
-              complete={part.complete}
-              sessionId={sessionId}
-            />
+            <Suspense key={`sketch-${part.index}`} fallback={null}>
+              <LazySketchCard
+                code={part.code}
+                title={part.title}
+                src={part.src}
+                srcError={part.srcError}
+                style={part.style}
+                complete={part.complete}
+                sessionId={sessionId}
+              />
+            </Suspense>
           ) : (
             <WidgetCard
               key={`widget-${part.index}`}

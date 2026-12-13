@@ -171,7 +171,7 @@ export default function XtermView({ terminal }: { terminal: PtyInfo }) {
         fontSize: latestPrefs.codeFontSize,
         lineHeight: 1.35,
         cursorBlink: true,
-        scrollback: 10000,
+        scrollback: 4000,
         theme: theme(),
       });
       fit = new FitAddon();

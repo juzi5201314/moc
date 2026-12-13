@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { isWidgetArtifactUri } from "@/components/ai-elements/widget-fence";
 import { rpc } from "@/protocol/client";
 import type { ResourceReadResult, SessionUpdateParams } from "@/protocol/types";
+import { registerSessionCleanup } from "./session-cleanup";
 
 export type WidgetArtifactEntry = {
   sessionId: string;
@@ -47,6 +48,28 @@ function putEntry(key: string, entry: WidgetArtifactEntry): void {
     return { entries: next };
   });
 }
+
+/** 释放指定会话缓存的交互组件产物与序列号记录。 */
+export function dropSessionWidgetArtifacts(sessionId: string): void {
+  const prefix = `${sessionId}\n`;
+  for (const key of loadSeq.keys()) {
+    if (key.startsWith(prefix)) loadSeq.delete(key);
+  }
+  useWidgetArtifacts.setState((state) => {
+    let changed = false;
+    const next: Record<string, WidgetArtifactEntry> = {};
+    for (const [key, entry] of Object.entries(state.entries)) {
+      if (entry.sessionId === sessionId) {
+        changed = true;
+      } else {
+        next[key] = entry;
+      }
+    }
+    return changed ? { entries: next } : state;
+  });
+}
+
+registerSessionCleanup(dropSessionWidgetArtifacts);
 
 /** 读取或刷新指定会话的 `artifact://widgets/<name>.html`；内容未变时不触发无意义重渲染。 */
 export async function loadWidgetArtifact(

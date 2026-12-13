@@ -75,6 +75,7 @@ export type ComposerState = {
   removePending: (sessionId: string, key: string) => void;
   /** 把待发项移到目标下标（删除后再插入的语义）。 */
   movePending: (sessionId: string, key: string, toIndex: number) => void;
+  dropSession: (sessionId: string) => void;
 };
 
 const EMPTY: Draft = { text: "", images: [], files: [] };
@@ -245,6 +246,22 @@ export const useComposer = create<ComposerState>()((set) => ({
       const [item] = list.splice(from, 1);
       list.splice(Math.max(0, Math.min(toIndex, list.length)), 0, item);
       return { pending: { ...state.pending, [sessionId]: list } };
+    }),
+  dropSession: (sessionId) =>
+    set((state) => {
+      const hasDraft = sessionId in state.drafts;
+      const hasPending = sessionId in state.pending;
+      if (!hasDraft && !hasPending) return {};
+      const next: Partial<ComposerState> = {};
+      if (hasDraft) {
+        const { [sessionId]: _, ...rest } = state.drafts;
+        next.drafts = rest;
+      }
+      if (hasPending) {
+        const { [sessionId]: _, ...rest } = state.pending;
+        next.pending = rest;
+      }
+      return next;
     }),
 }));
 

@@ -40,6 +40,7 @@ export type BtwState = {
   cancel: (sessionId: string) => void;
   clear: (sessionId: string) => void;
   hydrate: (sessionId: string, turns: BtwTurnSnapshot[]) => void;
+  dropSession: (sessionId: string) => void;
 };
 
 let nextRequestId = 1;
@@ -164,6 +165,13 @@ export const useBtw = create<BtwState>()((set, get) => {
           };
         }),
       );
+    },
+    dropSession: (sessionId) => {
+      set((state) => {
+        if (!(sessionId in state.threads)) return state;
+        const { [sessionId]: _, ...rest } = state.threads;
+        return { threads: rest };
+      });
     },
   };
 });

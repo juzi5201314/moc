@@ -3,7 +3,7 @@
 // - 连续自然语言思考采用单行贴右平滑滚动 + 左侧渐隐，不重播切词动画；
 // - 折叠主体在动画过程中裁切高度，展开稳态立即恢复 overflow-visible，避免破坏内部 sticky 标题与左侧时间槽。
 
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, m, useReducedMotion } from "motion/react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import {
@@ -135,7 +135,7 @@ export function LiveFocusLabel({ focus, className }: { focus: LiveFocus; classNa
   return (
     <span className={cn("relative block min-w-0 flex-initial overflow-hidden", className)}>
       <AnimatePresence mode="wait" initial={false}>
-        <motion.span
+        <m.span
           key={shown.key}
           initial={{ opacity: 0, clipPath: "inset(0 100% 0 0)" }}
           animate={{ opacity: 1, clipPath: "inset(0 0% 0 0)" }}
@@ -155,7 +155,7 @@ export function LiveFocusLabel({ focus, className }: { focus: LiveFocus; classNa
               {shown.text}
             </Shimmer>
           )}
-        </motion.span>
+        </m.span>
       </AnimatePresence>
     </span>
   );
@@ -183,18 +183,18 @@ export function StreamRow({
 
   if (longList) {
     return (
-      <motion.div
+      <m.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ duration: MOTION_FAST, ease: "easeOut" }}
       >
         {children}
-      </motion.div>
+      </m.div>
     );
   }
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, height: 0, overflow: "hidden" }}
       animate={{
         opacity: 1,
@@ -205,6 +205,6 @@ export function StreamRow({
       transition={{ duration: MOTION_NORMAL, ease: EASE_OUT_EXPO }}
     >
       {children}
-    </motion.div>
+    </m.div>
   );
 }

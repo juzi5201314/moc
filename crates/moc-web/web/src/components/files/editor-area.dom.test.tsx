@@ -10,12 +10,6 @@ import { openFile, useFiles } from "@/store/files";
 import { usePanel } from "@/store/panel";
 import { FileTabView } from "./editor-area";
 
-// 模拟生产构建的 CJS 默认导入形态，避免 Vitest 的 SSR 解包掩盖浏览器崩溃。
-vi.mock("ansi-to-react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("ansi-to-react")>();
-  return { default: { default: actual.default } };
-});
-
 it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会话控制请求", async () => {
   const target: FileTarget = { kind: "resource", uri: "artifact://jobs/job_1.log" };
   const initialFiles = useFiles.getState();

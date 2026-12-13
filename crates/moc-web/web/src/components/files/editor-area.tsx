@@ -18,14 +18,12 @@ import {
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
-import { SketchPreviewView } from "@/components/ai-elements/sketch-card";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
 import { buildStandaloneHtml, readWidgetTokens } from "@/components/ai-elements/widget-document";
 import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/widget-fence";
 import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
-import { PlanReview } from "@/components/plan/plan-review";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -68,9 +66,17 @@ import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
 
-// CodeMirror 整包懒加载，不进主包。
+// CodeMirror、矢量画板预览与计划审阅（含 react-markdown）均按需懒加载，不进首屏主包。
 const CodeEditor = lazy(() =>
   import("./codemirror-editor").then((module) => ({ default: module.CodeMirrorEditor })),
+);
+const LazySketchPreviewView = lazy(() =>
+  import("@/components/ai-elements/sketch-card").then((module) => ({
+    default: module.SketchPreviewView,
+  })),
+);
+const LazyPlanReview = lazy(() =>
+  import("@/components/plan/plan-review").then((module) => ({ default: module.PlanReview })),
 );
 
 function errorText(error: unknown): string {
@@ -236,13 +242,17 @@ function FileView({
   ) {
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <SketchPreviewView
-          sessionId={sessionId}
-          uri={tab.target.uri}
-          content={tab.content ?? ""}
-          title={resolvedArtifactTitle ?? undefined}
-          onViewSource={() => setSketchPreview(false)}
-        />
+        <Suspense
+          fallback={<p className="px-4 py-6 text-xs text-text-tertiary">{t("common.loading")}</p>}
+        >
+          <LazySketchPreviewView
+            sessionId={sessionId}
+            uri={tab.target.uri}
+            content={tab.content ?? ""}
+            title={resolvedArtifactTitle ?? undefined}
+            onViewSource={() => setSketchPreview(false)}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -584,6 +594,7 @@ function PlanPane({
   plan: PlanInfo;
   currentTarget: FileTarget;
 }) {
+  const t = useT();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const act = async (
@@ -602,18 +613,22 @@ function PlanPane({
     }
   };
   return (
-    <PlanReview
-      sessionId={sessionId}
-      plan={plan}
-      busy={busy}
-      actionError={actionError}
-      onAction={(_plan, action, executionEngine, executionModel) =>
-        void act(action, executionEngine, executionModel)
-      }
-      onSelectVersion={(target) =>
-        switchFileTab(sessionId, currentTarget, { kind: "resource", uri: target.path })
-      }
-    />
+    <Suspense
+      fallback={<p className="px-4 py-6 text-xs text-text-tertiary">{t("common.loading")}</p>}
+    >
+      <LazyPlanReview
+        sessionId={sessionId}
+        plan={plan}
+        busy={busy}
+        actionError={actionError}
+        onAction={(_plan, action, executionEngine, executionModel) =>
+          void act(action, executionEngine, executionModel)
+        }
+        onSelectVersion={(target) =>
+          switchFileTab(sessionId, currentTarget, { kind: "resource", uri: target.path })
+        }
+      />
+    </Suspense>
   );
 }
 

@@ -2,7 +2,7 @@
 // 点击顶栏子代理标题可直接进入 Full View，支持面板内可折叠的多子代理分组清单。
 
 import { ListIcon, Loader2Icon, PlusIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChatThread } from "@/components/chat/chat-thread";
@@ -322,7 +322,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
             </div>
             <AnimatePresence initial={false}>
               {rosterOpen && wide && (
-                <motion.div
+                <m.div
                   key="wide-roster"
                   initial={{ width: 0, opacity: 0 }}
                   animate={{
@@ -338,7 +338,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
                   className="h-full shrink-0 overflow-hidden border-l border-border-subtle"
                 >
                   <div className="h-full w-48">{roster}</div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
           </>

@@ -8,7 +8,7 @@
 //!   避免把访问令牌暴露到 CSS / `localStorage` / 沙盒 iframe。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Read as _;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -517,81 +517,114 @@ fn read_u64_le(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(slice))
 }
 
-fn parse_zip_directory(data: &[u8]) -> Result<Vec<ZipEntry>, Failure> {
+/// ZIP 中央目录单次读入上限（16 MiB，远超 4096 条目实际所需，防止畸形头触发大分配）。
+const ZIP_MAX_CD_BYTES: u64 = 16 * 1024 * 1024;
+
+fn parse_zip_directory<R: Read + Seek>(reader: &mut R) -> Result<(u64, Vec<ZipEntry>), Failure> {
     let invalid = || {
         (
             StatusCode::BAD_REQUEST,
             t!("web.err.font_zip_invalid").into_owned(),
         )
     };
-    if data.len() < 22 {
+    let file_len = reader.seek(SeekFrom::End(0)).map_err(|_| invalid())?;
+    if file_len < 22 {
         return Err(invalid());
     }
-    let min_eocd = data.len().saturating_sub(22 + 65535);
+    let tail_len = file_len.min(22 + 65535) as usize;
+    let tail_start = file_len - tail_len as u64;
+    reader
+        .seek(SeekFrom::Start(tail_start))
+        .map_err(|_| invalid())?;
+    let mut tail = vec![0u8; tail_len];
+    reader.read_exact(&mut tail).map_err(|_| invalid())?;
+
     let mut eocd_pos = None;
-    let mut pos = data.len() - 22;
+    let mut pos = tail.len() - 22;
     loop {
-        if read_u32_le(data, pos) == Some(0x0605_4b50) {
-            let comment_len = read_u16_le(data, pos + 20).unwrap_or(0) as usize;
-            if pos + 22 + comment_len == data.len() {
+        if read_u32_le(&tail, pos) == Some(0x0605_4b50) {
+            let comment_len = read_u16_le(&tail, pos + 20).unwrap_or(0) as usize;
+            if pos + 22 + comment_len == tail.len() {
                 eocd_pos = Some(pos);
                 break;
             }
         }
-        if pos == min_eocd {
+        if pos == 0 {
             break;
         }
         pos -= 1;
     }
     let eocd = eocd_pos.ok_or_else(invalid)?;
-    let mut total_entries = u64::from(read_u16_le(data, eocd + 10).ok_or_else(invalid)?);
-    let mut cd_size = u64::from(read_u32_le(data, eocd + 12).ok_or_else(invalid)?);
-    let mut cd_offset = u64::from(read_u32_le(data, eocd + 16).ok_or_else(invalid)?);
+    let eocd_file_offset = tail_start + eocd as u64;
+    let mut total_entries = u64::from(read_u16_le(&tail, eocd + 10).ok_or_else(invalid)?);
+    let mut cd_size = u64::from(read_u32_le(&tail, eocd + 12).ok_or_else(invalid)?);
+    let mut cd_offset = u64::from(read_u32_le(&tail, eocd + 16).ok_or_else(invalid)?);
 
     // ZIP64 扩展目录支持
     if (total_entries == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF)
-        && eocd >= 20
-        && read_u32_le(data, eocd - 20) == Some(0x0706_4b50)
+        && eocd_file_offset >= 20
     {
-        let z64_offset = read_u64_le(data, eocd - 12).ok_or_else(invalid)? as usize;
-        if read_u32_le(data, z64_offset) != Some(0x0606_4b50) {
-            return Err(invalid());
+        let mut locator = [0u8; 20];
+        reader
+            .seek(SeekFrom::Start(eocd_file_offset - 20))
+            .map_err(|_| invalid())?;
+        reader.read_exact(&mut locator).map_err(|_| invalid())?;
+        if read_u32_le(&locator, 0) == Some(0x0706_4b50) {
+            let z64_offset = read_u64_le(&locator, 8).ok_or_else(invalid)?;
+            if z64_offset.checked_add(56).is_none_or(|end| end > file_len) {
+                return Err(invalid());
+            }
+            let mut z64 = [0u8; 56];
+            reader
+                .seek(SeekFrom::Start(z64_offset))
+                .map_err(|_| invalid())?;
+            reader.read_exact(&mut z64).map_err(|_| invalid())?;
+            if read_u32_le(&z64, 0) != Some(0x0606_4b50) {
+                return Err(invalid());
+            }
+            total_entries = read_u64_le(&z64, 32).ok_or_else(invalid)?;
+            cd_size = read_u64_le(&z64, 40).ok_or_else(invalid)?;
+            cd_offset = read_u64_le(&z64, 48).ok_or_else(invalid)?;
         }
-        total_entries = read_u64_le(data, z64_offset + 32).ok_or_else(invalid)?;
-        cd_size = read_u64_le(data, z64_offset + 40).ok_or_else(invalid)?;
-        cd_offset = read_u64_le(data, z64_offset + 48).ok_or_else(invalid)?;
     }
 
-    let cd_start = usize::try_from(cd_offset).map_err(|_| invalid())?;
-    let cd_len = usize::try_from(cd_size).map_err(|_| invalid())?;
-    let cd_end = cd_start.checked_add(cd_len).ok_or_else(invalid)?;
-    if cd_end > data.len() {
+    if cd_size > ZIP_MAX_CD_BYTES
+        || cd_offset
+            .checked_add(cd_size)
+            .is_none_or(|end| end > file_len)
+    {
         return Err(invalid());
     }
+    let cd_len = usize::try_from(cd_size).map_err(|_| invalid())?;
+    reader
+        .seek(SeekFrom::Start(cd_offset))
+        .map_err(|_| invalid())?;
+    let mut cd = vec![0u8; cd_len];
+    reader.read_exact(&mut cd).map_err(|_| invalid())?;
 
     let mut entries = Vec::new();
-    let mut cursor = cd_start;
+    let mut cursor = 0usize;
     let max_entries = total_entries.min(4096) as usize;
     for _ in 0..max_entries {
-        if cursor >= cd_end {
+        if cursor >= cd_len {
             break;
         }
-        if read_u32_le(data, cursor) != Some(0x0201_4b50) {
+        if read_u32_le(&cd, cursor) != Some(0x0201_4b50) {
             return Err(invalid());
         }
-        let method = read_u16_le(data, cursor + 10).ok_or_else(invalid)?;
-        let mut comp_size = u64::from(read_u32_le(data, cursor + 20).ok_or_else(invalid)?);
-        let mut uncomp_size = u64::from(read_u32_le(data, cursor + 24).ok_or_else(invalid)?);
-        let name_len = read_u16_le(data, cursor + 28).ok_or_else(invalid)? as usize;
-        let extra_len = read_u16_le(data, cursor + 30).ok_or_else(invalid)? as usize;
-        let comment_len = read_u16_le(data, cursor + 32).ok_or_else(invalid)? as usize;
-        let mut local_offset = u64::from(read_u32_le(data, cursor + 42).ok_or_else(invalid)?);
+        let method = read_u16_le(&cd, cursor + 10).ok_or_else(invalid)?;
+        let mut comp_size = u64::from(read_u32_le(&cd, cursor + 20).ok_or_else(invalid)?);
+        let mut uncomp_size = u64::from(read_u32_le(&cd, cursor + 24).ok_or_else(invalid)?);
+        let name_len = read_u16_le(&cd, cursor + 28).ok_or_else(invalid)? as usize;
+        let extra_len = read_u16_le(&cd, cursor + 30).ok_or_else(invalid)? as usize;
+        let comment_len = read_u16_le(&cd, cursor + 32).ok_or_else(invalid)? as usize;
+        let mut local_offset = u64::from(read_u32_le(&cd, cursor + 42).ok_or_else(invalid)?);
 
         let name_start = cursor + 46;
         let extra_start = name_start.checked_add(name_len).ok_or_else(invalid)?;
         let comment_start = extra_start.checked_add(extra_len).ok_or_else(invalid)?;
         let next = comment_start.checked_add(comment_len).ok_or_else(invalid)?;
-        if next > cd_end {
+        if next > cd_len {
             return Err(invalid());
         }
 
@@ -599,8 +632,8 @@ fn parse_zip_directory(data: &[u8]) -> Result<Vec<ZipEntry>, Failure> {
         if uncomp_size == 0xFFFF_FFFF || comp_size == 0xFFFF_FFFF || local_offset == 0xFFFF_FFFF {
             let mut ex = extra_start;
             while ex + 4 <= comment_start {
-                let tag = read_u16_le(data, ex).ok_or_else(invalid)?;
-                let len = read_u16_le(data, ex + 2).ok_or_else(invalid)? as usize;
+                let tag = read_u16_le(&cd, ex).ok_or_else(invalid)?;
+                let len = read_u16_le(&cd, ex + 2).ok_or_else(invalid)? as usize;
                 let body_start = ex + 4;
                 let body_end = body_start.checked_add(len).ok_or_else(invalid)?;
                 if body_end > comment_start {
@@ -609,15 +642,15 @@ fn parse_zip_directory(data: &[u8]) -> Result<Vec<ZipEntry>, Failure> {
                 if tag == 0x0001 {
                     let mut p = body_start;
                     if uncomp_size == 0xFFFF_FFFF && p + 8 <= body_end {
-                        uncomp_size = read_u64_le(data, p).ok_or_else(invalid)?;
+                        uncomp_size = read_u64_le(&cd, p).ok_or_else(invalid)?;
                         p += 8;
                     }
                     if comp_size == 0xFFFF_FFFF && p + 8 <= body_end {
-                        comp_size = read_u64_le(data, p).ok_or_else(invalid)?;
+                        comp_size = read_u64_le(&cd, p).ok_or_else(invalid)?;
                         p += 8;
                     }
                     if local_offset == 0xFFFF_FFFF && p + 8 <= body_end {
-                        local_offset = read_u64_le(data, p).ok_or_else(invalid)?;
+                        local_offset = read_u64_le(&cd, p).ok_or_else(invalid)?;
                     }
                     break;
                 }
@@ -625,7 +658,7 @@ fn parse_zip_directory(data: &[u8]) -> Result<Vec<ZipEntry>, Failure> {
             }
         }
 
-        let raw_name = String::from_utf8_lossy(&data[name_start..extra_start]).replace('\\', "/");
+        let raw_name = String::from_utf8_lossy(&cd[name_start..extra_start]).replace('\\', "/");
         entries.push(ZipEntry {
             path: raw_name,
             method,
@@ -635,46 +668,72 @@ fn parse_zip_directory(data: &[u8]) -> Result<Vec<ZipEntry>, Failure> {
         });
         cursor = next;
     }
-    Ok(entries)
+    Ok((file_len, entries))
 }
 
-fn extract_zip_entry(data: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, Failure> {
+fn extract_zip_entry<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    entry: &ZipEntry,
+) -> Result<Vec<u8>, Failure> {
     let invalid = || {
         (
             StatusCode::BAD_REQUEST,
             t!("web.err.font_zip_invalid").into_owned(),
         )
     };
-    let offset = usize::try_from(entry.local_header_offset).map_err(|_| invalid())?;
-    if read_u32_le(data, offset) != Some(0x0403_4b50) {
+    if entry
+        .local_header_offset
+        .checked_add(30)
+        .is_none_or(|end| end > file_len)
+    {
         return Err(invalid());
     }
-    let name_len = read_u16_le(data, offset + 26).ok_or_else(invalid)? as usize;
-    let extra_len = read_u16_le(data, offset + 28).ok_or_else(invalid)? as usize;
-    let payload_start = offset
+    reader
+        .seek(SeekFrom::Start(entry.local_header_offset))
+        .map_err(|_| invalid())?;
+    let mut header = [0u8; 30];
+    reader.read_exact(&mut header).map_err(|_| invalid())?;
+    if read_u32_le(&header, 0) != Some(0x0403_4b50) {
+        return Err(invalid());
+    }
+    let name_len = u64::from(read_u16_le(&header, 26).ok_or_else(invalid)?);
+    let extra_len = u64::from(read_u16_le(&header, 28).ok_or_else(invalid)?);
+    let payload_start = entry
+        .local_header_offset
         .checked_add(30)
         .and_then(|v| v.checked_add(name_len))
         .and_then(|v| v.checked_add(extra_len))
         .ok_or_else(invalid)?;
-    let comp_len = usize::try_from(entry.compressed_size).map_err(|_| invalid())?;
-    let payload_end = payload_start.checked_add(comp_len).ok_or_else(invalid)?;
-    let payload = data.get(payload_start..payload_end).ok_or_else(invalid)?;
+    let payload_end = payload_start
+        .checked_add(entry.compressed_size)
+        .ok_or_else(invalid)?;
+    if payload_end > file_len {
+        return Err(invalid());
+    }
+    reader
+        .seek(SeekFrom::Start(payload_start))
+        .map_err(|_| invalid())?;
 
     match entry.method {
         0 => {
-            if payload.len() as u64 > FONT_MAX_BYTES {
+            if entry.compressed_size > FONT_MAX_BYTES {
                 return Err((
                     StatusCode::PAYLOAD_TOO_LARGE,
                     t!("web.err.font_too_large").into_owned(),
                 ));
             }
-            Ok(payload.to_vec())
+            let len = usize::try_from(entry.compressed_size).map_err(|_| invalid())?;
+            let mut out = vec![0u8; len];
+            reader.read_exact(&mut out).map_err(|_| invalid())?;
+            Ok(out)
         }
         8 => {
             let mut out = Vec::with_capacity(
                 (entry.uncompressed_size.min(FONT_MAX_BYTES) as usize).min(4 * 1024 * 1024),
             );
-            let mut decoder = DeflateDecoder::new(payload).take(FONT_MAX_BYTES + 1);
+            let limited = reader.by_ref().take(entry.compressed_size);
+            let mut decoder = DeflateDecoder::new(limited).take(FONT_MAX_BYTES + 1);
             decoder.read_to_end(&mut out).map_err(|_| invalid())?;
             if out.len() as u64 > FONT_MAX_BYTES {
                 return Err((
@@ -691,11 +750,10 @@ fn extract_zip_entry(data: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, Failure> 
 // ---------- 智能字体包筛选（可变字体优先 / 主族归组 / 多字重去重） ----------
 
 struct ExtractedFontCandidate {
-    path: String,
+    entry: ZipEntry,
     depth: usize,
     in_static_dir: bool,
     format: FontFormat,
-    bytes: Vec<u8>,
     meta: ParsedFaceMeta,
 }
 
@@ -785,8 +843,11 @@ fn prepare_single_font(bytes: Vec<u8>, raw_name: &str) -> Result<PreparedFontFam
     })
 }
 
-fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFamily, Failure> {
-    let entries = parse_zip_directory(zip_bytes)?;
+fn prepare_zip_font<R: Read + Seek>(
+    reader: &mut R,
+    raw_name: &str,
+) -> Result<PreparedFontFamily, Failure> {
+    let (file_len, entries) = parse_zip_directory(reader)?;
     let mut font_entries: Vec<ZipEntry> = entries
         .into_iter()
         .filter(|entry| {
@@ -813,6 +874,7 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
         )
     });
 
+    // 第一遍：逐条流式解压解析元数据后立即释放字节，避免多字重 ZIP 同时滞留 256 MiB。
     let mut total_uncompressed = 0u64;
     let mut candidates: Vec<ExtractedFontCandidate> = Vec::new();
     let mut has_non_static_variable = false;
@@ -822,7 +884,7 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
         if in_static && has_non_static_variable {
             continue;
         }
-        let Ok(bytes) = extract_zip_entry(zip_bytes, &entry) else {
+        let Ok(bytes) = extract_zip_entry(reader, file_len, &entry) else {
             continue;
         };
         total_uncompressed = total_uncompressed.saturating_add(bytes.len() as u64);
@@ -839,15 +901,16 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
             continue;
         };
         let meta = inspect_font_meta(&bytes, format, &entry.path);
+        drop(bytes);
         if !in_static && meta.is_variable {
             has_non_static_variable = true;
         }
+        let depth = entry.path.matches('/').count();
         candidates.push(ExtractedFontCandidate {
-            depth: entry.path.matches('/').count(),
+            depth,
             in_static_dir: in_static,
-            path: entry.path,
+            entry,
             format,
-            bytes,
             meta,
         });
     }
@@ -866,9 +929,9 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
     // 若同时存在主变体与无连字/未微调次级变体，优先保留主变体。
     if candidates
         .iter()
-        .any(|c| !is_secondary_variant_path(&c.path))
+        .any(|c| !is_secondary_variant_path(&c.entry.path))
     {
-        candidates.retain(|c| !is_secondary_variant_path(&c.path));
+        candidates.retain(|c| !is_secondary_variant_path(&c.entry.path));
     }
 
     // 按家族名分组并选出主族（优先：含可变字体 → 字体数最多 → 最浅路径 → 族名最短）。
@@ -878,7 +941,7 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
             .meta
             .family_name
             .clone()
-            .unwrap_or_else(|| strip_font_suffixes_for_name(&candidate.path));
+            .unwrap_or_else(|| strip_font_suffixes_for_name(&candidate.entry.path));
         groups.entry(family_key).or_default().push(candidate);
     }
     let (chosen_family_name, mut group) = groups
@@ -914,6 +977,7 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
         chosen_family_name
     };
 
+    // 第二遍：仅回读最终选中的极少数字面，大幅降低大字体包上传峰值内存。
     // 路径 1：主族存在可变字体 → 分别保留最佳正体可变字面与最佳斜体可变字面（如 Inter VF + Inter Italic VF）。
     if group.iter().any(|c| c.meta.is_variable) {
         let mut by_style: BTreeMap<bool, ExtractedFontCandidate> = BTreeMap::new();
@@ -943,9 +1007,10 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
             if idx == 0 {
                 primary_format = candidate.format;
             }
+            let bytes = extract_zip_entry(reader, file_len, &candidate.entry)?;
             let (min_w, max_w) = candidate.meta.wght_range.unwrap_or((100, 900));
-            let file_id = sha256_id(&candidate.bytes);
-            let size = candidate.bytes.len() as u64;
+            let file_id = sha256_id(&bytes);
+            let size = bytes.len() as u64;
             faces.push((
                 UploadedFontFace {
                     file_id,
@@ -955,7 +1020,7 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
                     size,
                 },
                 candidate.format,
-                candidate.bytes,
+                bytes,
             ));
         }
         return Ok(PreparedFontFamily {
@@ -1001,8 +1066,9 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
 
     let mut faces = Vec::with_capacity(selected.len());
     for ((italic, weight), candidate) in selected {
-        let file_id = sha256_id(&candidate.bytes);
-        let size = candidate.bytes.len() as u64;
+        let bytes = extract_zip_entry(reader, file_len, &candidate.entry)?;
+        let file_id = sha256_id(&bytes);
+        let size = bytes.len() as u64;
         faces.push((
             UploadedFontFace {
                 file_id,
@@ -1012,7 +1078,7 @@ fn prepare_zip_font(zip_bytes: &[u8], raw_name: &str) -> Result<PreparedFontFami
                 size,
             },
             candidate.format,
-            candidate.bytes,
+            bytes,
         ));
     }
 
@@ -1148,11 +1214,13 @@ async fn save_font(
     let is_zip = is_zip_magic(&magic);
     let raw_name_owned = raw_name.to_owned();
     let prepared = tokio::task::spawn_blocking(move || -> Result<PreparedFontFamily, Failure> {
-        let data = std::fs::read(&*temporary)
-            .map_err(|error| bad("web.err.body_read", error.to_string()))?;
         if is_zip {
-            prepare_zip_font(&data, &raw_name_owned)
+            let mut file = std::fs::File::open(&*temporary)
+                .map_err(|error| bad("web.err.body_read", error.to_string()))?;
+            prepare_zip_font(&mut file, &raw_name_owned)
         } else {
+            let data = std::fs::read(&*temporary)
+                .map_err(|error| bad("web.err.body_read", error.to_string()))?;
             prepare_single_font(data, &raw_name_owned)
         }
     })

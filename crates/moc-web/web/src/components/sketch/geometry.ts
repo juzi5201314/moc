@@ -1668,45 +1668,60 @@ function drawRedactElement(ctx: CanvasRenderingContext2D, el: RedactElement): vo
   scratch.width = sw;
   scratch.height = sh;
   const sctx = scratch.getContext("2d");
-  if (!sctx) return;
+  if (!sctx) {
+    scratch.width = 0;
+    scratch.height = 0;
+    return;
+  }
 
-  // 先把已绘制好的画面区域截到离屏画布
-  sctx.clearRect(0, 0, sw, sh);
-  sctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  let small: HTMLCanvasElement | null = null;
+  try {
+    // 先把已绘制好的画面区域截到离屏画布
+    sctx.clearRect(0, 0, sw, sh);
+    sctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
 
-  // 用当前局部矩形作裁切区，在屏幕像素空间回贴处理后的画面
-  ctx.save();
-  traceRoundedRect(ctx, local.x, local.y, local.width, local.height, 4);
-  ctx.clip();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // 用当前局部矩形作裁切区，在屏幕像素空间回贴处理后的画面
+    ctx.save();
+    traceRoundedRect(ctx, local.x, local.y, local.width, local.height, 4);
+    ctx.clip();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-  if (el.mode === "blur") {
-    const scaleX = Math.hypot(matrix.a, matrix.b) || 1;
-    const radius = Math.max(2, Math.round(el.intensity * scaleX));
-    ctx.filter = `blur(${radius}px)`;
-    ctx.drawImage(scratch, sx, sy, sw, sh);
-    ctx.filter = "none";
-  } else {
-    const small = getScratchCanvas(true);
-    const scaleX = Math.hypot(matrix.a, matrix.b) || 1;
-    const blockPx = Math.max(4, Math.round(el.intensity * scaleX));
-    const smallW = Math.max(1, Math.round(sw / blockPx));
-    const smallH = Math.max(1, Math.round(sh / blockPx));
-    if (small) {
-      small.width = smallW;
-      small.height = smallH;
-      const smCtx = small.getContext("2d");
-      if (smCtx) {
-        smCtx.imageSmoothingEnabled = true;
-        smCtx.clearRect(0, 0, smallW, smallH);
-        smCtx.drawImage(scratch, 0, 0, sw, sh, 0, 0, smallW, smallH);
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(small, 0, 0, smallW, smallH, sx, sy, sw, sh);
-        ctx.imageSmoothingEnabled = true;
+    if (el.mode === "blur") {
+      const scaleX = Math.hypot(matrix.a, matrix.b) || 1;
+      const radius = Math.max(2, Math.round(el.intensity * scaleX));
+      ctx.filter = `blur(${radius}px)`;
+      ctx.drawImage(scratch, sx, sy, sw, sh);
+      ctx.filter = "none";
+    } else {
+      small = getScratchCanvas(true);
+      const scaleX = Math.hypot(matrix.a, matrix.b) || 1;
+      const blockPx = Math.max(4, Math.round(el.intensity * scaleX));
+      const smallW = Math.max(1, Math.round(sw / blockPx));
+      const smallH = Math.max(1, Math.round(sh / blockPx));
+      if (small) {
+        small.width = smallW;
+        small.height = smallH;
+        const smCtx = small.getContext("2d");
+        if (smCtx) {
+          smCtx.imageSmoothingEnabled = true;
+          smCtx.clearRect(0, 0, smallW, smallH);
+          smCtx.drawImage(scratch, 0, 0, sw, sh, 0, 0, smallW, smallH);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(small, 0, 0, smallW, smallH, sx, sy, sw, sh);
+          ctx.imageSmoothingEnabled = true;
+        }
       }
     }
+    ctx.restore();
+  } finally {
+    // 绘制完毕立即归零尺寸，避免模块级离屏画布长期占着大尺寸像素缓冲。
+    scratch.width = 0;
+    scratch.height = 0;
+    if (small) {
+      small.width = 0;
+      small.height = 0;
+    }
   }
-  ctx.restore();
 }
 
 /** 绘制聚光灯联合遮罩层（多块聚光灯通过 evenodd 合并挖空，不互相叠加变黑）。 */
