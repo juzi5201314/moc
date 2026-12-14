@@ -100,25 +100,46 @@ function WindowRows<T>({
       const scroller = instance.scrollElement;
       const list = listRef.current;
       if (!scroller || !list) return;
+      let lastOrigin: number | undefined;
+      let wasNear = true;
       const update = (top: number, scrolling: boolean) => {
         const local =
           scroller.getBoundingClientRect().top +
           scroller.clientTop -
           list.getBoundingClientRect().top;
-        setOrigin(Math.round(top - local));
-        setNear(
-          local + scroller.clientHeight >= -NEARBY_PX && local <= list.offsetHeight + NEARBY_PX,
-        );
-        notify(top, scrolling);
+        const nextOrigin = Math.round(top - local);
+        const isNear =
+          local + scroller.clientHeight >= -NEARBY_PX && local <= list.offsetHeight + NEARBY_PX;
+        if (nextOrigin !== lastOrigin) {
+          lastOrigin = nextOrigin;
+          setOrigin(nextOrigin);
+        }
+        if (isNear !== wasNear) {
+          setNear(isNear);
+        }
+        // 持续位于视口之外时跳过虚拟器范围重算，减少多层嵌套窗口滚屏开销。
+        if (isNear || wasNear) {
+          notify(top, scrolling);
+        }
+        wasNear = isNear;
       };
       const unobserve = observeElementOffset(instance, update);
-      const resize = new ResizeObserver(() => update(scroller.scrollTop, instance.isScrolling));
+      let resizeFrame: number | null = null;
+      const scheduleResize = () => {
+        if (resizeFrame !== null) return;
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = null;
+          update(scroller.scrollTop, instance.isScrolling);
+        });
+      };
+      const resize = new ResizeObserver(scheduleResize);
       resize.observe(list);
       resize.observe(scroller);
       const content = viewport.content();
       if (content) resize.observe(content);
       update(scroller.scrollTop, false);
       return () => {
+        if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
         unobserve?.();
         resize.disconnect();
       };

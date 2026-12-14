@@ -16,7 +16,7 @@ import {
   type LucideIcon,
   PencilIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import {
@@ -108,7 +108,7 @@ import { useTranscript } from "@/store/transcript";
 import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts";
 
 const keyedActivity = (item: { id: string }) => item.id;
-const toolRowEstimate = (tool: ToolBlock) => 28 * (1 + childCount(tool));
+const toolRowEstimate = (tool: ToolBlock) => 28 * (1 + Math.min(childCount(tool), 24));
 export function imageSrc(source: ImageSource): string {
   return "Url" in source
     ? source.Url
@@ -461,17 +461,34 @@ function addDiffTotals(tools: readonly ToolBlock[], total: DiffTotal): DiffTotal
   return total;
 }
 
+// 按不可变 ToolBlock 引用缓存递归 diff 统计，流式更新时已完成工具 O(1) 命中。
+const toolDiffTotalCache = new WeakMap<ToolBlock, DiffTotal>();
+
+function cachedToolDiffTotal(tool: ToolBlock): DiffTotal {
+  const cached = toolDiffTotalCache.get(tool);
+  if (cached) return cached;
+  const total: DiffTotal = { added: 0, removed: 0 };
+  addDiffTotals([tool], total);
+  for (const child of tool.children) {
+    const sub = cachedToolDiffTotal(child);
+    total.added += sub.added;
+    total.removed += sub.removed;
+  }
+  toolDiffTotalCache.set(tool, total);
+  return total;
+}
+
 /** 本轮全部工具（含子调用）的改动行数合计：过程标题的 +N −M。 */
 export function turnDiffTotal(blocks: readonly Block[]): DiffTotal {
   const total = { added: 0, removed: 0 };
-  const visit = (tools: readonly ToolBlock[]) => {
-    addDiffTotals(tools, total);
-    for (const tool of tools) visit(tool.children);
-  };
-  visit(blocks.filter((block): block is ToolBlock => block.kind === "tool"));
   for (const block of blocks) {
-    if (block.kind !== "history-work") continue;
-    for (const change of block.work.changes ?? []) addFileStats(change.files, total);
+    if (block.kind === "tool") {
+      const sub = cachedToolDiffTotal(block);
+      total.added += sub.added;
+      total.removed += sub.removed;
+    } else if (block.kind === "history-work") {
+      for (const change of block.work.changes ?? []) addFileStats(change.files, total);
+    }
   }
   return total;
 }
@@ -816,17 +833,75 @@ function ReaskAction({ sessionId, toolCallId }: { sessionId: string; toolCallId:
   );
 }
 
-function ToolRow({
-  tool,
-  axis,
-  sessionId,
-  sticky,
-}: {
+type ToolRowProps = {
   tool: ToolBlock;
   axis: DetailLevel;
   sessionId: string;
   /** 仅顶层行钉住标题；嵌套子工具与合并组成员由各自的组头承载折叠入口。 */
   sticky?: boolean;
+};
+
+/** 面向用户的会话工件按需挂载自然语言标题订阅；普通工作区工具绕过本层，零额外 store 订阅。 */
+function ArtifactToolRow(props: ToolRowProps & { artifactUri: string }) {
+  const { tool, sessionId, artifactUri } = props;
+  const artifactKind = artifactKindOf(artifactUri);
+  const artifactResourceTitle = useFiles(
+    (state) => state.bySession[sessionId]?.resourceTitles?.[artifactUri],
+  );
+  const artifactTabContent = useFiles((state) => {
+    const key = targetKey({ kind: "resource", uri: artifactUri });
+    return state.bySession[sessionId]?.tabs.find((tab) => targetKey(tab.target) === key)?.content;
+  });
+  const artifactWidgetContent = useWidgetArtifacts((state) =>
+    artifactKind === "widget"
+      ? state.entries[widgetArtifactKey(sessionId, artifactUri)]?.content
+      : undefined,
+  );
+  const artifactSketchContent = useSketchArtifacts((state) =>
+    artifactKind === "sketch"
+      ? state.entries[sketchArtifactKey(sessionId, artifactUri)]?.content
+      : undefined,
+  );
+  const artifactFenceTitle = useTranscript((state) => {
+    if (artifactKind !== "widget" && artifactKind !== "sketch") return undefined;
+    return findArtifactContextTitle(state.bySession[sessionId]?.blocks, artifactUri, artifactKind)
+      .widgetFenceTitle;
+  });
+  const artifactLinkLabel = useTranscript((state) => {
+    if (!artifactKind || artifactKind === "plan") return undefined;
+    return findArtifactContextTitle(state.bySession[sessionId]?.blocks, artifactUri, artifactKind)
+      .linkLabel;
+  });
+  const artifactPriorWriteTitle = useTranscript((state) => {
+    if (tool.name === "write") return undefined;
+    return findSessionArtifactWriteTitle(state.bySession[sessionId]?.blocks, artifactUri);
+  });
+  const artifactInfo = resolveToolArtifact(tool, {
+    resourceTitle: artifactResourceTitle,
+    content: artifactWidgetContent ?? artifactSketchContent ?? artifactTabContent,
+    fenceTitle: artifactFenceTitle,
+    linkLabel: artifactLinkLabel,
+    priorWriteTitle: artifactPriorWriteTitle,
+  });
+  return <ToolRowCore {...props} artifactUri={artifactUri} artifactInfo={artifactInfo} />;
+}
+
+const ToolRow = memo(function ToolRow(props: ToolRowProps) {
+  const artifactUri = toolArtifactUri(props.tool);
+  if (artifactUri) return <ArtifactToolRow {...props} artifactUri={artifactUri} />;
+  return <ToolRowCore {...props} artifactUri={null} artifactInfo={null} />;
+});
+
+function ToolRowCore({
+  tool,
+  axis,
+  sessionId,
+  sticky,
+  artifactUri,
+  artifactInfo,
+}: ToolRowProps & {
+  artifactUri: string | null;
+  artifactInfo: ReturnType<typeof resolveToolArtifact>;
 }) {
   const t = useT();
   const inheritedNotices = useAncestorNotices();
@@ -837,52 +912,8 @@ function ToolRow({
     childrenReadyRef.current = true;
   }, []);
   const now = useNow(Boolean(tool.job && jobActive(tool.job)));
-  const args = parseArgs(tool.arguments);
-  const headline = toolHeadline(tool);
-  const artifactUri = toolArtifactUri(tool);
-  const artifactKind = artifactUri ? artifactKindOf(artifactUri) : null;
-  // 仅面向用户的会话工件按需订阅自然语言标题源，普通工作区工具零额外订阅开销。
-  const artifactResourceTitle = useFiles((state) =>
-    artifactUri ? state.bySession[sessionId]?.resourceTitles?.[artifactUri] : undefined,
-  );
-  const artifactTabContent = useFiles((state) => {
-    if (!artifactUri) return undefined;
-    const key = targetKey({ kind: "resource", uri: artifactUri });
-    return state.bySession[sessionId]?.tabs.find((tab) => targetKey(tab.target) === key)?.content;
-  });
-  const artifactWidgetContent = useWidgetArtifacts((state) =>
-    artifactUri && artifactKind === "widget"
-      ? state.entries[widgetArtifactKey(sessionId, artifactUri)]?.content
-      : undefined,
-  );
-  const artifactSketchContent = useSketchArtifacts((state) =>
-    artifactUri && artifactKind === "sketch"
-      ? state.entries[sketchArtifactKey(sessionId, artifactUri)]?.content
-      : undefined,
-  );
-  const artifactFenceTitle = useTranscript((state) => {
-    if (!artifactUri || (artifactKind !== "widget" && artifactKind !== "sketch")) return undefined;
-    return findArtifactContextTitle(state.bySession[sessionId]?.blocks, artifactUri, artifactKind)
-      .widgetFenceTitle;
-  });
-  const artifactLinkLabel = useTranscript((state) => {
-    if (!artifactUri || !artifactKind || artifactKind === "plan") return undefined;
-    return findArtifactContextTitle(state.bySession[sessionId]?.blocks, artifactUri, artifactKind)
-      .linkLabel;
-  });
-  const artifactPriorWriteTitle = useTranscript((state) => {
-    if (!artifactUri || tool.name === "write") return undefined;
-    return findSessionArtifactWriteTitle(state.bySession[sessionId]?.blocks, artifactUri);
-  });
-  const artifactInfo = artifactUri
-    ? resolveToolArtifact(tool, {
-        resourceTitle: artifactResourceTitle,
-        content: artifactWidgetContent ?? artifactSketchContent ?? artifactTabContent,
-        fenceTitle: artifactFenceTitle,
-        linkLabel: artifactLinkLabel,
-        priorWriteTitle: artifactPriorWriteTitle,
-      })
-    : null;
+  const args = useMemo(() => parseArgs(tool.arguments), [tool.arguments]);
+  const headline = useMemo(() => toolHeadline(tool), [tool]);
 
   const target =
     tool.job && tool.job.origin !== "foreground" ? jobLabel(tool.job) : headline.target;
@@ -1259,7 +1290,8 @@ function TreeBranchItem({ isLast, children }: { isLast: boolean; children: React
   );
 }
 
-const childEstimate = (row: ChildRow) => (row.kind === "chunks" ? 28 : toolRowEstimate(row));
+const childEstimate = (row: ChildRow) =>
+  row.kind === "chunks" || row.kind === "reads" ? 28 : toolRowEstimate(row);
 
 function ChildToolRow({
   row,
@@ -1270,7 +1302,7 @@ function ChildToolRow({
   axis: DetailLevel;
   sessionId: string;
 }) {
-  return row.kind === "chunks" ? (
+  return row.kind === "chunks" || row.kind === "reads" ? (
     <ToolGroupRow
       name="read"
       tools={row.tools}

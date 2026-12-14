@@ -7,8 +7,13 @@ import type { TranscriptFileDiff } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
 import type { DiffLine, ToolFileDiff } from "@/protocol/types";
 
+// 按不可变对象引用缓存逐行统计，避免长会话流式更新时重复扫描数万行 diff。
+const diffStatsCache = new WeakMap<TranscriptFileDiff, { added: number; removed: number }>();
+
 export function diffStats(file: TranscriptFileDiff): { added: number; removed: number } {
   if (file.historyStat) return file.historyStat;
+  const cached = diffStatsCache.get(file);
+  if (cached) return cached;
   let added = 0;
   let removed = 0;
   for (const hunk of file.hunks) {
@@ -17,7 +22,9 @@ export function diffStats(file: TranscriptFileDiff): { added: number; removed: n
       else if (line.kind === "delete") removed++;
     }
   }
-  return { added, removed };
+  const result = { added, removed };
+  diffStatsCache.set(file, result);
+  return result;
 }
 
 export function DiffStat({

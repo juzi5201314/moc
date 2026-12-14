@@ -237,18 +237,26 @@ export const useTranscript = create<TranscriptState>()((set) => ({
 
 // ---------- session/update 路由 ----------
 
-type PendingDelta = { params: SessionUpdateParams; at: number };
-const pendingDeltas = new Map<string, PendingDelta>();
+type PendingUpdate = { params: SessionUpdateParams; at: number };
+const pendingUpdates: PendingUpdate[] = [];
 let deltaTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingChars = 0;
+const MAX_BATCHED_UPDATES = 64;
 
-/** 只合并相邻同通道增量；工具、结束、回退与快照提交之前必须落地。 */
+function isBatchedNestedUpdate(update: SessionUpdate): boolean {
+  return (
+    update.type === "tool_progress" ||
+    ((update.type === "tool_started" || update.type === "tool_finished") &&
+      Boolean(update.parent_tool_call_id))
+  );
+}
+
+/** 合并同帧增量与高频嵌套子工具事件；顶层工具、结束、回退与快照提交之前必须落地。 */
 export function flushDeltas(): void {
   if (deltaTimer !== undefined) clearTimeout(deltaTimer);
   deltaTimer = undefined;
-  if (!pendingDeltas.size) return;
-  const pending = [...pendingDeltas.values()];
-  pendingDeltas.clear();
+  if (pendingUpdates.length === 0) return;
+  const pending = pendingUpdates.splice(0, pendingUpdates.length);
   pendingChars = 0;
   useTranscript.setState(
     withBlockChanges((state: TranscriptState) => {
@@ -260,14 +268,28 @@ export function flushDeltas(): void {
   );
 }
 
-/** 丢弃指定会话尚未落地的增量缓冲（应用新快照前调用，防止旧流增量污染新快照）。 */
+/** 丢弃指定会话尚未落地的缓冲更新（应用新快照前调用，防止旧流增量污染新快照）。 */
 export function discardPendingDeltas(sessionId: string): void {
-  pendingDeltas.delete(sessionId);
+  let write = 0;
+  for (let read = 0; read < pendingUpdates.length; read++) {
+    const entry = pendingUpdates[read];
+    if (entry.params.session_id !== sessionId) {
+      pendingUpdates[write++] = entry;
+    }
+  }
+  pendingUpdates.length = write;
+  if (write === 0) {
+    if (deltaTimer !== undefined) clearTimeout(deltaTimer);
+    deltaTimer = undefined;
+    pendingChars = 0;
+  }
 }
 
-/** 不会改写仓库 HEAD 的纯只读或会话控制工具；其余工具（bash、execute、子代理、插件/MCP）结束立即刷新分支。 */
+/** 不会切换仓库 HEAD 分支的常规文件/只读/会话控制工具；其余工具（bash、execute、子代理、插件/MCP）结束立即刷新分支。 */
 const GIT_SAFE_READONLY_TOOLS = new Set([
   "read",
+  "write",
+  "edit",
   "grep",
   "find",
   "todo",
@@ -432,7 +454,7 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
   }
   if (update.type === "assistant_delta" && update.delta.type !== "usage") {
     if (!useTranscript.getState().bySession[sessionId]) return;
-    const previous = pendingDeltas.get(sessionId);
+    const previous = pendingUpdates.findLast((entry) => entry.params.session_id === sessionId);
     const prior = previous?.params.update;
     if (
       prior?.type === "assistant_delta" &&
@@ -444,13 +466,24 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
     } else {
       // 通道切换决定思考耗时和正文顺序，不得与下一段串接。
       if (previous) flushDeltas();
-      pendingDeltas.set(sessionId, {
+      pendingUpdates.push({
         params: { ...params, update: { ...update, delta: { ...update.delta } } },
         at: Date.now(),
       });
     }
     pendingChars += update.delta.delta.length;
-    if (pendingChars >= 64 * 1024) flushDeltas();
+    if (pendingChars >= 64 * 1024 || pendingUpdates.length >= MAX_BATCHED_UPDATES) flushDeltas();
+    else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, 16);
+    return;
+  }
+  if (isBatchedNestedUpdate(update)) {
+    if (!useTranscript.getState().bySession[sessionId]) return;
+    const lastForSession = pendingUpdates.findLast(
+      (entry) => entry.params.session_id === sessionId,
+    );
+    if (lastForSession?.params.update.type === "assistant_delta") flushDeltas();
+    pendingUpdates.push({ params, at: Date.now() });
+    if (pendingUpdates.length >= MAX_BATCHED_UPDATES) flushDeltas();
     else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, 16);
     return;
   }
@@ -549,9 +582,12 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
       }
     }
   }
+  // PTC 嵌套子调用在父 execute 结束前不改变模型上下文，避免每完成一个子调用就轮询 session/context。
+  const isNestedToolFinish = update.type === "tool_finished" && Boolean(update.parent_tool_call_id);
   if (
-    CONTEXT_EVENTS.has(update.type) ||
-    (update.type === "assistant_delta" && update.delta.type === "usage")
+    !isNestedToolFinish &&
+    (CONTEXT_EVENTS.has(update.type) ||
+      (update.type === "assistant_delta" && update.delta.type === "usage"))
   ) {
     scheduleContextRefresh(sessionId);
   }

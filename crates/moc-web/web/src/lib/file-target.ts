@@ -46,11 +46,11 @@ export function splitLineRef(href: string): { path: string; line?: number; endLi
       ? { path: href.slice(0, hash.index), line, endLine: end }
       : { path: href.slice(0, hash.index), line };
   }
-  // Windows 盘符 `C:\` 也算冒号；只在冒号后是纯数字或数字区间且前面至少有 1 个字符时拆。
-  const colon = /^(.+?):(\d+)(?:-(\d+))?$/.exec(href);
+  // Windows 盘符 `C:\` 也算冒号；只在冒号后是纯数字、数字区间或开放区间（`:12-`）且前面至少有 1 个字符时拆。
+  const colon = /^(.+?):(\d+)(?:-(\d*))?$/.exec(href);
   if (colon && !/^[A-Za-z]$/.test(colon[1])) {
     const line = Number(colon[2]);
-    const end = colon[3] !== undefined ? Number(colon[3]) : undefined;
+    const end = colon[3] ? Number(colon[3]) : undefined;
     return end !== undefined && end > line
       ? { path: colon[1], line, endLine: end }
       : { path: colon[1], line };

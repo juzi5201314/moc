@@ -417,6 +417,79 @@ it("Execute 只合并连续分块，保留实时进度、展开明细与取消�
   expect(view.getByText("3 B–6 B / 12 B")).toBeTruthy();
   view.unmount();
 });
+
+it("Execute 聚合连续 read.query 子调用并展示查询行号与范围", () => {
+  usePrefs.setState({ toolDetail: "brief" });
+  const q1 = tool("read", {
+    id: "q1",
+    toolCallId: "ex:1",
+    arguments: JSON.stringify({
+      path: "/tmp/post-session.jsonl",
+      query: { format: "jsonl", count: true },
+    }),
+    result: '[{"count":305}]',
+  });
+  const q2 = tool("read", {
+    id: "q2",
+    toolCallId: "ex:2",
+    arguments: JSON.stringify({
+      path: "/tmp/post-session.jsonl",
+      query: { format: "jsonl", from_line: 290, to_line: 305, fields: [{ path: "/type" }] },
+    }),
+    result: '[["message"]]',
+  });
+  const q3 = tool("read", {
+    id: "q3",
+    toolCallId: "ex:3",
+    arguments: JSON.stringify({
+      path: "/tmp/post-session.jsonl",
+      query: {
+        format: "jsonl",
+        line: 292,
+        select: "/message/content",
+        fields: [{ path: "/ToolCall/name" }],
+      },
+    }),
+    result: '[["write"]]',
+  });
+  const err = tool("read", {
+    id: "q4",
+    toolCallId: "ex:4",
+    status: "error",
+    isError: true,
+    arguments: JSON.stringify({
+      path: "/tmp/post-session.jsonl",
+      query: { format: "jsonl", from_line: -20, fields: [{ path: "/type" }] },
+    }),
+    result: "[E_OUTPUT_LIMIT] Query result too large.",
+  });
+  const view = render(
+    <ActivityGroup
+      blocks={[
+        tool("execute", {
+          id: "ex",
+          toolCallId: "ex",
+          arguments: '{"description":"核验新增记录"}',
+          children: [q1, q2, q3, err],
+        }),
+      ]}
+      live={false}
+      sessionId="child-query-group"
+    />,
+  );
+  // 连续成功的 3 次同文件 query 聚合成单行；失败调用独立保留（共 2 个 Read post-session.jsonl 行）
+  const readBtns = view.getAllByRole("button", { name: "Read post-session.jsonl" });
+  expect(readBtns).toHaveLength(2);
+  expect(view.getByText("3 queries")).toBeTruthy();
+  expect(view.getByText("last 20 · query")).toBeTruthy();
+  // 点开聚合行后每条子查询清晰区分 count / 区间 / select
+  fireEvent.click(readBtns[0]);
+  expect(view.getByText("count")).toBeTruthy();
+  expect(view.getByText("post-session.jsonl:290-305")).toBeTruthy();
+  expect(view.getByText("post-session.jsonl:292")).toBeTruthy();
+  expect(view.getByText("/message/content")).toBeTruthy();
+  view.unmount();
+});
 it("可折叠行的标题钉在滚动容器顶部，嵌套子工具与状态行不钉", () => {
   // 隐藏档正文完全收起，点击标题展开才有正文——顺带验证钉住后点击仍走原折叠路径。
   usePrefs.setState({ toolDetail: "hidden" });

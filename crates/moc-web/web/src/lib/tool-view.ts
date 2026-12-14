@@ -1114,6 +1114,13 @@ export function toolHeadline(tool: ToolBlock): Headline {
     case "read": {
       const chunk = readChunk(tool, args);
       if (chunk) return { target: `${chunk.path}:${chunk.line}`, stat: chunkProgress(chunk) };
+      const query = readQueryHeadline(args);
+      if (query) {
+        return {
+          target: `${str(args, "path")}${query.range}`,
+          scope: query.scope,
+        };
+      }
       const range = readRange(args, result);
       const globs = strings(args, "glob").join(" ");
       const stat = !failed ? readStat(result) : undefined;
@@ -1350,19 +1357,110 @@ function chunkProgress({ start, end, total }: ReadChunk): string {
   return `${start ? `${byteSize(start)}–` : ""}${byteSize(end)} / ${byteSize(total)}`;
 }
 
+function readQueryHeadline(
+  args: Record<string, unknown>,
+): { range: string; scope: string } | undefined {
+  const raw = args.query;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const q = raw as Record<string, unknown>;
+  let range = "";
+  if (typeof q.line === "number" && q.line > 0) {
+    range = `:${q.line}`;
+  } else if (
+    typeof q.from_line === "number" &&
+    q.from_line > 0 &&
+    typeof q.to_line === "number" &&
+    q.to_line > 0
+  ) {
+    range = `:${q.from_line}-${q.to_line}`;
+  } else if (typeof q.from_line === "number" && q.from_line > 0) {
+    range = `:${q.from_line}-`;
+  } else if (typeof q.to_line === "number" && q.to_line > 0) {
+    range = `:1-${q.to_line}`;
+  }
+  const select = typeof q.select === "string" && q.select.trim() ? q.select.trim() : "";
+  const groupBy = typeof q.group_by === "string" && q.group_by.trim() ? q.group_by.trim() : "";
+  let scope = select ? select : groupBy ? `group ${groupBy}` : q.count === true ? "count" : "query";
+  if (typeof q.from_line === "number" && q.from_line < 0) {
+    scope = `last ${Math.abs(q.from_line)} · ${scope}`;
+  }
+  return { range, scope };
+}
+
 export type ChildRow =
   | ToolBlock
-  | { kind: "chunks"; id: string; tools: ToolBlock[]; summary: GroupSummary };
+  | { kind: "chunks"; id: string; tools: ToolBlock[]; summary: GroupSummary }
+  | { kind: "reads"; id: string; tools: ToolBlock[]; summary: GroupSummary };
 
-/** 只折叠同一行严格相接的分块；回读、跳读和失败都保留独立行。 */
+function isGroupableChildRead(tool: ToolBlock, chunk: ReadChunk | undefined): boolean {
+  return (
+    tool.name === "read" &&
+    !tool.preview &&
+    chunk === undefined &&
+    !toolFailed(tool) &&
+    tool.status !== "cancelled" &&
+    tool.status !== "denied" &&
+    tool.images.length === 0 &&
+    !toolArtifactUri(tool)
+  );
+}
+
+function childReadGroupSummary(tools: readonly ToolBlock[]): GroupSummary {
+  const pathKeys: string[] = [];
+  const shortNames: string[] = [];
+  let queryCount = 0;
+  let totalLines = 0;
+  for (const tool of tools) {
+    const args = parseArgs(tool.arguments);
+    const rawPath = str(args, "path").trim() || tool.preview?.target?.trim();
+    pathKeys.push(rawPath || tool.id);
+    if (rawPath) shortNames.push(shortNoticePath(rawPath));
+    if (args.query && typeof args.query === "object" && !Array.isArray(args.query)) {
+      queryCount += 1;
+    } else if (tool.result !== undefined && !toolFailed(tool)) {
+      totalLines += tool.resultStat
+        ? (tool.resultStat.read_lines ?? 0)
+        : readDeliveredLines(tool.result);
+    }
+  }
+  const uniquePaths = uniqueNonEmpty(pathKeys);
+  const uniqueShorts = uniqueNonEmpty(shortNames);
+  const callsStat =
+    queryCount === tools.length
+      ? count(tools.length, "query", "queries")
+      : totalLines > 0
+        ? `${count(tools.length, "read", "reads")} · ${count(totalLines, "line", "lines")}`
+        : count(tools.length, "read", "reads");
+  if (uniquePaths.length === 1 && uniqueShorts.length === 1) {
+    return {
+      target: uniqueShorts[0],
+      targetTitle: uniquePaths[0],
+      stat: callsStat,
+    };
+  }
+  return {
+    target: count(uniquePaths.length || tools.length, "file", "files"),
+    targetTitle: uniqueShorts.length > 0 ? uniqueShorts.join(", ") : undefined,
+    stat: callsStat,
+  };
+}
+
+/**
+ * 聚合 Execute 内的连续 read 子调用：
+ * 1. 同一行严格相接的 byte_offset 分块聚成带字节进度的 `chunks` 行；
+ * 2. 其余连续、未失败且非工件的 read（含 JSON/JSONL query）聚成可展开的 `reads` 折叠组；
+ * 失败、取消、带图或中断的调用保持独立行。
+ */
 export function groupChildReads(tools: readonly ToolBlock[]): ChildRow[] {
   const rows: ChildRow[] = [];
   let previous: ReadChunk | undefined;
+  let previousGroupable = false;
   for (const tool of tools) {
     const chunk = tool.name === "read" && !tool.preview ? readChunk(tool) : undefined;
     const last = rows.at(-1);
     if (
       last &&
+      last.kind !== "reads" &&
       chunk &&
       previous &&
       previous.total !== undefined &&
@@ -1389,10 +1487,37 @@ export function groupChildReads(tools: readonly ToolBlock[]): ChildRow[] {
       const progress = { ...previous, end: chunk.end };
       group.summary.stat = chunkProgress(progress);
       previous = chunk.total === undefined ? undefined : progress;
+      previousGroupable = false;
       rows[rows.length - 1] = group;
-    } else {
-      rows.push(tool);
-      previous = chunk;
+      continue;
+    }
+    const groupableRead = isGroupableChildRead(tool, chunk);
+    if (groupableRead && last) {
+      if (last.kind === "reads") {
+        last.tools.push(tool);
+        previous = undefined;
+        previousGroupable = true;
+        continue;
+      }
+      if (last.kind === "tool" && previousGroupable) {
+        rows[rows.length - 1] = {
+          kind: "reads",
+          id: last.id,
+          tools: [last, tool],
+          summary: { target: "" },
+        };
+        previous = undefined;
+        previousGroupable = true;
+        continue;
+      }
+    }
+    rows.push(tool);
+    previous = chunk;
+    previousGroupable = groupableRead;
+  }
+  for (const row of rows) {
+    if (row.kind === "reads") {
+      row.summary = childReadGroupSummary(row.tools);
     }
   }
   return rows;

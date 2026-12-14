@@ -557,3 +557,67 @@ it("后台会话停止后标记未读，当前查看会话不标未读，切回�
     window.history.pushState(null, "", "/");
   }
 });
+
+it("嵌套子工具起止事件按帧合批提交，且不触发 session/context 刷新", () => {
+  vi.useFakeTimers();
+  const contextCalls = vi.mocked(rpc.call).mockImplementation(async () => ({}) as never);
+  contextCalls.mockClear();
+  useTranscript.getState().ensureView(info);
+  send({
+    type: "tool_started",
+    prompt_id: "p",
+    tool_call_id: "exec-1",
+    name: "execute",
+    arguments: '{"description":"batch reads"}',
+  });
+  const changes = vi.fn();
+  const unsubscribe = useTranscript.subscribe(changes);
+  try {
+    for (let i = 1; i <= 10; i++) {
+      send({
+        type: "tool_started",
+        prompt_id: "p",
+        tool_call_id: `exec-1:${i}`,
+        parent_tool_call_id: "exec-1",
+        name: "read",
+        arguments: JSON.stringify({ path: "a.jsonl", query: { format: "jsonl", line: i } }),
+      });
+      send({
+        type: "tool_finished",
+        prompt_id: "p",
+        tool_call_id: `exec-1:${i}`,
+        parent_tool_call_id: "exec-1",
+        name: "read",
+        arguments: JSON.stringify({ path: "a.jsonl", query: { format: "jsonl", line: i } }),
+        status: "completed",
+        result: { tool_call_id: `exec-1:${i}`, content: "[]", is_error: false, images: [] },
+        duration_ms: 1,
+      });
+    }
+    // 20 条子事件尚未到帧预算，不产生同步渲染风暴。
+    expect(changes).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(16);
+    expect(changes).toHaveBeenCalledTimes(1);
+    const parent = useTranscript
+      .getState()
+      .bySession[info.id]?.blocks.find((b) => b.kind === "tool" && b.toolCallId === "exec-1");
+    expect(parent?.kind === "tool" ? parent.children.length : 0).toBe(10);
+    // 嵌套子调用结束不触发 session/context。
+    expect(contextCalls.mock.calls.some(([method]) => method === "session/context")).toBe(false);
+    // 父 execute 结束立即冲刷并刷新上下文。
+    send({
+      type: "tool_finished",
+      prompt_id: "p",
+      tool_call_id: "exec-1",
+      name: "execute",
+      arguments: '{"description":"batch reads"}',
+      status: "completed",
+      result: { tool_call_id: "exec-1", content: "ok", is_error: false, images: [] },
+      duration_ms: 20,
+    });
+    expect(contextCalls.mock.calls.some(([method]) => method === "session/context")).toBe(true);
+  } finally {
+    unsubscribe();
+    vi.useRealTimers();
+  }
+});

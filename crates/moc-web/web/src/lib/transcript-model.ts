@@ -87,6 +87,8 @@ export type ToolBlock = {
   preview?: ToolPreviewContent;
   /** 由 `execute` 脚本流式解析出的计划子调用，真实执行到达后原地升级，父调用结束时清理未命中项。 */
   planned?: boolean;
+  /** 当前 `children` 中尚未升级的计划子调用数；为 0/未设时跳过计划匹配与清理扫描。 */
+  plannedCount?: number;
 };
 export type StatusTone = "info" | "warn" | "error";
 
@@ -526,6 +528,24 @@ function newTool(
     awaitingPermission: false,
     batchId,
   };
+}
+
+/** 只在顶层块序列里从后往前找工具块，不进入历史子调用树（避免 Immer 代理风暴）。 */
+function findTopLevelTool(blocks: Block[], toolCallId: string): ToolBlock | undefined {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.kind === "tool" && block.toolCallId === toolCallId) return block;
+  }
+  return undefined;
+}
+
+/** 在指定父工具的直接子调用中从后往前查找。 */
+function findChildTool(parent: ToolBlock, toolCallId: string): ToolBlock | undefined {
+  for (let index = parent.children.length - 1; index >= 0; index--) {
+    const child = parent.children[index];
+    if (child.toolCallId === toolCallId) return child;
+  }
+  return undefined;
 }
 
 /** 在块序列（含子调用）里从后往前找工具块。 */
@@ -1563,8 +1583,9 @@ function syncPreviewChildren(
   now: number,
 ): void {
   if (!calls || calls.length === 0) {
-    if (parent.children.some((child) => child.planned)) {
+    if (parent.plannedCount || parent.children.some((child) => child.planned)) {
       parent.children = parent.children.filter((child) => !child.planned);
+      parent.plannedCount = undefined;
     }
     return;
   }
@@ -1600,6 +1621,7 @@ function syncPreviewChildren(
     };
   });
   parent.children = [...real, ...nextPlanned];
+  parent.plannedCount = nextPlanned.length;
 }
 
 /**
@@ -1617,39 +1639,55 @@ function adoptOrInsertChild(
     createId: () => string;
   },
 ): { block: ToolBlock; reused: boolean } {
-  const key = toolMatchKey(incoming.name, incoming.arguments);
-  let matchedIndex = -1;
-  if (key) {
-    matchedIndex = parent.children.findIndex(
-      (child) =>
-        child.planned &&
-        child.name === incoming.name &&
-        toolMatchKey(child.name, child.arguments, child.preview) === key,
+  if (parent.plannedCount) {
+    let exact = -1;
+    let fallbackNoKey = -1;
+    let fallbackAny = -1;
+    let firstPlanned = -1;
+    let incomingKey: string | undefined | null = null;
+    for (let index = 0; index < parent.children.length; index++) {
+      const child = parent.children[index];
+      if (!child.planned) continue;
+      if (firstPlanned === -1) firstPlanned = index;
+      if (child.name !== incoming.name) continue;
+      if (incomingKey === null) {
+        incomingKey = toolMatchKey(incoming.name, incoming.arguments);
+      }
+      const childKey = toolMatchKey(child.name, child.arguments, child.preview);
+      if (incomingKey && childKey === incomingKey) {
+        exact = index;
+        break;
+      }
+      if (fallbackNoKey === -1 && !childKey) fallbackNoKey = index;
+      if (fallbackAny === -1) fallbackAny = index;
+    }
+    const matchedIndex = exact >= 0 ? exact : fallbackNoKey >= 0 ? fallbackNoKey : fallbackAny;
+    if (matchedIndex >= 0) {
+      const slot = parent.children[matchedIndex];
+      slot.toolCallId = incoming.toolCallId;
+      slot.name = incoming.name;
+      slot.arguments = incoming.arguments;
+      slot.status = "running";
+      slot.preview = undefined;
+      slot.planned = undefined;
+      slot.batchId = incoming.batchId ?? slot.batchId;
+      parent.plannedCount = parent.plannedCount > 1 ? parent.plannedCount - 1 : undefined;
+      return { block: slot, reused: true };
+    }
+    const block = newTool(
+      incoming.createId(),
+      incoming.toolCallId,
+      incoming.name,
+      incoming.arguments,
+      incoming.now,
+      incoming.batchId,
     );
-  }
-  if (matchedIndex === -1) {
-    matchedIndex = parent.children.findIndex(
-      (child) =>
-        child.planned &&
-        child.name === incoming.name &&
-        !toolMatchKey(child.name, child.arguments, child.preview),
-    );
-  }
-  if (matchedIndex === -1) {
-    matchedIndex = parent.children.findIndex(
-      (child) => child.planned && child.name === incoming.name,
-    );
-  }
-  if (matchedIndex >= 0) {
-    const slot = parent.children[matchedIndex];
-    slot.toolCallId = incoming.toolCallId;
-    slot.name = incoming.name;
-    slot.arguments = incoming.arguments;
-    slot.status = "running";
-    slot.preview = undefined;
-    slot.planned = undefined;
-    slot.batchId = incoming.batchId ?? slot.batchId;
-    return { block: slot, reused: true };
+    if (firstPlanned >= 0) parent.children.splice(firstPlanned, 0, block);
+    else {
+      parent.plannedCount = undefined;
+      parent.children.push(block);
+    }
+    return { block, reused: false };
   }
   const block = newTool(
     incoming.createId(),
@@ -1659,38 +1697,49 @@ function adoptOrInsertChild(
     incoming.now,
     incoming.batchId,
   );
-  const firstPlanned = parent.children.findIndex((child) => child.planned);
-  if (firstPlanned >= 0) parent.children.splice(firstPlanned, 0, block);
-  else parent.children.push(block);
+  parent.children.push(block);
   return { block, reused: false };
 }
 
 function pruneToolPlannedChildren(tool: ToolBlock): void {
-  if (tool.children.length === 0) return;
+  if (!tool.plannedCount) return;
   tool.children = tool.children.filter((child) => !child.planned);
-  for (const child of tool.children) pruneToolPlannedChildren(child);
+  tool.plannedCount = undefined;
+  for (const child of tool.children) {
+    if (child.plannedCount) pruneToolPlannedChildren(child);
+  }
 }
 
 function prunePlannedChildren(blocks: Block[]): void {
   for (const block of blocks) {
-    if (block.kind === "tool") pruneToolPlannedChildren(block);
+    if (block.kind === "tool" && block.plannedCount) pruneToolPlannedChildren(block);
   }
 }
 
 /** 只处理模型直发的临时预览；已开始执行的工具及其子调用保持原位。 */
 function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] = []): void {
   const mapping = new Map(calls.map((call) => [call.preview_id, call.tool_call_id]));
-  view.blocks = view.blocks.filter((block) => {
-    if (block.kind !== "tool" || !block.preview) return true;
+  let removed = false;
+  for (const block of view.blocks) {
+    if (block.kind !== "tool" || !block.preview) continue;
     const id = mapping.get(block.toolCallId);
-    if (!id) return false;
+    if (!id) {
+      removed = true;
+      continue;
+    }
     block.toolCallId = id;
     block.status = "queued";
-    for (const child of block.children) {
-      if (child.planned) child.status = "queued";
+    if (block.plannedCount) {
+      for (const child of block.children) {
+        if (child.planned) child.status = "queued";
+      }
     }
-    return true;
-  });
+  }
+  if (removed) {
+    view.blocks = view.blocks.filter(
+      (block) => !(block.kind === "tool" && block.preview && !mapping.has(block.toolCallId)),
+    );
+  }
   if (calls.length === 0) prunePlannedChildren(view.blocks);
 }
 
@@ -2003,7 +2052,35 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           if (!update.parent_tool_call_id) view.live.pendingText = undefined;
         }
       }
-      const existing = findTool(view.blocks, update.tool_call_id);
+      if (update.parent_tool_call_id) {
+        const parent =
+          findTopLevelTool(view.blocks, update.parent_tool_call_id) ??
+          findTool(view.blocks, update.parent_tool_call_id);
+        if (parent) {
+          const existingChild = findChildTool(parent, update.tool_call_id);
+          if (existingChild) {
+            existingChild.name = update.name;
+            existingChild.arguments = update.arguments;
+            existingChild.status = "running";
+            existingChild.preview = undefined;
+            existingChild.planned = undefined;
+            existingChild.batchId =
+              view.live?.batchOf[update.tool_call_id] ?? existingChild.batchId;
+            break;
+          }
+          const { block, reused } = adoptOrInsertChild(parent, {
+            toolCallId: update.tool_call_id,
+            name: update.name,
+            arguments: update.arguments,
+            now,
+            batchId: view.live?.batchOf[update.tool_call_id],
+            createId: () => nextId(view),
+          });
+          if (!reused) trackLiveBlock(view, block.id);
+          break;
+        }
+      }
+      const existing = findTopLevelTool(view.blocks, update.tool_call_id);
       if (existing) {
         existing.name = update.name;
         existing.arguments = update.arguments;
@@ -2011,21 +2088,6 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         existing.preview = undefined;
         existing.planned = undefined;
         existing.batchId = view.live?.batchOf[update.tool_call_id] ?? existing.batchId;
-        break;
-      }
-      const parent = update.parent_tool_call_id
-        ? findTool(view.blocks, update.parent_tool_call_id)
-        : undefined;
-      if (parent) {
-        const { block, reused } = adoptOrInsertChild(parent, {
-          toolCallId: update.tool_call_id,
-          name: update.name,
-          arguments: update.arguments,
-          now,
-          batchId: view.live?.batchOf[update.tool_call_id],
-          createId: () => nextId(view),
-        });
-        if (!reused) trackLiveBlock(view, block.id);
         break;
       }
       const block = newTool(
@@ -2041,7 +2103,28 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "tool_finished": {
-      let block = findTool(view.blocks, update.tool_call_id);
+      let block: ToolBlock | undefined;
+      if (update.parent_tool_call_id) {
+        const parent =
+          findTopLevelTool(view.blocks, update.parent_tool_call_id) ??
+          findTool(view.blocks, update.parent_tool_call_id);
+        if (parent) {
+          block = findChildTool(parent, update.tool_call_id);
+          if (!block) {
+            const adopted = adoptOrInsertChild(parent, {
+              toolCallId: update.tool_call_id,
+              name: update.name,
+              arguments: update.arguments,
+              now,
+              createId: () => nextId(view),
+            });
+            block = adopted.block;
+            if (!adopted.reused) trackLiveBlock(view, block.id);
+          }
+        }
+      } else {
+        block = findTopLevelTool(view.blocks, update.tool_call_id);
+      }
       if (!block) {
         // 手动 !命令由 bash_started 建块，完成事件按 toolCallId 回填 output，
         // 不再另起一条重复的 tool 行。
@@ -2062,20 +2145,8 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           }
           break;
         }
-        const parent = update.parent_tool_call_id
-          ? findTool(view.blocks, update.parent_tool_call_id)
-          : undefined;
-        if (parent) {
-          const adopted = adoptOrInsertChild(parent, {
-            toolCallId: update.tool_call_id,
-            name: update.name,
-            arguments: update.arguments,
-            now,
-            createId: () => nextId(view),
-          });
-          block = adopted.block;
-          if (!adopted.reused) trackLiveBlock(view, block.id);
-        } else {
+        block = findTool(view.blocks, update.tool_call_id);
+        if (!block) {
           block = newTool(nextId(view), update.tool_call_id, update.name, update.arguments, now);
           view.blocks.push(block);
           trackLiveBlock(view, block.id);
