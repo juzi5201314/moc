@@ -795,6 +795,25 @@ fn web_fetch_follows_its_own_switch() {
 }
 
 #[test]
+fn todo_reminder_intervals_replace_the_per_prompt_limit() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).expect("创建 home");
+    let path = home.join("config.toml");
+    let load = |settings: &str| {
+        fs::write(&path, format!("[tools.todo]\n{settings}")).expect("写配置");
+        ResolvedConfig::load(&core_config(&home, dir.path(), Vec::new()))
+    };
+    let todo = load("reminders_max=3").expect("兼容旧配置").tools.todo;
+    assert_eq!(todo.reminders_after, 20);
+    assert_eq!(todo.reminders_max_interval, 80);
+    for settings in ["reminders_after=0", "reminders_max_interval=19"] {
+        let error = load(settings).err().expect("应拒绝无效提醒间隔");
+        assert!(error.to_string().contains("reminders_after"), "{error}");
+    }
+}
+
+#[test]
 fn limits_reject_removed_knobs_and_invalid_deadlines() {
     // 已移除的轮数／字节／token／调用数上限必须被拒绝，避免旧配置静默失效。
     for (snippet, expected) in [

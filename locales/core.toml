@@ -501,15 +501,15 @@ desc = { zh = "允许模型维护任务清单并追踪进度。", en = "Allow th
 
 [core.config.fields.tools_todo_reminders]
 label = { zh = "Idle Reminders", en = "Idle Reminders" }
-desc = { zh = "连续多轮未更新 Todo 时自动提醒模型。", en = "Automatically remind the model after several turns without a Todo update." }
+desc = { zh = "有未完成项时按工具调用次数提醒模型，清单变更后重置间隔。", en = "Remind the model about open tasks based on tool calls. Changes to the list reset the interval." }
 
 [core.config.fields.tools_todo_reminders_after]
 label = { zh = "Reminder After N Calls", en = "Reminder After N Calls" }
 desc = { zh = "连续多少次工具调用未更新清单后触发首次提醒。", en = "Consecutive tool calls without a Todo update before the first reminder fires." }
 
-[core.config.fields.tools_todo_reminders_max]
-label = { zh = "Max Reminders", en = "Max Reminders" }
-desc = { zh = "同一轮任务内最多触发提醒的次数。", en = "Maximum reminders fired within a single task turn." }
+[core.config.fields.tools_todo_reminders_max_interval]
+label = { zh = "Max Reminder Interval", en = "Max Reminder Interval" }
+desc = { zh = "提醒间隔逐次翻倍，达到此上限后按固定的工具调用次数继续提醒。", en = "The number of tool calls between reminders doubles up to this limit, then stays constant." }
 
 [core.config.fields.session_title_language]
 label = { zh = "Title Language", en = "Title Language" }
@@ -1414,7 +1414,7 @@ tools_browser_executable_invalid = { zh = "tools.browser.executable 不能包含
 tools_browser_cdp_url_invalid = { zh = "tools.browser.cdp_url 必须留空或以 http://、https://、ws://、wss:// 开头", en = "tools.browser.cdp_url must be empty or start with http://, https://, ws://, or wss://" }
 tools_browser_viewport_invalid = { zh = "tools.browser 视口尺寸无效：宽度须为 320–3840，高度须为 240–2160", en = "Invalid tools.browser viewport: width must be 320–3840 and height must be 240–2160" }
 tools_browser_idle_timeout_invalid = { zh = "tools.browser.idle_timeout_secs 必须在 10–86400 秒之间", en = "tools.browser.idle_timeout_secs must be between 10 and 86400 seconds" }
-tools_todo_positive = { zh = "tools.todo 的 reminders_after 与 reminders_max 必须大于 0", en = "tools.todo.reminders_after and tools.todo.reminders_max must be greater than 0" }
+tools_todo_interval = { zh = "tools.todo 的 reminders_after 必须大于 0，reminders_max_interval 不得小于 reminders_after", en = "In tools.todo, reminders_after must be positive and reminders_max_interval must be at least reminders_after" }
 ptc_field_err = { zh = "tools.ptc.%{field}：%{reason}", en = "tools.ptc.%{field}: %{reason}" }
 ptc_default_timeout = { zh = "必须大于 0 且不超过 max_timeout_secs", en = "must be > 0 and <= max_timeout_secs" }
 ptc_positive = { zh = "必须大于 0", en = "must be > 0" }

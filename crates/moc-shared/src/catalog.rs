@@ -193,7 +193,7 @@ fn rank(key: &str) -> usize {
         // Todo 工具
         "reminders" => 1,
         "reminders_after" => 2,
-        "reminders_max" => 3,
+        "reminders_max_interval" => 3,
         // Bash 资源与工具限制
         "max_length_continues" => 0,
         "loop_detection" => 1,

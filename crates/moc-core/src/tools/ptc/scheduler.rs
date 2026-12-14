@@ -187,12 +187,12 @@ async fn perform(
             )
             .await;
         // PTC 子调用绕过了外层批次循环，在这里按实际执行结果逐条计入 todo 停滞计数；
-        // 取消、挂起（待重放）与 todo 自身不递增（todo 写操作已在工具内清零）。
+        // 取消、挂起（待重放）与 todo 自身不递增，清单变更时由会话状态重置计数。
         if cancelled.is_none()
             && name != "todo"
             && !matches!(outcome.control, ToolControl::SuspendTurn { .. })
         {
-            ctx.state.lock().await.tool_calls_since_todo += 1;
+            ctx.state.lock().await.count_tool_call_for_todo();
         }
         ctx.op.emit(SessionUpdate::ToolFinished {
             prompt_id: ctx.prompt_id.clone(),
@@ -494,7 +494,7 @@ pub(super) async fn run(
         journal.clear().await;
         if !recorded_tools && !ctx.cancel.is_cancelled() {
             // 纯脚本执行（未调用任何子工具）按一次工具调用计入 todo 停滞计数。
-            ctx.state.lock().await.tool_calls_since_todo += 1;
+            ctx.state.lock().await.count_tool_call_for_todo();
         }
     }
     if recorded_tools

@@ -873,7 +873,7 @@ async fn ptc_todo_stall_reminder_counts_nested_calls_and_lists_open_tasks() {
     let harness = Harness::new(
         &upstream.uri(),
         "openai_chat",
-        "[compaction]\nenabled=false\n[tools.todo]\nreminders_after=3\nreminders_max=3\n",
+        "[compaction]\nenabled=false\n[tools.todo]\nreminders_after=3\nreminders_max_interval=12\n",
     )
     .await;
     std::fs::write(harness.root.path().join("work/sample.txt"), "hello\n").unwrap();

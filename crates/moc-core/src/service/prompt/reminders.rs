@@ -134,32 +134,15 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         first_turn,
     } = scope;
     let mut candidates = Vec::new();
-    // todo 停滞提醒：仍有未完成项，且距上次 todo 变更已累计足够多次工具调用时注入一次。
-    // 每个提示最多 `reminders_max` 次；前端把它显示成一行工具样式的占位，没有参数和结果。
-    if project_config.tools.todo.enabled
-        && project_config.tools.todo.reminders
+    let todo = &project_config.tools.todo;
+    if todo.enabled
+        && todo.reminders
         && mode != crate::service::mode::Mode::Plan
         && todo_reachable(tools_available, catalog, engine, mode)
     {
         let mut state = record.state.lock().await;
-        let open_items = state
-            .todos
-            .iter()
-            .flat_map(|phase| &phase.items)
-            .filter(|item| {
-                matches!(
-                    item.status,
-                    moc_protocol::TodoStatus::Pending | moc_protocol::TodoStatus::InProgress
-                )
-            })
-            .count();
-        let due = open_items > 0
-            && state.tool_calls_since_todo >= project_config.tools.todo.reminders_after
-            && state.todo_reminders_sent < project_config.tools.todo.reminders_max;
-        if due {
+        if let Some(open_items) = state.take_todo_reminder(todo) {
             let text = format_todo_stall(&state.todos, open_items);
-            state.tool_calls_since_todo = 0;
-            state.todo_reminders_sent += 1;
             drop(state);
             candidates.push(Reminder::once(reminder::key::TODO_STALL, text));
             op.emit(SessionUpdate::TodoReminder {

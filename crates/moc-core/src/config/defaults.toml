@@ -189,8 +189,9 @@ timeout_ms = 5000
 [tools.todo]
 enabled = true
 reminders = true
-reminders_after = 8
-reminders_max = 3
+# 按工具调用次数计数，提醒间隔逐次翻倍至上限；清单实际变更后重置。
+reminders_after = 20
+reminders_max_interval = 80
 
 [tools.job]
 enabled = true

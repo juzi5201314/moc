@@ -159,6 +159,35 @@ async fn shake_preserves_concurrent_appends_and_replayed_state() {
 }
 
 #[tokio::test]
+async fn todo_reminder_backoff_survives_transcript_rewrites() {
+    let directory = tempfile::tempdir().unwrap();
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let session = create_plugin_state_session(&table).await;
+    let phases = moc_protocol::parse_todos("验收\n  [/] 检查进度");
+    table
+        .append(&session.id, EntryPayload::Todos { phases })
+        .await
+        .unwrap();
+    let record = table.get(&session.id).await.unwrap();
+    let config = crate::config::TodoConfig::default();
+    for interval in [20, 40, 80, 80] {
+        // 在触发前一次调用重建投影，调用计数和退避间隔都应保留。
+        let entries = {
+            let mut state = record.state.lock().await;
+            for _ in 1..interval {
+                state.count_tool_call_for_todo();
+            }
+            state.log_entries()
+        };
+        table.rewrite(&session.id, entries).await.unwrap();
+        let mut state = record.state.lock().await;
+        assert_eq!(state.take_todo_reminder(&config), None);
+        state.count_tool_call_for_todo();
+        assert_eq!(state.take_todo_reminder(&config), Some(1));
+    }
+}
+
+#[tokio::test]
 async fn plugin_state_isolated_and_persistent_without_transcript_entries() {
     let directory = tempfile::tempdir().expect("临时目录");
     let table = SessionTable::new(directory.path().join("sessions"), true);

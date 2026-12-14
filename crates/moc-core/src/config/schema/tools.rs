@@ -60,9 +60,10 @@ pub(in super::super) fn validate_tools(
             t!("core.err.tools_bash_invalid").into_owned(),
         ));
     }
-    if config.todo.reminders_after == 0 || config.todo.reminders_max == 0 {
+    let todo = &config.todo;
+    if todo.reminders_after == 0 || todo.reminders_max_interval < todo.reminders_after {
         return Err(crate::error::CoreError::Config(
-            t!("core.err.tools_todo_positive").into_owned(),
+            t!("core.err.tools_todo_interval").into_owned(),
         ));
     }
     config
@@ -351,12 +352,12 @@ impl Default for FindConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct TodoConfig {
     pub enabled: bool,
-    /// 停滞提醒：距上次 todo 变更的工具调用数达到 `reminders_after` 时注入一次。
+    /// 清单有未完成项且长时间未变更时提醒模型。
     pub reminders: bool,
-    /// 触发提醒所需的工具调用数。
+    /// 首次提醒前的工具调用次数；清单变更后重新计数。
     pub reminders_after: u32,
-    /// 单个提示内最多提醒次数，避免长任务被反复打断。
-    pub reminders_max: u32,
+    /// 后续提醒间隔逐次翻倍，达到此调用次数后保持不变。
+    pub reminders_max_interval: u32,
 }
 
 impl Default for TodoConfig {
@@ -364,8 +365,8 @@ impl Default for TodoConfig {
         Self {
             enabled: true,
             reminders: true,
-            reminders_after: 8,
-            reminders_max: 3,
+            reminders_after: 20,
+            reminders_max_interval: 80,
         }
     }
 }

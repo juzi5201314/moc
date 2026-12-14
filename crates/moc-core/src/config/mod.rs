@@ -770,6 +770,14 @@ fn remove_deprecated_keys(raw: &mut Value) {
     if let Some(table) = raw.as_table_mut() {
         table.remove("workflow");
     }
+    if let Some(todo) = raw
+        .get_mut("tools")
+        .and_then(|tools| tools.get_mut("todo"))
+        .and_then(Value::as_table_mut)
+    {
+        // 旧值限制每个提示的提醒总次数，不能当作工具调用间隔使用。
+        todo.remove("reminders_max");
+    }
     if let Some(retention) = raw
         .get_mut("session")
         .and_then(|session| session.get_mut("retention"))

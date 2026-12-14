@@ -76,7 +76,6 @@ pub(super) async fn run_prompt_locked(
         .expect("运行中的提示一定持有共享预算");
     let mut tool_cycles = ToolCycles::default();
     let mut state = record.state.lock().await;
-    state.todo_reminders_sent = 0;
     if !matches!(
         run,
         PromptRun::Normal | PromptRun::AgentUserWake | PromptRun::Swarm | PromptRun::SwarmWake

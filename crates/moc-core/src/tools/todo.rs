@@ -267,7 +267,6 @@ impl Tool for TodoTool {
                 )
                 .await
                 .map_err(|error| ToolError::new("E_TODO_WRITE", error.to_string()))?;
-            ctx.state.lock().await.tool_calls_since_todo = 0;
             ctx.op.emit(SessionUpdate::TodoChanged {
                 phases: next.clone(),
             });

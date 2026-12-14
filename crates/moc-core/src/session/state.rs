@@ -2,9 +2,11 @@
 
 use moc_llm::{FinishReason, Role, Usage};
 use moc_protocol::methods::{
-    PlanInfo, PlanStatus, SessionEngine, SessionInfo, SessionPermission, TodoPhase, TranscriptEntry,
+    PlanInfo, PlanStatus, SessionEngine, SessionInfo, SessionPermission, TodoPhase, TodoStatus,
+    TranscriptEntry,
 };
 
+use crate::config::TodoConfig;
 use crate::error::CoreError;
 use moc_i18n::t;
 
@@ -179,10 +181,10 @@ pub struct SessionState {
     pub permission: SessionPermission,
     pub model: String,
     pub todos: Vec<TodoPhase>,
-    /// 自上次 todo 变更以来的工具调用数，供停滞提醒计数。
+    /// 自上次清单变更或提醒以来的工具调用数，跨提示累计。
     pub tool_calls_since_todo: u32,
-    /// 当前提示已发出的 todo 提醒数。
-    pub todo_reminders_sent: u32,
+    /// 上次提醒使用的间隔；清单变更后归零，下一次从初始间隔开始。
+    last_todo_reminder_interval: u32,
     pub plans: Arc<Vec<PlanInfo>>,
     pub child_calls: Arc<Vec<moc_protocol::methods::session::TranscriptChildCall>>,
     pub(super) child_calls_by_parent: Arc<std::collections::HashMap<String, Vec<usize>>>,
@@ -240,6 +242,33 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    pub(crate) fn count_tool_call_for_todo(&mut self) {
+        self.tool_calls_since_todo = self.tool_calls_since_todo.saturating_add(1);
+    }
+
+    /// 到期且有未完成项时推进退避，返回本次提醒的任务数。
+    pub(crate) fn take_todo_reminder(&mut self, config: &TodoConfig) -> Option<usize> {
+        let interval = self
+            .last_todo_reminder_interval
+            .saturating_mul(2)
+            .clamp(config.reminders_after, config.reminders_max_interval);
+        if self.tool_calls_since_todo < interval {
+            return None;
+        }
+        let open_items = self
+            .todos
+            .iter()
+            .flat_map(|phase| &phase.items)
+            .filter(|item| matches!(item.status, TodoStatus::Pending | TodoStatus::InProgress))
+            .count();
+        if open_items == 0 {
+            return None;
+        }
+        self.tool_calls_since_todo = 0;
+        self.last_todo_reminder_interval = interval;
+        Some(open_items)
+    }
+
     pub(crate) fn discard_agent_preview(&mut self, id: &str) {
         let keep = |notice: &SessionNotice| notice.agent_id.as_deref() != Some(id);
         self.notices.retain(keep);
@@ -358,7 +387,7 @@ impl SessionState {
             // 以 plan 创建（旧持久模式或会话恢复）时，header 记录的就是会话自身模型。
             todos: Vec::new(),
             tool_calls_since_todo: 0,
-            todo_reminders_sent: 0,
+            last_todo_reminder_interval: 0,
             plans: Arc::new(Vec::new()),
             child_calls: Arc::new(Vec::new()),
             child_calls_by_parent: Arc::new(std::collections::HashMap::new()),
@@ -408,6 +437,17 @@ impl SessionState {
         if !self.pending_agent_result_notices.is_empty() {
             self.notices.append(&mut self.pending_agent_result_notices);
         }
+    }
+
+    /// 用日志重建投影时保留运行状态。压缩和重试可能重写历史，但不代表清单有进展。
+    pub(super) fn replace_from_replay(&mut self, mut replayed: Self) {
+        replayed.notices = std::mem::take(&mut self.notices);
+        replayed.job_sequence = self.job_sequence;
+        if replayed.todos == self.todos {
+            replayed.tool_calls_since_todo = self.tool_calls_since_todo;
+            replayed.last_todo_reminder_interval = self.last_todo_reminder_interval;
+        }
+        *self = replayed;
     }
 
     pub(super) fn replay_entry(&mut self, entry: Entry) -> Result<(), CoreError> {
@@ -688,7 +728,11 @@ impl SessionState {
                 self.title_entry_id = Some(id.clone());
             }
             Entry::Todos { phases, .. } => {
-                self.todos.clone_from(phases);
+                if self.todos != *phases {
+                    self.todos.clone_from(phases);
+                    self.tool_calls_since_todo = 0;
+                    self.last_todo_reminder_interval = 0;
+                }
             }
             Entry::Plan {
                 plan_id,

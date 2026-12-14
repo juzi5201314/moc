@@ -68,7 +68,7 @@ async fn finish_committed_tool(
     // todo 停滞提醒的计数：除 todo 与 execute 外，每次工具调用都加一；
     // execute 内部子调用在 PTC 调度器中逐条记账，避免吞掉多步调用或覆盖脚本内的 todo 清零。
     if !matches!(call.name.as_str(), "todo" | "execute") {
-        tool_ctx.state.lock().await.tool_calls_since_todo += 1;
+        tool_ctx.state.lock().await.count_tool_call_for_todo();
     }
     tool_ctx.op.emit(SessionUpdate::ToolFinished {
         prompt_id: prompt_id.to_owned(),

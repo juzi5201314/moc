@@ -453,7 +453,7 @@ impl SessionTable {
             let snapshot = record.state.lock().await.clone();
             let (entries, output) = prepare(snapshot).await?;
             let replay_entries = entries.clone();
-            let mut state = tokio::task::spawn_blocking(move || archive::replay(replay_entries))
+            let state = tokio::task::spawn_blocking(move || archive::replay(replay_entries))
                 .await
                 .map_err(|error| CoreError::Session(error.to_string()))??;
             if state.session.id != session_id {
@@ -474,9 +474,7 @@ impl SessionTable {
                 .rewrite(&entries)
                 .await?;
             let mut current = record.state.lock().await;
-            state.notices = std::mem::take(&mut current.notices);
-            state.job_sequence = current.job_sequence;
-            *current = state;
+            current.replace_from_replay(state);
             if let Some(hook) = &commit_hook {
                 hook(
                     &session_id,

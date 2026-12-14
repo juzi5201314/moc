@@ -806,6 +806,74 @@ async fn plan_tools_reject_invalid_payloads_and_keep_round_open() {
     h.close().await;
 }
 
+#[tokio::test]
+async fn todo_reminders_back_off_across_prompts_until_the_list_changes() {
+    use serde_json::json;
+
+    let todo = |id, args| support::tool_stream(vec![(id, "todo", args)]);
+    let search = |n| {
+        support::tool_stream(vec![(
+            &format!("find_{n}"),
+            "find",
+            json!({"glob": [format!("file-{n}")]}),
+        )])
+    };
+    let mut replies = vec![
+        todo("init", json!({"op":"init", "items":["甲", "乙"]})),
+        search(1),
+        search(2),
+        text_stream("暂停"),
+        // 第一次提醒后已累计一次调用；新提示、查看和重复启动都不应打断退避。
+        todo("view", json!({"op":"view"})),
+        todo("same", json!({"op":"start", "task":"甲"})),
+    ];
+    replies.extend((3..=12).map(search));
+    replies.extend([
+        todo("done_a", json!({"op":"done", "task":"甲"})),
+        search(13),
+        todo("done_b", json!({"op":"done", "task":"乙"})),
+        search(14),
+        text_stream("完成"),
+    ]);
+    let replies = Mutex::new(replies.into_iter());
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_: &wiremock::Request| {
+            ResponseTemplate::new(200)
+                .set_body_raw(replies.lock().next().unwrap(), "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[tools.todo]\nreminders_after=1\nreminders_max_interval=3",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    assert_eq!(h.prompt(&id, "开始").await.message.text(), "暂停");
+    assert_eq!(h.prompt(&id, "继续").await.message.text(), "完成");
+
+    let mut searches = 0;
+    let mut reminders = Vec::new();
+    for update in h.updates.lock().iter() {
+        match update {
+            SessionUpdate::ToolFinished { name, .. } if name == "find" => searches += 1,
+            SessionUpdate::TodoReminder { open_items, .. } => {
+                reminders.push((searches, *open_items));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(searches, 14);
+    assert_eq!(
+        reminders,
+        [(1, 2), (3, 2), (6, 2), (9, 2), (12, 2), (13, 1)]
+    );
+    h.close().await;
+}
+
 /// 多轮提示每轮都从当前会话状态重建请求投影，不得重复或丢失已提交的消息。
 #[tokio::test]
 async fn tool_rounds_rebuild_the_request_projection_from_current_state() {
