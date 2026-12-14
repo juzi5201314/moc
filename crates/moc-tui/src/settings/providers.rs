@@ -8,7 +8,7 @@ use moc_protocol::ProviderTestResult;
 #[cfg(test)]
 mod tests;
 
-pub const TAB: usize = 1;
+pub const TAB: usize = super::tab_index("providers");
 
 fn request_parameter(field: &ConfigField) -> bool {
     field

@@ -43,6 +43,31 @@ pub const TABS: &[&str] = &[
     "plugins",
 ];
 
+/// 编译期查找指定选项卡在 [`TABS`] 中的索引，避免顺序调整时硬编码下标漂移。
+pub(super) const fn tab_index(target: &str) -> usize {
+    let target = target.as_bytes();
+    let mut i = 0;
+    while i < TABS.len() {
+        let candidate = TABS[i].as_bytes();
+        if candidate.len() == target.len() {
+            let mut j = 0;
+            let mut eq = true;
+            while j < target.len() {
+                if candidate[j] != target[j] {
+                    eq = false;
+                    break;
+                }
+                j += 1;
+            }
+            if eq {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    panic!("TABS 缺少目标选项卡");
+}
+
 /// 字段路径所属的选项卡 ID；分派规则与 core `catalog` 的 tab 分配一致。
 fn tab_of(path: &[String]) -> &'static str {
     match path.first().map(String::as_str) {
