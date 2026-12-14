@@ -39,7 +39,7 @@ impl Tool for ReadTool {
         "read"
     }
     fn description(&self) -> &'static str {
-        "Read files, images, directories or internal resources. For large files use grep first, then read a precise byte range. Use query for JSON/JSONL summaries. Per-file and prompt budgets include execute; never page through entire large files. Complete local lines include [path#TAG] and N│text for edit. history://transcript indexes history; history://raw contains JSONL."
+        "Read files, images, directories or internal resources. For very large files use grep first, then read a precise byte range; for JSON/JSONL use query with from_line/to_line/limit in one call instead of looping line-by-line. Per-file and prompt budgets include execute. Complete local lines include [path#TAG] and N│text for edit. history://transcript indexes history; history://raw contains JSONL."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -161,7 +161,8 @@ impl Tool for ReadTool {
                     let cap = page_cap(&ctx.config.tools.read, metadata.len());
                     if let Some(query) = &args.query {
                         query.run(
-                            std::io::BufReader::new(file.take(max_bytes.saturating_add(1))),
+                            std::io::BufReader::new(file),
+                            max_bytes,
                             cap,
                             &ctx.cancel,
                         )?
@@ -222,7 +223,12 @@ fn read_text(
     let config = &ctx.config.tools.read;
     let cap = page_cap(config, text.len() as u64);
     if let Some(query) = &args.query {
-        return query.run(std::io::Cursor::new(text.as_bytes()), cap, &ctx.cancel);
+        return query.run(
+            std::io::Cursor::new(text.as_bytes()),
+            text.len() as u64,
+            cap,
+            &ctx.cancel,
+        );
     }
     if args.byte_offset.is_some() {
         return partial::page(ctx, uri, text, args, cap);

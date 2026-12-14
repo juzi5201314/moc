@@ -127,15 +127,15 @@ mod tests {
         }
         assert_eq!(reconstructed, line);
         assert!(read(&line, 3, 31, 512).is_err());
-        // 20 KiB 行在默认上限下必须分块，显式放宽上限时仍可一次完整交付。
-        let line = "x".repeat(20 * 1024);
+        // 40 KiB 行在默认 32 KiB 分块下必须分块，显式放宽上限时仍可一次完整交付。
+        let line = "x".repeat(40 * 1024);
         let config = crate::config::ReadConfig::default();
         let data = read(&line, 0, config.chunk_bytes, config.max_bytes)
             .unwrap()
             .structured_content
             .unwrap();
-        assert_eq!(data["next"]["byte_offset"], 8192);
-        let data = read(&line, 0, 40960, config.max_bytes)
+        assert_eq!(data["next"]["byte_offset"], 32768);
+        let data = read(&line, 0, 65536, config.max_bytes)
             .unwrap()
             .structured_content
             .unwrap();

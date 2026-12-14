@@ -261,11 +261,11 @@ impl Default for ReadConfig {
             default_limit: 300,
             max_bytes: 262_144,
             line_max_bytes: 4_096,
-            large_file_bytes: 256 * 1024,
-            large_page_bytes: 16 * 1024,
-            chunk_bytes: 8 * 1024,
-            file_budget_bytes: 128 * 1024,
-            prompt_budget_bytes: 2 * 1024 * 1024,
+            large_file_bytes: 2 * 1024 * 1024,
+            large_page_bytes: 64 * 1024,
+            chunk_bytes: 32 * 1024,
+            file_budget_bytes: 1024 * 1024,
+            prompt_budget_bytes: 4 * 1024 * 1024,
         }
     }
 }

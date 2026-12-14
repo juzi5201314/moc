@@ -157,7 +157,12 @@ async fn ptc_stops_repeated_reads_but_allows_long_line_progress() {
         })
         .mount(&upstream)
         .await;
-    let harness = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[tools.read]\nlarge_file_bytes=262144\nlarge_page_bytes=16384\nchunk_bytes=8192\nfile_budget_bytes=131072\n",
+    )
+    .await;
     std::fs::write(
         harness.root.path().join("work/line.txt"),
         format!("{}marker中marker", "中".repeat(753000)),

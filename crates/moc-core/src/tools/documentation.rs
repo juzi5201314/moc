@@ -252,7 +252,7 @@ impl ToolDocumentation {
                 "Text read limits (bytes): {} per file, {} per prompt across direct calls and scripts. Files >= {}: {} per page. Single-line chunks: {}. E_READ_BUDGET stops the script.",
                 read.file_budget_bytes, read.prompt_budget_bytes, read.large_file_bytes, read.large_page_bytes, read.chunk_bytes
             );
-            text.push_str("Never reconstruct large files by paging. Pass grep structuredContent.reads[i] to read. For JSON logs: await tools.read({path:'log',query:{line:20,select:'/input',group_by:'/type',sum_bytes:'/encrypted_content'}}).\n");
+            text.push_str("Never reconstruct large files by paging. Pass grep structuredContent.reads[i] to read. For JSONL logs use one query with from_line/to_line/limit/include_line instead of looping line-by-line, e.g. await tools.read({path:'log',query:{format:'jsonl',from_line:-20,include_line:true,select:'/message/content',fields:[{path:'/ToolCall/name'}]}}).\n");
             if self.config.limits.loop_detection {
                 text.push_str("Repeated nested tool calls with identical results and no progress stop the script (E_TOOL_LOOP).\n");
             }
