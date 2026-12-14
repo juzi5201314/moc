@@ -203,6 +203,8 @@ pub struct SessionState {
     pub(crate) reset_start: usize,
     pub(crate) reasoning_start: usize,
     pub(crate) compact_end: usize,
+    /// 继承摘要的局部裁剪不能移动原始请求的查找终点，否则新用户消息会挤掉旧摘要的依据。
+    pub(crate) summary_end: usize,
     pub(crate) has_reset: bool,
     pub prompt_sequence: u64,
     pub job_sequence: u64,
@@ -408,6 +410,7 @@ impl SessionState {
             reset_start: 0,
             reasoning_start: 0,
             compact_end: 0,
+            summary_end: 0,
             has_reset: false,
             clm_context: None,
             agent: agent.clone(),
@@ -554,10 +557,14 @@ impl SessionState {
                 model,
                 reminder,
                 pruned_tokens,
+                full,
                 ..
             } => {
                 self.pending_agent_result_notices.clear();
                 self.compact_end = self.transcript.len();
+                if full.unwrap_or(pruned_tokens.is_none()) || self.summary.is_none() {
+                    self.summary_end = self.compact_end;
+                }
                 self.context_start = if method == "remote" {
                     self.reset_start
                 } else {
@@ -592,9 +599,10 @@ impl SessionState {
                     self.summary_reminder = snapshot;
                     self.summary = Some((method.clone(), body.to_owned()));
                 }
-                // 局部裁剪延用上次投影，不能顺带改写锚点之后的新调用。
+                // 局部结果裁剪保留既有投影；折叠写入和重新摘要则须按本次检查点的边界重建。
                 if pruned_tokens.is_none() {
-                    self.projected_writes = crate::compact::tail::projected_writes(self);
+                    self.projected_writes =
+                        crate::compact::tail::projected_writes(self, full.unwrap_or(true));
                 }
             }
             Entry::ResetBoundary { .. } => {
@@ -602,6 +610,7 @@ impl SessionState {
                 self.reset_start = self.transcript.len();
                 self.context_start = self.reset_start;
                 self.reasoning_start = self.reset_start;
+                self.summary_end = self.reset_start;
                 self.ptc_state.clear();
                 self.ptc_state_bytes = 0;
                 self.summary = None;

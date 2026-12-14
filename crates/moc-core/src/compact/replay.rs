@@ -9,8 +9,9 @@ use crate::session::state::SessionState;
 
 /// 本地注入消息的固定前缀与对应的分块短名：压缩摘要、活动计划、todo 快照、
 /// 代理消息和 Grok Build 的续接前言。运行时提醒用自己的 [`moc_llm::Role::Custom`]。
-const INJECTED_PREFIXES: [(&str, &str); 7] = [
+const INJECTED_PREFIXES: [(&str, &str); 8] = [
     ("<agent-message ", "agent message"),
+    ("<source-turns>", "archived dialogue"),
     ("<compaction-user-request>", "latest user request"),
     ("<compaction-summary", "compaction summary"),
     ("<compaction-task>", "compaction task"),
@@ -63,12 +64,17 @@ pub(crate) fn synthetic_messages(state: &SessionState, system: Option<&[Message]
                 }
             }
             _ => {
-                if method == "soft" {
-                    messages.extend(pinned_user_request(state, start, state.compact_end));
-                }
+                let summary = if method == "soft" {
+                    let (body, turns) = super::digest::Evidence::split_turns(summary);
+                    messages.extend(turns.map(Message::user_text));
+                    messages.extend(pinned_user_request(state, start, state.summary_end));
+                    body
+                } else {
+                    summary.as_str()
+                };
                 if !summary.is_empty() {
                     messages.push(Message::user_text(format!(
-                        "<compaction-summary method=\"{method}\">\nResume from this checkpoint (earlier context was compacted; prior user messages may already be answered or in progress). Continue from Current Work / Next Step and any retained messages below without re-answering already handled prompts.\n\n{summary}\n</compaction-summary>"
+                        "<compaction-summary method=\"{method}\">\nResume from this checkpoint. This progress note can be wrong; user messages and tool results take precedence. Apply only the requested changes to the original. Reconcile each item's confirmed state before choosing what remains. A successful action counts even without a separate check. Once the request is fulfilled, reply instead of acting again.\n\n{summary}\n</compaction-summary>"
                     )));
                 }
             }
@@ -195,6 +201,36 @@ pub(super) fn tool_outcomes(
             (id, status)
         });
     tool.into_iter().chain(legacy)
+}
+
+/// 仅检查本次并行调用及其紧随的回执。后续组复用相同 ID，不能补齐当前组的失败或在途调用。
+pub(super) fn group_completed<'a>(
+    state: &'a SessionState,
+    index: usize,
+    end: usize,
+    pending: &mut std::collections::HashSet<&'a str>,
+) -> bool {
+    use moc_protocol::ToolStatus;
+    pending.clear();
+    for id in state.transcript[index].message.content.tool_call_ids() {
+        if !pending.insert(id)
+            || state
+                .children_of(id)
+                .any(|c| c.status != ToolStatus::Completed)
+        {
+            return false;
+        }
+    }
+    for (_, entry) in context_entries(state, index + 1..end)
+        .take_while(|(_, entry)| matches!(entry.message.role, Role::Tool | Role::Custom))
+    {
+        for (id, status) in tool_outcomes(entry) {
+            if pending.remove(id) && status != ToolStatus::Completed {
+                return false;
+            }
+        }
+    }
+    pending.is_empty()
 }
 
 /// 没有替换时复用原消息；命中时只复制保留的片段，不克隆将要丢弃的长正文。

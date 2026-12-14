@@ -251,7 +251,9 @@ pub struct CompactionConfig {
     pub enabled: bool,
     /// 压缩实现；仅 `moc` 先做本地修剪，其他算法直接生成交接状态。
     pub method: CompactionMethod,
+    /// 自动压缩触发线；moc 仅在占用降至可用额度的一半以内时才允许本地结束。
     pub threshold: CompactionThreshold,
+    /// 近期对话预算；本地折叠重复写入后，扣除固定开销的占用最多为此值的两倍。
     pub keep_recent_tokens: u32,
     pub protect_recent_tool_tokens: u32,
     pub mid_prompt: bool,

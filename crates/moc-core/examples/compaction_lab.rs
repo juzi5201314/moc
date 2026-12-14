@@ -232,6 +232,10 @@ async fn snapshot(
     let mut nodes = content.sections.clone();
     let mut pages = Vec::new();
     while let Some(node) = nodes.pop() {
+        // 父页已记录隐藏节点及其用量；上下文查看接口不允许再读取它的正文。
+        if node.hidden.is_some() {
+            continue;
+        }
         let mut cursor = None;
         loop {
             let page = client

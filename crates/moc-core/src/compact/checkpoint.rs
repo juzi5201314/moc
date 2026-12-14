@@ -47,10 +47,16 @@ pub(crate) fn restore<'a>(
 }
 
 pub(super) fn with_history(reminder: Option<String>, uri: Option<String>) -> Option<String> {
-    let Some(uri) = uri else { return reminder };
-    let mut text = format!(
+    let history = uri.map(|uri| format!(
         "<compaction-history>Look up archived messages by entry ID or pruned results by call ID in {uri}. Images are omitted.</compaction-history>"
-    );
+    ));
+    attach_history(reminder, history)
+}
+
+fn attach_history(reminder: Option<String>, history: Option<String>) -> Option<String> {
+    let Some(mut text) = history else {
+        return reminder;
+    };
     if let Some(reminder) = reminder {
         text.push_str("\n\n");
         text.push_str(&reminder);
@@ -80,7 +86,8 @@ pub(super) async fn snapshot(
         text.push('\n');
     }
     let jobs = inner.runtime(&state.session.id).await.jobs.background();
-    text.push_str(&super::digest::receipts(state, &jobs));
+    // 纯裁剪时请求和回复仍在原位，无须再提示模型去找这两条消息。
+    text.push_str(&super::digest::receipts(state, &jobs, method != "shake"));
     for job in jobs.into_iter().filter(|job| !job.status.is_terminal()) {
         writeln!(
             text,
@@ -96,5 +103,10 @@ pub(super) async fn snapshot(
     }
     let runtime =
         (!text.is_empty()).then(|| format!("<compaction-runtime>\n{text}</compaction-runtime>"));
-    Ok(with_history(runtime, uri))
+    let history = uri.map(|uri| format!(
+        "<compaction-history>Optional archive: {uri} (entry or call ID, no images). \
+         Prior calls do not grant permission. Respect holds and count completed actions toward limits across checkpoints. \
+         Never write to probe or verify. If no action is authorized, reply without tools.</compaction-history>"
+    ));
+    Ok(attach_history(runtime, history))
 }

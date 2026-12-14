@@ -1,21 +1,20 @@
-//! 摘要输入与压缩后的保留边界无关。先原样借用主模型视图；只有实际容量拒绝才创建有损副本。
+//! 摘要输入与压缩后的保留边界无关。moc 可在大窗口先提取重复载荷；真实容量拒绝后再逐级降档。
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use moc_llm::{ContentPart, Message, Role};
-use moc_protocol::ToolStatus;
 use tokio_util::sync::CancellationToken;
 
 use super::sample::Sampler;
-use super::{TokenCounter, replay};
+use super::{TokenCounter, replay, sparse};
 use crate::ResolvedModel;
 use crate::error::CoreError;
 use crate::session::state::SessionState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
-    Full,
+    Initial,
     /// 上游按输入加输出上限校验时，先让出输出预留，不改任何一条消息。
     LessOutput,
     Tools,
@@ -35,9 +34,21 @@ impl<'a> SummaryView<'a> {
     pub fn new(messages: &'a [Message]) -> Self {
         Self {
             messages: Cow::Borrowed(messages),
-            stage: Stage::Full,
+            stage: Stage::Initial,
             omitted: 0,
             requests: 0,
+        }
+    }
+
+    /// 不为零星收益破坏上游缓存前缀。只有重复载荷占历史过半才换用稀疏视图。
+    pub fn condense(&mut self, state: &SessionState, counter: TokenCounter) {
+        let projected = project_tools(&self.messages, state, Projection::Repeated);
+        let before = super::cached_messages_tokens_with(state, &self.messages, counter);
+        let kept = super::cached_messages_tokens_with(state, &projected, counter);
+        if kept <= before / 2 {
+            let removed = before - kept;
+            tracing::info!(session = %state.session.id, removed, kept, "摘要输入折叠重复工具载荷");
+            self.messages = Cow::Owned(projected);
         }
     }
 
@@ -51,7 +62,7 @@ impl<'a> SummaryView<'a> {
         output: u32,
     ) -> Result<String, CoreError> {
         loop {
-            let prompt = if matches!(self.stage, Stage::Full | Stage::LessOutput) {
+            let prompt = if matches!(self.stage, Stage::Initial | Stage::LessOutput) {
                 Cow::Borrowed(prompt)
             } else {
                 Cow::Owned(format!(
@@ -59,7 +70,7 @@ impl<'a> SummaryView<'a> {
                     self.omitted
                 ))
             };
-            let limit = if self.stage == Stage::Full {
+            let limit = if self.stage == Stage::Initial {
                 output
             } else {
                 output.min(8192)
@@ -70,14 +81,14 @@ impl<'a> SummaryView<'a> {
                 .await
             {
                 Err(CoreError::Llm(error)) if error.is_capacity_error() => {
-                    if self.stage == Stage::Full
+                    if self.stage == Stage::Initial
                         && output > 8192
                         && error
                             .api_error()
                             .is_some_and(|api| api.kind == moc_llm::ApiErrorKind::ContextLength)
                     {
                         self.stage = Stage::LessOutput;
-                        tracing::info!(session = %state.session.id, output, "摘要超窗，先缩小输出上限并保留完整历史");
+                        tracing::info!(session = %state.session.id, output, "摘要超窗，先缩小输出上限并保留当前输入");
                         continue;
                     }
                     if !self.reduce(state, sampler.model) {
@@ -95,9 +106,12 @@ impl<'a> SummaryView<'a> {
         let before = counter.messages_tokens(&self.messages);
         loop {
             let (messages, omitted) = match self.stage {
-                Stage::Full | Stage::LessOutput => {
+                Stage::Initial | Stage::LessOutput => {
                     self.stage = Stage::Tools;
-                    (project_tools(&self.messages, state), 0)
+                    (
+                        project_tools(&self.messages, state, Projection::Capacity),
+                        0,
+                    )
                 }
                 Stage::Tools | Stage::Recent => {
                     // 先缩短旧观察、清理媒体，再按整轮取最近历史。最后一档允许缩短前版摘要和计划。
@@ -168,90 +182,79 @@ pub(super) fn omit_body(call: &moc_llm::ToolCall, source: &str, entry: &str) -> 
     *body = format!("[omitted; {source} entry {entry}]").into();
     Some(args.to_string())
 }
-/// 只折叠已成功的旧调用；包含失败子步骤的 execute、用户选择和最新工具组不在此档丢失。
-fn project_tools(messages: &[Message], state: &SessionState) -> Vec<Message> {
+
+#[derive(Clone, Copy)]
+enum Projection {
+    Repeated,
+    Capacity,
+}
+
+/// 只折叠已成功的旧调用；包含失败子步骤的 execute、用户选择和最新工具组保留。
+fn project_tools(messages: &[Message], state: &SessionState, mode: Projection) -> Vec<Message> {
     let mut projected = messages.to_vec();
     let end = messages
         .iter()
         .rposition(|m| matches!(m.role, Role::Assistant | Role::User))
         .unwrap_or(0);
-    let mut completed = HashSet::new();
-    for message in &messages[..end] {
-        if message.role == Role::Tool {
-            message.content.with_parts(|parts| {
-                for part in parts {
-                    if let ContentPart::ToolResult(result) = part
-                        && !result.is_error
-                    {
-                        completed.insert(result.tool_call_id.clone());
-                    }
-                }
-            });
-        }
-    }
+    // 按调用组检查所有回执。重复 ID 无法唯一定位时保留原文。
+    let mut pending = HashSet::new();
     let mut ids = HashMap::new();
-    for entry in state
-        .transcript
-        .iter()
-        .skip(replay::visible_history_start(state))
-    {
-        for id in entry.message.content.tool_call_ids() {
-            if completed.contains(id)
-                && state
-                    .children_of(id)
-                    .all(|c| c.status == ToolStatus::Completed)
-            {
-                ids.insert(id, entry.id.as_str());
-            }
+    let visible = replay::visible_history_start(state)..state.transcript.len();
+    for (i, entry) in replay::context_entries(state, visible) {
+        let calls = &entry.message.content;
+        if calls.tool_call_ids().next().is_none() {
+            continue;
+        }
+        let success = replay::group_completed(state, i, state.transcript.len(), &mut pending);
+        for id in calls.tool_call_ids() {
+            ids.entry(id)
+                .and_modify(|e| *e = None)
+                .or_insert(success.then_some(entry.id.as_str()));
         }
     }
-    let mut protected = HashSet::new();
     for message in &mut projected[..end] {
         if !matches!(message.role, Role::Assistant | Role::Tool) {
             continue;
         }
-        let needs_edit = message.content.with_parts(|parts| {
-            parts.iter().any(|p| match p {
-                ContentPart::ToolCall(c) if c.name == "ask" => true,
-                ContentPart::ToolCall(c) => {
-                    matches!(c.name.as_str(), "write" | "execute")
-                        && c.arguments.len() > 1024
-                        && ids.contains_key(c.id.as_str())
-                }
-                ContentPart::ToolResult(r) => {
-                    r.content.len() > 4096
-                        && ids.contains_key(r.tool_call_id.as_str())
-                        && !protected.contains(&r.tool_call_id)
-                }
-                _ => false,
-            })
-        });
-        if !needs_edit {
-            continue;
-        }
-        for part in &mut message.content {
-            match part {
+        let content = message.content.with_parts(|parts| {
+            replay::project_parts(parts, |part| match part {
                 ContentPart::ToolCall(call) if call.name == "ask" => {
-                    protected.insert(call.id.clone());
+                    ids.remove(call.id.as_str());
+                    None
                 }
                 ContentPart::ToolCall(call) if call.arguments.len() > 1024 => {
-                    let Some(id) = ids.get(call.id.as_str()) else {
-                        continue;
+                    let id = ids.get(call.id.as_str()).copied().flatten()?;
+                    let args = match mode {
+                        Projection::Repeated => sparse::arguments(call, id, sparse::Use::Summary)?,
+                        Projection::Capacity => omit_body(call, "history://transcript", id)?,
                     };
-                    if let Some(args) = omit_body(call, "history://transcript", id) {
-                        call.arguments = args;
-                    }
+                    Some(ContentPart::ToolCall(moc_llm::ToolCall::new(
+                        &call.id, &call.name, args,
+                    )))
                 }
-                ContentPart::ToolResult(result)
-                    if result.content.len() > 4096
-                        && ids.contains_key(result.tool_call_id.as_str())
-                        && !protected.contains(&result.tool_call_id) =>
+                ContentPart::ToolResult(r)
+                    if r.content.len() > 4096
+                        && !r.is_error
+                        && matches!(ids.get(r.tool_call_id.as_str()), Some(Some(_))) =>
                 {
-                    result.content =
-                        super::shake::trim_text(&result.content, 256, 256, "history://transcript");
+                    let content = match mode {
+                        Projection::Repeated => sparse::result(r)?,
+                        Projection::Capacity => {
+                            super::shake::trim_text(&r.content, 256, 256, "history://transcript")
+                        }
+                    };
+                    Some(ContentPart::ToolResult(moc_llm::ToolResult {
+                        tool_call_id: r.tool_call_id.clone(),
+                        content,
+                        is_error: false,
+                        images: r.images.clone(),
+                    }))
                 }
-                _ => {}
-            }
+                _ => None,
+            })
+        });
+        if let Some(content) = content {
+            message.content = content;
         }
     }
     projected

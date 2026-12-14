@@ -7,6 +7,8 @@ use std::collections::HashSet;
 
 use moc_llm::{ContentPart, Message, Role};
 
+use crate::session::{entries::UserInput, state::SessionState};
+
 /// 合格的 checkpoint 至少要有这么多字符。
 pub(crate) const MIN_CHECKPOINT_CHARS: usize = 600;
 /// 锚点总数上限：超长会话按等距抽样保留这些，避免校验本身成为负担。
@@ -253,7 +255,7 @@ pub(crate) fn missing_sections(text: &str, sections: &[&str]) -> Vec<String> {
 
 /// 从会话正文里抽取「压缩后必须逐字保留」的锚点：路径、标识符、数字。
 ///
-/// 用户/助手正文保留语义锚点，工具参数只保留文件定位。
+/// 用户原话优先于助手叙述；长串助手数字只核对重复值。工具路径独立采样，避免文件清单挤掉事实。
 /// 前版摘要只补充 Current Work/Next Step 的标识符，不把旧数值或否决选项强制带到下一代。
 pub(crate) fn salient_anchors<'a>(
     messages: impl Iterator<Item = &'a Message>,
@@ -261,6 +263,10 @@ pub(crate) fn salient_anchors<'a>(
 ) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut anchors = Vec::new();
+    let mut locations = Vec::new();
+    let mut paths = HashSet::new();
+    let mut numbers = Vec::new();
+    let mut reported = HashSet::new();
     for message in messages {
         if !matches!(message.role, Role::User | Role::Assistant)
             || super::replay::is_injected_context(message)
@@ -269,8 +275,28 @@ pub(crate) fn salient_anchors<'a>(
         }
         for part in &message.content {
             match part {
+                ContentPart::Text(text) if message.role == Role::Assistant => {
+                    // 大型逐行报告里的记录 ID 常有数百个。要求复述随机样本会挤掉真正的交接，
+                    // 甚至让完整摘要被拒收。只对规则表格去掉模板行，不处理用户原话。
+                    if concrete_tokens(text).nth(MAX_REPORTED_MISSING).is_some()
+                        && let Some(prose) = super::sparse::report_prose(text)
+                    {
+                        scan(&prose, &mut anchors, &mut seen);
+                        continue;
+                    }
+                    for token in concrete_tokens(text) {
+                        if token.bytes().any(|b| b.is_ascii_alphabetic()) || !reported.insert(token)
+                        {
+                            push_anchor(token, &mut anchors, &mut seen);
+                        } else if numbers.len() <= MAX_REPORTED_MISSING {
+                            numbers.push(token);
+                        }
+                    }
+                }
                 ContentPart::Text(text) => scan(text, &mut anchors, &mut seen),
-                ContentPart::ToolCall(call) => scan_tool_locations(call, &mut anchors, &mut seen),
+                ContentPart::ToolCall(call) => {
+                    scan_tool_locations(call, &mut locations, &mut paths);
+                }
                 _ => {}
             }
         }
@@ -286,11 +312,23 @@ pub(crate) fn salient_anchors<'a>(
             }
         }
     }
-    sample_even(&mut anchors);
+    // 只暂存到超出修复清单的第一项。若助手给出大量独立数值，逐字校验只覆盖重复值。
+    if numbers.len() <= MAX_REPORTED_MISSING {
+        for value in numbers {
+            push_anchor(value, &mut anchors, &mut seen);
+        }
+    }
+    sample_even(&mut anchors, MAX_ANCHORS);
+    // 单独限制工具路径，让纯定位缺口能一次补齐。
+    sample_even(
+        &mut locations,
+        MAX_REPORTED_MISSING.min(MAX_ANCHORS - anchors.len()),
+    );
+    anchors.extend(locations.into_iter().filter(|path| !seen.contains(path)));
     anchors
 }
 
-/// 工具正文已在原始历史中供摘要模型阅读，校验只约束文件定位，不约束补丁语法与源码字面量。
+/// 工具只约束文件定位，不约束补丁语法与源码字面量。
 fn scan_tool_locations(
     call: &moc_llm::ToolCall,
     anchors: &mut Vec<String>,
@@ -341,16 +379,15 @@ fn scan_location(path: &str, anchors: &mut Vec<String>, seen: &mut HashSet<Strin
     scan(path, anchors, seen);
 }
 
-/// 锚点过多时按等距抽样：超长会话里开头、中段和结尾都要有代表，
-/// 只留最先出现的 240 个会让校验偏向会话早期。
-fn sample_even(anchors: &mut Vec<String>) {
+/// 超额时等距抽样，让开头、中段和结尾都有代表。
+fn sample_even(anchors: &mut Vec<String>, limit: usize) {
     let len = anchors.len();
-    if len <= MAX_ANCHORS {
+    if len <= limit {
         return;
     }
-    let mut sampled = Vec::with_capacity(MAX_ANCHORS);
-    for index in 0..MAX_ANCHORS {
-        sampled.push(anchors[index * len / MAX_ANCHORS].clone());
+    let mut sampled = Vec::with_capacity(limit);
+    for index in 0..limit {
+        sampled.push(std::mem::take(&mut anchors[index * len / limit]));
     }
     *anchors = sampled;
 }
@@ -424,6 +461,94 @@ pub(super) fn complete_locations(verdict: &Verdict, anchors: &[String], text: &m
     text.push_str("\n\nRetrieval pointers only: ");
     text.push_str(&missing.join(", "));
     true
+}
+
+/// 只比对短小、显式的扁平标识符列表，不解释嵌套表达式。
+fn field_lists(text: &str) -> impl Iterator<Item = Vec<&str>> {
+    text.split_inclusive([')', ']']).filter_map(|chunk| {
+        let (head, open) = match chunk.strip_suffix(')') {
+            Some(head) => (head, '('),
+            None => (chunk.strip_suffix(']')?, '['),
+        };
+        let (_, body) = head.rsplit_once(open)?;
+        if body.len() > 192 || !body.contains(',') {
+            return None;
+        }
+        body.split(',')
+            .map(|s| {
+                let name = s.trim().trim_matches(['`', '\'', '"']);
+                (name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                .then_some(name)
+            })
+            .collect()
+    })
+}
+
+/// 原始列表与摘要的短列表各自都能命中锚点。仅在同一条后续请求提到换入和换出项，
+/// 却没提到另一个消失的成员时提示核对；不推断应当恢复它，也不重写用户给出的新列表。
+pub(super) fn revision_gap(state: &SessionState, draft: &str) -> Option<String> {
+    const LIMIT: usize = 24;
+    let mut lists: Vec<_> = field_lists(draft).take(LIMIT).collect();
+    if lists.is_empty() {
+        return None;
+    }
+    // 限制查找范围，先用已有计数跳过长粘贴。词表直接借用请求正文。
+    let requests: Vec<_> =
+        super::replay::context_entries(state, state.reset_start..state.transcript.len())
+            .rev()
+            .filter(|(i, _)| super::replay::user_request(state, *i))
+            .take(LIMIT)
+            .filter_map(|(i, entry)| match state.user_input_source(i) {
+                Some(UserInput::BeforeSkill(s)) => (s.len() <= 8192).then(|| s.clone()),
+                _ if state.transcript_token_counts[i] <= 8192 => Some(entry.message.text()),
+                _ => None,
+            })
+            .filter(|s| s.len() <= 8192)
+            .collect();
+    let mut later: Vec<HashSet<&str>> = Vec::new();
+    for text in &requests {
+        for original in field_lists(text).take(LIMIT) {
+            lists.retain(|list| *list != original);
+            if lists.is_empty() {
+                return None;
+            }
+            for list in &lists {
+                if list.len() >= original.len()
+                    || (list.first() != original.first() && list.last() != original.last())
+                {
+                    continue;
+                }
+                let Some(dropped) = original
+                    .iter()
+                    .find(|s| !list.contains(s) && later.iter().all(|words| !words.contains(**s)))
+                else {
+                    continue;
+                };
+                for words in &later {
+                    let old = original
+                        .iter()
+                        .find(|s| !list.contains(s) && words.contains(**s));
+                    let new = list
+                        .iter()
+                        .find(|s| !original.contains(s) && words.contains(**s));
+                    if let (Some(old), Some(new)) = (old, new) {
+                        return Some(format!(
+                            "Unverified list in this checkpoint: ({}). Reconstruct it from the user’s original ({}). The later edit mentions `{old}` and `{new}`, not `{dropped}`. Keep unchanged fields in place unless explicitly removed.\n",
+                            list.join(", "),
+                            original.join(", ")
+                        ));
+                    }
+                }
+            }
+        }
+        let words: HashSet<_> = text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|s| !s.is_empty())
+            .collect();
+        later.push(words);
+    }
+    None
 }
 
 /// 只拒收明确的状态冲突。正常结束不等于任务完成，历史意图也不等于当前待办。
@@ -539,24 +664,22 @@ fn scan(text: &str, anchors: &mut Vec<String>, seen: &mut HashSet<String>) {
 }
 
 fn scan_filtered(text: &str, anchors: &mut Vec<String>, seen: &mut HashSet<String>, numbers: bool) {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if !is_token_byte(bytes[index]) {
-            index += 1;
-            continue;
+    for token in concrete_tokens(text) {
+        if numbers || token.bytes().any(|byte| byte.is_ascii_alphabetic()) {
+            push_anchor(token, anchors, seen);
         }
-        let start = index;
-        while index < bytes.len() && is_token_byte(bytes[index]) {
-            index += 1;
-        }
-        let token = text[start..index].trim_matches(['.', ',', ';', ':', '+', '%']);
-        if (!numbers && !token.bytes().any(|byte| byte.is_ascii_alphabetic())) || !classify(token) {
-            continue;
-        }
-        if seen.insert(token.to_owned()) {
-            anchors.push(token.to_owned());
-        }
+    }
+}
+
+fn concrete_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii() || !is_token_byte(c as u8))
+        .map(|token| token.trim_matches(['.', ',', ';', ':', '+', '%']))
+        .filter(|token| classify(token))
+}
+
+fn push_anchor(token: &str, anchors: &mut Vec<String>, seen: &mut HashSet<String>) {
+    if seen.insert(token.to_owned()) {
+        anchors.push(token.to_owned());
     }
 }
 

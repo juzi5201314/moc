@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use moc_llm::{ContentPart, Message, Role, ToolCall};
 
-use super::{archive, input, replay};
+use super::{archive, input, replay, sparse};
 use crate::session::state::SessionState;
 
 pub(super) fn retained_start(history: &[Message], budget: u64) -> usize {
@@ -56,11 +56,9 @@ pub(super) fn retained_start_with_costs(history: &[Message], costs: &[u64], budg
     }
 }
 
-/// 在原始预算选出的尾部中折叠已落盘的大正文，不用腾出的额度回填更旧的批量数据。
-/// 读取后紧接的写入可能是在转换或核对数据；保留两侧，即使输入输出路径不同。
-/// 只在生成或重放完整检查点时构造稀疏替换表，后续每轮不再解析写入参数。
-pub(crate) fn projected_writes(state: &SessionState) -> Arc<[(usize, Message)]> {
-    if !matches!(&state.summary, Some((method, _)) if method == "soft")
+/// 会话重放必须有归档可回查。旧日志没有 `full` 时，只恢复原有的 soft 尾部规则。
+pub(crate) fn projected_writes(state: &SessionState, full: bool) -> Arc<[(usize, Message)]> {
+    if (full && !matches!(&state.summary, Some((method, _)) if method == "soft"))
         || !state
             .summary_reminder
             .as_deref()
@@ -68,7 +66,19 @@ pub(crate) fn projected_writes(state: &SessionState) -> Arc<[(usize, Message)]> 
     {
         return Arc::default();
     }
+    collect_writes(state, !full)
+}
+
+/// 在归档与提交之前试算，不改写原消息。已有投影继续保留，不能把上一轮省略的正文又带回来。
+pub(super) fn local_writes(state: &SessionState) -> Option<Arc<[(usize, Message)]>> {
+    let writes = collect_writes(state, true);
+    (writes.len() > state.projected_writes.len()).then_some(writes)
+}
+
+/// 本地只摘录重复模板；完整摘要可省略已归档的大写入正文。读写相邻时保留转换两端。
+fn collect_writes(state: &SessionState, local: bool) -> Arc<[(usize, Message)]> {
     let mut projected = Vec::new();
+    let mut existing = state.projected_writes.iter().peekable();
     let mut after_read = false;
     let mut pending = std::collections::HashSet::new();
     for (index, entry) in replay::context_entries(state, state.context_start..state.compact_end) {
@@ -84,33 +94,32 @@ pub(crate) fn projected_writes(state: &SessionState) -> Arc<[(usize, Message)]> 
             after_read = parts.iter().any(|p| {
                 matches!(p, ContentPart::ToolCall(c) if c.name == "read")
             });
-            let large_write = |part: &ContentPart| {
-                matches!(part, ContentPart::ToolCall(c) if c.name == "write" && c.arguments.len() > 1024)
-            };
-            if paired || after_read || !parts.iter().any(large_write) {
+            if local && let Some(entry) = existing.next_if(|(i, _)| *i == index) {
+                projected.push(entry.clone());
                 return;
             }
-            // 只认本组成功的回执，不能跨组复用同名调用 ID，也不能修改在途组。
-            pending.clear();
-            pending.extend(message.content.tool_call_ids());
-            for (_, result) in replay::context_entries(state, index + 1..state.compact_end)
-                .take_while(|(_, e)| matches!(e.message.role, Role::Tool | Role::Custom))
+            let large_write = |p: &ContentPart| {
+                matches!(p, ContentPart::ToolCall(c) if c.arguments.len() > 1024
+                    && (c.name == "write" || (local && c.name == "edit")))
+            };
+            if paired
+                || after_read
+                || !parts.iter().any(large_write)
+                || !replay::group_completed(state, index, state.compact_end, &mut pending)
             {
-                for (id, status) in replay::tool_outcomes(result) {
-                    if status == moc_protocol::ToolStatus::Completed {
-                        pending.remove(id);
-                    }
-                }
-            }
-            if !pending.is_empty() {
                 return;
             }
             let content = replay::project_parts(parts, |part| {
-                let ContentPart::ToolCall(call) = part else { return None };
-                if call.name != "write" {
+                let ContentPart::ToolCall(call) = part else {
                     return None;
-                }
-                let args = input::omit_body(call, archive::INDEX_URI, &entry.id)?;
+                };
+                let args = match call.name.as_str() {
+                    "write" | "edit" if local => {
+                        sparse::arguments(call, &entry.id, sparse::Use::Replay)?
+                    }
+                    "write" => input::omit_body(call, archive::INDEX_URI, &entry.id)?,
+                    _ => return None,
+                };
                 Some(ContentPart::ToolCall(ToolCall::new(&call.id, &call.name, args)))
             });
             if let Some(content) = content {

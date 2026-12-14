@@ -201,8 +201,8 @@ pub enum Entry {
         /// 本次压缩的归档入口及运行时快照；旧版可内嵌在 `summary` 中。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reminder: Option<String>,
-        /// `shake` 局部裁剪在当前锚点之前释放的本地 token 数；`Some` 表示保留锚点并做影子扣减，
-        /// `None` 表示完整压缩/摘要已重写历史，作废旧锚点。
+        /// `Some` 为锚点之前裁掉的工具结果 token；`None` 作废锚点并重建模型视图，
+        /// 其中 `full = false` 表示本地折叠已归档的写入，其余为摘要检查点。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pruned_tokens: Option<u64>,
         /// 本次是否由模型重新生成了摘要；`false` 表示只裁剪历史。旧记录没有这个字段。

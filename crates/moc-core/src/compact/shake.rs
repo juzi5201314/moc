@@ -1,6 +1,6 @@
 //! 按工具输出距离、回执价值与连续读取消耗裁剪；不拆调用配对，归档保留原文。
 
-use super::{CompactionBudget, TokenCounter, record_compaction};
+use super::{CompactionBudget, TokenCounter, record_compaction, sparse};
 use crate::session::entries::Entry;
 use crate::tools::read::ReadArgs;
 use crate::{config::ResolvedConfig, error::CoreError, service::CoreInner};
@@ -8,9 +8,7 @@ use moc_llm::{ContentPart, Role};
 use moc_protocol::CompactResult;
 use std::collections::{HashMap, HashSet};
 
-/// 已提交剪枝、尚未写 checkpoint 的 shake 结果。
-///
-/// 腾出空间时由管线立刻提交；不够则挂起，交给摘要步带上，摘要失败时再补提交。
+/// 本地阶段待提交的检查点。结果裁剪已经写盘；写入投影只在提交后生效。
 pub(crate) struct Pruned {
     session_id: String,
     summary: String,
@@ -19,7 +17,7 @@ pub(crate) struct Pruned {
     model: Option<String>,
     first_kept_id: Option<String>,
     pub(crate) tokens_after: u64,
-    pruned_tokens: u64,
+    pruned_tokens: Option<u64>,
 }
 
 impl Pruned {
@@ -54,11 +52,15 @@ impl Pruned {
                 full: false,
                 stages: budget.stages.clone(),
                 instructions: None,
-                pruned_tokens: Some(pruned_tokens),
+                pruned_tokens,
             },
         )
         .await
     }
+}
+
+fn no_change() -> CoreError {
+    CoreError::ContextOverflow("local pruning found no reclaimable tool data".into())
 }
 
 pub(crate) async fn prune_session(
@@ -74,32 +76,41 @@ pub(crate) async fn prune_session(
     let counter = TokenCounter::for_model(model);
     // 在追加锁内重新取状态，裁剪、归档和重写共用同一快照；后台子代理结果只能在
     // 事务前或事务后追加，不能被压缩入口的旧快照覆盖。
-    let (archive_uri, freed_before_anchor) = inner
+    let rewritten = inner
         .sessions
         .rewrite_current(session_id, move |state| async move {
-            let Some(visible_start) = state.visible_log_start() else {
-                return Err(CoreError::ContextOverflow(
-                    "local pruning found no reclaimable tool output".into(),
-                ));
-            };
+            let visible_start = state.visible_log_start().ok_or_else(no_change)?;
             let anchor_rel_end = state.anchor_log_end().saturating_sub(visible_start);
             let mut entries = state.log_entries();
             let outcome = prune(&mut entries[visible_start..], &compaction, counter, anchor_rel_end);
             if !outcome.changed {
-                return Err(CoreError::ContextOverflow(
-                    "local pruning found no reclaimable tool output".into(),
-                ));
+                return Err(no_change());
             }
             // 归档必须先于重写，保留本次真正裁剪的完整原文。
             let archive_uri = super::archive::write(&paths, &state).await?;
             Ok((entries, (archive_uri, outcome.freed_before_anchor)))
         })
-        .await?;
+        .await;
     let mut snapshot = record.state.lock().await.clone();
-    // 用与 `Entry::Compaction { pruned_tokens: Some(freed_before_anchor) }` 落库后完全一致的
-    // 锚点影子扣减口径计算 `tokens_after`，避免 `tokens_before`（锚定上游）与 `tokens_after`
-    // （纯本地估算）坐标系错位导致误判 `created_headroom`。
-    if let Some(anchor) = &mut snapshot.anchor {
+    snapshot.compact_end = snapshot.transcript.len();
+    let hot = u64::from(config.compaction.keep_recent_tokens);
+    let writes = if hot > 0
+        && budget.tokens_before.saturating_sub(budget.fixed_tokens) >= sparse::MIN_HISTORY
+    {
+        super::tail::local_writes(&snapshot)
+    } else {
+        None
+    };
+    let (archive_uri, mut pruned_tokens) = match rewritten {
+        Ok((uri, freed)) => (uri, Some(freed)),
+        // 批量生成可能只有很短的成功回执，无需重写任何结果也能回收写入正文。
+        Err(CoreError::ContextOverflow(_)) if writes.is_some() => {
+            (super::archive::write(&record.paths, &snapshot).await?, None)
+        }
+        Err(error) => return Err(error),
+    };
+    // 原地裁剪与落库回放使用相同的锚点扣减；投影改变调用参数后改用实际回放计数。
+    if let (Some(anchor), Some(freed_before_anchor)) = (&mut snapshot.anchor, pruned_tokens) {
         anchor.rewritten_tokens_removed = anchor
             .rewritten_tokens_removed
             .saturating_add(freed_before_anchor);
@@ -114,10 +125,31 @@ pub(crate) async fn prune_session(
     snapshot
         .summary
         .get_or_insert_with(|| ("shake".into(), String::new()));
-    snapshot.compact_end = snapshot.transcript.len();
-    let replayed = super::replay::model_messages(&snapshot, None, Some(model));
-    let tokens_after =
-        super::context_tokens(&snapshot, &replayed, budget.fixed_tokens, Some(model));
+    let measure = |view: &crate::session::state::SessionState| {
+        let messages = super::replay::model_messages(view, None, Some(model));
+        super::context_tokens(view, &messages, budget.fixed_tokens, Some(model))
+    };
+    let mut tokens_after = measure(&snapshot);
+    if let Some(writes) = writes {
+        snapshot.projected_writes = writes;
+        snapshot.anchor = None;
+        let folded = measure(&snapshot);
+        // 只在折叠后已接近摘要规模时保留原始对话；长链仍要定期合并。
+        let limit = super::local_target(config, model.context_window, budget)
+            .min(budget.fixed_tokens.saturating_add(2 * hot));
+        if folded < tokens_after && folded <= limit {
+            tracing::info!(
+                session = session_id,
+                removed = tokens_after - folded,
+                kept = folded,
+                "本地折叠重复写入，保留原始对话"
+            );
+            tokens_after = folded;
+            pruned_tokens = None;
+        } else if pruned_tokens.is_none() {
+            return Err(no_change());
+        }
+    }
     let first_kept = snapshot.first_kept_id.clone().or_else(|| {
         snapshot
             .transcript
@@ -133,7 +165,7 @@ pub(crate) async fn prune_session(
         model: snapshot.summary_model,
         first_kept_id: first_kept,
         tokens_after,
-        pruned_tokens: freed_before_anchor,
+        pruned_tokens,
     })
 }
 
@@ -142,6 +174,11 @@ struct PruneOutcome {
     /// 在当前上游锚点之前（`entry_index < anchor_rel_end`）被裁掉的本地 token 总数；
     /// 锚点之后的裁剪会直接体现在尾部 `transcript_token_counts` 重算中，不重复扣减。
     freed_before_anchor: u64,
+}
+
+enum Receipt {
+    Command,
+    File,
 }
 
 fn prune(
@@ -153,7 +190,7 @@ fn prune(
     // 按完整分页参数判重。只索引有特殊保留规则的调用，不复制脚本和写入正文。
     let mut reads = HashMap::<String, ReadArgs>::new();
     let mut asks = HashSet::new();
-    let mut operations = HashSet::new();
+    let mut operations = HashMap::new();
     for entry in entries.iter() {
         let Entry::Message { message, .. } = entry else {
             continue;
@@ -175,8 +212,11 @@ fn prune(
                     "ask" => {
                         asks.insert(call.id.clone());
                     }
-                    "bash" | "job" | "execute" | "edit" | "write" | "move" => {
-                        operations.insert(call.id.clone());
+                    "bash" | "job" | "execute" => {
+                        operations.insert(call.id.clone(), Receipt::Command);
+                    }
+                    "edit" | "write" | "move" => {
+                        operations.insert(call.id.clone(), Receipt::File);
                     }
                     _ => {}
                 }
@@ -184,12 +224,20 @@ fn prune(
         });
     }
     let mut seen_reads = HashSet::new();
-    // 硬清理区额外保留至多 1k 短证据。失败、操作回执与小文件分池，成功输出不能挤占失败额度。
+    // 硬清理区额外保留至多 1k 短证据。批量写入成功不能挤掉命令回执或失败信息。
     // 显式设为 0 时仍然硬清空；ask 是用户本人给出的决定，始终不占此预算。
     let budget = u64::from(config.shake.hard_clear_tool_tokens).min(1024);
     let mut errors = budget / 4;
-    let mut receipts = (budget - errors) / 2;
-    let mut observations = receipts;
+    let mut commands = budget / 4;
+    let mut files = budget / 8;
+    let mut observations = budget - errors - commands - files;
+    // 失败详情和一段工具操作结束时交给对话的结果可能是下轮唯一的输入。
+    // 两者各有独立额度，保留完整原文，不让批量读的中间页挤掉它们。
+    let mut failure_details = budget;
+    let mut handoffs = budget;
+    let mut before_dialogue = true;
+    // 例外行单独计费，已经摘录的行也占用额度。
+    let mut atypical = budget;
     let mut read_run = 0u64;
     // 保护窗口与硬清理窗口均只按工具输出自身的 token 距离计算，与用户消息数无关，
     // 避免单条 prompt 驱动的长工具链永远无法触发本地裁剪。
@@ -206,11 +254,12 @@ fn prune(
             continue;
         };
         if message.role != Role::Tool {
-            if message.role == Role::User
-                || (message.role == Role::Assistant
-                    && message.content.tool_call_ids().next().is_none())
-            {
-                read_run = 0;
+            if matches!(message.role, Role::User | Role::Assistant) {
+                before_dialogue =
+                    message.role == Role::User || message.content.tool_call_ids().next().is_none();
+                if before_dialogue {
+                    read_run = 0;
+                }
             }
             continue;
         }
@@ -252,39 +301,51 @@ fn prune(
                 if (protected && !trim_bulk) || asks.contains(id) || is_pruned(&result.content) {
                     return None;
                 }
-                if hard_clear && !superseded && cost <= 256 {
-                    let pool = if result.is_error {
-                        Some(&mut errors)
-                    } else if operations.contains(id) {
-                        Some(&mut receipts)
-                    } else if read.is_some() {
-                        Some(&mut observations)
-                    } else {
-                        None
+                let excerpt = result.content.starts_with(sparse::EXCEPTIONS);
+                if !superseded && excerpt && cost <= atypical {
+                    atypical -= cost;
+                    return None;
+                }
+                if hard_clear && !superseded && !excerpt && cost <= budget {
+                    let pool = match (cost <= 256, result.is_error, operations.get(id)) {
+                        (true, true, _) => Some(&mut errors),
+                        (true, _, Some(Receipt::Command)) => Some(&mut commands),
+                        (true, _, Some(Receipt::File)) => Some(&mut files),
+                        (true, _, None) if read.is_some() => Some(&mut observations),
+                        (false, _, _) if !result.images.is_empty() => None,
+                        (false, true, _) => Some(&mut failure_details),
+                        (false, _, op)
+                            if before_dialogue
+                                && (read.is_some() || matches!(op, Some(Receipt::Command))) =>
+                        {
+                            Some(&mut handoffs)
+                        }
+                        _ => None,
                     };
                     if let Some(left) = pool
-                        && *left >= cost
+                        && cost <= *left
                     {
                         *left -= cost;
                         return None;
                     }
                 }
+                if !superseded && !hard_clear && !trim_bulk && !excerpt && !long() {
+                    return None;
+                }
                 let content = if superseded {
                     "[superseded by a later read]".to_owned()
-                } else if hard_clear {
-                    "[tool output pruned]".to_owned()
-                } else if trim_bulk || long() {
-                    match artifact_path(&result.content) {
-                        Some(path) => trim_text(
-                            &result.content,
-                            config.shake.head_chars,
-                            config.shake.tail_chars,
-                            path,
-                        ),
-                        None => "[tool output pruned]".to_owned(),
-                    }
+                } else if let Some(lines) = sparse::retain(&result.content, counter, &mut atypical)
+                {
+                    lines
+                } else if !hard_clear && let Some(path) = artifact_path(&result.content) {
+                    trim_text(
+                        &result.content,
+                        config.shake.head_chars,
+                        config.shake.tail_chars,
+                        path,
+                    )
                 } else {
-                    return None;
+                    "[tool output pruned]".to_owned()
                 };
                 (content != result.content).then(|| {
                     ContentPart::ToolResult(moc_llm::ToolResult {

@@ -15,6 +15,7 @@ pub mod replay;
 pub(crate) mod sample;
 pub mod shake;
 pub mod soft;
+mod sparse;
 pub(crate) mod tail;
 
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
@@ -560,11 +561,23 @@ pub(crate) struct CompactReport {
     pub created_headroom: bool,
 }
 
-/// 自动压缩后占用必须降到触发线的这个百分比以下（参考 OMP 的 0.8 recovery band）。
+/// 摘要结束后能否自动续写的安全线。仅裁剪就结束的要求更高，不能把两条线混用。
 const RECOVERY_BAND_PERCENT: u64 = 80;
 
 pub(crate) fn recovery_band(config: &ResolvedConfig, context_window: u64) -> u64 {
     threshold(config, context_window).saturating_mul(RECOVERY_BAND_PERCENT) / 100
+}
+
+/// 只裁剪就结束时，至少留出半个可用窗口。提前手动压缩还应收回热区外至少一半的占用。
+fn local_target(config: &ResolvedConfig, context_window: u64, budget: &CompactionBudget) -> u64 {
+    let capacity = threshold(config, context_window).min(context_window);
+    let hot = config
+        .compaction
+        .keep_recent_tokens
+        .max(config.compaction.protect_recent_tool_tokens);
+    let floor = budget.fixed_tokens.saturating_add(u64::from(hot));
+    let target = floor.saturating_add(budget.tokens_before.saturating_sub(floor) / 2);
+    target.min(capacity / 2)
 }
 
 /// 按压缩原因决定压缩后占用必须低于多少。
@@ -754,8 +767,9 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
         let mut pending_shake = None;
         let mut summary_budget = budget.clone();
         if instructions.is_none() && config.compaction.method == CompactionMethod::Moc {
+            let target = local_target(config, model.context_window, budget);
             match shake::prune_session(inner, session_id, config, model, budget).await {
-                Ok(pruned) if pruned.tokens_after <= required_tokens => {
+                Ok(pruned) if pruned.tokens_after <= target => {
                     let result = pruned.commit(inner, budget).await?;
                     return Ok(CompactReport {
                         created_headroom: true,
@@ -777,7 +791,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
         }
         op.emit(SessionUpdate::ContextCompactionStarted);
         started = true;
-        // 发送的是重写前的请求；保留边界和压缩后占用则按已提交的历史计算。
+        // 摘要输入取自裁剪前的视图；尾部边界与原文证据以会话中已提交的记录为准。
         let after_shake;
         let state = if pending_shake.is_some() {
             after_shake = inner
@@ -914,7 +928,7 @@ pub(crate) struct Checkpoint {
     /// 之前步骤已完成的阶段；`record_compaction` 在此基础上追加本步骤。
     pub stages: Vec<CompactStage>,
     pub instructions: Option<String>,
-    /// `shake` 局部裁剪在当前锚点之前释放的本地 token 数；完整摘要压缩为 `None`。
+    /// 原地裁剪时记录锚点前释放的本地 token 数；折叠写入或重新生成摘要时作废锚点。
     pub pruned_tokens: Option<u64>,
 }
 
