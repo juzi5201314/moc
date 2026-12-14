@@ -257,13 +257,15 @@ async fn model_switch_asks_before_compacting_when_the_target_window_is_too_small
     harness.close().await;
 }
 
-/// `compact` 动作先切换模型，再由新模型压缩上下文。
+/// `compact` 动作先切换模型，再由新模型压缩上下文；首发发送完整视图，遇上游容量拒绝后逐档缩减至可放入目标窗口。
 #[tokio::test]
 async fn model_switch_compact_switches_first_and_compacts_with_the_target_model() {
     let upstream = MockServer::builder().start().await;
+    let rejections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rejections_for_mock = std::sync::Arc::clone(&rejections);
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(|request: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
             let body: serde_json::Value =
                 serde_json::from_slice(&request.body).expect("请求体是 JSON");
             let model = body["model"].as_str().expect("请求带模型");
@@ -272,10 +274,16 @@ async fn model_switch_compact_switches_first_and_compacts_with_the_target_model(
             } else {
                 assert_eq!(model, "small", "压缩必须由切换后的模型执行");
                 let output_tokens = body["max_tokens"].as_u64().expect("摘要输出上限");
-                assert!(
-                    moc_core::compact::estimate_tokens(&body.to_string()) + output_tokens <= 32000,
-                    "摘要请求连同输出预算必须放得下目标窗口"
-                );
+                if moc_core::compact::estimate_tokens(&body.to_string()) + output_tokens > 32000 {
+                    rejections_for_mock.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                        "error": {
+                            "message": "maximum context length exceeded",
+                            "code": "context_length_exceeded",
+                            "type": "invalid_request_error"
+                        }
+                    }));
+                }
                 ResponseTemplate::new(200)
                     .set_body_json(complete(&support::soft_checkpoint("checkpoint")))
             }
@@ -315,6 +323,10 @@ async fn model_switch_compact_switches_first_and_compacts_with_the_target_model(
         "{:?}",
         switched.compaction_error
     );
+    assert!(
+        rejections.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "首发应保留完整上下文，经上游容量拒绝后再逐档缩减"
+    );
 
     let updates = harness.updates.lock().clone();
     assert!(
@@ -337,18 +349,37 @@ async fn model_switch_compact_switches_first_and_compacts_with_the_target_model(
     harness.close().await;
 }
 
-/// 系统前缀都放不下时不发送摘要请求；已确认的模型切换保留，历史不得丢失。
+/// 逐档缩减后仍超出目标上游硬窗口时，清晰回报容量失败并保留已切换模型与原始历史。
 #[tokio::test]
-async fn model_switch_compact_rejects_impossible_windows_without_sending_summary() {
+async fn model_switch_compact_preserves_history_when_target_window_rejects_all_stages() {
+    moc_core::i18n::init("zh");
     let upstream = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(|request: &wiremock::Request| {
             let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-            assert_eq!(body["stream"], true, "不应向上游发送必然超窗的摘要请求");
-            ResponseTemplate::new(200).set_body_raw(text_stream("答复"), "text/event-stream")
+            if body["stream"] == true {
+                return ResponseTemplate::new(200)
+                    .set_body_raw(text_stream("答复"), "text/event-stream");
+            }
+            let window = match body["model"].as_str() {
+                Some("tiny") => 1000,
+                Some("small") => 2000,
+                other => panic!("意外的摘要模型：{other:?}"),
+            };
+            let output_tokens = body["max_tokens"].as_u64().unwrap_or(0);
+            assert!(
+                moc_core::compact::estimate_tokens(&body.to_string()) + output_tokens > window,
+                "极小窗口下系统前缀与输出预算必然超出 {window}"
+            );
+            ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": {
+                    "message": "maximum context length exceeded",
+                    "code": "context_length_exceeded",
+                    "type": "invalid_request_error"
+                }
+            }))
         })
-        .expect(1)
         .mount(&upstream)
         .await;
     let harness = Harness::with_roles(
@@ -378,7 +409,10 @@ async fn model_switch_compact_rejects_impossible_windows_without_sending_summary
         assert_eq!(switched.session.model, selector);
         assert!(switched.overflow.is_some());
         let error = switched.compaction_error.expect("窗口不足应明确报错");
-        assert!(error.contains("input budget"), "{error}");
+        assert!(
+            error.contains("上下文超限") || error.contains("maximum context length"),
+            "{error}"
+        );
         assert_eq!(harness.load(&session).await.entries, before);
     }
     let updates = harness.updates.lock().clone();
