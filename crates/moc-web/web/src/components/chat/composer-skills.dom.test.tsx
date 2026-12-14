@@ -42,16 +42,12 @@ beforeEach(() => {
         return { candidates: [{ uri: "history://" }, { uri: "artifact://" }] } as never;
       }
       if (request.prefix?.startsWith("@")) {
-        const dir = request.kind === "dir";
+        const prefix = request.prefix;
         return {
           candidates: [
-            {
-              uri: dir ? "@src/" : "@main.rs",
-              label: dir ? "src" : "main.rs",
-              kind: dir ? "dir" : "file",
-              append_space: !dir,
-            },
-          ],
+            { uri: "@src/", label: "src", kind: "dir", append_space: false },
+            { uri: "@main.rs", label: "main.rs", kind: "file", append_space: true },
+          ].filter(({ uri }) => uri.startsWith(prefix)),
         } as never;
       }
       return {
@@ -112,7 +108,6 @@ it.each(["$be", "$moc", "skill://审查"])(
     expect(rpc.call).toHaveBeenCalledWith("resource/complete", {
       cwd: "/repo",
       prefix,
-      kind: undefined,
     });
     fireEvent.click(option);
     expect(useComposer.getState().drafts["draft-session"]?.text).toBe("skill://better-moc ");
@@ -138,21 +133,15 @@ it.each(["$be", "$moc", "skill://审查"])(
 );
 
 it.each([
-  ["Workspace files", "file", "@main.rs ", "main.rs "],
-  ["Workspace folders", "dir", "@src/", "src"],
-  ["@ma", undefined, "@main.rs ", "main.rs "],
-])("草稿通过 %s 补全并校验工作区路径", async (source, kind, text, label) => {
-  const view = mountComposer(kind ? "" : source);
-  if (kind) {
-    fireEvent.keyDown(view.getByRole("button", { name: "Add context" }), { key: "Enter" });
-    fireEvent.click(await view.findByRole("menuitem", { name: source }));
-  }
-  fireEvent.click(await view.findByRole("option"));
-  expect(rpc.call).toHaveBeenCalledWith("resource/complete", {
-    cwd: "/repo",
-    prefix: kind ? "@" : source,
-    kind,
-  });
+  ["@", "main.rs", "@main.rs ", "main.rs "],
+  ["@", "src/", "@src/", "src"],
+  ["@ma", "main.rs", "@main.rs ", "main.rs "],
+])("草稿手输 %s 可补全并引用 %s", async (prefix, name, text, label) => {
+  const view = mountComposer(prefix);
+  const option = await view.findByRole("option", { name });
+  expect(view.getAllByRole("option")).toHaveLength(prefix === "@" ? 2 : 1);
+  expect(rpc.call).toHaveBeenCalledWith("resource/complete", { cwd: "/repo", prefix });
+  fireEvent.click(option);
   expect(useComposer.getState().drafts["draft-session"]?.text).toBe(text);
   await waitFor(() => expect(view.container.querySelector(".cm-content")?.textContent).toBe(label));
   expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
@@ -171,6 +160,7 @@ it("已有会话只展示有内容的资源入口，切回草稿后不保留会�
   });
   expect(view.getByRole("menuitem", { name: "Artifacts" })).toBeTruthy();
   expect(view.queryByRole("menuitem", { name: "Plans" })).toBeNull();
+  expect(view.getAllByRole("menuitem")).toHaveLength(7);
   fireEvent.click(history);
   await waitFor(() => expect(useComposer.getState().drafts.ses_a?.text).toBe("history://"));
   view.rerender(
@@ -181,8 +171,8 @@ it("已有会话只展示有内容的资源入口，切回草稿后不保留会�
   vi.mocked(rpc.call).mockClear();
   open();
   await view.findByRole("menuitem", { name: "Browse server…" });
-  expect(view.getAllByRole("menuitem")).toHaveLength(7);
-  expect(view.getAllByRole("separator")).toHaveLength(2);
+  expect(view.getAllByRole("menuitem")).toHaveLength(5);
+  expect(view.getAllByRole("separator")).toHaveLength(1);
   expect(rpc.call).not.toHaveBeenCalledWith("resource/complete", expect.anything());
 });
 
@@ -203,7 +193,6 @@ it("草稿加号菜单允许选择 Skills，切换目录后补全丢弃旧结果
     expect(rpc.call).toHaveBeenCalledWith("resource/complete", {
       cwd: "/other",
       prefix: "skill://",
-      kind: undefined,
     }),
   );
   await waitFor(() => expect(view.queryByRole("option", { name: "better-moc" })).toBeNull());

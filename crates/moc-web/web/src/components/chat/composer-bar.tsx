@@ -112,7 +112,7 @@ import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
 import { resolveAsk, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
-import { AddContextMenu, type AttachKind } from "./add-context-menu";
+import { AddContextMenu } from "./add-context-menu";
 import { AskTray } from "./ask-panel";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
@@ -297,12 +297,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const chipAnchorRef = useRef<HTMLElement | null>(null);
   const [resources, setResources] = useState<{
     prefix: string;
-    kind?: AttachKind;
     items: ResourceCandidate[];
     scope: string;
   }>({ prefix: "", scope: "", items: [] });
-  /** 「+」菜单插入的 `@` 带类型过滤；只对插入位置上的那个 token 生效。 */
-  const [attach, setAttach] = useState<{ start: number; kind: AttachKind } | null>(null);
   const plugins = useTranscript((state) => state.bySession[sessionId]?.plugins);
 
   const info = useTranscript((state) => state.bySession[sessionId]?.info);
@@ -397,10 +394,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const token = useMemo(() => resourceToken(text, cursor), [text, cursor]);
   const tokenPrefix = token?.prefix ?? "";
   const resourceScope = isDraft ? `cwd:${effectiveCwd ?? ""}` : `session:${sessionId}`;
-  const attachKind =
-    attach && token?.start === attach.start && tokenPrefix.startsWith("@")
-      ? attach.kind
-      : undefined;
   // 插件清单由 refreshSideData 在会话打开时统一拉取；这里只做投影。
   const pluginCommands = useMemo(() => pluginSlashCommands(plugins), [plugins]);
   const commands = useMemo(() => {
@@ -563,7 +556,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话或 Ask 题目草稿时复位编辑器瞬态状态
   useEffect(() => {
     setChipEditorOpen(false);
-    setAttach(null);
     setDismissedAt(null);
     setMissingParamError(false);
     setTypingAt(null);
@@ -585,14 +577,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         .call<{ candidates: ResourceCandidate[] }>("resource/complete", {
           ...(isDraft ? { cwd: effectiveCwd } : { session_id: sessionId }),
           prefix: tokenPrefix,
-          kind: attachKind,
         })
         .then(
           (result) =>
             alive &&
             setResources({
               prefix: tokenPrefix,
-              kind: attachKind,
               scope: resourceScope,
               items: result.candidates,
             }),
@@ -602,7 +592,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             alive &&
             setResources({
               prefix: tokenPrefix,
-              kind: attachKind,
               scope: resourceScope,
               items: [],
             }),
@@ -612,13 +601,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [isDraft, sessionId, effectiveCwd, resourceScope, tokenPrefix, attachKind]);
+  }, [isDraft, sessionId, effectiveCwd, resourceScope, tokenPrefix]);
 
   const resourceItems =
-    token &&
-    resources.scope === resourceScope &&
-    resources.prefix === tokenPrefix &&
-    resources.kind === attachKind
+    token && resources.scope === resourceScope && resources.prefix === tokenPrefix
       ? resources.items
       : EMPTY_RESOURCES;
   const activeResourceSuggestions = useMemo(
@@ -857,7 +843,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   };
 
   /** 「+」菜单：在光标处插入补全前缀，前后补空白使其成为独立 token；`/` 只在空输入框里插入。 */
-  const insertTrigger = (prefix: string, kind?: AttachKind) => {
+  const insertTrigger = (prefix: string) => {
     if (prefix === "/") {
       setText("/", 1);
       return;
@@ -865,11 +851,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const at = Math.min(cursor, text.length);
     const before = at > 0 && !/\s/.test(text[at - 1]) ? " " : "";
     const after = at < text.length && !/\s/.test(text[at]) ? " " : "";
-    const start = at + before.length;
-    setAttach(kind ? { start, kind } : null);
     setText(
       `${text.slice(0, at)}${before}${prefix}${after}${text.slice(at)}`,
-      start + prefix.length,
+      at + before.length + prefix.length,
     );
   };
 
@@ -1671,7 +1655,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const plan = PLAN_PREFIX.exec(value);
       if (plan && consumePlan(value.slice(plan[0].length))) return;
     }
-    if (attach && value[attach.start] !== "@") setAttach(null);
     setText(value);
     setCursor(caret);
     setTypingAt((prev) => (typed || (deleted && prev !== null) ? caret : null));
@@ -2170,7 +2153,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 disabled={reading}
                 canCommand={!askExpanded && !text.trim() && !attached}
                 hideCommands={askExpanded}
-                canWorkspace={!bashMode && (!isDraft || Boolean(effectiveCwd))}
+                canSkill={!bashMode && (!isDraft || Boolean(effectiveCwd))}
                 onUpload={() => fileInputRef.current?.click()}
                 onBrowseServer={browseServer}
                 onDrawSketch={openDrawSketch}

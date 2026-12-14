@@ -1,9 +1,7 @@
-// 「+」菜单：附件、工作区路径、命令与技能、已有会话资源。引用统一复用输入框补全。
+// 「+」菜单：附件、命令与技能、已有会话资源。引用统一复用输入框补全。
 import {
   BookOpenIcon,
   ClipboardListIcon,
-  FileTextIcon,
-  FolderIcon,
   HistoryIcon,
   PackageIcon,
   PenToolIcon,
@@ -29,8 +27,6 @@ import { rpc } from "@/protocol/client";
 import type { ResourceCompleteResult } from "@/protocol/types";
 import { CHIP } from "./composer-parts";
 
-export type AttachKind = "file" | "dir";
-
 const SESSION_ITEMS = [
   { label: "ac.plans", icon: <ClipboardListIcon />, prefix: "local://" },
   { label: "ac.history", icon: <HistoryIcon />, prefix: "history://" },
@@ -41,7 +37,7 @@ export function AddContextMenu({
   disabled,
   canCommand,
   hideCommands = false,
-  canWorkspace,
+  canSkill,
   sessionId,
   onUpload,
   onBrowseServer,
@@ -54,8 +50,8 @@ export function AddContextMenu({
   canCommand: boolean;
   /** Ask 补充输入模式下屏蔽斜杠命令，直接隐藏 Commands 项。 */
   hideCommands?: boolean;
-  /** 草稿选定工作目录后即可补全路径和技能。 */
-  canWorkspace: boolean;
+  /** 草稿选定工作目录后即可补全技能。 */
+  canSkill: boolean;
   /** 草稿不查询或展示会话资源。 */
   sessionId?: string;
   /** 浏览器文件框：选前端本地文件，上传到会话目录。 */
@@ -64,7 +60,7 @@ export function AddContextMenu({
   onBrowseServer: () => void;
   /** 打开矢量草图画板：绘制完成后附到输入框。 */
   onDrawSketch?: () => void;
-  onInsert: (prefix: string, kind?: AttachKind) => void;
+  onInsert: (prefix: string) => void;
   /** 菜单关闭后把焦点还给输入框，插入前缀后可直接接着打字。 */
   onClose: () => void;
 }) {
@@ -74,7 +70,7 @@ export function AddContextMenu({
   const defer = (action: () => void) => () => {
     pending.current = action;
   };
-  const insert = (prefix: string, kind?: AttachKind) => defer(() => onInsert(prefix, kind));
+  const insert = (prefix: string) => defer(() => onInsert(prefix));
 
   const [sessionItems, setSessionItems] = useState<readonly (typeof SESSION_ITEMS)[number][]>([]);
   const request = useRef(0);
@@ -142,19 +138,6 @@ export function AddContextMenu({
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem disabled={!canWorkspace} onSelect={insert("@", "file")}>
-            <FileTextIcon />
-            {t("ac.files")}
-            <DropdownMenuShortcut aria-hidden>@</DropdownMenuShortcut>
-          </DropdownMenuItem>
-          <DropdownMenuItem disabled={!canWorkspace} onSelect={insert("@", "dir")}>
-            <FolderIcon />
-            {t("ac.folders")}
-            <DropdownMenuShortcut aria-hidden>@</DropdownMenuShortcut>
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
           {!hideCommands && (
             <DropdownMenuItem disabled={!canCommand} onSelect={insert("/")}>
               <SquareSlashIcon />
@@ -162,7 +145,7 @@ export function AddContextMenu({
               <DropdownMenuShortcut aria-hidden>/</DropdownMenuShortcut>
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem disabled={!canWorkspace} onSelect={insert("skill://")}>
+          <DropdownMenuItem disabled={!canSkill} onSelect={insert("skill://")}>
             <BookOpenIcon />
             {t("ac.skills")}
             <DropdownMenuShortcut aria-hidden>$</DropdownMenuShortcut>
