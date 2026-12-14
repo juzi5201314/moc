@@ -659,16 +659,18 @@ pub async fn plan_diff(
     let old_lines: Vec<&str> = previous.markdown.lines().collect();
     let new_lines: Vec<&str> = plan.markdown.lines().collect();
     let (hunks, truncated) = build_hunks(&old_lines, &new_lines);
+    let mut diff = ToolDiff {
+        files: vec![ToolFileDiff {
+            path: plan.path.clone(),
+            hunks,
+        }],
+        truncated,
+    };
+    diff.clamp_default();
     Ok(SessionPlanDiffResult {
         plan_id: plan.plan_id.clone(),
         previous_plan_id: plan.previous_plan_id.clone(),
-        diff: ToolDiff {
-            files: vec![ToolFileDiff {
-                path: plan.path.clone(),
-                hunks,
-            }],
-            truncated,
-        },
+        diff,
     })
 }
 

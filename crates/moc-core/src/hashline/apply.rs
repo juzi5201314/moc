@@ -466,15 +466,17 @@ pub fn plan_edit(
     } else {
         None
     };
+    let mut diff = ToolDiff {
+        files,
+        truncated: false,
+    };
+    diff.clamp_default();
     Ok(EditPlan {
         path: source_path,
         snapshot: source_snapshot,
         lines: source_lines,
         output,
-        diff: ToolDiff {
-            files,
-            truncated: false,
-        },
+        diff,
         served: source_served,
         no_changes: false,
         target,

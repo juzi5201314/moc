@@ -275,13 +275,15 @@ fn build_write_diff(path: &Path, old: Option<&[u8]>, content: &str) -> Option<To
     if hunks.is_empty() {
         return None;
     }
-    Some(ToolDiff {
+    let mut diff = ToolDiff {
         files: vec![ToolFileDiff {
             path: path.display().to_string(),
             hunks,
         }],
         truncated,
-    })
+    };
+    diff.clamp_default();
+    Some(diff)
 }
 
 fn check_content_size(content: &str, max_file_bytes: u64) -> Result<(), ToolError> {

@@ -88,35 +88,109 @@ pub enum DiffLineKind {
 /// 文件有几千行就被误判为截断。
 pub const DIFF_MAX_LINES: usize = 2000;
 
+/// 单个 `ToolDiff` 内所有行正文的总字节上限，防止超长 JSONL/压缩文本把日志与前端内存撑爆。
+pub const DIFF_MAX_BYTES: usize = 256 * 1024;
+
+/// 单个 `DiffLine` 正文的字节上限，超长单行按 UTF-8 字符边界截断并附加 `…`。
+pub const DIFF_MAX_LINE_BYTES: usize = 4 * 1024;
+
 /// hunk 上下文行数：每个方向 3 行。
 pub const DIFF_CONTEXT_LINES: usize = 3;
 
 /// 两个变更区间相距 ≤ 该值（上下文行数 ×2）时合并为一个 hunk。
 const DIFF_MERGE_GAP_LINES: usize = DIFF_CONTEXT_LINES * 2;
 
+/// 按字节上限裁剪单行正文并附加 `…`；保证结果落在合法 UTF-8 字符边界。
+fn truncate_diff_line(text: &mut String, max_bytes: usize) -> bool {
+    if text.len() <= max_bytes {
+        return false;
+    }
+    const ELLIPSIS: &str = "…";
+    let mut end = max_bytes.saturating_sub(ELLIPSIS.len()).min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    if max_bytes >= ELLIPSIS.len() {
+        text.push_str(ELLIPSIS);
+    }
+    true
+}
+
+impl ToolDiff {
+    /// 将单行正文与整份 diff 的行正文总字节限制在展示预算内，超限时截断尾部并置 `truncated`。
+    pub fn clamp_bytes(&mut self, max_bytes: usize, max_line_bytes: usize) {
+        let mut used = 0usize;
+        let mut stopped = false;
+        self.files.retain_mut(|file| {
+            if stopped {
+                self.truncated = true;
+                return false;
+            }
+            file.hunks.retain_mut(|hunk| {
+                if stopped {
+                    self.truncated = true;
+                    return false;
+                }
+                let mut kept = 0usize;
+                for line in &mut hunk.lines {
+                    let cap = max_line_bytes.min(max_bytes);
+                    if truncate_diff_line(&mut line.text, cap) {
+                        self.truncated = true;
+                    }
+                    let next = used.saturating_add(line.text.len());
+                    if next > max_bytes && used > 0 {
+                        stopped = true;
+                        self.truncated = true;
+                        break;
+                    }
+                    used = next;
+                    kept += 1;
+                }
+                if kept < hunk.lines.len() {
+                    hunk.lines.truncate(kept);
+                }
+                !hunk.lines.is_empty()
+            });
+            !file.hunks.is_empty()
+        });
+    }
+
+    /// 按默认展示预算（[`DIFF_MAX_BYTES`] / [`DIFF_MAX_LINE_BYTES`]）裁剪 diff。
+    pub fn clamp_default(&mut self) {
+        self.clamp_bytes(DIFF_MAX_BYTES, DIFF_MAX_LINE_BYTES);
+    }
+}
+
 /// 由「旧文件行」与「新文件行」构造单文件 [`ToolDiff`]。
 ///
 /// 这是 core 侧 `edit` / `write` 共用的唯一入口：输入是两份完整行序列
 /// （不含行尾换行），输出是带上下文与行号的 hunk 序列；总行数超过
-/// [`DIFF_MAX_LINES`] 时只对前缀对齐并置 `truncated`。
+/// [`DIFF_MAX_LINES`] 或字节超出 [`DIFF_MAX_BYTES`] 时截断并置 `truncated`。
 pub fn build_tool_diff(
     path: impl Into<String>,
     old_lines: &[&str],
     new_lines: &[&str],
 ) -> ToolDiff {
     let (hunks, truncated) = build_hunks(old_lines, new_lines);
-    ToolDiff {
+    let mut diff = ToolDiff {
         files: vec![ToolFileDiff {
             path: path.into(),
             hunks,
         }],
         truncated,
+    };
+    if !diff.files[0].hunks.is_empty() {
+        diff.clamp_default();
     }
+    diff
 }
 
 /// 组装多文件 [`ToolDiff`]（`edit` + `move` 双文件场景）。
 pub fn build_tool_diff_files(files: Vec<ToolFileDiff>, truncated: bool) -> ToolDiff {
-    ToolDiff { files, truncated }
+    let mut diff = ToolDiff { files, truncated };
+    diff.clamp_default();
+    diff
 }
 
 /// 对两份行序列做 LCS 对齐，产出带行号的 hunk 序列与整体截断标志。
@@ -678,5 +752,31 @@ mod tests {
             .find(|line| line.kind == DiffLineKind::Equal && line.old_no == Some(8))
             .expect("第 8 行是尾部上下文");
         assert_eq!(trailing.new_no, Some(6), "删除两行后新行号前移 2");
+    }
+
+    #[test]
+    fn clamp_bytes_truncates_oversized_lines_and_total_payload() {
+        let long_lines: Vec<String> = (0..10)
+            .map(|i| format!("{i}:{}", "中".repeat(500)))
+            .collect();
+        let refs: Vec<&str> = long_lines.iter().map(String::as_str).collect();
+        let mut diff = build_tool_diff("/tmp/jsonl.log", &[], &refs);
+        assert!(!diff.truncated);
+        diff.clamp_bytes(300, 120);
+        assert!(diff.truncated);
+        let lines: Vec<&DiffLine> = diff
+            .files
+            .iter()
+            .flat_map(|f| &f.hunks)
+            .flat_map(|h| &h.lines)
+            .collect();
+        assert!(!lines.is_empty() && lines.len() < 10);
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.text.len() <= 120 && l.text.ends_with('…'))
+        );
+        let total: usize = lines.iter().map(|l| l.text.len()).sum();
+        assert!(total <= 300, "total={total}");
     }
 }
