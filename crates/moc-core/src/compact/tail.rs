@@ -1,6 +1,11 @@
 //! 选择压缩后保留的连续历史；不拆开一次工具调用与其返回结果。
 
-use moc_llm::{Message, Role};
+use std::sync::Arc;
+
+use moc_llm::{ContentPart, Message, Role, ToolCall};
+
+use super::{archive, input, replay};
+use crate::session::state::SessionState;
 
 pub(super) fn retained_start(history: &[Message], budget: u64) -> usize {
     let costs: Vec<u64> = history.iter().map(super::message_tokens).collect();
@@ -49,6 +54,72 @@ pub(super) fn retained_start_with_costs(history: &[Message], costs: &[u64], budg
     } else {
         start
     }
+}
+
+/// 在原始预算选出的尾部中折叠已落盘的大正文，不用腾出的额度回填更旧的批量数据。
+/// 读取后紧接的写入可能是在转换或核对数据；保留两侧，即使输入输出路径不同。
+/// 只在生成或重放完整检查点时构造稀疏替换表，后续每轮不再解析写入参数。
+pub(crate) fn projected_writes(state: &SessionState) -> Arc<[(usize, Message)]> {
+    if !matches!(&state.summary, Some((method, _)) if method == "soft")
+        || !state
+            .summary_reminder
+            .as_deref()
+            .is_some_and(|s| s.contains(archive::INDEX_URI))
+    {
+        return Arc::default();
+    }
+    let mut projected = Vec::new();
+    let mut after_read = false;
+    let mut pending = std::collections::HashSet::new();
+    for (index, entry) in replay::context_entries(state, state.context_start..state.compact_end) {
+        let message = &entry.message;
+        if matches!(message.role, Role::Custom | Role::Tool) {
+            continue;
+        }
+        let paired = std::mem::take(&mut after_read);
+        if message.role != Role::Assistant || message.content.tool_call_ids().next().is_none() {
+            continue;
+        }
+        message.content.with_parts(|parts| {
+            after_read = parts.iter().any(|p| {
+                matches!(p, ContentPart::ToolCall(c) if c.name == "read")
+            });
+            let large_write = |part: &ContentPart| {
+                matches!(part, ContentPart::ToolCall(c) if c.name == "write" && c.arguments.len() > 1024)
+            };
+            if paired || after_read || !parts.iter().any(large_write) {
+                return;
+            }
+            // 只认本组成功的回执，不能跨组复用同名调用 ID，也不能修改在途组。
+            pending.clear();
+            pending.extend(message.content.tool_call_ids());
+            for (_, result) in replay::context_entries(state, index + 1..state.compact_end)
+                .take_while(|(_, e)| matches!(e.message.role, Role::Tool | Role::Custom))
+            {
+                for (id, status) in replay::tool_outcomes(result) {
+                    if status == moc_protocol::ToolStatus::Completed {
+                        pending.remove(id);
+                    }
+                }
+            }
+            if !pending.is_empty() {
+                return;
+            }
+            let content = replay::project_parts(parts, |part| {
+                let ContentPart::ToolCall(call) = part else { return None };
+                if call.name != "write" {
+                    return None;
+                }
+                let args = input::omit_body(call, archive::INDEX_URI, &entry.id)?;
+                Some(ContentPart::ToolCall(ToolCall::new(&call.id, &call.name, args)))
+            });
+            if let Some(content) = content {
+                projected.push((index, Message { role: Role::Assistant, content }));
+            }
+        });
+    }
+    debug_assert!(projected.windows(2).all(|w| w[0].0 < w[1].0));
+    projected.into()
 }
 
 #[cfg(test)]

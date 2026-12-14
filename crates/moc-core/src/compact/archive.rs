@@ -19,7 +19,7 @@ use super::replay::visible_history_start;
 const MAX_SEGMENT_BYTES: usize = 5 * 1024 * 1024;
 pub(super) const INDEX_URI: &str = "history://compaction/INDEX.md";
 const TABLE: &str = "## Message locations\n\n\
-Search for an entry ID. Read the listed segments in order from the indicated line. \
+Search for an entry ID or the call ID of a pruned tool result. Read the listed segments in order from the indicated line. \
 Join consecutive parts without a separator. Images are omitted.\n\n\
 | Entry ID | Segment | Timestamp (ms) | Line | End byte |\n";
 const ROW_MARKER: &str = "|---|---|---:|---:|---:|\n";
@@ -70,7 +70,10 @@ fn indexed_entries<'a>(
             )));
         }
         archived.insert((
-            id.trim_matches('`'),
+            // 旧索引只有条目 ID；回执的调用 ID 仅用于查找，不参与去重。
+            id.split_once(" for ")
+                .map_or(id, |(entry, _)| entry)
+                .trim_matches('`'),
             timestamp.parse().map_err(io::Error::other)?,
         ));
     }
@@ -148,6 +151,13 @@ fn write_indexed(
             let Some(message) = entry.context_message() else {
                 continue;
             };
+            let mut key = format!("`{}`", entry.id);
+            for call in message.content.tool_result_ids() {
+                // 调用 ID 来自上游，不能让分隔符和换行破坏下一次读取索引。
+                key.push_str(" for `");
+                key.push_str(&call.replace(['|', '`', '\n', '\r'], "_"));
+                key.push('`');
+            }
             let block = message_block(entry, message)?;
             let mut rest = block.as_str();
             while !rest.is_empty() {
@@ -168,8 +178,7 @@ fn write_indexed(
                 segment.extend_from_slice(part.as_bytes());
                 writeln!(
                     rows,
-                    "| `{}` | segment-{number:04}.md | {} | {line} | {} |",
-                    entry.id,
+                    "| {key} | segment-{number:04}.md | {} | {line} | {} |",
                     entry.at_ms,
                     segment.len()
                 )?;

@@ -13,6 +13,7 @@
 use std::collections::HashSet;
 
 use moc_llm::{ContentPart, Message, Role};
+use tracing::Instrument;
 
 use super::input::SummaryView;
 use super::replay::visible_history_start;
@@ -26,7 +27,7 @@ use super::{CompactionBudget, record_compaction};
 // 摘要请求也是模型可见文本，按 `system_prompt` 模块的提示词编写规范编写。
 const SUMMARY_SYSTEM: &str = "You are compressing an agent conversation into a handoff checkpoint. Output only the checkpoint in concise engineering English; no tool calls or meta-commentary.";
 const SUMMARY_CONTRACT: &str = "\
-Successor receives this checkpoint, the latest user request, and a bounded recent suffix. Use history://compaction/INDEX.md to locate archived text. Do not copy host-generated archive links or runtime snapshots into the checkpoint.
+Successor receives this checkpoint, the latest user request, and a bounded recent suffix. Use history://compaction/INDEX.md to locate archived text. Do not copy host-generated archive links, <tool-events> blocks or runtime snapshots into the checkpoint.
 - Write Primary Request and Intent in the past tense: what was requested, not what is still owed. Use the END of the conversation, including retained replies and receipts, to reconcile all sections. Record each fact once. Omit repeated logs and patches.
 - Distinguish acknowledgement, work in progress and final delivery. Stop ends a reply, not necessarily the task. Put outstanding action only in Next Step. If none, write None. Never reopen completed requests.
 - A command is an attempt, not a result. Match returns and terminal notices by call/job ID. Preserve short outcome identifiers, exit codes and verification scope. Do not wait for finished jobs or repeat completed side effects. Unknown is not failed.
@@ -123,13 +124,16 @@ pub(crate) async fn compact(
         &history_tokens,
         config.compaction.keep_recent_tokens as u64,
     );
-    let retained: u64 = history_tokens[start..].iter().copied().sum();
-    let previous_summary = state.summary.as_ref().map(|(_, summary)| summary.as_str());
+    let raw_tail_tokens: u64 = history_tokens[start..].iter().copied().sum();
+    let previous_summary = state
+        .summary
+        .as_ref()
+        .map(|(_, summary)| digest::Evidence::without_events(summary));
     // 审批执行（ExecuteCompacted）时计划仍是 Submitted，必须用显式传入的 markdown；
     // 它优先于任何旧的 Approved 计划。
     let plan = plan.or_else(|| digest::approved_plan(state));
     let jobs = inner.runtime(&state.session.id).await.jobs.background();
-    let evidence = digest::Evidence::collect(state);
+    let evidence = digest::Evidence::for_checkpoint(state, counter);
     let session_digest = evidence.prompt_digest(state, &jobs);
     // 被否决的方案和计划步号决定「压缩后还能不能接着做」：它们不属于锚点
     // （方案名不是路径或数字，步号不是标识符），必须单独抽出来逐字校验。
@@ -177,8 +181,10 @@ pub(crate) async fn compact(
                 &prompt,
                 model.max_output_tokens.min(SUMMARY_MAX_OUTPUT_TOKENS),
             )
+            .instrument(tracing::info_span!("moc 摘要采样", session = %state.session.id, attempt))
             .await?;
         let mut cleaned = guard::unwrap_checkpoint(&raw);
+        cleaned.truncate(digest::Evidence::without_events(&cleaned).len());
         let mut verdict = guard::evaluate(&cleaned, &anchors, &required, SUMMARY_SECTIONS);
         if guard::complete_locations(&verdict, &anchors, &mut cleaned) {
             verdict = guard::Verdict::Ok;
@@ -250,39 +256,38 @@ pub(crate) async fn compact(
         }
     };
     evidence.append_pointers(&mut summary);
+    evidence.append_events(&mut summary);
     let kept_entry = visible().nth(start);
-    let kept_index = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
     let first_kept = kept_entry.map(|(_, entry)| entry.id.clone());
-    let pinned_tokens =
-        super::replay::pinned_user_request(state, kept_index, state.transcript.len())
-            .as_ref()
-            .map_or(0, |msg| counter.message_tokens(msg));
     let record = inner.sessions.get(&state.session.id).await?;
     let archive = super::archive::write(&record.paths, state).await?;
-    let reminder = super::checkpoint::snapshot(inner, state, "soft", archive).await?;
-    let tokens_after = fixed_tokens
-        .saturating_add(counter.count(&summary))
-        .saturating_add(
-            reminder
-                .as_ref()
-                .map_or(0, |text| counter.message_tokens(&Message::custom(text))),
-        )
-        .saturating_add(retained)
-        .saturating_add(pinned_tokens);
-    tracing::info!(session = %state.session.id, attempts, selected_attempt,
-        fallback = selected_attempt.is_none(), anchor_count = anchors.len(), required_count = required.len(),
-        retained_tokens = retained, pinned_user_tokens = pinned_tokens,
+    // 在同一回放路径计入摘要外壳、用户摘录、活动计划、运行时提醒和工具投影。
+    // 完整摘要会作废上游锚点，因此这里直接取本地计数，不沿用压缩前的校准值。
+    let mut snapshot = state.clone();
+    snapshot.context_start = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
+    snapshot.compact_end = state.transcript.len();
+    snapshot.summary = Some(("soft".to_owned(), summary));
+    snapshot.summary_reminder = super::checkpoint::snapshot(inner, state, "soft", archive).await?;
+    snapshot.projected_writes = super::tail::projected_writes(&snapshot);
+    let replayed = super::replay::model_messages(&snapshot, None, Some(model));
+    let tokens_after = fixed_tokens.saturating_add(super::cached_messages_tokens_with(
+        &snapshot, &replayed, counter,
+    ));
+    tracing::info!(session = %state.session.id, attempts, selected_attempt, requests = view.requests,
+        repairs = attempts - 1, fallback = selected_attempt.is_none(), anchor_count = anchors.len(), required_count = required.len(),
+        raw_tail_tokens, folded_writes = snapshot.projected_writes.len(), tokens_after,
         input_messages = messages.len(), input_stage = ?view.stage, omitted_prompts = view.omitted,
         "摘要检查点已选定");
+    let (method, summary) = snapshot.summary.expect("上面已构造摘要回放视图");
     record_compaction(
         inner,
         &state.session.id,
         super::Checkpoint {
             started_at: budget.started_at,
-            method: "soft".to_owned(),
+            method,
             model: Some(model.selector.clone()),
             summary,
-            reminder,
+            reminder: snapshot.summary_reminder,
             first_kept_id: first_kept,
             tokens_before,
             tokens_after,

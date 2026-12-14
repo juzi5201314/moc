@@ -15,7 +15,7 @@ pub mod replay;
 pub(crate) mod sample;
 pub mod shake;
 pub mod soft;
-mod tail;
+pub(crate) mod tail;
 
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use moc_llm::{ContentPart, Message, ToolDef};
@@ -251,6 +251,13 @@ pub(crate) fn cached_message_tokens_vec(
                 entry_tokens_for(state, start + offset, counter),
             )
         })
+        .chain(state.projected_writes.iter().map(|(index, message)| {
+            let entry = &state.transcript[*index];
+            (
+                message.content.storage_id(),
+                counter.entry_message_tokens(message, entry.response.as_ref()),
+            )
+        }))
         .collect();
     messages
         .iter()

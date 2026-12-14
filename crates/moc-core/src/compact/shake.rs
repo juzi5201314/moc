@@ -1,4 +1,4 @@
-//! shake 压缩：保护窗口之外的工具结果只保留开头结尾，调用配对和原始日志地址不变。
+//! 按工具输出距离、回执价值与连续读取消耗裁剪；不拆调用配对，归档保留原文。
 
 use super::{CompactionBudget, TokenCounter, record_compaction};
 use crate::session::entries::Entry;
@@ -150,30 +150,47 @@ fn prune(
     counter: TokenCounter,
     anchor_rel_end: usize,
 ) -> PruneOutcome {
-    // read 按完整分页参数判重；ask 的答复是用户亲手做的决定，短小但丢了无法回查，永不裁剪。
-    let mut reads: HashMap<String, ReadArgs> = HashMap::new();
-    let mut asks: HashSet<String> = HashSet::new();
-    for call in entries
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Message { message, .. } => Some(message),
-            _ => None,
-        })
-        .flat_map(|message| message.tool_calls())
-    {
-        match call.name.as_str() {
-            "read" if config.shake.supersede_reads => {
-                if let Ok(args) = serde_json::from_str(&call.arguments) {
-                    reads.insert(call.id.clone(), args);
+    // 按完整分页参数判重。只索引有特殊保留规则的调用，不复制脚本和写入正文。
+    let mut reads = HashMap::<String, ReadArgs>::new();
+    let mut asks = HashSet::new();
+    let mut operations = HashSet::new();
+    for entry in entries.iter() {
+        let Entry::Message { message, .. } = entry else {
+            continue;
+        };
+        if message.content.tool_call_ids().next().is_none() {
+            continue;
+        }
+        message.content.with_parts(|parts| {
+            for part in parts {
+                let ContentPart::ToolCall(call) = part else {
+                    continue;
+                };
+                match call.name.as_str() {
+                    "read" => {
+                        if let Ok(args) = serde_json::from_str(&call.arguments) {
+                            reads.insert(call.id.clone(), args);
+                        }
+                    }
+                    "ask" => {
+                        asks.insert(call.id.clone());
+                    }
+                    "bash" | "job" | "execute" | "edit" | "write" | "move" => {
+                        operations.insert(call.id.clone());
+                    }
+                    _ => {}
                 }
             }
-            "ask" => {
-                asks.insert(call.id.clone());
-            }
-            _ => {}
-        }
+        });
     }
     let mut seen_reads = HashSet::new();
+    // 硬清理区额外保留至多 1k 短证据。失败、操作回执与小文件分池，成功输出不能挤占失败额度。
+    // 显式设为 0 时仍然硬清空；ask 是用户本人给出的决定，始终不占此预算。
+    let budget = u64::from(config.shake.hard_clear_tool_tokens).min(1024);
+    let mut errors = budget / 4;
+    let mut receipts = (budget - errors) / 2;
+    let mut observations = receipts;
+    let mut read_run = 0u64;
     // 保护窗口与硬清理窗口均只按工具输出自身的 token 距离计算，与用户消息数无关，
     // 避免单条 prompt 驱动的长工具链永远无法触发本地裁剪。
     let mut recent_tool_tokens = 0u64;
@@ -189,52 +206,98 @@ fn prune(
             continue;
         };
         if message.role != Role::Tool {
+            if message.role == Role::User
+                || (message.role == Role::Assistant
+                    && message.content.tool_call_ids().next().is_none())
+            {
+                read_run = 0;
+            }
             continue;
         }
         let cost = counter.message_tokens(message);
         let protected = recent_tool_tokens < u64::from(config.protect_recent_tool_tokens);
         let hard_clear = recent_tool_tokens >= u64::from(config.shake.hard_clear_tool_tokens);
         recent_tool_tokens = recent_tool_tokens.saturating_add(cost);
-        let mut entry_changed = false;
-        for part in &mut message.content {
-            let ContentPart::ToolResult(result) = part else {
-                continue;
-            };
-            if asks.contains(&result.tool_call_id) {
-                continue;
-            }
-            let superseded = !result.is_error
-                && reads
-                    .get(&result.tool_call_id)
-                    .is_some_and(|args| !seen_reads.insert(args));
-            if protected {
-                continue;
-            }
-            let replacement = if superseded {
-                Some("[superseded by a later read]".to_owned())
-            } else if hard_clear {
-                Some("[tool output pruned]".to_owned())
-            } else if result.content.chars().count() > config.shake.soft_trim_chars {
-                Some(match artifact_path(&result.content) {
-                    Some(path) => trim_text(
-                        &result.content,
-                        config.shake.head_chars,
-                        config.shake.tail_chars,
-                        path,
-                    ),
-                    None => "[tool output pruned]".to_owned(),
+        let projected = message.content.with_parts(|parts| {
+            super::replay::project_parts(parts, |part| {
+                let ContentPart::ToolResult(result) = part else {
+                    return None;
+                };
+                let id = &result.tool_call_id;
+                let read = reads.get(id);
+                let superseded = config.shake.supersede_reads
+                    && !result.is_error
+                    && read.is_some_and(|args| !seen_reads.insert(args));
+                let long = || {
+                    result
+                        .content
+                        .chars()
+                        .nth(config.shake.soft_trim_chars)
+                        .is_some()
+                };
+                // 连续大段读取只完整保护最近约 4k（含越界整条）。写入、失败、短结果、
+                // 多模态或混合回执会切断连续区间，不把一次读改循环当成批量日志。
+                let bulk = protected
+                    && read.is_some()
+                    && !result.is_error
+                    && parts.len() == 1
+                    && result.images.is_empty()
+                    && long();
+                let trim_bulk = bulk && read_run >= 4096;
+                read_run = if bulk {
+                    read_run.saturating_add(cost)
+                } else {
+                    0
+                };
+                if (protected && !trim_bulk) || asks.contains(id) || is_pruned(&result.content) {
+                    return None;
+                }
+                if hard_clear && !superseded && cost <= 256 {
+                    let pool = if result.is_error {
+                        Some(&mut errors)
+                    } else if operations.contains(id) {
+                        Some(&mut receipts)
+                    } else if read.is_some() {
+                        Some(&mut observations)
+                    } else {
+                        None
+                    };
+                    if let Some(left) = pool
+                        && *left >= cost
+                    {
+                        *left -= cost;
+                        return None;
+                    }
+                }
+                let content = if superseded {
+                    "[superseded by a later read]".to_owned()
+                } else if hard_clear {
+                    "[tool output pruned]".to_owned()
+                } else if trim_bulk || long() {
+                    match artifact_path(&result.content) {
+                        Some(path) => trim_text(
+                            &result.content,
+                            config.shake.head_chars,
+                            config.shake.tail_chars,
+                            path,
+                        ),
+                        None => "[tool output pruned]".to_owned(),
+                    }
+                } else {
+                    return None;
+                };
+                (content != result.content).then(|| {
+                    ContentPart::ToolResult(moc_llm::ToolResult {
+                        tool_call_id: id.clone(),
+                        content,
+                        is_error: result.is_error,
+                        images: result.images.clone(),
+                    })
                 })
-            } else {
-                None
-            };
-            if let Some(replacement) = replacement
-                && replacement != result.content
-            {
-                result.content = replacement;
-                entry_changed = true;
-            }
-        }
-        if entry_changed {
+            })
+        });
+        if let Some(content) = projected {
+            message.content = content;
             changed = true;
             if rel_idx < anchor_rel_end {
                 let after = counter.message_tokens(message);
@@ -247,6 +310,13 @@ fn prune(
         changed,
         freed_before_anchor,
     }
+}
+
+pub(super) fn is_pruned(text: &str) -> bool {
+    matches!(
+        text,
+        "[tool output pruned]" | "[superseded by a later read]"
+    )
 }
 
 fn artifact_path(text: &str) -> Option<&str> {

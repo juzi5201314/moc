@@ -165,6 +165,59 @@ pub(super) fn context_entries(
     })
 }
 
+/// 优先使用宿主终态；旧日志没有执行元数据时才按结果中的错误标记判断。
+/// 调用 ID 来自正文索引，临时解码的归档内容不会被借用到外面。
+pub(super) fn tool_outcomes(
+    entry: &moc_protocol::TranscriptEntry,
+) -> impl Iterator<Item = (&str, moc_protocol::ToolStatus)> {
+    use moc_protocol::ToolStatus;
+    let tool = entry
+        .tool
+        .as_ref()
+        .map(|t| (t.tool_call_id.as_str(), t.status));
+    let legacy = entry
+        .message
+        .content
+        .tool_result_ids()
+        .filter(move |_| tool.is_none() && entry.message.role == Role::Tool)
+        .map(move |id| {
+            let error =
+                entry.message.content.with_parts(|parts| {
+                    parts.iter().any(|part| matches!(part,
+                    moc_llm::ContentPart::ToolResult(r) if r.tool_call_id == id && r.is_error
+                ))
+                });
+            let status = if error {
+                ToolStatus::Error
+            } else {
+                ToolStatus::Completed
+            };
+            (id, status)
+        });
+    tool.into_iter().chain(legacy)
+}
+
+/// 没有替换时复用原消息；命中时只复制保留的片段，不克隆将要丢弃的长正文。
+pub(super) fn project_parts(
+    parts: &[moc_llm::ContentPart],
+    mut replace: impl FnMut(&moc_llm::ContentPart) -> Option<moc_llm::ContentPart>,
+) -> Option<moc_llm::MessageContent> {
+    let mut kept = Vec::new();
+    let mut start = 0;
+    for (i, part) in parts.iter().enumerate() {
+        if let Some(replacement) = replace(part) {
+            kept.extend_from_slice(&parts[start..i]);
+            kept.push(replacement);
+            start = i + 1;
+        }
+    }
+    if start == 0 {
+        return None;
+    }
+    kept.extend_from_slice(&parts[start..]);
+    Some(kept.into())
+}
+
 /// 从当前重置边界之后取真实用户消息；不把压缩摘要、计划注入或手动命令当成用户要求。
 pub(super) fn latest_user_request(state: &SessionState, end: usize) -> Option<(usize, &Message)> {
     context_entries(state, state.reset_start..end)
@@ -312,8 +365,13 @@ pub(crate) fn model_messages_traced(
     }
     messages.extend(synthetic);
     let start = visible_history_start(state);
+    let mut writes = state.projected_writes.iter().peekable();
     for (index, entry) in context_entries(state, start..state.transcript.len()) {
-        let message = entry.context_message().expect("已筛选模型可见的记录");
+        let message = if let Some((_, projected)) = writes.next_if(|(i, _)| *i == index) {
+            projected.clone()
+        } else {
+            entry.context_message().expect("已筛选模型可见的记录")
+        };
         let (message, stripped_reasoning) =
             if index < state.reasoning_start && message.role == Role::Assistant {
                 strip_reasoning(message)

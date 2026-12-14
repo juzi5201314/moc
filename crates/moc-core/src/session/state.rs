@@ -194,6 +194,8 @@ pub struct SessionState {
     /// 当前 checkpoint 的归档指引与运行时快照，独立于长期摘要。
     pub summary_reminder: Option<String>,
     pub first_kept_id: Option<String>,
+    /// 只供模型回放的精简调用，按 transcript 下标递增；原始消息与归档永不覆写。
+    pub(crate) projected_writes: Arc<[(usize, moc_llm::Message)]>,
     /// 与 transcript 索引同口径的上下文边界；回放/重写时重建。
     pub(crate) context_start: usize,
     pub(crate) reset_start: usize,
@@ -372,6 +374,7 @@ impl SessionState {
             summary_model: None,
             summary_reminder: None,
             first_kept_id: None,
+            projected_writes: Arc::default(),
             context_start: 0,
             reset_start: 0,
             reasoning_start: 0,
@@ -549,6 +552,10 @@ impl SessionState {
                     self.summary_reminder = snapshot;
                     self.summary = Some((method.clone(), body.to_owned()));
                 }
+                // 局部裁剪延用上次投影，不能顺带改写锚点之后的新调用。
+                if pruned_tokens.is_none() {
+                    self.projected_writes = crate::compact::tail::projected_writes(self);
+                }
             }
             Entry::ResetBoundary { .. } => {
                 self.has_reset = true;
@@ -561,6 +568,7 @@ impl SessionState {
                 self.summary_model = None;
                 self.summary_reminder = None;
                 self.first_kept_id = None;
+                self.projected_writes = Arc::default();
                 self.clm_context = None;
                 self.anchor = None;
                 // 历史被重置，旧提醒不再生效。

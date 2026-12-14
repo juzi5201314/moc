@@ -49,7 +49,7 @@ pub(crate) fn restore<'a>(
 pub(super) fn with_history(reminder: Option<String>, uri: Option<String>) -> Option<String> {
     let Some(uri) = uri else { return reminder };
     let mut text = format!(
-        "<compaction-history>Look up archived messages by entry ID in {uri}. Images are omitted.</compaction-history>"
+        "<compaction-history>Look up archived messages by entry ID or pruned results by call ID in {uri}. Images are omitted.</compaction-history>"
     );
     if let Some(reminder) = reminder {
         text.push_str("\n\n");

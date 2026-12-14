@@ -27,6 +27,8 @@ pub(super) struct SummaryView<'a> {
     pub messages: Cow<'a, [Message]>,
     pub stage: Stage,
     pub omitted: usize,
+    /// 容量换档也会发起新请求，与检查点质量修复分开计数。
+    pub requests: u32,
 }
 
 impl<'a> SummaryView<'a> {
@@ -35,6 +37,7 @@ impl<'a> SummaryView<'a> {
             messages: Cow::Borrowed(messages),
             stage: Stage::Full,
             omitted: 0,
+            requests: 0,
         }
     }
 
@@ -61,6 +64,7 @@ impl<'a> SummaryView<'a> {
             } else {
                 output.min(8192)
             };
+            self.requests += 1;
             match sampler
                 .sample(cancel, &self.messages, &prompt, Some(limit))
                 .await
@@ -146,6 +150,24 @@ impl<'a> SummaryView<'a> {
     }
 }
 
+/// 摘要容量降档与压后回放共用同一参数裁剪规则。只替换正文，保留调用 ID、目标和其他字段。
+pub(super) fn omit_body(call: &moc_llm::ToolCall, source: &str, entry: &str) -> Option<String> {
+    let field = match call.name.as_str() {
+        "write" => "content",
+        "execute" => "code",
+        _ => return None,
+    };
+    if call.arguments.len() <= 1024 {
+        return None;
+    }
+    let mut args = call.arguments_json().ok()?;
+    let body = args.get_mut(field)?;
+    if body.as_str()?.len() <= 1024 {
+        return None;
+    }
+    *body = format!("[omitted; {source} entry {entry}]").into();
+    Some(args.to_string())
+}
 /// 只折叠已成功的旧调用；包含失败子步骤的 execute、用户选择和最新工具组不在此档丢失。
 fn project_tools(messages: &[Message], state: &SessionState) -> Vec<Message> {
     let mut projected = messages.to_vec();
@@ -216,17 +238,8 @@ fn project_tools(messages: &[Message], state: &SessionState) -> Vec<Message> {
                     let Some(id) = ids.get(call.id.as_str()) else {
                         continue;
                     };
-                    let field = match call.name.as_str() {
-                        "write" => "content",
-                        "execute" => "code",
-                        _ => continue,
-                    };
-                    if let Ok(mut args) = call.arguments_json()
-                        && let Some(body) = args.get_mut(field)
-                        && body.as_str().is_some_and(|s| s.len() > 1024)
-                    {
-                        *body = format!("[omitted; history://transcript entry {id}]").into();
-                        call.arguments = args.to_string();
+                    if let Some(args) = omit_body(call, "history://transcript", id) {
+                        call.arguments = args;
                     }
                 }
                 ContentPart::ToolResult(result)

@@ -364,7 +364,7 @@ pub struct ShakeConfig {
     pub soft_trim_chars: usize,
     pub head_chars: usize,
     pub tail_chars: usize,
-    /// 工具输出距离末尾累计超过该 token 后直接硬清空内容（与用户消息数无关）。
+    /// 按工具输出 token 距离进入硬清理区；区内短证据有独立限额，设为 0 则无额外保留。
     pub hard_clear_tool_tokens: u32,
     pub supersede_reads: bool,
 }
