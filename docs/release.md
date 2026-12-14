@@ -1,6 +1,6 @@
 # 发布、安装与自更新
 
-发布使用 GitHub Actions 并行构建六个平台。每个平台的附件校验完成后即可加入公开 Release；全部平台成功后才更新 GitHub Latest。GitHub Releases 保存二进制、压缩包和 SHA-256 校验文件，Cloudflare Workers Static Assets 提供安装脚本。
+发布使用 GitHub Actions 并行构建四个平台。每个平台的附件校验完成后即可加入公开 Release；全部平台成功后才更新 GitHub Latest。GitHub Releases 保存二进制、压缩包和 SHA-256 校验文件，Cloudflare Workers Static Assets 提供安装脚本。
 
 ## 首次接入
 
@@ -29,18 +29,18 @@ git push origin v0.2.0-beta.1
 工作流依次完成：
 
 1. 校验 tag，解析并固定其提交 SHA，创建草稿 Release。
-2. 在独立 `build-web` 任务中单次构建并并行压缩 WebUI 静态资源产物（`web_assets.bin` + `web_assets.rs`），上传为工作流构件供六个平台经 `MOC_WEB_PREBUILT_ASSETS` 直接复用。
-3. 并行构建六个平台（`macos-x86_64` 在 `macos-15` 上交叉编译并经 Rosetta 2 运行 `--version` 校验，其余目标使用对应平台运行器，并统一启用 `sccache` 与快速链接器）；每个构建通过 `MOC_RELEASE_VERSION` 注入 tag 去掉 `v` 的产品版本，无需手工修改所有 Cargo 包版本。
+2. 在独立 `build-web` 任务中单次构建并并行压缩 WebUI 静态资源产物（`web_assets.bin` + `web_assets.rs`），上传为工作流构件供各平台经 `MOC_WEB_PREBUILT_ASSETS` 直接复用。
+3. 并行构建四个平台（`macos-x86_64` 在 `macos-15` 上交叉编译并经 Rosetta 2 运行 `--version` 校验，其余目标使用对应平台运行器，并统一启用 `sccache` 与快速链接器）；每个构建通过 `MOC_RELEASE_VERSION` 注入 tag 去掉 `v` 的产品版本，无需手工修改所有 Cargo 包版本。
 4. 每个平台单独校验产物版本；Linux 额外检查静态链接与无动态解释器段；打包二进制与压缩包，为每个文件生成 SHA-256。
 5. 平台附件完成校验后立即上传；第一个平台上传成功时公开 Release，但暂不切换 Latest。安装器和更新器只选择当前平台二进制及其 SHA-256 都已就绪的最高 SemVer。
-6. 六个平台全部成功后，串行校验完整附件集合并更新 Latest。预发布版本始终不设置 Latest。
+6. 四个平台全部成功后，串行校验完整附件集合并更新 Latest。预发布版本始终不设置 Latest。
 
-Release 不运行测试，也不依赖普通 CI 的结果；平台构建与产物校验成功即可提供对应平台下载。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查，不再为分支推送或定时任务额外预热六平台 release 缓存。
+Release 不运行测试，也不依赖普通 CI 的结果；平台构建与产物校验成功即可提供对应平台下载。普通分支 CI 继续独立运行，按路径选择 Rust/Web 检查，不再为分支推送或定时任务额外预热各平台的 release 缓存。
 
 ### 构建缓存
 
 - 普通 CI 使用 `rust-cache` 保存外部依赖的构建产物，并使用 `sccache` 复用可缓存的 Rust 库编译；`setup-node` 保存 pnpm store。Release 的 WebUI 构建可复用默认分支上匹配的 pnpm 缓存，但 Rust 测试构建与 release 构建的缓存键、profile 和 target 不同，不能直接复用其 Rust 构建产物。
-- 六个平台使用独立的 `release-v2-${target}` 缓存键，在实际发布时恢复和保存 Rust 依赖缓存，并启用 `sccache`。目标平台的编译产物不能跨 target 复用；WebUI 预打包构件则在同一次发布中由六个平台共享。
+- 各平台使用独立的 `release-v2-${target}` 缓存键，在实际发布时恢复和保存 Rust 依赖缓存，并启用 `sccache`。目标平台的编译产物不能跨 target 复用；WebUI 预打包构件则在同一次发布中由各平台共享。
 - GitHub Actions 缓存受工作流 ref 作用域限制：tag 推送保存的缓存可用于同 tag 重跑，不能被其他 tag 读取。若从默认分支 `master` 手动触发发布，保存的缓存属于默认分支，可供后续 tag 发布读取；checkout 到版本提交不会改变该作用域。
 - 缓存命中只跳过可复用的构建工作，不跳过测试执行、发布产物校验或打包。
 
@@ -48,18 +48,18 @@ Release 不运行测试，也不依赖普通 CI 的结果；平台构建与产�
 
 预发布后缀会设置 GitHub `prerelease` 标记。只有附件集合完整且版本最高的稳定版成为 Latest；补发旧稳定版本不会覆盖它。完整发布的 Latest 更新阶段串行排队，最多保留 GitHub 支持的 100 个待执行任务；平台构建和附件上传不受该队列阻塞。
 
-失败平台可能使 Release 暂时只有部分平台附件；已就绪的平台可正常下载，客户端会跳过当前平台附件不完整的版本。失败任务可重跑，也可通过 **Actions → 发布 → Run workflow** 指定已有 tag；重跑会保留已公开附件，只补缺失附件，不覆盖既有公开文件。六个平台全部完成后，工作流校验附件集合并更新 Latest。不删除或重建既有公开版本；不要移动已经发布的 tag。
+失败平台可能使 Release 暂时只有部分平台附件；已就绪的平台可正常下载，客户端会跳过当前平台附件不完整的版本。失败任务可重跑，也可通过 **Actions → 发布 → Run workflow** 指定已有 tag；重跑会保留已公开附件，只补缺失附件，不覆盖既有公开文件。四个平台全部完成后，工作流校验附件集合并更新 Latest。不删除或重建既有公开版本；不要移动已经发布的 tag。
 
 ## 分发平台与文件
 
 | 平台 | Rust target | 压缩格式 |
 |---|---|---|
 | Linux x86_64 | `x86_64-unknown-linux-musl` | `.tar.gz` |
-| Linux ARM64 | `aarch64-unknown-linux-musl` | `.tar.gz` |
 | macOS Intel | `x86_64-apple-darwin` | `.tar.gz` |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip` |
-| Windows ARM64 | `aarch64-pc-windows-msvc` | `.zip` |
+
+Linux 和 Windows 不再默认构建或发布 ARM64 工件。安装器和 `moc update` 仍可识别历史版本中已有的 ARM64 附件。
 
 例如 `v0.1.0-rc.1` 的 Linux x86_64 附件为：
 
@@ -141,4 +141,4 @@ bash -n distribution/install
 python3 -m unittest discover -s scripts -p test_release.py
 ```
 
-六个平台的编译与运行验证由 Release 工作流执行。安装脚本测试使用本地下载替身，覆盖平台识别、包含空格的安装路径、指定版本、哈希错误保留旧文件和重复安装调用自更新，不访问真实 Release 或改动本机安装。
+各平台的编译与运行验证由 Release 工作流执行。安装脚本测试使用本地下载替身，覆盖平台识别、包含空格的安装路径、指定版本、哈希错误保留旧文件和重复安装调用自更新，不访问真实 Release 或改动本机安装。

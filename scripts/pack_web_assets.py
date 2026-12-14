@@ -1,6 +1,6 @@
 """并行打包 WebUI 静态产物为 moc-web 内嵌的 web_assets.bin 与 web_assets.rs。
 
-用于在 CI 单次构建 Web 前端后复用产物，避免六个平台运行器重复安装 Node/pnpm 并
+用于在 CI 单次构建 Web 前端后复用产物，避免各平台运行器重复安装 Node/pnpm 并
 各自以 Brotli -11 压缩同一份前端资源。产物格式与 crates/moc-web/build.rs 完全一致。
 """
 

@@ -18,11 +18,9 @@ if hasattr(sys.stdout, "reconfigure"):
 
 PLATFORMS = {
     "linux-x86_64-musl": "x86_64-unknown-linux-musl",
-    "linux-aarch64-musl": "aarch64-unknown-linux-musl",
     "macos-x86_64": "x86_64-apple-darwin",
     "macos-aarch64": "aarch64-apple-darwin",
     "windows-x86_64-msvc": "x86_64-pc-windows-msvc",
-    "windows-aarch64-msvc": "aarch64-pc-windows-msvc",
 }
 SEMVER = re.compile(
     r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
@@ -133,7 +131,8 @@ def prepare(tag):
 
 def is_complete_release(release):
     tag = release["tag_name"]
-    return {asset["name"] for asset in release.get("assets", [])} == {
+    # 比较 Latest 时允许历史版本含有已退出默认构建矩阵的平台附件。
+    return {asset["name"] for asset in release.get("assets", [])} >= {
         name for platform in PLATFORMS for name in platform_asset_names(tag, platform)
     }
 
@@ -185,7 +184,7 @@ def finalize(tag):
         raise ValueError(f"发布附件集合不完整：缺少 {expected - actual}，多出 {actual - expected}")
     latest = release_is_latest(tag, releases)
     gh("release", "edit", tag, "--draft=false", f"--prerelease={str(not key[3]).lower()}", f"--latest={str(latest).lower()}")
-    print(f"{tag} 六个平台附件齐全；预发布：{not key[3]}，Latest：{latest}")
+    print(f"{tag} 全部平台附件齐全；预发布：{not key[3]}，Latest：{latest}")
 
 
 def main():

@@ -104,10 +104,6 @@ jobs:
             os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             jobs: "4"
-          - platform: linux-aarch64-musl
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            jobs: "4"
           - platform: macos-x86_64
             os: macos-15
             target: x86_64-apple-darwin
@@ -119,10 +115,6 @@ jobs:
           - platform: windows-x86_64-msvc
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            jobs: "4"
-          - platform: windows-aarch64-msvc
-            os: windows-11-arm
-            target: aarch64-pc-windows-msvc
             jobs: "4"
     env:
       TARGET: ${{ matrix.target }}
@@ -188,9 +180,8 @@ jobs:
               $vsPath = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             }
             $vcvars = if ($vsPath) { Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat" } else { $null }
-            $vcArch = if ($env:TARGET -like "aarch64-*") { "arm64" } else { "x64" }
             if ($vcvars -and (Test-Path $vcvars)) {
-              $envLines = cmd /c "`"$vcvars`" $vcArch >nul 2>&1 && set"
+              $envLines = cmd /c "`"$vcvars`" x64 >nul 2>&1 && set"
               foreach ($line in $envLines) {
                 if ($line -match '^(LIB|LIBPATH)=(.+)$') {
                   "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -201,16 +192,13 @@ jobs:
           }
           if ($lld -and $vcLib) {
             "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
       - name: 构建 Linux 静态二进制
         if: runner.os == 'Linux'
         env:
           CC: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,--pack-dyn-relocs=relr"
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,--pack-dyn-relocs=relr"
         run: |
           cargo build --release --locked --bin moc --target "$TARGET"
           file "target/$TARGET/release/moc" | grep -qE 'statically linked|static-pie linked'
@@ -229,7 +217,6 @@ jobs:
         if: runner.os == 'Windows'
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:ICF"
-          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:ICF"
         run: cargo build --release --locked --bin moc --target $env:TARGET
       - name: 输出 sccache 统计
         if: always()

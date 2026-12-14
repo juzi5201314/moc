@@ -42,7 +42,8 @@ class ReleaseTests(unittest.TestCase):
                 "prerelease": False,
                 "assets": [
                     {"name": name}
-                    for platform in release.PLATFORMS
+                    # 历史版本还包含 Linux 和 Windows ARM64，补发旧版不能抢走 Latest。
+                    for platform in (*release.PLATFORMS, "linux-aarch64-musl", "windows-aarch64-msvc")
                     for name in release.platform_asset_names("v2.0.0", platform)
                 ],
             }]

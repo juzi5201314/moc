@@ -2,7 +2,7 @@
 //!
 //! 两条路径：
 //! 1. **预打包复用（`MOC_WEB_PREBUILT_ASSETS`）**：CI 的独立 `build-web` 任务单次构建并
-//!    打包 `web_assets.bin` + `web_assets.rs` 后，六个平台通过该环境变量直接拷贝复用，
+//!    打包 `web_assets.bin` + `web_assets.rs` 后，各平台通过该环境变量直接拷贝复用，
 //!    无需安装 Node.js / pnpm，也无需重复执行 Brotli -11 压缩。
 //! 2. **本地自动构建**：前端输入（`INPUTS`）变化时 cargo 才重跑本脚本；仅在
 //!    `node_modules` 缺失或比 `package.json`/`pnpm-lock.yaml` 旧时执行 `pnpm install`，
