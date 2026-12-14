@@ -25,14 +25,14 @@ impl ClientRequest for ResourceComplete {}
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ResourceCompleteParams {
-    /// 已建会话优先使用会话目录；省略时可按 `cwd` 搜索技能。
+    /// 已建会话优先使用会话目录；省略时按 `cwd` 补全工作区路径与技能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// 草稿工作目录；省略时使用 core 启动目录。无会话时仅支持技能补全。
+    /// 草稿工作目录；省略时使用 core 启动目录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub prefix: String,
-    /// `@` 补全只返回这一类候选：`file` 或 `dir`；缺省两类都返回。
+    /// `@` 可按 `file` 或 `dir` 筛选；`//` 指定 `session` 时仅返回有内容的会话资源入口。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
 }
@@ -78,7 +78,7 @@ impl ClientRequest for ResourceInspect {}
 pub struct ResourceInspectParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// 草稿工作目录；省略时使用 core 启动目录。无会话时仅校验技能引用。
+    /// 草稿工作目录；省略时使用 core 启动目录。无会话时只校验 `@路径` 与技能引用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// 原样的引用 token，如 `@src/main.rs`、`skill://review`。

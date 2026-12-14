@@ -314,33 +314,28 @@ impl ArtifactStore {
         self.uri_for_path(&path)
     }
 
+    fn files(paths: &SessionPaths) -> impl Iterator<Item = (&'static str, fs::DirEntry)> {
+        [
+            ("jobs", paths.jobs()),
+            ("outputs", paths.outputs()),
+            ("artifacts", paths.artifacts()),
+            ("widgets", paths.widgets()),
+            ("sketches", paths.sketches()),
+            ("browser", paths.browser()),
+        ]
+        .into_iter()
+        .flat_map(|(kind, root)| completion::visible_files(root).map(move |entry| (kind, entry)))
+    }
+
     fn recent_candidates(&self) -> Vec<ResourceCandidate> {
         let mut files = Vec::new();
-        for (kind, root) in [
-            ("jobs", self.paths.jobs()),
-            ("outputs", self.paths.outputs()),
-            ("artifacts", self.paths.artifacts()),
-            ("widgets", self.paths.widgets()),
-            ("sketches", self.paths.sketches()),
-            ("browser", self.paths.browser()),
-        ] {
-            let Ok(entries) = fs::read_dir(root) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(file_type) = entry.file_type() else {
-                    continue;
-                };
-                if !file_type.is_file() || entry.file_name().to_string_lossy().starts_with('.') {
-                    continue;
-                }
-                let modified = entry
-                    .metadata()
-                    .and_then(|metadata| metadata.modified())
-                    .unwrap_or(std::time::UNIX_EPOCH);
-                let uri = format!("artifact://{kind}/{}", entry.file_name().to_string_lossy());
-                files.push((modified, uri, kind));
-            }
+        for (kind, entry) in Self::files(&self.paths) {
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            let uri = format!("artifact://{kind}/{}", entry.file_name().to_string_lossy());
+            files.push((modified, uri, kind));
         }
         files.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
         files
@@ -463,18 +458,17 @@ impl ResourceRouter {
             .ok_or_else(|| ResourceError::new("E_URI_INVALID", "unknown resource URI"))
     }
 
-    /// `kind` 只约束 `@` 工作区补全（`file` / `dir`），URI 补全忽略它。
+    /// `kind` 可筛选 `@` 路径类型，或让 `//` 只列出当前会话有内容的资源入口。
     pub fn complete(
         context: &ResourceContext<'_>,
         prefix: &str,
         kind: Option<&str>,
     ) -> Result<Vec<ResourceCandidate>, ResourceError> {
-        let mut candidates = if prefix.starts_with('@') {
+        let mut candidates = if let Some(query) = prefix.strip_prefix('@') {
             // `@` 附件引用有独立的模糊排序，不走后面的字典序排序。
-            let candidates = attach::file_candidates(context, prefix, kind);
-            return Ok(candidates);
+            return Ok(attach::file_candidates(context.cwd, query, kind));
         } else if prefix.is_empty() || prefix == "//" {
-            scheme_candidates(context)
+            scheme_candidates(context, kind == Some("session"))
         } else if let Some(scheme) = prefix.strip_suffix(":/") {
             normalized_scheme_candidates(context, scheme)
         } else if prefix.starts_with("artifact://") {

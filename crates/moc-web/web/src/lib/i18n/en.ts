@@ -61,10 +61,10 @@ export const en: Record<MsgKey, string> = {
   "ac.hint":
     "Add files, folders, commands or session resources; files can also be pasted or dropped.",
   "ac.upload": "Upload files",
-  "ac.server": "Server files",
+  "ac.server": "Browse server…",
   "ac.draw_sketch": "Draw sketch",
-  "ac.files": "Files",
-  "ac.folders": "Folders",
+  "ac.files": "Workspace files",
+  "ac.folders": "Workspace folders",
   "ac.commands": "Commands",
   "ac.skills": "Skills",
   "ac.plans": "Plans",

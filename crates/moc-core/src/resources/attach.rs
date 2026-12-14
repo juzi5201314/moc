@@ -1,6 +1,6 @@
 //! `@` 附件引用：工作区文件/目录的输入补全与注入块标记。
 //!
-//! 输入框里 `@` 开头的 token 走这条补全：按会话 cwd 用 `ignore` 遍历
+//! 输入框里 `@` 开头的 token 走这条补全：按草稿或会话 cwd 用 `ignore` 遍历
 //! （尊重 .gitignore、跳过隐藏项、不跟随符号链接），对相对路径做 nucleo
 //! 模糊匹配。目录候选以 `/` 结尾且不补空格，选中后可以继续往下补。
 //!
@@ -14,7 +14,7 @@ use std::path::Path;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
-use super::{ResourceCandidate, ResourceContext};
+use super::ResourceCandidate;
 
 pub use moc_shared::attach::{
     ATTACHMENT_CLOSE, ATTACHMENT_OPEN, Attachment, is_attachment, parse_attachment,
@@ -22,7 +22,7 @@ pub use moc_shared::attach::{
 };
 
 /// `@path` 引用的校验：与发送时同一套路径解析（`~` 展开、相对 cwd），只看是否存在。
-pub(super) fn inspect(cwd: &Path, token: &str) -> Option<super::ResourceRef> {
+pub(crate) fn inspect(cwd: &Path, token: &str) -> Option<super::ResourceRef> {
     let raw = token.strip_prefix('@')?;
     if raw.is_empty() || raw.starts_with('@') {
         return None;
@@ -49,21 +49,20 @@ const WALK_ENTRY_LIMIT: usize = 40_000;
 /// `@` 前缀返回的候选条数上限。
 const MATCH_LIMIT: usize = 20;
 
-/// `@` 前缀补全：`prefix` 含开头的 `@`，返回值之外的部分是查询串；`kind` 为 `file` / `dir` 时只返回该类。
+/// `@` 前缀补全：`query` 不含开头的 `@`；`kind` 为 `file` / `dir` 时只返回该类。
 ///
 /// 打分用 nucleo（fzf 同款）按整条相对路径匹配；basename 也命中时叠加 basename 的得分，
 /// 让 `@rs` 先给出 `fs.rs` 这类文件名命中，而不是靠目录名零散命中的 `crates`。
-pub(super) fn file_candidates(
-    context: &ResourceContext<'_>,
-    prefix: &str,
+pub(crate) fn file_candidates(
+    cwd: &Path,
+    query: &str,
     kind: Option<&str>,
 ) -> Vec<ResourceCandidate> {
-    let query = &prefix[1..];
     // `@@` 是字面 `@` 的转义，不补全。
     if query.starts_with('@') {
         return Vec::new();
     }
-    let entries = workspace_entries(context.cwd)
+    let entries = workspace_entries(cwd)
         .into_iter()
         .filter(|(_, is_dir)| kind.is_none_or(|kind| (kind == "dir") == *is_dir));
     if query.is_empty() {

@@ -396,7 +396,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const token = useMemo(() => resourceToken(text, cursor), [text, cursor]);
   const tokenPrefix = token?.prefix ?? "";
-  const skillQuery = tokenPrefix.startsWith("$") || tokenPrefix.startsWith("skill://");
   const resourceScope = isDraft ? `cwd:${effectiveCwd ?? ""}` : `session:${sessionId}`;
   const attachKind =
     attach && token?.start === attach.start && tokenPrefix.startsWith("@")
@@ -564,6 +563,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话或 Ask 题目草稿时复位编辑器瞬态状态
   useEffect(() => {
     setChipEditorOpen(false);
+    setAttach(null);
     setDismissedAt(null);
     setMissingParamError(false);
     setTypingAt(null);
@@ -571,7 +571,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   }, [sessionId, draftKey]);
 
   useEffect(() => {
-    if (!tokenPrefix || (isDraft && (!effectiveCwd || !skillQuery))) return;
+    if (!tokenPrefix) return;
+    if (isDraft) {
+      const workspaceQuery =
+        tokenPrefix.startsWith("@") ||
+        tokenPrefix.startsWith("$") ||
+        tokenPrefix.startsWith("skill://");
+      if (!effectiveCwd || !workspaceQuery) return;
+    }
     let alive = true;
     const timer = window.setTimeout(() => {
       rpc
@@ -605,7 +612,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [isDraft, sessionId, effectiveCwd, skillQuery, resourceScope, tokenPrefix, attachKind]);
+  }, [isDraft, sessionId, effectiveCwd, resourceScope, tokenPrefix, attachKind]);
 
   const resourceItems =
     token &&
@@ -1664,6 +1671,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const plan = PLAN_PREFIX.exec(value);
       if (plan && consumePlan(value.slice(plan[0].length))) return;
     }
+    if (attach && value[attach.start] !== "@") setAttach(null);
     setText(value);
     setCursor(caret);
     setTypingAt((prev) => (typed || (deleted && prev !== null) ? caret : null));
@@ -2157,11 +2165,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 }}
               />
               <AddContextMenu
+                key={sessionId}
+                sessionId={isDraft ? undefined : sessionId}
                 disabled={reading}
                 canCommand={!askExpanded && !text.trim() && !attached}
                 hideCommands={askExpanded}
-                canReference={!isDraft}
-                canSkill={!isDraft || Boolean(effectiveCwd)}
+                canWorkspace={!bashMode && (!isDraft || Boolean(effectiveCwd))}
                 onUpload={() => fileInputRef.current?.click()}
                 onBrowseServer={browseServer}
                 onDrawSketch={openDrawSketch}

@@ -7182,14 +7182,14 @@
       "additionalProperties": false,
       "properties": {
         "cwd": {
-          "description": "草稿工作目录；省略时使用 core 启动目录。无会话时仅支持技能补全。",
+          "description": "草稿工作目录；省略时使用 core 启动目录。",
           "type": [
             "string",
             "null"
           ]
         },
         "kind": {
-          "description": "`@` 补全只返回这一类候选：`file` 或 `dir`；缺省两类都返回。",
+          "description": "`@` 可按 `file` 或 `dir` 筛选；`//` 指定 `session` 时仅返回有内容的会话资源入口。",
           "type": [
             "string",
             "null"
@@ -7199,7 +7199,7 @@
           "type": "string"
         },
         "session_id": {
-          "description": "已建会话优先使用会话目录；省略时可按 `cwd` 搜索技能。",
+          "description": "已建会话优先使用会话目录；省略时按 `cwd` 补全工作区路径与技能。",
           "type": [
             "string",
             "null"
@@ -7230,7 +7230,7 @@
       "additionalProperties": false,
       "properties": {
         "cwd": {
-          "description": "草稿工作目录；省略时使用 core 启动目录。无会话时仅校验技能引用。",
+          "description": "草稿工作目录；省略时使用 core 启动目录。无会话时只校验 `@路径` 与技能引用。",
           "type": [
             "string",
             "null"

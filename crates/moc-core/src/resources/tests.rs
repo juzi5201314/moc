@@ -205,6 +205,24 @@ fn completion_exposes_only_registered_schemes_and_normalizes_local_prefix() {
             .iter()
             .any(|candidate| candidate.uri == "history://transcript")
     );
+
+    // 普通 `//` 保留所有协议入口，菜单只列能继续选到资源的会话分组。
+    let session_uris = || {
+        ResourceRouter::complete(&context, "//", Some("session"))
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.uri)
+            .collect::<Vec<_>>()
+    };
+    fs::create_dir_all(paths.plans()).unwrap();
+    fs::write(paths.plans().join("note.txt"), "不是计划").unwrap();
+    assert_eq!(session_uris(), ["artifact://"]);
+    fs::remove_file(paths.jobs().join("job_1.log")).unwrap();
+    fs::write(paths.jobs().join(".hidden"), "隐藏文件").unwrap();
+    assert!(session_uris().is_empty());
+    fs::write(paths.plans().join("plan.md"), "# 计划").unwrap();
+    fs::write(&paths.transcript, "{}\n").unwrap();
+    assert_eq!(session_uris(), ["history://", "local://"]);
 }
 
 /// 根 URI 直接列出内容：模型不抄 id、不猜形状，一次 read 就看到全部候选。

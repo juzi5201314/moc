@@ -60,6 +60,13 @@ pub(super) async fn resource_complete(
                 .cwd
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| core.inner.boot.cwd.clone());
+            if let Some(query) = params.prefix.strip_prefix('@') {
+                return Ok(crate::resources::attach::file_candidates(
+                    &cwd,
+                    query,
+                    params.kind.as_deref(),
+                ));
+            }
             let skills = core
                 .inner
                 .session_skills(&cwd, flags)
@@ -122,15 +129,25 @@ pub(super) async fn resource_inspect(
                 .cwd
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| core.inner.boot.cwd.clone());
-            let skills = core
-                .inner
-                .session_skills(&cwd, flags)
+            // 仅校验路径时不发现技能；混合批次也只取一次索引，并保持返回顺序。
+            let skills = params
+                .refs
+                .iter()
+                .any(|input| input.starts_with("skill://"))
+                .then(|| core.inner.session_skills(&cwd, flags))
+                .transpose()
                 .map_err(super::to_rpc)?;
             Ok::<_, RpcError>(
                 params
                     .refs
                     .iter()
-                    .map(|input| crate::resources::inspect_skill(&skills, input))
+                    .map(|input| {
+                        if input.starts_with('@') {
+                            crate::resources::attach::inspect(&cwd, input)
+                        } else {
+                            crate::resources::inspect_skill(skills.as_deref()?, input)
+                        }
+                    })
                     .collect::<Vec<_>>(),
             )
         })

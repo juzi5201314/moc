@@ -1,5 +1,4 @@
-// 输入框左下的「+」：上传本地文件、选取 core 所在机器上的文件，或向输入框插入
-// @ / / / 资源 URI 前缀并弹出对应补全。只列 moc 已有的引用能力；插入前缀后统一复用输入框补全。
+// 「+」菜单：附件、工作区路径、命令与技能、已有会话资源。引用统一复用输入框补全。
 import {
   BookOpenIcon,
   ClipboardListIcon,
@@ -13,38 +12,37 @@ import {
   SquareSlashIcon,
   UploadIcon,
 } from "lucide-react";
-import { type ReactNode, useRef } from "react";
+import { useRef, useState } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { type MsgKey, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { rpc } from "@/protocol/client";
+import type { ResourceCompleteResult } from "@/protocol/types";
 import { CHIP } from "./composer-parts";
 
 export type AttachKind = "file" | "dir";
 
-/** 插入输入框的前缀；`kind` 只约束 `@` 工作区补全，`/` 走斜杠命令补全。 */
-const ITEMS: { label: MsgKey; icon: ReactNode; prefix: string; kind?: AttachKind }[] = [
-  { label: "ac.files", icon: <FileTextIcon />, prefix: "@", kind: "file" },
-  { label: "ac.folders", icon: <FolderIcon />, prefix: "@", kind: "dir" },
-  { label: "ac.commands", icon: <SquareSlashIcon />, prefix: "/" },
-  { label: "ac.skills", icon: <BookOpenIcon />, prefix: "skill://" },
+const SESSION_ITEMS = [
   { label: "ac.plans", icon: <ClipboardListIcon />, prefix: "local://" },
   { label: "ac.history", icon: <HistoryIcon />, prefix: "history://" },
   { label: "ac.artifacts", icon: <PackageIcon />, prefix: "artifact://" },
-];
+] as const;
 
 export function AddContextMenu({
   disabled,
   canCommand,
   hideCommands = false,
-  canReference,
-  canSkill,
+  canWorkspace,
+  sessionId,
   onUpload,
   onBrowseServer,
   onDrawSketch,
@@ -56,10 +54,10 @@ export function AddContextMenu({
   canCommand: boolean;
   /** Ask 补充输入模式下屏蔽斜杠命令，直接隐藏 Commands 项。 */
   hideCommands?: boolean;
-  /** 其他资源补全需要已建立的会话。 */
-  canReference: boolean;
-  /** 技能来自工作目录，草稿无需建立会话即可引用。 */
-  canSkill: boolean;
+  /** 草稿选定工作目录后即可补全路径和技能。 */
+  canWorkspace: boolean;
+  /** 草稿不查询或展示会话资源。 */
+  sessionId?: string;
   /** 浏览器文件框：选前端本地文件，上传到会话目录。 */
   onUpload: () => void;
   /** 服务端文件选取器：直接引用 core 所在机器上的文件，不复制。 */
@@ -73,13 +71,31 @@ export function AddContextMenu({
   const t = useT();
   // 插入推迟到菜单完全关闭：菜单的外部点击层还在时弹出补全，补全会被当作外部交互立刻关掉
   const pending = useRef<(() => void) | null>(null);
-  const canInsert = (prefix: string) => {
-    if (prefix === "/") return canCommand;
-    if (prefix === "skill://") return canSkill;
-    return canReference;
+  const defer = (action: () => void) => () => {
+    pending.current = action;
+  };
+  const insert = (prefix: string, kind?: AttachKind) => defer(() => onInsert(prefix, kind));
+
+  const [sessionItems, setSessionItems] = useState<readonly (typeof SESSION_ITEMS)[number][]>([]);
+  const request = useRef(0);
+  // 每次打开只查一次，关闭后忽略迟到的结果；同一会话重开时保留上一次的菜单高度。
+  const onOpenChange = async (open: boolean) => {
+    const seq = ++request.current;
+    if (!open || !sessionId) return;
+    const result = await rpc
+      .call<ResourceCompleteResult>("resource/complete", {
+        session_id: sessionId,
+        prefix: "//",
+        kind: "session",
+      })
+      .catch(() => null);
+    if (seq !== request.current) return;
+    setSessionItems(
+      SESSION_ITEMS.filter((item) => result?.candidates.some(({ uri }) => uri === item.prefix)),
+    );
   };
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
@@ -108,41 +124,63 @@ export function AddContextMenu({
           pending.current = null;
         }}
       >
-        <DropdownMenuItem onSelect={onUpload}>
-          <UploadIcon />
-          {t("ac.upload")}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => {
-            pending.current = onBrowseServer;
-          }}
-        >
-          <ServerIcon />
-          {t("ac.server")}
-        </DropdownMenuItem>
-        {onDrawSketch && (
-          <DropdownMenuItem
-            onSelect={() => {
-              pending.current = onDrawSketch;
-            }}
-          >
-            <PenToolIcon />
-            {t("ac.draw_sketch")}
+        <DropdownMenuGroup>
+          <DropdownMenuItem onSelect={onUpload}>
+            <UploadIcon />
+            {t("ac.upload")}
           </DropdownMenuItem>
-        )}
+          <DropdownMenuItem onSelect={defer(onBrowseServer)}>
+            <ServerIcon />
+            {t("ac.server")}
+          </DropdownMenuItem>
+          {onDrawSketch && (
+            <DropdownMenuItem onSelect={defer(onDrawSketch)}>
+              <PenToolIcon />
+              {t("ac.draw_sketch")}
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        {ITEMS.filter((item) => !(hideCommands && item.prefix === "/")).map((item) => (
-          <DropdownMenuItem
-            key={item.label}
-            disabled={!canInsert(item.prefix)}
-            onSelect={() => {
-              pending.current = () => onInsert(item.prefix, item.kind);
-            }}
-          >
-            {item.icon}
-            {t(item.label)}
+        <DropdownMenuGroup>
+          <DropdownMenuItem disabled={!canWorkspace} onSelect={insert("@", "file")}>
+            <FileTextIcon />
+            {t("ac.files")}
+            <DropdownMenuShortcut aria-hidden>@</DropdownMenuShortcut>
           </DropdownMenuItem>
-        ))}
+          <DropdownMenuItem disabled={!canWorkspace} onSelect={insert("@", "dir")}>
+            <FolderIcon />
+            {t("ac.folders")}
+            <DropdownMenuShortcut aria-hidden>@</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          {!hideCommands && (
+            <DropdownMenuItem disabled={!canCommand} onSelect={insert("/")}>
+              <SquareSlashIcon />
+              {t("ac.commands")}
+              <DropdownMenuShortcut aria-hidden>/</DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem disabled={!canWorkspace} onSelect={insert("skill://")}>
+            <BookOpenIcon />
+            {t("ac.skills")}
+            <DropdownMenuShortcut aria-hidden>$</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+        {sessionItems.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              {sessionItems.map((item) => (
+                <DropdownMenuItem key={item.prefix} onSelect={insert(item.prefix)}>
+                  {item.icon}
+                  {t(item.label)}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

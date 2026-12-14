@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c6ead3416222b4bb
+// schema sha256: 1adea632c7fbdb82
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -5234,16 +5234,16 @@ export interface ResourceCandidate {
  */
 export interface ResourceCompleteParams {
   /**
-   * 草稿工作目录；省略时使用 core 启动目录。无会话时仅支持技能补全。
+   * 草稿工作目录；省略时使用 core 启动目录。
    */
   cwd?: string | null;
   /**
-   * `@` 补全只返回这一类候选：`file` 或 `dir`；缺省两类都返回。
+   * `@` 可按 `file` 或 `dir` 筛选；`//` 指定 `session` 时仅返回有内容的会话资源入口。
    */
   kind?: string | null;
   prefix: string;
   /**
-   * 已建会话优先使用会话目录；省略时可按 `cwd` 搜索技能。
+   * 已建会话优先使用会话目录；省略时按 `cwd` 补全工作区路径与技能。
    */
   session_id?: string | null;
 }
@@ -5260,7 +5260,7 @@ export interface ResourceCompleteResult {
  */
 export interface ResourceInspectParams {
   /**
-   * 草稿工作目录；省略时使用 core 启动目录。无会话时仅校验技能引用。
+   * 草稿工作目录；省略时使用 core 启动目录。无会话时只校验 `@路径` 与技能引用。
    */
   cwd?: string | null;
   /**

@@ -8,18 +8,55 @@ use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::fs;
 
-pub(super) fn scheme_candidates(_context: &ResourceContext<'_>) -> Vec<ResourceCandidate> {
-    vec![
-        namespace(
+pub(super) fn scheme_candidates(
+    context: &ResourceContext<'_>,
+    session_only: bool,
+) -> Vec<ResourceCandidate> {
+    // 菜单只探测首个可用文件，避免列出全部工件并按时间排序。手输 `//` 仍展示全部协议。
+    let mut values = Vec::new();
+    if !session_only || ArtifactStore::files(context.paths).next().is_some() {
+        values.push(namespace(
             "artifact://",
             "current session artifacts and outputs",
             "artifact",
-        ),
-        namespace("history://", "current session transcript", "history"),
-        namespace("local://", "current session plan files", "local"),
-        namespace("skill://", "discovered agent skill", "skill"),
-        namespace("tool://", "on-demand tool documentation", "tool"),
-    ]
+        ));
+    }
+    if !session_only
+        || context.paths.transcript.is_file()
+        || context.paths.compaction().join("INDEX.md").is_file()
+    {
+        values.push(namespace(
+            "history://",
+            "current session transcript",
+            "history",
+        ));
+    }
+    if !session_only || plan_names(context).next().is_some() {
+        values.push(namespace("local://", "current session plan files", "local"));
+    }
+    if !session_only {
+        values.push(namespace("skill://", "discovered agent skill", "skill"));
+        values.push(namespace("tool://", "on-demand tool documentation", "tool"));
+    }
+    values
+}
+
+/// 菜单探测与实际补全共用可见性规则；隐藏文件、目录和符号链接不作为候选。
+pub(super) fn visible_files(root: std::path::PathBuf) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && !entry.file_name().to_string_lossy().starts_with('.')
+        })
+}
+
+fn plan_names(context: &ResourceContext<'_>) -> impl Iterator<Item = String> {
+    visible_files(context.paths.plans())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".md"))
 }
 
 pub(super) fn normalized_scheme_candidates(
@@ -226,17 +263,7 @@ pub(super) fn local_candidates(
             matches: Vec::new(),
         });
     }
-    let Ok(entries) = fs::read_dir(context.paths.plans()) else {
-        return values;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || !name.ends_with(".md") {
-            continue;
-        }
-        if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
-            continue;
-        }
+    for name in plan_names(context) {
         let uri = format!("local://{name}");
         if !uri.starts_with(prefix) {
             continue;

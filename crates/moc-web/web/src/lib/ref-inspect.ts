@@ -136,7 +136,7 @@ export function useRefLookup(
   };
 }
 
-/** 查询资源引用：`undefined` 表示还没有结果，`null` 表示无效；草稿通过 cwd 校验技能。 */
+/** 查询资源引用：`undefined` 表示还没有结果，`null` 表示无效；草稿通过 cwd 校验路径与技能。 */
 export function useRefInfo(
   sessionId: string | null,
   tokens: readonly string[],
