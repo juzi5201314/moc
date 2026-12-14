@@ -383,6 +383,46 @@ pub(super) fn summary_spans(
             theme.gray_bright,
         )],
         "read" => {
+            if let Some(query) = args.get("query").and_then(Value::as_object) {
+                let line = query.get("line").and_then(Value::as_u64);
+                let from = query.get("from_line").and_then(Value::as_i64);
+                let to = query.get("to_line").and_then(Value::as_u64);
+                let range = match (line, from, to) {
+                    (Some(n), _, _) => format!(":{n}"),
+                    (None, Some(f), Some(t)) if f > 0 => format!(":{f}-{t}"),
+                    (None, Some(f), None) if f > 0 => format!(":{f}-"),
+                    (None, None, Some(t)) => format!(":1-{t}"),
+                    _ => String::new(),
+                };
+                let select = query
+                    .get("select")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let group_by = query
+                    .get("group_by")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let count = query.get("count").and_then(Value::as_bool) == Some(true);
+                let mut detail = if let Some(s) = select {
+                    s.to_owned()
+                } else if let Some(g) = group_by {
+                    format!("group {g}")
+                } else if count {
+                    "count".to_owned()
+                } else {
+                    "query".to_owned()
+                };
+                if let Some(f) = from.filter(|&f| f < 0) {
+                    detail = format!("last {} · {detail}", f.unsigned_abs());
+                }
+                return vec![
+                    styled(path_str("path"), theme.gray_bright),
+                    styled(range, theme.gray),
+                    styled(format!(" {detail}"), theme.gray),
+                ];
+            }
             // 分页 footer 是真实交付的范围，优先于请求的 offset/limit；与 web readRange 同规则。
             let range = tool
                 .result
